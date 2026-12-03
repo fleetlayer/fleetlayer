@@ -78,6 +78,11 @@ never in `node.yaml` itself.
 | `signin.signed_in` | Only from a device or network (an IPv4 /24, an IPv6 /48) not seen for the person before. The first sign-in heard for a person is remembered without an email, so starting the plugin doesn't mail everyone. |
 | `signin.passkey_added`, `signin.passkey_removed` | A passkey was added or removed. |
 | `signin.signed_out` | Only a sign-out everywhere. |
+| `member.recovered` | Their account was recovered with a recovery invite (a new passkey signs in as them). |
+| `member.role_changed`, `member.removed` | Their role in the fleet changed, or they were removed. |
+| `member.joined`, `member.admin_added` | To every admin: someone joined with an invite, or became an admin. |
+| `access.window_opened` | To every admin: a role's window opened, who asked and who approved. |
+| `signin.workload_key_confirmed`, `signin.workload_key_revoked` | They confirmed or revoked a machine's workload key. |
 
 Security emails can't be turned off. At most one email of a kind goes to a person a minute. A person with no verified
 address gets none, and the plugin publishes `mail.no_address` on the `notices` channel once for them, so the operator
@@ -113,5 +118,4 @@ fleetlayer-mail send-test --config mail.yaml --to you@example.com   # one email 
 ## Coming
 
 Bounces and spam complaints through Postmark's webhook (stopping non-security mail to an address that bounced), Resend
-and SES adapters, emails for invites, admin windows and workload keys, and per-person choices for mail that isn't about
-security (page shares and mentions).
+and SES adapters, and per-person choices for mail that isn't about security (page shares and mentions).

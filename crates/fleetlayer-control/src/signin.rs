@@ -194,6 +194,7 @@ pub async fn post_invite_redeem(
         _ => return Err(bad("give display_name (a new account) or person (an existing one), not both")),
     };
     let done = crate::people::invite_redeem(&app.db, &r.code, who).await.map_err(bad)?;
+    crate::security::after_redeem(&app, &done.tenant, &done.handle, done.recovery).await;
     Ok(Json(json!({
         "tenant": done.tenant, "person": done.person, "handle": done.handle, "recovery": done.recovery,
         "machines": done.machines
@@ -227,6 +228,7 @@ const EVENTS: &[&str] = &[
     "workload_admin_removed",
     "approver_enrolled",
     "stepup",
+    "passkey_renamed",
 ];
 
 #[derive(Deserialize)]

@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+The {{ role }} role's window opened {{ when }}, asked for by {{ by }} and approved by {{ approver }}. Its agents have that role's rights until it closes.
+
+You get this because you're an admin. If nobody should have opened it, close it on the dashboard's Access page.

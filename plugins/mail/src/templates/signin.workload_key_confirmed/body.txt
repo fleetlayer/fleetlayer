@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+You confirmed a machine's key {{ when }}{% if detail %} ({{ detail }}){% endif %}. It can now get short-lived tokens for the fleet's secrets as itself.
+
+If that wasn't you, sign in at {{ manage_url }}, revoke the machine's key under Nodes, and sign out everywhere.

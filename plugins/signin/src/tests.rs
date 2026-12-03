@@ -2883,3 +2883,115 @@ async fn passkey_for_n(app: &Arc<web::App>, key: &mut SoftPasskey, n: usize) -> 
     let body = json!({"id": start.body["id"], "credential": cred, "return": "/", "device": false}).to_string();
     call(app, "POST", "/passkey/login/finish", None, Some(Body::from(body)), "application/json").await
 }
+
+/// The review's cases for sc-9006: a passkey that isn't theirs, another session's add, an upstream session, two
+/// removals at once, access tokens and sessions from before passkeys were noted.
+#[tokio::test]
+async fn passkey_changes_hold_against_the_reviews_cases() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut first = SoftPasskey::new(true);
+    let mut second = SoftPasskey::new(true);
+    let mut third = SoftPasskey::new(true);
+    let cookie = register(&a, &mut first).await;
+    assert_eq!(add_passkey(&a, &mut first, &mut second, &cookie).await.status, StatusCode::OK);
+    assert_eq!(add_passkey(&a, &mut first, &mut third, &cookie).await.status, StatusCode::OK);
+    let ids: Vec<String> =
+        a.store.people.lock().await.people["p_a"].passkeys.iter().map(|k| crate::passkeys::id_of(&k.passkey)).collect();
+
+    // A passkey that isn't theirs (one this service never registered) confirms nothing.
+    let (id, _) = confirm_with(&a, &mut first, 0, &cookie, json!({"action": "add"})).await;
+    let mut stranger = SoftPasskey::new(true);
+    let start = post_as(&a, "/account/passkeys/confirm", &cookie, json!({"action": "add"})).await;
+    let opts = start.body["options"].clone();
+    let foreign = stranger.do_authentication(Url::parse(ORIGIN).unwrap(), serde_json::from_value(opts).unwrap());
+    if let Ok(mut c) = foreign {
+        c.response.user_handle = Some(webauthn_rs::prelude::Uuid::new_v4().as_bytes().to_vec());
+        let r =
+            post_as(&a, "/account/passkeys/add/start", &cookie, json!({"id": start.body["id"], "credential": c})).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    }
+    let _ = id;
+
+    // An add's registration finished from another session is refused.
+    let other = sign_in(&a, &mut first).await.cookie.expect("another browser");
+    let (id, credential) = confirm_with(&a, &mut first, 0, &cookie, json!({"action": "add"})).await;
+    let start = post_as(&a, "/account/passkeys/add/start", &cookie, json!({"id": id, "credential": credential})).await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.text);
+    let mut options = start.body["options"].clone();
+    options["publicKey"]["authenticatorSelection"]["residentKey"] = json!("discouraged");
+    options["publicKey"]["authenticatorSelection"]["requireResidentKey"] = json!(false);
+    let mut fourth = SoftPasskey::new(true);
+    let cred = fourth.do_registration(Url::parse(ORIGIN).unwrap(), serde_json::from_value(options).unwrap()).unwrap();
+    let r =
+        post_as(&a, "/account/passkeys/add/finish", &other, json!({"id": start.body["id"], "credential": cred})).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+
+    // A session that came through an upstream provider can't start a change.
+    {
+        let mut sessions = a.store.sessions.lock().await;
+        let key = crate::store::sha256_hex(other.split_once('=').unwrap().1);
+        sessions.sessions.get_mut(&key).unwrap().via_tenant = Some("acme".into());
+    }
+    let r = post_as(&a, "/account/passkeys/confirm", &other, json!({"action": "add"})).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+
+    // An access token from a browser the second passkey signed in stops working when it's removed; so does a session
+    // with no record of its passkey started after that passkey was added. One started before it stays.
+    let laptop = passkey_for_n(&a, &mut second, 1).await.cookie.expect("signed in with the second passkey");
+    let (verifier, challenge) = pkce();
+    let r = call(&a, "GET", &authorize_uri("hub", &challenge), Some(&laptop), None, "").await;
+    let t = exchange(&a, &code_of(r.location.as_deref().unwrap()), &verifier).await;
+    let token = t.body["access_token"].as_str().unwrap().to_string();
+    let info = |tok: String| {
+        let a = a.clone();
+        async move {
+            let req = Request::builder().uri("/userinfo").header(header::AUTHORIZATION, format!("Bearer {tok}"));
+            web::router(a).oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status()
+        }
+    };
+    assert_eq!(info(token.clone()).await, StatusCode::OK);
+    let unnoted_new = sign_in(&a, &mut first).await.cookie.unwrap();
+    let unnoted_old = sign_in(&a, &mut first).await.cookie.unwrap();
+    let second_added = a.store.people.lock().await.people["p_a"].passkeys[1].added_at;
+    {
+        let mut sessions = a.store.sessions.lock().await;
+        for (c, created) in [(&unnoted_new, second_added + 1), (&unnoted_old, second_added - 1)] {
+            let s = sessions.sessions.get_mut(&crate::store::sha256_hex(c.split_once('=').unwrap().1)).unwrap();
+            s.passkey = None;
+            s.created_at = created;
+        }
+    }
+    assert!(
+        call(&a, "GET", "/account/passkeys", Some(&cookie), None, "")
+            .await
+            .text
+            .contains("Sign out everywhere ends them all")
+    );
+
+    let (id1, c1) = confirm_with(&a, &mut first, 0, &cookie, json!({"action": "remove", "passkey": ids[1]})).await;
+    let r1 = post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id1, "credential": c1})).await;
+    assert_eq!(r1.status, StatusCode::OK, "{}", r1.text);
+    assert_eq!(info(token).await, StatusCode::UNAUTHORIZED, "the removed passkey's access tokens are dropped");
+    assert!(call(&a, "GET", "/account/passkeys", Some(&laptop), None, "").await.status.is_redirection());
+    assert!(call(&a, "GET", "/account/passkeys", Some(&unnoted_new), None, "").await.status.is_redirection());
+    assert!(call(&a, "GET", "/account/passkeys", Some(&unnoted_old), None, "").await.status.is_success());
+    // Two removals at once with two passkeys left: both start, one goes, the other finds it would be the last.
+    let (id2, c2) = confirm_with(&a, &mut first, 0, &cookie, json!({"action": "remove", "passkey": ids[2]})).await;
+    let (id3, c3) = confirm_with(&a, &mut first, 0, &cookie, json!({"action": "remove", "passkey": ids[0]})).await;
+    let r2 = post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id2, "credential": c2})).await;
+    assert_eq!(r2.status, StatusCode::OK, "{}", r2.text);
+    let r3 = post_as(&a, "/account/passkeys/remove", &cookie, json!({"id": id3, "credential": c3})).await;
+    assert_eq!(r3.status, StatusCode::CONFLICT, "{}", r3.text);
+    assert_eq!(a.store.people.lock().await.people["p_a"].passkeys.len(), 1);
+    let r = post_as(&a, "/account/passkeys/confirm", &cookie, json!({"action": "remove", "passkey": ids[0]})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "never the last");
+
+    // Names lose invisible characters, and a rename is told.
+    assert_eq!(crate::passkeys::clean_name("i\u{202E}Phone\u{200B}").as_deref(), Some("iPhone"));
+    let r = post_as(&a, "/account/passkeys/rename", &cookie, json!({"passkey": ids[0], "name": "desk"})).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(seen.lock().unwrap().events.iter().any(|e| e.starts_with("passkey_renamed")));
+}

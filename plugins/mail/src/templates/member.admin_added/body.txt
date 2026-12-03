@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+person:{{ member }} became an admin of your fleet {{ when }}, made one by {{ by }}.
+
+You get this because you're an admin too. If that's wrong, change their role on the dashboard's People page.

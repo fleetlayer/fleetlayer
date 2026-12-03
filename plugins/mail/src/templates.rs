@@ -30,6 +30,11 @@ const BUILT_IN: &[(&str, &str, &str)] = &[
         include_str!("templates/signin.passkey_added/body.txt"),
     ),
     (
+        "signin.passkey_renamed",
+        include_str!("templates/signin.passkey_renamed/subject.txt"),
+        include_str!("templates/signin.passkey_renamed/body.txt"),
+    ),
+    (
         "signin.passkey_removed",
         include_str!("templates/signin.passkey_removed/subject.txt"),
         include_str!("templates/signin.passkey_removed/body.txt"),
@@ -38,6 +43,46 @@ const BUILT_IN: &[(&str, &str, &str)] = &[
         "signin.signed_out",
         include_str!("templates/signin.signed_out/subject.txt"),
         include_str!("templates/signin.signed_out/body.txt"),
+    ),
+    (
+        "member.recovered",
+        include_str!("templates/member.recovered/subject.txt"),
+        include_str!("templates/member.recovered/body.txt"),
+    ),
+    (
+        "member.role_changed",
+        include_str!("templates/member.role_changed/subject.txt"),
+        include_str!("templates/member.role_changed/body.txt"),
+    ),
+    (
+        "member.removed",
+        include_str!("templates/member.removed/subject.txt"),
+        include_str!("templates/member.removed/body.txt"),
+    ),
+    (
+        "member.joined",
+        include_str!("templates/member.joined/subject.txt"),
+        include_str!("templates/member.joined/body.txt"),
+    ),
+    (
+        "member.admin_added",
+        include_str!("templates/member.admin_added/subject.txt"),
+        include_str!("templates/member.admin_added/body.txt"),
+    ),
+    (
+        "access.window_opened",
+        include_str!("templates/access.window_opened/subject.txt"),
+        include_str!("templates/access.window_opened/body.txt"),
+    ),
+    (
+        "signin.workload_key_confirmed",
+        include_str!("templates/signin.workload_key_confirmed/subject.txt"),
+        include_str!("templates/signin.workload_key_confirmed/body.txt"),
+    ),
+    (
+        "signin.workload_key_revoked",
+        include_str!("templates/signin.workload_key_revoked/subject.txt"),
+        include_str!("templates/signin.workload_key_revoked/body.txt"),
     ),
 ];
 

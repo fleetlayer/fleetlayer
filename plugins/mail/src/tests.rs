@@ -262,3 +262,26 @@ fn a_config_needs_a_provider_section_an_address_and_https() {
             .contains("together")
     );
 }
+
+#[test]
+fn the_fleets_own_changes_are_mailed_to_who_they_concern() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = engine(d.path());
+    let src = "fleetlayer security";
+    let rec = queued(e.take(1, &event("member.recovered", sam(json!({}))), src, 0).unwrap());
+    assert!(rec.subject.contains("recovered") && rec.text.contains("tell an admin"), "{}", rec.text);
+    let joined = queued(e.take(2, &event("member.joined", sam(json!({"member": "kim"}))), src, 0).unwrap());
+    assert!(joined.text.contains("person:kim joined"), "{}", joined.text);
+    let window = event(
+        "access.window_opened",
+        sam(json!({"role": "admin-window", "by": "person:kim", "approver": "person:sam", "endsAt": 1})),
+    );
+    let w = queued(e.take(3, &window, src, 0).unwrap());
+    assert!(w.text.contains("admin-window") && w.text.contains("approved by person:sam"), "{}", w.text);
+    for kind in crate::templates::kinds() {
+        let vars = json!({"handle": "sam", "when": "now", "manage_url": "https://s.example/", "role": "member",
+            "by": "x", "member": "kim", "approver": "y", "device": "d", "detail": "everywhere"});
+        let r = crate::templates::render(None, kind, &vars).unwrap().unwrap();
+        assert!(!r.subject.is_empty() && !r.text.contains("{{"), "{kind}: {}", r.text);
+    }
+}

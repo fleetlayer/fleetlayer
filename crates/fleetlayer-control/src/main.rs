@@ -577,8 +577,9 @@ enum PersonCommand {
         id: String,
     },
     /// Set a person's email address, which the sign-in service gives to services that ask for it, as verified (so
-    /// set only an address you know is theirs), or with --clear remove it.
+    /// set only an address you know is theirs), or with --clear remove it. Security emails go there too.
     Email {
+        /// The person's ID (person list), or their handle in the tenant.
         id: String,
         #[arg(required_unless_present = "clear")]
         address: Option<String>,
@@ -1107,6 +1108,23 @@ async fn main() -> anyhow::Result<()> {
             }
             PersonCommand::Email { id, address, clear } => {
                 let address = if clear { None } else { address };
+                // A handle (nathan) names the tenant's member; anything that's a person's ID stays as it is.
+                let id = match people::people(&db).await?.iter().any(|p| p.id == id) {
+                    true => id,
+                    false => {
+                        let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
+                        let found: Option<String> = sqlx::query_scalar(
+                            "SELECT person FROM members WHERE tenant = ? AND handle = ? AND removed_at IS NULL",
+                        )
+                        .bind(&tenant.id)
+                        .bind(id.trim_start_matches("person:").trim_start_matches('@'))
+                        .fetch_optional(&db)
+                        .await?;
+                        found.ok_or_else(|| {
+                            anyhow::anyhow!("no person {id}: give a person's ID (person list) or a member's handle")
+                        })?
+                    }
+                };
                 people::person_email(&db, &id, address.as_deref(), &cli.actor).await?;
                 match address {
                     Some(a) => println!("{id}'s email is now {a}."),

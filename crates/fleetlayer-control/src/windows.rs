@@ -470,7 +470,18 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         .await;
         if ends > now {
             let summary = format!("{role}'s window is open until {} (asked by {by}, window {id})", when(ends));
-            publish(app, &tenant, "access.window.opened", role, &id, summary, ends).await;
+            publish(app, &tenant, "access.window.opened", role, &id, summary.clone(), ends).await;
+            // Every admin hears it by email too: a window lends a role's rights for a while.
+            crate::security::publish_to_admins(
+                app,
+                &tenant,
+                "access.window_opened",
+                summary,
+                serde_json::json!({"role": role, "window": id, "endsAt": ends, "by": by, "approver": approver}),
+                &format!("window/{id}"),
+                None,
+            )
+            .await;
             let n = WindowNotice { id: id.clone(), role: role.into(), open: true, ends_at: ends, member: true };
             tell_all(app, &nodes, &n).await;
             for r in nodes.iter().filter(|r| r.member) {

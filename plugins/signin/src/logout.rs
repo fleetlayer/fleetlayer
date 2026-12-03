@@ -137,22 +137,36 @@ impl App {
         Ok(ended.len())
     }
 
-    /// End every session of `person` last verified by the passkey `passkey` (it was removed), sending their logouts.
-    /// Answers the ended sessions' keys.
-    pub async fn end_sessions_verified_by(&self, person: &str, passkey: &str) -> anyhow::Result<Vec<String>> {
+    /// End every session of `person` last verified by the passkey `passkey` (it was removed), and every session with
+    /// no record of its passkey (from before sessions kept one) started since that passkey was added, sending their
+    /// logouts; and drop the person's access tokens, as signing out everywhere does. Answers the ended sessions' keys.
+    pub async fn end_sessions_verified_by(
+        &self,
+        person: &str,
+        passkey: &str,
+        added_at: i64,
+    ) -> anyhow::Result<Vec<String>> {
         let now = now_ms();
         let ended: Vec<(String, Session)> = {
             let mut sessions = self.store.sessions.lock().await;
             let keys: Vec<String> = sessions
                 .sessions
                 .iter()
-                .filter(|(_, s)| s.person == person && s.passkey.as_deref() == Some(passkey))
+                .filter(|(_, s)| {
+                    s.person == person
+                        && match s.passkey.as_deref() {
+                            Some(p) => p == passkey,
+                            None => s.created_at >= added_at,
+                        }
+                })
                 .map(|(k, _)| k.clone())
                 .collect();
             let ended = keys.into_iter().filter_map(|k| sessions.sessions.remove(&k).map(|s| (k, s))).collect();
             self.store.save_sessions(&sessions)?;
             ended
         };
+        // Its access tokens aren't tied to a session: all of the person's go, and services ask for new ones.
+        self.drop_access_tokens(person).await;
         if ended.is_empty() {
             return Ok(vec![]);
         }

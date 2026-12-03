@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **More security emails** (sc-8997, stage 3): a recovered account, a changed role or removal (to the person), a new
+  member or admin and an opened admin window (to every admin), and a machine's workload key confirmed or revoked, on
+  the `security` channel and by the mail plugin. `fleetlayer-control person email` takes a member's handle as well as a
+  person's ID.
 - **Your passkeys** (sc-9006): people see their passkeys at `/account/passkeys` on the sign-in service, add one, rename
   one, and remove one (never the last). Adding and removing each need a passkey given for that action from that
   browser, used once within two minutes, so a copied cookie can't add or remove a passkey. Removing one signs out the

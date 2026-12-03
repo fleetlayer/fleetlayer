@@ -189,6 +189,12 @@ address, `null` without one), besides what's listed:
 | `signin.workload_admin_added`, `signin.workload_admin_removed` | They changed a fleet's workload admins | `detail` |
 | `approver.activated` | An approver key started deciding requests as them | `id`, `device`, `node`, `usableAt`, `signFingerprint` |
 | `approver.removed` | An approver key stopped deciding: removed, or its enrolment refused | `id`, `device`, `node`, `by` |
+| `member.recovered` | Their account was recovered with a recovery invite | |
+| `member.role_changed` | Their role changed | `role`, `by` |
+| `member.removed` | They were removed from the fleet | `by` |
+| `member.joined` | To each admin: someone joined with an invite | `member` |
+| `member.admin_added` | To each admin: someone became an admin | `member`, `by` |
+| `access.window_opened` | To each admin: a role's window opened | `role`, `window`, `endsAt`, `by`, `approver` |
 
 `ip` is the address the browser came from, as the sign-in service's trusted proxy saw it, and `device` a short label
 from its User-Agent ("Safari on macOS"), never the whole string. Each event is also in the audit log. `security` is the

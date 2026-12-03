@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+You were removed from your fleet {{ when }}, by {{ by }}. You can't sign in to its services any more.
+
+If you didn't expect this, ask an admin of the fleet about it.

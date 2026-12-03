@@ -1,0 +1,7 @@
+Hello {{ name or handle }},
+
+A passkey on your account was renamed {{ when }}{% if detail %} ({{ detail }}){% endif %}{% if device %}, on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}.
+
+If you did this, there's nothing to do.
+
+If you didn't, someone with a signed-in browser may be making a passkey of theirs look like yours: sign in at {{ manage_url }}, remove any passkey you don't recognise, and sign out everywhere.

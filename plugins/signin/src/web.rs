@@ -1458,9 +1458,12 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
             return bad(StatusCode::INTERNAL_SERVER_ERROR, format!("saving the passkey: {e}"));
         }
     }
-    let detail = if redeemed.recovery { "recovered with an invite" } else { "joined with an invite" };
+    // The new passkey's name, as an add on the passkeys page sends it; joining or recovering is the control plane's
+    // own event (member.joined, member.recovered).
+    let how = if redeemed.recovery { "recovered with an invite" } else { "joined with an invite" };
+    let detail = self_device_name(&headers).map_or_else(|| how.to_string(), |d| format!("{d}, {how}"));
     app.control
-        .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, detail, &app.seen(&headers))
+        .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, &detail, &app.seen(&headers))
         .await;
     match app.start_session(&redeemed.person).await {
         Ok((value, cookie)) => {

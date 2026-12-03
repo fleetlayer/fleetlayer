@@ -1,6 +1,6 @@
 Hello {{ name or handle }},
 
-A new passkey was added to your account {{ when }}{% if device %} on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}. It can sign in as you.
+A new passkey{% if detail %}, "{{ detail }}",{% endif %} was added to your account {{ when }}{% if device %} on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}. It can sign in as you.
 
 If you added it, there's nothing to do.
 

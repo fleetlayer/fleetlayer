@@ -1640,7 +1640,18 @@ pub async fn post_people(
         return Err((StatusCode::FORBIDDEN, why));
     }
     match crate::people::apply(&app.db, DEFAULT_TENANT, &action, &c, &actor.by).await {
-        Ok(v) => Ok(Json(v)),
+        Ok(v) => {
+            crate::security::after_people_change(
+                &app,
+                DEFAULT_TENANT,
+                &action,
+                c.handle.as_deref(),
+                c.role.as_deref(),
+                &actor.by,
+            )
+            .await;
+            Ok(Json(v))
+        }
         Err(crate::people::ApplyError::NoSuchAction) => Err((StatusCode::NOT_FOUND, format!("no action {action}"))),
         Err(crate::people::ApplyError::Bad(m)) => {
             audit_refusal(&app, &actor.by, &target, format!("failed: {m}")).await;

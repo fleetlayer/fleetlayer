@@ -1,0 +1,7 @@
+Hello {{ name or handle }},
+
+Your account was recovered {{ when }} with a recovery invite: a new passkey can now sign in as you.
+
+If you asked an admin for this, there's nothing to do.
+
+If you didn't, someone else may have your account: tell an admin of your fleet now, and sign in at {{ manage_url }} to check your passkeys.

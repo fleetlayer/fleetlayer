@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+You revoked a machine's key {{ when }}{% if detail %} ({{ detail }}){% endif %}. It can't get tokens any more until someone confirms it again.
+
+If that wasn't you, sign in at {{ manage_url }} and sign out everywhere.

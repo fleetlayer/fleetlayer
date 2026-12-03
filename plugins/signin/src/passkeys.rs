@@ -57,9 +57,16 @@ pub fn id_of(p: &Passkey) -> String {
     hex::encode(Sha256::digest(AsRef::<[u8]>::as_ref(p.cred_id())))
 }
 
+/// Characters that change how text reads without showing: bidi overrides and isolates, zero-width ones, the soft
+/// hyphen, the byte-order mark (Unicode's Cf, the ones that matter in a name).
+fn invisible(c: char) -> bool {
+    matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
+}
+
 /// A name as given: one plain line of at most 60 characters.
-fn clean_name(s: &str) -> Option<String> {
-    let s: String = s.chars().filter(|c| !c.is_control()).take(NAME_MAX).collect();
+pub fn clean_name(s: &str) -> Option<String> {
+    let s: String = s.chars().filter(|c| !c.is_control() && !invisible(*c)).take(NAME_MAX).collect();
     let s = s.trim().to_string();
     (!s.is_empty()).then_some(s)
 }
@@ -89,6 +96,14 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
     let keys: Vec<StoredPasskey> =
         app.store.people.lock().await.people.get(&person).map(|c| c.passkeys.clone()).unwrap_or_default();
     let only = keys.len() <= 1;
+    // Sessions from before each one kept its passkey: a removal can't tell which passkey started them.
+    let untold = app.store.sessions.lock().await.sessions.values().any(|s| s.person == person && s.passkey.is_none());
+    let untold = if untold {
+        "<p class=\"muted\">Some of your browsers signed in before Fleetlayer noted which passkey each used, so removing \
+         a passkey can't always tell which of them it signed in. Sign out everywhere ends them all.</p>"
+    } else {
+        ""
+    };
     let rows: String = keys
         .iter()
         .map(|k| {
@@ -125,7 +140,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
          <ul class=\"passkeys\">{rows}</ul>{add}<p id=\"msg\" role=\"alert\"></p>\
          <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-block btn-quiet\">Sign out everywhere</button></form>\
          <p class=\"muted\">Removing a passkey signs out the browsers it last signed in. Sign out everywhere to end every \
-         other browser too.</p>\
+         other browser too.</p>{untold}\
          <script>{PASSKEY_JS}\n{MANAGE_JS}</script>"
     );
     page(StatusCode::OK, "Your passkeys", &body)
@@ -277,8 +292,10 @@ async fn confirmed(
             }
         }
         let used = id_of(&stored.passkey);
+        // The passkey's counter must be kept, or the same assertion could be replayed against a restored file.
         if let Err(e) = app.store.save_people(&people) {
             tracing::error!("saving people.json: {e}");
+            return Err(Box::new(bad(StatusCode::INTERNAL_SERVER_ERROR, "sign-in couldn't save that: try again")));
         }
         used
     };
@@ -354,6 +371,17 @@ pub async fn add_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(b)
     };
     {
         let mut people = app.store.people.lock().await;
+        // A credential already registered here, to anyone, isn't taken again (the browser's exclude list is only a
+        // hint to it).
+        let new_id = AsRef::<[u8]>::as_ref(passkey.cred_id()).to_vec();
+        if people
+            .people
+            .values()
+            .flat_map(|c| &c.passkeys)
+            .any(|k| AsRef::<[u8]>::as_ref(k.passkey.cred_id()) == new_id)
+        {
+            return bad(StatusCode::CONFLICT, "that passkey is registered here already");
+        }
         let Some(c) = people.people.get_mut(&a.person) else { return bad(StatusCode::UNAUTHORIZED, "no account") };
         let user_id = c.user_id;
         c.passkeys.push(StoredPasskey {
@@ -390,7 +418,7 @@ pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
             Err(r) => return *r,
         };
     let Action::Remove(target) = action else { return bad(StatusCode::BAD_REQUEST, "not a removal") };
-    let name = {
+    let (name, added_at) = {
         let mut people = app.store.people.lock().await;
         let Some(c) = people.people.get_mut(&person) else { return bad(StatusCode::UNAUTHORIZED, "no account") };
         if c.passkeys.len() <= 1 {
@@ -404,14 +432,18 @@ pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
             tracing::error!("saving people.json: {e}");
             return bad(StatusCode::INTERNAL_SERVER_ERROR, "the passkey couldn't be removed");
         }
-        gone.name.unwrap_or_else(|| format!("the passkey added {}", when(gone.added_at)))
+        (gone.name.unwrap_or_else(|| format!("the passkey added {}", when(gone.added_at))), gone.added_at)
     };
     let here = app.session(&headers).await.map(|(_, v)| sha256_hex(&v));
-    let ended = match app.end_sessions_verified_by(&person, &target).await {
+    let ended = match app.end_sessions_verified_by(&person, &target, added_at).await {
         Ok(e) => e,
         Err(e) => {
             tracing::error!("ending the sessions of a removed passkey: {e:#}");
-            vec![]
+            events(&app, &headers, &person, "passkey_removed", &name).await;
+            return bad(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "the passkey is removed, but its browsers couldn't all be signed out: use Sign out everywhere",
+            );
         }
     };
     events(&app, &headers, &person, "passkey_removed", &name).await;
@@ -444,11 +476,15 @@ pub async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     else {
         return bad(StatusCode::NOT_FOUND, "no such passkey of yours");
     };
-    k.name = Some(name);
+    let before = k.name.clone().unwrap_or_else(|| format!("the passkey added {}", when(k.added_at)));
+    k.name = Some(name.clone());
     if let Err(e) = app.store.save_people(&people) {
         tracing::error!("saving people.json: {e}");
         return bad(StatusCode::INTERNAL_SERVER_ERROR, "the name couldn't be saved");
     }
+    drop(people);
+    // Told like an add: a rename is how a passkey someone slipped in would be made to look like the person's own.
+    events(&app, &headers, &person, "passkey_renamed", &format!("{before} → {name}")).await;
     Json(json!({"renamed": true})).into_response()
 }
 

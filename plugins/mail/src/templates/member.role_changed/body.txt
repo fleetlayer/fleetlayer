@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+You are now {{ role }} in your fleet, since {{ when }}, changed by {{ by }}.
+
+If you didn't expect this, ask an admin of your fleet about it.
