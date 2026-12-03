@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The Matrix plugin's bundled SQLite is patched** (sc-9075): matrix-sdk 0.20, whose SQLite store takes
+  libsqlite3-sys 0.39 (RUSTSEC-2026-0459, the bundled SQLite's CVE-2026-119375). The plugin keeps the bot's session
+  and room state in that file. CI's `cargo audit` now checks the plugin with no exception.
 - **Choose the session manager a session opens in** (sc-9129). `fleetlayer session start`, `session resume` and
   `session handoff` take `--manager <plugin>` (and the MCP tools `session_start` and `session_resume` a `manager`), so
   a machine that runs herdr and Rex opens a session in either; a resume with another manager moves a session from one

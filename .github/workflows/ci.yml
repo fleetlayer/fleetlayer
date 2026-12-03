@@ -75,8 +75,7 @@ jobs:
           cache-targets: false
       - run: cargo install cargo-audit --version 0.23.0 --locked
       - run: cargo audit
-      # One advisory waits on matrix-sdk (it pins rusqlite, which pins libsqlite3-sys 0.38): sc-9075. Any other fails.
-      - run: cargo audit --file plugins/matrix/Cargo.lock --ignore RUSTSEC-2026-0459
+      - run: cargo audit --file plugins/matrix/Cargo.lock
 
   # fleetlayer-matrix is a workspace of its own (matrix-sdk's SQLite links an older libsqlite3-sys than the main one).
   matrix:
