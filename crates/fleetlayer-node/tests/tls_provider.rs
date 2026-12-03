@@ -7,9 +7,7 @@
 #[test]
 fn rustls_finds_its_default_provider() {
     let config = std::panic::catch_unwind(|| {
-        rustls::ClientConfig::builder()
-            .with_root_certificates(rustls::RootCertStore::empty())
-            .with_no_client_auth()
+        rustls::ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth()
     });
     assert!(
         config.is_ok(),
