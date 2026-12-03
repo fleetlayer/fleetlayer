@@ -78,6 +78,40 @@ impl Demo {
             "createdAt": iso(now - 3 * 60 * 60_000)})]
     }
 
+    /// The Share pane's answers in the demo, as `GET /v1/shares?target=` and `GET /v1/shares/people?to=` give them:
+    /// the viewer may share their own sessions; api-refactor is shared with sam to read, for a few more days.
+    pub fn shares(&self, target: &str) -> (Value, Value) {
+        let now = now_ms();
+        let shares = if target == "session:d1f0@workers" {
+            json!([{"id": "sh_demo1", "to": target, "session": "api-refactor@workers",
+                "with": {"id": "p_sam", "handle": "sam", "name": "Sam Okafor"}, "by": "person:alex",
+                "at": iso(now - 26 * 60 * 60_000), "until": iso(now + 6 * 24 * 60 * 60_000), "level": "read", "agents": false}])
+        } else {
+            json!([])
+        };
+        let people = json!({"people": [{"handle": "jun", "name": "Jun Takeda"}, {"handle": "rosa", "name": "Rosa Lindqvist"},
+            {"handle": "sam", "name": "Sam Okafor"}], "teams": ["design", "everyone", "platform"]});
+        (json!({"shares": shares, "may_share": true}), people)
+    }
+
+    /// A share made in the demo: nothing is kept; a chat share with agents is refused, as the control plane refuses it.
+    pub fn share(&self, body: &Value) -> Result<Value, crate::control::Failed> {
+        if body["verb"] == "chat" && body["agents"] == true {
+            return Err(crate::control::Failed::Refused(
+                "chat shares are for people only: a chat share lets them say things in your session and approve its \
+                 prompts, so it never reaches agents. Share with agents at the read level, or chat without agents"
+                    .into(),
+            ));
+        }
+        let to = body["to"].as_str().unwrap_or_default();
+        let with = match to.strip_prefix("team:") {
+            Some(t) => json!({"team": t}),
+            None => json!({"handle": to}),
+        };
+        Ok(json!({"share": {"id": "sh_demo2", "to": body["target"], "with": with, "level": body["verb"],
+            "agents": body["agents"], "until": body["until"]}}))
+    }
+
     /// The fleet as it is at `now`: the same `now` gives the same fleet, byte for byte.
     pub fn snapshot_at(&self, now: i64) -> Snapshot {
         let min = 60_000;
@@ -727,6 +761,20 @@ mod tests {
         assert!(o.contains(r#"href="/sessions/dana-mac/6d2b""#), "{o}");
         assert!(crate::views::sessions(&s, &c, None).contains("shared by dana"));
         assert!(!crate::views::machines(&s, &c).contains("dana-mac"), "not a machine");
+    }
+
+    /// The api-refactor session's page shows its share with sam and the Share pane; a session shared with the viewer
+    /// has none.
+    #[test]
+    fn the_demo_shows_a_sessions_shares() {
+        let d = super::Demo::new();
+        let (shares, people) = d.shares("session:d1f0@workers");
+        let s = crate::share::Sharing::from_answers(&shares, Some(&people)).unwrap();
+        let o = crate::share::pane("workers", "d1f0", &s, "t", super::now_ms());
+        assert!(o.contains("Sam Okafor") && o.contains("Read · until") && o.contains("Stop sharing"), "{o}");
+        assert!(o.contains(r#"value="team:platform""#), "{o}");
+        assert!(d.share(&serde_json::json!({"verb": "chat", "agents": true})).is_err());
+        assert!(d.share(&serde_json::json!({"verb": "read", "agents": true, "to": "team:design"})).is_ok());
     }
 
     #[test]

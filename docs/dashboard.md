@@ -216,6 +216,15 @@ figures from an earlier month, and marks a figure not read for twice its interva
   in with a passkey. The dashboard keeps nothing of a conversation, and the page is sent with `Cache-Control:
   no-store`. Its handoffs are read the same way: only those with an end the person may read, the other end left
   blank, never a note.
+- **Share** on a session's page shares it with a person or a team, to read or to chat, for an hour, a day, a week or
+  until stopped, and lists its current shares, each with **Stop sharing** ([Share a
+  session](guides/working-with-your-team.md#share-a-session)). It shows only when the control plane says the
+  signed-in person may share that session (`GET /v1/shares?target=` as them answers `may_share`), so never on a
+  session shared with them, and never for the login key's holder. Every share and every stop goes through the
+  control plane as the person (`POST /v1/shares` and `POST /v1/shares/<id>/end` with the delegate token and their
+  `Fleetlayer-Person`), which decides it, records it as theirs and tells whom it's shared with; a refusal shows on the
+  page as the control plane words it. It's a plain form with the dashboard's form token, so it works without
+  JavaScript.
 - A node's **shared tools** show only to those who see the node. **Pending requests, role windows and approver keys**
   are read as the signed-in person: the tenant's admins see them all and decide them; anyone else sees their own
   (requests from the agents and machines they may read, the roles whose `asked_by` names them, their own approving
@@ -242,6 +251,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/fleet` | Nodes (linked or not, version, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page. |
+| `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |
 | `GET /v1/approvals` | Requests waiting for a person. |

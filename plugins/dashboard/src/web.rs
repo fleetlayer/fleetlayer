@@ -228,6 +228,37 @@ impl App {
         Arc::new(mine)
     }
 
+    /// The Share pane's data for session `x`, when this viewer may share it: asked of the control plane as the person
+    /// (`GET /v1/shares?target=` says `may_share`; `GET /v1/shares/people?to=` whom it may go to). None for a session
+    /// shared with them, for the login key's holder, without a delegate token, or when the control plane refuses or
+    /// can't answer: no Share button then.
+    pub async fn sharing(&self, v: &Viewer, x: &crate::model::Session) -> Option<crate::share::Sharing> {
+        if x.shared_by.is_some() {
+            return None;
+        }
+        let target = crate::share::target(&x.node, &x.session_id);
+        match &self.source {
+            Source::Demo(d) => {
+                let (shares, people) = d.shares(&target);
+                crate::share::Sharing::from_answers(&shares, Some(&people))
+            }
+            Source::Control(c) => {
+                let person = self.acting_as(v)?;
+                let t = enc(&target);
+                let shares = match c.get_for(&format!("/v1/shares?target={t}"), Some(person)).await {
+                    Ok(s) => s,
+                    Err(Failed::Refused(_) | Failed::Missing(_)) => return None,
+                    Err(e) => {
+                        tracing::warn!(who = %v.label(), "reading a session's shares: {e}");
+                        return None;
+                    }
+                };
+                let people = c.get_for(&format!("/v1/shares/people?to={t}"), Some(person)).await.ok();
+                crate::share::Sharing::from_answers(&shares, people.as_ref())
+            }
+        }
+    }
+
     /// The sign-in service's passkey page for approval `id`, coming back to the confirm page here.
     fn stepup_url(&self, v: &Viewer, id: &str) -> Option<String> {
         let (issuer, base, person) = (self.issuer.as_deref()?, self.base_url.as_deref()?, v.person.as_ref()?);
@@ -283,6 +314,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/links/{name}/remove", post(link_remove))
         .route("/sessions", get(page_sessions))
         .route("/sessions/{node}/{session}", get(page_session))
+        .route("/_/sessions/{node}/{session}/share", post(session_share))
+        .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/_/search", post(search))
         .route("/events", get(page_events))
         .route("/access", get(page_access))
@@ -739,6 +772,12 @@ async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -
 struct SessionQuery {
     /// The page of the conversation before this offset (an earlier page's `offset`).
     before: Option<u64>,
+    /// The Share pane open.
+    share: Option<String>,
+    /// What a share or Stop sharing did.
+    msg: Option<String>,
+    /// Why a share or Stop sharing didn't go through.
+    err: Option<String>,
 }
 
 fn enc(s: &str) -> String {
@@ -795,12 +834,146 @@ async fn page_session(
         .filter(|h| h["fromSessionId"].as_str() == Some(id.as_str()) || h["toSessionId"].as_str() == Some(id.as_str()))
         .collect();
     let powers = app.powers(&v).await;
+    let now = views::now_ms();
+    // Before the context below, which can't be held over an await.
+    let sharing = match app.sharing(&v, x).await {
+        Some(mut s) => {
+            s.note = match (&q.msg, &q.err) {
+                (_, Some(e)) => Some((false, e.clone())),
+                (Some(m), None) => Some((true, m.clone())),
+                _ => None,
+            };
+            s.open = q.share.is_some() || q.err.is_some();
+            crate::share::pane(&node, &id, &s, &v.csrf, now)
+        }
+        None => String::new(),
+    };
     let stepup = |_: &str| None;
-    let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: &here };
-    let main = views::session_page(x, &c, transcript.as_ref().map_err(String::as_str), &handoffs, q.before);
+    let c = Ctx { can_act: powers.act, csrf: &v.csrf, now, stepup: &stepup, here: &here };
+    let main = views::session_page(x, &c, transcript.as_ref().map_err(String::as_str), &handoffs, q.before, &sharing);
     let mut r = Html(shell(Page::Sessions, &v, &app, "", &main)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r
+}
+
+// ------------------------------------------------------------------ sharing a session (sc-9063)
+
+/// Back to a session's page, its Share pane open, saying what happened (`msg`) or why not (`err`).
+fn back_to_session(node: &str, id: &str, done: Result<String, String>) -> Response {
+    let (k, m) = match &done {
+        Ok(m) => ("msg", m),
+        Err(e) => ("err", e),
+    };
+    Redirect::to(&format!("/sessions/{}/{}?share=1&{k}={}#share", enc(node), enc(id), enc(m))).into_response()
+}
+
+/// The person a share is made as: the signed-in person, through the delegate token, from a form that's theirs, for a
+/// session in their view of the fleet. Chat shares are made only by a person, so never the login key or the
+/// dashboard's own rights. The control plane decides whether they may share it.
+#[allow(clippy::result_large_err)]
+async fn sharer(
+    app: &App,
+    headers: &HeaderMap,
+    csrf: &str,
+    node: &str,
+    id: &str,
+) -> Result<(Viewer, Option<String>), Response> {
+    let here = format!("/sessions/{}/{}", enc(node), enc(id));
+    let v = viewer(app, headers, &here).await?;
+    if !auth_eq(&v.csrf, csrf) {
+        return Err(simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        ));
+    }
+    let snap = app.snapshot(&v).await;
+    if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
+        return Err(simple(
+            StatusCode::NOT_FOUND,
+            "Not here",
+            r#"<p><a href="/sessions">Back to the sessions</a></p>"#,
+        ));
+    }
+    let person = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => None,
+        (Source::Control(_), Some(p)) => Some(p.to_string()),
+        (Source::Control(_), None) if v.person.is_none() => {
+            return Err(back_to_session(
+                node,
+                id,
+                Err("A session is shared by a person: sign in with your passkey rather than the login key.".into()),
+            ));
+        }
+        (Source::Control(_), None) => {
+            return Err(back_to_session(
+                node,
+                id,
+                Err("Sharing needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
+            ));
+        }
+    };
+    Ok((v, person))
+}
+
+/// `POST /_/sessions/<node>/<session ID>/share`: share the session with a person or a team, to read or to chat, as
+/// the signed-in person (`POST /v1/shares` with their Fleetlayer-Person). The control plane decides, records it as
+/// theirs and tells the grantee; its refusal is shown as it words it.
+async fn session_share(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<crate::share::ShareForm>,
+) -> Response {
+    let (v, person) = match sharer(&app, &headers, &f.csrf, &node, &id).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let body = match crate::share::body(&node, &id, &f, views::now_ms()) {
+        Ok(b) => b,
+        Err(e) => return back_to_session(&node, &id, Err(e)),
+    };
+    let done = match &app.source {
+        Source::Demo(d) => d.share(&body),
+        Source::Control(c) => c.post_for("/v1/shares", &body, person.as_deref()).await,
+    };
+    app.cache.forget().await;
+    match done {
+        Ok(answer) => {
+            tracing::info!(who = %v.label(), session = %format!("{id}@{node}"), to = %f.to, verb = %body["verb"], "shared a session from the dashboard");
+            back_to_session(&node, &id, Ok(crate::share::done_words(&answer)))
+        }
+        Err(e) => back_to_session(&node, &id, Err(failed_words(&e))),
+    }
+}
+
+/// `POST /_/sessions/<node>/<session ID>/shares/<share ID>/end`: Stop sharing, as the signed-in person
+/// (`POST /v1/shares/<id>/end`).
+async fn session_share_end(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id, share)): UrlPath<(String, String, String)>,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let (v, person) = match sharer(&app, &headers, &f.csrf, &node, &id).await {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+    let done = match &app.source {
+        Source::Demo(_) => Ok(Value::Null),
+        Source::Control(c) => {
+            let path = format!("/v1/shares/{}/end", crate::share::path_segment(&share));
+            c.post_for(&path, &serde_json::json!({}), person.as_deref()).await
+        }
+    };
+    app.cache.forget().await;
+    match done {
+        Ok(_) => {
+            tracing::info!(who = %v.label(), share = %share, "stopped sharing a session from the dashboard");
+            back_to_session(&node, &id, Ok("Stopped sharing: they can't see it through that share any more.".into()))
+        }
+        Err(e) => back_to_session(&node, &id, Err(failed_words(&e))),
+    }
 }
 
 async fn not_found(State(app): St, headers: HeaderMap) -> Response {
@@ -1543,6 +1716,123 @@ mod tests {
         assert!(page.contains(r#"href="/sessions/laptop/s1""#), "{page}");
     }
 
+    /// The Share pane (sc-9063): only for a session the person may share (the control plane's may_share, asked as
+    /// them); the form posts the share as the signed-in person, a refusal is shown as the control plane words it,
+    /// Stop sharing ends a share as them, and a form without its token does nothing.
+    #[tokio::test]
+    async fn a_person_shares_their_session_from_its_page() {
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
+        assert!(seen.lock().unwrap().contains(&("shares session:s1@laptop".into(), Some("p_sam".into()))), "as Sam");
+        assert!(page.contains(r#"<details class="share-pane" id="share">"#), "{page}");
+        assert!(page.contains("Kim Ito") && page.contains("their agents too") && page.contains("until you stop it"));
+        assert!(page.contains(r#"action="/_/sessions/laptop/s1/share""#) && page.contains(r#"value="team:qa""#));
+        assert!(page.contains(r#"action="/_/sessions/laptop/s1/shares/sh_1/end""#), "{page}");
+
+        let r = post_form(
+            &app,
+            "/_/sessions/laptop/s1/share",
+            &sam,
+            format!("csrf={csrf}&to=kim&verb=read&agents=1&for=week&why=pairing"),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.starts_with("/sessions/laptop/s1?share=1&msg=Shared+with+kim+to+read."), "{to}");
+        let posted = seen.lock().unwrap().iter().find(|(w, _)| w.starts_with("share {")).cloned().unwrap();
+        assert_eq!(posted.1.as_deref(), Some("p_sam"), "as the signed-in person");
+        let body: serde_json::Value = serde_json::from_str(posted.0.strip_prefix("share ").unwrap()).unwrap();
+        assert_eq!(
+            (&body["target"], &body["to"], &body["verb"], &body["agents"], &body["why"]),
+            (
+                &serde_json::json!("session:s1@laptop"),
+                &serde_json::json!("kim"),
+                &serde_json::json!("read"),
+                &serde_json::json!(true),
+                &serde_json::json!("pairing")
+            )
+        );
+        let until: jiff::Timestamp = body["until"].as_str().unwrap().parse().unwrap();
+        let left = until.as_millisecond() - views::now_ms();
+        assert!((7 * 86_400_000 - 60_000..=7 * 86_400_000).contains(&left), "a week from when it was made: {until}");
+        let page = get_page(&app, to.trim_end_matches("#share"), &sam).await;
+        assert!(page.contains("Shared with kim to read.") && page.contains(" open>"), "{page}");
+
+        // A refusal is shown as the control plane words it, the pane open.
+        let r =
+            post_form(&app, "/_/sessions/laptop/s1/share", &sam, format!("csrf={csrf}&to=nobody&verb=chat&for=hour"))
+                .await;
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.contains("&err="), "{to}");
+        let page = get_page(&app, to.trim_end_matches("#share"), &sam).await;
+        assert!(
+            page.contains("The control plane refused: nobody here is called nobody.")
+                && page.contains(r#"role="alert""#),
+            "{page}"
+        );
+
+        // Stop sharing, as Sam.
+        let r = post_form(&app, "/_/sessions/laptop/s1/shares/sh_1/end", &sam, format!("csrf={csrf}")).await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("msg=Stopped+sharing"));
+        assert!(seen.lock().unwrap().contains(&("end sh_1".into(), Some("p_sam".into()))));
+
+        // Without the form's token: nothing reaches the control plane.
+        let before = seen.lock().unwrap().len();
+        for (path, form) in [
+            ("/_/sessions/laptop/s1/share", "csrf=wrong&to=kim&verb=read&for=day"),
+            ("/_/sessions/laptop/s1/shares/sh_1/end", "csrf=wrong"),
+        ] {
+            let r = post_form(&app, path, &sam, form.into()).await;
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{path}");
+        }
+        // Nor for a session outside their view.
+        let r = post_form(&app, "/_/sessions/billing/s2/share", &sam, format!("csrf={csrf}&to=kim&verb=read&for=day"))
+            .await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(seen.lock().unwrap().len(), before);
+    }
+
+    /// Someone who may not share a session (the control plane says may_share false) sees no Share button.
+    #[tokio::test]
+    async fn a_session_they_may_not_share_has_no_share_button() {
+        let (app, _, _, _) = signed_in_person("delegate").await;
+        let kim = fleetlayer_oidc::Person {
+            sub: "p_kim".into(),
+            tenant: "home".into(),
+            handle: Some("kim".into()),
+            name: None,
+            sid: None,
+        };
+        let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
+        let page = get_page(&app, "/sessions/billing/s2", &kim).await;
+        assert!(
+            page.contains("invoices-tab@billing") && !page.contains("share-pane") && !page.contains("/share\""),
+            "{page}"
+        );
+        // Nor the login key's holder, who isn't a person.
+        let (app, cookie, _, _) = keyed_control("delegate", None).await;
+        let page = get_page(&app, "/sessions/laptop/s1", &cookie).await;
+        assert!(!page.contains("share-pane"), "{page}");
+    }
+
+    /// The demo's session page lists its share with sam and offers the pane; a share there goes nowhere.
+    #[tokio::test]
+    async fn the_demo_session_page_shows_its_shares() {
+        let app = demo();
+        let (_, _, body) = get(&app, "/sessions/workers/d1f0", None).await;
+        assert!(body.contains("Sam Okafor") && body.contains("Stop sharing"), "{body}");
+        let (_, _, body) = get(&app, "/sessions/workers/d1f0?share=1", None).await;
+        assert!(body.contains(r#"<details class="share-pane" id="share" open>"#), "{body}");
+        let (_, _, body) = get(&app, "/sessions/dana-mac/6d2b", None).await;
+        assert!(!body.contains("share-pane"), "shared with the viewer: not theirs to share");
+        let r =
+            post_form(&app, "/_/sessions/workers/d1f0/share", "", "csrf=demo&to=team:design&verb=read&for=day".into())
+                .await;
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.contains("msg=Shared+with+team+design+to+read."), "{to}");
+    }
+
     /// The login key's holder isn't a person the policy can judge: a session's page shows no conversation and asks
     /// for a passkey sign-in, and reads nothing with the dashboard's own token.
     #[tokio::test]
@@ -1834,6 +2124,59 @@ mod tests {
                     move |UrlPath(action): UrlPath<String>, h: HeaderMap| async move {
                         s3.lock().unwrap().push((format!("people {action}"), person(&h)));
                         axum::Json(serde_json::json!({"code": "c0de"}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/shares",
+                get({
+                    let s5 = seen.clone();
+                    move |h: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                        // As the real one: Sam may share his own session s1; anyone else hears may_share false.
+                        let target = q.get("target").cloned().unwrap_or_default();
+                        s5.lock().unwrap().push((format!("shares {target}"), person(&h)));
+                        let mine = person(&h).as_deref() == Some("p_sam") && target == "session:s1@laptop";
+                        let shares = if mine {
+                            serde_json::json!([{"id": "sh_1", "to": target, "with": {"id": "p_kim", "handle": "kim", "name": "Kim Ito"},
+                                "by": "person:sam", "level": "read", "agents": true, "until": null}])
+                        } else {
+                            serde_json::json!([])
+                        };
+                        axum::Json(serde_json::json!({"shares": shares, "may_share": mine}))
+                    }
+                })
+                .post({
+                    let s6 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        s6.lock().unwrap().push((format!("share {b}"), person(&h)));
+                        if person(&h).is_none() {
+                            return (StatusCode::FORBIDDEN, "a session is shared by a person").into_response();
+                        }
+                        if b["to"] == "nobody" {
+                            return (StatusCode::FORBIDDEN, "nobody here is called nobody").into_response();
+                        }
+                        axum::Json(serde_json::json!({"share": {"id": "sh_2", "to": b["target"], "with": {"handle": b["to"]},
+                            "level": b["verb"], "agents": b["agents"]}})).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/shares/people",
+                get(move |h: HeaderMap| async move {
+                    let people = match person(&h).as_deref() {
+                        Some("p_sam") => serde_json::json!([{"handle": "kim", "name": "Kim Ito"}]),
+                        _ => serde_json::json!([]),
+                    };
+                    axum::Json(serde_json::json!({"people": people, "teams": ["qa"]}))
+                }),
+            )
+            .route(
+                "/v1/shares/{id}/end",
+                post({
+                    let s7 = seen.clone();
+                    move |UrlPath(id): UrlPath<String>, h: HeaderMap| async move {
+                        s7.lock().unwrap().push((format!("end {id}"), person(&h)));
+                        axum::Json(serde_json::json!({"ended": true}))
                     }
                 }),
             )

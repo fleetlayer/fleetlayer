@@ -1784,10 +1784,27 @@ pub struct PeopleQuery {
 
 /// `GET /v1/shares/people?to=page:<space>/<folder>`: whom the person may open that page to (the tenant's people who
 /// sign in, but them), for the Share pane's suggestions. Empty unless they may share it.
+///
+/// `?to=session:<id>@<node>` (or `<tab>@<node>`): whom they may share that session with, for the dashboard's Share
+/// pane: the same people, and the tenant's `teams` by name. Empty, the same whether or not it exists, unless they may
+/// share it.
 pub async fn get_people(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<PeopleQuery>) -> ApiResult {
-    let (tenant, who, person) = acting(&app, &headers, "lists people to share with", &q.to, false).await?;
-    if !is_page(&q.to) || !may_share(&app, &tenant, &who, &q.to).await {
-        return Ok(Json(json!({"people": []})));
+    let session = !q.to.starts_with("page:");
+    let (tenant, who, person) = acting(&app, &headers, "lists people to share with", &q.to, session).await?;
+    let nobody = if session { json!({"people": [], "teams": []}) } else { json!({"people": []}) };
+    let target = if !session {
+        q.to.clone()
+    } else {
+        if screen(&app, &tenant, &who, &q.to).await.is_err() {
+            return Ok(Json(nobody));
+        }
+        match resolve_session(&app, &tenant, &q.to).await {
+            Ok(t) => t,
+            Err(_) => return Ok(Json(nobody)),
+        }
+    };
+    if !shareable(&target) || !may_share(&app, &tenant, &who, &target).await {
+        return Ok(Json(nobody));
     }
     let fleet = tenant_of(&app, &tenant).await?;
     let t = fleet.tenant(&tenant).expect("checked");
@@ -1802,6 +1819,10 @@ pub async fn get_people(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
             json!({"handle": h, "name": name})
         })
         .collect();
+    if session {
+        let teams: Vec<&String> = t.teams.keys().collect();
+        return Ok(Json(json!({"people": people, "teams": teams})));
+    }
     Ok(Json(json!({"people": people})))
 }
 
@@ -2796,6 +2817,31 @@ mod tests {
         }
         assert_eq!(answers[0], answers[1], "the same refusal whether or not it exists");
         assert_eq!(answers[0].0, StatusCode::FORBIDDEN);
+    }
+
+    /// The dashboard's Share pane asks whom a session may be shared with, as the person (a delegate token): its owner
+    /// hears the tenant's other people and its teams; anyone else hears nobody, whether or not the session exists.
+    #[tokio::test]
+    async fn whom_a_session_may_be_shared_with() {
+        let p = plane().await;
+        let app = Arc::new(p.app);
+        let lee = app.authz.fleet(&app.db).await.unwrap().tenant("default").unwrap().people["lee"].id.clone();
+        let delegate = crate::db::add_token(&app.db, "default", "dashboard", "delegate").await.unwrap();
+        let ask = |person: String, to: &str| {
+            let mut h = HeaderMap::new();
+            h.insert("authorization", format!("Bearer {delegate}").parse().unwrap());
+            h.insert(crate::api::PERSON_HEADER, person.parse().unwrap());
+            get_people(State(app.clone()), h, Query(PeopleQuery { to: to.into() }))
+        };
+        let got = ask(p.sam.clone(), "session:s1@laptop").await.unwrap().0;
+        let handles: Vec<&str> =
+            got["people"].as_array().unwrap().iter().filter_map(|x| x["handle"].as_str()).collect();
+        assert_eq!(handles, ["dana", "lee"], "{got}");
+        assert_eq!(got["teams"], json!(["everyone", "qa"]), "the built-in team too");
+        for to in ["session:s1@laptop", "review@laptop", "nope@laptop"] {
+            let none = ask(lee.clone(), to).await.unwrap().0;
+            assert_eq!(none, json!({"people": [], "teams": []}), "{to}");
+        }
     }
 
     /// Chat shares come from people only: an agent's (or anything claiming its tab) is refused with a line naming the

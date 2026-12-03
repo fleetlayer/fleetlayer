@@ -437,3 +437,30 @@ select.input { appearance: auto; }
 .item details > summary .item-head { display: inline-flex; width: calc(100% - 1.5rem); }
 .item-notice { margin: 0; font-size: var(--text-sm); color: var(--color-ink-3); font-style: italic; display: flex; gap: var(--space-2xs); }
 .item-notice time { margin-left: auto; font-style: normal; font-size: var(--text-xs); }
+
+/* The Share pane (share.rs): the current shares as rows, the form behind a Share button that works without script. */
+.sharing { margin-bottom: var(--space-lg); }
+.sharing .list { margin-bottom: var(--space-sm); }
+.sharing .row-title .row-meta { margin-left: 0.25rem; font-weight: 400; }
+.share-none { margin: 0 0 var(--space-sm); }
+.share-pane > summary { list-style: none; width: fit-content; }
+.share-pane > summary::-webkit-details-marker { display: none; }
+.share-pane[open] > summary { background: var(--color-surface-2); }
+.share-form {
+  display: grid; gap: var(--space-sm); max-width: 36rem; margin-top: var(--space-sm); padding: var(--space-md);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card);
+}
+.share-form > .field { max-width: none; }
+.choices { display: grid; gap: var(--space-2xs); margin: 0; padding: 0; border: 0; min-width: 0; }
+.choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2xs); align-items: start; cursor: pointer; }
+.choice input { margin-top: 0.3rem; accent-color: var(--color-accent); }
+.choice-title { display: block; font-size: var(--text-sm); font-weight: 550; color: var(--color-ink); }
+.choice .sub, .share-form .label .sub { display: block; font-size: var(--text-sm); font-weight: 400; color: var(--color-ink-3); line-height: 1.45; }
+.share-form .label .sub { display: inline; }
+/* Agents read only: with Chat chosen, the box fades (the control plane refuses chat with agents). */
+.share-form:has(input[name="verb"][value="chat"]:checked) .choice-agents { opacity: 0.5; }
+.share-actions { display: flex; justify-content: flex-end; }
+@media (max-width: 40rem) {
+  .share-form { padding: var(--space-sm); }
+  .share-actions .btn { width: 100%; }
+}

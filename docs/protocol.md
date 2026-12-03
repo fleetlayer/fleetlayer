@@ -677,7 +677,10 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   makes one, never `link/share`) and `agents`
   (read only: the grantee's agents too; refused with `chat`). `GET /v1/shares?target=…` lists a session's shares, and
   `?with=me` includes the sessions shared with them and their teams. A session share also shows `session` (its
-  `<tab>@<node>` now), `level` and `agents`, and `with: {team}` for a team.
+  `<tab>@<node>` now), `level` and `agents`, and `with: {team}` for a team. `GET /v1/shares/people?to=session:<id>@<node>`
+  (or `<tab>@<node>`) → `{people, teams}`: whom they may share it with (the tenant's people who sign in, but them, and
+  its teams by name), the dashboard's Share pane's choices; empty, the same whether or not it exists, unless they may
+  share it.
 - `POST /v1/mentions` `{to: [handles], where: "page:<space>/<folder>", text, link?, from?}` → `{results: [{handle,
   told, name?, reason?, shareOffer?, note?}]}`: tells each person they were mentioned there, as a person (a device, or
   the `speak` token naming them), or with `from: "<tab>@<node>"` and the `speak` token alone, the pages service

@@ -99,7 +99,7 @@ pub fn ago(ms: i64, now: i64) -> String {
 }
 
 /// "in 38 min", "in 2 h 5 min".
-fn until(ms: i64, now: i64) -> String {
+pub fn until(ms: i64, now: i64) -> String {
     let s = (ms - now).max(0) / 1000;
     match s {
         0..=59 => "in under a minute".into(),
@@ -1191,6 +1191,7 @@ pub fn session_page(
     transcript: Result<&serde_json::Value, &str>,
     handoffs: &[serde_json::Value],
     before: Option<u64>,
+    sharing: &str,
 ) -> String {
     let mut o = String::new();
     let _ = write!(
@@ -1227,6 +1228,8 @@ pub fn session_page(
         esc(&x.node)
     );
     o.push_str(&facts);
+    // The Share pane (`share::pane`), for a session the viewer may share.
+    o.push_str(sharing);
 
     if !handoffs.is_empty() {
         let _ = write!(

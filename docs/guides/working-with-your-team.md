@@ -69,7 +69,14 @@ team, [share a link](pages.md) instead.
 ## Share a session
 
 Your sessions are private: on a plane with several people, nobody else sees them, not even their names. To let a
-teammate follow one, share it:
+teammate follow one, share it.
+
+**From the dashboard:** open the session's page and press **Share**. Choose a person or a team, **Read** or **Chat**,
+whether their agents may read it too (Read only), how long (an hour, a day, a week, or until you stop it), and say why
+if you like. The page lists whom it's shared with, each with **Stop sharing**. The button shows only on sessions you
+may share, and the control plane decides and records each share as yours.
+
+**From the command line:**
 
 ```sh
 fleetlayer session share review --with dana --why "so Dana can follow the migration"
@@ -90,7 +97,8 @@ fleetlayer session share review --with team:qa --for 7d --why "the QA team watch
   never reaches agents.
 - **It stays with that session**, by its ID: renaming or resuming it keeps the share, and a new session in the same tab
   starts private again. It never lets them start, close, interrupt or type commands in it, or share it on.
-- `fleetlayer session shares` lists what you've shared, `fleetlayer session unshare review --with dana` stops one. A
+- `fleetlayer session shares` lists what you've shared, `fleetlayer session unshare review --with dana` stops one
+  (or **Stop sharing** on the session's page in the dashboard). A
   share also ends when its time runs out or as soon as you may no longer share the session (or, for chat, answer in
   it yourself); a `deny` rule about them always wins.
 

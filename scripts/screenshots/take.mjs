@@ -15,6 +15,8 @@ const pages = [
   ["overview", "/"],
   ["sessions", "/sessions"],
   ["session", "/sessions/workers/d1f0"],
+  // The same page with its Share pane open (sc-9063).
+  ["session-share", "/sessions/workers/d1f0?share=1"],
   ["machines", "/machines"],
   ["events", "/events"],
   ["access", "/access"],

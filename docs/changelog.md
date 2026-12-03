@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Share a session from the dashboard** (sc-9063). A session's page has a **Share** button for the sessions you may
+  share: a person or a team, Read or Chat, their agents too (Read only), how long, and why; and the list of its
+  current shares, each with **Stop sharing**. It shares as you, through the control plane, and shows a refusal as
+  the control plane words it. `GET /v1/shares/people?to=` also answers for a session, with the tenant's teams.
 - **A session shared with you shows even when its machine is private** (sc-9065). `GET /v1/fleet` lists it with
   `sharedBy` (who shared it), and its node by name only (`{name, shared: true}`): nothing else about the node. The
   dashboard shows it under **Shared with you** on the overview, with "shared by" on the sessions and session pages,
