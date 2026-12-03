@@ -244,7 +244,10 @@ anything, since the outer layer still needs the node's own X25519 key.
 - **What came before stays as it was.** Copies sealed before this, with the X25519 layer alone, open if X25519 falls.
   Rotate the long-lived secrets that crossed before (Claude setup tokens, Codex tokens, 1Password items, cookies).
 
-Not covered yet: the peer link between connected fleets and TLS key exchange (both planned next), and signatures
+TLS on rustls (a node's link to the control plane and the clients built on it) offers the hybrid X25519MLKEM768 key
+exchange first, and a test fails if that changes; what a server accepts is its own (a reverse proxy in front of the
+control plane may still choose X25519 alone). Not covered yet: the peer link between connected fleets (planned next),
+the other TLS stacks in the fleet, and signatures
 (Ed25519 plane keys, node signatures, WebAuthn). After an elliptic-curve break, forged signatures could take over key
 pins, so post-quantum signatures are planned too.
 

@@ -14,3 +14,16 @@ fn rustls_finds_its_default_provider() {
         "rustls has no default crypto provider: some dependency turns on both its `ring` and `aws-lc-rs` features"
     );
 }
+
+/// The node's TLS (its link to the control plane, and every client built on rustls's default provider) offers the
+/// hybrid post-quantum key exchange first, so a recording of the traffic can't be opened by breaking X25519 alone
+/// (sc-9054). rustls with aws-lc-rs offers X25519MLKEM768 by default; this fails if a dependency or a setting changes
+/// that.
+#[test]
+fn tls_offers_the_post_quantum_key_exchange_first() {
+    let config =
+        rustls::ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth();
+    let groups: Vec<rustls::NamedGroup> = config.crypto_provider().kx_groups.iter().map(|g| g.name()).collect();
+    assert_eq!(groups.first(), Some(&rustls::NamedGroup::X25519MLKEM768), "offered first: {groups:?}");
+    assert!(groups.contains(&rustls::NamedGroup::X25519), "X25519 alone stays for servers without it: {groups:?}");
+}
