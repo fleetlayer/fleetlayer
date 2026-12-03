@@ -602,6 +602,10 @@ impl<D: Deps> Coordinator<D> {
             return;
         }
         st.health.insert(id.to_string(), health.clone());
+        // Working again: what said it had stopped goes from every session's screen.
+        if matches!(health, Health::Ok { .. }) {
+            st.notices.retain(|n| n.account_id.as_deref() != Some(id));
+        }
         if let (Health::LoginNeeded { why }, Some(Health::Ok { .. })) = (&health, &before) {
             let name = label(st.find(id));
             let text = if self.is_borrowed() {
@@ -1227,7 +1231,10 @@ impl<D: Deps> Coordinator<D> {
         let Some(id) = Self::id_of_uuid(&st, account_uuid) else {
             return;
         };
-        let health = if ok {
+        // A hub from before it told usage limits apart still sends them as failures: out of usage isn't a sign-in
+        // that stopped working (the usage readings say it, and the rotator moves sessions off).
+        let limited = !ok && why.is_some_and(crate::health::usage_limit);
+        let health = if ok || limited {
             Health::Ok { refresh_expires_at: None }
         } else {
             Health::login_needed(format!("token check failed: {}", why.unwrap_or("no reason given")))

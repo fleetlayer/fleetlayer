@@ -264,25 +264,50 @@ pub async fn round(
             r.problem = outcome.error;
             break;
         }
+        // Out of usage (a weekly or 5-hour limit, no credits left) means the token works: the usage readings show the
+        // rest, and the rotator moves sessions off. Only a refused sign-in is a failed check.
+        let limited = !outcome.ok && outcome.error.as_deref().is_some_and(usage_limit);
         if outcome.ok {
             tracing::info!(account = %m.email, "token check passed");
+        } else if limited {
+            tracing::info!(account = %m.email, error = ?outcome.error, "token check passed: the account is out of usage");
         } else {
             tracing::warn!(account = %m.email, error = ?outcome.error, "token check failed");
         }
-        r.checked.push((m.account_uuid.clone(), outcome.ok, outcome.error.clone()));
+        let ok = outcome.ok || limited;
+        r.checked.push((m.account_uuid.clone(), ok, if ok { None } else { outcome.error.clone() }));
         r.readings.push(reading(m, &outcome, &version, now));
-        history.insert(
-            m.slot.clone(),
-            Last { at_ms: now.as_millisecond(), version: version.clone(), fingerprint, ok: outcome.ok },
-        );
+        history.insert(m.slot.clone(), Last { at_ms: now.as_millisecond(), version: version.clone(), fingerprint, ok });
     }
     history.retain(|slot, _| managed.iter().any(|m| &m.slot == slot));
     r
 }
 
+/// Claude Code's answer says the account is out of usage, not that its sign-in is refused: "You've hit your weekly
+/// limit · resets 4pm (Pacific/Auckland) · out of usage credits", a 5-hour limit, or no credits left.
+pub fn usage_limit(why: &str) -> bool {
+    let w = why.to_ascii_lowercase();
+    ["hit your weekly limit", "hit your limit", "hour limit", "usage limit", "out of usage credits", "out of credits"]
+        .iter()
+        .any(|p| w.contains(p))
+        && !["401", "invalid", "revoked", "expired", "not logged in"].iter().any(|p| w.contains(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Out of usage isn't a broken sign-in (3 Dec 2026: every session on every machine said account 2 "stopped
+    /// working" while it was only at 100% of its week).
+    #[test]
+    fn a_usage_limit_is_not_a_failed_sign_in() {
+        assert!(usage_limit("You've hit your weekly limit · resets 4pm (Pacific/Auckland) · out of usage credits"));
+        assert!(usage_limit("You've hit your 5-hour limit · resets 9pm"));
+        assert!(usage_limit("Claude AI usage limit reached|1764750000"));
+        assert!(!usage_limit("401 OAuth access token is invalid"));
+        assert!(!usage_limit("OAuth token has expired"));
+        assert!(!usage_limit("Not logged in · Please run /login"));
+    }
 
     fn last(at_ms: i64, ok: bool) -> Last {
         Last { at_ms, version: "2.1.332".into(), fingerprint: "f".into(), ok }

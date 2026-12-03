@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An account at its usage limit no longer warns in every session.** Claude Code's "You've hit your weekly limit ·
+  … · out of usage credits" from the token check counts as a working sign-in: the usage views show the limit and the
+  rotator moves sessions off, as designed. A refused sign-in (401, revoked, expired) still warns as before, and a
+  warning goes from every screen once the account works again.
 - **A tool keeper that starts after the node is taken up when it answers.** The node looked once at its start and
   reported the keeper missing for good if it wasn't listening yet (a first install); it now looks every 30 seconds,
   clears the problem as soon as the keeper answers, and takes back what it kept.

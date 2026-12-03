@@ -1209,8 +1209,26 @@ async fn a_rejected_token_needs_a_new_one_until_a_response_or_a_check_shows_it_w
     assert_eq!(account(&c, "2").health, Health::Ok { refresh_expires_at: None });
     c.token_checked("uuid-3", false, Some("401 OAuth access token is invalid"));
     assert!(matches!(account(&c, "3").health, Health::LoginNeeded { ref why } if why.contains("401")));
+    assert!(
+        c.state().notices.iter().any(|n| n.account_id.as_deref() == Some("3") && n.text.contains("stopped working")),
+        "a refused sign-in still warns in sessions"
+    );
     c.token_checked("uuid-3", true, None);
     assert_eq!(account(&c, "3").health, Health::Ok { refresh_expires_at: None });
+    assert!(
+        !c.state().notices.iter().any(|n| n.account_id.as_deref() == Some("3")),
+        "working again: its notice is gone from every screen"
+    );
+    // Out of usage (3 Dec 2026, every session on every machine warned): not a sign-in that stopped working, and no
+    // notice. The usage readings say it, and the rotator moves sessions off.
+    let before = c.state().notices.len();
+    c.token_checked(
+        "uuid-3",
+        false,
+        Some("You've hit your weekly limit · resets 4pm (Pacific/Auckland) · out of usage credits"),
+    );
+    assert_eq!(account(&c, "3").health, Health::Ok { refresh_expires_at: None });
+    assert_eq!(c.state().notices.len(), before, "no notice for usage");
 }
 
 #[tokio::test]
