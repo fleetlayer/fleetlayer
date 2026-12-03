@@ -3,7 +3,8 @@
 //! docs (https://www.superlogical.com/rex/docs/reference/api) and in what `rex api describe` prints.
 //!
 //! Rex's model: a server holds sessions, a session holds windows, a window holds blocks, and a terminal is one kind
-//! of block. Fleetlayer's session is one agent running in one terminal block.
+//! of block. Fleetlayer's session is one agent running in one terminal block. Rex's apps show a session as a heading
+//! over its windows, the tabs, so a Rex session is a workspace (as herdr's are) and a window is a tab.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -91,9 +92,10 @@ impl Rex {
                 Err(Failure::NotHere(_)) => continue,
                 Err(e) => return Err(e),
             };
-            let terminals: Vec<&ViewBlock> = view.blocks().filter(|b| b.creator_name == TERMINAL).collect();
+            let terminals: Vec<(&Window, &ViewBlock)> =
+                view.blocks().filter(|(_, b)| b.creator_name == TERMINAL).collect();
             let mut found = vec![];
-            for b in &terminals {
+            for (w, b) in &terminals {
                 let Ok(process) = self.block(&s.session_id, &b.block_id, "process", json!({})).await else { continue };
                 let process: Process = serde_json::from_value(process).unwrap_or_default();
                 let records = match self.block(&s.session_id, &b.block_id, "program_status", json!({})).await {
@@ -102,9 +104,16 @@ impl Rex {
                 };
                 let Some(harness) = harness(&process, &records) else { continue };
                 let session_id = claude_session(&harness, &process, &registrations);
+                let title = match self.block(&s.session_id, &b.block_id, "title", json!({})).await {
+                    Ok(v) => agent_title(&serde_json::from_value(v).unwrap_or_default(), &process),
+                    Err(_) => None,
+                };
                 found.push(Agent {
                     session: s.session_id.clone(),
                     session_label: s.label.clone(),
+                    window: w.window_id.clone(),
+                    window_label: own_window_label(w),
+                    title,
                     block: b.block_id.clone(),
                     block_label: b.label.clone(),
                     harness,
@@ -122,10 +131,11 @@ impl Rex {
                 Ok(v) => Some(human_attached(&v)),
                 Err(_) => None,
             };
-            let several = found.len() > 1;
-            for mut a in found {
-                a.tab =
-                    Some(tab_name(a.session_label.as_deref(), &a.session, a.block_label.as_deref(), &a.block, several));
+            let in_session = found.len();
+            let in_window: Vec<usize> =
+                found.iter().map(|a| found.iter().filter(|o| o.window == a.window).count()).collect();
+            for (mut a, n) in found.into_iter().zip(in_window) {
+                a.tab = Some(tab_name(&a, n > 1, in_session > 1));
                 a.human_attached = human;
                 agents.push(a);
             }
@@ -219,8 +229,11 @@ impl Rex {
     }
 }
 
+/// The window gets the label too: it's the tab in Rex's apps and in the fleet, so the session keeps the name it was
+/// opened with whatever title the agent gives its terminal.
 pub fn new_args(label: &str, cwd: &str, program: &str, args: &[String]) -> Vec<String> {
-    let mut a: Vec<String> = ["new", label, "--cwd", cwd, "--json", "--", program].map(String::from).into();
+    let mut a: Vec<String> =
+        ["new", label, "--window", label, "--cwd", cwd, "--json", "--", program].map(String::from).into();
     a.extend(args.iter().cloned());
     a
 }
@@ -278,6 +291,10 @@ struct View {
 #[derive(Debug, Deserialize)]
 struct Window {
     #[serde(default)]
+    window_id: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
     layers: Vec<Layer>,
 }
 
@@ -297,9 +314,58 @@ struct ViewBlock {
 }
 
 impl View {
-    fn blocks(&self) -> impl Iterator<Item = &ViewBlock> {
-        self.windows.iter().flat_map(|w| w.layers.iter()).flat_map(|l| l.blocks.iter())
+    fn blocks(&self) -> impl Iterator<Item = (&Window, &ViewBlock)> {
+        self.windows.iter().flat_map(|w| w.layers.iter().flat_map(|l| l.blocks.iter()).map(move |b| (w, b)))
     }
+}
+
+/// A window's label when a person or program gave it one. Rex labels a window it made `Window <the end of its ID>`
+/// until then, and its apps show the terminal's title in its place.
+fn own_window_label(w: &Window) -> Option<String> {
+    let l = w.label.as_deref().map(str::trim).filter(|l| !l.is_empty())?;
+    (l != format!("Window {}", short_id(&w.window_id))).then(|| l.to_string())
+}
+
+/// The last 8 characters of a Rex ID's UUID, as Rex shows it (`428d0277`).
+fn short_id(id: &str) -> String {
+    let uuid = id.split_once(':').map_or(id, |(_, u)| u);
+    uuid[uuid.len().saturating_sub(8)..].to_string()
+}
+
+/// A terminal's title and the process that set it (the block's `title` method).
+#[derive(Debug, Default, Deserialize)]
+pub struct Title {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub owner: Option<TitleOwner>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct TitleOwner {
+    #[serde(default)]
+    pub pid: Option<u32>,
+}
+
+/// The title the agent gave its terminal (Claude Code's is its conversation's title), without a leading status glyph
+/// (`✳ `, a spinner frame). A title some other process set (the shell, before the agent started) isn't the agent's.
+pub fn agent_title(t: &Title, process: &Process) -> Option<String> {
+    let agent = process.foreground.as_ref().and_then(|p| p.pid);
+    if t.owner.as_ref().and_then(|o| o.pid).is_some_and(|pid| Some(pid) != agent) {
+        return None;
+    }
+    clean_title(&t.title)
+}
+
+/// A title as a tab name: trimmed, and without one leading symbol that's followed by a space (status glyphs).
+pub fn clean_title(title: &str) -> Option<String> {
+    let t = title.trim();
+    let mut chars = t.chars();
+    let t = match (chars.next(), chars.as_str()) {
+        (Some(c), rest) if !c.is_ascii() && !c.is_alphanumeric() && rest.starts_with(' ') => rest.trim(),
+        _ => t,
+    };
+    (!t.is_empty()).then(|| t.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -369,6 +435,11 @@ pub struct StatusRecord {
 pub struct Agent {
     pub session: String,
     pub session_label: Option<String>,
+    pub window: String,
+    /// The window's label, when it was given one (not Rex's `Window <id>`).
+    pub window_label: Option<String>,
+    /// The title the agent gave its terminal.
+    pub title: Option<String>,
     pub block: String,
     pub block_label: Option<String>,
     pub harness: String,
@@ -427,25 +498,21 @@ pub fn human_attached(clients: &Value) -> bool {
         .is_some_and(|cs| cs.iter().any(|c| c.pointer("/info/kind").and_then(Value::as_str) == Some("app")))
 }
 
-/// The session's name in the fleet: the Rex session's label, or `<session>/<block>` when the session runs several
-/// agents. A session or block with no label goes by the short form of its ID.
-pub fn tab_name(
-    session_label: Option<&str>,
-    session: &str,
-    block_label: Option<&str>,
-    block: &str,
-    several: bool,
-) -> String {
-    let short = |id: &str| {
-        let uuid = id.split_once(':').map_or(id, |(_, u)| u);
-        uuid[uuid.len().saturating_sub(8)..].to_string()
-    };
-    let s = session_label.filter(|l| !l.is_empty()).map_or_else(|| short(session), str::to_string);
-    if !several {
-        return s;
+/// The session's name in the fleet: its tab as Rex's apps show it. That's the window's label when it has one
+/// (`<window>/<block>` when the window runs several agents), else the title the agent gave its terminal, else the
+/// Rex session's label (`<session>/<block>` when the session runs several agents). A session or block with no label
+/// goes by the short form of its ID.
+pub fn tab_name(a: &Agent, several_in_window: bool, several_in_session: bool) -> String {
+    let block =
+        || a.block_label.clone().filter(|l| !l.is_empty() && l != "shell").unwrap_or_else(|| short_id(&a.block));
+    if let Some(w) = &a.window_label {
+        return if several_in_window { format!("{w}/{}", block()) } else { w.clone() };
     }
-    let b = block_label.filter(|l| !l.is_empty() && *l != "shell").map_or_else(|| short(block), str::to_string);
-    format!("{s}/{b}")
+    if let Some(t) = &a.title {
+        return t.clone();
+    }
+    let s = a.session_label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| short_id(&a.session));
+    if several_in_session { format!("{s}/{}", block()) } else { s }
 }
 
 // ---------------------------------------------------------------- Claude Code's session registry
@@ -510,6 +577,12 @@ pub enum Event {
         session: String,
         block: String,
     },
+    /// A program in a terminal set its title: the tab's name when its window has no label of its own.
+    Title {
+        session: String,
+        block: String,
+        title: String,
+    },
     BlockClosed {
         session: String,
         block: String,
@@ -543,6 +616,11 @@ pub fn parse_event(line: &str) -> Event {
                     match ep.get("name").and_then(Value::as_str) {
                         Some("program_status_changed") => Event::Status { session, block },
                         Some("process_changed") => Event::Process { session, block },
+                        Some("title_changed") => Event::Title {
+                            session,
+                            block,
+                            title: ep.pointer("/payload/title").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        },
                         _ => Event::Other,
                     }
                 }
@@ -656,14 +734,68 @@ mod tests {
         assert_eq!(claude_session("codex", &fg("codex", 9), &regs), None);
     }
 
+    fn agent(session_label: Option<&str>, window_label: Option<&str>, title: Option<&str>, block_label: &str) -> Agent {
+        Agent {
+            session: "session:01a21c29-0516-7e54-9d15-1e73428d0277".into(),
+            session_label: session_label.map(Into::into),
+            window: "window:w".into(),
+            window_label: window_label.map(Into::into),
+            title: title.map(Into::into),
+            block: "block:01a21c29-0518-7e1b-a413-6df5eceef2f0".into(),
+            block_label: Some(block_label.into()),
+            harness: "claude".into(),
+            session_id: None,
+            cwd: None,
+            status: Status::Unknown,
+            tab: None,
+            human_attached: None,
+        }
+    }
+
     #[test]
-    fn tab_names_follow_rex_labels() {
-        let s = "session:01a21c29-0516-7e54-9d15-1e73428d0277";
-        let b = "block:01a21c29-0518-7e1b-a413-6df5eceef2f0";
-        assert_eq!(tab_name(Some("planning"), s, Some("shell"), b, false), "planning");
-        assert_eq!(tab_name(None, s, None, b, false), "428d0277", "no label: the short ID");
-        assert_eq!(tab_name(Some("planning"), s, Some("review"), b, true), "planning/review");
-        assert_eq!(tab_name(Some("planning"), s, Some("shell"), b, true), "planning/eceef2f0");
+    fn tab_names_follow_what_rex_shows() {
+        // A session the person opened: the heading is the session, the tab the title Claude Code set.
+        let a = agent(Some("Onboarding"), None, Some("Rex terminal migration"), "shell");
+        assert_eq!(tab_name(&a, false, false), "Rex terminal migration");
+        // A window with a label of its own wins over the title (a session Fleetlayer opened, or one renamed).
+        let a = agent(Some("work"), Some("esign cert"), Some("Signing certificates"), "shell");
+        assert_eq!(tab_name(&a, false, false), "esign cert");
+        assert_eq!(tab_name(&agent(Some("w"), Some("esign"), None, "review"), true, true), "esign/review");
+        // No window label and no title: the session's label, as before.
+        assert_eq!(tab_name(&agent(Some("planning"), None, None, "shell"), false, false), "planning");
+        assert_eq!(tab_name(&agent(None, None, None, "shell"), false, false), "428d0277", "no label: the short ID");
+        assert_eq!(tab_name(&agent(Some("planning"), None, None, "review"), false, true), "planning/review");
+        assert_eq!(tab_name(&agent(Some("planning"), None, None, "shell"), false, true), "planning/eceef2f0");
+    }
+
+    #[test]
+    fn a_window_rex_named_itself_has_no_label() {
+        let w = |label: &str| Window {
+            window_id: "window:01a23e10-e82a-74e9-987d-3b3e27d4e94d".into(),
+            label: Some(label.into()),
+            layers: vec![],
+        };
+        assert_eq!(own_window_label(&w("Window 27d4e94d")), None, "Rex's own name for it");
+        assert_eq!(own_window_label(&w("")), None);
+        assert_eq!(own_window_label(&w("deploys")).as_deref(), Some("deploys"));
+    }
+
+    #[test]
+    fn the_title_is_the_agents_own() {
+        let fg = |pid| Process { foreground: Some(ProcessInfo { pid: Some(pid), ..Default::default() }), child: None };
+        let t = |title: &str, owner: Option<u32>| Title {
+            title: title.into(),
+            owner: owner.map(|pid| TitleOwner { pid: Some(pid) }),
+        };
+        assert_eq!(
+            agent_title(&t("Rex terminal migration", Some(51567)), &fg(51567)).as_deref(),
+            Some("Rex terminal migration")
+        );
+        assert_eq!(agent_title(&t("✳ planning", Some(7)), &fg(7)).as_deref(), Some("planning"), "no status glyph");
+        assert_eq!(agent_title(&t("⠂ planning", None), &fg(7)).as_deref(), Some("planning"), "owner unknown: taken");
+        assert_eq!(agent_title(&t("nathan@mac: ~", Some(6)), &fg(7)), None, "the shell's title isn't the agent's");
+        assert_eq!(agent_title(&t("  ", Some(7)), &fg(7)), None);
+        assert_eq!(clean_title("~/code").as_deref(), Some("~/code"), "only a glyph followed by a space goes");
     }
 
     #[test]
@@ -679,7 +811,19 @@ mod tests {
     fn new_sessions_run_the_agent_after_the_separator() {
         assert_eq!(
             new_args("esign cert", "/w", "claude", &["--name".into(), "esign cert".into()]),
-            ["new", "esign cert", "--cwd", "/w", "--json", "--", "claude", "--name", "esign cert"]
+            [
+                "new",
+                "esign cert",
+                "--window",
+                "esign cert",
+                "--cwd",
+                "/w",
+                "--json",
+                "--",
+                "claude",
+                "--name",
+                "esign cert"
+            ]
         );
     }
 
@@ -690,6 +834,16 @@ mod tests {
         assert_eq!(parse_event(status), Event::Status { session: "session:a".into(), block: "block:b".into() });
         let process = r#"{"type":"session_event","payload":{"session_id":"session:a","event":{"type":"block_event","payload":{"block_id":"block:b","creator_name":"com.superlogical.terminal","name":"process_changed","payload":{"generation":2,"foreground":{"pid":413174,"user_id":1001,"user":"nathan","name":"dash","path":"/usr/bin/dash","argv0":"/bin/sh","cwd":"/tmp"}}}}}}"#;
         assert_eq!(parse_event(process), Event::Process { session: "session:a".into(), block: "block:b".into() });
+        // As rex 1.0.1's API describes title_changed (4 December 2026).
+        let title = r#"{"type":"session_event","payload":{"session_id":"session:a","event":{"type":"block_event","payload":{"block_id":"block:b","creator_name":"com.superlogical.terminal","name":"title_changed","payload":{"title":"Rex terminal migration","owner":{"pid":51567,"name":"2.1.336"}}}}}}"#;
+        assert_eq!(
+            parse_event(title),
+            Event::Title {
+                session: "session:a".into(),
+                block: "block:b".into(),
+                title: "Rex terminal migration".into()
+            }
+        );
         let closed = r#"{"type":"session_event","payload":{"session_id":"session:a","event":{"type":"block_closed","payload":{"block_id":"block:b"}}}}"#;
         assert_eq!(parse_event(closed), Event::BlockClosed { session: "session:a".into(), block: "block:b".into() });
         let gone = r#"{"type":"session_destroyed","payload":{"session_id":"session:a"}}"#;

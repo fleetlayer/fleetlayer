@@ -58,6 +58,8 @@ struct Known {
     session_id: String,
     harness: String,
     status: Status,
+    /// The title the agent gave its terminal, as the last list read it: a new one may rename the tab.
+    title: Option<String>,
 }
 
 #[derive(Default)]
@@ -143,6 +145,7 @@ impl Plugin {
                     session_id: session_id(a),
                     harness: a.harness.clone(),
                     status: a.status,
+                    title: a.title.clone(),
                 },
             );
         }
@@ -338,6 +341,7 @@ impl Handler for Shared {
                     session_id: session_id.clone().unwrap_or_else(|| unnamed_session_id(&block)),
                     harness: open.harness.clone(),
                     status: Status::Unknown,
+                    title: None,
                 };
                 plugin.blocks.lock().await.insert(block.clone(), known);
                 answer(&OpenedSession { address: block, session_id, prompt_error })
@@ -479,6 +483,19 @@ async fn handle(plugin: &Arc<Plugin>, s: &Settings, peer: &Peer, event: Event) {
                 None => changed(peer),
             }
         }
+        // A new title renames the tab of a window without a label of its own: have the node list again. Agents
+        // retitle as they go (a spinner frame each moment, for some), so only a different title counts.
+        Event::Title { block, title, .. } => {
+            let mut blocks = plugin.blocks.lock().await;
+            if let Some(k) = blocks.get_mut(&block) {
+                let title = crate::rex::clean_title(&title);
+                if k.title != title {
+                    k.title = title;
+                    drop(blocks);
+                    changed(peer);
+                }
+            }
+        }
         Event::BlockClosed { block, .. } => {
             if let Some(k) = plugin.blocks.lock().await.remove(&block) {
                 ended(peer, &k.session_id, How::TabClosed);
@@ -544,6 +561,9 @@ mod tests {
         let a = Agent {
             session: "session:a".into(),
             session_label: Some("planning".into()),
+            window: "window:w".into(),
+            window_label: None,
+            title: None,
             block: "block:b".into(),
             block_label: None,
             harness: "codex".into(),

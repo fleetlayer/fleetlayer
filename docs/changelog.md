@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Rex sessions are named by their tabs, as Rex's apps show them.** A Rex session is now a session's workspace, and
+  its window the tab: the window's label when it has one, else the title the agent gave its terminal (Claude Code's
+  conversation title), else the Rex session's label as before. A session the person opened in Rex no longer shows
+  under the heading Rex gave the whole session ("Onboarding"), and it follows the agent's new titles. Sessions that
+  `fleetlayer session start` opens in Rex label their window with the tab's name too, so they keep it
+  ([Rex plugin](plugins/rex.md#what-it-does)).
+
 - **`fleetlayer up` finds Rex on a Mac.** Rex.app keeps its CLI inside the server bundle it installs and puts none on
   PATH, so `up` never added the Rex plugin there. It now falls back to that bundle's `rex` on macOS
   ([Rex plugin](plugins/rex.md#setup)).

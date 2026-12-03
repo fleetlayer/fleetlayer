@@ -988,6 +988,15 @@ managers, machines that sleep.
   `Versions/Current`, which follows Rex's updates. A person who wants `rex` in their shell can link it into
   `~/.local/bin`. Where it lives: `crates/fleetlayer-cli/src/up.rs` (`rex_app_cli`), `docs/plugins/rex.md` (Setup).
   Written: `docs/plugins/rex.md`.
+- **What to call a Rex session in the fleet.** Rex's apps show each Rex session as a heading over its windows,
+  and a window with no label shows its terminal's title: a person's "Onboarding" session (the label Rex gave the first
+  one) held a tab they knew as "Rex terminal migration", the title Claude Code set. Naming the fleet's session after
+  the Rex session's label made it unrecognisable. Solved like herdr: the Rex session is the workspace, the window is
+  the tab. A window Rex made itself is labelled `Window <the end of its ID>`, which isn't a name; a title only counts
+  when the agent's own process set it (the `title` method's owner), and a leading status glyph (`✳ `) comes off.
+  Sessions the fleet starts get `rex new <tab> --window <tab>`, so their names stay put. Where it lives:
+  `plugins/rex/src/rex.rs` (`tab_name`, `agent_title`, `own_window_label`), `docs/plugins/rex.md` (Sessions).
+  Written: `docs/plugins/rex.md`.
 - **Testing against a real tool in a sandboxed HOME without breaking the real one.** A hand-run test pointed HOME and
   every XDG_* folder at a folder in /tmp, then started a real Claude Code through a wrapper that set HOME back to the
   real one and left XDG_DATA_HOME in the sandbox. Claude Code's self-update installed the new version under

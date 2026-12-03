@@ -37,18 +37,24 @@ have no channel of their own (Codex, for instance).
 
 ## What it does
 
-- **Sessions.** Each terminal block whose program is an agent is a session. A Rex session's label is the session's
-  name in the fleet (`planning@laptop`); a Rex session with several agents names each `<session>/<pane>`, after the
-  pane's label. A Claude Code session is known by its own session ID, read from Claude Code's session registry; other
-  agents go by their terminal (`@block:<id>`) until a harness plugin names them.
+- **Sessions.** Each terminal block whose program is an agent is a session. Rex's apps show a Rex session as a
+  heading over its windows, the tabs, so the plugin names them the same way herdr's are: the Rex session is the
+  session's workspace, and its window is its tab, the session's name in the fleet (`planning@laptop`). A window you
+  gave a label goes by that label (`<window>/<pane>` for each agent when it runs several, after the pane's label).
+  A window with no label of its own goes by the title the agent gave its terminal, as Rex's apps show it (Claude
+  Code's is its conversation's title, without the status glyph), and the session follows when the agent retitles
+  it. With neither, it goes by the Rex session's label (`<session>/<pane>` when the session runs several agents). A
+  Claude Code session is known by its own session ID, read from Claude Code's session registry; other agents go by
+  their terminal (`@block:<id>`) until a harness plugin names them.
 - **Status.** From the program status reports (OSC 7501) the agent sends: `working`, `idle`, `done`, and `blocked`
   when it waits on a person (a permission prompt, a question). A blocked record anywhere in the terminal makes the
   session blocked; a failed run (`error`) reads as `done`. Claude Code sends these reports itself. An agent that sends
   none shows `unknown`. Changes arrive from `rex events`, without polling.
 - **Messages.** Pasted into the terminal, then Return, so a message of several lines stays one message. A message to
   a blocked agent is refused ("it's waiting on a person") rather than typed into its prompt.
-- **Starting and closing.** `fleetlayer session start` opens a new Rex session (`rex new <tab> --cwd <dir> --
-  <agent>`), waits until the agent reports it's at rest (up to a minute), then types the first prompt. Closing a
+- **Starting and closing.** `fleetlayer session start` opens a new Rex session whose session and window both take
+  the tab's name (`rex new <tab> --window <tab> --cwd <dir> -- <agent>`), so it keeps that name whatever title the
+  agent gives its terminal, waits until the agent reports it's at rest (up to a minute), then types the first prompt. Closing a
   session closes its terminal, and the Rex session with it when that was its last terminal. Interrupting presses Esc.
 - **Terminals.** `fleetlayer attach` reads the screen with Rex's `format` method a few times a second and sends what
   changed; in control mode it types with `write` and asks Rex to resize. In input mode (a watcher typing, as through
