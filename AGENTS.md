@@ -50,11 +50,12 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
 - Apache 2.0 and MIT code can be borrowed: keep its copyright notice, add it to `NOTICE`, and mark files you change.
 - GPL and AGPL code never goes in, not even a snippet. `herdr-mobile-relay` and Agent Hub are AGPL: don't read their
   code while working on Fleetlayer.
-- MPL-2.0 libraries may be dependencies, used unmodified and listed in `NOTICE` (Nathan, 27 Nov 2026, for
-  webauthn-rs). Never copy MPL code into Fleetlayer's own files.
-- EPL-2.0 packages may be unmodified, build-only dependencies of the site (`site/`), listed in `NOTICE` (Nathan, 29
-  Nov 2026, for elkjs). Never copy EPL code into Fleetlayer's own files.
-- Check a project's licence before taking anything from it, and ask Nathan about any other copyleft licence.
+- Weak copyleft (MPL of any version, EPL) is fine as a dependency, used unmodified and listed in `NOTICE`, whether
+  the app ships it or only its build runs it (Nathan, 3 Dec 2026, folding in his earlier calls for webauthn-rs, elkjs
+  and the Android build's juniversalchardet). A package offered under a choice of licences (LGPL or Apache) is taken
+  under the permissive one. Never copy weak-copyleft code into Fleetlayer's own files.
+- Check a project's licence before taking anything from it, and ask Nathan about anything else: LGPL with no
+  permissive choice, and licences that aren't open source (SSPL, BUSL, "source available").
 
 ## Builds and tests run on a build server
 
