@@ -78,9 +78,10 @@ fleetlayer session share review --with team:qa --for 7d --why "the QA team watch
 
 - **Read** (the default): it shows in their fleet (the phone, the dashboard, `fleetlayer fleet`), and they can read its
   transcript, summaries and status. Nothing else of yours appears.
-- **Chat** (`--chat`): they can also say things in it and answer its prompts. **Answering a permission prompt approves
-  what your agent asked to do**, so give chat to someone you'd trust with that. What they say starts with a line naming
-  them, and every answer is in the audit log with the share that allowed it.
+- **Chat**: they can also say things in it and answer its prompts. **Answering a permission prompt approves what your
+  agent asked to do**, so give chat to someone you'd trust with that. Only you can give it, from the dashboard or the
+  Fleetlayer app: an agent asked to (`fleetlayer session share --chat`) is refused. What they say starts with a line
+  naming them, and every answer is in the audit log with the share that allowed it.
 - **A team** (`--with team:<name>`) means its members as they change: someone who joins later sees it, someone who
   leaves doesn't.
 - **Their agents** (`--agents`, read only): their own agents may read it too, to catch up on your work. A chat share
@@ -91,7 +92,7 @@ fleetlayer session share review --with team:qa --for 7d --why "the QA team watch
   share also ends when its time runs out or as soon as you may no longer share the session (or, for chat, answer in
   it yourself); a `deny` rule about them always wins.
 
-An agent asked to share a session does the same; Fleetlayer's default approvals ask you first.
+An agent asked to share a session can make read shares; Fleetlayer's default approvals ask you first.
 [Session shares](../access-control.md#session-shares-one-session-opened-to-a-person-or-a-team) has the details.
 
 ## Tag a teammate

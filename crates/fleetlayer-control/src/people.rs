@@ -483,7 +483,18 @@ pub async fn team_remove(db: &Db, tenant: &str, name: &str, by: &str) -> anyhow:
         .await?
         .rows_affected();
     anyhow::ensure!(n == 1, "no team called {name}");
-    log(db, tenant, by, "team.remove", &format!("team:{name}"), "").await
+    // Its session shares end with it: a team made again under the same name inherits none (sc-9038).
+    let ended = sqlx::query(
+        "UPDATE shares SET ended_at = ?, ended_by = 'team removed' WHERE tenant = ? AND team = ? AND ended_at IS NULL",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(name)
+    .execute(db)
+    .await?
+    .rows_affected();
+    let note = if ended > 0 { format!("{ended} share(s) to it ended") } else { String::new() };
+    log(db, tenant, by, "team.remove", &format!("team:{name}"), &note).await
 }
 
 pub async fn teams(db: &Db, tenant: &str) -> anyhow::Result<Vec<Team>> {

@@ -661,9 +661,11 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   `chat`: the person may also ask that session, and only it, through the page's chat (a `POST /v1/sessions/say` from the pages service's `speak` token carrying `page:
   "page:<space>/<folder>"`, allowed while the sharer may still share the page and attach to the session).
 - Session shares go through the same routes ([Session shares](access-control.md#session-shares-one-session-opened-to-a-person-or-a-team)):
-  `POST /v1/shares {target, to, verb?, agents?, until?, why?}` with `target` `session:<id>@<node>` or `<tab>@<node>`
+  `POST /v1/shares {target, to, verb?, agents?, until?, why?}`, from the person's device or a `delegate` token naming
+  them (never the `speak` token), with `target` `session:<id>@<node>` or `<tab>@<node>`
   (kept by the running session's ID), `to` a handle or `team:<name>`, `verb` `read` (default) or `chat` (also saying
-  things in it and answering its prompts, which approves what they ask, permission prompts included) and `agents`
+  things in it and answering its prompts, which approves what they ask, permission prompts included; only a person
+  makes one, never `link/share`) and `agents`
   (read only: the grantee's agents too; refused with `chat`). `GET /v1/shares?target=…` lists a session's shares, and
   `?with=me` includes the sessions shared with them and their teams. A session share also shows `session` (its
   `<tab>@<node>` now), `level` and `agents`, and `with: {team}` for a team.

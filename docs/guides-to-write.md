@@ -2134,6 +2134,8 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   tab's name (`fleetlayer session share review --with dana`) keeps the running session's ID: a renamed or resumed
   session keeps it, and a new session started in the same tab is private again, which surprises someone who expects
   "the review tab" to stay shared. A chat share lets the grantee answer permission prompts, which approves what the
-  agent asked to do, so it's for people only (refused with `--agents`), and it holds only while the sharer could still
-  attach and answer themselves (sc-9038). Where it lives: `docs/access-control.md` (Session shares),
+  agent asked to do, so only a person makes one (an agent's is refused: a prompt-injected agent could otherwise hand
+  out approval power), it never reaches agents, and it holds only while the sharer could still attach and answer
+  outright (sc-9038). A stopped session can stay in its node's list, so a tab name must resolve to the one live
+  session, or a share would carry to the next session in the tab. Where it lives: `docs/access-control.md` (Session shares),
   `docs/guides/working-with-your-team.md` (Share a session), `crates/fleetlayer-control/src/shares.rs`.

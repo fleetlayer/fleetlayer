@@ -267,7 +267,8 @@ pub async fn check_why(
     why: Option<&str>,
 ) -> Result<(), RpcError> {
     let names = session_names(app, home, target).await;
-    let out = check_names(app, home, who, verb, &names, None, why).await?;
+    // A session share is matched to the one session `target` reaches, though it's decided under its canonical name.
+    let out = crate::shares::addressing(target, check_names(app, home, who, verb, &names, None, why)).await?;
     match out.refusal {
         Some(e) => Err(e),
         None => Ok(()),

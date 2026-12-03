@@ -403,13 +403,12 @@ Only when your person asks you to (it shows their work to someone else), share a
 fleetlayer session share review --with dana --why "Dana reviews the migration"          # to read
 fleetlayer session share review@server --with team:qa --for 7d --why "…"                  # a team, for a week
 fleetlayer session share review --with dana --agents --why "…"                           # their agents may read it too
-fleetlayer session share review --with dana --chat --why "…"                             # also say things and answer its prompts
 fleetlayer session shares [review]
 fleetlayer session unshare review --with dana
 ```
 
-`--chat` lets them approve the session's prompts, permission prompts included: use it only when your person asked
-for exactly that, and never with `--agents` (refused: chat shares are for people only). A share follows the session's
+A chat share (saying things in it and approving its prompts) is made only by your person, from the dashboard or the
+Fleetlayer app: `--chat` from you is refused. If they want one, tell them where to make it. A share follows the session's
 ID: a new session in the same tab starts private. Your person is asked first by default; the command says so and gives
 the request, so run it again once they've approved.
 

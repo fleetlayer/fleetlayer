@@ -73,10 +73,13 @@ Most releases need only the installer or a node's own update. These need more, o
   shares` and `session unshare`, or `POST /v1/shares {target, to, verb, agents}`. `read` shows it in their fleet,
   phone and dashboard and opens its transcript, summaries, status events and handoff notes, and nothing else of the
   owner's; `chat` also lets them say things in it and answer its prompts, **permission prompts included**, each answer
-  audited with the share's ID. Kept by the session's ID (`session:<id>@<node>`): a renamed or resumed session keeps
+  audited with the share's ID. Only a person makes a chat share (their device or the dashboard); an agent's, through
+  `session share --chat`, is refused, and the pages service's token shares only pages. Kept by the session's ID (`session:<id>@<node>`): a renamed or resumed session keeps
   it, a new session in the same tab starts private. `--agents` lets the grantee's agents read it too; a chat share
-  never reaches agents. A share never opens start, close, interrupt, resume, commands or re-sharing, holds only while
-  the sharer may still share (and for chat, attach and answer) the session, and gives way to any `deny`. The grantee
+  never reaches agents. A share never opens start, close, interrupt, resume, commands or re-sharing, reaches only the
+  session it was made for (never the next one in its tab), holds only while the sharer may still share (and for chat,
+  attach and answer outright) the session, gives way to any `deny`, and ends with its team. A share request from
+  someone who may not share a session says nothing about whether it exists. The grantee
   is told through `person.shared` (the Slack plugin names the session). The node's `node/pages_share` and the link's
   `link/pages_share` are now `node/share` and `link/share`, taking a page or a session; update nodes and the control
   plane together.

@@ -593,17 +593,17 @@ enum SessionCommand {
     },
     /// Share a session with a person or a team: `fleetlayer session share review --with dana --why "…"`. At the read
     /// level (the default) it shows in their fleet, and its transcript, summaries, status and handoff notes open to
-    /// them. With --chat they may also say things in it and answer its prompts, permission prompts included, so they
-    /// can approve what your agent does there. Never start, close, interrupt, resume or commands. It stays with the
-    /// session (by its ID): a new session in the same tab starts private. Your access rules decide; by default an
-    /// agent's share asks its person first.
+    /// them. Never start, close, interrupt, resume or commands. It stays with the session (by its ID): a new session in
+    /// the same tab starts private. Your access rules decide; by default an agent's share asks its person first. A chat
+    /// share (approving its prompts) is made only by the person, from the dashboard or the Fleetlayer app.
     Share {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,
         /// The person's handle, or `team:<name>` for everyone in that team (its members as they change).
         #[arg(long)]
         with: String,
-        /// The chat level: they may also say things in it and approve its prompts, as you could. For people only.
+        /// The chat level: they may also say things in it and approve its prompts, permission prompts included. Only a
+        /// person makes a chat share, from the dashboard or the Fleetlayer app: from an agent or a shell it's refused.
         #[arg(long)]
         chat: bool,
         /// A read share also reaches the agents on nodes they own (or the team owns). Never with --chat.

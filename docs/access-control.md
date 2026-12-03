@@ -404,7 +404,8 @@ Ending the `read` share ends it too.
 
 A session's owner can share it with a person or a team of the same tenant, so it shows in their fleet without opening
 anything else of theirs: `fleetlayer session share review --with dana --why "…"` (an agent asked to share), or
-`POST /v1/shares` from the person's device. Built on the same shares as pages, with the same rules: `share` is a verb
+`POST /v1/shares` from the person's device or the dashboard (a `delegate` token naming them; never the pages service's
+`speak` token, which shares only pages). Built on the same shares as pages, with the same rules: `share` is a verb
 decided like any other (people may share their own sessions; an agent's share goes to its person under the default
 `ask:`), a share fills only the gap no rule decides (a `deny`, an `only` list or a membership refusal still refuses),
 and it lasts while its sharer may still share the session, until it's ended or its `--for` runs out.
@@ -415,10 +416,13 @@ and it lasts while its sharer may still share the session, until it's ended or i
   - `read` (the default): the session shows in their fleet (`fleetlayer fleet`, the MCP `fleet` tool, the phone, the
     dashboard), and its transcript, summaries, `session.status` events, catch-ups and handoff notes open to them.
     Nothing else of the owner's appears.
-  - `chat` (`--chat`, `verb: chat`): `read`, plus `attach` (saying things in it, as themselves: what they say starts
+  - `chat` (`verb: chat`, `--chat`): `read`, plus `attach` (saying things in it, as themselves: what they say starts
     with a line naming them) and `answer`. **Answering lets them approve the session's prompts, permission prompts
     included**, so they can approve what your agent does there. Only share chat with someone you'd trust with that.
-    Each answer through a share is in the audit log with the person, the prompt and the share's ID.
+    Each answer through a share is in the audit log with the person, the prompt and the share's ID. **Only a person
+    makes a chat share**, from the dashboard or the Fleetlayer app: one asked for by an agent (or anything on a node
+    claiming a session's name, `fleetlayer session share --chat` included) is refused outright, whatever the policy
+    lets it share, with a line saying only its person can make it. Agents can make read shares.
 - **To whom.** A person, or a team (`--with team:<name>`): its members as they are at each decision, sub-teams
   included, so someone who joins later is reached and someone who leaves the team isn't. Someone who leaves the tenant
   is never reached.
@@ -426,10 +430,17 @@ and it lasts while its sharer may still share the session, until it's ended or i
   owns (for a team share, the team's nodes) may read it too. A chat share never reaches agents: asking for one with
   agents is refused ("chat shares are for people only").
 - **What it never opens:** starting, closing, interrupting (Esc and send-now), resuming or slash commands in the
-  session, and never `share`: the grantee can't pass it on.
+  session, and never `share`: the grantee can't pass it on. A person's Esc and send-now are decided with shares left
+  out, so only their own access lets them.
+- **Only the session it was made for.** A tab name reaches the one live session in that tab: a shared session that
+  stopped (even while its node still lists it) never carries its share to the next session there, and stays readable
+  by its ID.
 - **Nobody gives what they don't have.** At every decision the sharer must still be allowed to `share` the session, and
-  for what a chat share opens, to `attach` and `answer` it themselves, decided from the rules alone. Losing one closes
-  what the share opens until it's back.
+  for what a chat share opens, to `attach` and `answer` it themselves outright (a sharer whose answers need approval
+  each time can't hand that over unheld), decided from the rules alone. Losing one closes what the share opens until
+  it's back. A team share ends when the team is removed, so a team made again under the same name inherits none.
+- **Nothing about others' sessions.** A share request (to share, list or stop) from someone who may not share the
+  session is refused the same way whether or not it exists.
 - **Recorded:** each share and each end is in the audit log and published as `share.created` or `share.ended` on the
   `access` channel; the grantee is told with `person.shared` on `people` (the session's tab and node, and whether
   they may chat). `fleetlayer session shares [<tab>]` lists them, `fleetlayer session unshare <tab> --with …` ends

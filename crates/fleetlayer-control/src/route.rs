@@ -745,21 +745,6 @@ async fn act_as_with(
     let verb = if person { action.person_verb() } else { action.verb() };
     crate::authz::act_rate(app, caller, &target)?;
     let mut grant = grant;
-    // A session share (sc-9038) opens a person's say and answer, never a press: Esc and send-now stay with those whose
-    // own access lets them. An answer through a chat share is recorded with the share that allowed it.
-    if person && crate::shares::only_by_default(app, tenant, caller, verb, &target).await? {
-        let shared = crate::shares::session_grant(app, tenant, caller, verb, &target).await;
-        match &action {
-            l::SessionAction::Interrupt | l::SessionAction::SendNow if shared.is_some() => {
-                return Err(RpcError::refused(format!(
-                    "{caller} may not stop or hurry {target}'s turn: a shared session lets you read it, say things in \
-                     it and answer its prompts, never press Esc or send-now"
-                )));
-            }
-            l::SessionAction::Answer { .. } if grant.is_none() => grant = shared,
-            _ => {}
-        }
-    }
     match &action {
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
         l::SessionAction::Command { command } => {
@@ -775,6 +760,24 @@ async fn act_as_with(
             check_bound(app, tenant, caller, verb, &target, key, &detail, why).await?
         }
         l::SessionAction::Say { .. } if grant.is_some() => {}
+        // A session share (sc-9038) opens a person's say and answer, never a press: Esc and send-now are decided with
+        // shares left out, so only the person's own access lets them.
+        l::SessionAction::Interrupt | l::SessionAction::SendNow => {
+            crate::shares::without(crate::authz::check_why(app, tenant, caller, verb, &target, why)).await?
+        }
+        // A person's say or answer: when a share is what allowed it, the decision says which, and what's typed is
+        // recorded with it.
+        _ if person => {
+            let names = crate::authz::session_names(app, tenant, &target).await;
+            let decided = crate::authz::check_names(app, tenant, caller, verb, &names, None, why);
+            let out = crate::shares::addressing(&target, decided).await?;
+            if let Some(e) = out.refusal {
+                return Err(e);
+            }
+            if grant.is_none() {
+                grant = out.because.iter().find(|b| crate::shares::is_share_reason(b)).cloned();
+            }
+        }
         _ => crate::authz::check_why(app, tenant, caller, verb, &target, why).await?,
     }
     // A say's pictures, looked at only now: the person may say this here and is within their rate.

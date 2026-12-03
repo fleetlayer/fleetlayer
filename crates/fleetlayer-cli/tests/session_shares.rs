@@ -1,6 +1,6 @@
 //! `fleetlayer session share|shares|unshare` end to end (sc-9038): a real control plane and node, a Claude Code
 //! session the node knows, and two people. A shell shares the session with a person and a team, lists the shares,
-//! is refused a chat share that reaches agents, and stops sharing. Run it alone with `scripts/on-dev test -p
+//! is refused chat shares (only a person makes one), and stops sharing. Run it alone with `scripts/on-dev test -p
 //! fleetlayer-cli --test session_shares -- --nocapture` (after `cargo build --workspace --bins`).
 
 #![cfg(unix)]
@@ -180,11 +180,16 @@ fn a_session_is_shared_listed_and_unshared() {
     assert!(!out.status.success());
     assert!(text(&out).1.contains("chat shares are for people only"), "{}", text(&out).1);
 
-    // To a team, to chat, for a week.
-    let out = m.fleetlayer(&["session", "share", &name, "--with", "team:qa", "--chat", "--for", "7d", "--why", "x"]);
+    // Chat from a shell (an agent's credential): refused, only a person makes a chat share.
+    let out = m.fleetlayer(&["session", "share", &name, "--with", "dana", "--chat", "--why", "x"]);
+    assert!(!out.status.success());
+    assert!(text(&out).1.contains("a chat share lets them approve prompts in this session"), "{}", text(&out).1);
+
+    // To a team, for a week.
+    let out = m.fleetlayer(&["session", "share", &name, "--with", "team:qa", "--for", "7d", "--why", "x"]);
     let (stdout, stderr) = text(&out);
     assert!(out.status.success(), "{stdout}\n{stderr}");
-    assert!(stdout.contains("team:qa to read, say things and approve its prompts until"), "{stdout}");
+    assert!(stdout.contains("team:qa to read until"), "{stdout}");
 
     // Listed: by the session, and every shared session on this node.
     let (listed, _) = text(&m.fleetlayer(&["session", "shares", &name]));
