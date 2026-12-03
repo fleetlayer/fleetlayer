@@ -333,6 +333,14 @@ pub fn is_share_reason(because: &str) -> bool {
     because.starts_with("shared with them") && because.contains("(share sh_")
 }
 
+/// The session ID of the session share a decision's reasons name ([`is_share_reason`]), if one opened it.
+pub async fn shared_session(app: &App, tenant: &str, because: &[String]) -> Option<String> {
+    let reason = because.iter().find(|b| is_share_reason(b))?;
+    let id = reason.split("(share ").nth(1)?.split(')').next()?;
+    let s = by_id(app, tenant, id).await.ok()??;
+    session_target(&s.target).map(|(sid, _)| sid.to_string())
+}
+
 /// Whether `name` is the ID of a session on `node`: listed now, or recorded under it (one that ended).
 async fn is_session_id(app: &App, tenant: &str, node: &str, sessions: &[Value], name: &str) -> bool {
     sessions.iter().any(|s| s["sessionId"].as_str() == Some(name))
@@ -470,6 +478,10 @@ pub async fn session_opens(
         if s.target != reached {
             continue;
         }
+        // A chat share an agent made (before only people could) opens nothing more than reading.
+        if verb != "read" && crate::directory::is_agent_side(&s.by) {
+            continue;
+        }
         let Some(sharer) = sharer_name(scope.tenant, &s.by) else { continue };
         if !sharer_may(app, &scope.tenant.id, &sharer, &s.target, &["share"]).await {
             continue;
@@ -565,25 +577,15 @@ async fn resolve_session(app: &App, tenant: &str, input: &str) -> Result<String,
         return Err(RpcError::invalid_params(format!("{input}: say the session as <tab>@<node>")));
     }
     let sessions = crate::db::node_sessions(&app.db, tenant, &node).await.map_err(RpcError::internal)?;
-    let id = |s: &Value| s["sessionId"].as_str().filter(|i| !i.is_empty()).map(str::to_string);
-    let found = sessions.iter().find(|s| s["sessionId"].as_str() == Some(name.as_str())).and_then(id).or_else(|| {
-        // A tab: its running session, never one that ran there before (a new session in a tab starts private).
-        sessions
-            .iter()
-            .filter(|s| s["meta"]["tab"].as_str() == Some(name.as_str()))
-            .find(|s| s["meta"]["running"] != json!(false))
-            .and_then(id)
-    });
-    let found = match found {
-        Some(f) => f,
-        // An ended session, by its ID.
-        None if !crate::db::recorded_tabs(&app.db, tenant, &node, &name).await.unwrap_or_default().is_empty() => name,
-        None => {
-            return Err(RpcError::no_such(
-                &format!("no session {name} on {node}: name a running session by its tab, or any session by its ID"),
-                vec![],
-            ));
-        }
+    // The one session the name reaches, as decisions match it ([`one_session`]): a session ID, or a tab's one live
+    // session (a new session in a tab starts private).
+    let Some(found) = one_session(app, tenant, &node, &sessions, &name).await else {
+        return Err(RpcError::no_such(
+            &format!(
+                "no session {name} on {node}: name a running session by its tab (one only), or any session by its ID"
+            ),
+            vec![],
+        ));
     };
     Ok(format!("session:{found}@{node}"))
 }

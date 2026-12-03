@@ -400,10 +400,11 @@ impl Control {
         }
     }
 
-    /// Interrupts session `to` as the person `sub`, as their Esc in it would: the node's `SessionActed` (`done` is
-    /// `stopped` once it's idle), or the HTTP status and why not.
-    pub async fn interrupt(&self, sub: &str, to: &str) -> Result<Value, (u16, String)> {
-        self.post("/v1/sessions/interrupt", sub, &json!({"to": to})).await
+    /// Interrupts session `to` as the person `sub`, from the chat of `page` (`page:<space>/<folder>`: the control plane
+    /// takes this service's token only for a page's chat), as their Esc in it would: the node's `SessionActed` (`done`
+    /// is `stopped` once it's idle), or the HTTP status and why not.
+    pub async fn interrupt(&self, sub: &str, to: &str, page: &str) -> Result<Value, (u16, String)> {
+        self.post("/v1/sessions/interrupt", sub, &json!({"to": to, "page": page})).await
     }
 
     /// Resumes session `id` on `node` as the person `sub`.

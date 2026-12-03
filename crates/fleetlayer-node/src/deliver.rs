@@ -516,6 +516,33 @@ mod tests {
         assert!(e.message.contains("has stopped (its agent exited at"), "{}", e.message);
     }
 
+    /// A session named by its ID is that session only: once it has ended, a new session running in its tab is never
+    /// what the ID reaches (a session share's say or answer is sent by the shared session's ID, sc-9038).
+    #[tokio::test]
+    async fn a_session_id_never_reaches_the_next_session_in_its_tab() {
+        crate::test_watchdog::watch();
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::SessionInfo;
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let info = |id: &str| -> SessionInfo {
+            serde_json::from_value(
+                serde_json::json!({"sessionId": id, "title": "review", "_meta": {"fleetlayer.dev/session":
+                {"harness": "claude", "address": format!("p-{id}"), "tab": "review", "status": "idle", "running": true}}}),
+            )
+            .unwrap()
+        };
+        let r = &node.registry;
+        r.replace("herdr", Role::Manager, vec![info("sx")]).await;
+        let exited = || ext::How::AgentExited { final_status: None, terminal_closed: false };
+        r.ended(&ext::SessionEnded { session_id: "sx".into(), at: jiff::Timestamp::now(), how: exited() }).await;
+        r.replace("herdr", Role::Manager, vec![info("sy")]).await;
+        assert_eq!(resolve(&node, "review").await.unwrap().session_id, "sy");
+        let started = std::time::Instant::now();
+        assert!(resolve(&node, "sx").await.is_err(), "the shared session ended: refused, never delivered to sy");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "no wait for an ID");
+    }
+
     /// A message to a session waiting on its person is refused, saying what it waits on and the ways on, and counted
     /// on its meta; `--queue`, or a node set to queue, lets it through; the count goes when it's no longer blocked.
     #[tokio::test]

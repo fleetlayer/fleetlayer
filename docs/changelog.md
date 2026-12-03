@@ -79,7 +79,12 @@ Most releases need only the installer or a node's own update. These need more, o
   never reaches agents. A share never opens start, close, interrupt, resume, commands or re-sharing, reaches only the
   session it was made for (never the next one in its tab), holds only while the sharer may still share (and for chat,
   attach and answer outright) the session, gives way to any `deny`, and ends with its team. A share request from
-  someone who may not share a session says nothing about whether it exists. The grantee
+  someone who may not share a session says nothing about whether it exists. What a share opens reaches the node by the
+  shared session's ID, so a node refuses rather than acting on a newer session in the same tab.
+- **The pages service's `speak` token acts in a session only from a page's chat** (sc-9038 review): `POST
+  /v1/sessions/say` and `/interrupt` take it only with `page` naming a page the person may read, and `/send-now` never
+  does. Before, any `speak` token could say, interrupt and send-now as any member it named. The pages plugin's Stop
+  button now sends its page (update the pages plugin with the control plane). The grantee
   is told through `person.shared` (the Slack plugin names the session). The node's `node/pages_share` and the link's
   `link/pages_share` are now `node/share` and `link/share`, taking a page or a session; update nodes and the control
   plane together.

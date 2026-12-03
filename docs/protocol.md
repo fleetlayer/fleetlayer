@@ -607,6 +607,13 @@ followed by Claude Code's placeholder counting exactly the pasted newlines (`…
 nothing else. It arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`, `the phone` or `a page` (`From the
 Work tab: …`). A delegate token can speak as any member the header names who has `attach` on the session, without a
 fresh passkey: keep it in a service that runs under its own Unix user, with the token where agents can't read it.
+The pages service's `speak` token says something (`POST /v1/sessions/say`) or presses Stop (`POST
+/v1/sessions/interrupt`, with `page` too) only with `page: "page:<space>/<folder>"` naming a page the person may read,
+and never presses send-now: anything else from it is refused with 403.
+
+When a session share is what lets someone say, answer or read a transcript, the control plane asks the node by the
+shared session's ID (`session` in `link/session_act_serve` and `link/transcript_serve`), never its tab: a node whose
+shared session has ended refuses rather than acting on a newer session in the same tab.
 
 **A person's own device.** A device token (`fld_…`) acts as one person and nobody else: unlike a delegate token it
 can't name another member, so a phone can hold it. The sign-in service adds one for someone who has just signed in

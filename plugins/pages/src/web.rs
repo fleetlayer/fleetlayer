@@ -1471,7 +1471,7 @@ async fn chat_stop(
     if !g.can_ask {
         return cant_ask();
     }
-    match g.chat.control.interrupt(&g.person.sub, &g.session.address).await {
+    match g.chat.control.interrupt(&g.person.sub, &g.session.address, &format!("page:{space}/{folder}")).await {
         Ok(v) => {
             g.chat.stopped(&g.session.address);
             axum::Json(serde_json::json!({ "done": v["done"] })).into_response()
@@ -3348,7 +3348,8 @@ pub(crate) mod tests {
         assert_eq!(r.status(), StatusCode::OK, "{}", body(r).await);
         let calls = seen.lock().unwrap().clone();
         assert_eq!((calls[0].0.as_str(), calls[0].1.as_str()), ("interrupt", "p_1"));
-        assert_eq!(calls[0].2, serde_json::json!({"to": "review@agents"}));
+        // With its page: the control plane takes this service's token only from a page's chat.
+        assert_eq!(calls[0].2, serde_json::json!({"to": "review@agents", "page": "page:personal/2026-11-27-qa"}));
         // No longer believed to be working, so the waiting message is tried at once (the node refuses it while busy).
         assert_eq!(chat.seen("review@agents").unwrap().status, "unknown");
         chat.deliver(&app, "personal", "2026-11-27-qa").await;

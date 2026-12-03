@@ -2175,6 +2175,7 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
     // From their own device, the person is whoever the device belongs to; from a service people sign in to (a page's
     // chat), the person its token names.
     let (tenant, who, person) = acting_person(&app, &headers, "says something in a session", &s.to).await?;
+    speak_for_page(&app, &headers, &tenant, &who, s.page.as_deref()).await?;
     let id = s.message_id.clone();
     if let Some(id) = id.as_deref() {
         use crate::sends::Begin;
@@ -2260,6 +2261,36 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
 pub struct PostInterrupt {
     /// `<tab>@<node>`.
     to: String,
+    /// The page whose chat it's pressed from (`page:<space>/<folder>`): how the pages service's speak token presses
+    /// Stop for the person ([`speak_for_page`]).
+    #[serde(default)]
+    page: Option<String>,
+}
+
+/// The pages service's speak token acts for a person in a session only from a page's chat: `page` names a page the
+/// person may read. Anything else it asks for a session (send-now, a say or a Stop with no page) is refused, so a
+/// pages service that's been taken over can't drive people's sessions on its own. A device or a delegate token passes.
+pub(crate) async fn speak_for_page(
+    app: &App,
+    headers: &HeaderMap,
+    tenant: &str,
+    who: &str,
+    page: Option<&str>,
+) -> Result<(), (StatusCode, String)> {
+    if crate::devices::of(app, headers).await?.is_some() || crate::shares::speak_token(app, headers).await?.is_none() {
+        return Ok(());
+    }
+    let refused = || {
+        (
+            StatusCode::FORBIDDEN,
+            "the pages service acts for a person in a session only from a page's chat: name the page they're on".into(),
+        )
+    };
+    let page = page.filter(|p| crate::shares::is_page(p)).ok_or_else(refused)?;
+    if matches!(crate::authz::dry(app, tenant, who, "read", page).await, crate::authz::Dry::Denied) {
+        return Err(refused());
+    }
+    Ok(())
 }
 
 /// Where a say was written, for the line naming its speaker: the Fleetlayer app (a device), a page's chat (the pages
@@ -2320,6 +2351,7 @@ pub async fn post_interrupt(
     Json(i): Json<PostInterrupt>,
 ) -> ApiResult {
     let (tenant, who, _) = acting_person(&app, &headers, "interrupts a session", &i.to).await?;
+    speak_for_page(&app, &headers, &tenant, &who, i.page.as_deref()).await?;
     let done = crate::route::interrupt_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
@@ -2332,6 +2364,7 @@ pub async fn post_interrupt(
 /// key.
 pub async fn post_send_now(State(app): State<Arc<App>>, headers: HeaderMap, Json(i): Json<PostInterrupt>) -> ApiResult {
     let (tenant, who, _) = acting_person(&app, &headers, "sends queued messages now", &i.to).await?;
+    speak_for_page(&app, &headers, &tenant, &who, None).await?;
     let done = crate::route::send_now_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
@@ -2799,18 +2832,35 @@ mod tests {
         let path = axum::extract::Path("ap_tool".to_string());
         let e = post_approval(State(app.clone()), h.clone(), path, body(true)).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "a speak token never decides approvals, even naming an admin");
-        // Saying and resuming get past the token check (to the session, which isn't there).
-        let say = Json(PostSay {
+        // In a session it acts for a person only from a page's chat: never a say without a page, a Stop without one,
+        // or send-now (sc-9038 review).
+        let say = |page: Option<&str>| PostSay {
             images: vec![],
             to: "review@laptop".into(),
             text: "hi".into(),
             from: Some("a page".into()),
-            page: None,
+            page: page.map(str::to_string),
             message_id: None,
             if_status_changed_at: None,
-        });
-        let e = say_posted(app.clone(), h.clone(), say.0).await.unwrap_err();
-        assert!(e.1.contains("may not attach") && !e.1.contains("token"), "the policy decides, not the token: {}", e.1);
+        };
+        let e = say_posted(app.clone(), h.clone(), say(None)).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only from a page's chat"), "{}", e.1);
+        let stop =
+            |page: Option<&str>| Json(PostInterrupt { to: "review@laptop".into(), page: page.map(str::to_string) });
+        let e = post_interrupt(State(app.clone()), h.clone(), stop(None)).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only from a page's chat"), "{}", e.1);
+        let e = post_send_now(State(app.clone()), h.clone(), stop(Some("page:sam/qa"))).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only from a page's chat"), "send-now never: {}", e.1);
+        // From a page sam may read, the policy decides (the session isn't there).
+        crate::authz::store(db, DEFAULT_TENANT, "version: 2\ndefault: allow\nowners:\n  \"page:sam/*\": person:sam\n")
+            .await
+            .unwrap();
+        let e = say_posted(app.clone(), h.clone(), say(Some("page:sam/qa"))).await.unwrap_err();
+        assert!(!e.1.contains("page's chat") && !e.1.contains("token"), "the policy decides, not the token: {}", e.1);
+        let e = post_interrupt(State(app.clone()), h.clone(), stop(Some("page:sam/qa"))).await.unwrap_err();
+        assert!(!e.1.contains("page's chat"), "{}", e.1);
+        let e = post_interrupt(State(app.clone()), h.clone(), stop(Some("page:lee/qa"))).await.unwrap_err();
+        assert!(e.1.contains("only from a page's chat"), "a page they can't read: {}", e.1);
         let resume = Json(PostResume { node: "laptop".into(), session_id: "s-1".into() });
         let e = post_resume(State(app.clone()), h.clone(), resume).await.unwrap_err();
         assert!(!e.1.contains("token"), "{}", e.1);

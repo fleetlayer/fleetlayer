@@ -263,8 +263,9 @@ plugins:
 ```
 
 > [!IMPORTANT]
-> A `speak` token does four things and nothing else: says something in a session and resumes one as the person it
-> names (any member the policy lets attach to or start that session, without a fresh passkey), shares pages with
+> A `speak` token does four things and nothing else: says something in a session and presses its Stop, only from a
+> page's chat (`page` names a page the person may read; never send-now), and resumes one, as the person it names (any
+> member the policy lets attach to or start that session, without a fresh passkey), shares pages with
 > people as that person (decided by the policy, as theirs), and reads the fleet's sessions. It can't decide approvals or read events, people or the audit log, unlike a `delegate` token. The pages
 > service already runs under a Unix user of its own; keep the token file where no agent can read it. The service
 > refuses a token file others can read. Chat needs sign-in through Fleetlayer (`signin:`), so `fleetlayer up`'s laptop

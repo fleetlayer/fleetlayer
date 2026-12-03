@@ -275,6 +275,24 @@ pub async fn check_why(
     }
 }
 
+/// [`check_why`], answering the ID of the session a session share opened it for, if one did: what the node should be
+/// asked to act on, so it never acts on a newer session in the same tab.
+pub async fn check_why_shared(
+    app: &App,
+    home: &str,
+    who: &str,
+    verb: &str,
+    target: &str,
+    why: Option<&str>,
+) -> Result<Option<String>, RpcError> {
+    let names = session_names(app, home, target).await;
+    let out = crate::shares::addressing(target, check_names(app, home, who, verb, &names, None, why)).await?;
+    if let Some(e) = out.refusal {
+        return Err(e);
+    }
+    Ok(crate::shares::shared_session(app, home, &out.because).await)
+}
+
 /// Decide `who` doing `verb` to a session that goes by `names` (its canonical name first, as [`session_names`] answers):
 /// every other name's `deny` rules are checked first (a deny under any name refuses, audited: a rule written for a
 /// session's ID or an old tab name still holds), then the request is decided, approved and audited once, under its

@@ -745,6 +745,8 @@ async fn act_as_with(
     let verb = if person { action.person_verb() } else { action.verb() };
     crate::authz::act_rate(app, caller, &target)?;
     let mut grant = grant;
+    // The session a share opened this for: what the node is asked to act on.
+    let mut shared_id: Option<String> = None;
     match &action {
         // An approval for a command holds for that command only (`for: once` by default): the person sees which.
         l::SessionAction::Command { command } => {
@@ -776,6 +778,9 @@ async fn act_as_with(
             }
             if grant.is_none() {
                 grant = out.because.iter().find(|b| crate::shares::is_share_reason(b)).cloned();
+                // The node acts on exactly the shared session, by its ID: never a newer one in the same tab that the
+                // control plane hasn't heard of yet (the node refuses when that session isn't running).
+                shared_id = crate::shares::shared_session(app, tenant, &out.because).await;
             }
         }
         _ => crate::authz::check_why(app, tenant, caller, verb, &target, why).await?,
@@ -834,7 +839,7 @@ async fn act_as_with(
     let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
     let closing = matches!(action, l::SessionAction::Close);
     // Moved, not copied: a say's pictures are megabytes.
-    let mut result = serve_act(app, tenant, caller, session, node, action).await;
+    let mut result = serve_act(app, tenant, caller, shared_id.as_deref().unwrap_or(session), node, action).await;
     // Closing a session doesn't end the subscriptions that start it: whoever closed it is told, with how to stop them.
     if closing && let Ok(acted) = &mut result {
         let name = acted.tab.clone().unwrap_or_else(|| session.to_string());
@@ -948,13 +953,15 @@ pub async fn read_transcript(
     }
     let caller = format!("{}@{from_node}", r.caller);
     let target = format!("{}@{}", r.session, r.node);
-    crate::authz::check_why(app, tenant, &caller, "read", &target, r.justification.as_deref()).await?;
+    // Read through a share: the node reads exactly the shared session, by its ID.
+    let shared =
+        crate::authz::check_why_shared(app, tenant, &caller, "read", &target, r.justification.as_deref()).await?;
     let server = app
         .links
         .peer(tenant, &r.node)
         .await
         .ok_or_else(|| RpcError::not_here(format!("node {} is offline", r.node)))?;
-    let serve = l::TranscriptServe { session: r.session, range: r.range, caller };
+    let serve = l::TranscriptServe { session: shared.unwrap_or(r.session), range: r.range, caller };
     server.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40)).await.map_err(|e| {
         if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
             RpcError::refused(format!("node {} is too old to read transcripts: update it", r.node))
@@ -986,11 +993,12 @@ pub async fn read_transcript_as_person(
     if range.image.is_none() {
         crate::authz::read_rate(app, person)?;
     }
-    crate::authz::check_why(app, tenant, person, "read", &target, None).await?;
+    let shared = crate::authz::check_why_shared(app, tenant, person, "read", &target, None).await?;
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
     let timeline = range.timeline == Some(true);
-    let serve = l::TranscriptServe { session: session.into(), range, caller: person.into() };
+    // Read through a share: exactly the shared session, by its ID.
+    let serve = l::TranscriptServe { session: shared.unwrap_or_else(|| session.into()), range, caller: person.into() };
     let chunk: l::TranscriptChunk = server
         .request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40))
         .await
@@ -2564,6 +2572,42 @@ mod tests {
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
             assert_eq!(home.served.lock().await.len(), 2);
+        }
+
+        /// What a session share opens reaches exactly the shared session: the node is asked by its ID, so it refuses
+        /// (that session isn't running) rather than acting on a newer one in the same tab it hasn't reported yet. The
+        /// owner's own say still goes by the tab's name.
+        #[tokio::test]
+        async fn a_share_sends_the_node_the_shared_sessions_id() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
+            // The fake node answers as s1.
+            let x = json!({"sessionId": "s1", "meta": {"tab": "review", "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[x]).await.unwrap();
+            let made =
+                crate::shares::create_session(&app, "default", &ids[0], "dana", "review@home", true, false, None, None);
+            assert!(matches!(made.await.unwrap(), crate::shares::Shared::Done(_)));
+
+            say_as_person(&app, "default", "person:dana", "review@home", "looks good", None, vec![]).await.unwrap();
+            let pick = fleetlayer_protocol::ext::PromptAnswer { pick: Some(1), ..Default::default() };
+            answer_as_person(&app, "default", "person:dana", "review@home", "toolu_1".into(), vec![pick])
+                .await
+                .unwrap();
+            let range = l::TranscriptRange::default();
+            read_transcript_as_person(&app, "default", "person:dana", "review@home", range).await.unwrap();
+            say_as_person(&app, "default", "person:nathan", "review@home", "mine", None, vec![]).await.unwrap();
+            let served = home.served.lock().await.clone();
+            let sessions: Vec<&str> = served.iter().filter_map(|p| p["session"].as_str()).collect();
+            assert_eq!(sessions, vec!["s1", "s1", "s1", "review"], "{served:?}");
         }
 
         /// A person's interrupt is their `attach` on the session, and audited as them; an agent's is `interrupt`, and a

@@ -432,7 +432,8 @@ and it lasts while its sharer may still share the session, until it's ended or i
 - **What it never opens:** starting, closing, interrupting (Esc and send-now), resuming or slash commands in the
   session, and never `share`: the grantee can't pass it on. A person's Esc and send-now are decided with shares left
   out, so only their own access lets them.
-- **Only the session it was made for.** A tab name reaches the one live session in that tab: a shared session that
+- **Only the session it was made for.** The node is asked by the shared session's ID, and refuses when it isn't
+  running. A tab name reaches the one live session in that tab: a shared session that
   stopped (even while its node still lists it) never carries its share to the next session there, and stays readable
   by its ID.
 - **Nobody gives what they don't have.** At every decision the sharer must still be allowed to `share` the session, and
