@@ -12,7 +12,7 @@
 //! Everything signed is a domain string, a zero byte, then the canonical JSON of the payload (keys sorted, no spaces,
 //! integers only): the same bytes on every side.
 
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -149,15 +149,28 @@ pub struct Signed {
 
 /// Check `s` was signed under `domain` by `public`.
 pub fn verify(domain: &str, s: &Signed, public: &[u8; 32]) -> Result<(), String> {
+    // The key ID it names must be this key's: a signature never stands for another key.
+    if s.kid != kid(public) {
+        return Err("signed under another key's ID".into());
+    }
     let key = VerifyingKey::from_bytes(public).map_err(|e| format!("not an Ed25519 key: {e}"))?;
     let raw: [u8; 64] = unb64(&s.sig)?.try_into().map_err(|_| "a signature is 64 bytes".to_string())?;
-    key.verify(&signed_bytes(domain, &s.payload), &Signature::from_bytes(&raw))
+    key.verify_strict(&signed_bytes(domain, &s.payload), &Signature::from_bytes(&raw))
         .map_err(|_| "the signature doesn't check out".to_string())
 }
 
+/// A public key from base64url: 32 bytes, a valid point, and not weak (small order).
 pub fn public_from_b64(s: &str) -> Result<[u8; 32], String> {
-    unb64(s)?.try_into().map_err(|_| "a public key is 32 bytes".to_string())
+    let bytes: [u8; 32] = unb64(s)?.try_into().map_err(|_| "a public key is 32 bytes".to_string())?;
+    let key = VerifyingKey::from_bytes(&bytes).map_err(|e| format!("not an Ed25519 key: {e}"))?;
+    if key.is_weak() {
+        return Err("a weak (small-order) key".into());
+    }
+    Ok(bytes)
 }
+
+/// How far ahead of the verifier's clock a statement's time may be.
+pub const SKEW_SECS: i64 = 300;
 
 pub fn public_b64(p: &[u8; 32]) -> String {
     b64(p)
@@ -181,14 +194,6 @@ impl Change {
             Change::Rotate { seq, .. } | Change::Replace { seq, .. } | Change::Revoke { seq, .. } => *seq,
         }
     }
-
-    fn domain(&self) -> &'static str {
-        match self {
-            Change::Rotate { .. } => DOMAIN_ROTATE,
-            Change::Replace { .. } => DOMAIN_REPLACE,
-            Change::Revoke { .. } => DOMAIN_REVOKE,
-        }
-    }
 }
 
 /// One of the plane's keys, as the history leaves it.
@@ -203,61 +208,95 @@ pub struct KeyState {
     pub until: Option<i64>,
 }
 
-/// The keys a history leaves, replayed from the genesis key. Every statement must carry the next sequence number and
-/// be signed as its kind requires; anything else is refused, naming the statement.
-pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed]) -> Result<Vec<KeyState>, String> {
-    let mut keys = vec![KeyState { kid: kid(genesis), ed25519: public_b64(genesis), since: 0, until: None }];
+/// The keys a history leaves, replayed from the genesis key, as a verifier sees it at `now`. Every statement must carry
+/// the next sequence number, a time no earlier than the one before it and no later than `now` plus [`SKEW_SECS`], and
+/// be signed as its kind requires:
+/// - a rotation only by a key with no end at all (never one that's overlapping, retired or revoked, whatever time the
+///   rotation claims), whose own start is no later than the rotation's;
+/// - a replacement only by the recovery key the plane was made with;
+/// - a revocation only by the key it revokes. The genesis key's revocation made at setup (seq 0) is taken once,
+///   wherever it comes, and ends that key from the start.
+///
+/// A key brought back (any key ID seen before, the genesis key included) is refused. Anything else is refused,
+/// naming the statement.
+pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed], now: i64) -> Result<Vec<KeyState>, String> {
+    if recovery_hash.len() != 32 {
+        return Err("a recovery hash is 32 bytes".into());
+    }
+    let genesis_kid = kid(genesis);
+    let mut keys = vec![KeyState { kid: genesis_kid.clone(), ed25519: public_b64(genesis), since: 0, until: None }];
+    let mut seen: std::collections::HashSet<String> = [genesis_kid.clone()].into();
     let mut next = 1u64;
+    let mut last_since = 0i64;
+    let mut genesis_revoked = false;
     for (i, s) in history.iter().enumerate() {
         let change: Change =
             serde_json::from_value(s.payload.clone()).map_err(|e| format!("history entry {i}: {e}"))?;
-        // A key's revocation of itself made ahead of time (at setup, kept offline) carries seq 0 and is taken
-        // wherever it comes: it must work even when the key is in an attacker's hands.
-        let out_of_band = matches!(change, Change::Revoke { seq: 0, .. });
-        if !out_of_band {
-            if change.seq() != next {
-                return Err(format!(
-                    "history entry {i} has seq {}, not {next}: rolled back or out of order",
-                    change.seq()
-                ));
+        let bad = |why: &str| format!("history entry {i}: {why}");
+        if let Change::Revoke { seq: 0, kid: gone, .. } = &change {
+            if gone != &genesis_kid || s.kid != genesis_kid {
+                return Err(bad("a revocation made at setup can only be the genesis key's own"));
             }
-            next += 1;
+            if genesis_revoked {
+                return Err(bad("the genesis key's revocation made at setup comes once"));
+            }
+            verify(DOMAIN_REVOKE, s, genesis)?;
+            genesis_revoked = true;
+            keys[0].until = Some(0);
+            continue;
         }
-        let live = |k: &KeyState, at: i64| k.until.is_none_or(|u| u > at);
+        if change.seq() != next {
+            return Err(bad(&format!("seq {}, not {next}: rolled back or out of order", change.seq())));
+        }
+        next += 1;
+        let since = match &change {
+            Change::Rotate { since, .. } | Change::Replace { since, .. } | Change::Revoke { since, .. } => *since,
+        };
+        if since < 0 || since < last_since || since > now + SKEW_SECS {
+            return Err(bad("its time is before the statement before it, negative, or in the future"));
+        }
+        last_since = since;
+        let mut add = |new: &str, keys: &mut Vec<KeyState>| -> Result<(), String> {
+            let public = public_from_b64(new)?;
+            let k = kid(&public);
+            if !seen.insert(k.clone()) {
+                return Err(bad("brings back a key the plane has had before"));
+            }
+            keys.push(KeyState { kid: k, ed25519: new.to_string(), since, until: None });
+            Ok(())
+        };
         match &change {
-            Change::Rotate { old, new, since, compromised, .. } => {
+            Change::Rotate { old, new, compromised, .. } => {
                 let signer = keys
                     .iter()
-                    .find(|k| &k.kid == old && k.kid == s.kid && live(k, *since))
-                    .ok_or_else(|| format!("history entry {i}: rotated by a key that isn't current"))?;
-                verify(change.domain(), s, &public_from_b64(&signer.ed25519)?)?;
-                let new_key = public_from_b64(new)?;
-                let until = if *compromised { *since } else { since + OVERLAP_SECS };
+                    .find(|k| &k.kid == old && k.kid == s.kid && k.until.is_none() && k.since <= since)
+                    .ok_or_else(|| bad("rotated by a key that isn't current with no end"))?;
+                verify(DOMAIN_ROTATE, s, &public_from_b64(&signer.ed25519)?)?;
+                let until = if *compromised { since } else { since + OVERLAP_SECS };
                 for k in keys.iter_mut().filter(|k| &k.kid == old) {
-                    k.until = Some(k.until.map_or(until, |u| u.min(until)));
+                    k.until = Some(until);
                 }
-                keys.push(KeyState { kid: kid(&new_key), ed25519: new.clone(), since: *since, until: None });
+                add(new, &mut keys)?;
             }
-            Change::Replace { new, recovery, since, .. } => {
+            Change::Replace { new, recovery, .. } => {
                 let recovery_key = public_from_b64(recovery)?;
                 if Sha256::digest(recovery_key).as_slice() != recovery_hash {
-                    return Err(format!("history entry {i}: signed by a recovery key this plane wasn't made with"));
+                    return Err(bad("signed by a recovery key this plane wasn't made with"));
                 }
-                verify(change.domain(), s, &recovery_key)?;
+                verify(DOMAIN_REPLACE, s, &recovery_key)?;
                 for k in keys.iter_mut() {
-                    k.until = Some(k.until.map_or(*since, |u| u.min(*since)));
+                    k.until = Some(k.until.map_or(since, |u| u.min(since)));
                 }
-                let new_key = public_from_b64(new)?;
-                keys.push(KeyState { kid: kid(&new_key), ed25519: new.clone(), since: *since, until: None });
+                add(new, &mut keys)?;
             }
-            Change::Revoke { kid: gone, since, .. } => {
+            Change::Revoke { kid: gone, .. } => {
                 let k = keys
                     .iter()
                     .find(|k| &k.kid == gone && k.kid == s.kid)
-                    .ok_or_else(|| format!("history entry {i}: a revocation not signed by the key it revokes"))?;
-                verify(change.domain(), s, &public_from_b64(&k.ed25519)?)?;
+                    .ok_or_else(|| bad("a revocation not signed by the key it revokes"))?;
+                verify(DOMAIN_REVOKE, s, &public_from_b64(&k.ed25519)?)?;
                 for k in keys.iter_mut().filter(|k| &k.kid == gone) {
-                    k.until = Some(k.until.map_or(*since, |u| u.min(*since)));
+                    k.until = Some(k.until.map_or(since, |u| u.min(since)));
                 }
             }
         }
@@ -268,7 +307,7 @@ pub fn replay(genesis: &[u8; 32], recovery_hash: &[u8], history: &[Signed]) -> R
 /// Two statements with the same sequence number that differ: whoever made them is equivocating, and a peer suspends
 /// the plane (federation, stage 2).
 pub fn equivocates(a: &Signed, b: &Signed) -> bool {
-    let seq = |s: &Signed| s.payload["seq"].as_u64();
+    let seq = |s: &Signed| s.payload["seq"].as_u64().filter(|n| *n > 0);
     seq(a).is_some() && seq(a) == seq(b) && a.payload != b.payload
 }
 
@@ -296,22 +335,25 @@ pub fn check_card(signed: &Signed, now: i64) -> Result<Card, String> {
     }
     let genesis = public_from_b64(&card.genesis)?;
     let recovery_hash = unb64(&card.recovery_hash)?;
+    if recovery_hash.len() != 32 {
+        return Err("a recovery hash is 32 bytes".into());
+    }
     if plane_id_from_hash(&genesis, &recovery_hash) != card.id {
         return Err("the card's ID doesn't come from its keys".into());
     }
-    let keys = replay(&genesis, &recovery_hash, &card.history)?;
+    let keys = replay(&genesis, &recovery_hash, &card.history, now)?;
     if keys != card.keys {
         return Err("the card's keys aren't what its history leaves".into());
     }
     if card.expires <= now {
         return Err("the card has expired".into());
     }
-    if card.issued > now + 300 || card.expires - card.issued > CARD_LIFE_SECS {
+    if card.issued < 0 || card.issued > now + SKEW_SECS || card.expires - card.issued > CARD_LIFE_SECS {
         return Err("the card's times are wrong".into());
     }
     let signer = keys
         .iter()
-        .find(|k| k.kid == signed.kid && k.until.is_none_or(|u| u > now))
+        .find(|k| k.kid == signed.kid && k.since <= now + SKEW_SECS && k.until.is_none_or(|u| u > now))
         .ok_or_else(|| "the card wasn't signed by one of its current keys".to_string())?;
     verify(DOMAIN_CARD, signed, &public_from_b64(&signer.ed25519)?)?;
     Ok(card)
@@ -341,9 +383,11 @@ pub fn recovery_hash_b64(recovery: &[u8; 32]) -> String {
 mod tests {
     use super::*;
 
+    const NOW: i64 = 1_800_000_000;
+
     fn card_for(genesis: &Key, recovery: &[u8; 32], history: Vec<Signed>, signer: &Key, now: i64) -> Signed {
         let rh = Sha256::digest(recovery).to_vec();
-        let keys = replay(&genesis.public(), &rh, &history).unwrap();
+        let keys = replay(&genesis.public(), &rh, &history, now).unwrap();
         let card = Card {
             v: 1,
             id: plane_id(&genesis.public(), recovery),
@@ -357,71 +401,118 @@ mod tests {
         signer.sign(DOMAIN_CARD, &serde_json::to_value(card).unwrap())
     }
 
+    fn keys() -> (Key, Key, Vec<u8>) {
+        let (g, r) = (Key::generate().unwrap(), Key::generate().unwrap());
+        let rh = Sha256::digest(r.public()).to_vec();
+        (g, r, rh)
+    }
+
     #[test]
     fn the_id_comes_from_the_keys_and_a_card_checks_out() {
-        let (g, r) = (Key::generate().unwrap(), Key::generate().unwrap());
+        let (g, r, _) = keys();
         let id = plane_id(&g.public(), &r.public());
         assert!(id.starts_with("fp_") && id.len() == 29, "{id}");
-        assert_eq!(id, plane_id_from_hash(&g.public(), &Sha256::digest(r.public())));
-        let now = 1_800_000_000;
-        let card = card_for(&g, &r.public(), vec![], &g, now);
-        assert_eq!(check_card(&card, now).unwrap().id, id);
-        assert!(check_card(&card, now + CARD_LIFE_SECS).unwrap_err().contains("expired"));
+        let card = card_for(&g, &r.public(), vec![], &g, NOW);
+        assert_eq!(check_card(&card, NOW).unwrap().id, id);
+        assert!(check_card(&card, NOW + CARD_LIFE_SECS).unwrap_err().contains("expired"));
         let mut forged = card.clone();
-        forged.payload["issued"] = serde_json::json!(now + 1);
-        assert!(check_card(&forged, now).is_err(), "a changed card doesn't verify");
-        // Canonical bytes don't depend on key order.
+        forged.payload["issued"] = serde_json::json!(NOW + 1);
+        assert!(check_card(&forged, NOW).is_err(), "a changed card doesn't verify");
+        let mut other_kid = card.clone();
+        other_kid.kid = "aaaaaaaaaaaaaaaa".into();
+        assert!(check_card(&other_kid, NOW).is_err(), "the kid is bound to the key");
         let a: Value = serde_json::from_str(r#"{"b":1,"a":{"d":[1,2],"c":"x"}}"#).unwrap();
         assert_eq!(canonical(&a), r#"{"a":{"c":"x","d":[1,2]},"b":1}"#);
+        // A weak key and a short recovery hash are refused.
+        assert!(public_from_b64(&public_b64(&[0u8; 32])).is_err());
+        assert!(replay(&g.public(), &[0u8; 16], &[], NOW).is_err());
     }
 
     #[test]
     fn rotation_replacement_and_revocation_replay_in_order() {
-        let (g, r) = (Key::generate().unwrap(), Key::generate().unwrap());
-        let rh = Sha256::digest(r.public()).to_vec();
+        let (g, r, rh) = keys();
         let k2 = Key::generate().unwrap();
         let rot = rotation(&g, &k2.public(), 1, 100, false);
-        let keys = replay(&g.public(), &rh, std::slice::from_ref(&rot)).unwrap();
-        assert_eq!((keys[0].until, keys[1].kid.clone()), (Some(100 + OVERLAP_SECS), k2.kid()));
-        // A rotation signed by a key that isn't current is refused, and so is a repeated or skipped seq.
+        let ks = replay(&g.public(), &rh, std::slice::from_ref(&rot), NOW).unwrap();
+        assert_eq!((ks[0].until, ks[1].kid.clone()), (Some(100 + OVERLAP_SECS), k2.kid()));
         let stranger = Key::generate().unwrap();
-        assert!(replay(&g.public(), &rh, &[rotation(&stranger, &k2.public(), 1, 100, false)]).is_err());
+        assert!(replay(&g.public(), &rh, &[rotation(&stranger, &k2.public(), 1, 100, false)], NOW).is_err());
         let again = rotation(&k2, &Key::generate().unwrap().public(), 1, 200, false);
-        assert!(replay(&g.public(), &rh, &[rot.clone(), again]).unwrap_err().contains("rolled back"));
-        // Compromised: the old key ends at once.
-        let comp = rotation(&g, &k2.public(), 1, 100, true);
-        assert_eq!(replay(&g.public(), &rh, &[comp]).unwrap()[0].until, Some(100));
-        // The recovery key replaces every key; a key revokes only itself.
+        assert!(replay(&g.public(), &rh, &[rot.clone(), again], NOW).unwrap_err().contains("rolled back"));
         let k3 = Key::generate().unwrap();
-        let rep = replacement(&r, &k3.public(), 2, 300);
-        let keys = replay(&g.public(), &rh, &[rot.clone(), rep]).unwrap();
-        assert!(keys[..2].iter().all(|k| k.until.is_some_and(|u| u <= 300)) && keys[2].until.is_none());
-        let fake_recovery = Key::generate().unwrap();
+        let ks = replay(&g.public(), &rh, &[rot.clone(), replacement(&r, &k3.public(), 2, 300)], NOW).unwrap();
+        assert!(ks[..2].iter().all(|k| k.until.is_some_and(|u| u <= 300)) && ks[2].until.is_none());
+        let fake = Key::generate().unwrap();
         assert!(
-            replay(&g.public(), &rh, &[rot.clone(), replacement(&fake_recovery, &k3.public(), 2, 300)])
+            replay(&g.public(), &rh, &[rot.clone(), replacement(&fake, &k3.public(), 2, 300)], NOW)
                 .unwrap_err()
                 .contains("recovery key")
         );
-        let rev = revocation(&g, 1, 50);
-        assert_eq!(replay(&g.public(), &rh, &[rev]).unwrap()[0].until, Some(50));
-        // A self-revocation made at setup (seq 0) is taken after other statements too.
-        let ahead = revocation(&g, 0, 0);
-        let keys = replay(&g.public(), &rh, &[rot.clone(), ahead]).unwrap();
-        assert_eq!(keys[0].until, Some(0), "the genesis key is revoked");
-        // Equivocation: two different statements with one seq.
+        assert_eq!(replay(&g.public(), &rh, &[revocation(&g, 1, 50)], NOW).unwrap()[0].until, Some(50));
         let other = rotation(&g, &Key::generate().unwrap().public(), 1, 100, false);
         assert!(equivocates(&rot, &other) && !equivocates(&rot, &rot));
+        assert!(!equivocates(&revocation(&g, 0, 0), &revocation(&k2, 0, 0)), "seq 0 isn't equivocation");
+    }
+
+    /// The review's critical finding: a stolen old key signing a rotation dated just before its own end must never
+    /// become current again, after --compromised, after the setup revocation, or after a recovery replacement.
+    #[test]
+    fn a_stolen_old_key_cant_rotate_itself_back() {
+        let (g, r, rh) = keys();
+        let (k2, evil) = (Key::generate().unwrap(), Key::generate().unwrap());
+        // After --compromised at 1000: g signs a rotation dated 999.
+        let comp = rotation(&g, &k2.public(), 1, 1000, true);
+        let back = rotation(&g, &evil.public(), 2, 999, false);
+        assert!(replay(&g.public(), &rh, &[comp.clone(), back], NOW).is_err(), "dated before the one before it");
+        let later = rotation(&g, &evil.public(), 2, 1001, false);
+        assert!(replay(&g.public(), &rh, &[comp, later], NOW).is_err(), "g has an end: it can't rotate");
+        // After the setup revocation of g (seq 0): g signs a rotation dated -1, or any time.
+        let setup = revocation(&g, 0, 0);
+        assert!(replay(&g.public(), &rh, &[setup.clone(), rotation(&g, &evil.public(), 1, -1, false)], NOW).is_err());
+        assert!(replay(&g.public(), &rh, &[setup.clone(), rotation(&g, &evil.public(), 1, 5, false)], NOW).is_err());
+        // After a recovery replacement at 2000: the old key k2 signs a rotation dated 1999, or 2001.
+        let rot = rotation(&g, &k2.public(), 1, 100, false);
+        let rep = replacement(&r, &Key::generate().unwrap().public(), 2, 2000);
+        for t in [1999, 2001] {
+            let h = [rot.clone(), rep.clone(), rotation(&k2, &evil.public(), 3, t, false)];
+            assert!(replay(&g.public(), &rh, &h, NOW).is_err(), "at {t}");
+        }
+        // During a normal overlap the old key can't rotate either (it has an end).
+        let during = rotation(&g, &evil.public(), 2, 200, false);
+        assert!(replay(&g.public(), &rh, &[rot.clone(), during], NOW).is_err());
+        // Times: negative, before the signing key's own start, or in the future are refused.
+        assert!(replay(&g.public(), &rh, &[rotation(&g, &k2.public(), 1, -5, false)], NOW).is_err());
+        assert!(replay(&g.public(), &rh, &[rotation(&g, &k2.public(), 1, NOW + 3600, false)], NOW).is_err());
+        let k3 = Key::generate().unwrap();
+        let early = rotation(&k2, &k3.public(), 2, 50, false);
+        assert!(replay(&g.public(), &rh, &[rot.clone(), early], NOW).is_err(), "k2 started at 100");
+    }
+
+    #[test]
+    fn the_setup_revocation_is_the_genesis_keys_once_and_keys_never_come_back() {
+        let (g, _, rh) = keys();
+        let k2 = Key::generate().unwrap();
+        let rot = rotation(&g, &k2.public(), 1, 100, false);
+        assert!(replay(&g.public(), &rh, &[rot.clone(), revocation(&k2, 0, 0)], NOW).is_err(), "only genesis");
+        let setup = revocation(&g, 0, 0);
+        assert!(replay(&g.public(), &rh, &[rot.clone(), setup.clone(), setup.clone()], NOW).is_err(), "once");
+        assert_eq!(replay(&g.public(), &rh, &[rot.clone(), setup], NOW).unwrap()[0].until, Some(0));
+        // A rotation back to a key the plane had (genesis included) is refused.
+        let k3 = Key::generate().unwrap();
+        let to3 = rotation(&k2, &k3.public(), 2, 200, true);
+        let back_to_g = rotation(&k3, &g.public(), 3, 300, false);
+        assert!(replay(&g.public(), &rh, &[rot.clone(), to3.clone(), back_to_g], NOW).unwrap_err().contains("before"));
+        let back_to_2 = rotation(&k3, &k2.public(), 3, 300, false);
+        assert!(replay(&g.public(), &rh, &[rot, to3, back_to_2], NOW).is_err());
     }
 
     #[test]
     fn a_card_signed_by_a_retired_key_is_refused() {
-        let (g, r) = (Key::generate().unwrap(), Key::generate().unwrap());
+        let (g, r, _) = keys();
         let k2 = Key::generate().unwrap();
-        let now = 1_800_000_000;
-        let comp = rotation(&g, &k2.public(), 1, now - 10, true);
-        let by_old = card_for(&g, &r.public(), vec![comp.clone()], &g, now);
-        assert!(check_card(&by_old, now).unwrap_err().contains("current keys"));
-        let by_new = card_for(&g, &r.public(), vec![comp], &k2, now);
-        assert!(check_card(&by_new, now).is_ok());
+        let comp = rotation(&g, &k2.public(), 1, NOW - 10, true);
+        let by_old = card_for(&g, &r.public(), vec![comp.clone()], &g, NOW);
+        assert!(check_card(&by_old, NOW).unwrap_err().contains("current keys"));
+        assert!(check_card(&card_for(&g, &r.public(), vec![comp], &k2, NOW), NOW).is_ok());
     }
 }

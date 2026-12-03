@@ -1,0 +1,59 @@
+//! The plane's card, asked for by the control plane (federation stage 1): passed to the plugin it names, only one
+//! granted `plane.sign` by name in node.yaml (a `"*"` grant doesn't count).
+
+use std::time::Duration;
+
+use fleetlayer_protocol::ext;
+use fleetlayer_protocol::link as l;
+use fleetlayer_protocol::rpc::RpcError;
+use serde_json::Value;
+
+use crate::Node;
+
+pub async fn card(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
+    let plugin = node
+        .plugin(&req.plugin)
+        .ok_or_else(|| RpcError::not_here(format!("plugin {} isn't configured here", req.plugin)))?;
+    if !plugin.config.grants.iter().any(|g| g == "plane.sign") {
+        return Err(RpcError::refused(format!(
+            "plane.sign isn't granted to plugin {} in node.yaml (by name: \"*\" doesn't give it)",
+            req.plugin
+        )));
+    }
+    let peer = plugin.peer().await.ok_or_else(|| RpcError::not_here(format!("plugin {} isn't running", req.plugin)))?;
+    peer.request_within(ext::method::PLANE_CARD, &serde_json::json!({}), Duration::from_secs(10)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::PluginConfig;
+    use crate::plugins::PluginHandle;
+
+    #[tokio::test]
+    async fn only_a_plugin_granted_plane_sign_by_name_is_asked() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let plugin = |name: &str, grants: Vec<String>| {
+            PluginHandle::new(PluginConfig {
+                name: name.into(),
+                command: "test".into(),
+                args: vec![],
+                config: Value::Null,
+                grants,
+                enabled: true,
+            })
+        };
+        let node = Node::for_test_with(
+            d.path(),
+            vec![plugin("none", vec![]), plugin("star", vec!["*".into()]), plugin("named", vec!["plane.sign".into()])],
+        );
+        for p in ["none", "star"] {
+            let e = card(&node, l::PlaneCard { plugin: p.into() }).await.unwrap_err();
+            assert!(e.message.contains("plane.sign isn't granted"), "{p}: {}", e.message);
+        }
+        // Granted by name: asked (and here not running, so not found rather than refused).
+        let e = card(&node, l::PlaneCard { plugin: "named".into() }).await.unwrap_err();
+        assert!(e.message.contains("isn't running"), "{}", e.message);
+    }
+}

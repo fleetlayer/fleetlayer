@@ -32,6 +32,7 @@ mod openbao;
 mod own_files;
 mod pages;
 mod parsers;
+mod plane;
 mod plugins;
 mod readings;
 mod says;

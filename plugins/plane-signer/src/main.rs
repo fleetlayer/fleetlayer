@@ -90,8 +90,12 @@ fn seed_of(s: &str) -> anyhow::Result<[u8; 32]> {
         .map_err(|_| anyhow::anyhow!("a key seed is 32 bytes"))
 }
 
+/// The state directory, made if needed, 0700, and never a symbolic link (which could point it somewhere others read).
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::other(format!("{} is a symbolic link: refused", dir.display())));
+    }
     std::fs::create_dir_all(dir)?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
@@ -105,8 +109,12 @@ fn write_private(path: &Path, bytes: &[u8], new_only: bool) -> std::io::Result<(
         f.write_all(bytes)?;
         return f.sync_all();
     }
+    // A fresh temporary file every time, never one that's there already (a link someone left would be followed).
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    if std::fs::symlink_metadata(&tmp).is_ok() {
+        std::fs::remove_file(&tmp)?;
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
@@ -118,6 +126,11 @@ fn keys_path(dir: &Path) -> PathBuf {
 
 fn load(dir: &Path) -> anyhow::Result<Keys> {
     use std::os::unix::fs::MetadataExt;
+    anyhow::ensure!(
+        !std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()),
+        "{} is a symbolic link: refused",
+        dir.display()
+    );
     let path = keys_path(dir);
     let meta = std::fs::metadata(&path)
         .map_err(|e| anyhow::anyhow!("{}: {e} (run fleetlayer-plane-signer init first)", path.display()))?;
@@ -154,18 +167,30 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
     let recovery = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
     let id = plane::plane_id(&genesis.public(), &recovery.public());
     let revocation = plane::revocation(&genesis, 0, 0);
-    // The recovery material first, so a failure leaves no keys without it.
+    // The recovery material first, so a failure leaves no keys without it. Its copies in memory are wiped after.
+    let mut recovery_seed = recovery.seed();
+    let mut recovery_b64 = b64(&recovery_seed);
     let recovery_doc = json!({
         "plane": id,
         "what": "The recovery key of this Fleetlayer plane, and a revocation of its first key made at setup. Keep both \
                  in a password manager; the signer doesn't keep them. The recovery key replaces every key of the \
                  plane if they're lost or stolen; the revocation ends the first key if it's stolen.",
-        "recovery_seed": b64(&recovery.seed()),
+        "recovery_seed": recovery_b64.clone(),
         "recovery_public": plane::public_b64(&recovery.public()),
         "self_revocation": revocation,
     });
-    write_private(recovery_out, &serde_json::to_vec_pretty(&recovery_doc)?, true)
-        .map_err(|e| anyhow::anyhow!("{}: {e} (it must not exist yet)", recovery_out.display()))?;
+    let mut bytes = serde_json::to_vec_pretty(&recovery_doc)?;
+    let written = write_private(recovery_out, &bytes, true);
+    {
+        use zeroize::Zeroize;
+        bytes.zeroize();
+        recovery_seed.zeroize();
+        recovery_b64.zeroize();
+    }
+    drop(recovery_doc);
+    written.map_err(|e| {
+        anyhow::anyhow!("{}: {e} (it must not exist yet, and isn't followed if it's a link)", recovery_out.display())
+    })?;
     let k = Keys {
         id: id.clone(),
         genesis: plane::public_b64(&genesis.public()),
@@ -184,7 +209,7 @@ fn current_keys(k: &Keys) -> anyhow::Result<Vec<plane::KeyState>> {
         use base64::Engine;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&k.recovery_hash)?
     };
-    plane::replay(&genesis, &rh, &k.history).map_err(|e| anyhow::anyhow!(e))
+    plane::replay(&genesis, &rh, &k.history, now()).map_err(|e| anyhow::anyhow!(e))
 }
 
 /// The newest key the signer holds that's still live.
@@ -212,9 +237,24 @@ fn rotate(dir: &Path, compromised: bool) -> anyhow::Result<String> {
         k.seeds.retain(|s| seed_of(s).map(|x| plane::Key::from_seed(&x).kid() != old.kid()).unwrap_or(false));
     }
     current_keys(&k)?;
+    prune(&mut k)?;
     save(dir, &k)?;
     log(dir, json!({"event": "rotate", "old": old.kid(), "new": new.kid(), "seq": seq, "compromised": compromised}));
     Ok(new.kid())
+}
+
+/// Drop the seeds of keys that have ended (a rotation's overlap over, revoked, replaced): they can't sign anything
+/// any more, and shouldn't sit on disk.
+fn prune(k: &mut Keys) -> anyhow::Result<()> {
+    let live = current_keys(k)?;
+    let at = now();
+    k.seeds.retain(|s| {
+        seed_of(s).is_ok_and(|x| {
+            let id = plane::Key::from_seed(&x).kid();
+            live.iter().any(|l| l.kid == id && l.until.is_none_or(|u| u > at))
+        })
+    });
+    Ok(())
 }
 
 /// The public card, freshly signed: built here from this signer's own keys and history, nothing from the caller.
@@ -309,7 +349,13 @@ impl Handler for SignerHandler {
                     }
                     cards.push_back(at);
                 }
-                let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+                let mut k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+                let held = k.seeds.len();
+                prune(&mut k).map_err(|e| RpcError::internal(e.to_string()))?;
+                if k.seeds.len() != held {
+                    save(&dir, &k).map_err(|e| RpcError::internal(e.to_string()))?;
+                    log(&dir, json!({"event": "pruned", "seeds": held - k.seeds.len()}));
+                }
                 let signed = card(&k, at).map_err(|e| RpcError::refused(e.to_string()))?;
                 log(&dir, json!({"event": "signed", "kind": "card", "kid": signed.kid}));
                 Ok(json!({"card": signed}))
@@ -340,7 +386,7 @@ async fn main() -> anyhow::Result<()> {
             println!("Plane {id}: keys made in {}.", dir.display());
             println!(
                 "Its recovery key and a revocation of its first key are in {} (readable only by this user). Move \
-                 them into your password manager and delete the file: this signer won't show them again.",
+                 them into your password manager, then shred the file (shred -u): this signer won't show them again.",
                 recovery_out.display()
             );
             Ok(())
@@ -389,6 +435,22 @@ mod tests {
         let kept = std::fs::read_to_string(keys_path(&dir)).unwrap();
         assert!(!kept.contains(rec["recovery_seed"].as_str().unwrap()), "the signer never keeps the recovery key");
         assert!(init(&dir, &d.path().join("again.json")).is_err(), "once");
+        // An existing --recovery-out, or one that's a link, is refused (nothing is written through it).
+        let d2 = tempfile::tempdir().unwrap();
+        let exists = d2.path().join("there.json");
+        std::fs::write(&exists, "x").unwrap();
+        assert!(init(&d2.path().join("s1"), &exists).is_err());
+        let target = d2.path().join("target");
+        let link = d2.path().join("link.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(init(&d2.path().join("s2"), &link).is_err());
+        assert!(!target.exists(), "never followed");
+        // A state directory that's a link is refused.
+        let real = d2.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let linked = d2.path().join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(init(&linked, &d2.path().join("r3.json")).is_err());
         // The recovery key in the file makes the plane's ID with the genesis key.
         let k = load(&dir).unwrap();
         let recovery = plane::Key::from_seed(&seed_of(rec["recovery_seed"].as_str().unwrap()).unwrap());
@@ -398,7 +460,7 @@ mod tests {
         with.push(serde_json::from_value(rec["self_revocation"].clone()).unwrap());
         let genesis = plane::public_from_b64(&k.genesis).unwrap();
         let rh = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &k.recovery_hash).unwrap();
-        assert_eq!(plane::replay(&genesis, &rh, &with).unwrap()[0].until, Some(0));
+        assert_eq!(plane::replay(&genesis, &rh, &with, now()).unwrap()[0].until, Some(0));
     }
 
     #[test]

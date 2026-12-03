@@ -397,26 +397,7 @@ impl Handler for FromControl {
             l::method::TERMINAL_SERVE => crate::terminals::serve(self.node.clone(), params(p)?).await,
             l::method::COMMAND_SERVE => crate::commands::serve(self.node.clone(), params(p)?).await,
             l::method::PAGES_SERVE => crate::pages::serve(self.node.clone(), params(p)?).await,
-            l::method::PLANE_CARD => {
-                let req: l::PlaneCard = params(p)?;
-                let plugin = self
-                    .node
-                    .plugin(&req.plugin)
-                    .ok_or_else(|| RpcError::not_here(format!("plugin {} isn't configured here", req.plugin)))?;
-                // Only a plugin the node's owner set up to sign for the plane is asked.
-                if !plugin.config.granted("plane.sign") {
-                    return Err(RpcError::refused(format!(
-                        "plane.sign isn't granted to plugin {} in node.yaml",
-                        req.plugin
-                    )));
-                }
-                let peer = plugin
-                    .peer()
-                    .await
-                    .ok_or_else(|| RpcError::not_here(format!("plugin {} isn't running", req.plugin)))?;
-                peer.request_within(ext::method::PLANE_CARD, &serde_json::json!({}), std::time::Duration::from_secs(10))
-                    .await
-            }
+            l::method::PLANE_CARD => crate::plane::card(&self.node, params(p)?).await,
             l::method::PAGES_CHAT_SERVE => crate::pages::chat_serve(&self.node, params(p)?).await,
             l::method::SESSION_SERVE => crate::start::serve(&self.node, params(p)?).await,
             l::method::SESSION_ACT_SERVE => crate::act::serve(&self.node, params(p)?).await,

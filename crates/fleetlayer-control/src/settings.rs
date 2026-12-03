@@ -12,7 +12,7 @@
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
 //! signin: https://signin.example.com     # optional: the sign-in service's address, told to apps that ask
-//! plane_signer: { node: plane, plugin: plane-signer }   # optional: who holds the plane's key (docs/plane-identity.md)
+//! plane_signer: { node: plane, plugin: plane-signer, id: fp_… }   # optional: the plane's key (docs/plane-identity.md)
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! ```
@@ -58,6 +58,8 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct PlaneSignerFile {
     node: String,
+    /// The plane's ID (`fleetlayer-plane-signer show`): a card for any other ID is refused.
+    id: String,
     #[serde(default = "default_signer_plugin")]
     plugin: String,
 }
@@ -115,8 +117,9 @@ pub struct Settings {
     pub other_names: Vec<String>,
     /// `usage.pause`: tiers' thresholds and when a paused session's turn is interrupted.
     pub pausing: crate::pausing::Pausing,
-    /// `plane_signer: {node, plugin}`: the node and plugin holding the plane's federation key (`crate::plane`).
-    pub plane_signer: Option<(String, String)>,
+    /// `plane_signer: {node, plugin, id}`: the node and plugin holding the plane's federation key, and the plane's ID
+    /// (`crate::plane`).
+    pub plane_signer: Option<(String, String, String)>,
 }
 
 fn home() -> PathBuf {
@@ -186,7 +189,17 @@ impl Settings {
                 })
                 .collect::<anyhow::Result<_>>()?,
             pausing,
-            plane_signer: f.plane_signer.map(|p| (p.node, p.plugin)),
+            plane_signer: f
+                .plane_signer
+                .map(|p| {
+                    anyhow::ensure!(
+                        p.id.starts_with("fp_") && p.id.len() == 29,
+                        "plane_signer.id: {:?} isn't a plane ID (fleetlayer-plane-signer show prints it)",
+                        p.id
+                    );
+                    Ok((p.node, p.plugin, p.id))
+                })
+                .transpose()?,
         })
     }
 }
