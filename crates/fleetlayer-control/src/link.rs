@@ -194,6 +194,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
     }
     app.links.fleet_touched();
     tracing::info!(node = %name, tenant = %tenant, "node linked");
+    crate::plane::linked(&tenant, &name);
     // Its sessions paused for usage, which replace the set it kept while away.
     crate::pausing::send_set(&app, &tenant, &name).await;
 

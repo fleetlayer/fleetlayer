@@ -170,23 +170,44 @@ pub fn has_signer() -> bool {
     signer().is_some()
 }
 
-/// Every hour, a fresh card; a failure is kept for `/healthz` and tried again in five minutes.
+/// Woken when the plane signer's node links, so a fresh card follows at once instead of at the next retry.
+static SIGNER_LINKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// The plane signer's node `name` (in `tenant`) just linked: refresh the card now. Every restart races the signer's
+/// node relinking, and waiting for the next retry left `/healthz` failing for minutes.
+pub fn linked(tenant: &str, name: &str) {
+    if tenant == crate::db::DEFAULT_TENANT && signer().is_some_and(|(node, _, _)| node == name) {
+        SIGNER_LINKED.notify_one();
+    }
+}
+
+/// How long until the next try after a failure: seconds while there's no current card (the signer's node relinking
+/// after a restart), five minutes once there is one.
+fn retry_after(have_card: bool) -> Duration {
+    if have_card { Duration::from_secs(300) } else { Duration::from_secs(10) }
+}
+
+/// Every hour, a fresh card; a failure is kept for `/healthz` and tried again soon (`retry_after`), and at once when
+/// the signer's node links.
 pub async fn run(app: Arc<App>) {
     if signer().is_none() {
         return;
     }
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     loop {
         let r = refresh(&app).await;
         let wait = match &r {
             Ok(()) => REFRESH,
             Err(e) => {
                 tracing::warn!("refreshing the plane's card: {e}");
-                Duration::from_secs(300)
+                retry_after(own_card(jiff::Timestamp::now().as_second()).is_some())
             }
         };
         *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = r.err();
-        tokio::time::sleep(wait).await;
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = SIGNER_LINKED.notified() => {}
+        }
     }
 }
 
@@ -227,6 +248,14 @@ pub async fn well_known() -> axum::response::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a card the retry is seconds away, so a restart's race with the signer's node relinking clears quickly;
+    /// with one, five minutes.
+    #[test]
+    fn a_missing_card_is_retried_within_seconds() {
+        assert!(retry_after(false) <= Duration::from_secs(10));
+        assert_eq!(retry_after(true), Duration::from_secs(300));
+    }
     use fleetlayer_plane as plane;
 
     fn card(g: &plane::Key, r: &plane::Key, history: Vec<plane::Signed>, signer: &plane::Key, now: i64) -> Value {

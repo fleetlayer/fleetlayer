@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fix: the plane's card came back up to five minutes after a control plane restart.** The first refresh raced the
+  signer's node relinking and then waited five minutes, so `/healthz` failed meanwhile (long enough to trip a deploy's
+  health check). The card is now refreshed the moment the signer's node links, and retried every 10 seconds while
+  there's none.
 - **Connected fleets: joining** (sc-8087, federation stage 2, first part). Two control planes with plane signers join
   with `fleetlayer-control peer invite` and `peer join`; each admin reads the code from their own plane signer and types
   the other's there (`fleetlayer-plane-signer peers`, `confirm`), so a control plane can't confirm a join by itself,
