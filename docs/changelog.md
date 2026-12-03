@@ -38,6 +38,9 @@ Most releases need only the installer or a node's own update. These need more, o
   at `/.well-known/fleetlayer-plane`. A new plugin, `fleetlayer-plane-signer`, holds the key on a node of its own Unix
   user and builds and signs the card; the control plane (`plane_signer` in control.yaml) only asks for a fresh card
   hourly, checks it, serves it, and reports on `/healthz` when it's near expiry. [Plane identity](plane-identity.md).
+- **The phone app is moving to Kotlin Multiplatform** (sc-9048): one project for iOS and Android with shared
+  Compose Multiplatform screens (`apps/mobile/shared`, `androidApp`, `iosApp`). Its skeleton builds and runs on both;
+  the SwiftUI iPhone app and the first Android app stay the ones to use until it reaches parity.
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no
   longer guesses what `--harness` takes.

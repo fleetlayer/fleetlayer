@@ -159,6 +159,13 @@ apps/mobile/android-core/versions.env. Each one's licence text is in apps/mobile
 Its Kotlin side (apps/mobile/android-core/kotlin) depends on kotlinx.serialization and kotlinx.coroutines
 (https://github.com/Kotlin, Apache License 2.0), used unmodified as libraries.
 
+The phone app's Kotlin Multiplatform build (apps/mobile: shared, androidApp, iosApp) depends on, unmodified: Kotlin
+and its standard library, kotlinx.coroutines and kotlinx.serialization (https://github.com/JetBrains/kotlin,
+https://github.com/Kotlin), Compose Multiplatform (https://github.com/JetBrains/compose-multiplatform) and the AndroidX
+libraries it and the Android host use (https://android.googlesource.com/platform/frameworks/support), all under the
+Apache License 2.0. Its Gradle wrapper (apps/mobile/gradlew, gradle/wrapper) is Gradle's
+(https://github.com/gradle/gradle, Apache License 2.0).
+
 The pages service's editor (plugins/pages/web/editor.js, built from plugins/pages/editor/ by its build.mjs with the
 versions in its package-lock.json) bundles, unmodified: @codemirror/commands, @codemirror/language,
 @codemirror/search, @codemirror/state and @codemirror/view (https://codemirror.net, Copyright (C) 2018-2021 by Marijn

@@ -2088,3 +2088,20 @@ managers, machines that sleep.
   limited and logged. The recovery key is handed out once at setup, to a file only the signer's user can read, for the
   person to move into their password manager. Where it lives: `docs/plane-identity.md`, `plugins/plane-signer/`,
   `crates/fleetlayer-plane/`.
+
+## Starting a Kotlin Multiplatform app with shared Compose screens (late 2026 versions)
+
+Three footguns met setting up the phone app's Kotlin Multiplatform project (sc-9048), each a hard failure:
+
+- **AGP 9 needs its own plugin for a multiplatform module.** `com.android.library` beside the Kotlin Multiplatform
+  plugin isn't supported any more: the shared module takes `com.android.kotlin.multiplatform.library` and an
+  `android { }` block inside `kotlin { }`; the app module takes `com.android.application` with no Kotlin Android
+  plugin (AGP builds Kotlin itself).
+- **Compose 1.13 needs Android API 37.1 or later**, a minor API level: `compileSdk { version = release(37) {
+  minorApiLevel = 2 } }` in both modules, the SDK package `platforms;android-37.2`, and command-line tools new enough
+  to know it (17093898; 11076708 can't install it).
+- **Compose on iOS stops at launch without `CADisableMinimumFrameDurationOnPhone`** set to true in Info.plist: an
+  uncaught Kotlin exception, no screen. With xcodegen, put it under the target's `info.properties`.
+
+Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosApp/project.yml, kmp-versions.env),
+`scripts/on-dev kmp`, `.github/workflows/mobile.yml`.

@@ -22,6 +22,10 @@
 #       (then apps/mobile/android-core/scripts/android-device.sh runs the Kotlin test on an emulator or a phone)
 #   scripts/on-dev android-app   the Android app's debug APK (apps/mobile/android), then android-fetch brings it back
 #   scripts/on-dev android-essentials   what the core uses that FoundationEssentials alone doesn't have
+#   scripts/on-dev kmp [test|android|<gradle tasks>]   the Kotlin Multiplatform app's JVM and Android parts (apps/mobile,
+#       its scripts/kmp.sh), in a container built from apps/mobile/docker/Dockerfile at the versions in kmp-versions.env:
+#       `test` (the default) runs the shared tests on the JVM and Android's host, `android` builds the debug APK and
+#       copies it back to apps/mobile/out/. Its iOS parts build on a Mac (Kotlin/Native for iOS needs Xcode).
 #   scripts/on-dev sync     only copy the checkout there
 #   scripts/on-dev clean    delete this checkout's copy and target/ there
 #
@@ -49,7 +53,7 @@ cmd=$1; shift
 
 # Pick the host. A host whose heavy memory is '-' takes only light commands (fmt, check, clippy); heavy ones (build,
 # test, lock, sync, clean) go to the hosts that take them, picked the same way.
-case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app) class=light ;; *) class=heavy ;; esac
+case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app | kmp) class=light ;; *) class=heavy ;; esac
 candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" || $3 != "-"')
 [ -n "$candidates" ] || die "no build host in .dev-host takes $class commands"
 count=$(printf '%s\n' "$candidates" | wc -l)
@@ -149,7 +153,7 @@ run() {
   local slot
   slot=$(slot_helper)
   # fmt, check and clippy don't link: they take a light slot (more run at once); build and test take a heavy one.
-  case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
+  case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app | kmp) export FLEETLAYER_DEV_SLOT_CLASS=light ;; *) export FLEETLAYER_DEV_SLOT_CLASS=heavy ;; esac
   # Already held for the whole command (above): nothing more to take.
   [ -n "${FLEETLAYER_DEV_SLOT_HELD:-}" ] && slot=
   if [ -n "$slot" ]; then
@@ -231,6 +235,14 @@ case $cmd in
     # shellcheck disable=SC2086
     run docker build -q $versions --target app -t fleetlayer-android-core-app apps/mobile/android-core/docker
     run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile:/w" -w /w/android fleetlayer-android-core-app scripts/android-app.sh "$@" ;;
+  kmp) sync
+    versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' "$dir/apps/mobile/kmp-versions.env")
+    # shellcheck disable=SC2086
+    run docker build -q $versions -t fleetlayer-kmp apps/mobile/docker
+    run docker run --rm --memory 6g --cpus 8 -v "$remote/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
+    if [ "${1:-}" = android ]; then
+      mkdir -p "$dir/apps/mobile/out" && rsync -a "$host:$remote/apps/mobile/out/fleetlayer-kmp-debug.apk" "$dir/apps/mobile/out/"
+    fi ;;
   clean) ssh "$host" "rm -rf '$remote'" ;;
   *) die "unknown command $cmd" ;;
 esac

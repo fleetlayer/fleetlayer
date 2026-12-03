@@ -1,0 +1,12 @@
+# The Kotlin Multiplatform build (settings.gradle.kts here).
+/.gradle/
+/.gradle-home/
+/.kotlin/
+/build/
+/shared/build/
+/androidApp/build/
+/iosApp/build/
+/iosApp/*.xcodeproj/
+/out/
+/local.properties
+/iosApp/iosApp/Info.plist

@@ -1,0 +1,44 @@
+# The Kotlin Multiplatform app's iOS host (sc-9048): `xcodegen generate` here, then build with xcodebuild or Xcode.
+# Its build phase compiles the shared Kotlin (../shared) into Shared.framework with Gradle, which needs a JDK 17 or
+# later (JAVA_HOME, or the one /usr/libexec/java_home finds). The project file itself isn't kept in git.
+name: FleetlayerNext
+options:
+  bundleIdPrefix: ai.fleetlayer
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Fleetlayer:
+    type: application
+    platform: iOS
+    sources: [iosApp]
+    # Written by xcodegen, merged with the generated keys below. Compose needs full frame rates on ProMotion screens.
+    info:
+      path: iosApp/Info.plist
+      properties:
+        CADisableMinimumFrameDurationOnPhone: true
+    preBuildScripts:
+      - name: Compile the shared Kotlin
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          if [ -z "${JAVA_HOME:-}" ] || [ ! -x "$JAVA_HOME/bin/java" ]; then
+            JAVA_HOME=$(/usr/libexec/java_home -v 17+ 2>/dev/null || true)
+            export JAVA_HOME
+          fi
+          cd "$SRCROOT/.."
+          ./gradlew --console=plain :shared:embedAndSignAppleFrameworkForXcode
+    settings:
+      base:
+        # Until it replaces the SwiftUI app (apps/mobile/ios), its own ID, so both can be on one phone.
+        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.app.next
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        FRAMEWORK_SEARCH_PATHS: $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
+        OTHER_LDFLAGS: [-framework, Shared]

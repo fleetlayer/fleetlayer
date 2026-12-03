@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The Kotlin Multiplatform build's JVM and Android parts, in the container (../docker/Dockerfile), from apps/mobile:
+#   kmp.sh test      the shared tests on the JVM and Android's host
+#   kmp.sh android   the Android app's debug APK, left in out/fleetlayer-kmp-debug.apk
+#   kmp.sh <tasks>   any other Gradle tasks
+set -euo pipefail
+# Gradle's downloads and caches stay in the checkout's copy on the build host (gitignored), not in the container,
+# and so does the debug signing key, or each build is signed by a new one and won't install over the last.
+export GRADLE_USER_HOME=$PWD/.gradle-home
+export ANDROID_USER_HOME=$PWD/.gradle-home/android
+gradle() { ./gradlew --console=plain --no-daemon "$@"; }
+case "${1:-test}" in
+  test) shift || true; gradle :shared:jvmTest :shared:testAndroidHostTest "$@" ;;
+  android) shift
+    gradle :androidApp:assembleDebug "$@"
+    mkdir -p out
+    cp androidApp/build/outputs/apk/debug/androidApp-debug.apk out/fleetlayer-kmp-debug.apk
+    ls -l out/fleetlayer-kmp-debug.apk ;;
+  *) gradle "$@" ;;
+esac

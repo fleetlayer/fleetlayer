@@ -1,0 +1,92 @@
+name: Mobile (Kotlin Multiplatform)
+
+# The phone app's Kotlin Multiplatform build (apps/mobile: shared, androidApp, iosApp; sc-9048), on the paths it reads.
+# Linux: the shared tests on the JVM and Android's host, and the Android app's debug APK, in the image scripts/on-dev
+# uses (apps/mobile/docker, versions in kmp-versions.env). macOS: the shared tests on the iOS simulator, and the iOS
+# host built for the simulator, which compiles the shared Kotlin into its framework.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "apps/mobile/shared/**"
+      - "apps/mobile/androidApp/**"
+      - "apps/mobile/iosApp/**"
+      - "apps/mobile/gradle/**"
+      - "apps/mobile/*.gradle.kts"
+      - "apps/mobile/gradle.properties"
+      - "apps/mobile/gradlew"
+      - "apps/mobile/docker/**"
+      - "apps/mobile/kmp-versions.env"
+      - "apps/mobile/scripts/kmp.sh"
+      - ".github/workflows/mobile.yml"
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  jvm-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain versions
+        id: versions
+        run: |
+          {
+            echo 'args<<EOF'
+            grep -E '^[A-Z_]+=' apps/mobile/kmp-versions.env
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/mobile/docker
+          build-args: ${{ steps.versions.outputs.args }}
+          tags: fleetlayer-kmp
+          load: true
+          cache-from: type=gha,scope=fleetlayer-kmp
+          cache-to: type=gha,scope=fleetlayer-kmp,mode=max
+      - uses: actions/cache@v4
+        with:
+          path: apps/mobile/.gradle-home/caches
+          key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Shared tests (JVM, Android host)
+        run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh test
+      - name: Android debug APK
+        run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh android
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.konan
+          key: kmp-ios-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+      - name: Shared tests (iOS simulator)
+        working-directory: apps/mobile
+        run: ./gradlew --console=plain :shared:iosSimulatorArm64Test
+      - name: iOS host, for the simulator
+        working-directory: apps/mobile/iosApp
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild build -project FleetlayerNext.xcodeproj -scheme Fleetlayer -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO
