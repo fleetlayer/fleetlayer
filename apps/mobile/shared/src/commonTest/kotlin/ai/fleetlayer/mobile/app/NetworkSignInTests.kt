@@ -57,14 +57,36 @@ class NetworkSignInTests {
 
     private val good = """{"authorization_endpoint":"https://signin.example.com/authorize","token_endpoint":"https://signin.example.com/token"}"""
 
+    /** A sheet that answers what the sign-in service would, and keeps the address it was opened at. */
+    private class ComingBack(val answer: String?) : SignInSheet {
+        var asked: String? = null
+
+        override suspend fun authenticate(url: String, callbackScheme: String): String? {
+            asked = url
+            return answer
+        }
+
+        override suspend fun open(page: String, callbackScheme: String) {}
+    }
+
     /**
-     * The sign-in service can't send the phone back after a passkey yet, so a real fleet's passkey can't be asked for
-     * again: that's said, never taken as done. The made-up fleets, answered inside the app, ask for nothing.
+     * A real fleet's passkey is asked for again at its sign-in service's `/login`, which sends the sheet back to the
+     * app's own address; only that address counts as done. The made-up fleets, answered inside the app, ask for nothing.
      */
     @Test
-    fun aPasskeyAgainIsNotAvailableYetForARealFleet() = runTest {
+    fun aPasskeyAgainIsAskedForAtTheSignInServiceAndCountsOnlyWhenItComesBack() = runTest {
+        val back = ComingBack("ai.fleetlayer.mobile:/passkey")
+        assertEquals(PasskeyAgain.Done, NetworkSignIn(Fetch(http(Service(good))), back, "Sam's phone").passkeyAgain("https://fleet.example.com"))
+        assertEquals("https://signin.example.com/login?return=ai.fleetlayer.mobile%3A%2Fpasskey", back.asked)
+        // Closed, or sent anywhere else (a service from before it could send the phone back): not done.
+        assertEquals(PasskeyAgain.Cancelled, NetworkSignIn(Fetch(http(Service(good))), ComingBack(null), "Sam's phone").passkeyAgain("https://fleet.example.com"))
+        assertEquals(PasskeyAgain.Cancelled, NetworkSignIn(Fetch(http(Service(good))), ComingBack("ai.fleetlayer.mobile:/signin?code=x"), "Sam's phone").passkeyAgain("https://fleet.example.com"))
+        // A fleet that doesn't say where its sign-in is.
+        assertEquals(
+            PasskeyAgain.Unavailable(NetworkSignIn.NO_SERVICE),
+            NetworkSignIn(Fetch(http(Service(good))), back, "Sam's phone").passkeyAgain("https://other.example.com"),
+        )
         val signIn = NetworkSignIn(Fetch(http(Service(good))), NoSheet, "Sam's phone")
-        assertEquals(PasskeyAgain.NOT_YET, signIn.passkeyAgain("https://fleet.example.com"))
         assertEquals(PasskeyAgain.Done, signIn.passkeyAgain(DemoOptions.ADDRESS))
         assertEquals(PasskeyAgain.Done, DemoSignIn().passkeyAgain(DemoOptions.ADDRESS))
     }

@@ -70,11 +70,6 @@ sealed class PasskeyAgain {
 
     /** It couldn't be asked for, in words for the screen. */
     data class Unavailable(val text: String) : PasskeyAgain()
-
-    companion object {
-        /** The sign-in service can't send the phone back after a passkey yet ([NetworkSignIn.passkeyAgain]): the app can't ask. */
-        val NOT_YET = Unavailable("This app can't ask for your passkey yet. Share to read, or share to chat from the dashboard.")
-    }
 }
 
 /**

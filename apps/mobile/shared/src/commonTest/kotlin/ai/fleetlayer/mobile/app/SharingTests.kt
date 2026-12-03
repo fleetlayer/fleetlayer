@@ -135,7 +135,8 @@ class SharingTests {
     /** Without the passkey, nothing reaches the control plane: the app never sends a chat share it couldn't vouch for. */
     @Test
     fun aChatShareWithoutThePasskeyIsNeverSent() = runTest {
-        val signIn = Asking(PasskeyAgain.NOT_YET)
+        val unreachable = PasskeyAgain.Unavailable("Couldn't reach this fleet's sign-in. Try again.")
+        val signIn = Asking(unreachable)
         val noted = mutableListOf<Noting>()
         val model = model(signIn) { noted += it }
         val sharing = assertNotNull(model.sharing(model.named("planning")))
@@ -143,7 +144,7 @@ class SharingTests {
         sharing.to = "dana"
         sharing.level = ShareLevel.CHAT
         sharing.share()
-        assertEquals(PasskeyAgain.NOT_YET.text, sharing.problem)
+        assertEquals(unreachable.text, sharing.problem)
         assertEquals("dana", sharing.to, "kept, to share to read instead")
         assertFalse(sharing.busy)
 

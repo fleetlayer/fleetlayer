@@ -132,17 +132,29 @@ class NetworkSignIn(
     /**
      * The made-up fleets (answered inside the app) ask for nothing. For any other fleet the control plane takes a chat
      * share only with a passkey used in the last ten minutes in the sign-in session that added this device (its
-     * `sid`). The sign-in service re-checks that session's passkey at `/login` (in the sheet, which shares the
-     * browser's cookies), but sends the person on only to one of its own pages, never back to the app, so the sheet
-     * can't tell the app it's done: until it can (`/login` accepting `return=ai.fleetlayer.mobile:/…`, as `/stepup`
-     * does), this says it can't ask, and nothing that needs a recent passkey is sent.
+     * `sid`). The sign-in service's `/login` asks for the passkey again in that session (the sheet shares the
+     * browser's cookies, where the device was approved) and then sends the sheet to exactly the `return` address,
+     * adding nothing: the control plane is what says whether it counted.
      */
-    override suspend fun passkeyAgain(fleet: String): PasskeyAgain =
-        if (fleet == DemoOptions.ADDRESS || fleet == DemoOptions.SECOND) PasskeyAgain.Done else PasskeyAgain.NOT_YET
+    override suspend fun passkeyAgain(fleet: String): PasskeyAgain {
+        if (fleet == DemoOptions.ADDRESS || fleet == DemoOptions.SECOND) return PasskeyAgain.Done
+        val base = service(fleet)?.let { SignIn.url(it) } ?: return PasskeyAgain.Unavailable(NO_SERVICE)
+        val asking = join(base, "login") + "?return=" + percentEncoded(PASSKEY_RETURN)
+        val back = try {
+            sheet.authenticate(asking, SignIn.SCHEME)
+        } catch (e: SignInProblem) {
+            return PasskeyAgain.Unavailable(e.message ?: NO_SERVICE)
+        } ?: return PasskeyAgain.Cancelled
+        return if (back.substringBefore('?').substringBefore('#') == PASSKEY_RETURN) PasskeyAgain.Done else PasskeyAgain.Cancelled
+    }
 
     private class Discovery(val authorization: String, val token: String)
 
     companion object {
+        /** Where `/login` sends the sheet back after the passkey: a plain path the sign-in service accepts. */
+        const val PASSKEY_RETURN = "${SignIn.SCHEME}:/passkey"
+        const val NO_SERVICE = "Couldn't reach this fleet's sign-in. Try again."
+
         /** `path` under the address `base`, as `URL.appending(path:)` makes it. */
         internal fun join(base: String, path: String): String {
             val end = base.indexOfAny(charArrayOf('?', '#')).let { if (it < 0) base.length else it }
