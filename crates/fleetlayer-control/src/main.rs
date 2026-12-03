@@ -828,6 +828,12 @@ async fn main() -> anyhow::Result<()> {
     let open = |p: PathBuf| async move { if read_only { db::open_read_only(&p).await } else { db::open(&p).await } };
     let db_path = match &cli.db {
         _ if offline => None,
+        // A throwaway --db that doesn't exist yet (a deployer's validation script in a temp folder): offline, as
+        // `acl test` always decided before it read the real tenant.
+        Some(p) if acl_test && !p.exists() => {
+            eprintln!("No control plane database at {}.", p.display());
+            None
+        }
         Some(p) => Some(p.clone()),
         None => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));

@@ -1478,9 +1478,13 @@ pub fn run_cases(
             "deny" => false,
             e => anyhow::bail!("expect is allow or deny (got {e})"),
         };
+        // Offline, a case about an agent that names no owner and no starter is decided outside any tenant, as `acl test`
+        // always decided it: there's nothing to model reach from, and inventing an owner would refuse what the real
+        // tenant allows (a deployer's existing tests). Cases that give an owner are decided in a tenant made from them.
+        let plain = real.is_none() && c.owner.is_none() && c.started_by.is_none() && !c.from.starts_with("person:");
         let (fleet, tenant) = c.world(real);
         let child = c.started_by.as_deref() == Some(c.from.as_str());
-        let scope = Some(Scope { child, ..Scope::new(&fleet, &tenant) });
+        let scope = (!plain).then(|| Scope { child, ..Scope::new(&fleet, &tenant) });
         let d = policy.decide_in(scope, &c.from, &c.can, &c.to, c.reply)?;
         let refusal = policy.people_refusal(&d, &c.from, &c.can, &c.to);
         let allowed = d.allowed && refusal.is_none();
@@ -2446,8 +2450,8 @@ owners:
     fn acl_test_decides_inside_a_tenant() {
         let p = Compiled::parse(BUILTIN).unwrap();
         let cases: Vec<Case> = yaml_serde::from_str(
-            "- { from: -@agents, can: read, to: service:workload/openbao-workload, expect: allow }\n\
-             - { from: plugin:leases@agents, can: write, to: service:leases/gmail-filter/k1, expect: allow }\n",
+            "- { from: -@agents, owner: person:nathan, can: read, to: service:workload/openbao-workload, expect: allow }\n\
+             - { from: plugin:leases@agents, owner: person:nathan, can: write, to: service:leases/gmail-filter/k1, expect: allow }\n",
         )
         .unwrap();
         assert_eq!(run_cases(&p, &cases, None).unwrap(), Vec::<String>::new());
@@ -2468,7 +2472,8 @@ owners:
         )
         .unwrap();
         assert_eq!(run_cases(&p, &real, Some((&fleet, &tenant))).unwrap(), Vec::<String>::new());
-        // Offline, the nodes a case names are one owner's.
+        // Offline, the nodes a case names are one owner's when it gives one; a case about an agent with no owner is decided
+        // outside any tenant, as `acl test` always decided it.
         let offline: Vec<Case> = yaml_serde::from_str(
             "- { from: api@nmac, can: read, to: notes@dmac, expect: allow }\n\
              - { from: person:sam, can: read, to: notes@dmac, expect: deny }\n\

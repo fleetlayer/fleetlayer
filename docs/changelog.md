@@ -58,8 +58,9 @@ Most releases need only the installer or a node's own update. These need more, o
   agent of a node owned by a person outside the tenant reaches nothing there, and only the tenant's own services count
   as its infrastructure. Node owners are kept per tenant and node name. A node may ask about a service
   (`link/access_check`) only with `peek`. `acl test` now decides inside a tenant: the control plane's (people, teams,
-  nodes' owners) when its database is there, else (or with `--offline`) one made up from each case, where the nodes a
-  case names are its `owner`'s, so it catches what an agent can't reach.
+  nodes' owners) when its database is there, else (or with `--offline`, or a `--db` that doesn't exist yet) one made up from
+  each case that gives an `owner`, where the nodes it names are that owner's; a case about an agent with no owner is
+  decided outside any tenant as before, so existing policy tests keep passing.
   Second review: on the tenant's nodes, other agents now get only `read`, `use_tool` and `message`, and their messages
   to its sessions arrive as outside data; each `call` and `run` there takes a rule. A service is a member only of its
   send token's tenant, so another tenant's token of the same name is refused. A node owned by another tenant or its

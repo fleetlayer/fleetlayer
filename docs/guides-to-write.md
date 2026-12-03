@@ -2126,6 +2126,6 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   agent reaches under `default: allow` (sc-9040) was always true there, and a change that refused real requests (a
   service's path read as a person's, `service:workload/<name>`, `service:leases/<kind>/…`) passed every deployer's
   test. Now `acl test` decides in the control plane's tenant when its database is there, or offline in one made up from
-  each case, with every node a case names owned by its `owner`. For the guide on testing a policy: run `acl test` on
+  each case that gives an `owner`, with every node it names owned by that owner. For the guide on testing a policy: run `acl test` on
   the control plane's machine too, not only in CI, and give cases about other people's things an `owner`. Where it
   lives: `docs/access-control.md` (the `acl test` row), `crates/fleetlayer-control/src/policy.rs` (`run_cases`).
