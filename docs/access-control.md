@@ -181,6 +181,12 @@ person's own machines as theirs. `acl explain` names `default` or `default_team_
 member who doesn't want a team's agents messaging their sessions asks an admin for a `deny` rule (`{who:
 "owned-by:team:eng", can: message, to: ["owned-by:person:sam"]}`).
 
+Three views still show more than one person's reach, on purpose: a tenant's admins see every approval request and
+`access` event, since they're the ones who decide requests; the pages service reads every session's status, to show
+each page's chat whether its own agent is working (a viewer sees only that one); and `/v1/handoffs/{id}`,
+`/v1/subscriptions` and `/v1/endpoints` answer only admin, service and unscoped read tokens, never a person's device
+or a token scoped to a person.
+
 ## The policy file
 
 ```yaml
