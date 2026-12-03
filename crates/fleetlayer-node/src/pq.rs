@@ -427,4 +427,50 @@ mod tests {
         assert!(!in_grace(bad.path(), 1000), "unreadable: none");
         assert!(!in_grace(tempfile::tempdir().unwrap().path(), 1000), "missing: none");
     }
+
+    /// The control plane can hand a node any ciphertext: thousands of mangled copies of a real one (bits flipped,
+    /// bytes cut, lines dropped, junk added) open as an error or as the original, never a panic or anything else.
+    #[test]
+    fn mangled_copies_never_panic() {
+        let (x, q) = keys();
+        let sealed = seal_nested(&x.to_public().to_string(), &q.to_public().to_string(), b"secret").unwrap();
+        let bytes = sealed.as_bytes().to_vec();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for i in 0..3000 {
+            let mut m = bytes.clone();
+            match i % 4 {
+                0 => {
+                    let at = (next() as usize) % m.len();
+                    m[at] ^= 1 << (next() % 8);
+                }
+                1 => m.truncate((next() as usize) % m.len()),
+                2 => {
+                    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
+                    let drop = (next() as usize) % lines.len();
+                    m = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != drop)
+                        .flat_map(|(_, l)| l.iter().copied().chain(*b"\n"))
+                        .collect();
+                }
+                _ => {
+                    let at = (next() as usize) % m.len();
+                    m.splice(at..at, (0..(next() % 64)).map(|_| next() as u8));
+                }
+            }
+            let text = String::from_utf8_lossy(&m).into_owned();
+            let r = std::panic::catch_unwind(|| open(&x, &q, &text));
+            let r = r.unwrap_or_else(|_| panic!("open panicked on mangled copy {i}"));
+            if let Ok(o) = r {
+                assert_eq!(o.plain.as_slice(), b"secret", "a mangled copy {i} opened to something else");
+            }
+        }
+    }
 }

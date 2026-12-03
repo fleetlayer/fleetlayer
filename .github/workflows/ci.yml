@@ -60,6 +60,24 @@ jobs:
           fetch-depth: 0
       - run: scripts/check-migrations "${{ github.event.pull_request.base.sha || github.event.before }}"
 
+  # Known vulnerabilities in any dependency (the RustSec advisory database), for both workspaces: a new advisory turns CI
+  # red on the next push. Unmaintained and yanked crates are warnings only. Pinned cargo-audit, installed with --locked.
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit
+      # One advisory waits on matrix-sdk (it pins rusqlite, which pins libsqlite3-sys 0.38): sc-9075. Any other fails.
+      - run: cargo audit --file plugins/matrix/Cargo.lock --ignore RUSTSEC-2026-0459
+
   # fleetlayer-matrix is a workspace of its own (matrix-sdk's SQLite links an older libsqlite3-sys than the main one).
   matrix:
     runs-on: ubuntu-24.04

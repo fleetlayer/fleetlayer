@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Post-quantum checks** (sc-9054, item 6). age's ML-KEM-768 is cross-checked against aws-lc-rs's both ways, sealed
+  files open between this and Go age v1.4.0 both ways (fixed test vectors), mangled ciphertext never panics the open
+  path, and CI runs `cargo audit` on every push. curve25519-dalek moves to 5.1.0 (RUSTSEC-2026-0620, its AVX-512
+  backend, which our builds don't use) and the plane crate to x25519-dalek 3.
 - **Fix: the plane's card came back up to five minutes after a control plane restart.** The first refresh raced the
   signer's node relinking and then waited five minutes, so `/healthz` failed meanwhile (long enough to trip a deploy's
   health check). The card is now refreshed the moment the signer's node links, and retried every 10 seconds while
