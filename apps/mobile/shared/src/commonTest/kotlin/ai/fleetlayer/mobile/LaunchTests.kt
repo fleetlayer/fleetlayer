@@ -33,6 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -58,10 +60,13 @@ class LaunchTests {
 
     /** A control plane at an `example.com` address that knows the device `fld_test`, and every path it was asked for. */
     private class Plane {
-        val asked = mutableListOf<String>()
+        // Asked from the engine's own threads: kept under a lock, read as a copy.
+        private val lock = Mutex()
+        private val paths = mutableListOf<String>()
+        suspend fun asked(): List<String> = lock.withLock { paths.toList() }
         val http = HttpClient(
             MockEngine { request ->
-                asked += request.url.encodedPathAndQuery
+                lock.withLock { paths += request.url.encodedPathAndQuery }
                 val json = headersOf(HttpHeaders.ContentType, "application/json")
                 when {
                     request.headers[HttpHeaders.Authorization] != "Bearer fld_test" -> respond(ByteReadChannel("{}"), HttpStatusCode.Unauthorized, json)
@@ -138,9 +143,14 @@ class LaunchTests {
         assertEquals("That token isn't one of this fleet's devices.", launched.model.connect("fleet.example.com", "fld_wrong"))
         assertNull(launched.model.connect("fleet.example.com", "fld_test"))
         // The made-up engine answers on its own threads, in real time.
-        withContext(Dispatchers.Default) { withTimeout(10.seconds) { while (!launched.model.loaded) delay(20) } }
+        // The long poll goes out after the fleet has loaded, so it's waited for too (CI's simulator was slower than it).
+        val poll = "/v1/fleet?unless=e1&wait=50"
+        withContext(Dispatchers.Default) {
+            withTimeout(10.seconds) { while (!launched.model.loaded || poll !in plane.asked()) delay(20) }
+        }
         assertEquals("https://fleet.example.com", launched.model.current?.address)
-        assertTrue("/v1/me" in plane.asked && "/v1/fleet" in plane.asked && "/v1/fleet?unless=e1&wait=50" in plane.asked, plane.asked.toString())
+        val asked = plane.asked()
+        assertTrue("/v1/me" in asked && "/v1/fleet" in asked, asked.toString())
         assertNotNull(ImageShelf.disk)
         assertEquals(root.folder("cache").folder("images").path, ImageShelf.disk?.path)
         // Signing out forgets what was kept of it.
