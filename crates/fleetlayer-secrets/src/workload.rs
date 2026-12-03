@@ -126,6 +126,8 @@ const BINDING_DOMAIN: &str = "fleetlayer node sealing keys v1\n";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Binding {
+    /// The tenant the node's workload key is pinned in at the sign-in service (it tells the node: `whoami`).
+    pub tenant: String,
     pub node: String,
     /// The workload key's fingerprint ([`fingerprint`]).
     pub kid: String,
@@ -495,8 +497,14 @@ mod tests {
     fn a_binding_checks_out_only_with_its_key() {
         let (k, other) = (NodeKey::from_seed([1; 32]), NodeKey::from_seed([2; 32]));
         let pk: [u8; 32] = public_key(&k.public()).unwrap();
-        let b =
-            Binding { node: "n".into(), kid: k.fingerprint(), x25519: "age1x".into(), pq: "age1pq1y".into(), at: 5 };
+        let b = Binding {
+            tenant: "t".into(),
+            node: "n".into(),
+            kid: k.fingerprint(),
+            x25519: "age1x".into(),
+            pq: "age1pq1y".into(),
+            at: 5,
+        };
         let (body, sig) = k.sign_binding(&b);
         assert_eq!(verify_binding(&body, &sig, &pk).unwrap(), b);
         assert!(verify_binding(&body, &sig, &public_key(&other.public()).unwrap()).is_err(), "another key");

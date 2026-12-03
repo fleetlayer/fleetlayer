@@ -511,13 +511,19 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   `{key, tenant, person, signKey}`, or 404. A node checks an approved change to its person's own instruction file
   against this, never against the control plane's copy ([Your own file](../guides/agent-instructions.md#your-own-file)).
 
-- `POST /workload/node_keys`: a node's binding of its sealing keys (form `binding`, `signature`): its age X25519 and
-  post-quantum public keys, signed with its confirmed workload key. Kept, the newest per key (an older or equal one is
-  refused), in `workload/pins.json`.
-- `GET /workload/node_keys/<node>`: that node's bindings, each with the workload key a person confirmed:
-  `{bindings: [{tenant, node, kid, publicKey, binding, signature}]}`. Other nodes check a node's sealing keys against
-  this once, when they first pin them, so a key the control plane swapped in can't pass ([Post-quantum
-  sealing](../credentials.md#post-quantum-sealing)).
+- `POST /workload/whoami`: a form signed by a confirmed key (purpose `whoami`), fresh and never reused: `{tenant,
+  node}` the key is pinned for. A node signs its bindings for that tenant and looks other nodes up in it, never taking
+  the control plane's word for its tenant.
+- `POST /workload/node_keys`: a node's binding of its sealing keys (form `binding`, `signature`): its tenant, name and
+  age X25519 and post-quantum public keys, signed with its confirmed workload key, for the tenant and node that key is
+  pinned for. Kept, the newest per key (an older or equal one, or one dated more than five minutes ahead, is refused),
+  in `workload/pins.json`; at most 10 a minute from one address.
+- `GET /workload/node_keys/<tenant>/<node>`: that node's binding in that tenant, with the workload key a person
+  confirmed: `{binding: {tenant, node, kid, publicKey, binding, signature} | null}`. Other nodes in the tenant check a
+  node's sealing keys against it once, when they first pin them, so a key the control plane swapped in can't pass
+  ([Post-quantum sealing](../credentials.md#post-quantum-sealing)).
+
+A workload key is confirmed for one tenant: confirming a key already pinned in another tenant is refused.
 
 Tokens are never written to its log.
 

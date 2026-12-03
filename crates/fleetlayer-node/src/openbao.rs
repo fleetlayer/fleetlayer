@@ -59,8 +59,16 @@ fn safe_address(a: &str) -> bool {
 }
 
 /// A response's JSON, its bytes zeroed once read.
-async fn json_of(resp: reqwest::Response) -> Value {
-    let mut bytes = resp.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+async fn json_of(mut resp: reqwest::Response) -> Value {
+    // At most 64 KiB: nothing the sign-in service or OpenBao answers is longer, and a bigger answer isn't read.
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        if bytes.len() + chunk.len() > 64 * 1024 {
+            zeroize::Zeroize::zeroize(&mut bytes);
+            return Value::Null;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     let v = serde_json::from_slice(&bytes).unwrap_or_default();
     zeroize::Zeroize::zeroize(&mut bytes);
     v
@@ -103,12 +111,43 @@ pub async fn enrol(node: &Node) -> Result<Value, String> {
               "pinned": answer["pinned"] == true}))
 }
 
-/// Send this node's binding of its sealing keys (`wl::Binding`) to the sign-in service, signed with its workload key,
-/// so other nodes can check its keys against a key a person confirmed rather than the control plane's word (sc-9054).
-pub async fn post_binding(node: &Node) -> Result<(), String> {
+/// The tenant this node's workload key is pinned in at the sign-in service (`POST /workload/whoami`, a signed request),
+/// asked once per run: its bindings are signed for it and other nodes are looked up in it, never the control plane's
+/// word for it.
+pub async fn my_tenant(node: &Node) -> Result<String, String> {
+    static TENANT: tokio::sync::Mutex<Option<String>> = tokio::sync::Mutex::const_new(None);
+    let mut t = TENANT.lock().await;
+    if let Some(t) = t.as_ref() {
+        return Ok(t.clone());
+    }
     let issuer = issuer(node)?;
     let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    let req = wl::Request {
+        purpose: "whoami".into(),
+        node: node.name.clone(),
+        kid: key.fingerprint(),
+        aud: String::new(),
+        iat: jiff::Timestamp::now().as_second(),
+        nonce: wl::nonce(),
+        public_key: None,
+        approval: None,
+    };
+    let v = post(&format!("{issuer}/workload/whoami"), &key, &req).await?;
+    let tenant =
+        v["tenant"].as_str().filter(|s| !s.is_empty()).ok_or("the sign-in service named no tenant")?.to_string();
+    *t = Some(tenant.clone());
+    Ok(tenant)
+}
+
+/// Send this node's binding of its sealing keys (`wl::Binding`) to the sign-in service, signed with its workload key,
+/// so other nodes in its tenant can check its keys against a key a person confirmed rather than the control plane's
+/// word (sc-9054).
+pub async fn post_binding(node: &Node) -> Result<(), String> {
+    let issuer = issuer(node)?;
+    let tenant = my_tenant(node).await?;
+    let key = wl::NodeKey::load_or_create(&key_path(node))?;
     let b = wl::Binding {
+        tenant,
         node: node.name.clone(),
         kid: key.fingerprint(),
         x25519: node.public_key.clone(),
@@ -153,32 +192,47 @@ pub async fn keep_binding(node: std::sync::Arc<Node>) {
     }
 }
 
-/// What the sign-in service says about `target`'s sealing keys: the bindings that check out against the workload key
-/// a person confirmed there, as (binding, that key's fingerprint). Fetched from this node's own identity issuer, over
-/// its own TLS, never through the control plane.
-pub async fn verified_bindings(node: &Node, target: &str) -> Result<Vec<(wl::Binding, String)>, String> {
+/// A node's name as it may appear in a URL: letters, digits, `.`, `_` and `-`, 1 to 64 of them.
+fn url_safe_name(n: &str) -> bool {
+    (1..=64).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// What the sign-in service says about `target`'s sealing keys in this node's tenant: its binding, checked against the
+/// workload key a person confirmed there, as (binding, that key's fingerprint), or none. Fetched from this node's own
+/// identity issuer, over its own TLS, within five seconds, never through the control plane. An error (unreachable, a
+/// binding that doesn't check out, one for another tenant or node) is an error, never a refusal.
+pub async fn verified_binding(node: &Node, target: &str) -> Result<Option<(wl::Binding, String)>, String> {
+    if !url_safe_name(target) {
+        return Err(format!("{target:?} isn't a node's name"));
+    }
     let issuer = issuer(node)?;
-    let url = format!("{issuer}/workload/node_keys/{target}");
-    let resp = client()?.get(&url).send().await.map_err(|e| format!("{url}: {}", e.without_url()))?;
+    let tenant = my_tenant(node).await?;
+    let url = format!("{issuer}/workload/node_keys/{tenant}/{target}");
+    let resp = client()?
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|e| format!("{url}: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("{url}: {}", resp.status()));
     }
     let v = json_of(resp).await;
-    let mut out = vec![];
-    for b in v["bindings"].as_array().into_iter().flatten() {
-        let (Some(body), Some(sig), Some(public)) =
-            (b["binding"].as_str(), b["signature"].as_str(), b["publicKey"].as_str())
-        else {
-            continue;
-        };
-        let Ok(raw) = wl::public_key(public) else { continue };
-        if let Ok(binding) = wl::verify_binding(body, sig, &raw)
-            && binding.node == target
-        {
-            out.push((binding, wl::fingerprint(&raw)));
-        }
+    let b = &v["binding"];
+    if b.is_null() {
+        return Ok(None);
     }
-    Ok(out)
+    let (Some(body), Some(sig), Some(public)) =
+        (b["binding"].as_str(), b["signature"].as_str(), b["publicKey"].as_str())
+    else {
+        return Err("the sign-in service's answer isn't a binding".into());
+    };
+    let raw = wl::public_key(public)?;
+    let binding = wl::verify_binding(body, sig, &raw)?;
+    if binding.tenant != tenant || binding.node != target {
+        return Err("the sign-in service answered with a binding for another tenant or node".into());
+    }
+    Ok(Some((binding, wl::fingerprint(&raw))))
 }
 
 /// A signed form to the sign-in service; its JSON answer, or its error in words.
