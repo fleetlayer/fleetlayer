@@ -1,5 +1,5 @@
 name: mail
-summary: Emails people when their sign-in or access changes (a new approving device or sign-in, a passkey), and of shares and mentions as each chose, via SMTP, Postmark, Resend or SES.
+summary: Emails people about sign-in and access changes, and shares and mentions as they choose, via SMTP, Postmark, Resend or SES.
 kind: plugin
 roles: []
 ships_with_fleetlayer: true
