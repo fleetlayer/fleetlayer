@@ -678,8 +678,8 @@ async fn peek(
     match dry(app, tenant, who, verb, target).await {
         Dry::Allowed { .. } => {
             let held = crate::policy::approval_target(target);
-            if let Ok(crate::approvals::Peek::Approved(_)) =
-                crate::approvals::peek(&app.db, tenant, who, verb, &held).await
+            if let Ok(crate::approvals::Peek::Approved { .. }) =
+                crate::approvals::peek(&app.db, tenant, who, verb, &held, false).await
             {
                 // Approved: this check is a use, so it renews (it never files: there's an approval). It never spends
                 // an approval `for: once`: looking isn't using, and the request that follows spends it.
@@ -1125,17 +1125,28 @@ pub enum Dry {
     Allowed {
         why: bool,
         until: Option<i64>,
+        /// Allowed by a live strong approval of a sensitive tool (sc-9039): `until` is that approval's own end.
+        strong: Option<Strong>,
     },
     /// Allowed once the person approves; `pending` names a request already waiting.
     Ask {
         why: bool,
         pending: Option<String>,
+        /// Only a strong approval answers it: a sensitive tool for someone else's agent (sc-9039).
+        strong: Option<Strong>,
     },
     /// The person refused it within the hour.
-    Refused {
-        why: bool,
-        request: String,
-    },
+    Refused { why: bool, request: String },
+}
+
+/// A sensitive tool given to someone else's agent (sc-9039), as [`dry`] sees it: only the tool's owner's (or an admin's)
+/// Touch ID, Face ID or passkey approves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Strong {
+    /// The tool's owner: `person:<handle>`, `team:<name>`, `tenant`, or "" for nobody.
+    pub owner: String,
+    /// The approval covers one connection (an ask: every use asks again).
+    pub once: bool,
 }
 
 /// [`decide_in`]'s answer for `who` doing `verb` to `target`, for `fleetlayer me`: no audit entry, no event, no
@@ -1160,23 +1171,45 @@ pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> 
         p.needs_justification_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target)
     });
     let mut until: Option<i64> = None;
+    let mut allowed_strong: Option<Strong> = None;
     for s in &says {
         let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant)) else { continue };
-        if p.ask_for_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target).is_none() {
+        let Some(asked) = p.ask_for_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target) else {
+            continue;
+        };
+        // As [`decide_in`]: an open role window skips asking, never a sensitive tool's strong request, which only a
+        // strong approval answers and holds a day at most (sc-9039).
+        let sensitive = s.sensitive.as_ref();
+        if sensitive.is_none() && in_window(app, &s.tenant, p, who).await.unwrap_or(false) {
             continue;
         }
-        if in_window(app, &s.tenant, p, who).await.unwrap_or(false) {
-            continue;
-        }
+        let ask = |pending| Dry::Ask {
+            why,
+            pending,
+            strong: sensitive
+                .map(|h| Strong { owner: h.owner.clone(), once: crate::sensitive::hold(asked) == crate::policy::ONCE }),
+        };
         let held = crate::policy::approval_target(target);
-        match crate::approvals::peek(&app.db, &s.tenant, who, verb, &held).await {
-            Ok(crate::approvals::Peek::Approved(e)) => until = Some(until.map_or(e, |u| u.min(e))),
-            Ok(crate::approvals::Peek::Pending(id)) => return Dry::Ask { why, pending: Some(id) },
+        match crate::approvals::peek(&app.db, &s.tenant, who, verb, &held, sensitive.is_some()).await {
+            Ok(crate::approvals::Peek::Approved { until: e, once }) => {
+                if let Some(h) = sensitive {
+                    let was = allowed_strong.get_or_insert(Strong { owner: h.owner.clone(), once });
+                    was.once |= once;
+                }
+                if !(once && sensitive.is_some()) {
+                    until = Some(until.map_or(e, |u| u.min(e)));
+                }
+            }
+            Ok(crate::approvals::Peek::Pending(id)) => return ask(Some(id)),
             Ok(crate::approvals::Peek::Denied(id)) => return Dry::Refused { why, request: id },
-            Ok(crate::approvals::Peek::None) | Err(_) => return Dry::Ask { why, pending: None },
+            Ok(crate::approvals::Peek::None) | Err(_) => return ask(None),
         }
     }
-    Dry::Allowed { why, until }
+    // One connection: no end to show (the approval is spent by that connection).
+    if allowed_strong.as_ref().is_some_and(|s| s.once) {
+        until = None;
+    }
+    Dry::Allowed { why, until, strong: allowed_strong }
 }
 
 /// Why a request is refused before any rule: `who` or `target` is one of the agents of a role with `activation:

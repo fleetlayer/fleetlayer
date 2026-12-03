@@ -1328,18 +1328,36 @@ fn me_text(v: &Value) -> String {
         let _ = writeln!(o, "Give a reason with --why for: {}.", justify.join(", "));
     }
     let state = |t: &Value| -> String {
-        let mut s = match t["state"].as_str().unwrap_or("?") {
-            "allowed" => match t["until"].as_i64().and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok()) {
+        let until = t["until"].as_i64().and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok());
+        // A sensitive tool of someone else's: only its owner's Touch ID, Face ID or passkey approves it (sc-9039).
+        let strong = |a: &str| format!("{a} approved it with Touch ID, Face ID or a passkey");
+        let mut s = match (t["state"].as_str().unwrap_or("?"), t["approver"].as_str(), t["once"] == true) {
+            ("allowed", Some(a), true) => format!("allowed for one connection ({}; then it asks again)", strong(a)),
+            ("allowed", Some(a), false) => match until {
+                Some(u) => format!("allowed until {} UTC ({})", u.strftime("%Y-%m-%d %H:%M"), strong(a)),
+                None => format!("allowed ({})", strong(a)),
+            },
+            ("ask", Some(a), true) => format!("needs {a}'s approval each time (Touch ID, Face ID or passkey)"),
+            ("ask", Some(a), false) => {
+                format!("needs {a}'s approval (Touch ID, Face ID or passkey), which holds a day at most")
+            }
+            ("allowed", ..) => match until {
                 Some(u) => format!("allowed (approved until {})", u.strftime("%Y-%m-%d")),
                 None => "allowed".into(),
             },
-            "ask" => "your first use asks your person".into(),
-            "pending" => format!("waiting for your person to approve request {}", t["request"].as_str().unwrap_or("?")),
-            "refused" => format!(
+            ("ask", ..) => "your first use asks your person".into(),
+            ("pending", Some(a), _) => format!(
+                "waiting for {a} to approve request {} (Touch ID, Face ID or passkey)",
+                t["request"].as_str().unwrap_or("?")
+            ),
+            ("pending", ..) => {
+                format!("waiting for your person to approve request {}", t["request"].as_str().unwrap_or("?"))
+            }
+            ("refused", ..) => format!(
                 "your person refused request {} (ask again after an hour)",
                 t["request"].as_str().unwrap_or("?")
             ),
-            other => other.into(),
+            (other, ..) => other.into(),
         };
         if t["offline"] == true {
             s.push_str("; its node is offline");
@@ -3282,6 +3300,32 @@ mod me_tests {
         );
         assert!(t.contains("  browser@laptop: allowed\n"), "{t}");
         assert!(t.contains("Not reported, so not listed: nathans-mac is too old to say (v0.3.8).\n"), "{t}");
+    }
+
+    #[test]
+    fn a_sensitive_tool_of_someone_elses_names_its_strong_approval() {
+        let tool = |extra: Value| {
+            let mut t = json!({"name": "browser@laptop", "node": "laptop"});
+            t.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            t
+        };
+        let t = me(
+            json!([
+                tool(json!({"state": "ask", "approver": "nathan", "once": true})),
+                tool(json!({"state": "allowed", "approver": "nathan", "once": true})),
+                tool(json!({"state": "allowed", "approver": "nathan", "until": 1_800_000_000_000_i64})),
+            ]),
+            json!([]),
+        );
+        assert!(
+            t.contains("  browser@laptop: needs nathan's approval each time (Touch ID, Face ID or passkey)\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("allowed for one connection (nathan approved it with Touch ID, Face ID or a passkey;"),
+            "{t}"
+        );
+        assert!(t.contains("allowed until 2027-01-15 08:00 UTC (nathan approved it"), "{t}");
     }
 }
 

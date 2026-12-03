@@ -1571,6 +1571,14 @@ pub struct MeTarget {
     /// Until when an approval holds (milliseconds since 1970).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// A sensitive tool of someone else's: only a strong approval (Touch ID, Face ID or passkey) by its owner, named
+    /// here in words (`nathan`, `team ops`, `the fleet`, `an admin`), or an admin answers it. An earlier ordinary
+    /// approval doesn't count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver: Option<String>,
+    /// With `approver`: the approval covers one connection (`allowed`), or every use asks (`ask`, `pending`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
     /// The node is offline now.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub offline: bool,

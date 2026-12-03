@@ -354,18 +354,23 @@ pub async fn mark_strong(db: &Db, tenant: &str, id: &str) -> anyhow::Result<()> 
 
 /// An approval's state, looked up without filing a request or renewing one (`fleetlayer me`).
 pub enum Peek {
-    /// Approved until then (milliseconds).
-    Approved(i64),
+    /// Approved until then (milliseconds); `once`: for one use (or connection), not yet spent.
+    Approved {
+        until: i64,
+        once: bool,
+    },
     Pending(String),
     Denied(String),
     /// Never asked, or the last answer has lapsed: the next use asks.
     None,
 }
 
-pub async fn peek(db: &Db, tenant: &str, who: &str, verb: &str, target: &str) -> anyhow::Result<Peek> {
+/// `strong`: as [`check_spending`] files a strong request, only a strong approval, request or refusal counts; an
+/// ordinary one (from before the tool was sensitive) means the next use asks.
+pub async fn peek(db: &Db, tenant: &str, who: &str, verb: &str, target: &str, strong: bool) -> anyhow::Result<Peek> {
     let row = sqlx::query(
-        "SELECT id, status, expires_at FROM approvals WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
-         ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, status, expires_at, hold_ms, strong FROM approvals WHERE tenant = ? AND subject = ? AND verb = ?
+         AND target = ? ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant)
     .bind(who)
@@ -373,11 +378,11 @@ pub async fn peek(db: &Db, tenant: &str, who: &str, verb: &str, target: &str) ->
     .bind(target)
     .fetch_optional(db)
     .await?;
-    let Some(r) = row else { return Ok(Peek::None) };
-    let (id, status, expires): (String, String, Option<i64>) = (r.get(0), r.get(1), r.get(2));
+    let Some(r) = row.filter(|r| !strong || r.get::<i64, _>(4) != 0) else { return Ok(Peek::None) };
+    let (id, status, expires, hold): (String, String, Option<i64>, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
     let now = now_ms();
     Ok(match (status.as_str(), expires) {
-        ("approved", Some(e)) if e > now => Peek::Approved(e),
+        ("approved", Some(e)) if e > now => Peek::Approved { until: e, once: hold == crate::policy::ONCE },
         ("pending", _) => Peek::Pending(id),
         ("denied", Some(e)) if e > now => Peek::Denied(id),
         _ => Peek::None,

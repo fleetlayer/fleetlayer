@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer me` shows a sensitive tool's strong approval** (sc-9077). For someone else's agent, a sensitive tool
+  (another person's browser, writable folders) no longer shows "allowed until" from an earlier ordinary approval, which
+  the real check ignores: it says it needs its owner's approval each time (Touch ID, Face ID or passkey), or, once
+  approved, for one connection or until the strong approval's own end. `me`'s JSON gains `approver` and `once` on
+  such tools.
 - **Share a session from the dashboard** (sc-9063). A session's page has a **Share** button for the sessions you may
   share: a person or a team, Read or Chat, their agents too (Read only), how long, and why; and the list of its
   current shares, each with **Stop sharing**. It shares as you, through the control plane, and shows a refusal as

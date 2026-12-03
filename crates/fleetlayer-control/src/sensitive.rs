@@ -1045,10 +1045,98 @@ mod tests {
         let p = app.authz.policy(&app.db, "default").await.unwrap().unwrap();
         crate::windows::open_now(&app.db, "default", &p, "ops", "1h", "person").await.unwrap();
         ask(&app, "ci@dmac", "tool:notes@laptop").await.unwrap();
+        let d = crate::authz::dry(&app, "default", "ci@dmac", "use_tool", "tool:browser@laptop").await;
+        assert!(matches!(d, crate::authz::Dry::Ask { strong: Some(_), .. }), "`fleetlayer me` agrees: {d:?}");
         let e = ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap_err();
         assert!(e.contains("needs its person's approval"), "{e}");
         let (strong, hold, _, _) = request(&app, "ci@dmac").await;
         assert_eq!((strong, hold), (true, crate::policy::ONCE));
+    }
+
+    /// An approval that isn't strong, as an earlier ordinary one, for `who` on `target` until `expires`.
+    async fn ordinary(app: &App, who: &str, target: &str, expires: i64) {
+        sqlx::query(
+            "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, expires_at)
+             VALUES ('default', ?, ?, 'use_tool', ?, 'approved', 2592000000, 0, ?)",
+        )
+        .bind(format!("ap_ord_{who}"))
+        .bind(who)
+        .bind(target)
+        .bind(expires)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    }
+
+    /// `fleetlayer me` (`authz::dry`) says what the real check does (sc-9077): for someone else's agent a sensitive tool
+    /// needs its owner's strong approval, whatever ordinary approval came before, and a live strong approval shows its
+    /// own end (or one connection). The owner's own agents see their ordinary approval as before.
+    #[tokio::test]
+    async fn me_shows_the_strong_approval_and_never_an_ordinary_ones_end() {
+        use crate::authz::{Dry, Strong};
+        let app = plane().await;
+        crate::authz::store(&app.db, "default", &policy("  - { who: \"*\", can: use_tool, for: 30d }\n"))
+            .await
+            .unwrap();
+        let dry = |who: &'static str| crate::authz::dry(&app, "default", who, "use_tool", "tool:browser@laptop");
+        let far = now_ms() + 20 * 86_400_000;
+        let sams = |once| Some(Strong { owner: "person:sam".into(), once });
+
+        ordinary(&app, "ci@dmac", "tool:browser@laptop", far).await;
+        assert_eq!(dry("ci@dmac").await, Dry::Ask { why: false, pending: None, strong: sams(true) });
+        for t in app.links.tools.lock().await.get_mut(&("default".into(), "laptop".into())).unwrap() {
+            t.allow = vec!["*".into()];
+        }
+        // Sam's laptop is hidden from dmac, so `me` names its browser only once it's allowed.
+        let me = crate::me::answer(&app, "default", "dmac", "ci").await.unwrap();
+        assert!(me.tools.iter().all(|t| t.target.name != "browser@laptop"), "not allowed: not shown as allowed");
+        assert_eq!(counts(&app).await, 1, "looking files nothing");
+
+        // The real check agrees: it files a strong request, which `me` then shows as waiting.
+        ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap_err();
+        let id: String = sqlx::query_scalar("SELECT id FROM approvals WHERE subject = 'ci@dmac' AND strong = 1")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(dry("ci@dmac").await, Dry::Ask { why: false, pending: Some(id.clone()), strong: sams(true) });
+        // Approved: one connection, no end shown; spent by that connection, it asks again.
+        crate::approvals::decide(&app.db, "default", &id, true, None, "admin").await.unwrap();
+        assert_eq!(dry("ci@dmac").await, Dry::Allowed { why: false, until: None, strong: sams(true) });
+        let me = crate::me::answer(&app, "default", "dmac", "ci").await.unwrap();
+        let b = &me.tools.iter().find(|t| t.target.name == "browser@laptop").expect("allowed: listed").target;
+        assert_eq!((b.state.as_str(), b.until, b.approver.as_deref(), b.once), ("allowed", None, Some("sam"), true));
+        ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap();
+        assert!(matches!(dry("ci@dmac").await, Dry::Ask { pending: None, strong: Some(_), .. }));
+
+        // A strong approval for a while: its own end.
+        crate::authz::store(&app.db, "default", &policy("  - { who: \"*\", can: use_tool, for: 2h }\n")).await.unwrap();
+        ask(&app, "ci@hub", "tool:browser@laptop").await.unwrap_err();
+        let id: String =
+            sqlx::query_scalar("SELECT id FROM approvals WHERE subject = 'ci@hub'").fetch_one(&app.db).await.unwrap();
+        crate::approvals::decide(&app.db, "default", &id, true, None, "admin").await.unwrap();
+        let end: i64 = sqlx::query_scalar("SELECT expires_at FROM approvals WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(dry("ci@hub").await, Dry::Allowed { why: false, until: Some(end), strong: sams(false) });
+
+        // Sam's own agent: its ordinary approval, as before.
+        ordinary(&app, "review@laptop", "tool:browser@laptop", far).await;
+        assert_eq!(dry("review@laptop").await, Dry::Allowed { why: false, until: Some(far), strong: None });
+
+        // A plane of one person: nobody's browser is theirs, so the ordinary approval stands.
+        let one = plane_of_one().await;
+        app_tools(&one, "spare", vec![ToolInfo { name: "browser".into(), sensitive: true, ..Default::default() }])
+            .await;
+        crate::authz::store(&one.db, "default", "version: 2\ndefault: allow\n").await.unwrap();
+        ordinary(&one, "review@laptop", "tool:browser@spare", far).await;
+        let d = crate::authz::dry(&one, "default", "review@laptop", "use_tool", "tool:browser@spare").await;
+        assert_eq!(d, Dry::Allowed { why: false, until: Some(far), strong: None });
+    }
+
+    async fn counts(app: &App) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM approvals").fetch_one(&app.db).await.unwrap()
     }
 
     #[test]

@@ -153,7 +153,7 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
             continue;
         }
         let d = match crate::authz::dry(app, tenant, &who, "start", &format!("-@{name}")).await {
-            Dry::Ask { why, .. } | Dry::Refused { why, .. } => Dry::Ask { why, pending: None },
+            Dry::Ask { why, .. } | Dry::Refused { why, .. } => Dry::Ask { why, pending: None, strong: None },
             d => d,
         };
         if let Some(t) = target_of(&d, name, name, !online.contains(name)) {
@@ -202,12 +202,12 @@ fn why(d: &Dry) -> bool {
 
 /// A target's line, or None when it's refused by a rule (left out).
 fn target_of(d: &Dry, name: &str, node: &str, offline: bool) -> Option<MeTarget> {
-    let (state, request, until) = match d {
+    let (state, request, until, strong) = match d {
         Dry::Denied => return None,
-        Dry::Allowed { until, .. } => ("allowed", None, *until),
-        Dry::Ask { pending: None, .. } => ("ask", None, None),
-        Dry::Ask { pending: Some(id), .. } => ("pending", Some(id.clone()), None),
-        Dry::Refused { request, .. } => ("refused", Some(request.clone()), None),
+        Dry::Allowed { until, strong, .. } => ("allowed", None, *until, strong),
+        Dry::Ask { pending: None, strong, .. } => ("ask", None, None, strong),
+        Dry::Ask { pending: Some(id), strong, .. } => ("pending", Some(id.clone()), None, strong),
+        Dry::Refused { request, .. } => ("refused", Some(request.clone()), None, &None),
     };
     Some(MeTarget {
         name: name.into(),
@@ -215,9 +215,16 @@ fn target_of(d: &Dry, name: &str, node: &str, offline: bool) -> Option<MeTarget>
         state: state.into(),
         request,
         until,
+        approver: strong.as_ref().map(|s| approver(&s.owner)),
+        once: strong.as_ref().is_some_and(|s| s.once),
         offline,
         harnesses: vec![],
     })
+}
+
+/// Who approves a sensitive tool, in words: its owner, or an admin for a tool nobody owns.
+fn approver(owner: &str) -> String {
+    if owner.is_empty() { "an admin".into() } else { crate::sensitive::owner_words(owner) }
 }
 
 /// `0.3.9`, `0.3.9-rc.3` or `v0.3.10` as numbers; a pre-release counts as its release.
@@ -244,10 +251,11 @@ mod tests {
     #[test]
     fn refused_targets_are_left_out_and_the_rest_say_their_state() {
         assert_eq!(target_of(&Dry::Denied, "browser@laptop", "laptop", false), None);
-        let t = target_of(&Dry::Ask { why: false, pending: Some("ap_1".into()) }, "b@l", "l", true).unwrap();
+        let t =
+            target_of(&Dry::Ask { why: false, pending: Some("ap_1".into()), strong: None }, "b@l", "l", true).unwrap();
         assert_eq!((t.state.as_str(), t.request.as_deref(), t.offline), ("pending", Some("ap_1"), true));
-        let t = target_of(&Dry::Allowed { why: true, until: Some(5) }, "b@l", "l", false).unwrap();
-        assert_eq!((t.state.as_str(), t.until), ("allowed", Some(5)));
+        let t = target_of(&Dry::Allowed { why: true, until: Some(5), strong: None }, "b@l", "l", false).unwrap();
+        assert_eq!((t.state.as_str(), t.until, t.approver.as_deref(), t.once), ("allowed", Some(5), None, false));
     }
 
     async fn fleet() -> std::sync::Arc<App> {
