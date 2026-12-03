@@ -147,11 +147,17 @@ class ChatsTests {
         runCurrent()
         val queued = chats.entries(model.tab("docs")).single { it.id == "sent-$id" }
         assertTrue(queued.kind is ChatEntry.Kind.Queued)
-        assertTrue(model.tab("docs").queued.orEmpty().any { it.messageId == id })
+        val stale = model.tab("docs")
+        assertTrue(stale.queued.orEmpty().any { it.messageId == id })
         assertNull(chats.sendNow(model.tab("docs")))
         chats.refresh(model.tab("docs"))
         val texts = chats.conversation(docs).timeline.items.map { it.text }
         assertTrue("Also fix the typo" in texts)
+        // The timeline has it while the fleet still lists it as queued: one row, never two with one key (two stopped
+        // the iPhone app's list).
+        val both = chats.entries(stale).map { it.id }
+        assertEquals(both.distinct(), both)
+        assertEquals(1, both.count { it == "sent-$id" })
         // Nothing is left to send now.
         assertEquals("It can't take it right now.", chats.sendNow(model.tab("docs")))
     }

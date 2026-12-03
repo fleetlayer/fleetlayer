@@ -118,7 +118,8 @@ fun ChatList(
             }
         }
     }
-    val reversed = remember(entries) { entries.asReversed() }
+    // Two rows with one key would stop the app (the list refuses them): the first one is shown.
+    val reversed = remember(entries) { entries.distinctBy { it.id }.asReversed() }
     val accent = colours.accent
     LazyColumn(
         modifier

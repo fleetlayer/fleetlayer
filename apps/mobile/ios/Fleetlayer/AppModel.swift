@@ -738,6 +738,9 @@ extension AppModel {
         var lines = session.queued ?? []
         var ahead: [ChatEntry] = []
         var queuedMine = Set<String>()
+        // One the timeline already shows has been taken in (Send now), though the fleet may list it as queued a moment
+        // longer: it stays in its place in the conversation, never drawn twice.
+        lines.removeAll { line in line.messageId.map { id in shown.contains(id) } ?? false }
         for (n, line) in lines.enumerated() {
             let text = spoken(line.text)
             // By its ID when the fleet gives one, else by its words.

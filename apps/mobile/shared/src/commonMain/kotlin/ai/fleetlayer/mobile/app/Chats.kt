@@ -504,7 +504,9 @@ class Chats(
         val waiting = LinkedHashMap<String, OutboxMessage>()
         for (m in pending) if (m.id !in waiting) waiting[m.id] = m
         // What's queued in the session, in its order; one sent from here keeps its own row.
-        val lines = session.queued ?: emptyList()
+        // One the timeline already shows has been taken in (Send now), though the fleet may list it as queued a moment
+        // longer: it stays in its place in the conversation, never drawn twice.
+        val lines = (session.queued ?: emptyList()).filter { line -> line.messageId?.let { it in shown } != true }
         val ahead = mutableListOf<ChatEntry>()
         val queuedMine = HashSet<String>()
         for ((n, line) in lines.withIndex()) {

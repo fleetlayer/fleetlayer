@@ -91,6 +91,9 @@ struct ChatList<Cell: View>: UIViewRepresentable {
 
         func show(_ entries: [ChatEntry], in view: ChatCollectionView) {
             guard let source else { return }
+            // Two rows with one ID would stop the app (the data source refuses them): the first one is shown.
+            var seen = Set<String>()
+            let entries = entries.filter { seen.insert($0.id).inserted }
             let ids = entries.map(\.id)
             let changed = entries.filter { held[$0.id] != nil && held[$0.id] != $0 }.map(\.id)
             guard ids != order || !changed.isEmpty else { return }
