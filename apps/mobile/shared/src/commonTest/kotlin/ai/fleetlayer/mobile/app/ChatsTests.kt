@@ -1,0 +1,251 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.TimelineItem
+import ai.fleetlayer.mobile.core.PromptAnswer
+import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.TimelineRow
+import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.TransportResponse
+import ai.fleetlayer.mobile.demo.DemoOptions
+import ai.fleetlayer.mobile.demo.DemoServer
+import ai.fleetlayer.mobile.demo.DemoTransport
+import ai.fleetlayer.mobile.ui.Markdown
+import ai.fleetlayer.mobile.ui.Span
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+
+/** The made-up fleet, except that nothing said to a session gets there. */
+private class NoSaying(private val inner: Transport) : Transport {
+    override suspend fun send(request: APIRequest): TransportResponse {
+        if (request.path.endsWith("sessions/say")) throw IllegalStateException("no connection")
+        return inner.send(request)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatsTests {
+    private val options = DemoOptions(frozen = true, numbered = false)
+    private val account = Account(id = "", address = DemoOptions.ADDRESS, handle = "sam")
+
+    @AfterTest
+    fun unfreeze() {
+        DisplayClock.fixed = null
+    }
+
+    /** A model on the made-up fleet, with its fleet heard, keeping what it saves in [store]. */
+    private fun TestScope.model(store: PhoneStore = MemoryStore(), transport: ((Transport) -> Transport)? = null): AppModel {
+        DisplayClock.fixed = options.launched
+        val server = DemoServer(options, backgroundScope)
+        val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val model = AppModel(
+            scope,
+            { DemoTransport(server, it.address).let { inner -> transport?.invoke(inner) ?: inner } },
+            listOf(account),
+            keepSettings = {},
+            jitter = { 0.0 },
+            stores = { store },
+        )
+        runCurrent()
+        return model
+    }
+
+    private fun AppModel.tab(tab: String): Session = fleet.sessions.first { it.tab == tab }
+
+    private fun AppModel.chats(): Chats = assertNotNull(chats)
+
+    @Test
+    fun aConversationShowsItsNewestPageThenOlderOnesAsTheyAreAskedFor() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        val conversation = chats.conversation(planning)
+        chats.refresh(planning)
+        assertTrue(conversation.loaded)
+        assertNull(conversation.problem)
+        val first = chats.entries(planning)
+        assertTrue(first.isNotEmpty())
+        val count = conversation.timeline.items.size
+        if (conversation.timeline.hasOlder) {
+            assertEquals("older", first.first().id)
+            chats.older(planning)
+            assertTrue(conversation.timeline.items.size > count)
+        }
+        // Every row has its own key, so the list keeps its place as rows arrive.
+        val ids = chats.entries(planning).map { it.id }
+        assertEquals(ids.size, ids.toSet().size)
+    }
+
+    @Test
+    fun theEntriesAreMadeOnceUntilSomethingTheyShowChanges() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.refresh(planning)
+        val first = chats.entries(planning)
+        assertSame(first, chats.entries(planning))
+        chats.conversation(planning).open = setOf("anything")
+        assertTrue(first !== chats.entries(planning))
+    }
+
+    @Test
+    fun aMessageToAnIdleSessionShowsAtOnceAndKeepsItsPlaceWhenTheSessionHasIt() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.refresh(planning)
+        chats.say("Check the release notes", planning)
+        val id = chats.sent.single().id
+        val mine = chats.entries(planning).single { it.id == "sent-$id" }
+        assertTrue(mine.kind is ChatEntry.Kind.Mine)
+        runCurrent()
+        // Delivered: nothing waits.
+        assertTrue(chats.outbox.pending(planning.address).isEmpty())
+        chats.refresh(planning)
+        val shown = chats.entries(planning).single { it.id == "sent-$id" }
+        val row = (shown.kind as ChatEntry.Kind.Row).row as TimelineRow.Item
+        assertEquals(TimelineItem.Kind.USER, row.item.kind)
+        assertEquals("Check the release notes", row.item.text)
+        advanceTimeBy(2.seconds)
+        runCurrent()
+        chats.refresh(planning)
+        val last = chats.entries(planning).mapNotNull { ((it.kind as? ChatEntry.Kind.Row)?.row as? TimelineRow.Item)?.item }.last()
+        assertEquals("Done. You said: Check the release notes", last.text)
+    }
+
+    @Test
+    fun aMessageToAWorkingSessionWaitsInItsQueueAndCanBeSentNow() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val docs = model.tab("docs")
+        assertEquals(Status.WORKING, docs.status)
+        chats.refresh(docs)
+        chats.say("Also fix the typo", docs)
+        val id = chats.sent.single().id
+        // Drawn as waiting from the start, with Send now under it.
+        val early = chats.entries(docs).last()
+        assertEquals("sent-$id", early.id)
+        assertEquals(ChatEntry.Kind.Queued("Also fix the typo", last = true), early.kind)
+        // The fleet has it in the session's queue: still its own row, by the same key.
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        val queued = chats.entries(model.tab("docs")).single { it.id == "sent-$id" }
+        assertTrue(queued.kind is ChatEntry.Kind.Queued)
+        assertTrue(model.tab("docs").queued.orEmpty().any { it.messageId == id })
+        assertNull(chats.sendNow(model.tab("docs")))
+        chats.refresh(model.tab("docs"))
+        val texts = chats.conversation(docs).timeline.items.map { it.text }
+        assertTrue("Also fix the typo" in texts)
+        // Nothing is left to send now.
+        assertEquals("It can't take it right now.", chats.sendNow(model.tab("docs")))
+    }
+
+    @Test
+    fun aQueuedMessageIsTakenBackToTheMessageBoxToBeChanged() = runTest {
+        val model = model()
+        val chats = model.chats()
+        chats.say("Rename the guide", model.tab("docs"))
+        val id = chats.sent.single().id
+        advanceTimeBy(4.seconds)
+        runCurrent()
+        val docs = model.tab("docs")
+        assertNull(chats.edit(id, docs, "Rename the guide"))
+        assertEquals("Rename the guide", chats.edits[docs.address])
+        assertTrue(chats.sent.none { it.id == id })
+        // Once it's gone from the session, it can't be taken back again.
+        assertEquals("The session already has it.", chats.edit(id, docs, "Rename the guide"))
+    }
+
+    @Test
+    fun aPromptIsAnsweredOnceAndASecondAnswerIsToldItsGone() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val deploy = model.tab("deploy")
+        val prompt = assertNotNull(deploy.prompt)
+        assertEquals("prompt-${prompt.id}", chats.entries(deploy).last { it.kind is ChatEntry.Kind.Prompt }.id)
+        assertNull(chats.answer(deploy, prompt, listOf(PromptAnswer(pick = 0))))
+        assertEquals("That prompt is gone.", chats.answer(deploy, prompt, listOf(PromptAnswer(pick = 0))))
+    }
+
+    @Test
+    fun aMessageThatCantBeDeliveredWaitsIsKeptOnThePhoneAndCanBeDeleted() = runTest {
+        val store = MemoryStore()
+        val model = model(store) { NoSaying(it) }
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.say("Is the build green?", planning)
+        runCurrent()
+        val id = chats.sent.single().id
+        assertEquals(listOf(id), chats.outbox.pending(planning.address).map { it.id })
+        assertTrue(chats.entries(planning).single { it.id == "sent-$id" }.kind is ChatEntry.Kind.Mine)
+        assertNotNull(store.read("outbox"))
+        // The app starting again finds it still waiting.
+        val again = model(store) { NoSaying(it) }.chats()
+        assertEquals(listOf(id), again.outbox.messages.map { it.id })
+        assertEquals(listOf(id), again.sent.map { it.id })
+        chats.discard(id)
+        runCurrent()
+        assertTrue(chats.outbox.messages.none { it.id == id })
+        assertTrue(chats.sent.none { it.id == id })
+        assertTrue(chats.entries(planning).none { it.id == "sent-$id" })
+    }
+
+    @Test
+    fun whatsTypedIsKeptOnceTypingPauses() = runTest {
+        val store = MemoryStore()
+        val model = model(store)
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.draft(planning.address, "Half a thought")
+        assertEquals("Half a thought", chats.drafts[planning.address])
+        assertNull(store.read("drafts"))
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals("Half a thought", model(store).chats().drafts[planning.address])
+        chats.draft(planning.address, "")
+        assertNull(chats.drafts[planning.address])
+    }
+
+    @Test
+    fun picturesAreOfferedFromTheVersionThatTakesThem() {
+        assertFalse(picturesOffered(null))
+        assertFalse(picturesOffered("0.4.13"))
+        assertFalse(picturesOffered("0.3.99"))
+        assertTrue(picturesOffered("0.4.15"))
+        assertTrue(picturesOffered("0.4.15-12-gabc123"))
+        assertTrue(picturesOffered("0.5.0"))
+        assertTrue(picturesOffered("1.0.0"))
+        // A version that can't be read counts as new.
+        assertTrue(picturesOffered("main"))
+    }
+
+    @Test
+    fun markdownIsReadAsTheIPhoneAppReadsIt() {
+        assertEquals(
+            listOf(Span("Run "), Span("this", bold = true), Span(" and "), Span("that", italic = true), Span(" with "), Span("make", code = true)),
+            Markdown.spans("Run **this** and *that* with `make`"),
+        )
+        assertEquals(listOf(Span("docs", link = "https://example.com")), Markdown.spans("[docs](https://example.com)"))
+        assertEquals(listOf(Span("not *this*")), Markdown.spans("not \\*this\\*"))
+        val fenced = Markdown.spans("Before\n```\nlet x = 1\n```\nAfter")
+        assertTrue(Span("let x = 1", code = true) in fenced)
+        assertEquals("Before", fenced.first().text.trim())
+        assertEquals("After", fenced.last().text.trim())
+    }
+}

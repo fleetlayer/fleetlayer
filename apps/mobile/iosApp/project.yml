@@ -35,6 +35,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "1"

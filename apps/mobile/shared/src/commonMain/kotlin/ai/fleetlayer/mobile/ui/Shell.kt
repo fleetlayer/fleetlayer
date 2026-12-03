@@ -59,13 +59,13 @@ enum class Tab(val number: Int, val title: String, val symbol: ImageVector, val 
 
 /** What can be pushed over a tab's first screen. */
 sealed interface Route {
-    /** A session's conversation (part 2 of the port), by the session's ID in the fleet. */
+    /** A session's conversation, by the session's ID in the fleet. */
     data class Conversation(val session: String) : Route
 }
 
 /** The app's frame: its theme, and the tabs with a stack of screens in each. */
 @Composable
-fun Shell(model: AppModel, startTab: Int? = null, startSearch: String? = null) {
+fun Shell(model: AppModel, startTab: Int? = null, startSearch: String? = null, startSession: String? = null) {
     val dark = when (model.settings.theme) {
         Theme.SYSTEM -> isSystemInDarkTheme()
         Theme.DARK -> true
@@ -74,18 +74,20 @@ fun Shell(model: AppModel, startTab: Int? = null, startSearch: String? = null) {
     SystemAppearance(dark)
     CompositionLocalProvider(LocalModel provides model, LocalPalette provides if (dark) Palette.dark else Palette.light) {
         LaunchedEffect(Unit) { IconSet.load() }
-        Tabs(model, startTab, startSearch)
+        Tabs(model, startTab, startSearch, startSession)
     }
 }
 
 @Composable
-private fun Tabs(model: AppModel, startTab: Int?, startSearch: String?) {
+private fun Tabs(model: AppModel, startTab: Int?, startSearch: String?, startSession: String?) {
     // Only once this phone answers for the fleet: nobody needs an empty tab.
     val tabs = Tab.entries.filter { it != Tab.APPROVALS || model.approvalsShown }
     var chosen by rememberSaveable { mutableIntStateOf(startTab?.takeIf { n -> tabs.any { it.number == n } } ?: Tab.SESSIONS.number) }
     val tab = tabs.firstOrNull { it.number == chosen } ?: Tab.SESSIONS
     val sessions = rememberNavigator<Route>()
     sessions.still = model.settings.still
+    // The session that was open (`-place.sessions <id>`, as the iPhone app keeps it): open again, without sliding in.
+    LaunchedEffect(Unit) { if (startSession != null && sessions.entries.isEmpty()) sessions.entries += Route.Conversation(startSession) }
     val saved = rememberSaveableStateHolder()
     val insets = WindowInsets.systemBars.asPaddingValues()
     // The bar floats a little lower than the safe area's edge, as the system's does.
@@ -100,7 +102,7 @@ private fun Tabs(model: AppModel, startTab: Int?, startSearch: String?) {
                         root = { SessionsScreen(open = { sessions.push(Route.Conversation(it)) }, startSearch = startSearch) },
                         screen = { route ->
                             when (route) {
-                                is Route.Conversation -> ConversationPlaceholder(route.session, back = { sessions.pop() })
+                                is Route.Conversation -> SessionScreen(route.session, back = { sessions.pop() })
                             }
                         },
                     )

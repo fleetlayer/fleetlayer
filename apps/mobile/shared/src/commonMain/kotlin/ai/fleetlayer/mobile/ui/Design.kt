@@ -46,6 +46,18 @@ data class Palette(
     val barPill: Color,
     val barEdge: Color,
     val shadow: Color,
+    /** Behind a plain screen, like a conversation (systemBackground). */
+    val screen: Color = if (dark) Color.Black else Color.White,
+    /** An image's place before it arrives (quaternarySystemFill). */
+    val fillQuaternary: Color = if (dark) Color(0x2E767680) else Color(0x14747480),
+    /** The bar under a conversation (the system's bar material over the conversation). */
+    val chatBar: Color = if (dark) Color(0xFF131414) else Color(0xFFF6F7F7),
+    /** The message box and the button beside it, on that bar. */
+    val field: Color = if (dark) Color(0xFF303131) else Color(0xFFE3E6E3),
+    /** The send button while there's nothing to send. */
+    val sendOff: Color = if (dark) Color(0xFF57595B) else Color(0xFFB6B8B8),
+    /** The round buttons over a conversation (the system's glass, as it looks over the screen's background). */
+    val glass: Color = if (dark) Color(0xFF131313) else Color(0xFFFDFDFD),
 ) {
     companion object {
         val light = Palette(

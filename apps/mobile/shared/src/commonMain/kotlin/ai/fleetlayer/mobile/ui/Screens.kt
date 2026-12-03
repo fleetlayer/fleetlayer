@@ -98,13 +98,6 @@ fun Pushed(title: String, back: () -> Unit, content: @Composable () -> Unit = {}
     }
 }
 
-/** A session's conversation, which comes with part 2 of the port. */
-@Composable
-fun ConversationPlaceholder(session: String, back: () -> Unit) {
-    val model = LocalModel.current
-    Pushed(model.session(session)?.name ?: session.substringBefore('@'), back)
-}
-
 /** A page that comes with part 3 of the port. */
 @Composable
 fun PushedPlaceholder(title: String, back: () -> Unit) = Pushed(title, back)

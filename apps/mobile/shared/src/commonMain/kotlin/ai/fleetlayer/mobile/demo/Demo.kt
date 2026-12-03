@@ -5,6 +5,7 @@ import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Theme
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.TransportResponse
+import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -56,6 +57,14 @@ data class DemoOptions(
      * picture taken without a person can't type into the box.
      */
     val search: String? = null,
+    /** Opens on this session's conversation (`-place.sessions planning-1@server`), as the iPhone app opens on the one left open. */
+    val session: String? = null,
+    /**
+     * More of the kinds of rows a conversation has (`-demoExtras`), for the pictures of the chat: `onboarding` stops to
+     * ask a question, and `release` has a finished conversation with an image, a notice and a thought. Off by default,
+     * so the sessions list stays the iPhone app's.
+     */
+    val extras: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -74,6 +83,8 @@ data class DemoOptions(
                 theme = after("-demoTheme")?.let { raw -> Theme.entries.firstOrNull { it.raw == raw } },
                 tab = after("-place.tab")?.toIntOrNull(),
                 search = after("-demoSearch"),
+                session = after("-place.sessions"),
+                extras = "-demoExtras" in arguments,
             )
         }
     }
@@ -106,6 +117,11 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** Whether the session that asks for permission still does. */
     private var asking = true
+
+    /** With `-demoExtras`: whether `onboarding` still asks its question, and the two conversations it adds. */
+    private var questioning = options.extras
+    private var onboarding = if (options.extras) onboardingHistory() else mutableListOf()
+    private val release = if (options.extras) releaseHistory() else emptyList()
 
     /** Whether the phone has enrolled an approver key, and whether the made-up requests still wait. */
     private var enrolled = false
@@ -194,6 +210,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             }
             "GET" to "/v1/fleet" -> if (address == DemoOptions.SECOND) secondFleet(query) else fleet(query)
             "GET" to "/v1/sessions/timeline" -> timeline(query)
+            "GET" to "/v1/sessions/image" -> image(query)
             "POST" to "/v1/sessions/say" -> say(body)
             "POST" to "/v1/sessions/withdraw" -> lock.withLock {
                 val at = docsQueue.indexOfFirst { it.str("messageId") == body.str("messageId") }
@@ -203,6 +220,13 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 200 to obj("done" to "unqueued", "text" to text)
             }
             "POST" to "/v1/sessions/answer" -> lock.withLock {
+                if (body.str("prompt") == "ask-2") {
+                    if (!questioning) return@withLock 409 to obj("error" to "conflict", "message" to "That prompt is gone.")
+                    questioning = false
+                    onboarding += obj("id" to "${onboarding.size.toLong() * STEP}.0", "kind" to "assistant", "text" to "I'll link the quick start.", "at" to time(Clock.System.now()))
+                    rev += 1
+                    return@withLock 200 to obj("done" to "answered")
+                }
                 if (!asking) return@withLock 409 to obj("error" to "conflict", "message" to "That prompt is gone.")
                 asking = false
                 rev += 1
@@ -284,6 +308,8 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             return 200 to page(query, lines, "docs-1")
         }
         if (to.startsWith("docs@") && query["agentId"] == null) return 200 to lock.withLock { page(query, docs, "docs-1") }
+        if (options.extras && to.startsWith("onboarding@") && query["agentId"] == null) return 200 to lock.withLock { page(query, onboarding, "onboarding-1") }
+        if (options.extras && to.startsWith("release@") && query["agentId"] == null) return 200 to page(query, release, "release-1")
         if (!to.startsWith("planning@") || query["agentId"] != null) {
             return 200 to obj("sessionId" to "other", "epoch" to "a", "size" to 0, "offset" to 0, "next" to 0, "items" to JsonArray(emptyList()))
         }
@@ -318,6 +344,51 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             }
         }
         return 200 to obj("delivered" to true)
+    }
+
+    /** The one image the demo's conversations show, a piece at a time as the node serves it. */
+    private fun image(query: Map<String, String>): Pair<Int, JsonElement> {
+        if (!options.extras || query["path"] != RELEASE_CHART) return 404 to obj("error" to "not_found", "message" to "No such image.")
+        val png = DemoPicture.png
+        val offset = query["offset"]?.toIntOrNull() ?: 0
+        val end = minOf(png.size, offset + 256 * 1024)
+        val piece = Base64.Default.encode(png.copyOfRange(offset, end))
+        return 200 to obj("type" to "png", "size" to png.size, "offset" to offset, "next" to end, "data" to piece)
+    }
+
+    /** `onboarding`'s conversation, up to the question it asks. */
+    private fun onboardingHistory(): MutableList<JsonObject> {
+        val at = { minutes: Int -> time(launched - (minutes * 60).seconds) }
+        return mutableListOf(
+            obj("id" to "0.0", "kind" to "user", "text" to "Draft the welcome email for new teams", "at" to at(6)),
+            obj("id" to "1000.0", "kind" to "thought", "text" to "The email can only point at one guide, so I should ask which.", "at" to at(6)),
+            obj("id" to "2000.0", "kind" to "tool", "at" to at(6), "tool" to obj("id" to "o1", "name" to "Read", "summary" to "/home/sam/onboarding/docs/install.md")),
+            obj("id" to "3000.0", "kind" to "result", "at" to at(5), "tool" to obj("id" to "o1"), "text" to "212 lines"),
+            obj("id" to "4000.0", "kind" to "tool", "at" to at(5), "tool" to obj("id" to "o2", "name" to "Read", "summary" to "/home/sam/onboarding/docs/quick-start.md")),
+            obj("id" to "5000.0", "kind" to "result", "at" to at(5), "tool" to obj("id" to "o2"), "text" to "48 lines"),
+            obj(
+                "id" to "6000.0", "kind" to "assistant", "at" to at(4),
+                "text" to "I've drafted it in `emails/welcome.md`. It opens with what the fleet does, then gives one link to get started.\n\nOne thing to settle first.",
+            ),
+        )
+    }
+
+    /** `release`'s finished conversation: a picture sent from the phone, a chart the agent shows, a notice. */
+    private fun releaseHistory(): List<JsonObject> {
+        val at = { minutes: Int -> time(launched - (minutes * 60).seconds) }
+        return listOf(
+            obj("id" to "0.0", "kind" to "user", "text" to "How long did this week's release build take?", "at" to at(70)),
+            obj("id" to "1000.0", "kind" to "tool", "at" to at(70), "tool" to obj("id" to "r1", "name" to "Bash", "summary" to "make release-timings")),
+            obj("id" to "2000.0", "kind" to "result", "at" to at(66), "tool" to obj("id" to "r1"), "text" to "Finished in 6m 12s"),
+            obj(
+                "id" to "3000.0", "kind" to "assistant", "at" to at(66),
+                "text" to "The release built in **6 minutes 12 seconds**, a minute faster than last week. Here's where the time went:\n\n![Build time by step]($RELEASE_CHART)\n\nLinking is still the slowest step.",
+            ),
+            obj("id" to "4000.0", "kind" to "notice", "text" to "Conversation compacted", "at" to at(40)),
+            obj("id" to "5000.0", "kind" to "user", "text" to "Did the error rate settle after it went out?", "at" to at(12)),
+            obj("id" to "6000.0", "kind" to "thought", "text" to "The dashboard's last hour should answer this.", "at" to at(12)),
+            obj("id" to "7000.0", "kind" to "assistant", "text" to "Yes. It went back to normal within ten minutes of the release, and it's stayed there since.", "at" to at(11)),
+        )
     }
 
     private fun usageTrend(): JsonElement {
@@ -451,6 +522,33 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         for ((i, name) in names.withIndex()) {
             sessions += session(if (i % 2 == 0) "server" else "studio", name, listOf("done", "idle", "working")[i % 3], i + 2, (i * 900 + 240).seconds, unread = i % 4 == 0)
         }
+        // With `-demoExtras`, one that stopped to ask a question.
+        if (questioning) {
+            sessions.firstOrNull { (it["title"] as? JsonPrimitive)?.content == "onboarding" }?.let {
+                it["meta"] = JsonObject(
+                    it.getValue("meta").jsonObject + mapOf(
+                        "status" to JsonPrimitive("blocked"),
+                        "prompt" to obj(
+                            "id" to "ask-2", "kind" to "question", "source" to "hook",
+                            "questions" to JsonArray(
+                                listOf(
+                                    obj(
+                                        "question" to "Which guide should the welcome email link to?", "header" to "Guide", "multiSelect" to false, "other" to 3,
+                                        "options" to JsonArray(
+                                            listOf(
+                                                obj("n" to 1, "label" to "The quick start", "description" to "Five steps, for one machine"),
+                                                obj("n" to 2, "label" to "The full install guide", "description" to "Every option, for a team's own server"),
+                                                obj("n" to 3, "label" to "Type something else"),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
         // One the fleet paused while usage is low.
         sessions.firstOrNull { (it["title"] as? JsonPrimitive)?.content == "support" }?.let {
             it["usageTier"] = JsonPrimitive(1)
@@ -526,6 +624,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     companion object {
         private const val STEP = 1000L
+
+        /** Where the made-up release's chart is, as the agent's message names it. */
+        private const val RELEASE_CHART = "/home/sam/release/build-times.png"
 
         /**
          * The fleet an approver key decides for (sc-8761), as the control plane gives it with enrolment and every request:

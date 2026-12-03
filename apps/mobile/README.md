@@ -23,7 +23,11 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
 - **The made-up fleet:** until the app has a network transport, it always opens on a fake control plane
   (`shared/.../demo/Demo.kt`, a port of the iPhone app's). It takes the iPhone app's launch arguments for pictures:
   `-frozen` (the clock stops at 9:41 on 1 December 2026), `-plain`, `-two-fleets`, `-demoTheme dark`, `-place.tab 2`,
-  and `-demoSearch build` to open on a transcript search. On iOS pass them to `xcrun simctl launch`; on Android as
+  `-demoSearch build` to open on a transcript search, and `-place.sessions planning-1@server` to open on a session's
+  conversation (the made-up sessions are `planning`, `docs` (working, with a subagent), `deploy` (asking permission)
+  and `review` (one that can't be typed into) on `server`, and the rest of the list). `-demoExtras` adds what the
+  iPhone app's demo has no picture of: `onboarding-1@server` stops to ask a question, and `release-1@studio` is a
+  finished conversation with an image, a notice and a thought. On iOS pass them to `xcrun simctl launch`; on Android as
   the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-frozen -plain"`).
 - Two things the build needs that aren't obvious: Compose resources (the icon font in `composeResources/`) need
   `androidResources { enable = true }` with the Android KMP library plugin, and `navigationevent-compose` must be a

@@ -56,9 +56,11 @@ data class Reach(val session: String, val agent: String?, val offset: Long)
  * `@Observable` it replaces, so each screen redraws only for what it read, with no flows to collect, and a test reads
  * it directly. Its work runs in [scope]: the app's main dispatcher, or a test's.
  *
+ * A session's conversation, saying and the outbox are in [chats], one for the fleet shown. What it keeps on the phone
+ * goes through [PhoneStore] and [PictureStore] (`stores`, `pictures`): in memory until stage 4 writes them to the
+ * phone's storage.
+ *
  * Seams for the parts still to come:
- * - a session's conversation (part 2): it builds on [client], [fleet], [session], [user] and [reach]; saying,
- *   the outbox and the conversations held on the phone go here.
  * - Approvals, Settings, Usage and sign-in (part 3): [approvalsShown] and [approvalsPending] drive the Approvals tab;
  *   [usage] and [usageTrend] are ready for the Usage screen; [connect] takes the place of the demo once there's a
  *   network transport (stage 4).
@@ -74,6 +76,10 @@ class AppModel(
     /** The pictures of the app (`-frozen`): every pulse is caught at the same point, so it doesn't move. */
     val frozen: Boolean = false,
     private val jitter: () -> Double = { Random.nextDouble() },
+    /** Where each fleet's outbox, sent messages, drafts and conversations are kept. */
+    private val stores: (Account) -> PhoneStore = memoryStores(),
+    /** Where each fleet's picked pictures are kept, made small enough to send. */
+    private val pictures: (Account) -> PictureStore = memoryPictures { bytes, _ -> bytes },
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -129,6 +135,10 @@ class AppModel(
     var client: Client<Transport>? = null
         private set
 
+    /** The shown fleet's conversations, outbox and drafts. */
+    var chats: Chats? by mutableStateOf(null)
+        private set
+
     private var following: Job? = null
     private var watching: List<Job> = emptyList()
     private var savingView: Job? = null
@@ -155,6 +165,8 @@ class AppModel(
         savingView?.cancel()
         for (job in watching) job.cancel()
         watching = emptyList()
+        chats?.close()
+        chats = null
         pendingView = null
         viewProblem = null
         reach = null
@@ -169,6 +181,7 @@ class AppModel(
         current = account
         val client = Client(transport(account))
         this.client = client
+        chats = Chats(scope, client, stores(account), pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter)
         link = Link.CONNECTING
         following = scope.launch { follow(client) }
         watchOthers()
@@ -183,9 +196,12 @@ class AppModel(
                 if (next != null) {
                     take(next)
                     loaded = true
+                    chats?.prefetch()
                 }
                 link = Link.FINE
                 backoff.succeeded()
+                // Back online: anything waiting in the outbox goes now.
+                chats?.send()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: APIError) {

@@ -32,7 +32,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
@@ -46,13 +52,44 @@ data class MenuItem(
     val action: () -> Unit,
 )
 
+/** Where a menu opens against what was pressed. */
+enum class MenuPlace {
+    /** Under it, from its leading edge. */
+    BELOW,
+
+    /** Under it, ending at its trailing edge (a button at the top trailing corner). */
+    BELOW_END,
+
+    /** Over it, from its leading edge (a button at the bottom). */
+    ABOVE,
+
+    /** Over it, ending at its trailing edge. */
+    ABOVE_END,
+}
+
+/** Places a menu against its anchor, kept inside the window. */
+private class MenuPosition(private val place: MenuPlace, private val gap: Int) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val end = place == MenuPlace.BELOW_END || place == MenuPlace.ABOVE_END
+        val above = place == MenuPlace.ABOVE || place == MenuPlace.ABOVE_END
+        val x = if (end) anchorBounds.right - popupContentSize.width else anchorBounds.left
+        val y = if (above) anchorBounds.top - popupContentSize.height - gap else anchorBounds.bottom + gap
+        return IntOffset(
+            x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
+            y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
+        )
+    }
+}
+
 /** A menu that opens over the screen from a press: rows of choices on a rounded card. */
 @Composable
-fun Menu(items: List<MenuItem>, dismiss: () -> Unit) {
-    Popup(onDismissRequest = dismiss, properties = PopupProperties(focusable = true)) {
+fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
+    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val position = remember(place, gap) { place?.let { MenuPosition(it, gap) } }
+    val card: @Composable () -> Unit = {
         Column(
             Modifier
-                .padding(top = 8.dp)
+                .padding(top = if (place == null) 8.dp else 0.dp)
                 .widthIn(min = 220.dp, max = 280.dp)
                 .shadow(24.dp, RoundedCornerShape(22.dp), ambientColor = colours.shadow, spotColor = colours.shadow)
                 .background(if (colours.dark) Color(0xFF2C2C2E) else Color(0xFFFBFBFD), RoundedCornerShape(22.dp))
@@ -75,6 +112,11 @@ fun Menu(items: List<MenuItem>, dismiss: () -> Unit) {
                 }
             }
         }
+    }
+    if (position == null) {
+        Popup(onDismissRequest = dismiss, properties = PopupProperties(focusable = true), content = card)
+    } else {
+        Popup(popupPositionProvider = position, onDismissRequest = dismiss, properties = PopupProperties(focusable = true), content = card)
     }
 }
 

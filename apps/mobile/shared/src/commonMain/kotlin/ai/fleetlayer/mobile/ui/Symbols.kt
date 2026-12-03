@@ -60,6 +60,15 @@ object Symbols {
         }
     }
 
+    /** The back button's chevron over a conversation: pointing left, lighter than a row's. */
+    val back = symbol("back", 8f, 14f) {
+        stroke(1.5f) {
+            moveTo(6.8f, 1f)
+            lineTo(1.2f, 7f)
+            lineTo(6.8f, 13f)
+        }
+    }
+
     val checkmark = symbol("checkmark") {
         stroke(2.4f) {
             moveTo(4.5f, 12.5f)
@@ -204,6 +213,183 @@ object Symbols {
             lineTo(5f, 5f)
             arcTo(2f, 2f, 0f, false, false, 3f, 7f)
             close()
+        }
+    }
+
+    // A session's conversation.
+
+    /** ellipsis.circle, the conversation's menu. */
+    val ellipsisCircle = symbol("ellipsis.circle") {
+        stroke(1.7f) { circle(12f, 12f, 9.6f) }
+        fill {
+            circle(7.6f, 12f, 1.45f)
+            circle(12f, 12f, 1.45f)
+            circle(16.4f, 12f, 1.45f)
+        }
+    }
+
+    val chevronDown = symbol("chevron.down", 14f, 8f) {
+        stroke(2.2f) {
+            moveTo(1.4f, 1.4f)
+            lineTo(7f, 6.6f)
+            lineTo(12.6f, 1.4f)
+        }
+    }
+
+    val chevronUp = symbol("chevron.up", 14f, 8f) {
+        stroke(2.2f) {
+            moveTo(1.4f, 6.6f)
+            lineTo(7f, 1.4f)
+            lineTo(12.6f, 6.6f)
+        }
+    }
+
+    val plus = symbol("plus") {
+        stroke(2.4f) {
+            moveTo(12f, 4.5f); lineTo(12f, 19.5f)
+            moveTo(4.5f, 12f); lineTo(19.5f, 12f)
+        }
+    }
+
+    /** arrow.up, drawn on the send button's circle. */
+    val arrowUp = symbol("arrow.up") {
+        stroke(2.3f) {
+            moveTo(12f, 19.5f); lineTo(12f, 5f)
+            moveTo(5.8f, 11f); lineTo(12f, 4.8f); lineTo(18.2f, 11f)
+        }
+    }
+
+    val stopFill = symbol("stop.fill") { fill { roundRect(5f, 5f, 19f, 19f, 2.2f) } }
+
+    val xmarkCircleFill = symbol("xmark.circle.fill") {
+        fill(evenOdd = true) {
+            circle(12f, 12f, 10f)
+            cross(12f, 12f, 5f, 0.95f, PI / 4)
+        }
+    }
+
+    /** arrow.triangle.branch */
+    val branch = symbol("arrow.triangle.branch") {
+        stroke(1.8f) {
+            moveTo(12f, 21f); lineTo(12f, 12.5f)
+            moveTo(12f, 12.5f); lineTo(5.5f, 5f)
+            moveTo(12f, 12.5f); lineTo(18.5f, 5f)
+            moveTo(4.3f, 8.6f); lineTo(4.6f, 4f); lineTo(9.2f, 4.2f)
+            moveTo(14.8f, 4.2f); lineTo(19.4f, 4f); lineTo(19.7f, 8.6f)
+        }
+    }
+
+    val bubbleLeft = symbol("bubble.left") {
+        stroke(1.7f) {
+            moveTo(12f, 3.5f)
+            curveTo(17.2f, 3.5f, 21f, 6.9f, 21f, 11f)
+            curveTo(21f, 15.1f, 17.2f, 18.5f, 12f, 18.5f)
+            curveTo(10.9f, 18.5f, 9.9f, 18.35f, 8.9f, 18.05f)
+            lineTo(4.8f, 20.6f)
+            lineTo(5.6f, 16.3f)
+            curveTo(4f, 14.9f, 3f, 13.05f, 3f, 11f)
+            curveTo(3f, 6.9f, 6.8f, 3.5f, 12f, 3.5f)
+            close()
+        }
+    }
+
+    val circleDotted = symbol("circle.dotted") {
+        fill {
+            for (i in 0 until 12) {
+                val angle = 2 * PI * i / 12
+                circle((12 + 8.6 * cos(angle)).toFloat(), (12 + 8.6 * sin(angle)).toFloat(), 1.05f)
+            }
+        }
+    }
+
+    val xmarkCircle = symbol("xmark.circle") {
+        stroke(1.7f) {
+            circle(12f, 12f, 9.2f)
+            moveTo(8.8f, 8.8f); lineTo(15.2f, 15.2f)
+            moveTo(15.2f, 8.8f); lineTo(8.8f, 15.2f)
+        }
+    }
+
+    val checkmarkCircle = symbol("checkmark.circle") {
+        stroke(1.7f) {
+            circle(12f, 12f, 9.2f)
+            moveTo(7.9f, 12.4f); lineTo(10.8f, 15.2f); lineTo(16.2f, 9f)
+        }
+    }
+
+    val exclamationTriangle = symbol("exclamationmark.triangle") {
+        stroke(1.7f) {
+            moveTo(10.4f, 4.3f)
+            curveTo(11.1f, 3.1f, 12.9f, 3.1f, 13.6f, 4.3f)
+            lineTo(21.2f, 17.6f)
+            curveTo(21.9f, 18.8f, 21f, 20.3f, 19.6f, 20.3f)
+            lineTo(4.4f, 20.3f)
+            curveTo(3f, 20.3f, 2.1f, 18.8f, 2.8f, 17.6f)
+            close()
+        }
+        stroke(2f) { moveTo(12f, 9f); lineTo(12f, 13.6f) }
+        fill { circle(12f, 16.9f, 1.15f) }
+    }
+
+    val arrowClockwise = symbol("arrow.clockwise") {
+        stroke(1.9f) {
+            moveTo(19.2f, 12f)
+            arcTo(7.2f, 7.2f, 0f, true, true, 16.4f, 6.3f)
+            moveTo(16.9f, 2.6f); lineTo(16.9f, 6.8f); lineTo(12.7f, 6.8f)
+        }
+    }
+
+    val photoOnRectangle = symbol("photo.on.rectangle") {
+        stroke(1.6f) {
+            roundRect(6.5f, 3.5f, 21.5f, 15.5f, 2f)
+            moveTo(3.5f, 7f); lineTo(3.5f, 18.5f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 5f, 20f)
+            lineTo(18f, 20f)
+            moveTo(8f, 14f); lineTo(12.5f, 9.5f); lineTo(15.5f, 12.5f); lineTo(17f, 11f); lineTo(20.5f, 14.5f)
+        }
+        fill { circle(16.8f, 7.4f, 1.4f) }
+    }
+
+    val camera = symbol("camera") {
+        stroke(1.7f) {
+            moveTo(3f, 8.5f)
+            arcTo(2f, 2f, 0f, false, true, 5f, 6.5f)
+            lineTo(7.6f, 6.5f)
+            lineTo(9.2f, 4f)
+            lineTo(14.8f, 4f)
+            lineTo(16.4f, 6.5f)
+            lineTo(19f, 6.5f)
+            arcTo(2f, 2f, 0f, false, true, 21f, 8.5f)
+            lineTo(21f, 18f)
+            arcTo(2f, 2f, 0f, false, true, 19f, 20f)
+            lineTo(5f, 20f)
+            arcTo(2f, 2f, 0f, false, true, 3f, 18f)
+            close()
+            circle(12f, 12.8f, 3.8f)
+        }
+    }
+
+    val pencil = symbol("pencil") {
+        stroke(1.7f) {
+            moveTo(15.8f, 4.6f); lineTo(19.4f, 8.2f); lineTo(8.6f, 19f); lineTo(4.2f, 19.8f); lineTo(5f, 15.4f); close()
+            moveTo(13.6f, 6.8f); lineTo(17.2f, 10.4f)
+        }
+    }
+
+    /** square.and.arrow.up */
+    val share = symbol("square.and.arrow.up") {
+        stroke(1.7f) {
+            moveTo(12f, 3f); lineTo(12f, 14.5f)
+            moveTo(8.4f, 6.4f); lineTo(12f, 2.8f); lineTo(15.6f, 6.4f)
+            moveTo(8.5f, 9.5f); lineTo(6.5f, 9.5f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 5f, 11f)
+            lineTo(5f, 19.5f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 6.5f, 21f)
+            lineTo(17.5f, 21f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 19f, 19.5f)
+            lineTo(19f, 11f)
+            arcTo(1.5f, 1.5f, 0f, false, false, 17.5f, 9.5f)
+            lineTo(15.5f, 9.5f)
         }
     }
 

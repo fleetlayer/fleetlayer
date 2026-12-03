@@ -1,0 +1,770 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.core.APIError
+import ai.fleetlayer.mobile.core.Backoff
+import ai.fleetlayer.mobile.core.BlockedPrompt
+import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.Fleet
+import ai.fleetlayer.mobile.core.Interrupted
+import ai.fleetlayer.mobile.core.ItemID
+import ai.fleetlayer.mobile.core.Outbox
+import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.PromptAnswer
+import ai.fleetlayer.mobile.core.SayBackoff
+import ai.fleetlayer.mobile.core.SayTry
+import ai.fleetlayer.mobile.core.Sayable
+import ai.fleetlayer.mobile.core.Sender
+import ai.fleetlayer.mobile.core.SentMessage
+import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.ShownImage
+import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.Subagent
+import ai.fleetlayer.mobile.core.Timeline
+import ai.fleetlayer.mobile.core.TimelineRow
+import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.ViewSettings
+import ai.fleetlayer.mobile.core.Withdrawn
+import ai.fleetlayer.mobile.core.conversationRows
+import ai.fleetlayer.mobile.core.pair
+import ai.fleetlayer.mobile.core.sortedKeys
+import ai.fleetlayer.mobile.core.spoken
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/**
+ * What the phone holds of one session's conversation (or one of its subagents'). It outlives the screen that shows
+ * it, so going back to a session shows what was there at once, and its newest page is kept in the fleet's
+ * [PhoneStore], so the same is true after the app restarts.
+ *
+ * Its [timeline] is never changed in place: a change is made to a copy, which then takes its place, so whatever drew
+ * the old one is drawn again.
+ */
+@Stable
+class Conversation(val id: String) {
+    /** When the control plane last answered for it, and how long that answer took. */
+    var heardAt: Instant? by mutableStateOf(null)
+    var took: Duration? by mutableStateOf(null)
+    var timeline: Timeline by mutableStateOf(Timeline())
+    /** Whether anything has been heard about it yet, from the phone's storage or the fleet. */
+    var loaded: Boolean by mutableStateOf(false)
+    var problem: String? by mutableStateOf(null)
+    var loadingOlder: Boolean by mutableStateOf(false)
+    /** The runs of tool calls the person opened. */
+    var open: Set<String> by mutableStateOf(emptySet())
+}
+
+/** One thing in a conversation's list, by an ID that stays the same for as long as it's on screen. */
+data class ChatEntry(val id: String, val kind: Kind) {
+    sealed interface Kind {
+        data class Row(val row: TimelineRow) : Kind
+
+        /** A message sent from here that the session's timeline doesn't show yet, with where it is in the outbox (null: sent). */
+        data class Mine(val message: SentMessage, val state: OutboxMessage.State?) : Kind
+
+        /** A message waiting in the working session until the agent takes it in; `last` carries Send now. */
+        data class Queued(val text: String, val last: Boolean, val images: List<String> = emptyList()) : Kind
+
+        data class Prompt(val prompt: BlockedPrompt) : Kind
+
+        data object Working : Kind
+
+        data object Older : Kind
+    }
+
+    /** The ID of the message sent from this phone that this entry shows, if it's one. */
+    val sentID: String? get() = if (id.startsWith("sent-")) id.removePrefix("sent-") else null
+}
+
+/**
+ * One fleet's conversations and what the person says in them: following a session's timeline, the outbox and its
+ * sender, the messages waiting in a working session, prompts and their answers, stopping a turn, subagents. The port
+ * of the iPhone app's `AppModel` (its Outbox and Conversations parts). [AppModel] makes one for the fleet it shows and
+ * drops it when it shows another.
+ *
+ * Its state is Compose snapshot state, as [AppModel]'s is; its work runs in [scope].
+ */
+@Stable
+class Chats(
+    private val scope: CoroutineScope,
+    private val client: Client<Transport>,
+    private val store: PhoneStore,
+    /** The pictures picked for messages. */
+    val pictures: PictureStore,
+    private val fleet: () -> Fleet,
+    private val settings: () -> ViewSettings,
+    private val jitter: () -> Double,
+    private val clock: () -> Instant = { Clock.System.now() },
+) {
+    /** What waits to be delivered, as the sender last had it. */
+    var outbox: Outbox by mutableStateOf(Outbox())
+        private set
+
+    /** Messages sent from this phone that the sessions' timelines haven't all shown yet. */
+    var sent: List<SentMessage> by mutableStateOf(emptyList())
+        private set
+
+    /** Each session's subagents, as last heard, by the session's ID. */
+    var subagents: Map<String, List<Subagent>> by mutableStateOf(emptyMap())
+        private set
+
+    /**
+     * What's typed and not yet sent in each session, by its address: kept on the phone, so it's there after leaving
+     * the session or restarting the app.
+     */
+    var drafts: Map<String, String> by mutableStateOf(emptyMap())
+        private set
+
+    /** A message taken back to be changed, by its session's address: the message box takes it and clears this. */
+    var edits: Map<String, String> by mutableStateOf(emptyMap())
+
+    private val conversations = HashMap<String, Conversation>()
+    private val sender: Sender<Transport>
+    private var sending: Job? = null
+    private var prefetching: Job? = null
+    private var savingDrafts: Job? = null
+
+    /** Messages said to a session while it was working. */
+    private val saidWhileWorking = HashSet<String>()
+
+    init {
+        val saved = store.read(OUTBOX)?.let { runCatching { Outbox.fromJson(Json.parseToJsonElement(it)) }.getOrNull() } ?: Outbox()
+        sender = Sender(client, saved) { store.write(OUTBOX, it.toJson().toString()) }
+        outbox = sender.outbox
+        sent = store.read(SENT)?.let { text ->
+            runCatching { (Json.parseToJsonElement(text) as JsonArray).map { SentMessage.fromJson(it) } }.getOrNull()
+        } ?: emptyList()
+        drafts = store.read(DRAFTS)?.let { text ->
+            runCatching { (Json.parseToJsonElement(text) as JsonObject).mapValues { (it.value as JsonPrimitive).content } }.getOrNull()
+        } ?: emptyMap()
+        scope.launch {
+            // What each try at sending was answered, kept on the phone for finding a delivery problem.
+            sender.report { tries -> store.write(TRIES, JsonArray(tries.map(SayTry::toJson)).toString()) }
+            sender.pictures { pictures.read(it) }
+            send()
+        }
+    }
+
+    /** Stops its work; what's typed is saved now, not after the pause. */
+    fun close() {
+        sending?.cancel()
+        prefetching?.cancel()
+        savingDrafts?.cancel()
+        saveDrafts()
+    }
+
+    private fun session(id: String): Session? = fleet().sessions.firstOrNull { it.id == id }
+
+    private fun keepSent(value: List<SentMessage>) {
+        if (value == sent) return
+        sent = value
+        store.write(SENT, JsonArray(value.map { it.toJson() }).toString())
+    }
+
+    /** What's typed in a session, kept once typing pauses. */
+    fun draft(address: String, text: String) {
+        val next = if (text.isEmpty()) drafts - address else drafts + (address to text)
+        if (next == drafts) return
+        drafts = next
+        savingDrafts?.cancel()
+        savingDrafts = scope.launch {
+            delay(400.milliseconds)
+            saveDrafts()
+        }
+    }
+
+    private fun saveDrafts() {
+        store.write(DRAFTS, JsonObject(drafts.mapValues { JsonPrimitive(it.value) }).toString())
+    }
+
+    // Conversations
+
+    private fun key(session: Session, agent: String?): String = agent?.let { "${session.id}#$it" } ?: session.id
+
+    /** The name a conversation's newest page is kept under: the session ID's letters and digits, and a checksum of all of it. */
+    private fun file(session: Session, agent: String?): String {
+        val id = key(session, agent)
+        var sum = 0xcbf29ce484222325uL
+        for (byte in id.encodeToByteArray()) sum = (sum xor byte.toUByte().toULong()) * 0x100000001b3uL
+        val safe = id.filter { it.isLetterOrDigit() && it.code < 128 }.take(40)
+        return "t-$safe-${sum.toString(16)}"
+    }
+
+    fun conversation(session: Session, agent: String? = null): Conversation {
+        val id = key(session, agent)
+        conversations[id]?.let { return it }
+        val conversation = Conversation(id)
+        store.read(file(session, agent))?.let { text ->
+            runCatching { Timeline.fromJson(Json.parseToJsonElement(text)) }.getOrNull()?.let {
+                conversation.timeline = it
+                conversation.loaded = true
+            }
+        }
+        conversations[id] = conversation
+        return conversation
+    }
+
+    private suspend fun timeline(session: Session, request: Timeline.Request, agent: String?) =
+        // A small first page draws fast on any link; older pages come in bigger pieces as the reader scrolls up.
+        client.timeline(
+            session.address, request,
+            tail = when (request) {
+                Timeline.Request.Newest -> 96L * 1024
+                is Timeline.Request.Before -> 384L * 1024
+                is Timeline.Request.After -> null
+            },
+            agentId = agent,
+        )
+
+    /** Asks for what's new in a session's conversation (or its newest page, the first time) and keeps it. */
+    suspend fun refresh(session: Session, agent: String? = null) {
+        val conversation = conversation(session, agent)
+        for (attempt in 0 until 2) {
+            val request = conversation.timeline.next?.let { Timeline.Request.After(it) } ?: Timeline.Request.Newest
+            val began = TimeSource.Monotonic.markNow()
+            val page = timeline(session, request, agent)
+            val timeline = conversation.timeline.copy()
+            val change = timeline.apply(page, request)
+            if (timeline != conversation.timeline) conversation.timeline = timeline
+            conversation.loaded = true
+            conversation.problem = null
+            conversation.heardAt = clock()
+            conversation.took = began.elapsedNow()
+            // The transcript was replaced: what was held is gone, so ask for its newest page.
+            if (change == Timeline.Change.Reset && request != Timeline.Request.Newest) continue
+            if (change != Timeline.Change.Unchanged && change != Timeline.Change.Stale) keep(session, agent, conversation)
+            return
+        }
+    }
+
+    /** Older history, a page at a time, as the reader nears the top. */
+    suspend fun older(session: Session, agent: String? = null) {
+        val conversation = conversation(session, agent)
+        val oldest = conversation.timeline.oldest
+        if (conversation.loadingOlder || !conversation.timeline.hasOlder || oldest == null) return
+        conversation.loadingOlder = true
+        try {
+            val page = try {
+                timeline(session, Timeline.Request.Before(oldest), agent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: APIError) {
+                return
+            }
+            val timeline = conversation.timeline.copy()
+            timeline.apply(page, Timeline.Request.Before(oldest))
+            conversation.timeline = timeline
+        } finally {
+            conversation.loadingOlder = false
+        }
+    }
+
+    private fun keep(session: Session, agent: String?, conversation: Conversation) {
+        store.write(file(session, agent), conversation.timeline.newest(250).toJson().toString())
+    }
+
+    /**
+     * Keeps a conversation up to date while it's on screen: quickly while the session works, slowly otherwise. Runs
+     * until it's cancelled (the screen goes) or the session is gone. `away`: the reader has scrolled up, so nothing
+     * held is let go.
+     */
+    suspend fun follow(id: String, agent: String?, away: () -> Boolean) {
+        tidySent()
+        val backoff = Backoff()
+        var round = 0
+        while (true) {
+            val session = session(id) ?: return
+            val conversation = conversation(session, agent)
+            // Which subagents there are changes slowly: asked on opening and every few rounds after.
+            if (round % 5 == 0) scope.launch { loadSubagents(session) }
+            round += 1
+            try {
+                refresh(session, agent)
+                // Reading the newest: what's far above isn't held on to. Scrolled up, everything stays.
+                if (!away()) {
+                    val trimmed = conversation.timeline.copy()
+                    trimmed.trim(over = 600, to = 300)
+                    if (trimmed != conversation.timeline) conversation.timeline = trimmed
+                }
+                backoff.succeeded()
+                delay(if (session(id)?.status == Status.WORKING) 1500.milliseconds else 4.seconds)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: APIError) {
+                conversation.problem = when (e) {
+                    APIError.NodeOffline -> "Its machine is offline"
+                    is APIError.Refused, APIError.NotFound -> "Its transcript can't be read"
+                    else -> null
+                }
+                delay(backoff.next(jitter()))
+            }
+        }
+    }
+
+    /**
+     * The newest page of the sessions most likely to be opened, fetched before they are: the ones waiting on the
+     * person, then the most recently changed.
+     */
+    fun prefetch() {
+        if (prefetching != null) return
+        val wanted = fleet().sessions.filter { it.running }
+            .sortedWith(compareByDescending<Session> { if (it.status == Status.BLOCKED) 1 else 0 }.thenByDescending { it.changedAt ?: Instant.DISTANT_PAST })
+            .take(12)
+            .filter { !conversation(it).loaded }
+        if (wanted.isEmpty()) return
+        prefetching = scope.launch {
+            for (session in wanted) {
+                try {
+                    refresh(session)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: APIError) {
+                }
+            }
+            prefetching = null
+        }
+    }
+
+    /** An image a message shows: tried again after a wait when there were too many at once or no connection. */
+    suspend fun image(session: Session, image: ShownImage, item: ItemID, agent: String? = null): ByteArray? {
+        for (wait in listOf(0, 5, 20, 60)) {
+            if (wait > 0) delay(wait.seconds)
+            try {
+                return client.image(session.address, image, item, agent).data
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: APIError) {
+                if (e != APIError.TooManyRequests && e != APIError.Unreachable) return null
+            }
+        }
+        return null
+    }
+
+    /** A transcript's record of one item in full, laid out to read. */
+    suspend fun record(session: Session, of: ItemID, agent: String? = null): String? {
+        val data = try {
+            client.record(session.address, of, agent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: APIError) {
+            return null
+        }
+        val text = data.decodeToString()
+        return runCatching { PRETTY.encodeToString(JsonElement.serializer(), Json.parseToJsonElement(text).sortedKeys()) }.getOrDefault(text)
+    }
+
+    /** Answers a blocked session's prompt; what went wrong, or null. */
+    suspend fun answer(session: Session, prompt: BlockedPrompt, answers: List<PromptAnswer>): String? = try {
+        client.answer(session.address, prompt.id, answers)
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        if (e is APIError.Conflict) "That prompt is gone." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
+    }
+
+    /** Stops a working session's turn, as Esc does. What was waiting to be said goes the moment it's idle. */
+    suspend fun stop(session: Session): String? = try {
+        if (client.interrupt(session.address) == Interrupted.STOPPED) send()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        if (e is APIError.Conflict) "It can't be stopped right now." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
+    }
+
+    /** Has a working session read what's queued in it now. */
+    suspend fun sendNow(session: Session): String? {
+        // Pressed before the message has reached the session: wait for it to get there first.
+        for (i in 0 until 50) {
+            if (outbox.pending(session.address).isEmpty()) break
+            delay(200.milliseconds)
+        }
+        return try {
+            client.sendNow(session.address)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: APIError) {
+            if (e is APIError.Conflict) "It can't take it right now." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
+        }
+    }
+
+    /** Asks which agents a session started; keeps the last answer when this one fails. */
+    suspend fun loadSubagents(session: Session) {
+        if (!session.listsSubagents) return
+        val list = try {
+            client.subagents(session.address)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: APIError) {
+            return
+        }
+        if (subagents[session.id] != list) subagents = subagents + (session.id to list)
+    }
+
+    /**
+     * Where a search's hit is in a session's conversation, once it's held: older pages are asked for until the hit's
+     * line is, for up to 20 seconds. The ID of the entry it's in, or null.
+     */
+    suspend fun reach(session: Session, place: Reach): String? {
+        val conversation = conversation(session, place.agent)
+        val give = TimeSource.Monotonic.markNow() + 20.seconds
+        while (!conversation.loaded && conversation.problem == null && give.hasNotPassedNow()) delay(100.milliseconds)
+        while (conversation.timeline.hasOlder && (conversation.timeline.oldest ?: 0) > place.offset && give.hasNotPassedNow()) {
+            val before = conversation.timeline.oldest
+            older(session, place.agent)
+            // Another load was under way: wait for it rather than asking again at once.
+            if (conversation.timeline.oldest == before) delay(150.milliseconds)
+        }
+        var target: String? = null
+        for (entry in entries(session, place.agent)) {
+            val row = (entry.kind as? ChatEntry.Kind.Row)?.row ?: continue
+            if (row.start <= place.offset) target = entry.id else break
+        }
+        return target
+    }
+
+    // Entries
+
+    private class EntriesFor(
+        val session: Session,
+        val agent: String?,
+        val timeline: Timeline,
+        val open: Set<String>,
+        val all: Boolean,
+        val mine: List<SentMessage>,
+        val pending: List<OutboxMessage>,
+    ) {
+        fun same(other: EntriesFor): Boolean =
+            other.timeline === timeline && other.session == session && other.agent == agent && other.open == open && other.all == all &&
+                other.mine == mine && other.pending == pending
+    }
+
+    private var lastEntries: Pair<EntriesFor, List<ChatEntry>>? = null
+
+    /**
+     * Everything a session's conversation shows, top to bottom. The last answer is kept with what it was made from: a
+     * screen drawn again with nothing changed (a keystroke, another session's status) costs a comparison.
+     */
+    fun entries(session: Session, agent: String? = null): List<ChatEntry> {
+        val conversation = conversation(session, agent)
+        val made = EntriesFor(
+            session, agent, conversation.timeline, conversation.open, settings().expandTools, sent.filter { it.to == session.address },
+            outbox.pending(session.address),
+        )
+        lastEntries?.let { (from, entries) -> if (from.same(made)) return entries }
+        val entries = makeEntries(session, agent, conversation)
+        lastEntries = made to entries
+        return entries
+    }
+
+    private fun makeEntries(session: Session, agent: String?, conversation: Conversation): List<ChatEntry> {
+        val items = conversation.timeline.items
+        val open = conversation.open
+        val all = settings().expandTools
+        val out = mutableListOf<ChatEntry>()
+        if (conversation.timeline.hasOlder && items.isNotEmpty()) out += ChatEntry("older", ChatEntry.Kind.Older)
+        if (agent != null) {
+            // A subagent's conversation is only read: nothing is said in it from here.
+            conversationRows(items, open, all).mapTo(out) { ChatEntry(it.id, ChatEntry.Kind.Row(it)) }
+            return out
+        }
+        val now = clock()
+        val mine = sent.filter { it.to == session.address }
+        val pairs = pair(mine, items)
+        for (row in conversationRows(items, open, all)) {
+            // The session's copy of a message sent from here keeps that message's place in the list.
+            val id = (row as? TimelineRow.Item)?.let { pairs[it.item.id] }
+            out += ChatEntry(if (id != null) "sent-$id" else row.id, ChatEntry.Kind.Row(row))
+        }
+        val shown = pairs.values.toSet()
+        val pending = outbox.pending(session.address)
+        val waiting = LinkedHashMap<String, OutboxMessage>()
+        for (m in pending) if (m.id !in waiting) waiting[m.id] = m
+        // What's queued in the session, in its order; one sent from here keeps its own row.
+        val lines = session.queued ?: emptyList()
+        val ahead = mutableListOf<ChatEntry>()
+        val queuedMine = HashSet<String>()
+        for ((n, line) in lines.withIndex()) {
+            val text = spoken(line.text)
+            // By its ID when the fleet gives one, else by its words.
+            val own = mine.firstOrNull { it.id == line.messageId && it.id !in queuedMine }
+                ?: mine.firstOrNull { it.id !in shown && it.id !in queuedMine && waiting[it.id] == null && it.text == text }
+            if (own != null) queuedMine += own.id
+            ahead += ChatEntry(
+                own?.let { "sent-${it.id}" } ?: "queued-$n-${line.at ?: ""}",
+                ChatEntry.Kind.Queued(text, last = n == lines.size - 1, images = own?.images ?: emptyList()),
+            )
+        }
+        val early = mutableListOf<ChatEntry>()
+        for (message in mine) {
+            if (message.id in shown || message.id in queuedMine) continue
+            // Sent and not in the timeline yet; one that never turns up there stops being shown after a while.
+            if (waiting[message.id] == null && now - message.at > 10.minutes) continue
+            // Said to a working session: it will wait in the session's queue, so it's drawn as waiting from the start,
+            // not as delivered and then as waiting once the fleet says so.
+            val state = waiting[message.id]?.state
+            val onItsWay = state == null || state == OutboxMessage.State.Sending || state == OutboxMessage.State.Queued
+            if (session.status == Status.WORKING && session.queuesWhileWorking && message.id in saidWhileWorking && onItsWay &&
+                outbox.stoppedAhead(message.id) == 0 && now - message.at < 8.seconds
+            ) {
+                early += ChatEntry("sent-${message.id}", ChatEntry.Kind.Queued(message.text, last = false, images = message.images ?: emptyList()))
+                continue
+            }
+            out += ChatEntry("sent-${message.id}", ChatEntry.Kind.Mine(message, state))
+        }
+        val known = mine.mapTo(HashSet()) { it.id }
+        for (message in pending) {
+            if (message.id in known) continue
+            val stand = SentMessage(message.id, message.to, message.text, after = null, at = message.createdAt, images = message.images)
+            out += ChatEntry("sent-${message.id}", ChatEntry.Kind.Mine(stand, message.state))
+        }
+        session.prompt?.let { out += ChatEntry("prompt-${it.id}", ChatEntry.Kind.Prompt(it)) }
+        if (session.status == Status.WORKING) out += ChatEntry("working", ChatEntry.Kind.Working)
+        // Send now sits under the last waiting message only, and is there as soon as the message is.
+        if (early.isNotEmpty()) {
+            for (i in ahead.indices) {
+                val q = ahead[i].kind as? ChatEntry.Kind.Queued ?: continue
+                ahead[i] = ahead[i].copy(kind = q.copy(last = false))
+            }
+            val last = early.last()
+            early[early.lastIndex] = last.copy(kind = (last.kind as ChatEntry.Kind.Queued).copy(last = true))
+        }
+        return out + ahead + early
+    }
+
+    // Saying
+
+    fun say(text: String, to: Session, images: List<String> = emptyList()) {
+        val message = OutboxMessage(
+            id = OutboxMessage.newID(), to = to.address, text = Sayable.normal(text), createdAt = clock(), ifStatusChangedAt = null,
+            images = images.ifEmpty { null },
+        )
+        // Said while it was working, it will wait in the session's queue. Said while it was idle, it starts the
+        // session's turn, and the session turning to working then says nothing about this message.
+        if (to.status == Status.WORKING) saidWhileWorking += message.id
+        // On screen at once, where it will stay.
+        val after = conversation(to).timeline.items.lastOrNull()?.id
+        keepSent(sent + SentMessage(message.id, message.to, message.text, after = after, at = message.createdAt, images = message.images))
+        change { it.enqueue(message) }
+    }
+
+    /** A change to the outbox: on screen at once, then made by the sender, which saves it, and sending carries on. */
+    fun change(change: (Outbox) -> Unit) {
+        val shown = outbox.copy()
+        change(shown)
+        outbox = shown
+        scope.launch {
+            sender.change(change)
+            send()
+        }
+    }
+
+    /** Sends what can go, and tries again after a wait while something is left. */
+    fun send() {
+        if (sending != null) return
+        sending = scope.launch {
+            val backoff = SayBackoff()
+            while (true) {
+                val again = sender.drain()
+                outbox = sender.outbox
+                if (!again) break
+                delay(backoff.next())
+            }
+            sending = null
+            // Something queued while the last pass was finishing.
+            if (sender.outbox.ready.isNotEmpty()) send()
+        }
+    }
+
+    /** Forgets sent messages the timelines have had for a while, and ones that were discarded. */
+    fun tidySent() {
+        val pending = outbox.messages.mapTo(HashSet()) { it.id }
+        val now = clock()
+        // One with pictures is kept as long as its session keeps them (30 days): the phone's copy is the only one the
+        // conversation can show.
+        val kept = sent.filter { it.id in pending || now - it.at < (if (it.images.isNullOrEmpty()) 1.hours else 30.days) }
+        keepSent(kept)
+        // Pictures no message holds any more go from the phone.
+        val held = (kept.flatMap { it.images ?: emptyList() } + outbox.messages.flatMap { it.images ?: emptyList() }).toSet()
+        pictures.tidy(held)
+    }
+
+    /**
+     * Deletes a message that hasn't been delivered. One whose text may sit in the session's input line has it taken
+     * back out first, so the next message can go.
+     */
+    fun discard(id: String) {
+        val message = outbox.messages.firstOrNull { it.id == id }
+        if (message == null || !outbox.mustWithdraw(id)) {
+            forget(id)
+            return
+        }
+        scope.launch {
+            when (val done = withdraw(message.to, id)) {
+                // Delivered after all: it's in the conversation, not here.
+                Withdrawn.Clear, Withdrawn.Delivered, is Withdrawn.Unqueued -> forget(id)
+                is Withdrawn.TookOut -> {
+                    forget(id)
+                    sayAgain(done.with, message.to)
+                }
+                is Withdrawn.NotYet -> change { it.note(id, done.why ?: "It's being sent right now. Try again in a moment.") }
+                null -> change { it.note(id, "Couldn't reach the fleet to take it back. Try again.") }
+            }
+        }
+    }
+
+    private suspend fun withdraw(to: String, id: String): Withdrawn? = try {
+        client.withdraw(to, id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: APIError) {
+        null
+    }
+
+    /**
+     * Takes back a message that waits (in the outbox, or in a working session's queue) and hands its text to the
+     * message box to be changed. Says why when it can't be taken back.
+     */
+    suspend fun edit(id: String, session: Session, shown: String): String? {
+        val pending = outbox.messages.firstOrNull { it.id == id }
+        if (pending != null && !outbox.mustWithdraw(id)) {
+            forget(id)
+            edits = edits + (session.address to pending.text)
+            return null
+        }
+        return when (val done = withdraw(session.address, id)) {
+            is Withdrawn.Unqueued -> {
+                forget(id)
+                edits = edits + (session.address to done.text.ifEmpty { shown })
+                // The queue came out whole, and these weren't put back in it: they go again, as they were.
+                for (other in done.others) say(other, session)
+                null
+            }
+            Withdrawn.Clear -> if (pending != null) {
+                forget(id)
+                edits = edits + (session.address to pending.text)
+                null
+            } else {
+                // A fleet from before queued messages could be taken back: it's with the session, and stays there.
+                "The session already has it."
+            }
+            is Withdrawn.TookOut -> {
+                forget(id)
+                edits = edits + (session.address to (pending?.text ?: shown))
+                sayAgain(done.with, session.address)
+                null
+            }
+            Withdrawn.Delivered -> "The session already has it."
+            is Withdrawn.NotYet -> done.why ?: "It can't be taken back right now."
+            null -> "Couldn't reach the fleet."
+        }
+    }
+
+    /** Messages that came out of a session's input line with another one are said again, as they were. */
+    private fun sayAgain(ids: List<String>, address: String) {
+        val session = fleet().sessions.firstOrNull { it.address == address } ?: return
+        for (id in ids) {
+            val text = sent.firstOrNull { it.id == id }?.text ?: outbox.messages.firstOrNull { it.id == id }?.text ?: continue
+            forget(id)
+            say(text, session)
+        }
+    }
+
+    private fun forget(id: String) {
+        keepSent(sent.filter { it.id != id })
+        change { it.discard(id) }
+    }
+
+    /** Sends a stopped message again: under a new ID when its old one is never typed again. */
+    fun sendAgain(id: String) {
+        val fresh = OutboxMessage.newID()
+        change { it.sendAnyway(id, fresh) }
+    }
+
+    /**
+     * Sends a message ahead of the stopped ones it waits behind. Their text is taken back out of the session's input
+     * line first, where any was left: until then nothing else can be typed there.
+     */
+    fun skipAhead(id: String) {
+        val me = outbox.messages.firstOrNull { it.id == id } ?: return
+        val ahead = outbox.messages.takeWhile { it.id != id }.filter { it.to == me.to && outbox.mustWithdraw(it.id) }
+        scope.launch {
+            for (stopped in ahead) {
+                when (val done = withdraw(stopped.to, stopped.id)) {
+                    Withdrawn.Clear -> {}
+                    Withdrawn.Delivered, is Withdrawn.Unqueued -> forget(stopped.id)
+                    is Withdrawn.TookOut -> {
+                        forget(stopped.id)
+                        sayAgain(done.with.filter { it != id }, stopped.to)
+                    }
+                    is Withdrawn.NotYet -> {
+                        change { it.note(id, done.why ?: "The message ahead is still being sent. Try again in a moment.") }
+                        return@launch
+                    }
+                    null -> {
+                        change { it.note(id, "Couldn't reach the fleet. Try again.") }
+                        return@launch
+                    }
+                }
+            }
+            change { it.skipAhead(id) }
+        }
+    }
+
+    private companion object {
+        const val OUTBOX = "outbox"
+        const val SENT = "sent"
+        const val DRAFTS = "drafts"
+        const val TRIES = "say-tries"
+
+        /** A record laid out as the iPhone app lays it out: two spaces, keys sorted, slashes as they are. */
+        @OptIn(ExperimentalSerializationApi::class)
+        val PRETTY = Json {
+            prettyPrint = true
+            prettyPrintIndent = "  "
+        }
+    }
+}
+
+/** Where a row starts in its transcript: a search's hit is in the last row that starts at or before it. */
+private val TimelineRow.start: Long
+    get() = when (this) {
+        is TimelineRow.Item -> item.id.offset
+        is TimelineRow.Folded -> fold.first.offset
+        is TimelineRow.Tool -> row.call.id.offset
+    }
+
+/**
+ * Whether a node of this version takes pictures with a message: from 0.4.15. An older one is refused by the control
+ * plane, so the message box doesn't offer them there. A version that can't be read counts as new.
+ */
+fun picturesOffered(version: String?): Boolean {
+    if (version == null) return false
+    val parts = version.split('-')[0].split('.').map { it.toIntOrNull() }
+    if (parts.size != 3 || parts.any { it == null }) return true
+    val (major, minor, patch) = parts.map { it!! }
+    return compareValuesBy(Triple(major, minor, patch), Triple(0, 4, 15), { it.first }, { it.second }, { it.third }) >= 0
+}

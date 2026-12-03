@@ -59,6 +59,10 @@ kotlin {
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
         }
+        // The system's photo and file pickers, through the activity's result launcher.
+        androidMain.dependencies {
+            implementation(libs.activity.compose)
+        }
         commonTest.dependencies {
             implementation(kotlin("test"))
             implementation(libs.kotlinx.coroutines.test)
