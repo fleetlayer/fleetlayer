@@ -58,8 +58,8 @@ class NetworkSignInTests {
     private val good = """{"authorization_endpoint":"https://signin.example.com/authorize","token_endpoint":"https://signin.example.com/token"}"""
 
     /**
-     * Until the system's sign-in sheet comes (part 2 of stage 4), a real fleet's passkey can't be asked for again: that's
-     * said, never taken as done. The made-up fleets, answered inside the app, ask for nothing.
+     * The sign-in service can't send the phone back after a passkey yet, so a real fleet's passkey can't be asked for
+     * again: that's said, never taken as done. The made-up fleets, answered inside the app, ask for nothing.
      */
     @Test
     fun aPasskeyAgainIsNotAvailableYetForARealFleet() = runTest {
@@ -123,6 +123,31 @@ class NetworkSignInTests {
         }
         val problem = assertFailsWith<SignInProblem> { NetworkSignIn(Fetch(http(Service(good))), forged, "phone").run("signin.example.com") }
         assertEquals("Sign-in was refused.", problem.text)
+    }
+
+    /** A sheet that sends back whatever `back` makes of the state it was given. */
+    private class Answering(val back: (state: String) -> String?) : SignInSheet {
+        override suspend fun authenticate(url: String, callbackScheme: String): String? = back(Url(url).parameters["state"]!!)
+
+        override suspend fun open(page: String, callbackScheme: String) {}
+    }
+
+    @Test
+    fun whatTheServiceSendsBackIsReadByItsQuery() = runTest {
+        fun signIn(back: (String) -> String?) = NetworkSignIn(Fetch(http(Service(good))), Answering(back), "phone")
+        // The person closed the sheet: no token, and nothing to say.
+        assertNull(signIn { null }.run("signin.example.com"))
+        // The service refused (they said no to adding the device): its error and the state, no code.
+        val refused = assertFailsWith<SignInProblem> { signIn { "ai.fleetlayer.mobile:/signin?error=access_denied&state=$it" }.run("signin.example.com") }
+        assertEquals("Sign-in was refused.", refused.text)
+        // A code without the state, or in the fragment, is never taken.
+        assertFailsWith<SignInProblem> { signIn { "ai.fleetlayer.mobile:/signin?code=c1" }.run("signin.example.com") }
+        assertFailsWith<SignInProblem> { signIn { "ai.fleetlayer.mobile:/signin#code=c1&state=$it" }.run("signin.example.com") }
+        // Escaped values read as they were sent, a fragment after the query ignored.
+        val service = Service(good)
+        val token = NetworkSignIn(Fetch(http(service)), Answering { "ai.fleetlayer.mobile:/signin?code=c%2B1&state=$it#x" }, "phone").run("signin.example.com")
+        assertEquals("fld_new", token)
+        assertEquals("c+1", service.form["code"])
     }
 
     @Test

@@ -28,7 +28,7 @@ private class RecordingSigner(var refuse: SignerProblem? = null) : ApprovalSigne
     val reasons = mutableListOf<String>()
     var removed = 0
 
-    override fun make(): PublicKeys = inner.make()
+    override suspend fun make(): PublicKeys = inner.make()
 
     override suspend fun sign(bytes: ByteArray, with: ApproverKeyKind, reason: String): ByteArray {
         kinds += with
@@ -204,6 +204,43 @@ class ApprovalsTests {
         signer.refuse = SignerProblem.Missing
         detail.decide(approve = true)
         assertEquals("This phone's key is gone. Set it up again in Settings.", detail.problem)
+    }
+
+    /**
+     * Nathan's rule, end to end: Approve never signs with a key that skips the person, never falls back to a weaker one,
+     * and says in the window why it refused. Nothing reaches the control plane.
+     */
+    @Test
+    fun anApprovingKeyThatWouldSkipThePersonIsRefusedInTheWindow() = runTest {
+        val hardware = FakeHardware()
+        val model = model(HardwareSigner(hardware, approverTag(account)))
+        model.approvals!!.setUp()
+        assertNull(model.approvals!!.problem)
+        val detail = detail(model, "ap_1")
+        detail.read()
+        hardware.keys.getValue("ai.fleetlayer.approver.sign").presenceEveryUse = false
+        hardware.signed.clear()
+        detail.decide(approve = true)
+        assertEquals(HardwareSigner.NO_PRESENCE, detail.problem)
+        assertTrue(hardware.signed.isEmpty(), "nothing signed, not even with the reading key: ${hardware.signed}")
+        assertFalse(detail.gone)
+        model.approvals!!.refresh()
+        assertTrue(model.approvals!!.pending.any { it.id == "ap_1" }, "still waiting: no decision was sent")
+
+        // A refusal may use the reading key.
+        detail.decide(approve = false)
+        assertTrue(detail.gone)
+        assertTrue(hardware.signed.isNotEmpty() && hardware.signed.none { it.first.endsWith(".sign") }, hardware.signed.toString())
+    }
+
+    @Test
+    fun aPhoneWithoutSecureHardwareSaysSoWhenSettingUp() = runTest {
+        val hardware = FakeHardware().apply { missing = "A simulator has no Secure Enclave, so it can't approve. Use a phone." }
+        val model = model(HardwareSigner(hardware, approverTag(account)))
+        model.approvals!!.setUp()
+        assertEquals("A simulator has no Secure Enclave, so it can't approve. Use a phone.", model.approvals!!.problem)
+        assertNull(model.approvals!!.enrolment)
+        assertTrue(hardware.keys.isEmpty())
     }
 
     @Test

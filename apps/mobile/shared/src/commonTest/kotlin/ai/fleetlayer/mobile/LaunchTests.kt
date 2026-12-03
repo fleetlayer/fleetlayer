@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.Folder
 import ai.fleetlayer.mobile.app.MemoryPreferences
+import ai.fleetlayer.mobile.app.MemoryTokens
 import ai.fleetlayer.mobile.app.Network.configure
 import ai.fleetlayer.mobile.app.Phone
 import ai.fleetlayer.mobile.app.Preferences
@@ -46,8 +47,13 @@ class LaunchTests {
     private val root = Folder(temporaryPath() + "/fleetlayer-launch-" + Uuid.random().toString())
     private val preferences = MemoryPreferences()
 
-    private fun phone(debug: Boolean = true) =
-        Phone(files = root.folder("files"), cache = root.folder("cache"), preferences = preferences, release = "ai.fleetlayer.test@1+1", debug = debug)
+    /** Where the phone keeps device tokens: a store that outlives one launch, as the Keychain does. */
+    private val tokens = MemoryTokens()
+
+    private fun phone(debug: Boolean = true) = Phone(
+        files = root.folder("files"), cache = root.folder("cache"), preferences = preferences, release = "ai.fleetlayer.test@1+1", debug = debug,
+        tokens = tokens,
+    )
 
     @AfterTest
     fun clean() {
@@ -124,6 +130,8 @@ class LaunchTests {
         first.model.settings = first.model.settings.copy(theme = Theme.DARK)
         first.model.chats!!.draft("planning-1@server", "half a thought")
         first.model.close()
+        // The made-up fleet's token is never kept with the real ones.
+        assertNull(tokens.token(DemoOptions.ADDRESS))
         assertEquals(listOf(Account("", DemoOptions.ADDRESS, "sam")), Saved.accounts(root.folder("files")))
         assertEquals("", preferences.string(Preferences.FLEET))
 
@@ -149,6 +157,8 @@ class LaunchTests {
             withTimeout(10.seconds) { while (!launched.model.loaded || poll !in plane.asked()) delay(20) }
         }
         assertEquals("https://fleet.example.com", launched.model.current?.address)
+        // Its token is kept where the phone keeps secrets.
+        assertEquals("fld_test", tokens.token("https://fleet.example.com"))
         val asked = plane.asked()
         assertTrue("/v1/me" in asked && "/v1/fleet" in asked, asked.toString())
         assertNotNull(ImageShelf.disk)
@@ -159,6 +169,7 @@ class LaunchTests {
         assertEquals(emptyList(), Saved.accounts(root.folder("files")))
         assertTrue(root.folder("files").names().none { it.startsWith("drafts") || it.startsWith("outbox") }, root.folder("files").names().toString())
         assertNull(preferences.string(Preferences.FLEET))
+        assertNull(tokens.token("https://fleet.example.com"))
         launched.model.close()
     }
 }

@@ -70,6 +70,9 @@ kotlin {
         // The system's photo and file pickers, through the activity's result launcher.
         androidMain.dependencies {
             implementation(libs.activity.compose)
+            // The fingerprint and face prompts for the lock and the approving key, and the sign-in sheet.
+            implementation(libs.biometric)
+            implementation(libs.browser)
             implementation(libs.ktor.client.okhttp)
             // Crash reports: sentry-android without session replay (never wanted) or the NDK's native handler, whose
             // reports would skip the filter that takes out anything naming the person (CrashReports.android.kt).

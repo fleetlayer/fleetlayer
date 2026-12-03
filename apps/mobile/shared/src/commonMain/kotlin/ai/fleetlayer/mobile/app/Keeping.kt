@@ -1,10 +1,16 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.asObject
+import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.lenient
+import ai.fleetlayer.mobile.core.readJson
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * What the phone keeps for one fleet, by name: its outbox, the messages sent from here, what's typed and not sent, the
@@ -156,9 +162,10 @@ class MemoryIconPictures(private val shrink: suspend (ByteArray) -> ByteArray? =
 }
 
 /**
- * The device tokens, one for each fleet, by the account's [Account.tokenName]. Stage 4 keeps them in the Keychain
- * (iOS) and the Android Keystore's encrypted storage, readable only on this phone; until then [MemoryTokens] holds
- * them while the app runs.
+ * The device tokens, one for each fleet, by the account's [Account.tokenName]. On iOS they're in the Keychain, as the
+ * iPhone app keeps them (`KeychainTokens`); on Android in a file sealed by a key in the Android Keystore
+ * ([SealedTokens]); both readable only on this phone. [MemoryTokens] holds them while the app runs (the made-up
+ * fleet's launch, tests).
  */
 interface TokenStore {
     fun token(name: String): String?
@@ -179,5 +186,57 @@ class MemoryTokens(initial: Map<String, String> = emptyMap()) : TokenStore {
     companion object {
         /** The made-up fleets' token for each of these accounts. */
         fun demo(accounts: List<Account>) = MemoryTokens(accounts.associate { it.tokenName to "demo" })
+    }
+}
+
+/**
+ * Seals bytes with a key that never leaves the phone's secure hardware (on Android an AES-GCM key in the Keystore), so
+ * a file holds only ciphertext and a copy of it is useless on any other phone.
+ */
+interface Sealer {
+    /** Throws when the key can't be used (the keystore locked or broken): nothing is kept then. */
+    fun seal(plain: ByteArray): ByteArray
+
+    /** The bytes `sealed` held, or null when they weren't sealed by this phone's key or were changed since. */
+    fun open(sealed: ByteArray): ByteArray?
+}
+
+/**
+ * The device tokens as one sealed file in `folder` ([FILE], a JSON object of name to token), read once and written
+ * whole on each change. A file that can't be opened (restored from another phone's backup, its key gone) is taken as
+ * empty: the phone is signed out, and the next sign-in writes a new one. A token that can't be sealed is held only
+ * while the app runs.
+ */
+class SealedTokens(private val folder: Folder, private val sealer: Sealer, private val file: String = FILE) : TokenStore {
+    private var held: Map<String, String>? = null
+
+    private fun all(): Map<String, String> = held ?: read().also { held = it }
+
+    private fun read(): Map<String, String> {
+        val sealed = folder.read(file) ?: return emptyMap()
+        val plain = runCatching { sealer.open(sealed) }.getOrNull() ?: return emptyMap()
+        return lenient {
+            readJson(plain.decodeToString()) { json -> json.asObject().mapValues { (_, value) -> value.asString() } }
+        } ?: emptyMap()
+    }
+
+    override fun token(name: String): String? = all()[name]
+
+    override fun set(token: String?, name: String) {
+        val was = all()
+        val next = if (token == null) was - name else was + (name to token)
+        if (next == was) return
+        held = next
+        if (next.isEmpty()) {
+            folder.remove(file)
+            return
+        }
+        val text = JsonObject(next.mapValues { (_, value) -> JsonPrimitive(value) }).toString()
+        runCatching { sealer.seal(text.encodeToByteArray()) }.getOrNull()?.let { folder.write(file, it) }
+    }
+
+    companion object {
+        /** Not `.json`: a fleet's sign-out, which removes its JSON files, never touches it. */
+        const val FILE = "device-tokens.sealed"
     }
 }

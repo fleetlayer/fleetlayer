@@ -129,4 +129,12 @@ class Phone(
     val release: String = "",
     /** A debug build: takes the made-up fleet's launch arguments (`-demo`), and reports crashes as `debug`. */
     val debug: Boolean = false,
+    /** Where each fleet's device token is kept: the Keychain on iOS, a file sealed by the Android Keystore. */
+    val tokens: TokenStore = MemoryTokens(),
+    /** Where approver keys are made and used: the Secure Enclave, the Android Keystore; null where there's none. */
+    val approverKeys: ApproverHardware? = null,
+    /** The system's sign-in sheet: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android. */
+    val sheet: SignInSheet = NoSheet,
+    /** The phone's own lock: Face ID, Touch ID or the passcode; a fingerprint, face or the screen lock. */
+    val lock: DeviceLock = OpenLock(),
 )

@@ -66,9 +66,9 @@ data class Reach(val session: String, val agent: String?, val offset: Long)
  * goes through [PhoneStore] and [PictureStore] (`stores`, `pictures`): files in the phone's storage, or memory for the
  * made-up fleet's launch and tests (`app/Launch.kt` picks).
  *
- * What part 2 of stage 4 replaces with the platform's own: the device tokens ([TokenStore], the keychain), the
- * approver keys ([ApprovalSigner], the Secure Enclave and Android Keystore), the sign-in sheet ([SignInSheet]) and the
- * phone's lock ([DeviceLock]).
+ * What the platform gives it, through [Phone] (`app/Launch.kt`): the device tokens ([TokenStore], the Keychain or a
+ * file sealed by the Android Keystore), the approver keys ([ApprovalSigner] over the Secure Enclave or the Android
+ * Keystore), the sign-in sheet ([SignInSheet]) and the phone's lock ([DeviceLock]).
  */
 class AppModel(
     private val scope: CoroutineScope,

@@ -2193,3 +2193,12 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   on every check, because the running service rewrites `people.json`. Footgun for setups: list workload admins after
   they've joined, or approve their first passkey. Written: `docs/plugins/signin.md`, `docs/guides/openbao.md`,
   `docs/sso.md`, the sign-in skill; to write: a guide on recovering a lost admin passkey.
+- **Hardware-held approver keys in a Kotlin Multiplatform phone app.** Three footguns found porting the iPhone app's
+  Secure Enclave keys and adding Android's (sc-9048): an iOS test executable on the simulator has no keychain
+  entitlement, so every `SecItem` call there fails with `errSecMissingEntitlement` (-34018) and only the app build
+  can check keychain items; Android's `BiometricPrompt` (AndroidX) needs a `FragmentActivity`, so a Compose host on
+  `ComponentActivity` must change base class; and a Custom Tab's redirect back to the app reaches the same activity
+  (and closes the tab) only with `launchMode="singleTask"`, with "the person closed the tab" read as the app resuming
+  without one. Whether a key really needs the person for every signature is checked at use, not trusted from when it
+  was made: Android's `KeyInfo` says so, and on iOS a signature tried through a context that allows no prompt must
+  fail. Where it lives: `apps/mobile/README.md`, `apps/mobile/shared/src/commonMain/.../app/ApproverKeys.kt`.

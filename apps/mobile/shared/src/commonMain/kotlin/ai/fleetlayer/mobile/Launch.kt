@@ -2,23 +2,28 @@ package ai.fleetlayer.mobile
 
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.AppModel
+import ai.fleetlayer.mobile.app.ApprovalSigner
+import ai.fleetlayer.mobile.app.ApproverHardware
 import ai.fleetlayer.mobile.app.CrashReports
 import ai.fleetlayer.mobile.app.DemoLock
+import ai.fleetlayer.mobile.app.DemoSigner
 import ai.fleetlayer.mobile.app.Fetch
 import ai.fleetlayer.mobile.app.FileIconPictures
+import ai.fleetlayer.mobile.app.HardwareSigner
 import ai.fleetlayer.mobile.app.HttpTransport
 import ai.fleetlayer.mobile.app.Lock
 import ai.fleetlayer.mobile.app.MemoryIconPictures
 import ai.fleetlayer.mobile.app.MemoryTokens
 import ai.fleetlayer.mobile.app.Network
 import ai.fleetlayer.mobile.app.NetworkSignIn
-import ai.fleetlayer.mobile.app.NoSheet
 import ai.fleetlayer.mobile.app.OpenLock
 import ai.fleetlayer.mobile.app.Phone
 import ai.fleetlayer.mobile.app.Preferences
+import ai.fleetlayer.mobile.app.RefusingSigner
 import ai.fleetlayer.mobile.app.Saved
 import ai.fleetlayer.mobile.app.TokenStore
 import ai.fleetlayer.mobile.app.addingGroup
+import ai.fleetlayer.mobile.app.approverTag
 import ai.fleetlayer.mobile.app.deviceName
 import ai.fleetlayer.mobile.app.filePictures
 import ai.fleetlayer.mobile.app.fileStores
@@ -51,13 +56,15 @@ val DEMO_ADDRESSES = setOf(DemoOptions.ADDRESS, DemoOptions.SECOND)
  * conversations in its storage, and the network, with the made-up fleet still there for anyone who picks "Look around
  * a demo fleet" (its addresses are answered inside the app, as the iPhone app's `DemoServer` answers them).
  *
- * `tokens` holds each fleet's device token: part 2 of stage 4 gives the keychain's; until then [LaunchTokens].
+ * Each fleet's device token is kept where the phone keeps secrets ([Phone.tokens]: the Keychain, the Android
+ * Keystore), its approver keys in its secure hardware ([Phone.approverKeys]), signing in goes through the system's
+ * sheet ([Phone.sheet]) and the app is covered by the phone's lock ([Phone.lock]). The made-up fleets keep nothing
+ * there: no token on disk, no key in the hardware.
  */
 fun launch(
     arguments: List<String>,
     phone: Phone?,
     scope: CoroutineScope,
-    tokens: TokenStore = LaunchTokens(),
     http: () -> HttpClient = { Network.client },
 ): Launched {
     val options = DemoOptions.from(arguments)
@@ -80,9 +87,10 @@ fun launch(
         keepSettings = { Saved.keepSettings(files, it) },
         stores = fileStores(files),
         pictures = filePictures(files, ::shrinkPicture),
-        tokens = tokens,
+        tokens = LaunchTokens(phone.tokens),
         keepAccounts = { Saved.keepAccounts(files, it) },
-        signIn = NetworkSignIn(fetch, NoSheet, deviceName()),
+        signers = signers(phone.approverKeys),
+        signIn = NetworkSignIn(fetch, phone.sheet, deviceName()),
         iconPictures = FileIconPictures(files.folder("icon-pictures"), ::shrinkIcon, fetch),
         deviceName = deviceName(),
         shownFirst = preferences.string(Preferences.FLEET),
@@ -93,19 +101,41 @@ fun launch(
         },
         crashReports = crashReports,
     )
-    // Part 2 of stage 4 brings the phone's own lock (Face ID, the passcode).
-    return Launched(options, model, Lock(OpenLock()))
+    return Launched(options, model, Lock(phone.lock))
+}
+
+/** Whether a token's or an account's name is one of the made-up fleets'. */
+private fun madeUp(name: String): Boolean = DEMO_ADDRESSES.any { name == it || name.startsWith("$it#") }
+
+/**
+ * The device tokens: a real fleet's in `kept` (the Keychain, the sealed file), and held in memory too, so a token the
+ * phone couldn't keep still works until the app closes. The made-up fleets' (`demo`, no secret) never go to `kept`:
+ * theirs is always there, so a person looking around it finds it again next time.
+ */
+class LaunchTokens(private val kept: TokenStore = MemoryTokens()) : TokenStore {
+    private val held = MemoryTokens()
+
+    override fun token(name: String): String? {
+        if (madeUp(name)) return held.token(name) ?: "demo"
+        return held.token(name) ?: kept.token(name)?.also { held.set(it, name) }
+    }
+
+    override fun set(token: String?, name: String) {
+        held.set(token, name)
+        if (!madeUp(name)) kept.set(token, name)
+    }
 }
 
 /**
- * The device tokens until part 2 of stage 4 keeps them in the keychain: held while the app runs, except the made-up
- * fleets' (`demo`, no secret), which is always there, so a person looking around it finds it again next time.
+ * Each fleet's approver keys: in the phone's secure hardware, named as the iPhone app named them ([approverTag]), or
+ * refused with why when it has none. The made-up fleets get [DemoSigner]: no key is made for them.
  */
-class LaunchTokens(private val held: TokenStore = MemoryTokens()) : TokenStore {
-    override fun token(name: String): String? =
-        held.token(name) ?: if (DEMO_ADDRESSES.any { name == it || name.startsWith("$it#") }) "demo" else null
-
-    override fun set(token: String?, name: String) = held.set(token, name)
+internal fun signers(hardware: ApproverHardware?): (Account) -> ApprovalSigner = { account ->
+    when {
+        madeUp(account.address) -> DemoSigner()
+        hardware == null -> RefusingSigner("This phone has nowhere safe to keep a key that approves.")
+        else -> HardwareSigner(hardware, approverTag(account))
+    }
 }
 
 /** The made-up fleet, with nothing read from or kept on the phone: the simulator's and the pictures' launch. */

@@ -10,7 +10,9 @@ import platform.Foundation.NSUserDomainMask
 
 /**
  * The iPhone's places, the iPhone app's own: Application Support for what's kept, Caches for the images, its
- * `UserDefaults`, and the DSN its build put in Info.plist (`SentryDSN`, from `SENTRY_DSN`).
+ * `UserDefaults`, and the DSN its build put in Info.plist (`SentryDSN`, from `SENTRY_DSN`); the device tokens in its
+ * Keychain items, the approver keys in the Secure Enclave, `ASWebAuthenticationSession` for signing in and the phone's
+ * own lock.
  */
 @OptIn(ExperimentalNativeApi::class)
 fun iosPhone(): Phone {
@@ -29,5 +31,9 @@ fun iosPhone(): Phone {
         sentryDsn = dsn,
         release = release,
         debug = Platform.isDebugBinary,
+        tokens = KeychainTokens(),
+        approverKeys = SecureEnclaveKeys(),
+        sheet = WebSheet(),
+        lock = PhoneLock(),
     )
 }

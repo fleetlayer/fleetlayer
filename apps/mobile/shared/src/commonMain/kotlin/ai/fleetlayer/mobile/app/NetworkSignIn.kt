@@ -15,8 +15,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.encoding.Base64
 
 /**
- * The system's own sign-in sheet: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android. Part 2 of stage 4
- * brings both; until then the app has [NoSheet].
+ * The system's own sign-in sheet: `ASWebAuthenticationSession` on iOS (`WebSheet`), a Custom Tab on Android
+ * (`CustomTabSheet`). [NoSheet] stands in where there's none (tests, the JVM).
  */
 interface SignInSheet {
     /**
@@ -29,7 +29,7 @@ interface SignInSheet {
     suspend fun open(page: String, callbackScheme: String)
 }
 
-/** No sign-in sheet yet (part 2 of stage 4 brings the platforms'): signing in at a service doesn't finish. */
+/** No sign-in sheet (tests, the JVM): signing in at a service doesn't finish. */
 object NoSheet : SignInSheet {
     override suspend fun authenticate(url: String, callbackScheme: String): String? = throw SignInProblem("Sign-in didn't finish.")
 
@@ -130,9 +130,12 @@ class NetworkSignIn(
     override suspend fun open(page: String, callbackScheme: String) = sheet.open(page, callbackScheme)
 
     /**
-     * The made-up fleets (answered inside the app) ask for nothing. Any other fleet's sign-in service needs the
-     * system's sign-in sheet, which part 2 of stage 4 brings: until then this says it can't ask, and nothing that needs
-     * a recent passkey is sent.
+     * The made-up fleets (answered inside the app) ask for nothing. For any other fleet the control plane takes a chat
+     * share only with a passkey used in the last ten minutes in the sign-in session that added this device (its
+     * `sid`). The sign-in service re-checks that session's passkey at `/login` (in the sheet, which shares the
+     * browser's cookies), but sends the person on only to one of its own pages, never back to the app, so the sheet
+     * can't tell the app it's done: until it can (`/login` accepting `return=ai.fleetlayer.mobile:/…`, as `/stepup`
+     * does), this says it can't ask, and nothing that needs a recent passkey is sent.
      */
     override suspend fun passkeyAgain(fleet: String): PasskeyAgain =
         if (fleet == DemoOptions.ADDRESS || fleet == DemoOptions.SECOND) PasskeyAgain.Done else PasskeyAgain.NOT_YET

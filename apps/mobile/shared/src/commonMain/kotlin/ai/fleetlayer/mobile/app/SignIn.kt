@@ -13,7 +13,7 @@ class SignInProblem(val text: String) : Exception(text)
 /**
  * Signing this phone in at a fleet's sign-in service, and the pages that service shows. [NetworkSignIn] is the real
  * one: OpenID Connect's authorization code flow with PKCE as the device client [CLIENT], in the system's own sign-in
- * sheet ([SignInSheet]: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android, from part 2 of stage 4), as the
+ * sheet ([SignInSheet]: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android), as the
  * Swift app's `SignIn` does: the person uses their passkey there and says yes to adding the device, and the token
  * response carries a device token for the control plane. The made-up fleet's launch has [DemoSignIn], with no network.
  */
@@ -72,7 +72,7 @@ sealed class PasskeyAgain {
     data class Unavailable(val text: String) : PasskeyAgain()
 
     companion object {
-        /** Until part 2 of stage 4 brings the system's sign-in sheet, the app can't ask. */
+        /** The sign-in service can't send the phone back after a passkey yet ([NetworkSignIn.passkeyAgain]): the app can't ask. */
         val NOT_YET = Unavailable("This app can't ask for your passkey yet. Share to read, or share to chat from the dashboard.")
     }
 }
@@ -97,8 +97,8 @@ class DemoSignIn : SignIn {
 
 /**
  * The phone's own lock: Face ID, Touch ID or the passcode on iOS (`LAContext` with `deviceOwnerAuthentication`),
- * `BiometricPrompt` allowing the device's credential on Android. Stage 4 brings both; until then the app has
- * [OpenLock], which has nothing to ask.
+ * `BiometricPrompt` allowing the device's credential on Android (`PhoneLock` on each). [OpenLock] has nothing to ask
+ * (the made-up fleet's launch, tests).
  */
 interface DeviceLock {
     /** Whether the phone has anything to ask for: one with no passcode stays open. */

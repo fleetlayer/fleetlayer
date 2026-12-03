@@ -26,8 +26,19 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   `settings.json` and `accounts.json` for the phone, `outbox.json`, `drafts.json`, `t-….json` and the rest per fleet
   (`f<id>-` before each name but the first fleet's), pictures in `<scope>outgoing/` and `icon-pictures/`, conversation
   images in Caches' `images/`, and the last fleet shown and the crash-report switch in `UserDefaults` (a
-  `preferences.json` on Android). "Look around a demo fleet" on the sign-in screen is answered inside the app. Until
-  part 2 of stage 4 brings the keychain, a real fleet's device token is held only while the app runs.
+  `preferences.json` on Android). "Look around a demo fleet" on the sign-in screen is answered inside the app.
+- **Secrets, keys and prompts** (`Phone` in `app/Disk.kt`, made by `Phone.ios.kt` and `Phone.android.kt`): device
+  tokens in the Keychain as the iPhone app keeps them (service `ai.fleetlayer.mobile.device-token`, account the fleet's
+  token name; `Keychain.ios.kt`), on Android in `device-tokens.sealed`, sealed by an AES-GCM key in the Android Keystore
+  (`Keystore.android.kt`). Approver keys in the Secure Enclave with the iPhone app's tags and access control
+  (`SecureEnclave.ios.kt`), on Android in StrongBox or the TEE behind a strong biometric for every signature,
+  through `BiometricPrompt` with a `CryptoObject`; the rules (never a key that skips the person, never a fallback, a
+  refusal with its reason) are `HardwareSigner`'s, the same on both (`app/ApproverKeys.kt`). A simulator has no Secure
+  Enclave, so it refuses to set up approving and says why. Signing in uses `ASWebAuthenticationSession` (Safari's
+  cookies, as the iPhone app) and Custom Tabs, which come back to `MainActivity` through its
+  `ai.fleetlayer.mobile` intent filter; the lock is `LAContext` and `BiometricPrompt` with the screen lock. The
+  made-up fleets keep no token and make no key. A chat share still can't ask for the passkey again
+  (`PasskeyAgain.NOT_YET`, nothing is sent): the sign-in service's `/login` doesn't send a phone back yet.
 - **Crash reports:** Sentry's Kotlin Multiplatform SDK, set up as the iPhone app's `CrashReports.swift`
   (`app/CrashReports*.kt`). The DSN comes from `SENTRY_DSN` when the build is made (iOS: the `SENTRY_DSN` build setting,
   read from Info.plist's `SentryDSN`; Android: the manifest placeholder in `androidApp/build.gradle.kts`); empty, which
@@ -48,10 +59,9 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   taps: `marks`, `mark.working`, `icons`, `rule`, `approver` and `addfleet` under Settings; `icon` (the planning
   session's icon), `view`, `view.custom` and `groups` (the Custom grouping with one group) over Sessions; `ap_1`,
   `ap_2` and `ap_3` (a request, with `-demoApprover`); `share` (the Share sheet over the conversation `-place.sessions`
-  opens); and with `-fresh`, `signin.service` and `signin.token`. Until part 2 of
-  stage 4 the phone's keys, keychain, sign-in sheet and lock are stand-ins (`DemoSigner`, `LaunchTokens`, `NoSheet`,
-  `OpenLock`) that sign and keep nothing real, and a chat share on a real fleet says the app can't ask for the passkey
-  it needs yet (`PasskeyAgain.NOT_YET`; nothing is sent). On iOS pass them to `xcrun simctl launch`; on Android as
+  opens); and with `-fresh`, `signin.service` and `signin.token`. With `-demo` the phone's keys, keychain, sign-in
+  sheet and lock are stand-ins (`DemoSigner`, `MemoryTokens`, `DemoSignIn`, `OpenLock`) that sign and keep nothing
+  real. On iOS pass them to `xcrun simctl launch`; on Android as
   the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-demo -frozen -plain"`).
 - Two things the build needs that aren't obvious: Compose resources (the icon font in `composeResources/`) need
   `androidResources { enable = true }` with the Android KMP library plugin, and `navigationevent-compose` must be a

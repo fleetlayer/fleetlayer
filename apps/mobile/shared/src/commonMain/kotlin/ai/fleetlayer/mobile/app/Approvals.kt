@@ -71,16 +71,17 @@ sealed class SignerProblem(message: String) : Exception(message) {
 }
 
 /**
- * This phone's two approver keys for one fleet, and the only thing that signs with them. Stage 4 brings the real ones:
- * the Secure Enclave on iOS (the Swift app's `ApproverKeys`), the Android Keystore's StrongBox or TEE on Android.
- * Until then the app has [DemoSigner], which signs nothing real.
+ * This phone's two approver keys for one fleet, and the only thing that signs with them: [HardwareSigner] over the
+ * Secure Enclave on iOS (the Swift app's `ApproverKeys`, the same tags and access control) or the Android Keystore's
+ * StrongBox or TEE on Android. The made-up fleet has [DemoSigner], which signs nothing real.
  *
  * The contract, binding on every implementation:
  * - [ApproverKeyKind.SIGN] signs only after the person proves they're there, every time: Face ID or Touch ID on iOS
  *   (a key made with `biometryCurrentSet`, signed through an `LAContext` with no reuse of an earlier unlock), a strong
- *   biometric on Android (`BiometricPrompt` with `BIOMETRIC_STRONG`, a key made with user authentication required for
- *   every use and invalidated when a new fingerprint or face is enrolled). It never signs with a key, a context or a
- *   prompt that skips that (an unlock a moment ago, the device's passcode alone, a key without the requirement).
+ *   biometric on Android (`BiometricPrompt` with `BIOMETRIC_STRONG` and a `CryptoObject`, a key made with user
+ *   authentication required for every use and invalidated when a new fingerprint or face is enrolled). It never signs
+ *   with a key, a context or a prompt that skips that (an unlock a moment ago, the device's passcode alone, a key
+ *   without the requirement).
  * - It never falls back to a weaker key: not the read key, not a key in ordinary storage, not one made afresh. When
  *   it can't sign as above it throws [SignerProblem.Refused] with a short reason the screen shows as it is, and signs
  *   nothing; [SignerProblem.Cancelled] when the person cancelled the prompt; [SignerProblem.Missing] when the key is
@@ -89,8 +90,11 @@ sealed class SignerProblem(message: String) : Exception(message) {
  * - [ApproverKeyKind.READ] signs without a prompt, and only reads and refusals: a refusal can't do harm.
  */
 interface ApprovalSigner {
-    /** Makes both keys (new ones every time: whatever was there before is removed) and answers their public halves. */
-    fun make(): PublicKeys
+    /**
+     * Makes both keys (new ones every time: whatever was there before is removed) and answers their public halves.
+     * Throws [SignerProblem.Refused] when this phone can't hold keys that approve.
+     */
+    suspend fun make(): PublicKeys
 
     /** Signs `bytes` (ECDSA P-256 over their SHA-256, ASN.1 DER); with [ApproverKeyKind.SIGN] after the prompt, showing `reason`. */
     suspend fun sign(bytes: ByteArray, with: ApproverKeyKind, reason: String): ByteArray
@@ -107,7 +111,7 @@ interface ApprovalSigner {
 class DemoSigner : ApprovalSigner {
     private var made = 0
 
-    override fun make(): PublicKeys {
+    override suspend fun make(): PublicKeys {
         val random = Random(made++)
         fun key() = byteArrayOf(4) + random.nextBytes(64)
         return PublicKeys(sign = key(), read = key())
@@ -388,6 +392,9 @@ class Approvals(
             throw e
         } catch (_: APIError.NotFound) {
             problem = "This fleet doesn't take approvals from devices yet."
+        } catch (e: SignerProblem.Refused) {
+            // This phone can't hold keys that approve: why, and nothing was sent.
+            problem = e.why
         } catch (_: Exception) {
             problem = "That didn't go through. Try again."
         } finally {

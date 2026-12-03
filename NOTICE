@@ -164,7 +164,8 @@ The phone app's Kotlin Multiplatform build (apps/mobile: shared, androidApp, ios
 and its standard library, kotlinx.coroutines and kotlinx.serialization (https://github.com/JetBrains/kotlin,
 https://github.com/Kotlin), Compose Multiplatform (https://github.com/JetBrains/compose-multiplatform, with its
 resources library for the icon font and JetBrains' multiplatform build of AndroidX navigationevent for the back
-gesture) and the AndroidX libraries it and the Android host use
+gesture) and the AndroidX libraries it and the Android host use (among them Biometric for the fingerprint, face and
+screen-lock prompts, Browser for the sign-in sheet's Custom Tabs, and Fragment and AppCompat, which they pull in)
 (https://android.googlesource.com/platform/frameworks/support), all under the Apache License 2.0, as are JSpecify's annotations (https://jspecify.dev), JetBrains' annotations and Guava's
 listenablefuture placeholder, which they pull in. Its Gradle wrapper (apps/mobile/gradlew, gradle/wrapper) is Gradle's
 (https://github.com/gradle/gradle, Apache License 2.0).
