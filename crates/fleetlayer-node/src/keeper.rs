@@ -411,6 +411,62 @@ pub fn problem() -> Option<String> {
     PROBLEM.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
+fn clear_problem() {
+    *PROBLEM.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// The keeper answers `hello`, trying for up to `within` (it may still be starting: its service was just set up, or
+/// the machine just booted). Never remembers a failure: each call tries again.
+pub async fn reachable(home: &Path, within: Duration) -> Result<(), String> {
+    let until = tokio::time::Instant::now() + within;
+    let mut wait = Duration::from_millis(100);
+    loop {
+        match ask(home, &json!({"op": "hello"})).await {
+            Ok(_) => return Ok(()),
+            Err(e) if tokio::time::Instant::now() + wait >= until => return Err(e),
+            Err(_) => {
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// While the node runs, where the keeper's service is set up: look every `every` whether it answers. A problem
+/// clears as soon as it does (until then the node's health says so), and `on_back` runs each time it comes back after
+/// failing (the node takes back the servers it kept).
+pub async fn watch<F, Fut>(home: PathBuf, every: Duration, on_back: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let mut failing = false;
+    loop {
+        if service_file(&home).exists() {
+            match reachable(&home, Duration::from_secs(5)).await {
+                Ok(()) => {
+                    clear_problem();
+                    if failing {
+                        tracing::info!("the tool keeper answers again");
+                        on_back().await;
+                    }
+                    failing = false;
+                }
+                Err(e) => {
+                    if !failing {
+                        tracing::warn!("the tool keeper isn't answering: {e}");
+                    }
+                    unreachable(&home, &e);
+                    failing = true;
+                }
+            }
+        } else {
+            clear_problem();
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
 /// One request on a connection of its own, answered with one line.
 async fn ask(home: &Path, req: &Value) -> Result<(Value, UnixStream), String> {
     let mut stream = UnixStream::connect(socket(home)).await.map_err(|e| format!("the tool keeper: {e}"))?;
@@ -478,7 +534,7 @@ pub async fn spawn_server(home: &Path, r: &SpawnRequest) -> Result<Piped, String
     req["op"] = json!("spawn");
     let (v, stream) = ask(home, &req).await?;
     let id = v["id"].as_u64().ok_or("the tool keeper gave no server ID")?;
-    *PROBLEM.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    clear_problem();
     Ok(piped(id, v["pid"].as_u64().unwrap_or(0) as u32, stream))
 }
 
@@ -656,12 +712,61 @@ pub fn reconcile(home: &Path, cfg: &crate::config::NodeConfig) -> Result<(), Str
         }
         run_cmd(Command::new("systemctl").args(["--user", "enable", "--now", &unit_name()]))?;
     }
+    // Started a moment ago: give it a few seconds to listen (the node's watch takes it up whenever it does).
+    let socket = socket(home);
+    for _ in 0..50 {
+        if std::os::unix::net::UnixStream::connect(&socket).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod service_tests {
     use super::*;
+
+    /// A keeper that starts after the node's first look (its service had just been set up, 3 Dec 2026 on
+    /// agents-presence): the problem clears as soon as it answers, and the node takes back what it kept. A failure is
+    /// never remembered past the next look.
+    #[tokio::test]
+    async fn a_keeper_that_starts_late_is_taken_up_when_it_answers() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        // Its service is set up (so it's needed), but it isn't listening yet.
+        let file = service_file(&home);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        let backs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b = backs.clone();
+        let watcher = tokio::spawn(watch(home.clone(), Duration::from_millis(100), move || {
+            let b = b.clone();
+            async move {
+                b.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }));
+        for _ in 0..200 {
+            if problem().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(problem().is_some(), "not answering: a problem");
+        let h = home.clone();
+        let keeper = tokio::spawn(async move { run(&h).await });
+        for _ in 0..400 {
+            if problem().is_none() && backs.load(std::sync::atomic::Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(problem().is_none(), "answering now: no problem");
+        assert_eq!(backs.load(std::sync::atomic::Ordering::SeqCst), 1, "what it kept is taken back once");
+        watcher.abort();
+        keeper.abort();
+    }
 
     #[test]
     fn templates_fill_every_placeholder() {

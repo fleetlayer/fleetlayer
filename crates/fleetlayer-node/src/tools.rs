@@ -1913,6 +1913,8 @@ pub async fn adopt(node: Arc<Node>) {
     if !crate::keeper::wanted() {
         return;
     }
+    // Its service may have been set up a moment ago, or the machine just booted: give it a few seconds to listen.
+    let _ = crate::keeper::reachable(&node.home, Duration::from_secs(10)).await;
     let held = match crate::keeper::list(&node.home).await {
         Ok(h) => h,
         Err(e) => {

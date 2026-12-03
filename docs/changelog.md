@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A tool keeper that starts after the node is taken up when it answers.** The node looked once at its start and
+  reported the keeper missing for good if it wasn't listening yet (a first install); it now looks every 30 seconds,
+  clears the problem as soon as the keeper answers, and takes back what it kept.
 - **Bigger file uploads through the shared browser** (sc-8945): `browser_file_upload` takes up to 50 MB a call, and
   files over about 750 KB go to the page in pieces of 1 MB each, put together there, instead of as one call that
   ended the connection for a 9.7 MB video.

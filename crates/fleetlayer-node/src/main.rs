@@ -400,8 +400,15 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     }
     tokio::spawn(sync::retry(node.clone()));
     tokio::spawn(tools::report(node.clone()));
-    // The shared tools' servers the keeper kept through a restart, back for their callers.
+    // The shared tools' servers the keeper kept through a restart, back for their callers; and the keeper watched
+    // while the node runs (a keeper that wasn't up yet is taken up as soon as it answers, never given up on).
     tokio::spawn(tools::adopt(node.clone()));
+    {
+        let n = node.clone();
+        tokio::spawn(keeper::watch(node.home.clone(), std::time::Duration::from_secs(30), move || {
+            tools::adopt(n.clone())
+        }));
+    }
     // Run folders a node that stopped mid-run left behind, before any new run.
     commands::sweep(&node.home);
     for c in &node.commands {
