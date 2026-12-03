@@ -29,6 +29,9 @@ enum CrashReports {
             options.releaseName = release
             #if DEBUG
                 options.environment = "debug"
+                // A development install (Xcode, devicectl) replaces the running app with the same version and build,
+                // which the SDK takes for the system killing it (FLEETLAYER-IOS-2): release builds keep the check.
+                options.enableWatchdogTerminationTracking = false
             #else
                 options.environment = "production"
             #endif

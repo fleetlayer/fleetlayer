@@ -1107,11 +1107,9 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
             if reader.as_deref() == Some(key.as_str()) {
                 continue;
             }
-            // An enrolment whose key lapsed or was removed has nothing left to decide: it's closed here, so no device
-            // shows it (a key removed before this closed its request on removal, and lapsing happens with no call).
+            // An enrolment whose key lapsed or was removed has nothing left to decide: no device shows it, and the
+            // control plane closes it within a minute (`approvers::run`). A read changes nothing.
             if crate::approvers::enrolment_over(&app.db, DEFAULT_TENANT, verb, to).await.map_err(internal)? {
-                let id = a["id"].as_str().unwrap_or_default().to_string();
-                close_enrolment(&app, &id, &key).await?;
                 continue;
             }
         }
@@ -1124,16 +1122,6 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
         shown.push(a);
     }
     Ok(Json(json!({"approvals": shown})))
-}
-
-/// Refuses enrolment request `id` once its key `key` can't be enrolled any more (it lapsed, or was removed), so it
-/// stops waiting on every device. Already decided: nothing happens.
-async fn close_enrolment(app: &App, id: &str, key: &str) -> Result<(), (StatusCode, String)> {
-    let by = format!("the control plane (approver key {key} lapsed or was removed)");
-    if let Some(d) = crate::approvals::decide(&app.db, DEFAULT_TENANT, id, false, None, &by).await.map_err(internal)? {
-        crate::approvals::announce_decided(app, DEFAULT_TENANT, id, &d, false, &by).await;
-    }
-    Ok(())
 }
 
 #[derive(serde::Deserialize)]
@@ -1515,7 +1503,7 @@ pub async fn delete_approver_key(
     }
     // A key removed while it waited: its enrolment request has nothing left to decide.
     if let Some(k) = crate::approvers::get(&app.db, DEFAULT_TENANT, &key).await.map_err(internal)? {
-        close_enrolment(&app, &k.request, &key).await?;
+        crate::approvers::close(&app, DEFAULT_TENANT, &k.request, &key).await.map_err(internal)?;
     }
     crate::security::approver_removed(&app, DEFAULT_TENANT, &key, &by).await;
     Ok(Json(json!({"removed": key})))
@@ -1948,6 +1936,7 @@ pub async fn healthz(
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
         degraded.extend(crate::starts::problems(&app.db).await);
         degraded.extend(crate::pausing::problems(&app.db).await);
+        degraded.extend(crate::approvers::problems(&app.db).await);
         degraded.extend(crate::instructions::problems(&app).await);
     }
     let (memory, near_limit) = crate::memory::now();
@@ -3086,7 +3075,19 @@ mod tests {
         let status = |id: String| {
             sqlx::query_scalar::<_, String>("SELECT status FROM approvals WHERE id = ?").bind(id).fetch_one(db)
         };
+        assert_eq!(status(late.request.clone()).await.unwrap(), "pending", "a read changes nothing");
+        // The control plane's minute closes it, and leaves the waiting one alone.
+        sqlx::query("UPDATE approvals SET created_at = ? WHERE id = ?")
+            .bind(crate::db::now_ms() - crate::approvers::PENDING_MS - 6 * 60_000)
+            .bind(&late.request)
+            .execute(db)
+            .await
+            .unwrap();
+        assert_eq!(crate::approvers::problems(db).await.len(), 1, "an old open enrolment shows on /healthz");
+        crate::approvers::close_over(&app).await.unwrap();
         assert_ne!(status(late.request.clone()).await.unwrap(), "pending", "the lapsed key's request is closed");
+        assert_eq!(status(second.request.clone()).await.unwrap(), "pending");
+        assert!(crate::approvers::problems(db).await.is_empty());
         let enrol_req = crate::approvers::request(db, DEFAULT_TENANT, &second.request).await.unwrap().unwrap();
         let h = signed(&sign, &crate::approvers::decision_bytes(&enrol_req, true).unwrap(), None);
         let Json(v) = post_approval(State(app.clone()), h, path(&second.request), body(true)).await.unwrap();

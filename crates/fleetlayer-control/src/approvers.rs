@@ -427,6 +427,59 @@ pub async fn enrolment_over(db: &Db, tenant: &str, verb: &str, target: &str) -> 
     Ok(row.is_none_or(|r| r.get::<String, _>(0) != "pending" || r.get::<i64, _>(1) <= now_ms() - PENDING_MS))
 }
 
+/// Refuses enrolment request `id` of `tenant` once its key `key` can't be enrolled any more (it lapsed, or was
+/// removed), so it stops waiting on every device. Already decided: nothing happens.
+pub async fn close(app: &App, tenant: &str, id: &str, key: &str) -> anyhow::Result<()> {
+    let by = format!("the control plane (approver key {key} lapsed or was removed)");
+    if let Some(d) = crate::approvals::decide(&app.db, tenant, id, false, None, &by).await? {
+        crate::approvals::announce_decided(app, tenant, id, &d, false, &by).await;
+    }
+    Ok(())
+}
+
+/// Closes every enrolment request that has nothing left to decide. Lapsing happens with no call to the control plane,
+/// so this runs every minute (`run`); the device list already leaves such requests out.
+pub async fn close_over(app: &App) -> anyhow::Result<()> {
+    let rows = sqlx::query("SELECT tenant, id, verb, target FROM approvals WHERE status = 'pending' AND verb = 'enroll'")
+        .fetch_all(&app.db)
+        .await?;
+    for r in rows {
+        let (tenant, id, verb, target): (String, String, String, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
+        if let Some((key, _)) = enrols(&verb, &target)
+            && enrolment_over(&app.db, &tenant, &verb, &target).await?
+        {
+            close(app, &tenant, &id, &key).await?;
+        }
+    }
+    Ok(())
+}
+
+const CLOSE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub async fn run(app: std::sync::Arc<App>) {
+    loop {
+        if let Err(e) = close_over(&app).await {
+            tracing::warn!("closing lapsed approver enrolments: {e}");
+        }
+        tokio::time::sleep(CLOSE_EVERY).await;
+    }
+}
+
+/// For `/healthz`: enrolment requests still open well after their key lapsed, which `run` should have closed.
+pub async fn problems(db: &Db) -> Vec<String> {
+    let stuck: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND verb = 'enroll' AND created_at <= ?")
+            .bind(now_ms() - PENDING_MS - 5 * 60_000)
+            .fetch_one(db)
+            .await
+            .unwrap_or(0);
+    if stuck == 0 {
+        vec![]
+    } else {
+        vec![format!("{stuck} approver enrolment request(s) still open 20 minutes after they were made: devices may list them")]
+    }
+}
+
 /// What the sign-in page shows of the key an enrolment request is for: `{id, handle, name, node, status,
 /// signFingerprint, readFingerprint, lapsed}`, or None when the request doesn't enrol a key.
 pub async fn enrolment_view(
