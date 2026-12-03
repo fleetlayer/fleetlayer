@@ -440,9 +440,10 @@ pub async fn close(app: &App, tenant: &str, id: &str, key: &str) -> anyhow::Resu
 /// Closes every enrolment request that has nothing left to decide. Lapsing happens with no call to the control plane,
 /// so this runs every minute (`run`); the device list already leaves such requests out.
 pub async fn close_over(app: &App) -> anyhow::Result<()> {
-    let rows = sqlx::query("SELECT tenant, id, verb, target FROM approvals WHERE status = 'pending' AND verb = 'enroll'")
-        .fetch_all(&app.db)
-        .await?;
+    let rows =
+        sqlx::query("SELECT tenant, id, verb, target FROM approvals WHERE status = 'pending' AND verb = 'enroll'")
+            .fetch_all(&app.db)
+            .await?;
     for r in rows {
         let (tenant, id, verb, target): (String, String, String, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
         if let Some((key, _)) = enrols(&verb, &target)
@@ -467,16 +468,19 @@ pub async fn run(app: std::sync::Arc<App>) {
 
 /// For `/healthz`: enrolment requests still open well after their key lapsed, which `run` should have closed.
 pub async fn problems(db: &Db) -> Vec<String> {
-    let stuck: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND verb = 'enroll' AND created_at <= ?")
-            .bind(now_ms() - PENDING_MS - 5 * 60_000)
-            .fetch_one(db)
-            .await
-            .unwrap_or(0);
+    let stuck: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND verb = 'enroll' AND created_at <= ?",
+    )
+    .bind(now_ms() - PENDING_MS - 5 * 60_000)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
     if stuck == 0 {
         vec![]
     } else {
-        vec![format!("{stuck} approver enrolment request(s) still open 20 minutes after they were made: devices may list them")]
+        vec![format!(
+            "{stuck} approver enrolment request(s) still open 20 minutes after they were made: devices may list them"
+        )]
     }
 }
 
