@@ -22,6 +22,9 @@ on:
       - "scripts/screenshots/**"
       - "visualci.yml"
       - ".github/workflows/screenshots.yml"
+  # On demand (`gh workflow run screenshots.yml`): new baselines when VisualCI's have gone, which fleetlayer.ai's
+  # screenshots page needs to build.
+  workflow_dispatch:
 
 permissions:
   contents: read

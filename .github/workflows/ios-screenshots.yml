@@ -13,6 +13,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # On demand (`gh workflow run ios-screenshots.yml`): pictures whatever changed, for new baselines when VisualCI's have
+  # gone (fleetlayer.ai's screenshots page needs them to build).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -42,7 +45,7 @@ jobs:
 
   unchanged:
     needs: changes
-    if: needs.changes.outputs.app != 'true'
+    if: needs.changes.outputs.app != 'true' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -61,7 +64,7 @@ jobs:
 
   iphone:
     needs: changes
-    if: needs.changes.outputs.app == 'true'
+    if: needs.changes.outputs.app == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 45
     env:
