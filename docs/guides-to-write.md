@@ -2091,7 +2091,7 @@ managers, machines that sleep.
 
 ## Starting a Kotlin Multiplatform app with shared Compose screens (late 2026 versions)
 
-Three footguns met setting up the phone app's Kotlin Multiplatform project (sc-9048), each a hard failure:
+Four footguns met setting up the phone app's Kotlin Multiplatform project (sc-9048), each a hard failure:
 
 - **AGP 9 needs its own plugin for a multiplatform module.** `com.android.library` beside the Kotlin Multiplatform
   plugin isn't supported any more: the shared module takes `com.android.kotlin.multiplatform.library` and an
@@ -2102,6 +2102,9 @@ Three footguns met setting up the phone app's Kotlin Multiplatform project (sc-9
   to know it (17093898; 11076708 can't install it).
 - **Compose on iOS stops at launch without `CADisableMinimumFrameDurationOnPhone`** set to true in Info.plist: an
   uncaught Kotlin exception, no screen. With xcodegen, put it under the target's `info.properties`.
+- **A generic simulator build asks for an Intel slice** the shared framework doesn't have (only `iosSimulatorArm64`
+  is built): "Unknown iOS simulator arch: 'x86_64'". Set `EXCLUDED_ARCHS[sdk=iphonesimulator*]` to `x86_64`. Building
+  for one named simulator hides it locally; CI's `generic/platform=iOS Simulator` finds it.
 
 Two more that aren't build failures:
 
