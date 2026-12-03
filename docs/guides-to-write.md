@@ -2123,6 +2123,16 @@ Two more that aren't build failures:
 - **A container started inside a systemd scope isn't in that scope.** `systemd-run --scope … docker run` caps only the
   docker client; the build runs under dockerd. Pass the slice and cores to docker as well (`--cgroup-parent=<name>.slice`
   with docker's systemd cgroup driver, `--cpuset-cpus`), as `scripts/on-dev` does for its container builds.
+- **CI's Gradle cache that never saved, and Maven Central's 429s.** Gradle run in a container writes its cache as
+  root, some files readable by root only, so `actions/cache` can't read them to save ("Cannot open: Permission
+  denied") and every run downloads everything again. On GitHub's shared runners Maven Central then sometimes answers
+  HTTP 429, which shows up as "could not resolve plugin" with no reason given. Hand the files back to the runner
+  (`sudo chown -R`) in an `if: always()` step after the build, and give the cache `restore-keys` so a version bump
+  starts from the previous cache.
+- **Default main-actor isolation and SDK callbacks.** With `SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor` (Xcode's default
+  for new apps), a closure written in an ordinary type is main-actor isolated, and Swift checks that at run time. An SDK
+  that calls it on its own queue (Sentry's `beforeSend`) stops the app in `dispatch_assert_queue`. Make such callbacks
+  `nonisolated` functions.
 
 Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosApp/project.yml, kmp-versions.env),
 `scripts/on-dev kmp` (and its `docker_opts`), `.github/workflows/mobile.yml`, NOTICE.
