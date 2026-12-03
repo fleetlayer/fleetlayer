@@ -263,9 +263,11 @@ impl Control {
 
     /// `held`: the passkey doesn't vouch here (`People::vouches`: added through an invite and not approved by the
     /// operator yet), so the control plane mustn't count this use as a fresh passkey for changes that need one
-    /// (sc-9087). The next use of a passkey that vouches clears it.
-    pub async fn passkey_used(&self, person: &str, held: bool) {
-        if let Err(e) = self.post("/v1/signin/passkey", json!({"person": person, "held": held})).await {
+    /// (sc-9087). `passkey` (`passkeys::id_of`) and `sid` (the session's, as its ID tokens carry it) say which passkey
+    /// and which sign-in session the use was, so freshness can belong to that session, not to the person.
+    pub async fn passkey_used(&self, person: &str, held: bool, passkey: &str, sid: &str) {
+        let body = json!({"person": person, "held": held, "passkey": passkey, "sid": sid});
+        if let Err(e) = self.post("/v1/signin/passkey", body).await {
             tracing::warn!("recording a passkey use for {person}: {e}");
         }
     }

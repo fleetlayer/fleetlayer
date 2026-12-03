@@ -253,9 +253,12 @@ impl App {
 
     /// A session after a passkey check (signing in, or a passkey made with an invite): the control plane is told, for
     /// changes to people that need a recent passkey.
-    async fn start_session(&self, person: &str, held: bool) -> anyhow::Result<(String, HeaderValue)> {
+    /// A new session verified by the passkey `passkey` (`passkeys::id_of`), its use reported to the control plane.
+    async fn start_session(&self, person: &str, held: bool, passkey: &str) -> anyhow::Result<(String, HeaderValue)> {
         let started = self.start_session_via(person, None).await?;
-        self.control.passkey_used(person, held).await;
+        let key = sha256_hex(&started.0);
+        self.verified_by(&key, passkey).await;
+        self.control.passkey_used(person, held, passkey, &crate::logout::sid(&key)).await;
         Ok(started)
     }
 
@@ -1384,13 +1387,12 @@ async fn login_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): 
                 return bad(StatusCode::INTERNAL_SERVER_ERROR, "sign-in couldn't save that");
             }
             drop(sessions);
-            app.control.passkey_used(&person, held).await;
+            app.control.passkey_used(&person, held, &used, &crate::logout::sid(&sha256_hex(&value))).await;
             return Json(json!({"redirect": next(&value, verified_at)})).into_response();
         }
     }
-    match app.start_session(&person, held).await {
+    match app.start_session(&person, held, &used).await {
         Ok((value, cookie)) => {
-            app.verified_by(&sha256_hex(&value), &used).await;
             let verified_at =
                 app.store.sessions.lock().await.sessions.get(&sha256_hex(&value)).map(|s| s.verified_at).unwrap_or(0);
             let mut resp = Json(json!({"redirect": next(&value, verified_at)})).into_response();
@@ -1514,9 +1516,8 @@ async fn register_finish(State(app): State<Arc<App>>, headers: HeaderMap, Json(f
     app.control
         .event_from(&redeemed.tenant, &redeemed.person, "passkey_added", None, &detail, &app.seen(&headers))
         .await;
-    match app.start_session(&redeemed.person, held_now).await {
-        Ok((value, cookie)) => {
-            app.verified_by(&sha256_hex(&value), &used).await;
+    match app.start_session(&redeemed.person, held_now, &used).await {
+        Ok((_, cookie)) => {
             // The first person: the machines enrolled before anyone signed up are theirs now; the next page says so.
             let to = match redeemed.machines.len() {
                 0 => "/".to_string(),

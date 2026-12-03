@@ -37,8 +37,8 @@ Most releases need only the installer or a node's own update. These need more, o
   such tools.
 - **A held passkey isn't a fresh one anywhere** (sc-9087, the sign-in half). The sign-in service reports `held` with
   each passkey use (`POST /v1/signin/passkey`), true for a passkey an invite added that the operator hasn't approved,
-  so the control plane doesn't count it for chat shares or changes to people and teams. The next use of an approved
-  passkey clears it.
+  so the control plane doesn't count it for chat shares or changes to people and teams. Each report also names the
+  sign-in session (`sid`, as in its ID tokens) and the passkey, so freshness belongs to the session that used it.
 - **Share a session from the dashboard** (sc-9063). A session's page has a **Share** button for the sessions you may
   share: a person or a team, Read or Chat, their agents too (Read only), how long, and why; and the list of its
   current shares, each with **Stop sharing**. It shares as you, through the control plane, and shows a refusal as

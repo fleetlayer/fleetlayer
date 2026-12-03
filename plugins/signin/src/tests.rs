@@ -26,6 +26,8 @@ struct Seen {
     /// The enrolment the stand-in control plane names for node agents (`e1` unless a test enrols it again): per test,
     /// so tests running at once don't see each other's.
     enrolment: u8,
+    /// The sign-in session (`sid`) of each passkey use reported, in order.
+    sids: Vec<String>,
 }
 
 /// The control plane's `/v1/signin/*`, for one person (A) in one tenant (Acme), where `sign_in` is allowed on
@@ -48,6 +50,10 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                     let s = s.clone();
                     async move {
                         let held = if b["held"] == true { " held" } else { "" };
+                        // Which passkey and session: always named (sc-9087).
+                        assert!(b["passkey"].as_str().is_some_and(|p| p.len() == 64), "{b}");
+                        assert!(b["sid"].as_str().is_some_and(|p| p.len() == 32), "{b}");
+                        s.lock().unwrap().sids.push(b["sid"].as_str().unwrap_or("").to_string());
                         s.lock().unwrap().events.push(format!("passkey {}{held}", b["person"].as_str().unwrap_or("-")));
                         Json(json!({}))
                     }
@@ -3304,6 +3310,11 @@ async fn a_passkey_an_invite_adds_to_a_known_person_vouches_for_nothing_until_th
     // Its next use is reported as not held (the fresh=1 re-verify path, signed in already).
     assert_eq!(sign_in_with(&a, &mut planted, Some(&cookie)).await.status, StatusCode::OK);
     assert_eq!(uses(&seen).last().map(String::as_str), Some("passkey p_a"), "{:?}", uses(&seen));
+    // Each use names its sign-in session: the planted registration's and its re-verifies share one (the same cookie),
+    // which the first passkey's sign-in doesn't.
+    let sids = seen.lock().unwrap().sids.clone();
+    assert_ne!(sids[0], sids[1], "two sign-in sessions");
+    assert_eq!(sids.last(), Some(&sids[1]), "a re-verify keeps its session's sid: {sids:?}");
     let r = call(&a, "POST", "/workload/confirm", Some(&cookie), Some(Body::from(body)), "application/json").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 }

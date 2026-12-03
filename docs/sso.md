@@ -345,11 +345,12 @@ tenant per request. No dynamic registration.
     (its name) or someone already signed in (their ID).
   - `/v1/signin/check {tenant, who, can, to}` → `{allowed, rules, reason}`, `who` a person's ID or `person:<handle>`:
     decided and audited in that tenant like a node's `link/access_check`.
-  - `/v1/signin/passkey {person, held}`: the person just used their passkey (signing in, or making one with an
-    invite). The control plane keeps the time: a change to people made through a delegate token (the dashboard) needs
-    one from the last ten minutes. `held` is true when that passkey waits for the operator's approval (added through
-    an invite, see the [sign-in plugin](plugins/signin.md)): such a use never counts as fresh, and the last use wins,
-    so the next use of an approved passkey clears it.
+  - `/v1/signin/passkey {person, held, passkey, sid}`: the person just used their passkey (signing in, or making one
+    with an invite). `sid` is the sign-in session's, the same as the `sid` claim of the ID tokens it gets (a passkey
+    asked for again while signed in keeps it); `passkey` is the passkey's ID (the SHA-256 of its credential ID, in
+    hex). `held` is true when that passkey waits for the operator's approval (added through an invite, see the
+    [sign-in plugin](plugins/signin.md)). The control plane keeps the use per session, so freshness belongs to the
+    session that used the passkey, never to the person as a whole.
   - `/v1/signin/device {tenant, person, label, dry?}` → `{id, token}`: add a device (a phone app) for a member who
     has just signed in for `tenant` (only the control plane's own; `dry` only says whether one could be added); the token is shown once and acts as that person only ([protocol](protocol.md), section 4). Audited.
   - `/v1/signin/event {tenant, person, kind, client?, detail?, ip?, device?}`: `kind` is `signed_in`, `signed_out`,
