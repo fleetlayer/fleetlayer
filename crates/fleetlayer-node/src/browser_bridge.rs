@@ -163,6 +163,10 @@ fn agent_input(method: &str, params: &Value) -> bool {
 }
 /// How long the bridge keeps trying to get back a tab Chrome took away while it's still open.
 const REATTACH_FOR: Duration = Duration::from_secs(600);
+/// How long the bridge tries to get back a tab it let go of itself because a command was refused for another
+/// extension's frame (no detach from Chrome). Shorter: such a frame can stay for good (3 Dec 2026, 01:51Z: ten minutes
+/// of failed attaches while the agent's commands failed as busy), and then the agent does better with a new tab.
+const REATTACH_FRAME_FOR: Duration = Duration::from_secs(60);
 /// How long between tries (another extension's frame in the tab refuses the attach until it's gone).
 const REATTACH_EVERY: Duration = Duration::from_secs(1);
 /// How long a command for a tab being got back waits before it's answered with [`BUSY`].
@@ -387,6 +391,10 @@ struct Back {
     held: Vec<(Instant, String)>,
     /// Attached again: the held commands wait only for the guard to know where the page is.
     attached: bool,
+    /// The bridge let go itself (a command refused for another extension's frame): tried for [`REATTACH_FRAME_FOR`].
+    let_go: bool,
+    /// The last attach's error, written down once each time it changes.
+    error: Option<String>,
 }
 
 /// What a Playwright command does to the tab's session setup ([`Tab::setup`]).
@@ -833,7 +841,14 @@ impl Bridge {
                 && let Some(t) = self.tabs.get_mut(&tab)
             {
                 let now = Instant::now();
-                let back = t.back.get_or_insert(Back { since: now, next: None, held: vec![], attached: false });
+                let back = t.back.get_or_insert(Back {
+                    since: now,
+                    next: None,
+                    held: vec![],
+                    attached: false,
+                    let_go: false,
+                    error: None,
+                });
                 back.attached = false;
                 back.next = None;
                 t.worlds.clear();
@@ -881,7 +896,14 @@ impl Bridge {
             && let Some(t) = self.tabs.get_mut(&tab).filter(|t| t.back.is_none())
         {
             let now = Instant::now();
-            t.back = Some(Back { since: now, next: Some(now + REATTACH_EVERY), held: vec![], attached: false });
+            t.back = Some(Back {
+                since: now,
+                next: Some(now + REATTACH_EVERY),
+                held: vec![],
+                attached: false,
+                let_go: true,
+                error: None,
+            });
             t.worlds.clear();
             self.events.push(format!("another extension's frame blocks tab {tab}: letting go and getting it back"));
             self.next += 1;
@@ -957,6 +979,12 @@ impl Bridge {
                         self.give_up(tab, "it isn't this session's tab any more", &mut out);
                     } else if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
                         back.next = Some(Instant::now() + REATTACH_EVERY);
+                        // Chrome's words, cut short: what keeps the tab away, once each time it changes.
+                        let words: String = error.trim_matches('"').chars().take(160).collect();
+                        if back.error.as_deref() != Some(words.as_str()) {
+                            self.events.push(format!("Chrome won't attach tab {tab} again yet: {words}"));
+                            back.error = Some(words);
+                        }
                     }
                 }
                 Own::Reattach { tab } => {
@@ -1088,7 +1116,9 @@ impl Bridge {
             if back.attached {
                 continue;
             }
-            if now.duration_since(back.since) >= REATTACH_FOR {
+            if back.let_go && now.duration_since(back.since) >= REATTACH_FRAME_FOR {
+                self.give_up(tab, "another extension's frame stayed in it for a minute", &mut out);
+            } else if now.duration_since(back.since) >= REATTACH_FOR {
                 self.give_up(tab, "still taken after ten minutes", &mut out);
             } else if back.next.is_some_and(|next| now >= next) {
                 back.next = None;
@@ -1774,6 +1804,37 @@ mod tests {
     /// Chrome refuses a command with "Cannot access a chrome-extension:// URL of different extension" without
     /// detaching (another extension's frame in the tab): the command fails as it came, and the bridge lets go of the
     /// tab and gets it back a second later, holding what comes meanwhile (talira launch's lost tabs, 3 Dec 2026).
+    /// A tab let go for another extension's frame that won't attach again: Chrome's reason is written down once, not
+    /// every second, and after a minute the bridge stops trying and Playwright hears the tab went, so the agent can
+    /// open another (3 Dec 2026, 01:51Z: ten minutes of failed attaches, every command failing as busy meanwhile).
+    #[test]
+    fn a_tab_let_go_for_a_frame_that_stays_is_given_up_after_a_minute() {
+        let mut b = attached_to_7();
+        b.on_relay(command(20, 7, "Page.navigate", json!({"url": "https://example.com/"})));
+        let refused =
+            json!({"id": 20, "error": "Cannot access a chrome-extension:// URL of different extension"}).to_string();
+        b.on_extension(refused);
+        let start = Instant::now();
+        b.events.clear();
+        for i in 1..=3u32 {
+            let out = b.expire(start + REATTACH_EVERY * (2 * i));
+            let again = sent(&out)[0].clone();
+            assert_eq!(again["method"], "chrome.debugger.attach");
+            let no =
+                json!({"id": again["id"], "error": "Cannot access a chrome-extension:// URL of different extension"});
+            assert_eq!(b.on_extension(no.to_string()), Out::default());
+        }
+        let said: Vec<&String> = b.events.iter().filter(|e| e.contains("won't attach tab 7 again")).collect();
+        assert_eq!(said.len(), 1, "once, not every try: {:?}", b.events);
+        assert!(said[0].contains("chrome-extension://"), "{said:?}");
+        let out = b.expire(start + REATTACH_FRAME_FOR + REATTACH_EVERY * 8);
+        assert!(
+            out.relay.iter().any(|m| m.contains(ON_DETACH) && m.contains("target_closed")),
+            "Playwright hears the tab went: {out:?}"
+        );
+        assert!(b.events.iter().any(|e| e.contains("couldn't get tab 7 back (another extension's frame")));
+    }
+
     #[test]
     fn a_command_refused_for_another_extensions_frame_starts_getting_the_tab_back() {
         let mut b = attached_to_7();
@@ -1795,6 +1856,7 @@ mod tests {
         assert_eq!(*out.extension.last().unwrap(), waiting, "the waiting command goes on once it's back");
         // Any other error is the command's own: nothing happens to the tab.
         b.on_relay(command(22, 7, "Page.navigate", json!({"url": "x"})));
+
         let out = b.on_extension(json!({"id": 22, "error": "Cannot navigate to invalid URL"}).to_string());
         assert!(out.extension.is_empty() && out.relay.len() == 1, "{out:?}");
     }

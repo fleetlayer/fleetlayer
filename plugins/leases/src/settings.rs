@@ -83,9 +83,9 @@ struct RawMember {
     tier: u32,
 }
 
-/// Several kinds taken as one, cheapest first (`pools:`): a lease of the pool waits in every member's line, and a
-/// member of tier n can start it only once it has waited n × `overflow_after` (unless every member of a lower tier is
-/// down). The rented box is tier 1: it gets a build only when the own machines haven't started one in time.
+/// Several kinds taken as one, cheapest first (`pools:`): a lease of the pool waits in every member's line. Tiers set
+/// the order: a member that's up with a free slot takes it once the request has waited `overflow_after` and no
+/// lower-tier member that's up has room; a member that's down costs nothing in the wait (`Engine::eligible`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pool {
     pub name: String,

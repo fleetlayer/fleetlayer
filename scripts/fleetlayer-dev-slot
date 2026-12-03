@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # fleetlayer-dev-slot: the build-slot helper scripts/on-dev and scripts/build-images call, on `fleetlayer lease`
 # (docs/plugins/leases.md). Point them at it with `echo scripts/fleetlayer-dev-slot > .dev-slot`, or put it on PATH.
 #
@@ -17,6 +17,15 @@ kind=${FLEETLAYER_DEV_SLOT_KIND:-${FLEETLAYER_DEV_SLOT_RESOURCE:-build-server}}
 [ "${FLEETLAYER_DEV_SLOT_CLASS:-heavy}" = light ] && kind="${kind}-light"
 FLEETLAYER_LEASE_PID=${FLEETLAYER_LEASE_PID:-$PPID}
 export FLEETLAYER_LEASE_PID
+# FLEETLAYER_DEV_SLOT_PRIORITY=1 asks to go ahead of every waiter (sc-8636), when the CLI has --priority; the
+# authority grants it only to callers in its priority list. Older CLIs: no flag.
+priority=()
+if [ "${FLEETLAYER_DEV_SLOT_PRIORITY:-}" = 1 ] && fleetlayer lease acquire --help 2> /dev/null | grep -q -- --priority; then
+  priority=(--priority)
+fi
+# Pool members this caller can't use (on-dev: no .dev-host line for them), left out of the pool.
+exclude=()
+for x in ${FLEETLAYER_DEV_SLOT_EXCLUDE:-}; do exclude+=(--exclude "$x"); done
 case "${1:-}" in
   # Whether `run` works here: this helper has it, and so does the fleetlayer CLI on PATH (0.4.22 and later).
   can-run) exec fleetlayer lease run --help > /dev/null 2>&1 ;;
@@ -24,8 +33,8 @@ case "${1:-}" in
     reason=${2:?give a reason}
     shift 2
     [ "${1:-}" = -- ] && shift
-    exec fleetlayer lease run "$kind" --reason "$reason" -- "$@" ;;
-  acquire) exec fleetlayer lease acquire "$kind" --reason "${2:-a build}" --wait ;;
+    exec fleetlayer lease run "$kind" ${priority[@]+"${priority[@]}"} ${exclude[@]+"${exclude[@]}"} --reason "$reason" -- "$@" ;;
+  acquire) exec fleetlayer lease acquire "$kind" ${priority[@]+"${priority[@]}"} ${exclude[@]+"${exclude[@]}"} --reason "${2:-a build}" --wait ;;
   release) exec fleetlayer lease release "${2:?give the lease ID}" ;;
   *) echo "usage: fleetlayer-dev-slot run <reason> -- <command> | acquire <reason> | release <id>" >&2; exit 2 ;;
 esac

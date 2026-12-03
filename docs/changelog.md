@@ -30,6 +30,21 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The control plane reports its memory** on `/healthz` (`memory: {rss, peak, limit}`, the limit from its cgroup), and
+  `?strict` fails once it uses over 80% of its limit. The fleet view no longer reads the newest summary of every
+  session ever summarised on each change, only of the sessions it lists (3 Dec 2026: the control plane was killed at
+  its 256 MiB limit).
+- **Shared browser: a tab let go for another extension's frame is given up after a minute**, not ten: such a frame
+  can stay in the page for good, and the agent's commands failed as busy meanwhile (3 Dec 2026). The bridge's log
+  says why Chrome won't attach a tab again, once each time the reason changes.
+- **Pools use whatever is free** (sc-8978, Nathan's call): a pool request takes any free slot among the members
+  that are up, at once, the lowest tier first; tiers and `overflow_after` only decide when to start a box that's down
+  (its `lease.queue`), and stopping stays `lease.idle`. `--exclude <member>` leaves a member out of one request, and
+  `scripts/on-dev` asks the pool again without a member its `.dev-host` doesn't name instead of failing the build.
+- **Leases: a lease tied to a process is that process's** (sc-8978): another process of the same session asking for
+  the same claim waits its turn instead of getting the first one's lease (two merge scripts in one session both held
+  main-merge). And a wait cut off by the authority's node restarting keeps asking again however long it has waited and
+  however often it's cut off, instead of giving up once the wait had lasted ten minutes.
 - **An account at its usage limit no longer warns in every session.** Claude Code's "You've hit your weekly limit ·
   … · out of usage credits" from the token check counts as a working sign-in: the usage views show the limit and the
   rotator moves sessions off, as designed. A refused sign-in (401, revoked, expired) still warns as before, and a

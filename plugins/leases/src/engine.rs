@@ -159,17 +159,6 @@ pub struct Lease {
     /// Taken from a pool: its name. The lease's `kind` is the member it waits in (and, once held, the one it got).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
-    /// A pool's place in a higher tier's line: it can't start there before this (unless every lower tier is down).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_before: Option<Timestamp>,
-}
-
-impl Lease {
-    /// When its wait for this kind began: when it asked, or, for a pool's place in a higher tier, when that tier
-    /// could first take it.
-    pub fn waiting_since(&self) -> Timestamp {
-        self.not_before.map_or(self.requested_at, |nb| nb.max(self.requested_at))
-    }
 }
 
 /// A kind someone has marked down (`fleetlayer lease kind down`): it starts nothing until it's up again.
@@ -316,8 +305,6 @@ pub struct Request {
     pub priority: bool,
     /// Taken from this pool.
     pub pool: Option<String>,
-    /// Can't start before this (a pool's place in a higher tier).
-    pub not_before: Option<Timestamp>,
 }
 
 /// Why a request wasn't taken.
@@ -514,16 +501,30 @@ impl Engine {
         self.no_room.get(kind).cloned()
     }
 
-    /// Whether a waiting lease may start in its kind now, as far as its pool goes: a place in a higher tier waits for
-    /// its `not_before`, unless every member of a lower tier is down (then waiting for them is pointless).
-    pub fn eligible(&self, settings: &Settings, l: &Lease, now: Timestamp) -> bool {
-        let Some(nb) = l.not_before else { return true };
-        if now >= nb {
-            return true;
-        }
+    /// Whether a waiting lease may start in its kind now, as far as its pool goes: a pool request takes any free slot
+    /// among its members that are up, at once, the lowest tier first (Nathan, 3 Dec 2026: "builds don't wait for
+    /// anything, they use available slots immediately"). So a place in a higher tier yields only while a lower-tier
+    /// member that's up has room. Tiers and `overflow_after` decide when to start a box that's down (`lease.queue`),
+    /// never whether a running one may be used.
+    pub fn eligible(&self, settings: &Settings, l: &Lease, _now: Timestamp) -> bool {
         let Some(pool) = l.pool.as_deref().and_then(|p| settings.pools.get(p)) else { return true };
         let Some(tier) = settings.tier_in(&pool.name, &l.kind) else { return true };
-        pool.members.iter().filter(|m| m.tier < tier).all(|m| self.state.down.contains_key(&m.kind))
+        !pool.members.iter().any(|m| m.tier < tier && self.free(settings, &m.kind))
+    }
+
+    /// A pool member that's up with a free slot now (for the runner's wake-up rule).
+    pub fn member_free(&self, settings: &Settings, kind: &str) -> bool {
+        self.free(settings, kind)
+    }
+
+    /// The kind is up, has room as far as its admission goes, and has a free slot now.
+    fn free(&self, settings: &Settings, kind: &str) -> bool {
+        let Some(k) = settings.kinds.get(kind) else { return false };
+        if !self.has_room(k) {
+            return false;
+        }
+        let held = self.state.leases.values().filter(|l| l.kind == kind && l.phase == Phase::Held).count();
+        k.slots.is_none_or(|s| held < s as usize)
     }
 
     pub fn set_room(&mut self, verdicts: BTreeMap<String, (String, Option<String>)>) {
@@ -617,13 +618,20 @@ impl Engine {
         {
             return Ok((l.id, vec![]));
         }
-        // Asking twice for the same claim gets the lease you have.
+        // Asking twice for the same claim gets the lease you have, unless it's tied to a process: a lease tied to a
+        // process is that process's, so another process of the same session waits its turn (two merge scripts in one
+        // session each held main-merge at once, 3 Dec 2026).
+        let same_owner = |l: &Lease| match (&tie, &l.tie) {
+            (Tie::Process { pid: a }, Tie::Process { pid: b }) => a == b,
+            (Tie::Process { .. }, _) | (_, Tie::Process { .. }) => false,
+            _ => true,
+        };
         if key.is_some()
             && let Some(l) = self
                 .state
                 .leases
                 .values()
-                .find(|l| l.holder == req.holder && l.kind == kind.name && l.payload_key == key)
+                .find(|l| l.holder == req.holder && l.kind == kind.name && l.payload_key == key && same_owner(l))
         {
             return Ok((l.id, vec![]));
         }
@@ -662,7 +670,6 @@ impl Engine {
             behind_idle: false,
             events: None,
             pool: req.pool.clone(),
-            not_before: req.not_before,
         };
         self.state.leases.insert(id, lease);
         let mut changes = self.promote(settings, now);

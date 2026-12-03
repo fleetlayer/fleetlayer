@@ -285,6 +285,27 @@ fn claim(holder: &str, component: &str, wait: bool) -> Request {
     }
 }
 
+/// Two processes of one session asking for the same claim, each tied to itself: the second waits its turn rather than
+/// getting the first's lease (3 Dec 2026: two merge scripts in one session both "held" main-merge). The same process
+/// asking again, or a session-tied request, still gets the lease it has.
+#[test]
+fn a_lease_tied_to_a_process_isnt_handed_to_another_process_of_the_session() {
+    let s = settings::parse(PER).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let tied =
+        |pid: u32| Request { tie: Some(Tie::Process { pid }), ..claim("visualci features@agents", "main", true) };
+    let (a, ch) = e.acquire(&s, tied(100), t0()).unwrap();
+    assert_eq!(started(&ch), vec![a]);
+    let (b, ch) = e.acquire(&s, tied(200), t0()).unwrap();
+    assert_ne!(a, b, "another process: a lease of its own");
+    assert!(started(&ch).is_empty());
+    assert_eq!(e.get(b).unwrap().phase, Phase::Waiting, "it waits its turn");
+    assert!(e.attach(b), "its caller waits on it, as `acquire --wait` does");
+    assert_eq!(e.acquire(&s, tied(100), t0()).unwrap().0, a, "the same process: the lease it has");
+    let ch = e.release(&s, a, Some("visualci features@agents"), t0() + mins(1)).unwrap();
+    assert_eq!(started(&ch), vec![b], "its turn once the first is released");
+}
+
 #[test]
 fn slots_counted_per_field_make_a_lock_per_named_thing() {
     let s = settings::parse(PER).unwrap();
@@ -1581,9 +1602,42 @@ fn pools_are_checked() {
     );
 }
 
-/// A pool takes its own machine first: a lease waits in every member's line, and the rented box (tier 1) can start it
-/// only once it has waited overflow_after. A kind marked down starts nothing, and with every lower tier down the
-/// rented box takes it at once. `lease run` learns which member it got from the lease's kind and pool.
+/// Builds use whatever is free, at once (Nathan, 3 Dec 2026: box 2 up with a free slot, a build waited 15 minutes
+/// behind a down laptop and a full box 1). Box 1 full, box 2 and box 3 up and free, the laptop down: the request gets
+/// box 2 (the lowest tier that's free) straight away, not box 3.
+#[test]
+fn a_pool_request_takes_the_lowest_free_member_that_is_up_at_once() {
+    let s = settings::parse(
+        "kinds:\n  laptop:\n    slots: 1\n  box1:\n    slots: 1\n  box2:\n    slots: 1\n  box3:\n    slots: 1\npools:\n  build:\n    members:\n      - {kind: laptop, tier: 1}\n      - {kind: box1, tier: 2}\n      - {kind: box2, tier: 3}\n      - {kind: box3, tier: 4}\n    overflow_after: 5m\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    e.state.down.insert("laptop".into(), Down { since: t0(), by: "infra@n".into(), reason: "not ready".into() });
+    let req = |holder: &str, kind: &str| Request {
+        kind: kind.into(),
+        reason: "cargo build".into(),
+        holder: holder.into(),
+        wait: true,
+        pool: Some("build".into()),
+        ..Default::default()
+    };
+    // box1 is taken.
+    let (h, ch) = e.acquire(&s, req("a@n", "box1"), t0()).unwrap();
+    assert_eq!(started(&ch), vec![h]);
+    // A place in each member's line, the lowest tier first (the runner's order, stopping at the first that starts):
+    // the down laptop and the full box1 start nothing, box2 starts at once.
+    let (_, ch) = e.acquire(&s, req("b@n", "laptop"), t0()).unwrap();
+    assert!(started(&ch).is_empty(), "the laptop is down");
+    let (_, ch) = e.acquire(&s, req("b@n", "box1"), t0()).unwrap();
+    assert!(started(&ch).is_empty(), "box1 is full");
+    let (b2, ch) = e.acquire(&s, req("b@n", "box2"), t0()).unwrap();
+    assert_eq!(started(&ch), vec![b2], "box2 is up and free: straight away, no wait for a tier");
+    // The tick changes nothing: no wait for the overflow time, nothing else starts.
+    assert!(started(&e.tick(&s, None, t0() + SignedDuration::from_mins(10))).is_empty());
+}
+
+/// A pool takes its own machine first: a lease waits in every member's line, and the rented box (tier 1) takes it the
+/// moment the own machine is full. A kind marked down starts nothing. `lease run` learns which member it got from the lease's kind and pool.
 #[tokio::test]
 async fn a_pool_takes_its_own_machine_first_and_the_rented_box_only_as_overflow() {
     let dir = tempfile::tempdir().unwrap();
@@ -1610,31 +1664,9 @@ async fn a_pool_takes_its_own_machine_first_and_the_rented_box_only_as_overflow(
     assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("build-server"), Some("build")));
     let build = json!({"kind": "build-server", "reason": "cargo test for leases"});
     crate::serve::ask(&sock, "acquire", Some("b@laptop"), build, |_| {}).await.unwrap();
-    // Full, and the rented box only takes overflow: without --wait, nothing.
-    assert!(pool("c@laptop", false).await.is_err());
-    assert!(a.engine.lock().await.state.leases.values().all(|l| l.holder != "c@laptop"), "nothing left queued");
-    // With --wait, a place in both lines; the rented box's can't start before five minutes.
+    // Full: the rented box is up and free, so it takes the next one at once (builds use what's free: tiers only decide
+    // when to start a box that's down), and its place on the own machine goes.
     let waiter = tokio::spawn(pool("c@laptop", true));
-    eventually(|| {
-        a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "c@laptop").count() == 2)
-    })
-    .await;
-    a.round().await;
-    {
-        let e = a.engine.lock().await;
-        let rented = e.state.leases.values().find(|l| l.holder == "c@laptop" && l.kind == "rented").unwrap();
-        assert_eq!(rented.phase, Phase::Waiting, "the rented box is free but it's not overflow yet");
-        let nb = rented.not_before.unwrap();
-        assert!(nb > rented.requested_at + SignedDuration::from_mins(4));
-        assert_eq!(rented.waiting_since(), nb, "its wait for the rented box counts from then");
-    }
-    // Five minutes on: the rented box takes it, and its place on the own machine goes.
-    {
-        let mut e = a.engine.lock().await;
-        for l in e.state.leases.values_mut().filter(|l| l.holder == "c@laptop" && l.kind == "rented") {
-            l.not_before = Some(Timestamp::now() - SignedDuration::from_secs(1));
-        }
-    }
     a.round().await;
     let got = waiter.await.unwrap().unwrap();
     assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["phase"].as_str()), (Some("rented"), Some("held")));
@@ -1655,12 +1687,6 @@ async fn a_pool_takes_its_own_machine_first_and_the_rented_box_only_as_overflow(
         a.engine.try_lock().is_ok_and(|e| e.state.leases.values().filter(|l| l.holder == "d@laptop").count() == 2)
     })
     .await;
-    {
-        let mut e = a.engine.lock().await;
-        for l in e.state.leases.values_mut().filter(|l| l.holder == "d@laptop") {
-            l.not_before = l.not_before.map(|_| Timestamp::now() - SignedDuration::from_secs(1));
-        }
-    }
     a.round().await;
     assert!(
         a.engine

@@ -238,14 +238,20 @@ fn a_dead_waiter_leaves_the_line_and_a_waiter_keeps_its_place_through_a_restart(
     wait_until("the dead waiter to leave the line", 40, || line(&f.hub).is_some_and(|(_, w)| w.is_empty()));
     assert!(started.elapsed() < Duration::from_secs(40));
 
-    // A waiter keeps its place while the authority's node restarts.
+    // A waiter keeps its place while the authority's node restarts, twice in one wait (two deploys in a row: on
+    // 3 Dec 2026 a `lease run` gave up at the second).
     let mut keeps = run(&f.hub, "keeps", &["true"]);
     wait_until("the second waiter to wait", 30, || line(&f.hub).is_some_and(|(_, w)| w == ["keeps"]));
-    f.hub.service("stop", "node");
-    f.hub.service("start", "node");
-    wait_until("the node to link again", 60, || f.hub.linked());
-    wait_until("the authority to answer again", 60, || line(&f.hub).is_some());
-    assert_eq!(line(&f.hub).map(|(_, w)| w), Some(vec!["keeps".to_string()]), "still in line");
+    for round in ["first", "second"] {
+        f.hub.service("stop", "node");
+        f.hub.service("start", "node");
+        wait_until("the node to link again", 60, || f.hub.linked());
+        wait_until("the authority to answer again", 60, || line(&f.hub).is_some());
+        wait_until(&format!("the waiter back in line after the {round} restart"), 60, || {
+            line(&f.hub).is_some_and(|(_, w)| w == ["keeps"])
+        });
+        assert!(keeps.try_wait().unwrap().is_none(), "still waiting after the {round} restart, not given up");
+    }
 
     // The holder killed outright: its keeper releases the lease, and the waiter gets it and runs.
     kill9(&holder);

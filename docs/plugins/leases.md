@@ -398,15 +398,17 @@ pools:
 
 - A pool's name is used wherever a kind's is: `fleetlayer lease acquire build --wait`, `lease run build -- …`. It
   can't share a name with a kind.
-- A lease of the pool waits in every member's line at once, as `--or` does, and takes whichever starts first. A member
-  of tier n can start it only once it has waited n × `overflow_after`; until then its place there holds nobody up.
-  So a tier-0 slot that frees in the meantime gets the build, and the rented box only gets what the own machines
-  didn't start in time. When every member of a lower tier is down, a higher tier takes it at once.
-- Without `--wait` a pool lease starts only on a member of tier 0 (a higher tier needs a wait first).
-- Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. A member's `lease.queue` counts a
-  pool's wait from when that member could first take it, so the rented box's signal means "a build is waiting for
-  the box", not "a build waited a minute for the own machine". Members can't need approval or take a payload, and a
-  pool has at most five.
+- A lease of the pool takes any free slot among the members that are up, at once, the lowest tier first among those
+  free at that moment. A build never waits for a tier: it waits only when every member that's up is full, and then
+  in every member's line at once, as `--or` does, taking whichever frees first.
+- Tiers and `overflow_after` decide when to **start** a box, not who may use one that runs: a member that's down gets
+  its `lease.queue` once the pool's requests have waited `overflow_after` with every member that's up full, the
+  lowest-tier member that's down first (a higher one only once every lower one is up). Whatever wakes boxes on that
+  signal marks the member up, and builds take it at once. Stopping a box stays `lease.idle`.
+- `--exclude <member>` (repeat for more) leaves members out of one request: `scripts/on-dev` does it for a member
+  its `.dev-host` has no line for, and asks the pool again.
+- Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or
+  take a payload, and a pool has at most five.
 - The lease says which member it got (`kind`) and which pool (`pool`). `lease run` passes both to its command, with
   the lease's ID, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL` and `FLEETLAYER_LEASE_ID`.
 - The `lease.pool` reading shows each pool's members, their tiers and slots, which are down, and how many requests

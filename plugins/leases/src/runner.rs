@@ -509,16 +509,36 @@ impl Authority {
         for k in settings.kinds.values() {
             let of = |p: Phase| engine.state.leases.values().filter(move |l| l.kind == k.name && l.phase == p);
             let waiting = of(Phase::Waiting).count();
-            // A pool's place in a higher tier counts from when that tier could take it.
-            let oldest = of(Phase::Waiting).map(|l| l.waiting_since()).min();
+            let oldest = of(Phase::Waiting).map(|l| l.requested_at).min();
             let down = engine.state.down.contains_key(&k.name);
             let busy = of(Phase::Held).count() + waiting + of(Phase::Asking).count() > 0;
             let mut out = vec![];
-            match k.alert_wait_after {
+            // A pool's member that's down is started by its lease.queue: once the pool's requests have waited
+            // overflow_after with every member that's up full, the lowest-tier member that's down first (a higher one
+            // only once every lower one is up). Its own alert_wait_after doesn't apply then.
+            let wake =
+                settings.pools.values().find(|p| p.members.iter().any(|m| m.kind == k.name)).filter(|_| down).map(
+                    |p| {
+                        let tier = settings.tier_in(&p.name, &k.name).unwrap_or(0);
+                        let lower_down =
+                            p.members.iter().any(|m| m.tier < tier && engine.state.down.contains_key(&m.kind));
+                        let up_full = p
+                            .members
+                            .iter()
+                            .filter(|m| !engine.state.down.contains_key(&m.kind))
+                            .all(|m| !engine.member_free(settings, &m.kind));
+                        (p.overflow_after, !lower_down && up_full)
+                    },
+                );
+            let rule = match wake {
+                Some((after, ready)) => Some((after, ready)),
+                None => k.alert_wait_after.map(|a| (a, true)),
+            };
+            match rule {
                 None => drop(engine.state.queue_alerted.remove(&k.name)),
-                Some(after) => {
+                Some((after, ready)) => {
                     let waited = oldest.map(|o| now.duration_since(o)).unwrap_or(SignedDuration::ZERO);
-                    let tripped = waited >= after;
+                    let tripped = ready && waited >= after;
                     if tripped != engine.state.queue_alerted.contains(&k.name) {
                         let summary = if tripped {
                             engine.state.queue_alerted.insert(k.name.clone());
@@ -1057,28 +1077,29 @@ impl Authority {
             request_key: args["requestKey"].as_str().map(str::to_string),
             priority: args["priority"].as_bool().unwrap_or(false),
             pool: None,
-            not_before: None,
         };
         let settings = self.settings.lock().await.clone();
-        // A pool: a place in each member's line, a higher tier's not before it has waited n × overflow_after.
+        // A pool: a place in each member's line; the first free one that's up starts it, the lowest tier first
+        // (`Engine::eligible`).
         if let Some(pool) = settings.pools.get(&req.kind) {
             if !alternatives.is_empty() {
                 return Err(format!("{} is a pool: its members are the alternatives, so it takes no --or", pool.name));
             }
-            let now = Timestamp::now();
-            let places = pool
-                .members
-                .iter()
-                .map(|m| {
-                    let after = pool.overflow_after * i32::try_from(m.tier).unwrap_or(i32::MAX);
-                    (m.kind.clone(), (m.tier > 0).then(|| now + after))
-                })
-                .collect();
+            let exclude: Vec<&str> =
+                args["exclude"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if let Some(x) = exclude.iter().find(|x| !pool.members.iter().any(|m| m.kind == **x)) {
+                return Err(format!("{x} isn't a member of the {} pool", pool.name));
+            }
+            let places: Vec<String> =
+                pool.members.iter().filter(|m| !exclude.contains(&m.kind.as_str())).map(|m| m.kind.clone()).collect();
+            if places.is_empty() {
+                return Err(format!("every member of the {} pool is left out", pool.name));
+            }
             let req = Request { pool: Some(pool.name.clone()), ..req };
             return self.acquire_any(req, places, progress, closed).await;
         }
         if !alternatives.is_empty() {
-            let places = std::iter::once(req.kind.clone()).chain(alternatives).map(|k| (k, None)).collect();
+            let places = std::iter::once(req.kind.clone()).chain(alternatives).collect();
             return self.acquire_any(req, places, progress, closed).await;
         }
         let id = {
@@ -1312,16 +1333,14 @@ impl Authority {
     async fn acquire_any(
         self: &Arc<Self>,
         req: Request,
-        places: Vec<(String, Option<Timestamp>)>,
+        places: Vec<String>,
         progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
         let mut kinds: Vec<String> = vec![];
-        let mut not_before: std::collections::HashMap<String, Option<Timestamp>> = Default::default();
-        for (k, nb) in places {
+        for k in places {
             if !kinds.contains(&k) {
-                not_before.insert(k.clone(), nb);
                 kinds.push(k);
             }
         }
@@ -1340,7 +1359,7 @@ impl Authority {
         {
             let mut engine = self.engine.lock().await;
             for k in &kinds {
-                let r = Request { kind: k.clone(), not_before: not_before.get(k).copied().flatten(), ..req.clone() };
+                let r = Request { kind: k.clone(), ..req.clone() };
                 let next = engine.state.next_id;
                 match engine.acquire(&settings, r, Timestamp::now()) {
                     Ok((id, changes)) => {

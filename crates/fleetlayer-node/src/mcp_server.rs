@@ -384,7 +384,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
             let reason = a.need("reason")?;
             // It follows the session; the authority refuses a caller its node doesn't know.
             let args = json!({"kind": a.need("kind")?, "reason": reason, "payload": payload, "wait": a.b("wait"),
-                "ttl": a.s("ttl"), "idle": a.s("idle"), "tie": "session", "or": a.list("or"),
+                "ttl": a.s("ttl"), "idle": a.s("idle"), "tie": "session", "or": a.list("or"), "exclude": a.list("exclude"),
                 "priority": a.b("priority")});
             Ok(Plan::Lease { at: a.s("at"), why: reason, method: "acquire", args })
         }

@@ -64,8 +64,8 @@ renews while you use it.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.
   - It says the tab was **taken away from you** and couldn't be got back: Chrome detached from it (another extension's
-    frame, such as your person's password manager's, stayed in it for ten minutes, or the person moved it out of your
-    tab group), and it's still open. If they were signing in, wait until they say they're done. Then open the page
+    frame, such as your person's password manager's, stayed in it: ten minutes, or one when Chrome refused your
+    commands for it without a detach; or the person moved it out of your tab group), and it's still open. If they were signing in, wait until they say they're done. Then open the page
     again with `browser_navigate` (it opens a fresh tab; their sign-in carries over), fill in what you'd done, and go
     on. If it happens again at the same step, tell your person which page and field rather than looping.
   - It says **the person stopped you**: they cancelled Chrome's debugging of your tab. Don't open the page again or

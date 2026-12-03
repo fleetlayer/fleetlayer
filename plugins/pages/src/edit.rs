@@ -967,7 +967,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("index.md"), "# One\n").unwrap();
         assert_eq!(h.record("s", "p", &dir, "disk").unwrap(), Some(1));
-        std::fs::write(dir.join("index.md"), "# Two\n").unwrap();
+        // A different size: history looks at sizes and change times, and two writes within the file system's clock
+        // tick (a few milliseconds on the build server) share a change time.
+        std::fs::write(dir.join("index.md"), "# Second\n").unwrap();
         std::fs::write(dir.join("new.png"), b"png").unwrap();
         assert_eq!(h.record("s", "p", &dir, "person:nathan").unwrap(), Some(2));
         let versions = h.versions("s", "p");

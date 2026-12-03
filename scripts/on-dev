@@ -58,7 +58,12 @@ line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
 if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
   got=${FLEETLAYER_LEASE_KIND%-light}
   line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
-  [ -n "$line" ] || die "the $pool pool gave a slot of $FLEETLAYER_LEASE_KIND, and no line in .dev-host has $got as its slot name"
+  if [ -z "$line" ]; then
+    # Not a build that fails: the slot goes back and the pool is asked again without this member (the outer run).
+    echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, which no line in .dev-host names; asking the pool again without it. Add a line for $got to build there too." >&2
+    [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
+    exit 75
+  fi
 fi
 read -r host slot_name heavy_mem light_mem <<<"$line"
 export FLEETLAYER_DEV_SLOT_RESOURCE=${slot_name:-}
@@ -93,7 +98,19 @@ case "$cmd" in sync | clean | android-fetch) ;; *)
     export FLEETLAYER_DEV_SLOT_HELD=1 FLEETLAYER_DEV_SLOT_CLASS=$class
     # From the pool when there's one: the host is picked again inside, from the member it gave.
     [ -n "$pool" ] && export FLEETLAYER_DEV_SLOT_RESOURCE=$pool
-    exec "$slot" run "fleetlayer on-dev $cmd ($name)" -- "$0" "$cmd" "$@"
+    [ -z "$pool" ] && exec "$slot" run "fleetlayer on-dev $cmd ($name)" -- "$0" "$cmd" "$@"
+    # From a pool, a member with no .dev-host line is left out and the pool asked again (exit 75 from inside).
+    missing=$(mktemp)
+    export FLEETLAYER_DEV_SLOT_MISSING=$missing
+    for _ in 1 2 3; do
+      status=0
+      "$slot" run "fleetlayer on-dev $cmd ($name)" -- "$0" "$cmd" "$@" || status=$?
+      [ "$status" -eq 75 ] && [ -s "$missing" ] || break
+      FLEETLAYER_DEV_SLOT_EXCLUDE=$(sort -u "$missing" | tr '\n' ' ')
+      export FLEETLAYER_DEV_SLOT_EXCLUDE
+    done
+    rm -f "$missing"
+    exit "$status"
   fi ;;
 esac
 

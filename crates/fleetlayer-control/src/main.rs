@@ -22,6 +22,7 @@ mod hooks;
 mod instructions;
 mod link;
 mod me;
+mod memory;
 mod mentions;
 mod node_tokens;
 mod pages;

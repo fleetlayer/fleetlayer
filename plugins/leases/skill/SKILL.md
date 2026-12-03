@@ -64,9 +64,10 @@ your own leases.
   `--or <kind>`: with `--wait` you get whichever starts first. `fleetlayer lease show "$id"` says which kind you got,
   so you know which machine to build on.
 - A **pool** (`fleetlayer lease list` shows "Pool build: …") is used like a kind: `fleetlayer lease run build -- …`
-  takes the own machines first and a rented box only when they're busy for a while. Inside `lease run`,
-  `$FLEETLAYER_LEASE_KIND` says which member you got: build on that member's machine. `scripts/on-dev` with a `pool`
-  line in `.dev-host` does this for you.
+  takes any free slot on a member that's up, the cheapest tier first, at once (a box that's down is started for you
+  when the others stay full). Inside `lease run`, `$FLEETLAYER_LEASE_KIND` says which member you got: build on that
+  member's machine; `--exclude <member>` leaves out one you can't use. `scripts/on-dev` with a `pool` line in
+  `.dev-host` does this for you.
 - `fleetlayer lease acquire` fails with "no leases authority found" when the fleet has none set up: carry on without
   one, and don't set one up unless the person asks.
 

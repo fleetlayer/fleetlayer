@@ -248,12 +248,17 @@ pub async fn mentions(db: &Db, tenant: &str, text: &str, limit: i64) -> anyhow::
     Ok(rows.iter().map(row_json).collect())
 }
 
-/// The newest record's three tiers and the last activity of every session that has one.
+/// The newest record's three tiers and the last activity of every listed session (in `sessions`) that has one. Only
+/// listed sessions: the fleet view reads this on every change for every device waiting on it, and every session ever
+/// summarised (never pruned) with its page made the control plane's memory grow with its history (3 Dec 2026, killed
+/// at its 256 MiB limit).
 pub async fn latest(db: &Db, tenant: &str) -> anyhow::Result<std::collections::HashMap<String, Value>> {
     let rows = sqlx::query(
         "SELECT s.session_id, s.sentence, s.activity_to, a.last_activity, s.paragraph, s.page FROM summaries s
          LEFT JOIN session_activity a ON a.tenant = s.tenant AND a.session_id = s.session_id
-         WHERE s.tenant = ? AND s.activity_to = (SELECT MAX(activity_to) FROM summaries t
+         WHERE s.tenant = ?
+           AND s.session_id IN (SELECT session_id FROM sessions WHERE tenant = s.tenant)
+           AND s.activity_to = (SELECT MAX(activity_to) FROM summaries t
                                                  WHERE t.tenant = s.tenant AND t.session_id = s.session_id)",
     )
     .bind(tenant)
@@ -306,6 +311,8 @@ mod tests {
         assert_eq!(hits[0]["sentence"], "Built and tested the summaries plugin.");
         assert_eq!(search(&db, t, "control plane", 10).await.unwrap().len(), 2, "the page is searched too");
         assert!(search(&db, t, "\"; DROP", 10).await.unwrap().is_empty());
+        assert!(latest(&db, t).await.unwrap().is_empty(), "only listed sessions");
+        crate::db::upsert_session(&db, t, "agents", &serde_json::json!({"sessionId": "s1"})).await.unwrap();
         assert_eq!(latest(&db, t).await.unwrap()["s1"]["sentence"], "Built and tested the summaries plugin.");
         assert_eq!(latest(&db, t).await.unwrap()["s1"]["page"], "Details about the control plane.");
         let tl = timeline(&db, t, "s1", 10).await.unwrap();
@@ -321,6 +328,7 @@ mod tests {
         assert_eq!(m[0]["sentence"], "Shipped sc-1234.", "the newest mention");
         assert!(mentions(&db, t, "sc-9", 10).await.unwrap().is_empty());
         assert!(mentions(&db, t, "100%", 10).await.unwrap().is_empty(), "% is literal");
+        assert!(!latest(&db, t).await.unwrap().contains_key("s2"), "s2 isn't listed: its summary isn't read");
         // The feed pages by cursor, ties on writtenAt included.
         let all = feed(&db, t, "0", 100).await.unwrap();
         assert_eq!(all.len(), 4);

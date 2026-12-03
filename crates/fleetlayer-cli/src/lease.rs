@@ -62,6 +62,9 @@ pub enum LeaseCommand {
         /// whichever starts first, and withdraws the rest. `--or docspring-dev` makes a laptop kind extra room.
         #[arg(long = "or", value_name = "KIND")]
         or: Vec<String>,
+        /// For a pool: leave out this member (repeat for more), such as a build machine this caller can't use.
+        #[arg(long = "exclude", value_name = "MEMBER")]
+        exclude: Vec<String>,
         /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl).
         #[arg(long)]
         ttl: Option<String>,
@@ -134,6 +137,9 @@ pub enum LeaseCommand {
         /// Another kind that would do as well (repeat for more).
         #[arg(long = "or", value_name = "KIND")]
         or: Vec<String>,
+        /// For a pool: leave out this member (repeat for more), such as a build machine this caller can't use.
+        #[arg(long = "exclude", value_name = "MEMBER")]
+        exclude: Vec<String>,
         /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl).
         #[arg(long)]
         ttl: Option<String>,
@@ -168,7 +174,7 @@ pub struct At {
 
 pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow::Result<()> {
     match command {
-        LeaseCommand::Acquire { kind, reason, payload, wait, or, ttl, idle, pid, priority, at } => {
+        LeaseCommand::Acquire { kind, reason, payload, wait, or, exclude, ttl, idle, pid, priority, at } => {
             let target = target(socket, &at).await?;
             let payload = parse_payload(payload)?;
             let caller = crate::caller();
@@ -179,7 +185,8 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let tie = if in_session && pid.is_none() { "session" } else { "process" };
             let pid = pid.unwrap_or_else(std::os::unix::process::parent_id);
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": wait, "ttl": ttl,
-                "idle": idle, "tie": tie, "pid": pid, "or": or, "requestKey": request_key(), "priority": priority});
+                "idle": idle, "tie": tie, "pid": pid, "or": or, "exclude": exclude, "requestKey": request_key(),
+                "priority": priority});
             let keeper = (tie == "process").then_some(pid);
             let (v, kept) = take(socket, &target, args, wait, as_json, keeper).await?;
             let lease = &v["lease"];
@@ -197,7 +204,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             report(lease, as_json);
             Ok(())
         }
-        LeaseCommand::Run { kind, reason, payload, or, ttl, priority, at, command } => {
+        LeaseCommand::Run { kind, reason, payload, or, exclude, ttl, priority, at, command } => {
             let payload = parse_payload(payload)?;
             let target = target(socket, &at).await?;
             let reason = reason.unwrap_or_else(|| {
@@ -207,8 +214,8 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             // Tied to this process: if it's killed outright, the keeper releases the lease when it's gone.
             let me = std::process::id();
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": true, "ttl": ttl,
-                "idle": Value::Null, "tie": "process", "pid": me, "or": or, "requestKey": request_key(),
-                "priority": priority});
+                "idle": Value::Null, "tie": "process", "pid": me, "or": or, "exclude": exclude,
+                "requestKey": request_key(), "priority": priority});
             let (v, kept) = take(socket, &target, args, true, as_json, Some(me)).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
@@ -323,11 +330,12 @@ async fn take(
     // The ID of the request in line (once the authority said it), so a Ctrl-C or a kill withdraws it.
     let waiting = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
     let w = waiting.clone();
-    // A wait cut off by the authority, its node or the control plane restarting asks again for up to ten
-    // minutes, rather than leaving the script to go without. The authority keeps the request in line for a
-    // minute with nobody waiting on it, so the pauses between tries stay well under that.
+    // A wait cut off by the authority, its node or the control plane restarting asks again, however long the wait
+    // has lasted and however often it's cut off (two deploys in a row: 3 Dec 2026), rather than leaving the script
+    // to go without: until the authority answers, or for a day of trying. The authority keeps the request in line for
+    // a minute with nobody waiting on it, so the pauses between tries stay well under that.
     let asking = async {
-        let deadline = std::time::Instant::now() + Duration::from_secs(600);
+        let deadline = tokio::time::Instant::now() + RECONNECT_FOR;
         let mut backoff = Duration::from_secs(2);
         loop {
             let r = call_following(socket, target, "acquire", args.clone(), |leases| {
@@ -344,7 +352,7 @@ async fn take(
             })
             .await;
             match r {
-                Err(e) if wait && transient(&e) && std::time::Instant::now() < deadline => {
+                Err(e) if wait && transient(&e) && tokio::time::Instant::now() < deadline => {
                     eprintln!("{e}; asking again in {}s", backoff.as_secs());
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(15));
@@ -762,11 +770,16 @@ fn only_holder(v: &mut Value, pattern: &str) {
     filter(&mut v["ended"]);
 }
 
+/// How long a wait cut off by restarts keeps asking again: as long as anyone would wait for a slot.
+const RECONNECT_FOR: Duration = Duration::from_secs(24 * 3600);
+
 /// The authority couldn't be reached or went away mid-call: worth asking again.
 fn transient(e: &anyhow::Error) -> bool {
     let m = e.to_string();
     [
         "went away",
+        // The authority's node restarting: for a moment no node shares the leases tool.
+        "no leases authority found",
         // The authority's plugin restarting mid-wait (its node redeployed): it drops the call before answering.
         "closed the connection without an answer",
         "can't reach",
