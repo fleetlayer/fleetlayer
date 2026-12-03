@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Shared browser: `browser_focus` tries once more when the page replaced its context** (sc-8956): on pages that
+  rebuild their JavaScript context as they come to the front (Sentry's settings pages), the marker's evaluation failed
+  with "Execution context was destroyed" four times in a row; it's sent again after a moment, in the new context.
 - **Leases: `start_down` and a repeated `lease.queue`** (sc-8966): a kind with `start_down: "<reason>"` is marked down
   the first time the authority sees it, so a box with no server yet never takes a build; a reload never undoes a
   `kind up`. A tripped `lease.queue` is said again every 15 minutes while the wait lasts (`reminder: true`).

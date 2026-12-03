@@ -366,6 +366,12 @@ fn judge(notes: &[(u64, crate::browser_bridge::Note)], now: u64) -> Option<Gone>
     }
 }
 
+/// Whether a focus failed because the page's execution context went away under the evaluation (a navigation, or a
+/// page that rebuilds its context when it comes to the front), which a second try in the new context gets past.
+fn context_gone(why: &str) -> bool {
+    why.contains("Execution context was destroyed") || why.contains("Cannot find context with specified id")
+}
+
 /// A browser connection's bridge: the key its focus markers are made with, and how many it has made.
 struct Focus {
     key: String,
@@ -570,7 +576,15 @@ impl Focus {
         let id = call["id"].clone();
         let window = call["params"]["arguments"]["window"] == true;
         let pm = call["params"]["arguments"]["password_manager"] == true;
-        let reply = match self.show(stdin, window, pm).await {
+        // A page that replaces its context as it comes to the front (seen on Sentry's settings pages, sc-8956) fails
+        // the marker's evaluation with "Execution context was destroyed": once more, after a moment, in the context
+        // it has now.
+        let mut shown = self.show(stdin, window, pm).await;
+        if shown.as_ref().is_err_and(|e| context_gone(e)) {
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            shown = self.show(stdin, window, pm).await;
+        }
+        let reply = match shown {
             Ok(raised) => {
                 tracing::info!(tool = %tool, caller = %caller, password_manager = pm, "brought the caller's tab to the front");
                 let pm_words = if pm {
@@ -2976,6 +2990,10 @@ mod liveness_tests {
         assert_eq!(tool["inputSchema"]["properties"]["window"]["type"], "boolean");
         assert!(!log.contains("k9"), "the key itself isn't in what the page is given: {log}");
         assert!(!log.contains("browser_focus"), "the server never hears of the tool: {log}");
+        assert!(context_gone(
+            "the page didn't confirm it: Execution context was destroyed, most likely because of a navigation"
+        ));
+        assert!(!context_gone("the browser didn't bring the tab to the front"));
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
     }
 
