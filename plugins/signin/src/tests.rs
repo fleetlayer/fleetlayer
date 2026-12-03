@@ -3073,7 +3073,7 @@ async fn a_person_manages_their_passkeys_with_a_passkey_for_each_change() {
 
     // The page lists the one passkey, which can't be removed.
     let page = call(&a, "GET", "/account/passkeys", Some(&cookie), None, "").await;
-    assert!(page.text.contains("your only passkey") && page.text.contains("this browser"), "{}", page.text);
+    assert!(page.text.contains("You need at least one passkey.") && page.text.contains("This device"), "{}", page.text);
     let only = a.store.people.lock().await.people["p_a"].passkeys[0].clone();
     let first_id = crate::passkeys::id_of(&only.passkey);
     let refused =

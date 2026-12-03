@@ -100,7 +100,7 @@ details[open] > summary { margin-bottom: var(--space-md); }
 details > .section + .section { margin-top: var(--space-lg); }
 .label input, .label select { font-weight: 400; }
 
-/* The passkeys page: one row per passkey, its name and dates beside Rename and Remove */
+/* Linked accounts: one row per account, its name and dates beside Unlink */
 .passkeys { list-style: none; margin: var(--space-sm) 0; padding: 0; border: 1px solid var(--color-rule); border-radius: var(--radius-md); }
 .passkey { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); }
 .passkey + .passkey { border-top: 1px solid var(--color-rule); }
@@ -117,3 +117,30 @@ details > .section + .section { margin-top: var(--space-lg); }
 .login-card .next .address { font-family: var(--font-mono, "JetBrains Mono"); word-break: break-all; color: var(--color-ink); }
 .login-card .next .btn { margin-top: var(--space-sm); }
 .login-card .next svg.qr { display: block; width: 160px; height: 160px; margin: var(--space-xs) auto 0; border-radius: var(--radius-md); }
+
+/* ---------------------------------------------------------------- your passkeys */
+
+/* A wider card for the list, so a name sits beside its buttons. */
+.login:has(.pk-list) { max-width: 30rem; }
+.pk-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface); overflow: clip; }
+.pk { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); padding: var(--space-sm); }
+.pk + .pk { border-top: 1px solid var(--color-rule); }
+.pk-main { flex: 1 1 11rem; min-width: 0; display: grid; gap: 2px; }
+.pk-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2xs); }
+.pk-name { font-weight: 600; color: var(--color-ink); overflow-wrap: anywhere; }
+.pk-meta { font-size: var(--text-xs); color: var(--color-ink-3); }
+.pk-tools { display: flex; gap: var(--space-2xs); flex: none; }
+.login-card p.pk-hint { flex-basis: 100%; margin: calc(var(--space-xs) * -1) 0 0; font-size: var(--text-xs); color: var(--color-ink-3); }
+/* Renaming: the name becomes a field in the row. */
+.login-card form.pk-rename { flex-basis: 100%; display: flex; gap: var(--space-2xs); align-items: center; }
+.pk-rename[hidden], .pk-confirm[hidden] { display: none; }
+.pk-rename .input { flex: 1 1 auto; height: var(--control-h-sm); font-size: var(--text-sm); }
+.pk.is-editing .pk-main, .pk.is-editing .pk-tools, .pk.is-editing .pk-hint,
+.pk.is-confirming .pk-tools, .pk.is-confirming .pk-hint { display: none; }
+/* Removing: a confirmation in the row, not a browser dialog. */
+.pk-confirm { flex-basis: 100%; display: grid; gap: var(--space-xs); padding: var(--space-xs); border-radius: var(--radius-sm); background: var(--color-bad-soft); }
+.login-card .pk-confirm p { color: var(--color-ink); }
+.pk-confirm-tools { display: flex; gap: var(--space-2xs); flex-wrap: wrap; }
+/* Signing out everywhere: set apart, below the list. */
+.pk-everywhere { display: grid; gap: var(--space-xs); margin-top: var(--space-xs); padding-top: var(--space-md); border-top: 1px solid var(--color-rule); }
+.pk-everywhere form { margin: 0; }

@@ -448,7 +448,10 @@ it, and the link that comes with the request opens
 ## Your passkeys
 
 Each person manages their own passkeys at `/account/passkeys` (Your passkeys, on the signed-in page): each passkey's
-name, when it was added and last used, and which one signed in this browser.
+name, when it was added and last used, and which one signed in this browser. A new passkey is named after the
+device it was made on ("Chrome on Mac"); one made before passkeys had names shows as "Passkey" until it's renamed.
+Renaming and removing happen in the passkey's own row (a field to edit, a confirmation to accept), with no browser
+pop-ups.
 
 - **Adding a passkey** takes two passkey steps. First, a passkey they have now, given for adding. Then the new one's
   registration.

@@ -101,61 +101,134 @@ pub(crate) fn when(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map(|t| t.strftime("%-d %b %Y").to_string()).unwrap_or_default()
 }
 
+/// A day as people say it, from `now`: "today", "yesterday", "28 Nov", or "28 Nov 2025" in another year.
+fn day(ms: i64, now: i64) -> String {
+    let tz = jiff::tz::TimeZone::system();
+    let (Ok(t), Ok(n)) = (jiff::Timestamp::from_millisecond(ms), jiff::Timestamp::from_millisecond(now)) else {
+        return String::new();
+    };
+    let (d, today) = (tz.to_datetime(t).date(), tz.to_datetime(n).date());
+    if d == today {
+        "today".into()
+    } else if today.yesterday().is_ok_and(|y| y == d) {
+        "yesterday".into()
+    } else if d.year() == today.year() {
+        d.strftime("%-d %b").to_string()
+    } else {
+        d.strftime("%-d %b %Y").to_string()
+    }
+}
+
+/// A passkey as the page shows it.
+pub(crate) struct Shown {
+    pub id: String,
+    pub name: String,
+    pub added_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+impl Shown {
+    /// Its name, or "Passkey" for one made before passkeys were named.
+    fn of(k: &StoredPasskey) -> Shown {
+        Shown {
+            id: id_of(&k.passkey),
+            name: k.name.clone().unwrap_or_else(|| "Passkey".to_string()),
+            added_at: k.added_at,
+            last_used_at: k.last_used_at,
+        }
+    }
+}
+
+/// The list of passkeys: one row each, with its name, a badge on the one that signed this browser in, when it was
+/// added and last used, and Rename and Remove (Remove off for the last one, saying why). Rename and Remove's
+/// confirmation open in the row itself.
+fn rows(keys: &[Shown], this: Option<&str>, may_change: bool, now: i64) -> String {
+    let only = keys.len() <= 1;
+    keys.iter()
+        .map(|k| {
+            let id = &k.id;
+            let name = esc(&k.name);
+            let badge =
+                if this == Some(id.as_str()) { "<span class=\"tag is-accent\">This device</span>" } else { "" };
+            let used = k.last_used_at.map_or("Not used yet".to_string(), |t| format!("Last used {}", day(t, now)));
+            let meta = format!("Added {} · {used}", day(k.added_at, now));
+            let (tools, edit) = if may_change {
+                let remove = if only {
+                    format!(
+                        "<button class=\"btn btn-sm\" disabled aria-describedby=\"only-{id}\">Remove</button>"
+                    )
+                } else {
+                    "<button class=\"btn btn-sm\" data-remove>Remove</button>".to_string()
+                };
+                let hint = if only {
+                    format!("<p class=\"pk-hint\" id=\"only-{id}\">You need at least one passkey.</p>")
+                } else {
+                    String::new()
+                };
+                (
+                    format!("<div class=\"pk-tools\"><button class=\"btn btn-sm\" data-rename>Rename</button>{remove}</div>"),
+                    format!(
+                        "{hint}<form class=\"pk-rename\" hidden><input class=\"input\" name=\"name\" maxlength=\"{NAME_MAX}\" \
+                         value=\"{name}\" aria-label=\"Passkey name\" autocomplete=\"off\"><button class=\"btn btn-sm btn-primary\">Save</button>\
+                         <button type=\"button\" class=\"btn btn-sm btn-ghost\" data-cancel>Cancel</button></form>\
+                         <div class=\"pk-confirm\" hidden><p>Remove {name}? It won't sign you in any more, and the browsers \
+                         it last signed in are signed out.</p><div class=\"pk-confirm-tools\"><button class=\"btn btn-sm btn-danger\" \
+                         data-remove-go>Remove passkey</button><button type=\"button\" class=\"btn btn-sm btn-ghost\" data-cancel>Keep it</button>\
+                         </div></div>"
+                    ),
+                )
+            } else {
+                (String::new(), String::new())
+            };
+            format!(
+                "<li class=\"pk\" data-id=\"{id}\"><div class=\"pk-main\"><div class=\"pk-title\"><span class=\"pk-name\">{name}</span>\
+                 {badge}</div><div class=\"pk-meta\">{meta}</div></div>{tools}{edit}</li>"
+            )
+        })
+        .collect()
+}
+
+/// The page's body, from the person's passkeys.
+pub(crate) fn body(keys: &[Shown], this: Option<&str>, may_change: bool, untold: bool, now: i64) -> String {
+    let untold = if untold {
+        "<p class=\"hint\">Some of your browsers signed in before Fleetlayer noted which passkey each used, so removing \
+         a passkey can't always sign them out. Sign out everywhere ends them all.</p>"
+    } else {
+        ""
+    };
+    let add = if may_change {
+        "<button id=\"add\" class=\"btn btn-primary btn-block\">Add a passkey</button>"
+    } else {
+        "<p class=\"hint\">You signed in through another provider. Sign in with a passkey to change these.</p>"
+    };
+    format!(
+        "<p>Passkeys sign you in to Fleetlayer. Adding or removing one asks you to confirm with a passkey you have now.</p>\
+         <ul class=\"pk-list\">{}</ul>{add}<p id=\"msg\" role=\"alert\"></p>\
+         <div class=\"pk-everywhere\"><form method=\"post\" action=\"/logout/everywhere\">\
+         <button class=\"btn btn-block btn-quiet-danger\">Sign out everywhere</button></form>\
+         <p class=\"hint\">Ends every browser's session, this one too. Removing a passkey signs out only the browsers it \
+         last signed in.</p>{untold}</div>\
+         <script>{PASSKEY_JS}\n{ASSERT_JS}\n{MANAGE_JS}</script>",
+        rows(keys, this, may_change, now)
+    )
+}
+
 pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let Some((person, _, may_change, this)) = signed_in(&app, &headers).await else {
         return axum::response::Redirect::to("/login?return=%2Faccount%2Fpasskeys").into_response();
     };
-    let keys: Vec<StoredPasskey> =
-        app.store.people.lock().await.people.get(&person).map(|c| c.passkeys.clone()).unwrap_or_default();
-    let only = keys.len() <= 1;
+    let keys: Vec<Shown> = app
+        .store
+        .people
+        .lock()
+        .await
+        .people
+        .get(&person)
+        .map(|c| c.passkeys.iter().map(Shown::of).collect())
+        .unwrap_or_default();
     // Sessions from before each one kept its passkey: a removal can't tell which passkey started them.
     let untold = app.store.sessions.lock().await.sessions.values().any(|s| s.person == person && s.passkey.is_none());
-    let untold = if untold {
-        "<p class=\"muted\">Some of your browsers signed in before Fleetlayer noted which passkey each used, so removing \
-         a passkey can't always tell which of them it signed in. Sign out everywhere ends them all.</p>"
-    } else {
-        ""
-    };
-    let rows: String = keys
-        .iter()
-        .map(|k| {
-            let id = id_of(&k.passkey);
-            let name = k.name.clone().unwrap_or_else(|| format!("Passkey added {}", when(k.added_at)));
-            let used = k.last_used_at.map_or("never used".to_string(), |t| format!("last used {}", when(t)));
-            let here =
-                if this.as_deref() == Some(id.as_str()) { " <span class=\"tag\">this browser</span>" } else { "" };
-            let actions = if may_change {
-                let remove = if only {
-                    "<span class=\"muted\">your only passkey</span>".to_string()
-                } else {
-                    format!("<button class=\"btn btn-sm\" data-remove=\"{id}\">Remove</button>")
-                };
-                format!("<button class=\"btn btn-sm btn-quiet\" data-rename=\"{id}\">Rename</button> {remove}")
-            } else {
-                String::new()
-            };
-            format!(
-                "<li class=\"passkey\"><div><strong>{}</strong>{here}<div class=\"muted\">added {}, {used}</div></div>\
-                 <div class=\"actions\">{actions}</div></li>",
-                esc(&name),
-                when(k.added_at)
-            )
-        })
-        .collect();
-    let add = if may_change {
-        "<button id=\"add\" class=\"btn btn-block\">Add a passkey</button>"
-    } else {
-        "<p class=\"muted\">You signed in through another provider. Sign in with a passkey to change these.</p>"
-    };
-    let body = format!(
-        "<p>The passkeys that sign you in. Adding or removing one asks for a passkey you have now.</p>\
-         <ul class=\"passkeys\">{rows}</ul>{add}<p id=\"msg\" role=\"alert\"></p>\
-         <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-block btn-quiet\">Sign out everywhere</button></form>\
-         <p class=\"muted\">Removing a passkey signs out the browsers it last signed in. Sign out everywhere to end every \
-         other browser too.</p>{untold}\
-         <script>{PASSKEY_JS}\n{ASSERT_JS}\n{MANAGE_JS}</script>"
-    );
-    page(StatusCode::OK, "Your passkeys", &body)
+    page(StatusCode::OK, "Your passkeys", &body(&keys, this.as_deref(), may_change, untold, now_ms()))
 }
 
 /// A passkey for a confirmation's options, and what a failed one says (this page's and `links`').
@@ -171,17 +244,16 @@ async function assertion(options) {
 const oops = e => msg(e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message);
 "#;
 
-/// The page's half: a passkey for the action, then the action (and for an add, the new passkey).
+/// The page's half: a passkey for the action, then the action (and for an add, the new passkey). Rename and Remove's
+/// confirmation happen in the row: no browser dialogs.
 const MANAGE_JS: &str = r#"
 const add = document.getElementById('add');
 if (add) add.onclick = async () => {
-  const name = prompt('A name for the new passkey (where it lives, say "work laptop")') || '';
-  msg('First, confirm with a passkey you have now.'); busy(add, true);
+  msg(''); busy(add, true);
   try {
     const c = await post('/account/passkeys/confirm', {action: 'add'});
     const credential = await assertion(c.options);
-    const {id, options} = await post('/account/passkeys/add/start', {id: c.id, credential, name});
-    msg('Now make the new passkey.');
+    const {id, options} = await post('/account/passkeys/add/start', {id: c.id, credential, name: ''});
     const pk = options.publicKey; pk.challenge = u2b(pk.challenge); pk.user.id = u2b(pk.user.id);
     (pk.excludeCredentials||[]).forEach(x => x.id = u2b(x.id));
     const n = await navigator.credentials.create({publicKey: pk});
@@ -192,21 +264,49 @@ if (add) add.onclick = async () => {
     location.reload();
   } catch (e) { busy(add, false); oops(e); }
 };
-document.querySelectorAll('[data-remove]').forEach(b => b.onclick = async () => {
-  if (!confirm('Remove this passkey? It won\'t sign you in any more, and the browsers it last signed in are signed out.')) return;
-  busy(b, true);
-  try {
-    const c = await post('/account/passkeys/confirm', {action: 'remove', passkey: b.dataset.remove});
-    const credential = await assertion(c.options);
-    const done = await post('/account/passkeys/remove', {id: c.id, credential});
-    location.href = done.redirect;
-  } catch (e) { busy(b, false); oops(e); }
-});
-document.querySelectorAll('[data-rename]').forEach(b => b.onclick = async () => {
-  const name = prompt('A new name for this passkey');
-  if (!name) return;
-  try { await post('/account/passkeys/rename', {passkey: b.dataset.rename, name}); location.reload(); }
-  catch (e) { oops(e); }
+// One row open at a time: Rename shows the name as a field, Remove shows a confirmation, Cancel puts it back.
+function shut(row) {
+  row.classList.remove('is-editing', 'is-confirming');
+  row.querySelectorAll('.pk-rename, .pk-confirm').forEach(x => x.hidden = true);
+}
+function open(row, what) {
+  document.querySelectorAll('.pk').forEach(shut); msg('');
+  row.classList.add(what === 'rename' ? 'is-editing' : 'is-confirming');
+  const part = row.querySelector(what === 'rename' ? '.pk-rename' : '.pk-confirm');
+  part.hidden = false;
+  const focus = part.querySelector(what === 'rename' ? 'input' : '[data-remove-go]');
+  focus.focus(); if (what === 'rename') focus.select();
+}
+document.querySelectorAll('.pk').forEach(row => {
+  const passkey = row.dataset.id;
+  const rename = row.querySelector('[data-rename]'), remove = row.querySelector('[data-remove]');
+  if (rename) rename.onclick = () => open(row, 'rename');
+  if (remove) remove.onclick = () => open(row, 'remove');
+  row.querySelectorAll('[data-cancel]').forEach(b => b.onclick = () => shut(row));
+  const form = row.querySelector('.pk-rename');
+  if (form) {
+    form.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); shut(row); rename.focus(); } };
+    form.onsubmit = async e => {
+      e.preventDefault();
+      const save = form.querySelector('.btn-primary'), name = form.elements.name.value.trim();
+      if (!name) { form.elements.name.setAttribute('aria-invalid', 'true'); return; }
+      busy(save, true);
+      try { await post('/account/passkeys/rename', {passkey, name}); location.reload(); }
+      catch (err) { busy(save, false); oops(err); }
+    };
+  }
+  const go = row.querySelector('[data-remove-go]');
+  if (go) go.onclick = async () => {
+    busy(go, true);
+    try {
+      const c = await post('/account/passkeys/confirm', {action: 'remove', passkey});
+      const credential = await assertion(c.options);
+      const done = await post('/account/passkeys/remove', {id: c.id, credential});
+      location.href = done.redirect;
+    } catch (e) { busy(go, false); oops(e); }
+  };
+  const confirm = row.querySelector('.pk-confirm');
+  if (confirm) confirm.onkeydown = e => { if (e.key === 'Escape') { shut(row); remove.focus(); } };
 });
 "#;
 
@@ -355,8 +455,8 @@ pub async fn add_start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b):
         let held = !people.vouches(&app.store.dir, &person, used.as_deref());
         (c.user_id, c.passkeys.iter().map(|k| k.passkey.cred_id().clone()).collect::<Vec<_>>(), held)
     };
-    let name = clean_name(&b.name)
-        .unwrap_or_else(|| app.seen(&headers).device.unwrap_or_else(|| format!("Passkey added {}", when(now_ms()))));
+    let name =
+        clean_name(&b.name).unwrap_or_else(|| app.seen(&headers).device.unwrap_or_else(|| "Passkey".to_string()));
     let label = match app.control.person(&person).await {
         Ok(Some(v)) => v.display_name,
         _ => person.clone(),
@@ -536,6 +636,80 @@ pub(crate) async fn events(app: &App, headers: &HeaderMap, person: &str, kind: &
     if let Ok(Some(view)) = app.control.person(person).await {
         for m in &view.tenants {
             app.control.event_from(&m.tenant, person, kind, None, name, &seen).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    const NOW: i64 = 1_796_299_200_000; // 3 Dec 2026, midday UTC
+
+    fn shown(id: &str, name: &str, added_days_ago: i64, used_days_ago: Option<i64>) -> Shown {
+        Shown {
+            id: id.into(),
+            name: name.into(),
+            added_at: NOW - added_days_ago * 86_400_000,
+            last_used_at: used_days_ago.map(|d| NOW - d * 86_400_000),
+        }
+    }
+
+    /// The list: the name as the title (never the date), the badge on this browser's passkey, one line of when, and
+    /// the last passkey's Remove switched off with the reason. No browser dialogs anywhere on the page.
+    #[test]
+    fn the_list_shows_names_a_badge_and_one_line_of_when() {
+        let one = [shown("a1", "Chrome on Mac", 5, Some(0))];
+        let html = body(&one, Some("a1"), true, false, NOW);
+        assert!(
+            html.contains(
+                "<span class=\"pk-name\">Chrome on Mac</span><span class=\"tag is-accent\">This device</span>"
+            )
+        );
+        assert!(html.contains("Added 28 Nov · Last used today"), "{html}");
+        assert!(html.contains("disabled aria-describedby=\"only-a1\">Remove</button>"));
+        assert!(html.contains("You need at least one passkey."));
+        for dialog in ["prompt(", "confirm(", "alert("] {
+            assert!(!html.contains(dialog), "{dialog} on the page");
+        }
+        let two = [shown("a1", "Chrome on Mac", 5, Some(1)), shown("b2", "Safari on iPhone", 400, None)];
+        let html = body(&two, Some("b2"), true, false, NOW);
+        assert!(html.contains("Last used yesterday") && html.contains("Not used yet"));
+        assert!(html.contains("Added 29 Oct 2025"), "{html}");
+        assert!(!html.contains("disabled aria-describedby"), "two passkeys: either can go");
+        assert_eq!(html.matches("This device").count(), 1);
+        // Names are escaped, in the title and the rename field.
+        let odd = [shown("c3", "<b>me</b> \"x\"", 1, None)];
+        let html = body(&odd, None, true, false, NOW);
+        assert!(!html.contains("<b>me</b>") && html.contains("&lt;b&gt;me&lt;/b&gt;"));
+        // Signed in through another provider: the list only.
+        let html = body(&two, None, false, false, NOW);
+        assert!(!html.contains("data-rename>") && !html.contains("id=\"add\""));
+    }
+
+    /// With FLEETLAYER_SIGNIN_PAGES set to a folder, write the page in each state there, as a browser gets it, for
+    /// screenshots.
+    #[tokio::test]
+    async fn write_the_page_for_screenshots() {
+        let Some(dir) = std::env::var_os("FLEETLAYER_SIGNIN_PAGES") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let states: [(&str, Vec<Shown>, Option<&str>); 2] = [
+            ("one", vec![shown("a1", "Chrome on Mac", 5, Some(0))], Some("a1")),
+            (
+                "several",
+                vec![
+                    shown("a1", "Chrome on Mac", 5, Some(0)),
+                    shown("b2", "iCloud Keychain", 40, Some(1)),
+                    shown("c3", "YubiKey 5C", 400, None),
+                ],
+                Some("a1"),
+            ),
+        ];
+        for (name, keys, this) in states {
+            let r = page(StatusCode::OK, "Your passkeys", &body(&keys, this, true, false, NOW));
+            let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            std::fs::write(dir.join(format!("{name}.html")), bytes).unwrap();
         }
     }
 }

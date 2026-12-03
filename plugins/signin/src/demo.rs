@@ -247,7 +247,7 @@ mod tests {
             fleetlayer_web::check_page(&html, None).unwrap_or_else(|e| panic!("{uri}: {e}"));
         }
         let (_, passkeys) = get(&app, "/account/passkeys", true).await;
-        assert!(passkeys.contains("this browser"), "the session's passkey is marked");
-        assert!(passkeys.contains("added 5 May 2026"), "dates from the pinned clock");
+        assert_eq!(passkeys.matches("This device").count(), 1, "the session's passkey is marked");
+        assert!(passkeys.contains("Added 5 May · Last used today"), "dates from the pinned clock");
     }
 }

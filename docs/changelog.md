@@ -1121,6 +1121,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The sync server comes with the releases.** `fleetlayer-sync-server` is in every release's tarballs and the
   installer, and a node's self-update installs it with the rest, so self-hosting it no longer means building from
   source (sc-9970).
+- **Your passkeys, redesigned.** `/account/passkeys` lists each passkey as a row: its name (a new one is named after
+  its device, never a date), a "This device" badge, one line of when it was added and last used, and Rename and Remove.
+  Renaming is a field in the row and removing asks in the row: the sign-in pages use no browser pop-ups. The last
+  passkey's Remove is off, saying why, and Sign out everywhere sits apart below.
 
 ## v0.4.29 (6 December 2026)
 
