@@ -16,7 +16,7 @@
 //! that lasts over an hour fails the node's heartbeat. A target that's merely offline is the control plane's to track
 //! (`sync_pending`): it isn't retried from here and doesn't fail the heartbeat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,6 +39,11 @@ pub struct Sync {
     deliveries: Mutex<HashMap<(String, String), Delivery>>,
     /// Targets this node sealed to with the X25519 layer alone, and when (`crate::pq`).
     classical: Mutex<HashMap<String, i64>>,
+    /// The bundles whose latest copy went to a target with the X25519 layer alone, by (bundle, target): sent again,
+    /// with both layers, once the target lists a post-quantum key, without waiting for the plugin's next version
+    /// (sc-9118: a hub restarted before its targets had upgraded stayed classical, its heartbeat failing, until a
+    /// restart).
+    classical_sent: Mutex<HashSet<(String, String)>>,
     /// Sources that sent this node secrets with the X25519 layer alone, and when.
     downgraded: Mutex<HashMap<String, i64>>,
     /// Targets whose binding was missing or couldn't be fetched, and when to look again (an hour later).
@@ -240,6 +245,33 @@ impl Sync {
         let classical = self.classical.lock().await.clone();
         let downgraded = self.downgraded.lock().await.clone();
         crate::pq::problems(&pins, &classical, &downgraded, now_s())
+    }
+
+    /// A copy of `bundle` was sealed to `target` by `plan`: an X25519-only one is remembered to send again; one with
+    /// both layers forgets it, and once no bundle of the target's is X25519-only, its heartbeat problem clears.
+    async fn sealed(&self, bundle: &str, target: &str, plan: &crate::pq::Plan) {
+        let mut sent = self.classical_sent.lock().await;
+        match plan {
+            crate::pq::Plan::Classical { .. } => {
+                sent.insert((bundle.to_string(), target.to_string()));
+            }
+            crate::pq::Plan::Nested { proven: true, .. } => {
+                sent.remove(&(bundle.to_string(), target.to_string()));
+                if !sent.iter().any(|(_, t)| t == target) {
+                    self.classical.lock().await.remove(target);
+                }
+            }
+            crate::pq::Plan::Nested { .. } => {}
+        }
+    }
+
+    /// The bundles sent X25519-only to a target that now lists a post-quantum key: to send again.
+    async fn upgraded(&self, offered: &HashMap<String, crate::pq::Offered>) -> Vec<(String, String)> {
+        let sent = self.classical_sent.lock().await;
+        let mut out: Vec<(String, String)> =
+            sent.iter().filter(|(_, t)| offered.get(t).is_some_and(|o| o.pq.is_some())).cloned().collect();
+        out.sort();
+        out
     }
 
     /// Problems a person must fix that have lasted over `longer_than`, for the heartbeat.
@@ -576,8 +608,27 @@ async fn send_and_record(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) 
 
 /// Send again to targets that haven't got their bundle's latest version, as each comes due. Runs for the node's life.
 pub async fn retry(node: Arc<Node>) {
+    let mut ticks: u32 = 0;
     loop {
         tokio::time::sleep(Duration::from_secs(20)).await;
+        ticks = ticks.wrapping_add(1);
+        // Every minute, while some bundle went X25519-only: a target that now lists a post-quantum key gets it again,
+        // probed and sealed with both layers (sc-9118).
+        if ticks.is_multiple_of(3) && !node.sync.classical_sent.lock().await.is_empty() {
+            let offered = match node.link.peer().await {
+                Some(peer) => offered_keys(&peer).await.unwrap_or_default(),
+                None => HashMap::new(),
+            };
+            for (bundle, target) in node.sync.upgraded(&offered).await {
+                match node.sync.last_for(&bundle, &target).await {
+                    Some(p) => {
+                        tracing::info!(bundle, target, "the target has a post-quantum key now: sending it again");
+                        let _ = send_and_record(&node, &p, std::slice::from_ref(&target)).await;
+                    }
+                    None => drop(node.sync.classical_sent.lock().await.remove(&(bundle, target))),
+                }
+            }
+        }
         for (bundle, target) in node.sync.due(Instant::now()).await {
             match node.sync.last_for(&bundle, &target).await {
                 Some(p) => {
@@ -609,7 +660,10 @@ async fn send(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) -> Result<V
     let mut copies = vec![];
     for (t, plan) in &plans {
         match seal_planned(node, t, plan, &plain).await {
-            Ok(sealed) => copies.push(SealedCopy { node: t.clone(), sealed }),
+            Ok(sealed) => {
+                node.sync.sealed(&p.bundle, t, plan).await;
+                copies.push(SealedCopy { node: t.clone(), sealed })
+            }
             Err(e) => results.push(json!({"target": t, "ok": false, "error": e.to_string()})),
         }
     }
@@ -643,6 +697,10 @@ pub async fn seal_for(node: &Arc<Node>, plugin: &str, s: ext::SyncSeal) -> Resul
     };
     let plain = serde_json::to_vec(&s.items).map_err(|e| RpcError::internal(e.to_string()))?;
     let sealed = seal_planned(node, &t, &plan, &plain).await.map_err(|e| RpcError::refused(e.to_string()))?;
+    // A reveal is one-off, so nothing to send again; one with both layers still clears the target's problem.
+    if matches!(plan, crate::pq::Plan::Nested { .. }) {
+        node.sync.sealed(&format!("{plugin}/reveal"), &t, &plan).await;
+    }
     Ok(json!({"sealed": sealed}))
 }
 
@@ -1118,5 +1176,35 @@ mod tests {
         assert_eq!((plans.len(), results.len()), (1, 0));
         let pins = read_map(&state_dir(&d).join("known-keys.json"));
         assert!(crate::pq::Pin::from_value(&pins["b"]).unwrap().anchored.is_none());
+    }
+
+    /// sc-9118: a bundle sealed X25519-only (its target had no post-quantum key) is remembered and listed to send
+    /// again once the target lists one; a copy with both layers forgets it, and once none of the target's bundles is
+    /// X25519-only its heartbeat problem clears without a restart.
+    #[tokio::test]
+    async fn a_bundle_sealed_classical_goes_again_once_the_target_has_a_post_quantum_key() {
+        crate::test_watchdog::watch();
+        let s = Sync::default();
+        let classical = crate::pq::Plan::Classical { x25519: "age1x".into() };
+        let nested = crate::pq::Plan::Nested { x25519: "age1x".into(), pq: "age1pq1y".into(), proven: true };
+        s.classical.lock().await.insert("b".into(), now_s());
+        s.sealed("claude-auth-manager/tokens", "b", &classical).await;
+        s.sealed("claude-auth-manager/codex", "b", &classical).await;
+        let offered = |pq: Option<&str>| {
+            HashMap::from([(
+                "b".to_string(),
+                crate::pq::Offered { x25519: "age1x".into(), pq: pq.map(str::to_string), online: true },
+            )])
+        };
+        assert!(s.upgraded(&offered(None)).await.is_empty(), "nothing to send while b has no post-quantum key");
+        assert_eq!(s.upgraded(&offered(Some("age1pq1y"))).await.len(), 2, "both bundles, once it has one");
+        // One goes again with both layers: the other is still X25519-only, so the problem stays.
+        s.sealed("claude-auth-manager/tokens", "b", &nested).await;
+        assert!(s.classical.lock().await.contains_key("b"));
+        s.sealed("claude-auth-manager/codex", "b", &nested).await;
+        assert!(s.upgraded(&offered(Some("age1pq1y"))).await.is_empty());
+        assert!(!s.classical.lock().await.contains_key("b"), "the heartbeat problem clears");
+        let pins = HashMap::new();
+        assert!(crate::pq::problems(&pins, &s.classical.lock().await.clone(), &HashMap::new(), now_s()).is_empty());
     }
 }

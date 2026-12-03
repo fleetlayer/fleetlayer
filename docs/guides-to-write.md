@@ -2218,4 +2218,6 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   Restart the nodes that receive sealed bundles first, then the sources (the Claude hub, the 1Password source); back
   `node-pq-key` up encrypted like `node-key`. The hub also needs the `reading.subscribe` grant from v0.4.27. Where it
   lives: docs/credentials.md (PQ keys), docs/plugins/claude-auth-manager.md, the release notes' "Read before
-  upgrading". A source that re-reads a target's key on its next seal is the real fix (to do).
+  upgrading". Fixed at the source in sc-9118 (after v0.4.27): a bundle sealed X25519-only is sent again with both
+  layers within a minute of the target listing its post-quantum key, and the heartbeat clears, so from the next
+  release the restart order no longer matters.

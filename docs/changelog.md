@@ -35,6 +35,10 @@ Most releases need only the installer or a node's own update. These need more, o
   person's node; before, every such case was refused as "isn't a member", so an `expect: deny` case passed whatever
   the policy said.
 
+- **Fix: a source sealed X25519-only until it restarted** (sc-9118). A Claude hub (or any sync source) that sealed a
+  bundle with the X25519 layer alone, because its target hadn't made its post-quantum key yet, now sends it again with
+  both layers within a minute of the target listing one, and its heartbeat problem clears. The hub no longer has to
+  restart after the nodes it seals to.
 - **The phone app can ask for a passkey again and come back** (sc-9064, the sign-in part): `/login` accepts
   `return=ai.fleetlayer.mobile:/<path>`, exactly the app's scheme with a plain path, and goes back there with nothing
   added.
