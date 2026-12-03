@@ -326,13 +326,23 @@ fn a_node_moves_with_its_name_and_key() {
     f.a.start("node");
     wait_until("the node to link", 30, || f.a.linked());
     let key = f.a.status().unwrap()["publicKey"].as_str().unwrap().to_string();
+    let pq_before = f.a.read(".config/fleetlayer/node-pq-key");
 
-    // A secret sealed to the node before the move.
+    // A secret sealed to the node before the move, with both layers as nodes seal them: its post-quantum key inside.
+    let pq_text = pq_before.lines().find(|l| l.starts_with("AGE-SECRET-KEY-PQ-")).unwrap().to_string();
+    let pq_id: age::pq::Identity = pq_text.parse().unwrap();
+    let inner_enc =
+        age::Encryptor::with_recipients(std::iter::once(&pq_id.to_public() as &dyn age::Recipient)).unwrap();
+    let mut inner = vec![];
+    let mut w = inner_enc.wrap_output(&mut inner).unwrap();
+    w.write_all(b"a year-long token").unwrap();
+    w.finish().unwrap();
+    #[allow(deprecated)]
     let recipient: age::x25519::Recipient = key.parse().unwrap();
     let enc = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).unwrap();
     let mut sealed = vec![];
     let mut w = enc.wrap_output(&mut sealed).unwrap();
-    w.write_all(b"a year-long token").unwrap();
+    w.write_all(&inner).unwrap();
     w.finish().unwrap();
 
     // Another node may not be there already.
@@ -355,6 +365,8 @@ fn a_node_moves_with_its_name_and_key() {
     assert_eq!(s["control"]["connected"], true);
     assert!(f.a.status().is_none(), "and not here");
     assert!(!f.a.path(".config/fleetlayer/node-key").exists());
+    assert!(!f.a.path(".config/fleetlayer/node-pq-key").exists());
+    assert_eq!(f.b.read(".config/fleetlayer/node-pq-key"), pq_before, "the post-quantum key moved too");
     // Its plugins' files came along, and node.yaml names them in the new home.
     assert_eq!(f.b.read(".local/state/fleetlayer/claude-hub-login"), "l".repeat(48));
     assert!(
@@ -362,12 +374,22 @@ fn a_node_moves_with_its_name_and_key() {
             .contains(&format!("{}/.local/state/fleetlayer/claude-hub-login", f.b.home.display()))
     );
 
-    // The secret still opens with the key that arrived.
+    // The secret still opens with the keys that arrived: both layers.
     let text = f.b.read(".config/fleetlayer/node-key");
     let id: age::x25519::Identity = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap().parse().unwrap();
     let dec = age::Decryptor::new(sealed.as_slice()).unwrap();
+    let mut outer = vec![];
+    dec.decrypt(std::iter::once(&id as &dyn age::Identity)).unwrap().read_to_end(&mut outer).unwrap();
+    let moved = f.b.read(".config/fleetlayer/node-pq-key");
+    let pq_id: age::pq::Identity =
+        moved.lines().find(|l| l.starts_with("AGE-SECRET-KEY-PQ-")).unwrap().parse().unwrap();
     let mut plain = String::new();
-    dec.decrypt(std::iter::once(&id as &dyn age::Identity)).unwrap().read_to_string(&mut plain).unwrap();
+    age::Decryptor::new(outer.as_slice())
+        .unwrap()
+        .decrypt(std::iter::once(&pq_id as &dyn age::Identity))
+        .unwrap()
+        .read_to_string(&mut plain)
+        .unwrap();
     assert_eq!(plain, "a year-long token");
 }
 

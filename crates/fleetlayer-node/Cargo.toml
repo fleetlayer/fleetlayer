@@ -36,7 +36,8 @@ zeroize = "1"
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hex = "0.4"
-age = { version = "0.12.1", default-features = false, features = ["armor"] }
+getrandom = "0.3.4"
+age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 nix = { version = "0.32.0", default-features = false, features = ["hostname", "user", "socket", "fs", "signal", "process", "resource"] }
 regex = "1.13"
 # The transcript index (`index.rs`): SQLite with FTS5, built in.

@@ -499,6 +499,11 @@ pub fn inspect(here: &Here, kind: &Kind, announced: &[Value]) -> anyhow::Result<
             let key = here.layout.config.join("node-key");
             anyhow::ensure!(key.exists(), "this node has no key yet ({}); start it once first", key.display());
             i.state.push(key);
+            // Its post-quantum key moves with it too (nodes from before it have none until they next start).
+            let pq = here.layout.config.join("node-pq-key");
+            if pq.exists() {
+                i.state.push(pq);
+            }
             if let Some(t) = v["control"]["token_file"].as_str().map(|s| here.expand(s)).filter(|p| p.exists()) {
                 i.state.push(t);
             }

@@ -2152,3 +2152,11 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   sign-in) pipes it into a new item with jq and the password manager's CLI, printing nothing, then shreds the file.
   Don't use a vault that agents' tokens can read or that is mirrored into the agents' secrets store. Where it lives:
   `docs/plane-identity.md`.
+
+- **Moving long-lived secrets to post-quantum encryption without a re-pinning hole.** Secrets sealed with X25519
+  today can be recorded and opened after a quantum break. Adding a post-quantum key to nodes that were pinned long ago
+  would reopen "trust on first sight" for whoever controls the relay. Solved by sealing twice (the new post-quantum key
+  inside, the old pinned key outside), pinning the new key on first sight, and having each node prove it holds the new
+  key with a probe before any real secret goes; a key that goes missing later counts as changed. And rotate what
+  crossed before, since recorded ciphertext can't be fixed. Where it lives: `docs/credentials.md`
+  (Post-quantum sealing), `crates/fleetlayer-node/src/pq.rs`.

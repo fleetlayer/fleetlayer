@@ -1,0 +1,388 @@
+//! Post-quantum sealing to nodes (sc-9054, `docs/credentials.md`). Every secret sealed to a node carries two layers:
+//! inside, an age post-quantum recipient (hybrid ML-KEM-768 + X25519, `age::pq`); outside, the node's pinned age X25519
+//! recipient. Opening takes both of the node's keys, so a post-quantum key someone swapped in can't lower today's
+//! security, and once the node's own post-quantum key is in use, a recording of the ciphertext stays closed after
+//! elliptic curves fall.
+//!
+//! A source pins a target's post-quantum key the first time it sees it, beside the X25519 one, and seals real secrets
+//! only once the target has proven it holds that key: a probe (a challenge, sealed with both layers, checked by access
+//! control as the bundle is, never kept for later) that the target answers with a hash over the source, the target, the
+//! key's fingerprint and the challenge. Once pinned, a post-quantum key that's missing or different is a changed key,
+//! refused like a changed X25519 key. Sealing with the X25519 layer alone happens only for a target that has never shown
+//! a post-quantum key, during a few hours after this node first ran with post-quantum keys (a fleet upgrading together);
+//! it raises a reading and fails the heartbeat for that hour. A target still unproven hours after its key was pinned
+//! fails the heartbeat too, whatever the control plane says about it being offline.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// How long after a node first runs with post-quantum keys it still seals to, or opens from, a node that has none.
+pub const GRACE_SECS: i64 = 6 * 3600;
+/// How long a target may stay unproven after its post-quantum key was pinned before the heartbeat fails.
+pub const UNPROVEN_SECS: i64 = 6 * 3600;
+/// How long an X25519-only seal or a downgraded bundle keeps failing the heartbeat.
+pub const CLASSICAL_SECS: i64 = 3600;
+const PROOF_DOMAIN: &str = "fleetlayer-pq-proof/1";
+const AGE_MAGIC: &[u8] = b"age-encryption.org/v1";
+
+/// What a source has pinned for one target.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Pin {
+    pub x25519: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq: Option<String>,
+    /// When the post-quantum key was first pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_seen: Option<i64>,
+    /// When the target proved it holds the post-quantum key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proven: Option<i64>,
+}
+
+impl Pin {
+    /// A pin as `known-keys.json` holds it: an object, or (from before post-quantum keys) the X25519 key alone.
+    pub fn from_value(v: &Value) -> Option<Pin> {
+        match v {
+            Value::String(s) => Some(Pin { x25519: s.clone(), ..Default::default() }),
+            Value::Object(_) => serde_json::from_value(v.clone()).ok(),
+            _ => None,
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+}
+
+/// A target's keys as the fleet lists them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offered {
+    pub x25519: String,
+    pub pq: Option<String>,
+}
+
+/// How to seal to a target.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Plan {
+    /// Both layers; real secrets only once `proven`.
+    Nested { x25519: String, pq: String, proven: bool },
+    /// The X25519 layer alone: a target that has never shown a post-quantum key, within the grace.
+    Classical { x25519: String },
+}
+
+/// Decide how to seal to `target` from its pin (updated in `pins`) and the keys offered for it now. Refused (the error
+/// says why and what to do) when the X25519 key changed, when a pinned post-quantum key is missing or different, and
+/// when the target has no post-quantum key once the grace is over.
+pub fn decide(
+    pins: &mut HashMap<String, Value>,
+    pins_file: &std::path::Path,
+    target: &str,
+    offered: &Offered,
+    grace: bool,
+    now: i64,
+) -> Result<Plan, String> {
+    let changed = |what: &str| {
+        format!(
+            "node {target}'s {what} changed since it was pinned; if {target} was re-enrolled, remove its pin in {}",
+            pins_file.display()
+        )
+    };
+    let mut pin = match pins.get(target).and_then(Pin::from_value) {
+        Some(p) => p,
+        None => {
+            tracing::info!(target, fingerprint = %crate::keys::fingerprint(&offered.x25519), "pinned a node's key");
+            Pin { x25519: offered.x25519.clone(), ..Default::default() }
+        }
+    };
+    if pin.x25519 != offered.x25519 {
+        return Err(changed("key"));
+    }
+    match (&pin.pq, &offered.pq) {
+        (Some(pinned), Some(now_offered)) if pinned == now_offered => {}
+        (Some(_), Some(_)) => return Err(changed("post-quantum key")),
+        // Once pinned, its absence is a change: a control plane can't strip it to force the X25519 layer alone.
+        (Some(_), None) => return Err(changed("post-quantum key (it's missing now)")),
+        (None, Some(k)) => {
+            tracing::info!(target, fingerprint = %crate::keys::fingerprint(k), "pinned a node's post-quantum key");
+            pin.pq = Some(k.clone());
+            pin.pq_seen = Some(now);
+        }
+        (None, None) => {}
+    }
+    pins.insert(target.to_string(), pin.to_value());
+    match &pin.pq {
+        Some(pq) => Ok(Plan::Nested { x25519: pin.x25519.clone(), pq: pq.clone(), proven: pin.proven.is_some() }),
+        None if grace => Ok(Plan::Classical { x25519: pin.x25519 }),
+        None => Err(format!(
+            "node {target} has no post-quantum key: upgrade it (secrets go only to nodes with one, after the first {} \
+             hours)",
+            GRACE_SECS / 3600
+        )),
+    }
+}
+
+/// Mark `target`'s pinned post-quantum key `pq` proven.
+pub fn mark_proven(pins: &mut HashMap<String, Value>, target: &str, pq: &str, now: i64) {
+    if let Some(mut pin) = pins.get(target).and_then(Pin::from_value)
+        && pin.pq.as_deref() == Some(pq)
+    {
+        pin.proven = Some(now);
+        pins.insert(target.to_string(), pin.to_value());
+    }
+}
+
+fn age_encrypt(recipient: &dyn age::Recipient, plain: &[u8], armor: bool) -> anyhow::Result<Vec<u8>> {
+    let enc = age::Encryptor::with_recipients(std::iter::once(recipient))?;
+    let mut out = vec![];
+    if armor {
+        let a = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)?;
+        let mut w = enc.wrap_output(a)?;
+        w.write_all(plain)?;
+        w.finish()?.finish()?;
+    } else {
+        let mut w = enc.wrap_output(&mut out)?;
+        w.write_all(plain)?;
+        w.finish()?;
+    }
+    Ok(out)
+}
+
+/// Seal `plain` to a target with both layers: the post-quantum recipient inside, the X25519 one outside, armored.
+pub fn seal_nested(x25519: &str, pq: &str, plain: &[u8]) -> anyhow::Result<String> {
+    let inner_to = age::pq::Recipient::from_str(pq).map_err(|e| anyhow::anyhow!("bad post-quantum key: {e}"))?;
+    #[allow(deprecated)]
+    let outer_to = age::x25519::Recipient::from_str(x25519).map_err(|e| anyhow::anyhow!("bad key {x25519}: {e}"))?;
+    let inner = age_encrypt(&inner_to, plain, false)?;
+    Ok(String::from_utf8(age_encrypt(&outer_to, &inner, true)?)?)
+}
+
+/// Seal `plain` with the X25519 layer alone (a target with no post-quantum key, within the grace).
+pub fn seal_classical(x25519: &str, plain: &[u8]) -> anyhow::Result<String> {
+    #[allow(deprecated)]
+    let to = age::x25519::Recipient::from_str(x25519).map_err(|e| anyhow::anyhow!("bad key {x25519}: {e}"))?;
+    Ok(String::from_utf8(age_encrypt(&to, plain, true)?)?)
+}
+
+/// What a sealed copy held, and whether it had both layers.
+pub struct Opened {
+    pub plain: Vec<u8>,
+    pub nested: bool,
+}
+
+/// Open a sealed copy with this node's keys: the X25519 layer, then the post-quantum one when it's there. A copy
+/// whose inside isn't another age file had the X25519 layer alone. Any malformed input is an error, never a panic.
+pub fn open(x25519: &age::x25519::Identity, pq: &age::pq::Identity, sealed: &str) -> anyhow::Result<Opened> {
+    let outer = std::panic::catch_unwind(|| -> anyhow::Result<Vec<u8>> {
+        let dec = age::Decryptor::new(age::armor::ArmoredReader::new(sealed.as_bytes()))?;
+        let mut r = dec.decrypt(std::iter::once(x25519 as &dyn age::Identity))?;
+        let mut plain = vec![];
+        r.read_to_end(&mut plain)?;
+        Ok(plain)
+    })
+    .map_err(|_| anyhow::anyhow!("a sealed copy that can't be read"))??;
+    if !outer.starts_with(AGE_MAGIC) {
+        return Ok(Opened { plain: outer, nested: false });
+    }
+    let inner = std::panic::catch_unwind(|| -> anyhow::Result<Vec<u8>> {
+        let dec = age::Decryptor::new(&outer[..])?;
+        let mut r = dec.decrypt(std::iter::once(pq as &dyn age::Identity))?;
+        let mut plain = vec![];
+        r.read_to_end(&mut plain)?;
+        Ok(plain)
+    })
+    .map_err(|_| anyhow::anyhow!("a sealed copy whose post-quantum layer can't be read"))?
+    .map_err(|e| anyhow::anyhow!("its post-quantum layer doesn't open with this node's post-quantum key: {e}"))?;
+    Ok(Opened { plain: inner, nested: true })
+}
+
+/// A probe's challenge, and the answer a target gives: a hash over the source, the target, the target's post-quantum
+/// key fingerprint and the challenge.
+pub fn answer(source: &str, target: &str, pq: &str, challenge: &[u8]) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for part in [PROOF_DOMAIN.as_bytes(), source.as_bytes(), target.as_bytes(), crate::keys::fingerprint(pq).as_bytes()]
+    {
+        h.update((part.len() as u64).to_be_bytes());
+        h.update(part);
+    }
+    h.update((challenge.len() as u64).to_be_bytes());
+    h.update(challenge);
+    hex::encode(h.finalize())
+}
+
+/// A fresh challenge for a probe from `source` to `target`, and the probe's plaintext: the challenge and both names,
+/// inside both layers, which the target's answer covers.
+pub fn challenge(source: &str, target: &str) -> anyhow::Result<([u8; 32], Vec<u8>)> {
+    let mut c = [0u8; 32];
+    getrandom::fill(&mut c).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    Ok((c, serde_json::to_vec(&serde_json::json!({"challenge": hex::encode(c), "source": source, "target": target}))?))
+}
+
+/// What a probe's plaintext holds: the challenge, the source's name and the target's.
+pub fn challenge_of(plain: &[u8]) -> anyhow::Result<(Vec<u8>, String, String)> {
+    let v: Value = serde_json::from_slice(plain)?;
+    let c = hex::decode(v["challenge"].as_str().ok_or_else(|| anyhow::anyhow!("a probe without a challenge"))?)?;
+    anyhow::ensure!(c.len() == 32, "a probe's challenge is 32 bytes");
+    let name = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("a probe without its {k}"));
+    Ok((c, name("source")?, name("target")?))
+}
+
+/// When this node first ran with post-quantum keys (`pq-since` in its state folder), recorded on the first call.
+pub fn since(state: &std::path::Path, now: i64) -> i64 {
+    let path = state.join("pq-since");
+    if let Some(t) = std::fs::read_to_string(&path).ok().and_then(|s| s.trim().parse().ok()) {
+        return t;
+    }
+    let _ = std::fs::create_dir_all(state);
+    let _ = std::fs::write(&path, now.to_string());
+    now
+}
+
+/// Whether the grace (sealing to, or opening from, a node with no post-quantum key) still holds.
+pub fn in_grace(state: &std::path::Path, now: i64) -> bool {
+    now - since(state, now) < GRACE_SECS
+}
+
+/// What the post-quantum sealing needs a person for, for the heartbeat: targets unproven too long, and X25519-only
+/// seals or downgraded bundles in the last hour (`events`: target or source → when).
+pub fn problems(
+    pins: &HashMap<String, Value>,
+    classical: &HashMap<String, i64>,
+    downgraded: &HashMap<String, i64>,
+    now: i64,
+) -> Vec<String> {
+    let mut out = vec![];
+    for (t, v) in pins {
+        if let Some(p) = Pin::from_value(v)
+            && p.pq.is_some()
+            && p.proven.is_none()
+            && p.pq_seen.is_some_and(|s| now - s >= UNPROVEN_SECS)
+        {
+            out.push(format!(
+                "node {t} hasn't proven its post-quantum key since it was pinned {} hours ago: nothing secret goes to it \
+                 until it does (is it running this version?)",
+                (now - p.pq_seen.unwrap_or(now)) / 3600
+            ));
+        }
+    }
+    for (t, at) in classical {
+        if now - at < CLASSICAL_SECS {
+            out.push(format!(
+                "secrets went to node {t} with the X25519 layer alone (it has no post-quantum key): upgrade it"
+            ));
+        }
+    }
+    for (s, at) in downgraded {
+        if now - at < CLASSICAL_SECS {
+            out.push(format!(
+                "node {s} sent this node secrets with the X25519 layer alone: upgrade it, or a control plane stripped \
+                 this node's post-quantum key"
+            ));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[allow(deprecated)]
+    fn keys() -> (age::x25519::Identity, age::pq::Identity) {
+        (age::x25519::Identity::generate(), age::pq::Identity::generate())
+    }
+
+    /// Both layers: opens only with both keys, and an X25519-only copy says so.
+    #[test]
+    fn nested_seals_need_both_keys() {
+        let (x, q) = keys();
+        let (x2, q2) = keys();
+        let (xr, qr) = (x.to_public().to_string(), q.to_public().to_string());
+        let sealed = seal_nested(&xr, &qr, b"secret").unwrap();
+        let o = open(&x, &q, &sealed).unwrap();
+        assert_eq!((o.plain.as_slice(), o.nested), (&b"secret"[..], true));
+        assert!(open(&x2, &q, &sealed).is_err(), "another X25519 key");
+        assert!(open(&x, &q2, &sealed).is_err(), "another post-quantum key");
+        let classical = seal_classical(&xr, b"secret").unwrap();
+        let o = open(&x, &q, &classical).unwrap();
+        assert_eq!((o.plain.as_slice(), o.nested), (&b"secret"[..], false));
+        // Garbage of every kind is an error, never a panic.
+        for junk in [
+            "",
+            "-----BEGIN AGE ENCRYPTED FILE-----\nAAAA\n-----END AGE ENCRYPTED FILE-----\n",
+            "age-encryption.org/v1\n",
+        ] {
+            assert!(open(&x, &q, junk).is_err());
+        }
+        // A copy whose inside claims to be age but isn't sealed to this node's post-quantum key.
+        let fake = seal_classical(&xr, b"age-encryption.org/v1\n-> X25519 nope\n").unwrap();
+        assert!(open(&x, &q, &fake).is_err());
+    }
+
+    /// Pins: first sight pins both keys; a changed or missing post-quantum key is refused once pinned; X25519 alone only
+    /// within the grace; proven marks only the pinned key.
+    #[test]
+    fn pins_refuse_changed_and_stripped_keys() {
+        let (x, q) = keys();
+        let (_, q2) = keys();
+        let (xr, qr, qr2) = (x.to_public().to_string(), q.to_public().to_string(), q2.to_public().to_string());
+        let f = std::path::Path::new("/known-keys.json");
+        let mut pins = HashMap::from([("t".to_string(), Value::String(xr.clone()))]);
+        // An old pin (a string) still holds its X25519 key.
+        let classical = Offered { x25519: xr.clone(), pq: None };
+        assert_eq!(decide(&mut pins, f, "t", &classical, true, 1).unwrap(), Plan::Classical { x25519: xr.clone() });
+        assert!(decide(&mut pins, f, "t", &classical, false, 1).unwrap_err().contains("no post-quantum key"));
+        let both = Offered { x25519: xr.clone(), pq: Some(qr.clone()) };
+        let plan = decide(&mut pins, f, "t", &both, false, 5).unwrap();
+        assert_eq!(plan, Plan::Nested { x25519: xr.clone(), pq: qr.clone(), proven: false });
+        assert_eq!(Pin::from_value(&pins["t"]).unwrap().pq_seen, Some(5));
+        // Stripped or swapped: refused, even within the grace.
+        assert!(decide(&mut pins, f, "t", &classical, true, 6).unwrap_err().contains("missing"));
+        let swapped = Offered { x25519: xr.clone(), pq: Some(qr2.clone()) };
+        assert!(decide(&mut pins, f, "t", &swapped, true, 6).unwrap_err().contains("post-quantum key changed"));
+        let other_x = Offered { x25519: "age1other".into(), pq: Some(qr.clone()) };
+        assert!(decide(&mut pins, f, "t", &other_x, true, 6).unwrap_err().contains("key changed"));
+        mark_proven(&mut pins, "t", &qr2, 7);
+        assert_eq!(Pin::from_value(&pins["t"]).unwrap().proven, None, "only the pinned key");
+        mark_proven(&mut pins, "t", &qr, 7);
+        assert!(matches!(decide(&mut pins, f, "t", &both, false, 8).unwrap(), Plan::Nested { proven: true, .. }));
+    }
+
+    /// The proof covers source, target, key and challenge; the heartbeat names unproven targets and recent X25519-only
+    /// seals or downgrades, and forgets them after their time.
+    #[test]
+    fn proofs_bind_everything_and_problems_expire() {
+        let (_, q) = keys();
+        let qr = q.to_public().to_string();
+        let c = [7u8; 32];
+        let a = answer("src", "tgt", &qr, &c);
+        assert_ne!(a, answer("other", "tgt", &qr, &c));
+        assert_ne!(a, answer("src", "other", &qr, &c));
+        assert_ne!(a, answer("src", "tgt", "age1pq1other", &c));
+        assert_ne!(a, answer("src", "tgt", &qr, &[8u8; 32]));
+        let (raw, plain) = challenge("src", "tgt").unwrap();
+        assert_eq!(challenge_of(&plain).unwrap(), (raw.to_vec(), "src".to_string(), "tgt".to_string()));
+        assert!(challenge_of(b"{}").is_err());
+
+        let pin = Pin { x25519: "x".into(), pq: Some(qr.clone()), pq_seen: Some(0), proven: None };
+        let pins = HashMap::from([("t".to_string(), pin.to_value())]);
+        assert!(problems(&pins, &HashMap::new(), &HashMap::new(), UNPROVEN_SECS - 1).is_empty());
+        assert_eq!(problems(&pins, &HashMap::new(), &HashMap::new(), UNPROVEN_SECS).len(), 1);
+        let recent = HashMap::from([("t".to_string(), 100)]);
+        assert_eq!(problems(&HashMap::new(), &recent, &recent, 100 + CLASSICAL_SECS - 1).len(), 2);
+        assert!(problems(&HashMap::new(), &recent, &recent, 100 + CLASSICAL_SECS).is_empty());
+    }
+
+    #[test]
+    fn the_grace_starts_on_first_run() {
+        let d = tempfile::tempdir().unwrap();
+        assert!(in_grace(d.path(), 1000));
+        assert!(in_grace(d.path(), 1000 + GRACE_SECS - 1));
+        assert!(!in_grace(d.path(), 1000 + GRACE_SECS));
+    }
+}

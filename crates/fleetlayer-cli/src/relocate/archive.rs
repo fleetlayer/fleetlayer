@@ -1,4 +1,5 @@
-//! What a move carries, as one stream sealed to a key the destination made for this move (age X25519): a manifest
+//! What a move carries, as one stream sealed to a key the destination made for this move (age post-quantum, hybrid
+//! ML-KEM-768 + X25519): a manifest
 //! (every file's path under the home folder, mode, size and SHA-256, and the settings to write) followed by the
 //! files' bytes in the manifest's order. The destination writes each file to a staging folder, checks its SHA-256
 //! against the manifest, and moves nothing into place unless every file matches. Over SSH that's encrypted twice; the
@@ -82,7 +83,7 @@ pub fn safe_rel(rel: &str) -> anyhow::Result<PathBuf> {
 
 /// Write the sealed stream: the manifest, then each file's bytes, read from under `home`.
 pub fn write_sealed(recipient: &str, home: &Path, manifest: &Manifest, out: impl Write) -> anyhow::Result<()> {
-    let r = age::x25519::Recipient::from_str(recipient).map_err(|e| anyhow::anyhow!("bad key {recipient}: {e}"))?;
+    let r = age::pq::Recipient::from_str(recipient).map_err(|e| anyhow::anyhow!("bad key {recipient}: {e}"))?;
     let enc = age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient))?;
     let mut w = enc.wrap_output(out)?;
     w.write_all(MAGIC)?;
@@ -105,7 +106,7 @@ pub fn write_sealed(recipient: &str, home: &Path, manifest: &Manifest, out: impl
 
 /// Read a sealed stream into `staging` (a new, empty folder), checking every file's size and SHA-256. The manifest,
 /// once every file matched.
-pub fn read_sealed(identity: &age::x25519::Identity, input: impl Read, staging: &Path) -> anyhow::Result<Manifest> {
+pub fn read_sealed(identity: &age::pq::Identity, input: impl Read, staging: &Path) -> anyhow::Result<Manifest> {
     use std::os::unix::fs::OpenOptionsExt;
     let dec = age::Decryptor::new(input)?;
     let mut r = dec.decrypt(std::iter::once(identity as &dyn age::Identity))?;
@@ -172,7 +173,7 @@ mod tests {
             files,
             settings: vec![Setting::File { path: ".config/fleetlayer/node.yaml".into(), text: "name: a\n".into() }],
         };
-        let id = age::x25519::Identity::generate();
+        let id = age::pq::Identity::generate();
         let mut sealed = vec![];
         write_sealed(&id.to_public().to_string(), src.path(), &manifest, &mut sealed).unwrap();
         assert!(!sealed.windows(14).any(|w| w == b"AGE-SECRET-KEY"), "the key never travels in the clear");
@@ -184,7 +185,7 @@ mod tests {
 
         // Another key can't open it, and a flipped byte is caught.
         let other = tempfile::tempdir().unwrap();
-        assert!(read_sealed(&age::x25519::Identity::generate(), sealed.as_slice(), other.path()).is_err());
+        assert!(read_sealed(&age::pq::Identity::generate(), sealed.as_slice(), other.path()).is_err());
         let mut bad = sealed.clone();
         let n = bad.len() - 100;
         bad[n] ^= 1;
@@ -200,7 +201,7 @@ mod tests {
         let mut e = entry(src.path(), &src.path().join("a")).unwrap();
         e.sha256 = "0".repeat(64);
         let m = Manifest { component: "x".into(), files: vec![e], settings: vec![] };
-        let id = age::x25519::Identity::generate();
+        let id = age::pq::Identity::generate();
         let mut sealed = vec![];
         write_sealed(&id.to_public().to_string(), src.path(), &m, &mut sealed).unwrap();
         let staging = tempfile::tempdir().unwrap();

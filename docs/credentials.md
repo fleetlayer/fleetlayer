@@ -226,6 +226,26 @@ ping does). With a signing secret set, a delivery without a valid signature is r
 sign their deliveries, and the endpoint checks whichever signature its sender uses. A leaked address can
 be replaced without changing anything else ([CI results to the agent that pushed](guides/ci-results.md)).
 
+## Post-quantum sealing
+
+Secrets delivered to a node (Claude and Codex tokens, cookies, 1Password items) are sealed with two layers: age's
+hybrid ML-KEM-768 + X25519 recipient inside, the node's long-pinned X25519 key outside. Someone who records the
+ciphertext today can't open it later with a quantum computer, and a post-quantum key someone swaps in can't weaken
+anything, since the outer layer still needs the node's own X25519 key.
+
+- **Each node proves its post-quantum key** before the first secret goes to it, with a probe carrying only a challenge.
+  A node that answers wrongly gets nothing, and its source's heartbeat says so.
+- **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts
+  as a changed key and is refused.
+- **Older nodes:** for six hours after a node first runs with post-quantum keys, it still seals to and opens from
+  nodes without them (a fleet upgrading together), failing the heartbeat for each one. After that it refuses.
+- **What came before stays as it was.** Copies sealed before this, with the X25519 layer alone, open if X25519 falls.
+  Rotate the long-lived secrets that crossed before (Claude setup tokens, Codex tokens, 1Password items, cookies).
+
+Not covered yet: the peer link between connected fleets and TLS key exchange (both planned next), and signatures
+(Ed25519 plane keys, node signatures, WebAuthn). After an elliptic-curve break, forged signatures could take over key
+pins, so post-quantum signatures are planned too.
+
 ## What's coming
 
 These are being designed or built now. Until each one ships, treat it as a plan, not a promise.
