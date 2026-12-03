@@ -1,0 +1,948 @@
+package ai.fleetlayer.mobile.core
+
+import kotlin.time.Instant
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** A time as the control plane writes it (RFC 3339, with or without fractions of a second). */
+fun parseTime(text: String?): Instant? {
+    // Read by hand: this runs for every session each time the list is sorted or drawn.
+    if (text == null || text.length < 20) return null
+    val year = digitsAt(text, 0, 4)
+    val month = digitsAt(text, 5, 2)
+    val day = digitsAt(text, 8, 2)
+    val hour = digitsAt(text, 11, 2)
+    val minute = digitsAt(text, 14, 2)
+    val second = digitsAt(text, 17, 2)
+    if (text[4] != '-' || text[7] != '-' || text[10] != 'T' || text[13] != ':' || text[16] != ':') return null
+    if (year < 0 || month !in 1..12 || day < 1 || day > daysIn(year, month) || hour !in 0..23 || minute !in 0..59 ||
+        second !in 0..59
+    ) {
+        return null
+    }
+    var i = 19
+    var nanos = 0
+    if (text[i] == '.') {
+        val start = ++i
+        while (i < text.length && text[i] in '0'..'9') {
+            if (i - start < 9) nanos = nanos * 10 + (text[i] - '0')
+            i++
+        }
+        if (i == start) return null
+        repeat(9 - minOf(i - start, 9)) { nanos *= 10 }
+    }
+    if (i >= text.length) return null
+    val offset: Int
+    if (text[i] == 'Z') {
+        if (i + 1 != text.length) return null
+        offset = 0
+    } else {
+        val sign = when (text[i]) {
+            '+' -> 1
+            '-' -> -1
+            else -> return null
+        }
+        val hours = if (i + 3 <= text.length) digitsAt(text, i + 1, 2) else -1
+        i += 3
+        if (i < text.length && text[i] == ':') i++
+        val minutes = if (i + 2 == text.length) digitsAt(text, i, 2) else -1
+        if (hours !in 0..23 || minutes !in 0..59) return null
+        offset = sign * (hours * 3600 + minutes * 60)
+    }
+    val seconds = daysSinceEpoch(year, month, day) * 86_400L + hour * 3600 + minute * 60 + second - offset
+    return Instant.fromEpochSeconds(seconds, nanos)
+}
+
+/** The number in `count` ASCII digits at `at`, or -1. */
+private fun digitsAt(text: String, at: Int, count: Int): Int {
+    var n = 0
+    for (k in at until at + count) {
+        val c = text[k]
+        if (c !in '0'..'9') return -1
+        n = n * 10 + (c - '0')
+    }
+    return n
+}
+
+private fun daysIn(year: Int, month: Int): Int = when (month) {
+    2 -> if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) 29 else 28
+    4, 6, 9, 11 -> 30
+    else -> 31
+}
+
+/** Days from 1970-01-01 to a date of the proleptic Gregorian calendar. */
+private fun daysSinceEpoch(year: Int, month: Int, day: Int): Long {
+    val y = (if (month <= 2) year - 1 else year).toLong()
+    val era = (if (y >= 0) y else y - 399) / 400
+    val yearOfEra = y - era * 400
+    val dayOfYear = (153 * (month + if (month > 2) -3 else 9) + 2) / 5 + day - 1
+    val dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+    return era * 146_097 + dayOfEra - 719_468
+}
+
+/** An integer as typed: ASCII digits, after an optional sign. */
+internal fun parseInteger(text: String): Long? {
+    if (text.isEmpty()) return null
+    val start = if (text[0] == '+' || text[0] == '-') 1 else 0
+    if (start == text.length || (start until text.length).any { text[it] !in '0'..'9' }) return null
+    return text.toLongOrNull()
+}
+
+/** The first `count` characters a reader sees. */
+internal fun String.prefixCharacters(count: Int): String {
+    var end = 0
+    repeat(count) { if (end < length) end = clusterEnd(end) }
+    return substring(0, end)
+}
+
+/** An agent's status, as its session manager reports it. */
+@Serializable(with = Status.Serializer::class)
+enum class Status(val raw: String) {
+    IDLE("idle"), DONE("done"), WORKING("working"), BLOCKED("blocked"), UNKNOWN("unknown");
+
+    companion object {
+        /** A word this version doesn't know is `UNKNOWN`. */
+        fun fromJson(json: JsonElement): Status = json.asString().let { raw -> entries.firstOrNull { it.raw == raw } ?: UNKNOWN }
+    }
+
+    object Serializer : JsonShapeSerializer<Status>("ai.fleetlayer.mobile.core.Status", { Status.fromJson(it) }, { JsonPrimitive(it.raw) })
+}
+
+/** What this person has marked on a session, as the control plane works it out. */
+@Serializable(with = SessionMark.Serializer::class)
+data class SessionMark(val unread: Boolean = false, val muted: Boolean = false) {
+    fun toJson(): JsonElement = jsonObjectOf("unread" to unread.json, "muted" to muted.json)
+
+    companion object {
+        /** Both must be there. */
+        fun fromJson(json: JsonElement): SessionMark {
+            val o = json.asObject()
+            return SessionMark(unread = o.required("unread") { it.asBoolean() }, muted = o.required("muted") { it.asBoolean() })
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<SessionMark>("ai.fleetlayer.mobile.core.SessionMark", { SessionMark.fromJson(it) }, { it.toJson() })
+}
+
+/** One session in `GET /v1/fleet`, as this person may see it. */
+data class Session(
+    val node: String,
+    val sessionId: String,
+    val title: String? = null,
+    val cwd: String? = null,
+    val harness: String? = null,
+    val tab: String? = null,
+    /** Its place in its session manager's own list, when the manager gives one. */
+    val order: Int? = null,
+    val status: Status = Status.UNKNOWN,
+    val statusChangedAt: String? = null,
+    val running: Boolean = true,
+    /** What it is waiting for the person to answer, when it's blocked on a prompt. */
+    val prompt: BlockedPrompt? = null,
+    /** The latest summary line, when the fleet makes them. */
+    val summary: String? = null,
+    val mark: SessionMark = SessionMark(),
+    /** What's typed ahead in it and not yet taken in, oldest first; null when its harness doesn't say. */
+    val queued: List<QueuedMessage>? = null,
+    /** What its node would carry out for it; null from a node that doesn't say yet (before 0.4.22). */
+    val capabilities: Capabilities? = null,
+    /** Its usage tier (1 pauses first), when the person gave it one. */
+    val usageTier: Int? = null,
+    /** Set while it's paused because usage ran low. */
+    val pausedForUsage: UsagePause? = null,
+) {
+    val hasPrompt: Boolean get() = prompt != null
+
+    val id: String get() = "$sessionId@$node"
+
+    /** The name a person knows it by: its tab, its title, or the start of its ID. */
+    val name: String get() = tab ?: title ?: sessionId.prefixCharacters(8)
+
+    /** How to address it: `<tab or ID>@<node>`. */
+    val address: String get() = "${tab ?: sessionId}@$node"
+
+    val changedAt: Instant? get() = parseTime(statusChangedAt)
+
+    data class UsagePause(
+        val since: String? = null,
+        /** When it's expected to carry on, when the control plane can tell. */
+        val until: String? = null,
+        val why: String? = null,
+    ) {
+        val resumes: Instant? get() = parseTime(until)
+
+        companion object {
+            fun fromJson(json: JsonElement): UsagePause {
+                val o = json.asObject()
+                return UsagePause(
+                    since = o.optional("since") { it.asString() },
+                    until = o.optional("until") { it.asString() },
+                    why = o.optional("why") { it.asString() },
+                )
+            }
+        }
+    }
+
+    // With no capabilities at all (an older node) each of these answers as the app always behaved.
+
+    /** Whether a message can be said to it from here. */
+    val takesMessages: Boolean get() = capabilities?.let { it.say != null } ?: true
+
+    /** Whether pictures can go with a message; null when its node doesn't say, and its version decides. */
+    val takesPictures: Boolean? get() = capabilities?.let { it.say?.pictures != null }
+
+    val canBeStopped: Boolean get() = capabilities?.let { it.interrupt == true } ?: true
+    val queueCanBeEdited: Boolean get() = capabilities?.let { it.queue?.edit == true } ?: true
+    val queueCanBeSentNow: Boolean get() = capabilities?.let { it.queue?.sendNow == true } ?: true
+
+    /** Whether its prompts can be answered from here, or only read. */
+    val promptsCanBeAnswered: Boolean get() = capabilities?.let { it.prompts?.answer != null } ?: true
+
+    /** Whether this prompt can be answered from here: its session answers prompts, and of this kind. */
+    fun canAnswer(prompt: BlockedPrompt): Boolean {
+        if (!promptsCanBeAnswered) return false
+        val only = capabilities?.prompts?.answer?.only
+        if (only.isNullOrEmpty()) return true
+        return prompt.kind.raw in only
+    }
+
+    val listsSubagents: Boolean get() = capabilities?.let { it.subagents == true } ?: true
+    val hasTranscript: Boolean get() = capabilities?.let { it.transcript == true } ?: true
+
+    /**
+     * Whether a message said while it works waits in its queue (drawn as waiting). One that takes it into its running
+     * turn at once ("steer") has it drawn as sent; a node that doesn't say queues.
+     */
+    val queuesWhileWorking: Boolean
+        get() = (capabilities?.say?.whileWorking ?: Capabilities.Say.WhileWorking.QUEUE) == Capabilities.Say.WhileWorking.QUEUE
+
+    /** The most pictures one message to it may carry. */
+    val mostPictures: Int get() = maxOf(1, capabilities?.say?.pictures?.max ?: SayImage.MOST)
+
+    /** The most bytes one picture may be, so that as many as it takes always fit in one message. */
+    val pictureBytes: Int
+        get() {
+            val pictures = capabilities?.say?.pictures
+            return maxOf(1, minOf(pictures?.maxBytes ?: SayImage.MAX_BYTES, (pictures?.totalBytes ?: SayImage.MAX_TOTAL) / mostPictures))
+        }
+
+    companion object {
+        fun fromJson(json: JsonElement): Session {
+            val c = json.asObject()
+            val node = c.required("node") { it.asString() }
+            val sessionId = c.required("sessionId") { it.asString() }
+            val title = c.optional("title") { it.asString() }
+            val cwd = c.optional("cwd") { it.asString() }
+            val mark = c.optional("mark") { SessionMark.fromJson(it) } ?: SessionMark()
+            val usageTier = lenient { c.optional("usageTier") { it.asInt() } }
+            val pausedForUsage = lenient { c.optional("pausedForUsage") { UsagePause.fromJson(it) } }
+            // A summary is a line of text, or an object holding one.
+            val summaryValue = c["summary"]
+            val summary = lenient { c.optional("summary") { it.asString() } }
+                ?: (summaryValue as? JsonObject)?.let { s ->
+                    listOf("text", "line", "summary").firstNotNullOfOrNull { key -> lenient { s.required(key) { it.asString() } } }
+                }
+            val ended = c["ended"].let { it != null && it !is JsonNull }
+            val m = c["meta"] as? JsonObject
+                ?: return Session(
+                    node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, summary = summary,
+                    mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage,
+                )
+            return Session(
+                node = node,
+                sessionId = sessionId,
+                title = title,
+                cwd = cwd,
+                harness = m.optional("harness") { it.asString() },
+                tab = m.optional("tab") { it.asString() },
+                order = m.optional("order") { it.asInt() },
+                status = m.optional("status") { Status.fromJson(it) } ?: Status.UNKNOWN,
+                statusChangedAt = m.optional("statusChangedAt") { it.asString() },
+                running = (m.optional("running") { it.asBoolean() } ?: true) && !ended,
+                prompt = lenient { m.optional("prompt") { BlockedPrompt.fromJson(it) } },
+                summary = summary,
+                mark = mark,
+                queued = lenient { m.optional("queued") { q -> q.asList { QueuedMessage.fromJson(it) } } },
+                capabilities = lenient { m.optional("capabilities") { Capabilities.fromJson(it) } },
+                usageTier = usageTier,
+                pausedForUsage = pausedForUsage,
+            )
+        }
+    }
+}
+
+/**
+ * What a session's node would carry out for it, by its harness, its session manager and the node's settings. A member
+ * that's missing, or false, isn't supported.
+ */
+data class Capabilities(
+    val say: Say? = null,
+    val queue: Queue? = null,
+    val interrupt: Boolean? = null,
+    val prompts: Prompts? = null,
+    val commands: Boolean? = null,
+    val subagents: Boolean? = null,
+    val transcript: Boolean? = null,
+) {
+    data class Say(val whileWorking: WhileWorking? = null, val multiline: Boolean? = null, val pictures: Pictures? = null) {
+        /** What happens to a message said while it works: it waits its turn, it's taken in at once, or it's refused. */
+        enum class WhileWorking(val raw: String) {
+            QUEUE("queue"), STEER("steer"), WAIT("wait");
+
+            companion object {
+                /** A word this version doesn't know is `WAIT`. */
+                fun fromJson(json: JsonElement): WhileWorking = json.asString().let { raw -> entries.firstOrNull { it.raw == raw } ?: WAIT }
+            }
+        }
+
+        data class Pictures(val max: Int? = null, val maxBytes: Int? = null, val totalBytes: Int? = null, val types: List<String>? = null) {
+            companion object {
+                fun fromJson(json: JsonElement): Pictures {
+                    val o = json.asObject()
+                    return Pictures(
+                        max = o.optional("max") { it.asInt() },
+                        maxBytes = o.optional("maxBytes") { it.asInt() },
+                        totalBytes = o.optional("totalBytes") { it.asInt() },
+                        types = o.optional("types") { t -> t.asList { it.asString() } },
+                    )
+                }
+            }
+        }
+
+        companion object {
+            fun fromJson(json: JsonElement): Say {
+                val o = json.asObject()
+                return Say(
+                    whileWorking = o.optional("whileWorking") { WhileWorking.fromJson(it) },
+                    multiline = o.optional("multiline") { it.asBoolean() },
+                    pictures = o.optional("pictures") { Pictures.fromJson(it) },
+                )
+            }
+        }
+    }
+
+    data class Queue(val edit: Boolean? = null, val sendNow: Boolean? = null) {
+        companion object {
+            fun fromJson(json: JsonElement): Queue {
+                val o = json.asObject()
+                return Queue(edit = o.optional("edit") { it.asBoolean() }, sendNow = o.optional("sendNow") { it.asBoolean() })
+            }
+        }
+    }
+
+    data class Prompts(
+        val kinds: List<String>? = null,
+        /** Missing: its prompts are shown, and answered in its terminal. */
+        val answer: Answer? = null,
+    ) {
+        data class Answer(
+            val multiSelect: Boolean? = null,
+            val multiQuestion: Boolean? = null,
+            val other: Boolean? = null,
+            /** The only kinds that can be answered from elsewhere; missing or empty, every kind it shows. */
+            val only: List<String>? = null,
+        ) {
+            companion object {
+                fun fromJson(json: JsonElement): Answer {
+                    val o = json.asObject()
+                    return Answer(
+                        multiSelect = o.optional("multiSelect") { it.asBoolean() },
+                        multiQuestion = o.optional("multiQuestion") { it.asBoolean() },
+                        other = o.optional("other") { it.asBoolean() },
+                        only = o.optional("only") { k -> k.asList { it.asString() } },
+                    )
+                }
+            }
+        }
+
+        companion object {
+            fun fromJson(json: JsonElement): Prompts {
+                val o = json.asObject()
+                return Prompts(kinds = o.optional("kinds") { k -> k.asList { it.asString() } }, answer = o.optional("answer") { Answer.fromJson(it) })
+            }
+        }
+    }
+
+    companion object {
+        fun fromJson(json: JsonElement): Capabilities {
+            val o = json.asObject()
+            return Capabilities(
+                say = o.optional("say") { Say.fromJson(it) },
+                queue = o.optional("queue") { Queue.fromJson(it) },
+                interrupt = o.optional("interrupt") { it.asBoolean() },
+                prompts = o.optional("prompts") { Prompts.fromJson(it) },
+                commands = o.optional("commands") { it.asBoolean() },
+                subagents = o.optional("subagents") { it.asBoolean() },
+                transcript = o.optional("transcript") { it.asBoolean() },
+            )
+        }
+    }
+}
+
+/** A message waiting in a working session until the agent takes it in. */
+@Serializable(with = QueuedMessage.Serializer::class)
+data class QueuedMessage(
+    val text: String,
+    val at: String? = null,
+    /** `person:<handle>` when Fleetlayer typed it for someone; null when it was typed in the terminal. */
+    val from: String? = null,
+    /** The ID its sender gave it, when it was said through Fleetlayer (from 0.4.16). */
+    val messageId: String? = null,
+) {
+    fun toJson(): JsonElement = jsonObjectOf("text" to text.json, "at" to at.json, "from" to from.json, "messageId" to messageId.json)
+
+    companion object {
+        fun fromJson(json: JsonElement): QueuedMessage {
+            val o = json.asObject()
+            return QueuedMessage(
+                text = o.required("text") { it.asString() },
+                at = o.optional("at") { it.asString() },
+                from = o.optional("from") { it.asString() },
+                messageId = o.optional("messageId") { it.asString() },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<QueuedMessage>("ai.fleetlayer.mobile.core.QueuedMessage", { QueuedMessage.fromJson(it) }, { it.toJson() })
+}
+
+/** What a blocked session is waiting for: a question with options, a permission to run a tool, or a plan to approve. */
+data class BlockedPrompt(
+    val id: String,
+    val kind: Kind = Kind.OTHER,
+    val at: String? = null,
+    /** `hook` (the harness said so) or `screen` (read off the terminal: less sure). */
+    val source: String? = null,
+    val questions: List<Question> = emptyList(),
+    val tool: Tool? = null,
+    val plan: String? = null,
+    val options: List<Option> = emptyList(),
+) {
+    enum class Kind(val raw: String) {
+        QUESTION("question"), PERMISSION("permission"), PLAN("plan"), OTHER("other");
+
+        companion object {
+            /** A word this version doesn't know is `OTHER`. */
+            fun fromJson(json: JsonElement): Kind = json.asString().let { raw -> entries.firstOrNull { it.raw == raw } ?: OTHER }
+        }
+    }
+
+    data class Option(val n: Int, val label: String, val description: String? = null) {
+        val id: Int get() = n
+
+        companion object {
+            fun fromJson(json: JsonElement): Option {
+                val o = json.asObject()
+                return Option(
+                    n = o.required("n") { it.asInt() },
+                    label = o.required("label") { it.asString() },
+                    description = o.optional("description") { it.asString() },
+                )
+            }
+        }
+    }
+
+    data class Question(
+        val header: String? = null,
+        val question: String,
+        val multiSelect: Boolean? = null,
+        val options: List<Option>,
+        /** The option that takes free text, when there is one. */
+        val other: Int? = null,
+    ) {
+        companion object {
+            fun fromJson(json: JsonElement): Question {
+                val o = json.asObject()
+                return Question(
+                    header = o.optional("header") { it.asString() },
+                    question = o.required("question") { it.asString() },
+                    multiSelect = o.optional("multiSelect") { it.asBoolean() },
+                    options = o.required("options") { list -> list.asList { Option.fromJson(it) } },
+                    other = o.optional("other") { it.asInt() },
+                )
+            }
+        }
+    }
+
+    /** The tool call a permission prompt asks about: its name, and what of its input a person reads to decide. */
+    data class Tool(
+        val name: String,
+        /** What the call does, whatever its harness calls it. Null from a node that doesn't say yet. */
+        val kind: ToolKind? = null,
+        /** A shell command, whole, as the harness would run it. */
+        val command: String? = null,
+        /** The harness's own line about what the call is for. */
+        val description: String? = null,
+        /** The file a call reads or changes. */
+        val file: String? = null,
+        /** The page a call opens. */
+        val url: String? = null,
+        /** The MCP server's tool, when it is one. */
+        val mcp: MCPTool? = null,
+        /** The start of an input too long to send whole. */
+        val preview: String? = null,
+    ) {
+        /**
+         * What the call is, in a few words: "Bash command", "Shell command", "Change notes.md", "Read notes.md",
+         * "Open example.com", "fleetlayer: me", else the tool's name. By the node's kind when it gives one, else by the
+         * harness's name for the tool.
+         */
+        val title: String
+            get() {
+                val named = file?.let { f -> if (f.isEmpty()) null else f.split('/').lastOrNull { it.isNotEmpty() } ?: f }
+                if (name == "Bash" || (name.isEmpty() && kind == null && command != null)) return "Bash command"
+                when (kind) {
+                    ToolKind.SHELL -> return "Shell command"
+                    ToolKind.EDIT -> return named?.let { "Change $it" } ?: "File change"
+                    ToolKind.READ -> return named?.let { "Read $it" } ?: "Read a file"
+                    ToolKind.WEB -> {
+                        if (url.isNullOrEmpty()) return "Web search"
+                        return "Open ${urlHost(url) ?: url}"
+                    }
+                    ToolKind.SEARCH -> return "Search"
+                    ToolKind.AGENT -> return "Start a subagent"
+                    ToolKind.OTHER, null -> {}
+                }
+                if (mcp != null) return mcp.label
+                if (runsShell(name)) return "Shell command"
+                if (named != null) return "${if (name == "apply_patch") "Change" else name} $named"
+                if (name == "apply_patch") return "File change"
+                return name.ifEmpty { "Tool call" }
+            }
+
+        /** What it would run, change or open, to read before answering. */
+        val detail: String? get() = listOf(command, file, url, preview).firstOrNull { !it.isNullOrEmpty() }
+
+        companion object {
+            fun fromJson(json: JsonElement): Tool {
+                val c = json.asObject()
+                val name = c.optional("name") { it.asString() } ?: ""
+                fun said(key: String) = lenient { c.optional(key) { it.asString() } }
+                var command = said("command")
+                var description = said("description")
+                var file = said("file")
+                val url = said("url")
+                val kind = lenient { c.optional("kind") { ToolKind.fromJson(it) } }
+                val mcp = lenient { c.optional("mcp") { MCPTool.fromJson(it) } }
+                // What the node didn't say itself (a node before kinds), read from the harness's input.
+                val input = c["input"] as? JsonObject
+                    ?: return Tool(name, kind, command, description, file, url, mcp)
+                fun text(key: String) = lenient { input.optional(key) { it.asString() } }
+                command = command ?: text("command")
+                description = description ?: text("description")
+                file = file ?: text("file_path") ?: text("path")
+                return Tool(name, kind, command, description, file, url, mcp, preview = text("preview"))
+            }
+        }
+    }
+
+    companion object {
+        fun fromJson(json: JsonElement): BlockedPrompt {
+            val c = json.asObject()
+            return BlockedPrompt(
+                id = c.required("id") { it.asString() },
+                kind = c.optional("kind") { Kind.fromJson(it) } ?: Kind.OTHER,
+                at = c.optional("at") { it.asString() },
+                source = c.optional("source") { it.asString() },
+                questions = c.optional("questions") { list -> list.asList { Question.fromJson(it) } } ?: emptyList(),
+                tool = c.optional("tool") { Tool.fromJson(it) },
+                plan = c.optional("plan") { it.asString() },
+                options = c.optional("options") { list -> list.asList { Option.fromJson(it) } } ?: emptyList(),
+            )
+        }
+    }
+}
+
+/** The host of a URL (`https://example.com/docs` gives `example.com`), or null when it names none. */
+internal fun urlHost(url: String): String? {
+    val colon = url.indexOf(':')
+    val hasScheme = colon > 0 && url[0].let { it in 'a'..'z' || it in 'A'..'Z' } &&
+        (1 until colon).all { url[it].let { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '+' || c == '-' || c == '.' } }
+    val rest = if (hasScheme) url.substring(colon + 1) else url
+    if (!rest.startsWith("//")) return null
+    val authority = rest.substring(2).takeWhile { it != '/' && it != '?' && it != '#' }
+    val hostAndPort = authority.substringAfterLast('@')
+    val host = if (hostAndPort.startsWith("[")) {
+        val close = hostAndPort.indexOf(']')
+        if (close < 0) return null
+        hostAndPort.substring(1, close)
+    } else {
+        hostAndPort.substringBefore(':')
+    }
+    return host.ifEmpty { null }
+}
+
+/** One question's answer: an option's number, several for a multiple choice, or free text. */
+@Serializable(with = PromptAnswer.Serializer::class)
+data class PromptAnswer(val pick: Int? = null, val picks: List<Int>? = null, val text: String? = null) {
+    fun toJson(): JsonElement = jsonObjectOf("pick" to pick.json, "picks" to picks.jsonNumbers, "text" to text.json)
+
+    companion object {
+        fun fromJson(json: JsonElement): PromptAnswer {
+            val o = json.asObject()
+            return PromptAnswer(
+                pick = o.optional("pick") { it.asInt() },
+                picks = o.optional("picks") { p -> p.asList { it.asInt() } },
+                text = o.optional("text") { it.asString() },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<PromptAnswer>("ai.fleetlayer.mobile.core.PromptAnswer", { PromptAnswer.fromJson(it) }, { it.toJson() })
+}
+
+/** One machine's node in `GET /v1/fleet`. */
+@Serializable(with = Node.Serializer::class)
+data class Node(
+    val name: String,
+    val machine: String? = null,
+    val user: String? = null,
+    val version: String? = null,
+    val online: Boolean? = null,
+) {
+    val id: String get() = name
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
+    )
+
+    companion object {
+        fun fromJson(json: JsonElement): Node {
+            val o = json.asObject()
+            return Node(
+                name = o.required("name") { it.asString() },
+                machine = o.optional("machine") { it.asString() },
+                user = o.optional("user") { it.asString() },
+                version = o.optional("version") { it.asString() },
+                online = o.optional("online") { it.asBoolean() },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<Node>("ai.fleetlayer.mobile.core.Node", { Node.fromJson(it) }, { it.toJson() })
+}
+
+/** `GET /v1/fleet` for a device: what this person may read. */
+data class Fleet(
+    val nodes: List<Node> = emptyList(),
+    val sessions: List<Session> = emptyList(),
+    /** Names what this fleet shows; passed back as `unless` to wait for the next change. */
+    val etag: String? = null,
+    /** How the person likes it shown, the same on all their devices; null until they've saved one. */
+    val view: FleetView? = null,
+    val viewRev: Int? = null,
+) {
+    companion object {
+        fun fromJson(json: JsonElement): Fleet {
+            val o = json.asObject()
+            return Fleet(
+                nodes = o.required("nodes") { list -> list.asList { Node.fromJson(it) } },
+                sessions = o.required("sessions") { list -> list.asList { Session.fromJson(it) } },
+                etag = o.optional("etag") { it.asString() },
+                view = o.optional("view") { FleetView.fromJson(it) },
+                viewRev = o.optional("viewRev") { it.asInt() },
+            )
+        }
+    }
+}
+
+/**
+ * A small square beside a session's or a group's name: one or two characters, or an icon from the set every client
+ * has, on a colour.
+ */
+@Serializable(with = SessionIcon.Serializer::class)
+data class SessionIcon(val text: String? = null, val icon: String? = null, val colour: HexColour? = null) {
+    fun toJson(): JsonElement = jsonObjectOf("text" to text.json, "icon" to icon.json, "colour" to colour?.toJson())
+
+    companion object {
+        fun fromJson(json: JsonElement): SessionIcon {
+            val o = json.asObject()
+            return SessionIcon(
+                text = o.optional("text") { it.asString() },
+                icon = o.optional("icon") { it.asString() },
+                colour = o.optional("colour") { HexColour.fromJson(it) },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<SessionIcon>("ai.fleetlayer.mobile.core.SessionIcon", { SessionIcon.fromJson(it) }, { it.toJson() })
+}
+
+/** One of the person's own groups of sessions. */
+@Serializable(with = ViewGroup.Serializer::class)
+data class ViewGroup(
+    val id: String,
+    val label: String,
+    val icon: SessionIcon? = null,
+    /** Sessions by address (`<tab or ID>@<node>`), so a session keeps its group across restarts. */
+    val sessions: List<String> = emptyList(),
+) {
+    fun toJson(): JsonElement = jsonObjectOf("id" to id.json, "label" to label.json, "icon" to icon?.toJson(), "sessions" to sessions.json)
+
+    companion object {
+        /** Its sessions must be there, even when there are none. */
+        fun fromJson(json: JsonElement): ViewGroup {
+            val o = json.asObject()
+            return ViewGroup(
+                id = o.required("id") { it.asString() },
+                label = o.required("label") { it.asString() },
+                icon = o.optional("icon") { SessionIcon.fromJson(it) },
+                sessions = o.required("sessions") { s -> s.asList { it.asString() } },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<ViewGroup>("ai.fleetlayer.mobile.core.ViewGroup", { ViewGroup.fromJson(it) }, { it.toJson() })
+}
+
+/** How one person likes their fleet shown: an icon for a session, their own groups. Kept on the control plane. */
+@Serializable(with = FleetView.Serializer::class)
+data class FleetView(val icons: Map<String, SessionIcon> = emptyMap(), val groups: List<ViewGroup> = emptyList()) {
+    /** The view with a session put in a group (null: in none). It's in one group at most. */
+    fun moved(session: String, to: String?): FleetView {
+        val target = groups.indexOfFirst { it.id == to }
+        return copy(
+            groups = groups.mapIndexed { i, group ->
+                val others = group.sessions.filter { it != session }
+                group.copy(sessions = if (to != null && i == target) others + session else others)
+            },
+        )
+    }
+
+    /** The group a session is in. */
+    fun group(of: String): ViewGroup? = groups.firstOrNull { of in it.sessions }
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "icons" to JsonObject(icons.mapValues { it.value.toJson() }),
+        "groups" to JsonArray(groups.map { it.toJson() }),
+    )
+
+    companion object {
+        /** Icons or groups that don't read are none, and the rest of the view still reads. */
+        fun fromJson(json: JsonElement): FleetView {
+            val o = json.asObject()
+            return FleetView(
+                icons = lenient { o.optional("icons") { i -> i.asMap { SessionIcon.fromJson(it) } } } ?: emptyMap(),
+                groups = lenient { o.optional("groups") { g -> g.asList { ViewGroup.fromJson(it) } } } ?: emptyList(),
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<FleetView>("ai.fleetlayer.mobile.core.FleetView", { FleetView.fromJson(it) }, { it.toJson() })
+}
+
+/** A timeline item's ID: `<byte offset of its record>.<its place in the record>`. Items sort by it. */
+@Serializable(with = ItemID.Serializer::class)
+data class ItemID(val offset: Long, val index: Int) : Comparable<ItemID> {
+    override fun compareTo(other: ItemID): Int =
+        if (offset != other.offset) offset.compareTo(other.offset) else index.compareTo(other.index)
+
+    override fun toString(): String = "$offset.$index"
+
+    fun toJson(): JsonElement = JsonPrimitive(toString())
+
+    companion object {
+        /** From `<offset>.<index>`; null for anything else. */
+        fun parse(text: String): ItemID? {
+            val parts = text.split('.')
+            if (parts.size != 2) return null
+            val offset = parseInteger(parts[0])?.takeIf { it >= 0 } ?: return null
+            val index = parseInteger(parts[1])?.takeIf { it in 0..Int.MAX_VALUE } ?: return null
+            return ItemID(offset, index.toInt())
+        }
+
+        fun fromJson(json: JsonElement): ItemID = json.asString().let { parse(it) ?: notShaped("not an item ID: $it") }
+    }
+
+    object Serializer : JsonShapeSerializer<ItemID>("ai.fleetlayer.mobile.core.ItemID", { ItemID.fromJson(it) }, { it.toJson() })
+}
+
+/** What a tool call does, as the node says it for every harness. */
+@Serializable(with = ToolKind.Serializer::class)
+enum class ToolKind(val raw: String) {
+    SHELL("shell"), EDIT("edit"), READ("read"), SEARCH("search"), WEB("web"), AGENT("agent"), OTHER("other");
+
+    companion object {
+        /** A word this version doesn't know is `OTHER`. */
+        fun fromJson(json: JsonElement): ToolKind = json.asString().let { raw -> entries.firstOrNull { it.raw == raw } ?: OTHER }
+    }
+
+    object Serializer : JsonShapeSerializer<ToolKind>("ai.fleetlayer.mobile.core.ToolKind", { ToolKind.fromJson(it) }, { JsonPrimitive(it.raw) })
+}
+
+/** A tool an MCP server offers. */
+@Serializable(with = MCPTool.Serializer::class)
+data class MCPTool(val server: String, val tool: String) {
+    val label: String get() = "$server: $tool"
+
+    fun toJson(): JsonElement = jsonObjectOf("server" to server.json, "tool" to tool.json)
+
+    companion object {
+        fun fromJson(json: JsonElement): MCPTool {
+            val o = json.asObject()
+            return MCPTool(server = o.required("server") { it.asString() }, tool = o.required("tool") { it.asString() })
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<MCPTool>("ai.fleetlayer.mobile.core.MCPTool", { MCPTool.fromJson(it) }, { it.toJson() })
+}
+
+/** One item of a session's timeline (`GET /v1/sessions/timeline`). */
+@Serializable(with = TimelineItem.Serializer::class)
+data class TimelineItem(
+    val id: ItemID,
+    val kind: Kind,
+    val at: String? = null,
+    val text: String? = null,
+    /** The text's whole length in bytes, when it was cut. */
+    val cut: Long? = null,
+    val from: String? = null,
+    val tool: Tool? = null,
+    val error: Boolean? = null,
+    val images: Int? = null,
+    val speaker: Speaker? = null,
+) {
+    enum class Kind(val raw: String) {
+        USER("user"), PEER("peer"), ASSISTANT("assistant"), THOUGHT("thought"), TOOL("tool"), RESULT("result"),
+        NOTICE("notice"), OTHER("other");
+
+        companion object {
+            /** A word this version doesn't know is `OTHER`. */
+            fun fromJson(json: JsonElement): Kind = json.asString().let { raw -> entries.firstOrNull { it.raw == raw } ?: OTHER }
+        }
+    }
+
+    data class Tool(
+        val id: String? = null,
+        val name: String? = null,
+        val summary: String? = null,
+        /** What the call does, whatever its harness calls it. Null from a node that doesn't say yet. */
+        val kind: ToolKind? = null,
+        val command: String? = null,
+        val file: String? = null,
+        val url: String? = null,
+        val mcp: MCPTool? = null,
+    ) {
+        /** The tool's name as a row shows it: "fleetlayer: me" for an MCP server's tool. */
+        val label: String? get() = mcp?.label ?: name
+
+        /** Whether it runs a shell command: by kind, or by the harness's name on a node that gives no kind. */
+        val isShell: Boolean get() = kind?.let { it == ToolKind.SHELL } ?: runsShell(name)
+
+        fun toJson(): JsonElement = jsonObjectOf(
+            "id" to id.json, "name" to name.json, "summary" to summary.json, "kind" to kind?.let { JsonPrimitive(it.raw) },
+            "command" to command.json, "file" to file.json, "url" to url.json, "mcp" to mcp?.toJson(),
+        )
+
+        companion object {
+            fun fromJson(json: JsonElement): Tool {
+                val o = json.asObject()
+                return Tool(
+                    id = o.optional("id") { it.asString() },
+                    name = o.optional("name") { it.asString() },
+                    summary = o.optional("summary") { it.asString() },
+                    kind = o.optional("kind") { ToolKind.fromJson(it) },
+                    command = o.optional("command") { it.asString() },
+                    file = o.optional("file") { it.asString() },
+                    url = o.optional("url") { it.asString() },
+                    mcp = o.optional("mcp") { MCPTool.fromJson(it) },
+                )
+            }
+        }
+    }
+
+    /** Who said a `user` item, when the control plane named them (a say on a node that isn't the person's own). */
+    data class Speaker(
+        val person: String? = null,
+        val name: String? = null,
+        val via: String? = null,
+        /** The line the control plane typed in front of their words: `From <name> (<where>):`. */
+        val line: String? = null,
+    ) {
+        fun toJson(): JsonElement = jsonObjectOf("person" to person.json, "name" to name.json, "via" to via.json, "line" to line.json)
+
+        companion object {
+            fun fromJson(json: JsonElement): Speaker {
+                val o = json.asObject()
+                return Speaker(
+                    person = o.optional("person") { it.asString() },
+                    name = o.optional("name") { it.asString() },
+                    via = o.optional("via") { it.asString() },
+                    line = o.optional("line") { it.asString() },
+                )
+            }
+        }
+    }
+
+    val date: Instant? get() = parseTime(at)
+
+    /**
+     * A person's words as a bubble shows them: without the line naming a speaker the control plane vouches for (their
+     * name goes over the bubble instead), and without what `spoken` leaves out. A "From …:" with no `speaker` was
+     * typed by someone, so it stays.
+     */
+    val said: String
+        get() {
+            var text = text ?: ""
+            val line = speaker?.line
+            if (!line.isNullOrEmpty() && text.startsWithCharacters(line)) {
+                text = text.substring(line.length)
+                if (text.startsWithCharacters(" ")) text = text.substring(1)
+            }
+            return spoken(text)
+        }
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "id" to id.toJson(), "kind" to JsonPrimitive(kind.raw), "at" to at.json, "text" to text.json,
+        "speaker" to speaker?.toJson(), "cut" to cut.json, "from" to from.json, "tool" to tool?.toJson(),
+        "error" to error.json, "images" to images.json,
+    )
+
+    companion object {
+        fun fromJson(json: JsonElement): TimelineItem {
+            val o = json.asObject()
+            return TimelineItem(
+                id = o.required("id") { ItemID.fromJson(it) },
+                kind = o.required("kind") { Kind.fromJson(it) },
+                at = o.optional("at") { it.asString() },
+                text = o.optional("text") { it.asString() },
+                cut = o.optional("cut") { it.asUnsigned() },
+                from = o.optional("from") { it.asString() },
+                tool = o.optional("tool") { Tool.fromJson(it) },
+                error = o.optional("error") { it.asBoolean() },
+                images = o.optional("images") { it.asInt() },
+                speaker = o.optional("speaker") { Speaker.fromJson(it) },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<TimelineItem>("ai.fleetlayer.mobile.core.TimelineItem", { TimelineItem.fromJson(it) }, { it.toJson() })
+}
+
+/** One answer of `GET /v1/sessions/timeline`. */
+data class TimelinePage(
+    val sessionId: String,
+    val epoch: String?,
+    val size: Long,
+    val offset: Long,
+    val next: Long,
+    val items: List<TimelineItem>,
+) {
+    companion object {
+        fun fromJson(json: JsonElement): TimelinePage {
+            val o = json.asObject()
+            return TimelinePage(
+                sessionId = o.required("sessionId") { it.asString() },
+                epoch = o.optional("epoch") { it.asString() },
+                size = o.required("size") { it.asUnsigned() },
+                offset = o.required("offset") { it.asUnsigned() },
+                next = o.required("next") { it.asUnsigned() },
+                items = o.required("items") { list -> list.asList { TimelineItem.fromJson(it) } },
+            )
+        }
+    }
+}
