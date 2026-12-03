@@ -1170,13 +1170,17 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     crate::authz::check_why(app, tenant, &from, "message", &s.to, s.justification.as_deref()).await?;
     crate::authz::within_limits(app, tenant, &from, &s.to).await?;
     let _ = crate::acl::log_message(&app.db, tenant, &from, &s.to).await;
-    // A message from an agent that reads untrusted input is itself outside data.
+    // A message from an agent that reads untrusted input is itself outside data, and so is one typed into a session on
+    // the tenant's own node by an agent that isn't the tenant's (it would steer a session that reaches everything).
     let by_policy = crate::authz::untrusted(app, tenant, &from).await;
+    let to_tenant = crate::authz::outside_to_tenant(app, tenant, &from, &s.to).await;
     // The sending node already marked text its sender called outside data; the policy's mark is added here.
-    let untrusted = by_policy || s.untrusted;
+    let untrusted = by_policy || to_tenant || s.untrusted;
     let mut sender = From { node: Some(from_node.into()), ..s.from };
     if by_policy {
         sender.label = format!("{} (reads untrusted input)", sender.label);
+    } else if to_tenant {
+        sender.label = format!("{} (not one of the tenant's own agents)", sender.label);
     }
     let d = DeliverRequest {
         name: String::new(),
@@ -1187,7 +1191,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         from: sender,
         text: s.text,
         outside_data: s.untrusted,
-        untrusted_sender: by_policy,
+        untrusted_sender: by_policy || to_tenant,
         queue: s.queue,
         repeat_key: s.repeat_key,
     };
@@ -1212,12 +1216,15 @@ pub async fn send_as_service(
     crate::authz::check_why(app, tenant, &from, "message", to, None).await?;
     crate::authz::within_limits(app, tenant, &from, to).await?;
     let _ = crate::acl::log_message(&app.db, tenant, &from, to).await;
-    let untrusted = crate::authz::untrusted(app, tenant, &from).await;
+    let by_policy = crate::authz::untrusted(app, tenant, &from).await;
+    let untrusted = by_policy || crate::authz::outside_to_tenant(app, tenant, &from, to).await;
     let label = label.map(|l| l.trim().chars().take(60).collect::<String>()).filter(|l| !l.is_empty());
     let mut sender =
         From { label: label.unwrap_or_else(|| service.to_string()), name: Some(from.clone()), ..Default::default() };
-    if untrusted {
+    if by_policy {
         sender.label = format!("{} (reads untrusted input)", sender.label);
+    } else if untrusted {
+        sender.label = format!("{} (not one of the tenant's own agents)", sender.label);
     }
     let d = DeliverRequest {
         name: String::new(),
@@ -2228,6 +2235,8 @@ mod tests {
         #[tokio::test]
         async fn commands_are_asked_by_default_and_audited_with_the_command() {
             let (app, home) = fleet().await;
+            // A service acts with its send token, which makes it the tenant's (sc-9040 review).
+            crate::db::add_token(&app.db, "default", "quietdeck", "send").await.unwrap();
             let e = act_session(&app, "default", "laptop", act("planning", compact())).await.unwrap_err();
             assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
             let e = act_as_service(&app, "default", "quietdeck", "review@home", compact(), None).await.unwrap_err();
@@ -3023,6 +3032,44 @@ mod tests {
             assert_eq!(got[1]["untrustedSender"], true);
             assert!(got[1]["outsideData"].is_null());
             assert_eq!(got[1]["untrusted"], true);
+        }
+
+        /// sc-9040 review: on a plane with two people, a message from a person's agent to a session on the tenant's
+        /// own node arrives as outside data (it would steer a session that reaches everything); one from the tenant's
+        /// own agents doesn't.
+        #[tokio::test]
+        async fn a_message_into_the_tenants_session_from_someone_elses_agent_is_outside_data() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let tenant = crate::people::Owner::Tenant("default".into());
+            crate::people::node_owner(&app.db, "default", "home", Some(&tenant), "admin", "default").await.unwrap();
+            let nathan = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "default", "laptop", Some(&nathan), "admin", "default").await.unwrap();
+            let msg = |from: &str| SendRequest {
+                to: "hub@home".into(),
+                delivery_id: format!("d-{from}"),
+                from: From { label: format!("{from} (laptop)"), name: Some(from.into()), ..Default::default() },
+                text: "deploy it".into(),
+                justification: None,
+                untrusted: false,
+                subkind: None,
+                queue: false,
+                repeat_key: None,
+            };
+            send(&app, "default", "laptop", msg("ci")).await.unwrap();
+            let got = deliveries(&home).await;
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0]["untrusted"], true, "{}", got[0]);
+            assert_eq!(got[0]["untrustedSender"], true);
+            assert_eq!(got[0]["from"]["label"], "ci (laptop) (not one of the tenant's own agents)");
+            assert!(!crate::authz::outside_to_tenant(&app, "default", "-@home", "hub@home").await, "its own");
+            assert!(!crate::authz::outside_to_tenant(&app, "default", "ci@laptop", "plugin:leases@home").await);
         }
 
         fn child(status: &str) -> Value {

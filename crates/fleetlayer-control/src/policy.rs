@@ -36,10 +36,11 @@ pub const PRIVATE_CHANNELS: &[&str] = &[PEOPLE_CHANNEL, SECURITY_CHANNEL];
 pub const DEFAULT_OWNER_PATHS: &[&str] = &["inbox", "mail", "quietdeck"];
 
 /// What an agent may do, by the built-in default, to what the tenant itself owns (its services' nodes: sign-in, pages,
-/// the Claude hub) when the agent isn't the tenant's own: look, say something, use a shared tool (`use_tool` to open it,
-/// `call` for each call) and run a shared command (`run`). Never start, attach to, steer, answer for or close its
-/// sessions, which would reach everything the tenant's own agents reach (sc-9040 review).
-pub const TENANT_SHARED_VERBS: &[&str] = &["read", "message", "use_tool", "call", "run"];
+/// the Claude hub) when the agent isn't the tenant's own, once the tenant has more than one person: look, open a shared
+/// tool (`use_tool`), and say something, delivered to a session as outside data ([`Compiled::outside_to_tenant`]).
+/// Each tool call (`call`) and each run of a shared command (`run`) there runs with the tenant's reach, so it takes a
+/// rule; so does starting, attaching to, steering, answering for or closing its sessions (sc-9040 review).
+pub const TENANT_SHARED_VERBS: &[&str] = &["read", "use_tool", "message"];
 
 /// What a subject may do.
 pub const VERBS: &[&str] = &[
@@ -418,11 +419,30 @@ pub struct Scope<'a> {
     /// Every session the request reaches was started by whoever asks, each by its own newest start: what
     /// `children` in `to` matches (`authz::child_fact`). Worked out only when a policy uses `children`.
     pub child: bool,
+    /// The tenant whose credentials the request came with (the asking node's, or a send token's), when known: a
+    /// service sending as itself (`service:<name>`) is a member only of its token's tenant, so another tenant's token
+    /// of the same name never counts as this tenant's service (sc-9040 review). None: decided by name alone (`acl`
+    /// offline, tests, decisions whose subject is never a service).
+    pub home: Option<&'a str>,
 }
 
 impl<'a> Scope<'a> {
     pub fn new(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant) -> Scope<'a> {
-        Scope { fleet, tenant, child: false }
+        Scope { fleet, tenant, child: false, home: None }
+    }
+
+    /// [`Scope::new`] for a request made with `home`'s credentials.
+    pub fn from_home(fleet: &'a Fleet, tenant: &'a crate::directory::Tenant, home: Option<&'a str>) -> Scope<'a> {
+        Scope { fleet, tenant, child: false, home }
+    }
+
+    /// Whether `name` is a member of this scope's tenant: [`crate::directory::Tenant::is_member`], except that a
+    /// service sending as itself is one only when its token's tenant (`home`) is this one.
+    pub fn member(&self, name: &str) -> bool {
+        if crate::directory::is_service_sender(name) && self.home.is_some_and(|h| h != self.tenant.id) {
+            return false;
+        }
+        self.tenant.is_member(self.fleet, name)
     }
 }
 
@@ -625,6 +645,17 @@ impl Compiled {
         }
         for (pattern, owner) in &file.owners {
             anyhow::ensure!(valid_pattern(pattern) && pattern != "*", "owners: {pattern:?} isn't a pattern");
+            // An agent names its own tab, so ownership of what's on a node goes by the node alone: `*@<node>` (its
+            // sessions, shell and plugins) or `-@<node>`, never a tab (`ci@*` would let any session called ci claim
+            // the owner). Tools, commands and bundles are their node's too.
+            if crate::directory::is_agent_side(pattern) {
+                let (before, _) = pattern.rsplit_once('@').unwrap_or_default();
+                anyhow::ensure!(
+                    before == "*" || before == "-",
+                    "owners: {pattern:?} names agents by their tab, which they choose: own a node's things with \
+                     \"*@<node>\""
+                );
+            }
             anyhow::ensure!(
                 valid_owner(owner),
                 "owners: {pattern}'s owner {owner:?} isn't person:<handle> or team:<name>"
@@ -889,14 +920,18 @@ impl Compiled {
         target_owner: &str,
     ) -> bool {
         let Some(s) = scope else { return true };
-        // Its owner is someone else's, not nobody: it reaches what that person reaches here, which is nothing.
-        if s.tenant.owned_by_outsider(s.fleet, who) {
+        // Its node's owner doesn't belong here (a person outside the tenant, another tenant or its team), or it's
+        // another tenant's node: not nobody's, someone else's, and that reaches nothing here.
+        if s.tenant.foreign(s.fleet, who) {
             return false;
         }
-        // A service sending as itself (`service:<name>`, a member of this tenant through its send token) counts as the
-        // tenant's own, like the tenant's nodes.
-        let service = who.starts_with("service:") && !who.contains('/') && s.tenant.services.iter().any(|x| x == who);
-        let one_person = s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1;
+        // A service sending as itself counts as the tenant's own, like the tenant's nodes, only when it's this
+        // tenant's (its send token's tenant); any other service reaches nothing here.
+        let service = crate::directory::is_service_sender(who);
+        if service && !s.member(who) {
+            return false;
+        }
+        let one_person = Compiled::one_person(s);
         if who_owner == "tenant" || service || target_owner.is_empty() || who_owner == target_owner {
             return true;
         }
@@ -917,6 +952,41 @@ impl Compiled {
         false
     }
 
+    /// Whether the scope's tenant has at most one person who signs in (people added with `person add` don't count).
+    fn one_person(s: Scope) -> bool {
+        s.tenant.people.values().filter(|p| p.role != crate::people::AUTOMATION).count() <= 1
+    }
+
+    /// Whether a message from `who` to the session `target` is delivered as outside data because the session is on a
+    /// node the tenant owns and `who` isn't the tenant's own (its node, or its service): text typed into a session that
+    /// reaches everything (sc-9040 review). Only once the tenant has more than one person; never for plugins, tools or
+    /// a node's shell, and never without a scope.
+    pub fn outside_to_tenant(&self, scope: Option<Scope>, who: &str, target: &str) -> bool {
+        let Some(s) = scope else { return false };
+        let Some((name, _)) = target.rsplit_once('@') else { return false };
+        if name.is_empty() || name == "-" || name.contains(':') || Compiled::one_person(s) {
+            return false;
+        }
+        let own = self.owner_of(scope, who) == "tenant" || (crate::directory::is_service_sender(who) && s.member(who));
+        !own && self.owner_of(scope, target) == "tenant"
+    }
+
+    /// The `owners:` pattern that gives the space a person with `handle` would own by its name (`page:<handle>/…`,
+    /// `app:<handle>/…`) to someone else, with that owner: such a handle collides with a shared space, so invites and
+    /// new people refuse it (`owners:` still wins over the name wherever it reaches).
+    pub fn space_claimed(&self, handle: &str) -> Option<(String, String)> {
+        let me = format!("person:{handle}");
+        // A pattern that names the space (`page:<handle>/*`, or one page of it, when the rest would read as the
+        // person's); a catch-all (`page:*`) names no space and leaves every handle free.
+        let over = |p: &str| ["page", "app"].iter().any(|k| p.starts_with(&format!("{k}:{handle}/")));
+        self.file
+            .owners
+            .iter()
+            .filter(|(p, o)| over(p) && **o != me)
+            .max_by_key(|(p, _)| p.len())
+            .map(|(p, o)| (p.clone(), o.clone()))
+    }
+
     /// Whether an agent of a team's node is reaching something a member of that team owns: the built-in
     /// `default_team_message` lets it message them (a 'ci' session telling whoever pushed), never more.
     pub fn team_agent_to_member(scope: Option<Scope>, who_owner: &str, target_owner: &str) -> bool {
@@ -935,7 +1005,7 @@ impl Compiled {
         let principal = crate::directory::is_agent_side(name)
             || name.starts_with("person:")
             || (name.starts_with("service:") && !name.contains('/'));
-        principal && scope.is_some_and(|s| !s.tenant.is_member(s.fleet, name))
+        principal && scope.is_some_and(|s| !s.member(name))
     }
 
     /// Whether `name`, on `side`, matches one term; `other` is the request's other side (for `owner`).
@@ -1112,8 +1182,10 @@ impl Compiled {
     /// where it's `outside`), or a member agent that's also a member elsewhere under `agents_elsewhere: deny`.
     pub fn refused_up_front(&self, scope: Scope, who: &str, target: &str) -> Option<String> {
         let (t, f) = (scope.tenant, scope.fleet);
-        let member = t.is_member(f, who);
-        if !member && (who.starts_with("person:") || !crate::directory::is_agent_side(target)) {
+        let member = scope.member(who);
+        // A service is a member only of its token's tenant: anywhere else it's refused, even towards an agent.
+        let service = crate::directory::is_service_sender(who);
+        if !member && (who.starts_with("person:") || service || !crate::directory::is_agent_side(target)) {
             return Some(format!("{who} isn't a member of {}", t.slug));
         }
         if self.file.agents_elsewhere.as_deref() == Some("deny") {
@@ -2115,14 +2187,32 @@ owners:
         let ok = |who: &str, verb: &str, target: &str| p.decide_in(scope, who, verb, target, false).unwrap().allowed;
         for who in ["api@nmac", "-@bare"] {
             assert!(ok(who, "read", "hub@svc"), "{who}: read");
-            assert!(ok(who, "message", "hub@svc"), "{who}: message");
+            assert!(ok(who, "message", "hub@svc"), "{who}: message (delivered as outside data)");
+            assert!(p.outside_to_tenant(scope, who, "hub@svc"), "{who}");
             assert!(ok(who, "use_tool", "tool:browser@svc"), "{who}: use_tool");
-            assert!(ok(who, "call", "tool:browser@svc"), "{who}: call");
-            assert!(ok(who, "run", "command:deploy@svc"), "{who}: run");
+            // Each call and each run has the tenant's reach: a rule says who.
+            assert!(!ok(who, "call", "tool:browser@svc"), "{who}: call");
+            assert!(!ok(who, "run", "command:deploy@svc"), "{who}: run");
             for verb in ["start", "attach", "command", "close", "interrupt", "answer", "sync"] {
                 assert!(!ok(who, verb, "hub@svc"), "{who} may not {verb} the tenant's session");
             }
         }
+        // The tenant's own agents and services aren't outside data, and neither is a message to a plugin.
+        assert!(!p.outside_to_tenant(scope, "plugin:pages@svc", "hub@svc"));
+        assert!(!p.outside_to_tenant(scope, "service:deck", "hub@svc"));
+        assert!(!p.outside_to_tenant(scope, "api@nmac", "plugin:leases@svc"));
+        assert!(!p.outside_to_tenant(scope, "api@nmac", "web@nmac"));
+        // A rule opens a command or a tool.
+        let runs = Compiled::parse(
+            "version: 2\ndefault: allow\nallow:\n  - { who: \"*@nmac\", can: [run, call], to: [\"command:deploy@svc\", \"tool:browser@svc\"] }\n",
+        )
+        .unwrap();
+        assert!(runs.decide_in(scope, "api@nmac", "run", "command:deploy@svc", false).unwrap().allowed);
+        assert!(runs.decide_in(scope, "api@nmac", "call", "tool:browser@svc", false).unwrap().allowed);
+        assert!(!runs.decide_in(scope, "api@dmac", "run", "command:deploy@svc", false).unwrap().allowed);
+        // The tenant's own syncs out to people's nodes (the Claude hub, a secrets source) are its own reach.
+        assert!(ok("plugin:claude-auth-manager@svc", "sync", "sync:claude-auth-manager/main@nmac"));
+        assert!(ok("-@svc", "sync", "sync:secrets/main@dmac"));
         // The tenant's own agents and its services: everything.
         assert!(ok("plugin:pages@svc", "attach", "hub@svc"));
         assert!(ok("service:deck", "attach", "hub@svc"));
@@ -2139,9 +2229,131 @@ owners:
         // One person: as before.
         let (fleet, tenant) = company(&["nathan"]);
         let scope = Some(Scope::new(&fleet, &tenant));
-        for verb in ["start", "attach", "command", "close"] {
+        for verb in ["start", "attach", "command", "close", "run", "call"] {
             assert!(p.decide_in(scope, "api@nmac", verb, "hub@svc", false).unwrap().allowed, "{verb}");
         }
+        assert!(!p.outside_to_tenant(scope, "api@nmac", "hub@svc"));
+    }
+
+    /// Two tenants, each with a company plane's people: `co` (Nathan and David) and `other`.
+    fn two_tenants(co_people: &[&str]) -> Fleet {
+        use crate::people::Owner;
+        let (mut fleet, co) = company(co_people);
+        let mut other = crate::directory::Tenant { id: "other".into(), slug: "other".into(), ..Default::default() };
+        other.agents.push("*".into());
+        other.teams.insert("ops".into(), None);
+        other.people.insert(
+            "olga".into(),
+            crate::directory::Person { id: "p_olga".into(), role: "member".into(), teams: vec!["ops".into()] },
+        );
+        other.handles.insert("p_olga".into(), "olga".into());
+        fleet.set_node_owner("other", "oteam", Some(Owner::Team { tenant: "other".into(), team: "ops".into() }));
+        fleet.set_node_owner("other", "osvc", Some(Owner::Tenant("other".into())));
+        fleet.set_node_owner("other", "obare", None);
+        fleet.tenants = vec![co, other];
+        fleet
+    }
+
+    /// sc-9040 review: a service is the tenant's only with that tenant's token. Another tenant's send token of the same
+    /// name is refused here, even towards an agent, and isn't this tenant's infrastructure.
+    #[test]
+    fn a_service_is_its_tokens_tenants_alone() {
+        let p = Compiled::parse(BUILTIN).unwrap();
+        let mut fleet = two_tenants(&["nathan", "david"]);
+        for t in &mut fleet.tenants {
+            t.services.push("service:deck".into());
+        }
+        let co = fleet.tenant("co").unwrap();
+        let ok = |home: &str, verb: &str, target: &str| {
+            p.decide_in(Some(Scope::from_home(&fleet, co, Some(home))), "service:deck", verb, target, false)
+                .unwrap()
+                .allowed
+        };
+        assert!(ok("co", "attach", "api@nmac"), "co's own deck");
+        assert!(ok("co", "attach", "hub@svc"));
+        for verb in ["attach", "message", "read"] {
+            assert!(!ok("other", verb, "api@nmac"), "other's deck may not {verb} co's session");
+            assert!(!ok("other", verb, "hub@svc"));
+        }
+        let d = p.decide_in(Some(Scope::from_home(&fleet, co, Some("other"))), "service:deck", "read", "x@nmac", false);
+        assert!(d.unwrap().because[0].contains("isn't a member of co"));
+        assert!(!p.outside_to_tenant(Some(Scope::from_home(&fleet, co, Some("co"))), "service:deck", "hub@svc"));
+        assert!(p.outside_to_tenant(Some(Scope::from_home(&fleet, co, Some("other"))), "service:deck", "hub@svc"));
+        // Deciders: a service is a member only of its token's tenant.
+        let ids = |home| {
+            fleet.deciders_from(Some(home), "service:deck", "api@nmac").iter().map(|t| t.id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("other"), ["other", "co"]);
+        assert_eq!(ids("co"), ["co"]);
+    }
+
+    /// sc-9040 review: in a tenant of one person (where nodes nobody owns reach everything), another tenant's team,
+    /// tenant and ownerless nodes reach nothing, even admitted: they're someone else's, never nobody's.
+    #[test]
+    fn another_tenants_nodes_reach_nothing_in_a_tenant_of_one() {
+        let p = Compiled::parse(BUILTIN).unwrap();
+        let fleet = two_tenants(&["nathan"]);
+        let co = fleet.tenant("co").unwrap();
+        let scope = Some(Scope::new(&fleet, co));
+        let ok = |who: &str, verb: &str, target: &str| p.decide_in(scope, who, verb, target, false).unwrap().allowed;
+        for who in ["ci@oteam", "-@osvc", "plugin:pages@osvc", "x@obare"] {
+            assert!(co.foreign(&fleet, who), "{who}");
+            for verb in ["read", "message", "attach", "start", "use_tool"] {
+                assert!(!ok(who, verb, "web@nmac"), "{who} may not {verb} Nathan's session");
+                assert!(!ok(who, verb, "hub@svc"), "{who} may not {verb} co's own");
+                assert!(!ok(who, verb, "y@bare"), "{who} may not {verb} what nobody owns");
+            }
+        }
+        // co's own ownerless node, and its people's, still do.
+        assert!(ok("-@bare", "attach", "web@nmac"));
+        assert!(ok("api@nmac", "attach", "hub@svc"));
+        // And in their own tenant they're the tenant's.
+        let other = fleet.tenant("other").unwrap();
+        let theirs = Some(Scope::new(&fleet, other));
+        assert!(p.decide_in(theirs, "-@osvc", "attach", "ci@oteam", false).unwrap().allowed);
+    }
+
+    /// sc-9040 review: `owners:` gives what's on a node by the node alone, since agents name their own tabs.
+    #[test]
+    fn owners_name_nodes_never_tabs() {
+        let bad = |pattern: &str| {
+            Compiled::parse(&format!("version: 2\ndefault: allow\nowners:\n  \"{pattern}\": team:eng\n"))
+                .err()
+                .map(|e| e.to_string())
+        };
+        for pattern in ["ci@*", "ci@build", "plugin:runner@*", "tool:browser@laptop"] {
+            assert!(bad(pattern).is_some_and(|e| e.contains("by their tab")), "{pattern}");
+        }
+        for pattern in ["*@build", "-@build", "*@build-*", "page:handbook/*", "service:inbox/x/*"] {
+            assert_eq!(bad(pattern), None, "{pattern}");
+        }
+        let p = Compiled::parse("version: 2\ndefault: allow\nowners:\n  \"*@build\": team:eng\n").unwrap();
+        let (fleet, tenant) = company(&["nathan", "david"]);
+        let scope = Some(Scope::new(&fleet, &tenant));
+        assert_eq!(p.owner_of(scope, "ci@build"), "team:eng");
+        assert_eq!(p.owner_of(scope, "tool:shell@build"), "team:eng");
+        assert_eq!(p.owner_of(scope, "ci@nmac"), "person:nathan", "a session called ci elsewhere claims nothing");
+    }
+
+    /// sc-9040 review: a handle that names a space `owners:` gives someone else collides with it; the name convention
+    /// yields to `owners:` wherever it reaches.
+    #[test]
+    fn a_handle_naming_someone_elses_space_collides() {
+        let p = Compiled::parse(
+            "version: 2\ndefault: allow\nowners:\n  \"page:handbook/*\": team:eng\n  \"app:tools/calc\": team:eng\n  \"page:sam/*\": person:sam\n  \"page:*\": team:eng\n",
+        )
+        .unwrap();
+        assert_eq!(p.space_claimed("handbook"), Some(("page:handbook/*".into(), "team:eng".into())));
+        assert_eq!(p.space_claimed("tools"), Some(("app:tools/calc".into(), "team:eng".into())));
+        assert_eq!(p.space_claimed("sam"), None, "their own space");
+        assert_eq!(p.space_claimed("dana"), None, "a catch-all names no space");
+        let (fleet, mut tenant) = company(&["nathan"]);
+        tenant.people.insert(
+            "handbook".into(),
+            crate::directory::Person { id: "p_hb".into(), role: "member".into(), teams: vec![] },
+        );
+        let scope = Some(Scope::new(&fleet, &tenant));
+        assert_eq!(p.owner_of(scope, "page:handbook/start"), "team:eng", "owners: wins over the name");
     }
 
     /// sc-9040 review: a service's path names an owner only when the service says it does (`owner_paths:`). The

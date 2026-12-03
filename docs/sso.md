@@ -82,7 +82,11 @@ Things in a tenant belong to a member or to a team of it:
   tenant whose service holds it.
 
 Owners and member agents are kept on the control plane (not secret). The policy file can say owners for patterns too
-(`owners:`, for spaces before an admin page does); the most specific pattern wins.
+(`owners:`, for spaces before an admin page does); the most specific pattern wins. An `owners:` pattern for what's on
+a node names the node only (`*@<node>`), never a tab, and a handle that names a space `owners:` gives someone else is
+refused. A node owned by another tenant, its team, or a person who isn't a member is someone else's here, never
+nobody's: its agents reach nothing in this tenant by default. A service (`service:<name>`) is a member only of the
+tenant whose send token it uses.
 
 - **A person sees their own and their teams'; sharing is explicit.** People's default is `own`: a person may do
   anything to what they own and read what their teams own, and nothing else until a rule shares it. A person's own

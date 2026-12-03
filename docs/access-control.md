@@ -172,15 +172,24 @@ until a rule allows it or the session is shared:
 |---|---|
 | a person | that person's nodes and things; things their teams own, to `read` and `message`; the tenant's and nobody's |
 | a team | that team's nodes and things; the tenant's and nobody's; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
-| the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with its send token) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the Claude hub, a secrets source) |
+| the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the Claude hub, a secrets source) |
 | nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's |
-| a person who isn't a member of this tenant | nothing here (unlike a node nobody owns), until a rule or a share allows it |
+| someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
+
+**A service is its token's tenant's alone.** `service:<name>` is a member only of the tenant whose send token it
+used. Another tenant's token of the same name is refused here, even towards an agent, and never counts as this
+tenant's infrastructure.
 
 **The tenant's things are shared, never taken over.** Once the tenant has more than one person who signs in, an agent
-that isn't the tenant's own may `read`, `message`, use the tools (`use_tool`, `call`) and run the shared commands
-(`run`) of the tenant's nodes, but never `start`, `attach`, `command`, `interrupt`, `answer`, `close` or `sync` there:
-a session on the tenant's node reaches everything, so driving one would reach everything too. Those stay for the
-tenant's own agents, its services, and a rule that names them.
+that isn't the tenant's own may `read` the tenant's nodes, open their tools (`use_tool`), and `message` their
+sessions, and each message arrives as outside data, its sender labelled "not one of the tenant's own agents". A
+session on the tenant's node reaches everything, so anything that drives one would too. That's why each tool call
+(`call`), each run of a shared command (`run`, which runs as the tenant node's user), and `start`, `attach`, `command`,
+`interrupt`, `answer`, `close` and `sync` stay with the tenant's own agents, its services, and a rule that names who
+may (`{who: "owned-by:team:eng", can: run, to: "command:deploy@build"}`). A rule rather than a per-tool or per-command
+setting in the node's config: what a node shares is the node's to say, but who may use it is the policy's, decided and
+audited in one place. The tenant's own nodes reaching out (the Claude hub's and a secrets source's syncs to people's
+nodes, the pages, sign-in and Slack plugins) are its own reach and unchanged.
 
 **Who owns what isn't a node's:**
 
@@ -191,7 +200,12 @@ tenant's own agents, its services, and a rule that names them.
   replaces the list (`[]` for none).
 - **A page or app space** named after one of the tenant's people (`page:sam/…`, `app:sam/…`) is that person's. Other
   spaces belong to nobody unless `owners:` says, and `owners:` always wins (`"page:sam/*": team:eng`). The control
-  plane knows which node hosts each space, but not who owns it: the tenant's pages node hosts everyone's spaces.
+  plane knows which node hosts each space, but not who owns it: the tenant's pages node hosts everyone's spaces. An
+  invite, a new person or a domain join can't take a handle that names a space `owners:` gives someone else
+  (`page:handbook/*` owned by a team refuses the handle `handbook`; a join takes `handbook-2`).
+- **What's on a node, by `owners:`**, goes by the node alone: `"*@<node>"` or `"-@<node>"` (its sessions, shell,
+  plugins, tools and commands). A pattern naming a tab (`ci@*`, `tool:browser@laptop`) is refused, since agents name
+  their own tabs and any session called `ci` could otherwise claim the owner.
 
 A message to a person (`person:<handle>`) always reaches them. So on a company's plane, enrol the machines that run
 shared services with `--owner tenant`, the machines that run shared agent sessions with `--owner team:<name>`, and each

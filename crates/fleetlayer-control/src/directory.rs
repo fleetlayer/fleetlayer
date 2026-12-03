@@ -35,6 +35,17 @@ pub struct Tenant {
     pub services: Vec<String>,
 }
 
+/// A node as one tenant sees it ([`Tenant::seen_node`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen<'f> {
+    /// No node of that name, or this tenant's own node with no owner.
+    Nobody,
+    /// This tenant's own node, or one whose owner belongs here, with its owner.
+    Owned(&'f Owner),
+    /// Another tenant's node, with its owner when it's the only node of that name (and it has one).
+    Elsewhere(Option<&'f Owner>),
+}
+
 /// The whole deployment's membership.
 #[derive(Debug, Clone, Default)]
 pub struct Fleet {
@@ -56,6 +67,11 @@ pub fn node_of(name: &str) -> Option<&str> {
 /// agents may connect to (`host:`, decided in the tenant of the egress plugin that asks).
 pub fn is_tenant_thing(name: &str) -> bool {
     ["service:", "page:", "app:", "person:", "host:"].iter().any(|k| name.starts_with(k))
+}
+
+/// A service sending as itself (`service:<name>`), not someone's data in one (`service:<name>/<owner>/…`).
+pub fn is_service_sender(name: &str) -> bool {
+    name.starts_with("service:") && !name.contains('/')
 }
 
 /// Agents, and what's on a node (tools, bundles, terminals): decided in the tenants of whoever's on either side.
@@ -94,7 +110,12 @@ impl Tenant {
             return self.services.iter().any(|s| s == name);
         }
         let Some(node) = node_of(name) else { return false };
-        let owner = self.owner_of_node(fleet, node);
+        let owner = match self.seen_node(fleet, node) {
+            Seen::Owned(o) | Seen::Elsewhere(Some(o)) => Some(o),
+            Seen::Nobody => None,
+            // Several other tenants' nodes have that name: which one it is can't be told, so it's no member.
+            Seen::Elsewhere(None) => return false,
+        };
         // A team's or tenant's node: its agents are its tenant's, without being admitted.
         if owner.and_then(|o| o.tenant()) == Some(self.id.as_str()) {
             return true;
@@ -123,30 +144,45 @@ impl Tenant {
         }
     }
 
-    /// Whether `name` is on a node a person owns who isn't a member here: unlike a node nobody owns, its agents reach
-    /// nothing here by the built-in default (sc-9040), though an explicit rule may still let them.
-    pub fn owned_by_outsider(&self, fleet: &Fleet, name: &str) -> bool {
+    /// Whether `name` is on a node whose owner doesn't belong here (a person who isn't a member, another tenant or one
+    /// of its teams), or on another tenant's node: unlike a node nobody owns, its agents reach nothing here by the
+    /// built-in default (sc-9040), though an explicit rule may still let them.
+    pub fn foreign(&self, fleet: &Fleet, name: &str) -> bool {
         let Some(node) = node_of(name) else { return false };
-        matches!(self.owner_of_node(fleet, node), Some(Owner::Person(p)) if !self.handles.contains_key(p))
+        match self.seen_node(fleet, node) {
+            Seen::Owned(o) => !self.belongs_here(o),
+            Seen::Elsewhere(_) => true,
+            Seen::Nobody => false,
+        }
     }
 
-    /// The owner of the node called `node`, as this tenant means it. Its own node of that name first (the tenant a
-    /// request is routed in names its own nodes); otherwise the only node of that name in the deployment (a node
-    /// enrolled in one tenant and owned by, or admitted into, another), or, when several tenants have one, the only
-    /// one whose owner belongs here. None when it has no owner, there's no such node, or which one is meant is unclear.
+    /// The owner of the node called `node`, when this tenant knows it as one of its own or as one its own member,
+    /// team or itself owns ([`Tenant::seen_node`]). None for a node nobody owns, and for another tenant's node.
     pub fn owner_of_node<'f>(&self, fleet: &'f Fleet, node: &str) -> Option<&'f Owner> {
+        match self.seen_node(fleet, node) {
+            Seen::Owned(o) => Some(o),
+            _ => None,
+        }
+    }
+
+    /// The node called `node`, as this tenant means it. Its own node of that name first (the tenant a request is routed
+    /// in names its own nodes); otherwise the only node of that name, in any tenant, whose owner belongs here (a node
+    /// enrolled in one tenant and owned by another, or by one of its people). Any other tenant's node of that name is
+    /// [`Seen::Elsewhere`]: never lent its owner, and never counted as nobody's.
+    pub fn seen_node<'f>(&self, fleet: &'f Fleet, node: &str) -> Seen<'f> {
         if let Some(o) = fleet.node_owners.get(&(self.id.clone(), node.to_string())) {
-            return o.as_ref();
+            return o.as_ref().map_or(Seen::Nobody, Seen::Owned);
         }
         let named: Vec<Option<&Owner>> =
             fleet.node_owners.iter().filter(|((_, n), _)| n == node).map(|(_, o)| o.as_ref()).collect();
-        if let [one] = named.as_slice() {
-            return *one;
+        if named.is_empty() {
+            return Seen::Nobody;
         }
-        let here: Vec<&Owner> = named.into_iter().flatten().filter(|o| self.belongs_here(o)).collect();
-        match here.as_slice() {
-            [one] => Some(*one),
-            _ => None,
+        let here: Vec<&Owner> = named.iter().flatten().copied().filter(|o| self.belongs_here(o)).collect();
+        match (here.as_slice(), named.as_slice()) {
+            ([one], _) => Seen::Owned(one),
+            (_, [one]) => Seen::Elsewhere(*one),
+            _ => Seen::Elsewhere(None),
         }
     }
 
@@ -253,7 +289,18 @@ impl Fleet {
     /// The tenants that decide `who` doing something to `target`: every tenant either side is a member of. Things that
     /// belong to a tenant (services, pages, apps) are decided by the caller's chosen tenant instead.
     pub fn deciders(&self, who: &str, target: &str) -> Vec<&Tenant> {
+        self.deciders_from(None, who, target)
+    }
+
+    /// [`Fleet::deciders`] for a request made with `home`'s credentials: a service sending as itself
+    /// (`service:<name>`) is a member only of its send token's tenant, whatever other tenant has a token of that name.
+    pub fn deciders_from(&self, home: Option<&str>, who: &str, target: &str) -> Vec<&Tenant> {
         let mut out = self.tenants_of(who);
+        if let Some(h) = home
+            && is_service_sender(who)
+        {
+            out.retain(|t| t.id == h);
+        }
         if is_agent_side(target) {
             for t in self.tenants_of(target) {
                 if !out.iter().any(|o| o.id == t.id) {
@@ -352,8 +399,12 @@ pub mod tests {
         assert_eq!(acme.node_owner(&f, "billing@laptop"), "person:a");
         assert_eq!(acme.node_owner(&f, "x@build-vm"), "team:engineering");
         assert_eq!(f.tenant("home").unwrap().node_owner(&f, "x@c-vm"), "", "C isn't in Home");
-        assert!(f.tenant("home").unwrap().owned_by_outsider(&f, "x@c-vm"), "and that's not the same as nobody's");
-        assert!(!acme.owned_by_outsider(&f, "x@c-vm"));
+        assert!(f.tenant("home").unwrap().foreign(&f, "x@c-vm"), "and that's not the same as nobody's");
+        assert!(!acme.foreign(&f, "x@c-vm"));
+        // Another tenant's team's node is foreign too, never nobody's (sc-9040 review).
+        assert!(f.tenant("home").unwrap().foreign(&f, "x@build-vm"));
+        assert!(!acme.foreign(&f, "x@build-vm"));
+        assert!(!acme.foreign(&f, "x@nowhere"), "a node nobody enrolled is nobody's");
     }
 
     /// Two tenants each with a node called `laptop`, owned by different people: each tenant sees its own node's owner,
@@ -372,10 +423,12 @@ pub mod tests {
         third.people.insert("b".into(), Person { id: "p_b".into(), role: "member".into(), teams: vec![] });
         third.handles.insert("p_b".into(), "b".into());
         assert_eq!(third.node_owner(&f, "x@laptop"), "person:b");
-        // Where neither owner belongs, which laptop is meant is unclear: nobody's.
+        // Where neither owner belongs: other tenants' nodes, whose owners are never lent.
         third.handles.clear();
         third.people.clear();
         assert_eq!(third.owner_of_node(&f, "laptop"), None);
+        assert!(third.foreign(&f, "x@laptop"), "another tenant's node, not nobody's");
+        assert!(!third.is_member(&f, "x@laptop"));
         // An ownerless node of the tenant's own isn't lent another tenant's owner.
         f.set_node_owner("default", "laptop", None);
         assert_eq!(f.tenant("home").unwrap().node_owner(&f, "x@laptop"), "");

@@ -60,6 +60,12 @@ Most releases need only the installer or a node's own update. These need more, o
   (`link/access_check`) only with `peek`. `acl test` now decides inside a tenant: the control plane's (people, teams,
   nodes' owners) when its database is there, else (or with `--offline`) one made up from each case, where the nodes a
   case names are its `owner`'s, so it catches what an agent can't reach.
+  Second review: on the tenant's nodes, other agents now get only `read`, `use_tool` and `message`, and their messages
+  to its sessions arrive as outside data; each `call` and `run` there takes a rule. A service is a member only of its
+  send token's tenant, so another tenant's token of the same name is refused. A node owned by another tenant or its
+  team, or enrolled in another tenant, reaches nothing here, even in a tenant of one person. `owners:` patterns for
+  what's on a node name the node (`*@<node>`), never a tab. An invite, a new person or a domain join can't take a
+  handle that names a space `owners:` gives someone else.
 
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no

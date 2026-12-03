@@ -55,7 +55,7 @@ pub async fn may_subscribe(
     let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
     let t = fleet.tenant(tenant).ok_or_else(refused)?;
     let p = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?.ok_or_else(refused)?;
-    let scope = crate::policy::Scope::new(&fleet, t);
+    let scope = crate::policy::Scope::from_home(&fleet, t, Some(tenant));
     let to = format!("channel:{channel}");
     let d = p.decide_in(Some(scope), target, "subscribe", &to, false).map_err(RpcError::internal)?;
     if d.allowed && p.people_refusal(&d, target, "subscribe", &to).is_none() { Ok(()) } else { Err(refused()) }

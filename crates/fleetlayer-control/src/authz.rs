@@ -296,7 +296,7 @@ pub async fn check_names(
     let reply = crate::acl::replying(&app.db, home, who, canonical).await.map_err(RpcError::internal)?;
     // Decided in every tenant that decides any of its names: one that knows the session only by an old tab still
     // decides (its default, its only lists), not just its deny rules.
-    let deciders = name_deciders(&fleet, who, names);
+    let deciders = name_deciders(&fleet, home, who, names);
     let child = child_if_used(app, &deciders, Some(home), who, names).await;
     deny_under_names(app, &fleet, home, who, verb, names, (reply, child)).await?;
     decide_in(app, &fleet, &deciders, Some(home), (who, verb, canonical), why, (reply, child), call).await
@@ -304,10 +304,10 @@ pub async fn check_names(
 
 /// The tenants that decide `who` doing something to a session that goes by `names`: those of its canonical name, then
 /// those of its other names (membership is recorded under a session's tab name).
-fn name_deciders(fleet: &Fleet, who: &str, names: &[String]) -> Vec<String> {
+fn name_deciders(fleet: &Fleet, home: &str, who: &str, names: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
     for n in names {
-        for t in fleet.deciders(who, n) {
+        for t in fleet.deciders_from(Some(home), who, n) {
             if !out.contains(&t.id) {
                 out.push(t.id.clone());
             }
@@ -337,10 +337,12 @@ async fn deny_under_names(
     (reply, child): (bool, bool),
 ) -> Result<(), RpcError> {
     let canonical = names.first().map(String::as_str).unwrap_or_default();
-    let deciders = name_deciders(fleet, who, names);
+    let deciders = name_deciders(fleet, home, who, names);
     for alias in names.iter().skip(1) {
         for tenant in &deciders {
-            let Some((say, _)) = say_in(app, fleet, tenant, (who, verb, alias), reply, child).await? else { continue };
+            let Some((say, _)) = say_in(app, fleet, tenant, Some(home), (who, verb, alias), reply, child).await? else {
+                continue;
+            };
             if !say.allowed && say.deny_rule {
                 let e = crate::audit::Entry {
                     decision: "denied".into(),
@@ -371,7 +373,7 @@ pub async fn check_other_names(app: &App, home: &str, who: &str, verb: &str, nam
     let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
     let canonical = names.first().map(String::as_str).unwrap_or_default();
     let reply = crate::acl::replying(&app.db, home, who, canonical).await.map_err(RpcError::internal)?;
-    let child = child_if_used(app, &name_deciders(&fleet, who, names), Some(home), who, names).await;
+    let child = child_if_used(app, &name_deciders(&fleet, home, who, names), Some(home), who, names).await;
     deny_under_names(app, &fleet, home, who, verb, names, (reply, child)).await
 }
 
@@ -383,7 +385,7 @@ pub async fn may_names(app: &App, home: &str, who: &str, verb: &str, names: &[St
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
     // The canonical name, decided in every tenant that decides any of its names (one that knows the session only by an
     // old tab still decides), as `check_names` does.
-    let deciders = name_deciders(&fleet, who, names);
+    let deciders = name_deciders(&fleet, home, who, names);
     if deciders.is_empty() {
         return false;
     }
@@ -391,8 +393,8 @@ pub async fn may_names(app: &App, home: &str, who: &str, verb: &str, names: &[St
     for id in &deciders {
         let Some(tenant) = fleet.tenant(id) else { return false };
         let allowed = match verb {
-            "message" => message_allowed_in(app, &fleet, tenant, who, canonical, (reply, child)).await,
-            _ => read_allowed_in(app, &fleet, tenant, who, canonical, child).await,
+            "message" => message_allowed_in(app, &fleet, tenant, home, who, canonical, (reply, child)).await,
+            _ => read_allowed_in(app, &fleet, tenant, home, who, canonical, child).await,
         };
         if !allowed {
             return false;
@@ -400,7 +402,7 @@ pub async fn may_names(app: &App, home: &str, who: &str, verb: &str, names: &[St
     }
     for alias in names.iter().skip(1) {
         for tenant in &deciders {
-            match say_in(app, &fleet, tenant, (who, verb, alias), reply, child).await {
+            match say_in(app, &fleet, tenant, Some(home), (who, verb, alias), reply, child).await {
                 Ok(Some((say, _))) if !say.allowed && say.deny_rule => return false,
                 Err(_) => return false,
                 _ => {}
@@ -492,7 +494,7 @@ pub async fn check_call(
     why: Option<&str>,
 ) -> Result<Outcome, RpcError> {
     let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
-    let deciders: Vec<String> = fleet.deciders(who, target).iter().map(|t| t.id.clone()).collect();
+    let deciders: Vec<String> = fleet.deciders_from(Some(home), who, target).iter().map(|t| t.id.clone()).collect();
     decide_in(app, &fleet, &deciders, Some(home), (who, verb, target), why, (false, false), Some(call)).await
 }
 
@@ -728,7 +730,7 @@ async fn decide_in(
     // Each tenant's say, from its rules alone.
     let mut says = vec![];
     for id in tenants {
-        let Some((say, would_deny)) = say_in(app, fleet, id, (who, verb, target), reply, child).await? else {
+        let Some((say, would_deny)) = say_in(app, fleet, id, home, (who, verb, target), reply, child).await? else {
             continue;
         };
         if say.allowed && !would_deny.is_empty() {
@@ -769,7 +771,7 @@ async fn decide_in(
     for s in &says {
         if no_reason.is_none()
             && let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant))
-            && p.needs_justification_in(Some(Scope { child, ..Scope::new(fleet, t) }), who, verb, target)
+            && p.needs_justification_in(Some(Scope { child, ..Scope::from_home(fleet, t, home) }), who, verb, target)
         {
             no_reason = match why {
                 None => Some("its access rules need a reason: give one with --why \"…\" (one line)".into()),
@@ -786,7 +788,7 @@ async fn decide_in(
         let forced = call.is_some_and(|c| c.always_ask);
         for s in &says {
             let Some(t) = fleet.tenant(&s.tenant) else { continue };
-            let scope = Scope { child, ..Scope::new(fleet, t) };
+            let scope = Scope { child, ..Scope::from_home(fleet, t, home) };
             let asked = s.policy.as_ref().and_then(|p| p.ask_for_in(Some(scope), who, verb, target));
             let hold = match (asked, forced) {
                 (Some(h), _) => h,
@@ -946,13 +948,14 @@ async fn say_in(
     app: &App,
     fleet: &Fleet,
     id: &str,
+    home: Option<&str>,
     (who, verb, target): (&str, &str, &str),
     reply: bool,
     child: bool,
 ) -> Result<Option<(Say, Vec<String>)>, RpcError> {
     let Some(tenant) = fleet.tenant(id) else { return Ok(None) };
     let policy = app.authz.policy(&app.db, id).await.map_err(RpcError::internal)?;
-    let scope = Scope { child, ..Scope::new(fleet, tenant) };
+    let scope = Scope { child, ..Scope::from_home(fleet, tenant, home) };
     let people_or_tenant_thing = who.starts_with("person:") || crate::directory::is_tenant_thing(target);
     let compiled = match policy {
         Some(p) => Some(p),
@@ -1034,14 +1037,14 @@ pub enum Dry {
 /// approval request, and no renewal of one.
 pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> Dry {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return Dry::Denied };
-    let tenants: Vec<String> = fleet.deciders(who, target).iter().map(|t| t.id.clone()).collect();
+    let tenants: Vec<String> = fleet.deciders_from(Some(home), who, target).iter().map(|t| t.id.clone()).collect();
     if tenants.is_empty() {
         return Dry::Denied;
     }
     let reply = crate::acl::replying(&app.db, home, who, target).await.unwrap_or(false);
     let mut says = vec![];
     for id in &tenants {
-        match say_in(app, &fleet, id, (who, verb, target), reply, false).await {
+        match say_in(app, &fleet, id, Some(home), (who, verb, target), reply, false).await {
             Ok(Some((say, _))) if say.allowed => says.push(say),
             Ok(None) => {}
             _ => return Dry::Denied,
@@ -1049,12 +1052,12 @@ pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> 
     }
     let why = says.iter().any(|s| {
         let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant)) else { return false };
-        p.needs_justification_in(Some(Scope::new(&fleet, t)), who, verb, target)
+        p.needs_justification_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target)
     });
     let mut until: Option<i64> = None;
     for s in &says {
         let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant)) else { continue };
-        if p.ask_for_in(Some(Scope::new(&fleet, t)), who, verb, target).is_none() {
+        if p.ask_for_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target).is_none() {
             continue;
         }
         if in_window(app, &s.tenant, p, who).await.unwrap_or(false) {
@@ -1111,10 +1114,15 @@ async fn audit(app: &App, tenant: &str, who: &str, verb: &str, target: &str, rul
 }
 
 /// The version 2 policies of every tenant `who` is a member of.
-async fn policies_of(app: &App, who: &str) -> anyhow::Result<Vec<Arc<Compiled>>> {
+async fn policies_of(app: &App, home: &str, who: &str) -> anyhow::Result<Vec<Arc<Compiled>>> {
     let fleet = app.authz.fleet(&app.db).await?;
     let mut out = vec![];
-    for t in fleet.tenants_of(who) {
+    // A service is a member only of its token's tenant (`home`), whatever other tenant has a token of its name.
+    let mut tenants = fleet.tenants_of(who);
+    if crate::directory::is_service_sender(who) {
+        tenants.retain(|t| t.id == home);
+    }
+    for t in tenants {
         if let Some(p) = app.authz.policy(&app.db, &t.id).await? {
             out.push(p);
         }
@@ -1126,7 +1134,7 @@ async fn policies_of(app: &App, who: &str) -> anyhow::Result<Vec<Arc<Compiled>>>
 /// when it does. `home` is where a refusal is published.
 pub async fn within_limits(app: &App, home: &str, who: &str, to: &str) -> Result<(), RpcError> {
     let (mut per_hour, mut distinct): (Option<u32>, Option<u32>) = (None, None);
-    for p in policies_of(app, who).await.map_err(RpcError::internal)? {
+    for p in policies_of(app, home, who).await.map_err(RpcError::internal)? {
         let (h, d) = p.limits_for(who);
         per_hour = h.map_or(per_hour, |h| Some(per_hour.map_or(h, |p| p.min(h))));
         distinct = d.map_or(distinct, |d| Some(distinct.map_or(d, |p| p.min(d))));
@@ -1187,9 +1195,9 @@ pub async fn within_limits(app: &App, home: &str, who: &str, to: &str) -> Result
 }
 
 /// The tightest start limits for `who` across its tenants: (per hour, per day).
-async fn start_limits(app: &App, who: &str) -> Result<(Option<u32>, Option<u32>), RpcError> {
+async fn start_limits(app: &App, home: &str, who: &str) -> Result<(Option<u32>, Option<u32>), RpcError> {
     let (mut per_hour, mut per_day): (Option<u32>, Option<u32>) = (None, None);
-    for p in policies_of(app, who).await.map_err(RpcError::internal)? {
+    for p in policies_of(app, home, who).await.map_err(RpcError::internal)? {
         let (h, d) = p.start_limits_for(who);
         per_hour = h.map_or(per_hour, |h| Some(per_hour.map_or(h, |p| p.min(h))));
         per_day = d.map_or(per_day, |d| Some(per_day.map_or(d, |p| p.min(d))));
@@ -1231,7 +1239,7 @@ async fn start_limit_refusal(
 /// Before a start is decided (and before an approval is asked for or spent): refuse it when `who` is at its start
 /// limits in `home` already.
 pub async fn start_limit_check(app: &App, home: &str, who: &str, target: &str) -> Result<(), RpcError> {
-    let limits = start_limits(app, who).await?;
+    let limits = start_limits(app, home, who).await?;
     if limits == (None, None) {
         return Ok(());
     }
@@ -1255,7 +1263,7 @@ pub async fn start_limit_check(app: &App, home: &str, who: &str, target: &str) -
 /// counted and added in one statement, so two at once can't both pass: answers its record's ID, for [`start_failed`]
 /// to take back when the node definitely didn't start it, or None when no limit applies.
 pub async fn reserve_start(app: &App, home: &str, who: &str, target: &str) -> Result<Option<i64>, RpcError> {
-    let limits = start_limits(app, who).await?;
+    let limits = start_limits(app, home, who).await?;
     let (per_hour, per_day) = limits;
     if per_hour.is_none() && per_day.is_none() {
         return Ok(None);
@@ -1295,9 +1303,27 @@ pub async fn start_failed(app: &App, record: Option<i64>) {
     }
 }
 
+/// Whether a message from `who` to the session `target` is delivered as outside data because the session is on a node
+/// its tenant owns and `who` isn't that tenant's own ([`Compiled::outside_to_tenant`]), in any tenant that decides it.
+/// Not knowing is treated as outside data.
+pub async fn outside_to_tenant(app: &App, home: &str, who: &str, target: &str) -> bool {
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return true };
+    for t in fleet.deciders_from(Some(home), who, target) {
+        let p = match app.authz.policy(&app.db, &t.id).await {
+            Ok(Some(p)) => p,
+            Ok(None) => builtin(),
+            Err(_) => return true,
+        };
+        if p.outside_to_tenant(Some(Scope::from_home(&fleet, t, Some(home))), who, target) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether messages from `who` are delivered as outside data: any of its tenants says so.
-pub async fn untrusted(app: &App, _home: &str, who: &str) -> bool {
-    match policies_of(app, who).await {
+pub async fn untrusted(app: &App, home: &str, who: &str) -> bool {
+    match policies_of(app, home, who).await {
         Ok(ps) => ps.iter().any(|p| p.untrusted(who)),
         // Not knowing is treated as untrusted: the message still arrives, marked as outside data.
         Err(_) => true,
@@ -1403,7 +1429,7 @@ pub async fn may_see_session(app: &App, home: &str, who: &str, target: &str, ses
 
 async fn may_see_with(app: &App, home: &str, who: &str, target: &str, session: Option<&[String]>) -> bool {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
-    let deciders = fleet.deciders(who, target);
+    let deciders = fleet.deciders_from(Some(home), who, target);
     if deciders.is_empty() {
         return false;
     }
@@ -1415,7 +1441,7 @@ async fn may_see_with(app: &App, home: &str, who: &str, target: &str, session: O
         None => child_of_target(app, &deciders, home, who, target).await,
     };
     for tenant in deciders {
-        let scope = Scope::new(&fleet, tenant);
+        let scope = Scope::from_home(&fleet, tenant, Some(home));
         let allowed = match app.authz.policy(&app.db, &tenant.id).await {
             Ok(Some(p)) => {
                 let scope = Scope { child, ..scope };
@@ -1440,11 +1466,12 @@ async fn message_allowed_in(
     app: &App,
     fleet: &Fleet,
     tenant: &Tenant,
+    home: &str,
     who: &str,
     target: &str,
     (reply, child): (bool, bool),
 ) -> bool {
-    let scope = Scope::new(fleet, tenant);
+    let scope = Scope::from_home(fleet, tenant, Some(home));
     match app.authz.policy(&app.db, &tenant.id).await {
         Ok(Some(p)) => {
             let scope = Scope { child, ..scope };
@@ -1463,13 +1490,13 @@ async fn message_allowed_in(
 /// that decides it must allow it.
 pub async fn may_read(app: &App, home: &str, who: &str, target: &str) -> bool {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
-    let deciders = fleet.deciders(who, target);
+    let deciders = fleet.deciders_from(Some(home), who, target);
     if deciders.is_empty() {
         return false;
     }
     let child = child_of_target(app, &deciders, home, who, target).await;
     for tenant in deciders {
-        if !read_allowed_in(app, &fleet, tenant, who, target, child).await {
+        if !read_allowed_in(app, &fleet, tenant, home, who, target, child).await {
             return false;
         }
     }
@@ -1477,8 +1504,16 @@ pub async fn may_read(app: &App, home: &str, who: &str, target: &str) -> bool {
 }
 
 /// [`may_read`] in one tenant.
-async fn read_allowed_in(app: &App, fleet: &Fleet, tenant: &Tenant, who: &str, target: &str, child: bool) -> bool {
-    let scope = Scope::new(fleet, tenant);
+async fn read_allowed_in(
+    app: &App,
+    fleet: &Fleet,
+    tenant: &Tenant,
+    home: &str,
+    who: &str,
+    target: &str,
+    child: bool,
+) -> bool {
+    let scope = Scope::from_home(fleet, tenant, Some(home));
     match app.authz.policy(&app.db, &tenant.id).await {
         Ok(Some(p)) => {
             let scope = Scope { child, ..scope };
@@ -2275,7 +2310,9 @@ mod tests {
     async fn an_off_role_reads_nothing_and_nobody_reads_it() {
         let (app, _) = example().await;
         people::agent_admit(&app.db, "default", "ops@web", "admin").await.unwrap();
-        let text = "version: 2\ndefault: allow\nroles:\n  admin: { who: \"*@laptop\", activation: window }\n";
+        // web is Acme's node: admitted here, it reaches nothing by the default (sc-9040 review), so a rule lets it read.
+        let text = "version: 2\ndefault: allow\nroles:\n  admin: { who: \"*@laptop\", activation: window }\n\
+                    allow:\n  - { who: ops@web, can: read, to: \"*@laptop\" }\n";
         store(&app.db, "default", text).await.unwrap();
         assert!(!may_read(&app, "default", "recipes@laptop", "ops@web").await, "the fleet view, summaries, readings");
         assert!(!may_see(&app, "default", "recipes@laptop", "ops@web").await);
@@ -2325,6 +2362,13 @@ mod tests {
         assert!(!d.allowed && d.reason.contains("isn't a member of acme"), "{d:?}");
         // Only about a tenant's own things.
         assert!(access_check(&app, "web", &ask("person:a", "read", "billing@laptop")).await.is_err());
+        // A send token of the same name in another tenant is never this tenant's service (sc-9040 review): Acme's
+        // `deck` reaches nothing in home, where home's own `deck` reaches A's session.
+        crate::db::add_token(&app.db, "default", "deck", "send").await.unwrap();
+        crate::db::add_token(&app.db, &acme, "deck", "send").await.unwrap();
+        let e = check(&app, &acme, "service:deck", "message", "recipes@laptop").await.unwrap_err();
+        assert!(e.message.contains("service:deck isn't a member"), "{}", e.message);
+        check(&app, "default", "service:deck", "message", "recipes@laptop").await.unwrap();
         // About a service, it may only look: its requests are its own to file.
         let e = access_check(&app, "web", &ask("service:deck", "read", "service:pages")).await.unwrap_err();
         assert!(e.message.contains("only with peek"), "{}", e.message);

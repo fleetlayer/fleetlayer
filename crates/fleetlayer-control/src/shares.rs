@@ -279,7 +279,7 @@ pub async fn only_by_default(app: &App, tenant: &str, who: &str, verb: &str, tar
     if !crate::windows::closed_roles(&app.db, tenant, &p, who).await.map_err(RpcError::internal)?.is_empty() {
         return Ok(false);
     }
-    let scope = Scope::new(&fleet, t);
+    let scope = Scope::from_home(&fleet, t, Some(tenant));
     let d = p.decide_in(Some(scope), who, verb, target, false).map_err(RpcError::internal)?;
     Ok(!d.allowed && d.unmatched && !p.needs_justification_in(Some(scope), who, verb, target))
 }

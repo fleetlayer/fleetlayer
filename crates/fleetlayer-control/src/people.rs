@@ -163,6 +163,7 @@ pub const AUTOMATION: &str = "automation";
 pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>, by: &str) -> anyhow::Result<String> {
     ensure_slug("handle", handle)?;
     anyhow::ensure!(!handle_taken(db, tenant, handle).await?, "the handle {handle} is taken here");
+    ensure_space_free(db, tenant, handle).await?;
     let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(handle);
     anyhow::ensure!(name.chars().count() <= 100, "a display name is 1 to 100 characters");
     let person = format!("p_{}", random_id(20));
@@ -186,6 +187,21 @@ pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>,
     log(db, tenant, by, "person.add", &format!("person:{handle}"), "never signs in: acted as only by a device token")
         .await?;
     Ok(person)
+}
+
+/// Refuse a handle that would take over a space the access policy's `owners:` gives someone else: a space named after
+/// a person is theirs (`page:<handle>/…`, `app:<handle>/…`) unless `owners:` says otherwise, and a new person called
+/// like a shared space would read its name as theirs wherever `owners:` doesn't reach (sc-9040 review).
+async fn ensure_space_free(db: &Db, tenant: &str, handle: &str) -> anyhow::Result<()> {
+    let Some((text, _)) = crate::authz::effective(db, tenant).await? else { return Ok(()) };
+    let Ok(p) = crate::policy::Compiled::parse(&text) else { return Ok(()) };
+    if let Some((pattern, owner)) = p.space_claimed(handle) {
+        anyhow::bail!(
+            "the handle {handle} is the name of a space the access policy gives {owner} ({pattern} in owners:): pick \
+             another handle, or change owners: first"
+        );
+    }
+    Ok(())
 }
 
 /// Whether a person may sign in (false for one added with [`person_add`]).
@@ -754,6 +770,7 @@ pub async fn invite(db: &Db, tenant: &str, i: NewInvite<'_>, by: &str) -> anyhow
     };
     if !recovering {
         anyhow::ensure!(!handle_taken(db, tenant, i.handle).await?, "the handle {} is taken here", i.handle);
+        ensure_space_free(db, tenant, i.handle).await?;
     }
     let code = format!("fli_{}", new_secret());
     let now = now_ms();
@@ -922,6 +939,16 @@ pub async fn invite_redeem(db: &Db, code: &str, who: Redeemer<'_>) -> anyhow::Re
         // Made below, in the same transaction as using the invite: a redeem cut off half-way leaves nobody behind.
         (Redeemer::New { .. }, None) => format!("p_{}", random_id(20)),
     };
+    // The policy may have given a space of this name to someone else since the invite was made.
+    let member_already = sqlx::query("SELECT 1 FROM members WHERE tenant = ? AND person = ? AND removed_at IS NULL")
+        .bind(&tenant)
+        .bind(&person)
+        .fetch_optional(db)
+        .await?
+        .is_some();
+    if !member_already {
+        ensure_space_free(db, &tenant, &handle).await?;
+    }
     let mut tx = db.begin().await?;
     if let (Redeemer::New { display_name }, None) = (&who, &for_person) {
         let name = display_name.trim();
@@ -1005,7 +1032,7 @@ pub async fn join(db: &Db, tenant: &str, display_name: &str, hint: &str, by: &st
             .fetch_optional(db)
             .await?
             .is_some();
-        if taken {
+        if taken || ensure_space_free(db, tenant, &handle).await.is_err() {
             continue;
         }
         let person = format!("p_{}", random_id(20));
@@ -1726,6 +1753,28 @@ mod tests {
         assert!(!agent_is_member(&db, &acme, "work@c-laptop").await.unwrap());
         assert!(agent_is_member(&db, &acme, "ci@build-vm").await.unwrap());
         assert_eq!(owner_of_node(&db, "default", "build-vm").await.unwrap(), Some(team));
+    }
+
+    /// A handle that names a space the policy's `owners:` gives someone else is refused for invites and new people,
+    /// and a domain join takes the next free handle (sc-9040 review).
+    #[tokio::test]
+    async fn a_handle_naming_a_shared_space_is_refused() {
+        let db = open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        let policy = "version: 2\ndefault: allow\nowners:\n  \"page:handbook/*\": team:eng\n";
+        crate::authz::store(&db, t, policy).await.unwrap();
+        let i = NewInvite { handle: "handbook", role: "member", teams: &[], person: None };
+        let e = invite(&db, t, i, "admin").await.unwrap_err().to_string();
+        assert!(e.contains("page:handbook/* in owners:"), "{e}");
+        assert!(person_add(&db, t, "handbook", None, "admin").await.is_err());
+        let joined = super::join(&db, t, "Handbook", "handbook", "signin:test").await.unwrap();
+        assert_eq!(joined.handle, "handbook-2");
+        // An invite made before the policy gave the space away can't be redeemed under it.
+        crate::authz::store(&db, t, "version: 2\ndefault: allow\n").await.unwrap();
+        let i = NewInvite { handle: "handbook", role: "member", teams: &[], person: None };
+        let code = invite(&db, t, i, "admin").await.unwrap();
+        crate::authz::store(&db, t, policy).await.unwrap();
+        assert!(invite_redeem(&db, &code, Redeemer::New { display_name: "H" }).await.is_err());
     }
 
     /// Node owners are kept by tenant and name (sc-9040 review): two tenants' nodes called `laptop` keep their own
