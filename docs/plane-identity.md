@@ -35,10 +35,25 @@ sudo -iu plane-signer fleetlayer-plane-signer init --recovery-out ~/recovery.jso
 
 `recovery.json` (readable only by that user) holds the recovery key and the self-revocation. Move both into your
 password manager, then shred the file (`shred -u ~/recovery.json`): the signer won't show them again. Don't put them
-anywhere an agent can read them. `init` refuses a `--recovery-out` that exists already or is a link, and a state
+anywhere an agent can read them: not in a vault whose token agents hold, and not in one copied into the agents'
+secrets store. With 1Password's CLI, signed in as yourself, one pipe does it without printing either:
+
+```sh
+sudo cat ~plane-signer/recovery.json | jq '{title: "fleetlayer-plane-recovery-key", category: "SECURE_NOTE",
+  fields: [{label: "recovery_key", type: "CONCEALED", value: (. | tojson)},
+           {label: "revocation", type: "CONCEALED", value: (.self_revocation | tojson)}]}' \
+  | op item create --vault Private > /dev/null
+``` `init` refuses a `--recovery-out` that exists already or is a link, and a state
 directory that's a link.
 
-Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as a plugin:
+Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as its only
+plugin. Run nothing else as that user: no sessions, session managers, shared commands, tools or shared folders. A node
+that holds a plugin granted `plane.sign` serves the control plane only the signer's requests (and a ping and its
+token's rotation) and refuses everything else, because anything run as that user could read the plane's key or
+confirm a join for a control plane someone has taken over. For the same reason that node ignores the control plane's
+`link/moved`: when the control plane moves, change `control.url` in the signer node's node.yaml by hand. A control
+plane someone has taken over can still rotate that node's token to one it knows (its one allowed change), which
+locks out the real plane until you enrol the node again: a nuisance, never access to the key.
 
 ```yaml
 plugins:
@@ -57,6 +72,10 @@ plane_signer: { node: plane, plugin: plane-signer, id: fp_… }
 The control plane takes only a card for that ID, and only one whose history extends the history it accepted before
 (kept in its database), so a card rolled back to older keys is refused, even after a restart.
 
+A proxy that routes by path must send `/.well-known/fleetlayer-plane` (and, for [connected
+fleets](connected-fleets.md), `/v1/peer`) to the control plane, not only `/.well-known/fleetlayer`: otherwise the card
+gets whatever the proxy serves there, such as a sign-in redirect.
+
 **Check:** `curl https://<control plane>/.well-known/fleetlayer-plane` answers with the card, and `/healthz` shows no
 plane problem. `sudo -iu plane-signer fleetlayer-plane-signer show` prints the ID and keys.
 
@@ -74,9 +93,11 @@ Rotation is only ever a command on the signer's machine: the control plane can't
 - **The control plane never holds the key.** It asks the signer for a freshly signed card every hour, checks it, and
   serves the newest. The signer builds the card from its own keys and history, so a control plane taken over can't
   make it say anything else.
-- **The signer signs only cards in this stage**, at most 30 an hour, and writes every signature and refusal to its own
-  log (`signer.log` in its state directory). Later stages add the proofs that join two planes and prove a link, each
-  bound to one peer and one link (the federation design).
+- **The signer signs only a few kinds of thing**, each rate limited, and writes every signature and refusal to its own
+  log (`signer.log` in its state directory): cards (30 an hour) and the join proofs of [connected
+  fleets](connected-fleets.md) (5 an hour). A join proof names the other plane, which the signer adds to its own list
+  of peers (`peers.json`), pending until a person confirms it with `fleetlayer-plane-signer confirm` as the signer's
+  user. Link proofs are signed only for confirmed planes, and the limits are kept on disk (`limits.json`).
 - **When the signer is unreachable**, the last card keeps being served until it expires. `/healthz` warns 12 hours
   before that and fails once it has, so whoever watches the plane hears in time.
 - **Moving.** The key moves with the signer's node (stop it, copy its state directory, start it elsewhere), and the

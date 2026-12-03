@@ -52,6 +52,11 @@ struct File {
     other_names: Vec<String>,
     usage: Option<UsageFile>,
     plane_signer: Option<PlaneSignerFile>,
+    peer_address: Option<String>,
+    #[serde(default)]
+    peer_private_addresses: bool,
+    #[serde(default)]
+    trusted_proxies: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,6 +125,13 @@ pub struct Settings {
     /// `plane_signer: {node, plugin, id}`: the node and plugin holding the plane's federation key, and the plane's ID
     /// (`crate::plane`).
     pub plane_signer: Option<(String, String, String)>,
+    /// `peer_address`: where other planes dial this one to join and link (`wss://<host>/v1/peer`, `crate::peers`).
+    pub peer_address: Option<String>,
+    /// `peer_private_addresses`: joining may dial a plane on loopback or a private network (off by default).
+    pub peer_private_addresses: bool,
+    /// `trusted_proxies`: the proxies (addresses or CIDR ranges) whose X-Forwarded-For names the client, for limits
+    /// per address. Without them, the connection's own address counts.
+    pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
 }
 
 fn home() -> PathBuf {
@@ -200,6 +212,22 @@ impl Settings {
                     Ok((p.node, p.plugin, p.id))
                 })
                 .transpose()?,
+            peer_address: f
+                .peer_address
+                .map(|a| {
+                    anyhow::ensure!(
+                        fleetlayer_plane::join::address_ok(&a),
+                        "peer_address: {a:?} must be wss:// (plain ws:// only to this machine)"
+                    );
+                    Ok(a)
+                })
+                .transpose()?,
+            peer_private_addresses: f.peer_private_addresses,
+            trusted_proxies: f
+                .trusted_proxies
+                .iter()
+                .map(|r| crate::node_tokens::parse_range(r).map_err(|e| anyhow::anyhow!("trusted_proxies: {r}: {e}")))
+                .collect::<anyhow::Result<_>>()?,
         })
     }
 }

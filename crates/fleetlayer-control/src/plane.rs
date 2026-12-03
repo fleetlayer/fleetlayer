@@ -92,6 +92,84 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
     Ok(())
 }
 
+/// The plane's own card, if it has a current one.
+pub fn own_card(now: i64) -> Option<(fleetlayer_plane::Signed, fleetlayer_plane::Card)> {
+    CARD.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|(_, c)| c.expires > now)
+}
+
+/// What joining and linking need from the plane's key, which only its signer holds: the plane's current card and
+/// proofs. The live one asks the signer through its node; tests stand in for it.
+#[async_trait::async_trait]
+pub trait PlaneKeys: Send + Sync {
+    fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String>;
+    /// One step of a join, run by the signer (which makes its own nonces): its answer.
+    async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String>;
+    /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending` or `confirmed`.
+    async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String>;
+}
+
+/// The plane's keys through its signer.
+pub struct Signer(pub Arc<App>);
+
+#[async_trait::async_trait]
+impl PlaneKeys for Signer {
+    fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String> {
+        if signer().is_none() {
+            return Err(
+                "this plane has no plane signer set up (plane_signer in control.yaml, docs/plane-identity.md)".into()
+            );
+        }
+        own_card(now).ok_or_else(|| "this plane has no current card: its signer hasn't answered".to_string())
+    }
+
+    async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String> {
+        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let link = self
+            .0
+            .links
+            .peer(crate::db::DEFAULT_TENANT, node)
+            .await
+            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        let req = l::PlaneJoin { plugin: plugin.clone(), step: serde_json::to_value(step).map_err(|e| e.to_string())? };
+        link.request_within(l::method::PLANE_JOIN, &req, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))
+    }
+
+    async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
+        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let link = self
+            .0
+            .links
+            .peer(crate::db::DEFAULT_TENANT, node)
+            .await
+            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        let v: Value = link
+            .request_within(l::method::PLANE_PEERS, &l::PlaneCard { plugin: plugin.clone() }, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+        Ok(v["peers"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        Some((
+                            p["peer"].as_str()?.to_string(),
+                            p["state"].as_str()?.to_string(),
+                            p["transcript"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
+/// Whether this plane has a signer set up.
+pub fn has_signer() -> bool {
+    signer().is_some()
+}
+
 /// Every hour, a fresh card; a failure is kept for `/healthz` and tried again in five minutes.
 pub async fn run(app: Arc<App>) {
     if signer().is_none() {

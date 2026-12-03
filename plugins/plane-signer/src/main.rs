@@ -10,9 +10,12 @@
 //!   made now, go into `<file>` (created 0600, never read again) for the person to move into their password manager.
 //! - `show`: the plane's ID and keys.
 //! - `rotate [--compromised]`: a new key, signed by the current one; with `--compromised` the old one ends at once.
+//! - `peers`: the planes this signer joined, each pending one with the code to read to the other admin.
+//! - `confirm <peer> <code>`: type the code the other plane's admin reads out. Only then does the signer sign link
+//!   proofs for that plane: a control plane can't confirm a peer, since it can't run this command as this user.
+//! - `forget <peer>`: drop a plane from the list.
 //! - no command: the plugin, under a node with the `plane.sign` grant.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,6 +32,14 @@ use tokio::sync::Mutex;
 
 /// The most cards signed in an hour; past it the signer refuses and says so.
 const CARDS_PER_HOUR: usize = 30;
+/// The most joins started in an hour (a `begin` or an `answer`), and the most answers.
+const JOINS_PER_HOUR: usize = 5;
+const ANSWERS_PER_HOUR: usize = 2;
+/// The most link proofs signed in an hour, for one peer and in all.
+const LINKS_PER_PEER_HOUR: usize = 12;
+const LINKS_PER_HOUR: usize = 60;
+/// How long a joined plane waits for its code to be typed here.
+const PENDING_SECS: i64 = 3600;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -59,6 +70,16 @@ enum Command {
         #[arg(long)]
         compromised: bool,
     },
+    /// The planes this signer joined, with each pending one's code.
+    Peers,
+    /// Type the code the other plane's admin reads out, confirming that plane.
+    Confirm {
+        peer: String,
+        #[arg(required = true, num_args = 1..)]
+        code: Vec<String>,
+    },
+    /// Drop a plane from this signer's list: it signs nothing more for it.
+    Forget { peer: String },
 }
 
 /// What the signer keeps: its keys' seeds and the plane's history. Never leaves this machine.
@@ -109,15 +130,35 @@ fn write_private(path: &Path, bytes: &[u8], new_only: bool) -> std::io::Result<(
         f.write_all(bytes)?;
         return f.sync_all();
     }
-    // A fresh temporary file every time, never one that's there already (a link someone left would be followed).
-    let tmp = path.with_extension("tmp");
-    if std::fs::symlink_metadata(&tmp).is_ok() {
-        std::fs::remove_file(&tmp)?;
-    }
+    // A fresh temporary file every time, with a name of its own (two writers never share one), never one that's there
+    // already (a link someone left would be followed).
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{n}", std::process::id()));
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
+}
+
+/// An exclusive lock on the signer's state (`lock` in its folder), held while it reads and writes its files: the
+/// plugin and the commands (`confirm`, `forget`, `rotate`) never interleave, so a confirmed or forgotten peer can't be
+/// written back by a stale copy. The lock file is never followed through a link.
+fn lock(dir: &Path) -> anyhow::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "linux")]
+    const NOFOLLOW: i32 = 0o400000;
+    #[cfg(not(target_os = "linux"))]
+    const NOFOLLOW: i32 = 0x0100;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(NOFOLLOW)
+        .open(dir.join("lock"))?;
+    f.lock()?;
+    Ok(f)
 }
 
 fn keys_path(dir: &Path) -> PathBuf {
@@ -225,6 +266,7 @@ fn signing_key(k: &Keys, at: i64) -> anyhow::Result<plane::Key> {
 }
 
 fn rotate(dir: &Path, compromised: bool) -> anyhow::Result<String> {
+    let _lock = lock(dir)?;
     let mut k = load(dir)?;
     let at = now();
     let old = signing_key(&k, at)?;
@@ -273,10 +315,327 @@ fn card(k: &Keys, at: i64) -> anyhow::Result<plane::Signed> {
     Ok(signing_key(k, at)?.sign(plane::DOMAIN_CARD, &serde_json::to_value(c)?))
 }
 
+/// The planes this signer has signed a join proof for: its own list, which a control plane can't edit. An entry starts
+/// pending, holding the join's transcript and this side's role; it's confirmed only by `confirm` run here, as this
+/// Unix user, with the code the other admin reads out. Link proofs are signed only for confirmed planes, so a control
+/// plane taken over can't connect to a plane no person confirmed.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Peers {
+    peers: std::collections::BTreeMap<String, PeerEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PeerState {
+    Pending,
+    Confirmed,
+    /// A join that ended (a wrong code, or nobody confirmed it within the hour): kept for a day, or until `forget`, so
+    /// the plane can't be joined again at once.
+    Ended,
+}
+
+/// How long an ended join keeps its plane from joining again.
+const ENDED_SECS: i64 = 24 * 3600;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PeerEntry {
+    state: PeerState,
+    role: plane::join::Role,
+    transcript: String,
+    joined_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ended_at: Option<i64>,
+    /// Wrong codes typed for this plane, counted across its joins while the entry lasts.
+    #[serde(default)]
+    wrong_codes: u32,
+}
+
+fn peers_path(dir: &Path) -> PathBuf {
+    dir.join("peers.json")
+}
+
+/// The list as it stands at `at`: a pending join past its hour has ended, and an ended one past its day is gone.
+fn load_peers(dir: &Path, at: i64) -> anyhow::Result<Peers> {
+    let mut p: Peers = match std::fs::read(peers_path(dir)) {
+        Ok(b) => serde_json::from_slice(&b)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Peers::default(),
+        Err(e) => return Err(e.into()),
+    };
+    for e in p.peers.values_mut() {
+        if e.state == PeerState::Pending && at - e.joined_at >= PENDING_SECS {
+            e.state = PeerState::Ended;
+            e.ended_at = Some(e.joined_at + PENDING_SECS);
+        }
+    }
+    p.peers.retain(|_, e| e.state != PeerState::Ended || e.ended_at.is_some_and(|t| at - t < ENDED_SECS));
+    Ok(p)
+}
+
+fn save_peers(dir: &Path, p: &Peers) -> anyhow::Result<()> {
+    write_private(&peers_path(dir), &serde_json::to_vec_pretty(p)?, false)?;
+    Ok(())
+}
+
+fn transcript_of(s: &str) -> anyhow::Result<[u8; 32]> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(s)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("a transcript is 32 bytes"))
+}
+
+fn plane_id_ok(p: &str) -> bool {
+    p.starts_with("fp_") && p.len() == 29 && p[3..].chars().all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
+}
+
+/// This side's code and the one to expect from the other admin, for an entry with `peer`.
+fn codes(us: &str, peer: &str, e: &PeerEntry) -> anyhow::Result<(String, String)> {
+    let t = transcript_of(&e.transcript)?;
+    let (inviter, joiner) = match e.role {
+        plane::join::Role::Inviter => (us, peer),
+        plane::join::Role::Joiner => (peer, us),
+    };
+    Ok((plane::join::code(e.role, inviter, joiner, &t), plane::join::code(e.role.other(), inviter, joiner, &t)))
+}
+
+/// Whether a join may start with `peer`: a plane ID, not this plane, and not on the list at all (pending, confirmed,
+/// or ended in the last day: `forget` it first).
+fn may_join(dir: &Path, us: &str, peer: &str, at: i64) -> anyhow::Result<()> {
+    anyhow::ensure!(plane_id_ok(peer), "the peer isn't a plane ID");
+    anyhow::ensure!(peer != us, "a plane doesn't join itself");
+    let peers = {
+        let _lock = lock(dir)?;
+        load_peers(dir, at)?
+    };
+    if let Some(e) = peers.peers.get(peer) {
+        let what = match e.state {
+            PeerState::Confirmed => "joined and confirmed already",
+            PeerState::Pending => "in a pending join already",
+            PeerState::Ended => "in a join that ended in the last day",
+        };
+        anyhow::bail!("{peer} is {what}: `fleetlayer-plane-signer forget {peer}` first");
+    }
+    Ok(())
+}
+
+/// Record a finished join step's join on the list, pending, before its proof goes out: refused if the plane is on the
+/// list already or another entry holds the same transcript.
+fn record_pending(
+    dir: &Path,
+    us: &str,
+    peer: &str,
+    role: plane::join::Role,
+    t: &[u8; 32],
+    at: i64,
+) -> anyhow::Result<()> {
+    let _lock = lock(dir)?;
+    let mut peers = load_peers(dir, at)?;
+    anyhow::ensure!(plane_id_ok(peer) && peer != us, "the peer isn't another plane's ID");
+    anyhow::ensure!(!peers.peers.contains_key(peer), "{peer} is on this signer's list already: `forget` it first");
+    let transcript = b64(t);
+    anyhow::ensure!(!peers.peers.values().any(|e| e.transcript == transcript), "another join holds that transcript");
+    peers.peers.insert(
+        peer.to_string(),
+        PeerEntry {
+            state: PeerState::Pending,
+            role,
+            transcript,
+            joined_at: at,
+            confirmed_at: None,
+            ended_at: None,
+            wrong_codes: 0,
+        },
+    );
+    save_peers(dir, &peers)
+}
+
+/// `confirm`: the code the other admin read out must be the other side's code for the pending join (from both plane
+/// IDs and the transcript). This side's own code is refused without changing anything; any other ends the join here.
+fn confirm(dir: &Path, us: &str, peer: &str, typed: &str, at: i64) -> anyhow::Result<()> {
+    let _lock = lock(dir)?;
+    let mut peers = load_peers(dir, at)?;
+    let e = peers.peers.get(peer).ok_or_else(|| anyhow::anyhow!("no pending join with {peer} (`peers` lists them)"))?;
+    anyhow::ensure!(e.state == PeerState::Pending, "{peer} isn't pending: {:?}", e.state);
+    let (own, theirs) = codes(us, peer, e)?;
+    let typed = plane::join::normalise_code(typed);
+    if typed == own {
+        anyhow::bail!("that's this side's own code: type the one the other plane's admin reads out");
+    }
+    if typed != theirs {
+        let e = peers.peers.get_mut(peer).expect("checked above");
+        e.state = PeerState::Ended;
+        e.ended_at = Some(at);
+        e.wrong_codes += 1;
+        save_peers(dir, &peers)?;
+        log(dir, json!({"event": "refused", "kind": "confirm", "peer": peer, "why": "a wrong code"}));
+        anyhow::bail!(
+            "that code doesn't match: the join with {peer} is ended here. It can join again in a day, or after \
+             `fleetlayer-plane-signer forget {peer}`, with a new invite"
+        );
+    }
+    let e = peers.peers.get_mut(peer).expect("checked above");
+    e.state = PeerState::Confirmed;
+    e.confirmed_at = Some(at);
+    save_peers(dir, &peers)?;
+    log(dir, json!({"event": "confirmed", "peer": peer}));
+    Ok(())
+}
+
+/// `forget`: drop a plane from the list.
+fn forget(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
+    let _lock = lock(dir)?;
+    let mut peers = load_peers(dir, at)?;
+    anyhow::ensure!(peers.peers.remove(peer).is_some(), "{peer} isn't on this signer's list");
+    save_peers(dir, &peers)?;
+    log(dir, json!({"event": "forgot", "peer": peer}));
+    Ok(())
+}
+
+/// What the control plane asks a link proof for.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkAsk {
+    peer: String,
+    role: plane::link::Role,
+    transcript: String,
+}
+
+/// Sign a link proof, only for a plane confirmed here.
+fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> anyhow::Result<plane::Signed> {
+    anyhow::ensure!(plane_id_ok(&ask.peer), "the peer isn't a plane ID");
+    let t = transcript_of(&ask.transcript)?;
+    let peers = {
+        let _lock = lock(dir)?;
+        load_peers(dir, at)?
+    };
+    anyhow::ensure!(
+        peers.peers.get(&ask.peer).is_some_and(|e| e.state == PeerState::Confirmed),
+        "{} isn't a plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer confirm`",
+        ask.peer
+    );
+    let key = signing_key(k, at)?;
+    Ok(key.sign(plane::link::DOMAIN_PROOF, &plane::link::proof_payload(&k.id, &ask.peer, ask.role, &t)))
+}
+
+/// One step of a join (`plane::join::Step`). A join's first step on either side (`begin`, `answer`) counts toward the
+/// limit of 5 an hour; `begin` and `reveal` refuse a plane already on the list. A step that ends with a proof records the
+/// join on the list, pending, before the proof goes out.
+async fn join_step(
+    dir: &Path,
+    k: &Keys,
+    joins: &Mutex<plane::join::Joins>,
+    step: plane::join::Step,
+    at: i64,
+) -> Result<Value, RpcError> {
+    use plane::join::Step;
+    let refused = |e: String, peer: &str| {
+        log(dir, json!({"event": "refused", "kind": "join", "peer": peer, "why": e}));
+        RpcError::refused(e)
+    };
+    let peer = match &step {
+        Step::Begin { peer, .. } | Step::Reveal { peer, .. } | Step::Finish { peer, .. } => peer.clone(),
+        Step::Answer { .. } => String::new(),
+    };
+    if matches!(step, Step::Begin { .. } | Step::Reveal { .. } | Step::Finish { .. }) {
+        may_join(dir, &k.id, &peer, at).map_err(|e| refused(e.to_string(), &peer))?;
+    }
+    note_unfinished(dir, joins, at).await;
+    let kinds: &[(&str, usize)] = match step {
+        Step::Begin { .. } => &[("join", JOINS_PER_HOUR)],
+        Step::Answer { .. } => &[("join", JOINS_PER_HOUR), ("answer", ANSWERS_PER_HOUR)],
+        _ => &[],
+    };
+    if !kinds.is_empty() && !allow(dir, kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
+        log(dir, json!({"event": "refused", "kind": "join", "peer": peer, "why": "rate limit"}));
+        return Err(RpcError::new(
+            fleetlayer_protocol::rpc::code::BUSY,
+            format!("more than {JOINS_PER_HOUR} joins started in an hour"),
+        ));
+    }
+    let own = card(k, at).map_err(|e| RpcError::refused(e.to_string()))?;
+    let key = signing_key(k, at).map_err(|e| RpcError::refused(e.to_string()))?;
+    let done = joins.lock().await.step(&k.id, &own, &key, step, at).map_err(|e| refused(e, &peer))?;
+    if let Some((peer, role, t)) = &done.record {
+        record_pending(dir, &k.id, peer, *role, t, at).map_err(|e| refused(e.to_string(), peer))?;
+        log(dir, json!({"event": "signed", "kind": "join", "peer": peer, "role": role}));
+        tracing::warn!(peer = %peer, "a join with a new plane: pending until a person confirms it here");
+    }
+    Ok(done.answer)
+}
+
+/// Count answered joins that expired unfinished: each is a guess at the codes someone could have made and dropped. The
+/// total goes in `unfinished.json` (`peers` shows it) and each one in the log.
+async fn note_unfinished(dir: &Path, joins: &Mutex<plane::join::Joins>, at: i64) {
+    let n = joins.lock().await.unfinished(at);
+    if n == 0 {
+        return;
+    }
+    log(dir, json!({"event": "unfinished", "kind": "join", "count": n}));
+    tracing::warn!(count = n, "answered joins expired without a finish");
+    let path = dir.join("unfinished.json");
+    let written = lock(dir).and_then(|_lock| {
+        let total = unfinished_total(dir) + n as u64;
+        write_private(&path, &serde_json::to_vec(&json!({"total": total, "last": at}))?, false)?;
+        Ok(())
+    });
+    if let Err(e) = written {
+        tracing::warn!("recording unfinished joins: {e}");
+    }
+}
+
+/// How many answered joins have expired unfinished on this signer, ever.
+fn unfinished_total(dir: &Path) -> u64 {
+    std::fs::read(dir.join("unfinished.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["total"].as_u64())
+        .unwrap_or(0)
+}
+
+/// Signatures of each kind in the last hour, kept on disk (`limits.json`) so a restart doesn't reset them.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    #[serde(default)]
+    times: std::collections::BTreeMap<String, Vec<i64>>,
+}
+
+/// Whether one more signature of each of `kinds` is allowed at `at` under its limit an hour, counting them if so.
+/// A kind is `card`, `join`, `link` or `link:<plane ID>` (callers check the plane ID first). A limits file that can't
+/// be read refuses everything until someone looks at it.
+fn allow(dir: &Path, kinds: &[(&str, usize)], at: i64) -> anyhow::Result<bool> {
+    let _lock = lock(dir)?;
+    let path = dir.join("limits.json");
+    let mut l: Limits = match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map_err(|e| anyhow::anyhow!("{} can't be read ({e}): fix or remove it", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Limits::default(),
+        Err(e) => return Err(e.into()),
+    };
+    for v in l.times.values_mut() {
+        v.retain(|t| at - *t < 3600);
+    }
+    l.times.retain(|_, v| !v.is_empty());
+    if kinds.iter().any(|(k, limit)| l.times.get(*k).map_or(0, Vec::len) >= *limit) {
+        write_private(&path, &serde_json::to_vec(&l)?, false)?;
+        return Ok(false);
+    }
+    for (k, _) in kinds {
+        l.times.entry((*k).to_string()).or_default().push(at);
+    }
+    write_private(&path, &serde_json::to_vec(&l)?, false)?;
+    Ok(true)
+}
+
 #[derive(Default)]
 struct Signer {
     dir: Mutex<Option<PathBuf>>,
-    cards: Mutex<VecDeque<i64>>,
+    /// Joins between their steps (the commit-reveal the signer runs itself).
+    joins: Mutex<plane::join::Joins>,
 }
 
 struct SignerHandler(Arc<Signer>);
@@ -337,18 +696,15 @@ impl Handler for SignerHandler {
                     return Err(RpcError::refused("the signer isn't set up"));
                 };
                 let at = now();
-                {
-                    let mut cards = self.0.cards.lock().await;
-                    cards.retain(|t| at - *t < 3600);
-                    if cards.len() >= CARDS_PER_HOUR {
-                        log(&dir, json!({"event": "refused", "kind": "card", "why": "rate limit"}));
-                        return Err(RpcError::new(
-                            fleetlayer_protocol::rpc::code::BUSY,
-                            format!("more than {CARDS_PER_HOUR} cards asked for in an hour"),
-                        ));
-                    }
-                    cards.push_back(at);
+                let _held = self.0.dir.lock().await;
+                if !allow(&dir, &[("card", CARDS_PER_HOUR)], at).map_err(|e| RpcError::internal(e.to_string()))? {
+                    log(&dir, json!({"event": "refused", "kind": "card", "why": "rate limit"}));
+                    return Err(RpcError::new(
+                        fleetlayer_protocol::rpc::code::BUSY,
+                        format!("more than {CARDS_PER_HOUR} cards asked for in an hour"),
+                    ));
                 }
+                let _lock = lock(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
                 let mut k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
                 let held = k.seeds.len();
                 prune(&mut k).map_err(|e| RpcError::internal(e.to_string()))?;
@@ -359,6 +715,54 @@ impl Handler for SignerHandler {
                 let signed = card(&k, at).map_err(|e| RpcError::refused(e.to_string()))?;
                 log(&dir, json!({"event": "signed", "kind": "card", "kid": signed.kid}));
                 Ok(json!({"card": signed}))
+            }
+            ext::method::PLANE_JOIN => {
+                let Some(dir) = self.0.dir.lock().await.clone() else {
+                    return Err(RpcError::refused("the signer isn't set up"));
+                };
+                let step: plane::join::Step = params(p)?;
+                let at = now();
+                let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+                join_step(&dir, &k, &self.0.joins, step, at).await
+            }
+            ext::method::PLANE_LINK_PROOF => {
+                let Some(dir) = self.0.dir.lock().await.clone() else {
+                    return Err(RpcError::refused("the signer isn't set up"));
+                };
+                let ask: LinkAsk = params(p)?;
+                if !plane_id_ok(&ask.peer) {
+                    return Err(RpcError::invalid_params("the peer isn't a plane ID"));
+                }
+                let at = now();
+                let _held = self.0.dir.lock().await;
+                let per_peer = format!("link:{}", ask.peer);
+                let kinds = [("link", LINKS_PER_HOUR), (per_peer.as_str(), LINKS_PER_PEER_HOUR)];
+                if !allow(&dir, &kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
+                    log(&dir, json!({"event": "refused", "kind": "link", "peer": ask.peer, "why": "rate limit"}));
+                    return Err(RpcError::new(
+                        fleetlayer_protocol::rpc::code::BUSY,
+                        "too many link proofs asked for in an hour",
+                    ));
+                }
+                let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+                let proof = link_proof(&dir, &k, &ask, at).map_err(|e| {
+                    log(&dir, json!({"event": "refused", "kind": "link", "peer": ask.peer, "why": e.to_string()}));
+                    RpcError::refused(e.to_string())
+                })?;
+                log(&dir, json!({"event": "signed", "kind": "link", "peer": ask.peer, "role": ask.role}));
+                Ok(json!({"proof": proof}))
+            }
+            ext::method::PLANE_PEERS => {
+                let Some(dir) = self.0.dir.lock().await.clone() else {
+                    return Err(RpcError::refused("the signer isn't set up"));
+                };
+                let peers = load_peers(&dir, now()).map_err(|e| RpcError::internal(e.to_string()))?;
+                let list: Vec<Value> = peers
+                    .peers
+                    .iter()
+                    .map(|(id, e)| json!({"peer": id, "state": e.state, "transcript": e.transcript}))
+                    .collect();
+                Ok(json!({"peers": list}))
             }
             _ => Err(RpcError::method_not_found(method)),
         }
@@ -378,7 +782,19 @@ async fn main() -> anyhow::Result<()> {
                     tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
                 )
                 .init();
-            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(Arc::new(Signer::default())))).await;
+            let signer = Arc::new(Signer::default());
+            // Answered joins that expire unfinished are counted even when no further step comes.
+            let sweeper = signer.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    let dir = sweeper.dir.lock().await.clone();
+                    if let Some(dir) = dir {
+                        note_unfinished(&dir, &sweeper.joins, now()).await;
+                    }
+                }
+            });
+            fleetlayer_plugin::serve_stdio(Arc::new(SignerHandler(signer))).await;
             Ok(())
         }
         Some(Command::Init { recovery_out }) => {
@@ -404,6 +820,46 @@ async fn main() -> anyhow::Result<()> {
                 };
                 println!("  key {} ({state})", s.kid);
             }
+            Ok(())
+        }
+        Some(Command::Peers) => {
+            let at = now();
+            let us = load(&dir)?.id;
+            let peers = load_peers(&dir, at)?;
+            if peers.peers.is_empty() {
+                println!("No planes joined.");
+            }
+            let unfinished = unfinished_total(&dir);
+            if unfinished > 0 {
+                println!("{unfinished} join(s) answered here but never finished (see signer.log)");
+            }
+            for (id, e) in &peers.peers {
+                match e.state {
+                    PeerState::Confirmed => println!("{id}  confirmed"),
+                    PeerState::Ended => {
+                        let left = (ENDED_SECS - (at - e.ended_at.unwrap_or(at))) / 3600;
+                        println!("{id}  ended (can join again in {left} h, or after `forget`)");
+                    }
+                    PeerState::Pending => {
+                        let (own, _) = codes(&us, id, e)?;
+                        let left = (PENDING_SECS - (at - e.joined_at)) / 60;
+                        println!("{id}  pending ({left} min left)  your code: {own}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some(Command::Confirm { peer, code }) => {
+            let us = load(&dir)?.id;
+            confirm(&dir, &us, &peer, &code.join(" "), now())?;
+            println!(
+                "{peer} is confirmed on this signer. The link starts once the other plane's admin has typed your code."
+            );
+            Ok(())
+        }
+        Some(Command::Forget { peer }) => {
+            forget(&dir, &peer, now())?;
+            println!("{peer} is off this signer's list: it signs nothing more for it.");
             Ok(())
         }
         Some(Command::Rotate { compromised }) => {
@@ -485,5 +941,221 @@ mod tests {
         assert!(plane::check_card(&c3, now() + 2).is_ok());
         let log = std::fs::read_to_string(dir.join("signer.log")).unwrap();
         assert!(log.contains("\"rotate\"") && !log.contains("seed"), "{log}");
+    }
+
+    /// Another plane's keys and card, for the other side of a join.
+    struct Other {
+        g: plane::Key,
+        r: plane::Key,
+    }
+
+    impl Other {
+        fn new() -> Other {
+            Other { g: plane::Key::generate().unwrap(), r: plane::Key::generate().unwrap() }
+        }
+
+        fn id(&self) -> String {
+            plane::plane_id(&self.g.public(), &self.r.public())
+        }
+
+        fn card(&self, at: i64) -> plane::Signed {
+            let rh = plane::recovery_hash_b64(&self.r.public());
+            let raw = base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, &rh).unwrap();
+            let c = plane::Card {
+                v: 1,
+                id: self.id(),
+                genesis: plane::public_b64(&self.g.public()),
+                recovery_hash: rh,
+                history: vec![],
+                keys: plane::replay(&self.g.public(), &raw, &[], at).unwrap(),
+                issued: at,
+                expires: at + plane::CARD_LIFE_SECS,
+            };
+            self.g.sign(plane::DOMAIN_CARD, &serde_json::to_value(c).unwrap())
+        }
+    }
+
+    /// Run a whole join between this signer (as `role`, through `join_step`, as the plugin does) and `o`. Returns the
+    /// transcript, or the first refusal.
+    async fn join_with(
+        dir: &Path,
+        k: &Keys,
+        joins: &Mutex<plane::join::Joins>,
+        o: &Other,
+        oj: &mut plane::join::Joins,
+        role: plane::join::Role,
+        at: i64,
+    ) -> Result<[u8; 32], String> {
+        use plane::join::Step;
+        let sh = b64(&[4u8; 32]);
+        let ours = |step| async { join_step(dir, k, joins, step, at).await.map_err(|e| e.message) };
+        let get = |v: &Value, f: &str| v[f].as_str().unwrap_or_default().to_string();
+        let signed = |v: &Value, f: &str| serde_json::from_value::<plane::Signed>(v[f].clone()).unwrap();
+        let ocard = o.card(at);
+        match role {
+            plane::join::Role::Joiner => {
+                let b = ours(Step::Begin { peer: o.id(), secret_hash: sh.clone() }).await?;
+                let a = oj
+                    .step(
+                        &o.id(),
+                        &ocard,
+                        &o.g,
+                        Step::Answer { commit: get(&b, "commit"), secret_hash: sh.clone() },
+                        at,
+                    )?
+                    .answer;
+                let r =
+                    ours(Step::Reveal { peer: o.id(), peer_card: signed(&a, "card"), peer_nonce: get(&a, "nonce") })
+                        .await?;
+                let f = Step::Finish {
+                    peer: k.id.clone(),
+                    commit: get(&b, "commit"),
+                    joiner_nonce: get(&r, "nonce"),
+                    joiner_card: signed(&r, "card"),
+                    joiner_proof: signed(&r, "proof"),
+                };
+                Ok(oj.step(&o.id(), &ocard, &o.g, f, at)?.record.unwrap().2)
+            }
+            plane::join::Role::Inviter => {
+                let b = oj
+                    .step(&o.id(), &ocard, &o.g, Step::Begin { peer: k.id.clone(), secret_hash: sh.clone() }, at)?
+                    .answer;
+                let a = ours(Step::Answer { commit: get(&b, "commit"), secret_hash: sh.clone() }).await?;
+                let rv =
+                    Step::Reveal { peer: k.id.clone(), peer_card: signed(&a, "card"), peer_nonce: get(&a, "nonce") };
+                let r = oj.step(&o.id(), &ocard, &o.g, rv, at)?;
+                let t = r.record.unwrap().2;
+                ours(Step::Finish {
+                    peer: o.id(),
+                    commit: get(&b, "commit"),
+                    joiner_nonce: get(&r.answer, "nonce"),
+                    joiner_card: signed(&r.answer, "card"),
+                    joiner_proof: signed(&r.answer, "proof"),
+                })
+                .await?;
+                Ok(t)
+            }
+        }
+    }
+
+    /// A join leaves its peer pending on the signer's own list; link proofs are refused until a person types the
+    /// other side's code here (`confirm`), which the plugin offers no method for. This side's own code changes
+    /// nothing; a wrong code ends the join and keeps the plane out for a day unless it's forgotten.
+    #[tokio::test]
+    async fn a_joined_plane_gets_link_proofs_only_once_confirmed_here() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        let id = init(&dir, &d.path().join("r.json")).unwrap();
+        let k = load(&dir).unwrap();
+        let joins = Mutex::new(plane::join::Joins::default());
+        let at = now();
+        let p = Other::new();
+        let peer = p.id();
+        let t = join_with(&dir, &k, &joins, &p, &mut Default::default(), plane::join::Role::Joiner, at).await.unwrap();
+        assert_eq!(std::fs::metadata(peers_path(&dir)).unwrap().permissions().mode() & 0o777, 0o600);
+        let link = LinkAsk { peer: peer.clone(), role: plane::link::Role::Dialler, transcript: b64(&[6u8; 32]) };
+        assert!(link_proof(&dir, &k, &link, at).unwrap_err().to_string().contains("isn't a plane confirmed"));
+        // A second join with the same plane, while one is pending, is refused before anything is made.
+        let again = join_with(&dir, &k, &joins, &p, &mut Default::default(), plane::join::Role::Joiner, at).await;
+        assert!(again.unwrap_err().contains("pending join"));
+
+        // This side's own code is refused and changes nothing; the other side's confirms.
+        let (own_code, theirs) = codes(&id, &peer, &load_peers(&dir, at).unwrap().peers[&peer]).unwrap();
+        assert_eq!(own_code, plane::join::code(plane::join::Role::Joiner, &peer, &id, &t));
+        assert!(confirm(&dir, &id, &peer, &own_code, at).unwrap_err().to_string().contains("own code"));
+        assert!(link_proof(&dir, &k, &link, at).is_err());
+        confirm(&dir, &id, &peer, &theirs.to_uppercase(), at).unwrap();
+        let lp = link_proof(&dir, &k, &link, at).unwrap();
+        let own = plane::check_card(&card(&k, at).unwrap(), at).unwrap();
+        plane::link::check_proof(&own, &lp, &peer, plane::link::Role::Dialler, &[6u8; 32], at).unwrap();
+        forget(&dir, &peer, at).unwrap();
+        assert!(link_proof(&dir, &k, &link, at).is_err(), "forgotten");
+
+        // A wrong code ends a join and keeps its plane out for a day, or until it's forgotten.
+        let q = Other::new();
+        join_with(&dir, &k, &joins, &q, &mut Default::default(), plane::join::Role::Inviter, at).await.unwrap();
+        assert!(confirm(&dir, &id, &q.id(), "zoo zoo zoo zoo", at).unwrap_err().to_string().contains("ended"));
+        let e = &load_peers(&dir, at).unwrap().peers[&q.id()];
+        assert_eq!((e.state.clone(), e.wrong_codes), (PeerState::Ended, 1));
+        let blocked = join_with(&dir, &k, &joins, &q, &mut Default::default(), plane::join::Role::Inviter, at).await;
+        assert!(blocked.unwrap_err().contains("ended in the last day"));
+        assert!(!load_peers(&dir, at + ENDED_SECS).unwrap().peers.contains_key(&q.id()), "a day later");
+        // A pending join past its hour ends the same way.
+        let r = Other::new();
+        join_with(&dir, &k, &joins, &r, &mut Default::default(), plane::join::Role::Joiner, at).await.unwrap();
+        assert_eq!(load_peers(&dir, at + PENDING_SECS).unwrap().peers[&r.id()].state, PeerState::Ended);
+    }
+
+    /// The control plane can't steer a join: the signer makes its own nonces, so it refuses a reveal it didn't begin,
+    /// a finish for a commitment it never answered or with an opening that doesn't match, and a card for another plane
+    /// than the one named. Each answer's nonce is fresh.
+    #[tokio::test]
+    async fn the_control_plane_cant_steer_a_join() {
+        use plane::join::Step;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        init(&dir, &d.path().join("r.json")).unwrap();
+        let k = load(&dir).unwrap();
+        let joins = Mutex::new(plane::join::Joins::default());
+        let at = now();
+        let (p, c) = (Other::new(), Other::new());
+        let sh = b64(&[4u8; 32]);
+        let step = |s| async { join_step(&dir, &k, &joins, s, at).await.map_err(|e| e.message) };
+        let reveal = Step::Reveal { peer: p.id(), peer_card: p.card(at), peer_nonce: b64(&[1u8; 32]) };
+        assert!(step(reveal).await.is_err(), "a reveal it didn't begin");
+        let mut oj = plane::join::Joins::default();
+        let b = oj
+            .step(&p.id(), &p.card(at), &p.g, Step::Begin { peer: k.id.clone(), secret_hash: sh.clone() }, at)
+            .unwrap()
+            .answer;
+        let commit = b["commit"].as_str().unwrap().to_string();
+        let finish = |peer: String, card: plane::Signed| Step::Finish {
+            peer,
+            commit: commit.clone(),
+            joiner_nonce: b64(&[2u8; 32]),
+            joiner_card: card,
+            joiner_proof: p.g.sign(plane::join::DOMAIN_JOIN, &json!({})),
+        };
+        assert!(step(finish(p.id(), p.card(at))).await.is_err(), "a commitment it never answered");
+        let a1 = step(Step::Answer { commit: commit.clone(), secret_hash: sh.clone() }).await.unwrap();
+        assert!(step(finish(p.id(), p.card(at))).await.unwrap_err().contains("committed"), "a broken opening");
+        let a2 = step(Step::Answer { commit: commit.clone(), secret_hash: sh.clone() }).await.unwrap();
+        assert_ne!(a1["nonce"], a2["nonce"], "fresh nonces");
+        assert!(step(finish(c.id(), c.card(at))).await.is_err(), "another plane's card");
+        assert!(load_peers(&dir, at).unwrap().peers.is_empty(), "nothing recorded");
+    }
+
+    /// The lock: a stale copy can't bring back a peer forgotten meanwhile, because every read-modify-write holds it.
+    #[test]
+    fn the_state_lock_is_exclusive() {
+        let d = tempfile::tempdir().unwrap();
+        let held = lock(d.path()).unwrap();
+        let other = std::fs::OpenOptions::new().write(true).open(d.path().join("lock")).unwrap();
+        assert!(matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(held);
+        assert!(other.try_lock().is_ok());
+    }
+
+    /// Limits are per kind, per hour, and kept on disk: a restart (a fresh read) still counts them.
+    #[test]
+    fn rate_limits_survive_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let at = 1_800_000_000;
+        for _ in 0..JOINS_PER_HOUR {
+            assert!(allow(d.path(), &[("join", JOINS_PER_HOUR)], at).unwrap());
+        }
+        assert!(!allow(d.path(), &[("join", JOINS_PER_HOUR)], at + 10).unwrap());
+        assert!(allow(d.path(), &[("card", CARDS_PER_HOUR)], at + 10).unwrap(), "another kind");
+        assert!(allow(d.path(), &[("join", JOINS_PER_HOUR)], at + 3600).unwrap(), "an hour later");
+        // Both a per-peer and an overall limit: hitting either refuses, and counts nothing.
+        for _ in 0..LINKS_PER_PEER_HOUR {
+            assert!(allow(d.path(), &[("link", LINKS_PER_HOUR), ("link:a", LINKS_PER_PEER_HOUR)], at).unwrap());
+        }
+        assert!(!allow(d.path(), &[("link", LINKS_PER_HOUR), ("link:a", LINKS_PER_PEER_HOUR)], at).unwrap());
+        assert!(allow(d.path(), &[("link", LINKS_PER_HOUR), ("link:b", LINKS_PER_PEER_HOUR)], at).unwrap());
+        // A limits file that can't be read refuses (fails closed) rather than starting over.
+        std::fs::write(d.path().join("limits.json"), "not json").unwrap();
+        assert!(allow(d.path(), &[("card", CARDS_PER_HOUR)], at).is_err());
     }
 }

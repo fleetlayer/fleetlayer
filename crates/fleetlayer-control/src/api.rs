@@ -19,7 +19,7 @@ use crate::App;
 use crate::db::{self, DEFAULT_TENANT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
+pub(crate) enum Scope {
     Read,
     Admin,
     /// A service that only sends messages, as `service:<token name>`.
@@ -39,7 +39,7 @@ enum Scope {
 pub const PERSON_HEADER: &str = "fleetlayer-person";
 
 /// The scope the request's bearer token has: the admin token file's, or an API token's.
-async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
+pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
     let token = headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")?;
     if let Some(expected) = &app.admin_token_hash
         && bool::from(db::hash(token).as_bytes().ct_eq(expected.as_bytes()))

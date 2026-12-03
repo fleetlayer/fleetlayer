@@ -35,11 +35,13 @@ subtle = "2.6"
 futures = "0.3"
 yaml_serde = "0.10.7"
 cedar-policy = "4.15.0"
+# Dialling another plane's /v1/peer (federation stage 2): wss:// through rustls, the workspace's one provider.
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+url = "2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"
-tokio-tungstenite = "0.30.0"
 
 [lints]
 workspace = true

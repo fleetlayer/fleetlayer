@@ -11,17 +11,34 @@ use serde_json::Value;
 use crate::Node;
 
 pub async fn card(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
-    let plugin = node
-        .plugin(&req.plugin)
-        .ok_or_else(|| RpcError::not_here(format!("plugin {} isn't configured here", req.plugin)))?;
+    ask(node, &req.plugin, ext::method::PLANE_CARD, serde_json::json!({})).await
+}
+
+/// One step of a join (federation stage 2), passed as is to the same plugin under the same grant.
+pub async fn join(node: &Node, req: l::PlaneJoin) -> Result<Value, RpcError> {
+    ask(node, &req.plugin, ext::method::PLANE_JOIN, req.step).await
+}
+
+/// A link proof, from the same plugin under the same grant; the signer refuses a plane nobody confirmed on it.
+pub async fn link_proof(node: &Node, req: l::PlaneLinkProof) -> Result<Value, RpcError> {
+    let p = serde_json::json!({"peer": req.peer, "role": req.role, "transcript": req.transcript});
+    ask(node, &req.plugin, ext::method::PLANE_LINK_PROOF, p).await
+}
+
+/// The signer's own list of joined planes.
+pub async fn peers(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
+    ask(node, &req.plugin, ext::method::PLANE_PEERS, serde_json::json!({})).await
+}
+
+async fn ask(node: &Node, name: &str, method: &str, p: Value) -> Result<Value, RpcError> {
+    let plugin = node.plugin(name).ok_or_else(|| RpcError::not_here(format!("plugin {name} isn't configured here")))?;
     if !plugin.config.grants.iter().any(|g| g == "plane.sign") {
         return Err(RpcError::refused(format!(
-            "plane.sign isn't granted to plugin {} in node.yaml (by name: \"*\" doesn't give it)",
-            req.plugin
+            "plane.sign isn't granted to plugin {name} in node.yaml (by name: \"*\" doesn't give it)"
         )));
     }
-    let peer = plugin.peer().await.ok_or_else(|| RpcError::not_here(format!("plugin {} isn't running", req.plugin)))?;
-    peer.request_within(ext::method::PLANE_CARD, &serde_json::json!({}), Duration::from_secs(10)).await
+    let peer = plugin.peer().await.ok_or_else(|| RpcError::not_here(format!("plugin {name} isn't running")))?;
+    peer.request_within(method, &p, Duration::from_secs(10)).await
 }
 
 #[cfg(test)]
@@ -55,5 +72,10 @@ mod tests {
         // Granted by name: asked (and here not running, so not found rather than refused).
         let e = card(&node, l::PlaneCard { plugin: "named".into() }).await.unwrap_err();
         assert!(e.message.contains("isn't running"), "{}", e.message);
+        // A join proof goes through the same check.
+        let jp =
+            |p: &str| l::PlaneJoin { plugin: p.into(), step: serde_json::json!({"step": "begin", "peer": "fp_x"}) };
+        assert!(join(&node, jp("star")).await.unwrap_err().message.contains("plane.sign isn't granted"));
+        assert!(join(&node, jp("named")).await.unwrap_err().message.contains("isn't running"));
     }
 }
