@@ -8,6 +8,10 @@ USER 65532:65532
 ENV FLEETLAYER_CONTROL_DB=/data/control.db \
     FLEETLAYER_CONTROL_LISTEN=0.0.0.0:7600 \
     FLEETLAYER_CONTROL_HOOKS_LISTEN=0.0.0.0:7601
+# Two malloc arenas, not one per core: with many short-lived WebSockets on many threads, glibc's per-thread arenas
+# kept freed memory and the server's resident size climbed about 1.5 MiB a minute until its container limit killed it
+# (3 Dec 2026); with two it stayed nearly flat.
+ENV MALLOC_ARENA_MAX=2
 VOLUME /data
 # The API and node links (private), and webhooks (the only port to expose publicly).
 EXPOSE 7600 7601

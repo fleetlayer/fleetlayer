@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The control plane's image sets `MALLOC_ARENA_MAX=2`**: with glibc's arena per thread, its resident size climbed
+  about 1.5 MiB a minute under many short-lived connections; with two it stays nearly flat. Running it outside the
+  image on Linux, set it in the service's environment too.
 - **Enrolling an approving device is one passkey, and the device approves at once.** The sign-in page shows the
   device's two fingerprints with one button, "They match: confirm with passkey"; the separate "These match" page
   after the passkey is gone, and "They don't match" sits beside it, needing no passkey. A person's first device no
