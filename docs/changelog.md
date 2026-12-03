@@ -30,6 +30,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.27 (4 December 2026)
+
 - **`fleetlayer me` shows a sensitive tool's strong approval** (sc-9077). For someone else's agent, a sensitive tool
   (another person's browser, writable folders) no longer shows "allowed until" from an earlier ordinary approval, which
   the real check ignores: it says it needs its owner's approval each time (Touch ID, Face ID or passkey), or, once
