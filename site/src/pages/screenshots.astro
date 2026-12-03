@@ -32,6 +32,10 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
       </div>
     )}
 
+    {groups.length === 0 && (
+      <p class="g-empty">The gallery is updating. Check back in a few minutes.</p>
+    )}
+
     {groups.map((g, i) => (
       <div class="g-panel" id={`panel-${g.slug}`} data-sizes={g.sizes.join(" ")}
         role={tabs ? "tabpanel" : undefined} aria-labelledby={tabs ? `tab-${g.slug}` : undefined} hidden={i > 0}>

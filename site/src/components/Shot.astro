@@ -5,7 +5,9 @@
 // `light` and `dark` take the images from elsewhere instead (VisualCI's gallery: `visualci()` below gives a shot's
 // stable URL, which follows each approved change on main). `crop` shows only the top of a taller image, at the
 // width:height given. `narrow` names a screenshot taken at phone width (/img/<narrow>-light.webp and -dark.webp,
-// `narrowWidth` × `narrowHeight`) that phones get in place of a wide one they'd shrink past reading.
+// `narrowWidth` × `narrowHeight`) that phones get in place of a wide one they'd shrink past reading. `fallback` names
+// checked-in images (/img/<fallback>-light.webp and -dark.webp) shown when `light` or `dark` doesn't load (VisualCI
+// down, or its gallery being rebuilt).
 interface Props {
   name: string;
   alt: string;
@@ -20,8 +22,16 @@ interface Props {
   narrow?: string;
   narrowWidth?: number;
   narrowHeight?: number;
+  fallback?: string;
 }
-const { name, alt, width, height, eager, device, class: className, crop, narrow, narrowWidth, narrowHeight } = Astro.props;
+const { name, alt, width, height, eager, device, class: className, crop, narrow, narrowWidth, narrowHeight, fallback } =
+  Astro.props;
+// Swap to the checked-in pictures once, whichever theme the reader has.
+const onerror = fallback
+  ? `this.onerror=null;var d=matchMedia('(prefers-color-scheme: dark)').matches;` +
+    `this.closest('picture').querySelectorAll('source').forEach(function(s){s.remove()});` +
+    `this.src='/img/${fallback}-'+(d?'dark':'light')+'.webp'`
+  : undefined;
 const light = Astro.props.light ?? `/img/${name}-light.webp`;
 const dark = Astro.props.dark ?? `/img/${name}-dark.webp`;
 const ratio = crop ? `aspect-ratio: ${width} / ${height}` : undefined;
@@ -52,7 +62,7 @@ const phone = "(max-width: 47.99rem)";
         </>
       )}
       <source media="(prefers-color-scheme: dark)" srcset={dark} width={width} height={height} />
-      <img src={light} {alt} {width} {height} style={ratio} loading={eager ? "eager" : "lazy"} decoding="async" />
+      <img src={light} {alt} {width} {height} style={ratio} loading={eager ? "eager" : "lazy"} decoding="async" {onerror} />
     </picture>
   )}
 </figure>

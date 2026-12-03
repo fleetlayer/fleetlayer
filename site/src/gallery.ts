@@ -123,6 +123,8 @@ function groupRank(name: string): number {
   return GROUPS.includes(name) ? GROUPS.indexOf(name) : GROUPS.length;
 }
 
+/** The gallery's groups, or none when VisualCI can't be read at build time (down, or its gallery being rebuilt): the
+ * site still builds, and /screenshots says the gallery is updating. */
 export async function load(): Promise<Group[]> {
   let last: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -137,5 +139,6 @@ export async function load(): Promise<Group[]> {
       await new Promise((r) => setTimeout(r, attempt * 2000));
     }
   }
-  throw new Error(`The screenshots page reads ${MANIFEST} at build time, and couldn't: ${last}`);
+  console.warn(`The screenshots page reads ${MANIFEST} at build time, and couldn't (${last}): it says the gallery is updating.`);
+  return [];
 }

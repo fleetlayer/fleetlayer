@@ -1500,6 +1500,12 @@ main > section {
   }
 }
 
+.g-empty {
+  margin: var(--space-2xl) 0;
+  color: var(--color-muted);
+  text-align: center;
+}
+
 .g-credit {
   margin-top: var(--space-2xl);
   font-size: var(--text-sm);

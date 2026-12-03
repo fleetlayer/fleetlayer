@@ -33,7 +33,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
     <div class="stage">
       <!-- From VisualCI: the dashboard's Overview as last approved on main, so it never goes stale. -->
       <Shot class="stage__desk" name="dashboard" width={1440} height={900} crop eager
-        light={visualci("overview-light-1440")} dark={visualci("overview-dark-1440")}
+        light={visualci("overview-light-1440")} dark={visualci("overview-dark-1440")} fallback="dashboard"
         alt="The Fleetlayer dashboard: machines online, sessions and what's waiting on you, a card per machine with its sessions, and a live feed of events." />
       <a class="stage__more" href="/screenshots/">View screenshots</a>
       <Shot device class="stage__phone" name="app-sessions" width={720} height={1564} eager
