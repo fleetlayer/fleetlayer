@@ -1,5 +1,5 @@
 name: mail
-summary: Emails people when their sign-in or access changes (a new approving device, a new sign-in, a passkey), via SMTP or Postmark.
+summary: Emails people when their sign-in or access changes (a new approving device or sign-in, a passkey), via SMTP, Postmark, Resend or SES.
 kind: plugin
 roles: []
 ships_with_fleetlayer: true
@@ -35,5 +35,5 @@ docs: plugins/mail
 description: |
   Turns the control plane's security events into short emails to the person's verified address: a new approving
   device, a sign-in from a device or network not seen for them before, a passkey added or removed, an approving device
-  removed, a sign-out everywhere. Sends through SMTP (Gmail with an app password, any relay) or Postmark, retries for a
+  removed, a sign-out everywhere. Sends through SMTP (Gmail with an app password, any relay), Postmark, Resend or Amazon SES, retries for a
   day, and reports an email stuck for 15 minutes as the node's problem. Deployers can replace the words per kind.

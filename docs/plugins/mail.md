@@ -6,8 +6,8 @@ everywhere. Each email says what happened, when, on what device and from where, 
 only link in it is the sign-in service's own address, where acting needs a fresh passkey: no email carries a token, a
 code or a one-click button.
 
-It sends through SMTP (Gmail with an app password, any relay, a provider's SMTP endpoint) or Postmark's API. Resend and
-Amazon SES are coming; until then, both take SMTP.
+It sends through SMTP (Gmail with an app password, any relay, a provider's SMTP endpoint), or the APIs of Postmark,
+Resend or Amazon SES.
 
 [Security emails](../guides/security-email.md) walks through setting it up with Gmail or Postmark.
 
@@ -55,6 +55,23 @@ With Postmark instead:
         stream: outbound       # the message stream, outbound by default
 ```
 
+With Resend, or with Amazon SES (an IAM user's key allowed only `ses:SendEmail`; requests are signed with AWS's
+Signature Version 4):
+
+```yaml
+      provider: resend
+      resend: { api_key_file: ~/.config/fleetlayer/resend-key }
+```
+
+```yaml
+      provider: ses
+      ses:
+        region: eu-west-1
+        access_key_id: AKIA…
+        secret_access_key_file: ~/.config/fleetlayer/ses-secret
+        configuration_set: fleetlayer   # optional
+```
+
 A password or token lives in a file only the mail node's user may read (the plugin refuses one others can read),
 written by the [1Password plugin](1password.md) (`write: [{format: file, path, ref}]`), by OpenBao, or by hand. It's
 never in `node.yaml` itself.
@@ -62,9 +79,11 @@ never in `node.yaml` itself.
 | Setting | |
 |---|---|
 | `from` | The sender, `Name <address>` or `address`. With Gmail, the account's own address. |
-| `provider` | `smtp` or `postmark`. |
+| `provider` | `smtp`, `postmark`, `resend` or `ses`. |
 | `smtp` | `host`, `port` (587), `tls` (`starttls`, or `tls` for 465), `username` and `password_file` together or neither. Never unencrypted. |
 | `postmark` | `token_file` (the server token), `stream`. |
+| `resend` | `api_key_file`. A retry sends the event's key as Resend's `Idempotency-Key`, so it never sends twice. |
+| `ses` | `region`, `access_key_id`, `secret_access_key_file`, `configuration_set` (optional). |
 | `manage_url` | The sign-in service's address, the page "wasn't you?" sends people to. `https://`. |
 | `templates_dir` | Optional: files here replace the built-in words (below). |
 | `bounces_channel` | Optional: the channel a Postmark webhook endpoint (reader `postmark`) publishes bounces on. |
@@ -135,4 +154,5 @@ fleetlayer-mail send-test --config mail.yaml --to you@example.com   # one email 
 
 ## Coming
 
-Resend and SES adapters, and per-person choices for mail that isn't about security (page shares and mentions).
+Bounces through Resend's and SES's own notifications, and per-person choices for mail that isn't about security (page
+shares and mentions).

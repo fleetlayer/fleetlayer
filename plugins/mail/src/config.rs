@@ -24,6 +24,10 @@ pub struct Section {
     pub smtp: Option<SmtpSection>,
     #[serde(default)]
     pub postmark: Option<PostmarkSection>,
+    #[serde(default)]
+    pub resend: Option<ResendSection>,
+    #[serde(default)]
+    pub ses: Option<SesSection>,
     pub manage_url: String,
     #[serde(default)]
     pub templates_dir: Option<PathBuf>,
@@ -39,6 +43,8 @@ pub struct Section {
 pub enum ProviderKind {
     Smtp,
     Postmark,
+    Resend,
+    Ses,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -78,6 +84,24 @@ pub struct PostmarkSection {
 
 fn default_stream() -> String {
     "outbound".into()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResendSection {
+    pub api_key_file: PathBuf,
+}
+
+/// Amazon SES's v2 API, with an IAM user's access key (one allowed only ses:SendEmail).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SesSection {
+    pub region: String,
+    pub access_key_id: String,
+    pub secret_access_key_file: PathBuf,
+    /// A configuration set, for SES's own bounce and complaint events.
+    #[serde(default)]
+    pub configuration_set: Option<String>,
 }
 
 /// The config with paths expanded and checked: what the plugin runs with.
@@ -122,6 +146,20 @@ impl Config {
             ProviderKind::Postmark => {
                 let pm = s.postmark.as_mut().ok_or("provider postmark needs postmark: {token_file}")?;
                 pm.token_file = expand(home, &pm.token_file);
+            }
+            ProviderKind::Resend => {
+                let r = s.resend.as_mut().ok_or("provider resend needs resend: {api_key_file}")?;
+                r.api_key_file = expand(home, &r.api_key_file);
+            }
+            ProviderKind::Ses => {
+                let r =
+                    s.ses.as_mut().ok_or("provider ses needs ses: {region, access_key_id, secret_access_key_file}")?;
+                if r.region.is_empty()
+                    || !r.region.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                {
+                    return Err("ses.region: an AWS region like eu-west-1".into());
+                }
+                r.secret_access_key_file = expand(home, &r.secret_access_key_file);
             }
         }
         let state_dir =

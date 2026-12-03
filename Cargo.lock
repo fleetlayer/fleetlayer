@@ -2083,6 +2083,8 @@ dependencies = [
  "clap",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "hex",
+ "hmac 0.13.0",
  "jiff 1.0.3",
  "lettre",
  "minijinja",

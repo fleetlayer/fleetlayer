@@ -303,3 +303,109 @@ fn a_hard_bounce_or_complaint_suppresses_the_address_by_its_hash_once() {
     assert!(!kept.contains("sam@"), "no address kept: {kept}");
     assert!(crate::engine::Suppressed::open(d.path()).has("SAM@example.com"), "kept across a restart");
 }
+
+/// A fake HTTP server answering each request in turn with one of `statuses`; what it got comes back on the channel.
+async fn fake_api(statuses: &'static [&'static str]) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        for status in statuses {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 16384];
+            let mut got = String::new();
+            loop {
+                let n = s.read(&mut buf).await.unwrap();
+                got.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if let Some(i) = got.find("\r\n\r\n") {
+                    let len: usize = got
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").map(str::to_string))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
+                    if got.len() >= i + 4 + len {
+                        break;
+                    }
+                }
+            }
+            tx.send(got).unwrap();
+            let reply = format!("HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}");
+            s.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+fn test_mail() -> Mail {
+    Mail {
+        key: "9-signin.passkey_added".into(),
+        kind: "signin.passkey_added".into(),
+        to: "sam@example.com".into(),
+        subject: "A passkey was added".into(),
+        text: "t".into(),
+        html: "<p>t</p>".into(),
+        queued_at: 0,
+        tries: 0,
+        next_at: 0,
+        last_error: None,
+    }
+}
+
+#[tokio::test]
+async fn resend_gets_the_message_with_an_idempotency_key() {
+    let (base, mut rx) = fake_api(&["200 OK", "422 Unprocessable Entity", "429 Too Many Requests"]).await;
+    let p = crate::provider::Resend::for_test(base, "re_123".into());
+    p.send("fleet@example.com", &test_mail()).await.unwrap();
+    let req = rx.recv().await.unwrap().to_lowercase();
+    assert!(
+        req.contains("authorization: bearer re_123") && req.contains("idempotency-key: 9-signin.passkey_added"),
+        "{req}"
+    );
+    assert!(req.contains("\"value\":\"signin_passkey_added\""), "tags take letters, digits and _: {req}");
+    assert!(matches!(p.send("fleet@example.com", &test_mail()).await, Err(Fail::Never(_))));
+    assert!(matches!(p.send("fleet@example.com", &test_mail()).await, Err(Fail::Again(_))));
+}
+
+/// SigV4's signing key against AWS's own documented example, then SES's request: signed, to the v2 path.
+#[tokio::test]
+async fn ses_requests_are_signed_with_sigv4() {
+    let k = crate::provider::signing_key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830", "us-east-1", "iam");
+    assert_eq!(hex::encode(k), "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9");
+    let a = crate::provider::authorization(
+        "AKID",
+        "secret",
+        "eu-west-1",
+        "email.eu-west-1.amazonaws.com",
+        "/v2/email/outbound-emails",
+        "20261203T091200Z",
+        b"{}",
+    );
+    assert!(a.starts_with("AWS4-HMAC-SHA256 Credential=AKID/20261203/eu-west-1/ses/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature="), "{a}");
+    assert_eq!(
+        a,
+        crate::provider::authorization(
+            "AKID",
+            "secret",
+            "eu-west-1",
+            "email.eu-west-1.amazonaws.com",
+            "/v2/email/outbound-emails",
+            "20261203T091200Z",
+            b"{}"
+        ),
+        "the same request signs the same"
+    );
+    let (base, mut rx) = fake_api(&["200 OK", "400 Bad Request"]).await;
+    let p = crate::provider::Ses::for_test(base, "AKID", "secret");
+    p.send("fleet@example.com", &test_mail()).await.unwrap();
+    let req = rx.recv().await.unwrap();
+    assert!(req.starts_with("POST /v2/email/outbound-emails "), "{req}");
+    let lower = req.to_lowercase();
+    assert!(
+        lower.contains("authorization: aws4-hmac-sha256 credential=akid/") && lower.contains("x-amz-date: "),
+        "{req}"
+    );
+    let body: Value = serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+    assert_eq!(body["Destination"]["ToAddresses"], json!(["sam@example.com"]));
+    assert!(matches!(p.send("fleet@example.com", &test_mail()).await, Err(Fail::Never(_))));
+}

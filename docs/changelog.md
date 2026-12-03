@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Resend and Amazon SES for security emails** (sc-8997, stage 5): the mail plugin sends through Resend's API (with
+  the event's key as its idempotency key) or SES's v2 API (an IAM user's key, requests signed with AWS Signature
+  Version 4 by the plugin itself), besides SMTP and Postmark.
 - **`--exclude` ignores a name that isn't one of the pool's members**, instead of refusing the request, so
   `FLEETLAYER_DEV_SLOT_EXCLUDE` can name a heavy member while on-dev asks the light pool.
 - **Postmark bounces** (sc-8997, stage 4): a webhook endpoint with reader `postmark` turns Postmark's bounce, spam
