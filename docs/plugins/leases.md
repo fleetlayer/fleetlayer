@@ -428,7 +428,14 @@ pools:
 `fleetlayer lease kind down <kind> --reason "paused: idle"` makes a kind start nothing until `fleetlayer lease kind
 up <kind>`; leases it holds run on. Each mark is published as `lease.kind_down` or `lease.kind_up` on the kind's
 signals channel (`capacity` by default), saying who did it and why. Its waiting line stays, so `lease.queue` still tells its owner when someone
-wants it. `lease list`, the `lease.kind` reading (`down: {since, by, reason}`) and the Capacity page show it. The
+wants it.
+
+A request that names a down kind (not its pool) waits only when something will start the kind: a kind with
+`alert_wait_after` waits, and its `lease.queue` trips once the request has waited that long, whatever the pool's other
+members are doing, so the session that starts the box hears someone wants this one. A down kind without
+`alert_wait_after` is refused at once, with its reason and what to ask for instead (its pool, or to wait until it's
+marked up), rather than leaving the caller waiting for something nobody will do. `--or` passes over it like a full
+kind, and a pool's own requests wait in its line as before. `lease list`, the `lease.kind` reading (`down: {since, by, reason}`) and the Capacity page show it. The
 access policy decides who may, as `write` on `service:leases/kind/<kind>`; with Fleetlayer's default rules the person
 is asked once, for 30 days. A session on another node than the authority's can't be asked for (the control plane
 files approval requests only through the session's own node), so it needs an allow rule, like this one that lets the

@@ -35,6 +35,10 @@ Most releases need only the installer or a node's own update. These need more, o
   dashboard shows it under **Shared with you** on the overview, with "shared by" on the sessions and session pages,
   and never as a machine; the iPhone and Android apps list it last under **Shared with you** when grouped by machine
   or node.
+- **Fix: a lease asked for by name on a kind that's down waited for nothing** (sc-9071). A down kind without
+  `alert_wait_after` now refuses a request that names it at once, saying it's down, why, and to ask for its pool;
+  one with `alert_wait_after` waits, and its `lease.queue` trips after that long even while the pool's other members
+  have room, so whatever starts the box hears it.
 - **Sealing keys anchored at the sign-in service** (sc-9054, item 5). A node enrolled for workload identity signs its
   X25519 and post-quantum keys with its passkey-confirmed workload key and leaves the binding at the sign-in service
   (`POST /workload/node_keys`, daily and at start). A source with an identity issuer checks a node's keys once against

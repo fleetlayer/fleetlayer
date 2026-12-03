@@ -1945,6 +1945,10 @@ managers, machines that sleep.
   (sc-8689) tiers the kinds, and the owner marks the box's kind down before deleting it (`lease kind down`), which
   needs no node on the box. A reachability probe was rejected: a deleted box's address can come back as someone
   else's machine.
+  A third trap (sc-9071): someone asking for the paused box by name waited in its line for nothing, since the pool's
+  overflow only wakes a member when the pool is full. Now a down kind without `alert_wait_after` refuses such a
+  request at once and names its pool, and one with it trips its `lease.queue` after that long so the owner starts the
+  box. Give a rented box's kind `alert_wait_after` if its owner should start it for people who ask for it by name.
 - **secretspec's provider protocol is strict, on purpose.** Writing an out-of-tree provider for secretspec 0.21 (the
   Secret Provider Protocol, version 1): every request carries `_meta.deadline_unix_ms` (clamped to 300 s), request
   IDs must strictly increase, unknown members in `params` are errors, a miss is `{"status": "missing"}` while a refusal

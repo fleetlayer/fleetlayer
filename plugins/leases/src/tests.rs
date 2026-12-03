@@ -1777,3 +1777,98 @@ fn a_new_kind_with_start_down_starts_down_once() {
     let back: State = serde_json::from_str(&serde_json::to_string(&e.state).unwrap()).unwrap();
     assert!(back.known_kinds.unwrap().contains("box2"));
 }
+
+/// sc-9071: a kind marked down, asked for by name. Without `alert_wait_after` nothing starts it on request, so the
+/// request is refused at once and names its pool (one waited on a paused box until its caller gave up); a pool's
+/// place, and `--or`, still pass over it. With `alert_wait_after` the request waits, and its `lease.queue` trips
+/// after that long whatever the pool's other members are doing, so whatever starts the box hears it.
+#[test]
+fn a_down_kind_asked_for_by_name_is_refused_unless_something_wakes_it() {
+    let s = settings::parse(&format!("{SETTINGS}{POOL}")).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    e.state.down.insert("rented".into(), Down { since: t0(), by: "infra@n".into(), reason: "paused: idle".into() });
+    let req = |holder: &str, wait: bool, pool: Option<&str>| Request {
+        kind: "rented".into(),
+        reason: "cargo build".into(),
+        holder: holder.into(),
+        wait,
+        pool: pool.map(str::to_string),
+        ..Default::default()
+    };
+    for wait in [true, false] {
+        match e.acquire(&s, req("a@n", wait, None), t0()) {
+            Err(Refusal::Down(why)) => {
+                assert!(why.contains("rented is down since"), "{why}");
+                assert!(why.contains("paused: idle") && why.contains("`build`"), "{why}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+    assert!(e.state.leases.is_empty(), "nothing left in line");
+    // A pool's place waits in its line, as before.
+    let (id, ch) = e.acquire(&s, req("b@n", true, Some("build")), t0()).unwrap();
+    assert!(started(&ch).is_empty());
+    assert_eq!(e.get(id).unwrap().phase, Phase::Waiting);
+
+    // Not a pool member: it says how it gets started.
+    let alone = settings::parse("kinds:\n  box:\n    slots: 1\n").unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    e.state.down.insert("box".into(), Down { since: t0(), by: "infra@n".into(), reason: "gone".into() });
+    let r = Request {
+        kind: "box".into(),
+        reason: "cargo build".into(),
+        holder: "a@n".into(),
+        wait: true,
+        ..Default::default()
+    };
+    match e.acquire(&alone, r.clone(), t0()) {
+        Err(Refusal::Down(why)) => assert!(why.contains("fleetlayer lease kind up box"), "{why}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    // With alert_wait_after: it waits, and starts when the kind is marked up.
+    let wakes = settings::parse("kinds:\n  box:\n    slots: 1\n    alert_wait_after: 2m\n").unwrap();
+    let (id, ch) = e.acquire(&wakes, r, t0()).unwrap();
+    assert!(started(&ch).is_empty(), "down: nothing starts");
+    e.state.down.remove("box");
+    assert_eq!(started(&e.tick(&wakes, None, t0() + mins(3))), vec![id]);
+}
+
+#[tokio::test]
+async fn a_by_name_request_for_a_down_pool_member_trips_its_queue_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    let a = authority(dir.path(), fake.clone()).await;
+    let pool = POOL.replace("  rented:\n    slots: 1\n", "  rented:\n    slots: 1\n    alert_wait_after: 2m\n");
+    std::fs::write(dir.path().join("leases.yaml"), format!("{SETTINGS}{pool}")).unwrap();
+    a.round().await;
+    let queue = |f: &Fake| -> Vec<fleetlayer_protocol::ext::Event> {
+        f.events.lock().unwrap().iter().filter(|e| e.kind == "lease.queue").cloned().collect()
+    };
+    let d = crate::engine::Down { since: Timestamp::now(), by: "infra@laptop".into(), reason: "paused: idle".into() };
+    a.engine.lock().await.state.down.insert("rented".into(), d);
+    // The own machine is free, so the pool's overflow would never wake the rented box: only the by-name request does.
+    let s = a.settings.lock().await.clone();
+    let now = Timestamp::now();
+    let id = {
+        let mut e = a.engine.lock().await;
+        let r = Request {
+            kind: "rented".into(),
+            reason: "cargo build on the box".into(),
+            holder: "a@laptop".into(),
+            wait: true,
+            ..Default::default()
+        };
+        e.acquire(&s, r, now).unwrap().0
+    };
+    a.round().await;
+    assert!(queue(&fake).is_empty(), "not two minutes yet");
+    a.engine.lock().await.state.leases.get_mut(&id).unwrap().requested_at = now - mins(3);
+    a.round().await;
+    eventually(|| queue(&fake).len() == 1).await;
+    let q = &queue(&fake)[0];
+    assert_eq!(
+        (q.subject.as_deref(), q.body["state"].as_str(), q.body["down"].as_bool()),
+        (Some("rented"), Some("tripped"), Some(true))
+    );
+}

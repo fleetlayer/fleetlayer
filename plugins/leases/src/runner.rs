@@ -549,9 +549,15 @@ impl Authority {
                         (p.overflow_after, !lower_down && up_full)
                     },
                 );
-            let rule = match wake {
-                Some((after, ready)) => Some((after, ready)),
-                None => k.alert_wait_after.map(|a| (a, true)),
+            // Asked for by name while it's down (not as a pool's place): its own alert_wait_after counts from that
+            // request, whatever the pool's other members are doing, so whatever starts the box hears someone wants
+            // this one (sc-9071). A request like that is refused unless the kind has alert_wait_after.
+            let by_name = of(Phase::Waiting).filter(|l| l.pool.is_none()).map(|l| l.requested_at).min();
+            let (rule, oldest) = match (wake, k.alert_wait_after, by_name) {
+                // Whichever trips: the by-name request's wait, or the pool's overflow.
+                (Some(_), Some(a), Some(o)) if now.duration_since(o) >= a => (Some((a, true)), Some(o)),
+                (Some((after, ready)), ..) => (Some((after, ready)), oldest),
+                (None, a, _) => (a.map(|a| (a, true)), oldest),
             };
             match rule {
                 None => drop(engine.state.queue_alerted.remove(&k.name)),
@@ -1135,7 +1141,7 @@ impl Authority {
             let mut engine = self.engine.lock().await;
             let (id, changes) = engine.acquire(&settings, req, Timestamp::now()).map_err(|e| match e {
                 Refusal::Busy { .. } => format!("busy: {e}"),
-                Refusal::Invalid(s) => s,
+                Refusal::Invalid(s) | Refusal::Down(s) => s,
             })?;
             self.changed(&mut engine, changes).await;
             id
@@ -1405,7 +1411,8 @@ impl Authority {
                         }
                     }
                     // Without --wait a kind that can't start leaves nothing queued: try the next.
-                    Err(Refusal::Busy { .. }) => {}
+                    // A down kind nothing starts on request is passed over like a busy one: the others may start.
+                    Err(Refusal::Busy { .. } | Refusal::Down(_)) => {}
                     Err(Refusal::Invalid(e)) => {
                         let now = Timestamp::now();
                         for id in ids.iter().filter(|id| own.contains(id)) {

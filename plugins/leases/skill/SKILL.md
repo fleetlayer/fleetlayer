@@ -70,6 +70,9 @@ your own leases.
   when the others stay full). Inside `lease run`, `$FLEETLAYER_LEASE_KIND` says which member you got: build on that
   member's machine; `--exclude <member>` leaves out one you can't use. `scripts/on-dev` with a `pool` line in
   `.dev-host` does this for you.
+- Asking for a pool's member by name while it's down (`lease list` says "down since …"): a member nothing starts on
+  request is refused at once ("… is down since …: ask for its pool instead"), so ask for the pool. One with
+  `alert_wait_after` waits instead: its owner hears that you want it, starts the box and marks it up.
 - `fleetlayer lease acquire` fails with "no leases authority found" when the fleet has none set up: carry on without
   one, and don't set one up unless the person asks.
 

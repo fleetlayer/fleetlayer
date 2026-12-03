@@ -328,6 +328,9 @@ pub enum Refusal {
         no_room: Option<String>,
     },
     Invalid(String),
+    /// Asked for by name, the kind is down and nothing starts it on request (it has no `alert_wait_after`): why, and
+    /// what to ask for instead.
+    Down(String),
 }
 
 impl std::fmt::Display for Refusal {
@@ -347,7 +350,7 @@ impl std::fmt::Display for Refusal {
                 }
                 write!(f, ": add --wait to wait your turn")
             }
-            Refusal::Invalid(s) => f.write_str(s),
+            Refusal::Invalid(s) | Refusal::Down(s) => f.write_str(s),
         }
     }
 }
@@ -650,6 +653,28 @@ impl Engine {
                 .find(|l| l.holder == req.holder && l.kind == kind.name && l.payload_key == key && same_owner(l))
         {
             return Ok((l.id, vec![]));
+        }
+        // A kind marked down starts nothing until it's marked up. Asked for by name, a request waits only when the
+        // kind's lease.queue tells someone to start it (`alert_wait_after`); otherwise it would wait for nothing, so
+        // it's refused now with what to ask for instead (sc-9071: a request for a paused box waited until its caller
+        // gave up). A pool's place waits, as the pool's overflow starts its members.
+        if req.pool.is_none()
+            && kind.alert_wait_after.is_none()
+            && let Some(d) = self.state.down.get(&kind.name)
+        {
+            let instead = match settings.pools.values().find(|p| p.members.iter().any(|m| m.kind == kind.name)) {
+                Some(p) => format!("ask for its pool instead (`{}`), which takes whichever member is up", p.name),
+                None => format!(
+                    "nothing starts it on request: wait until it's marked up (`fleetlayer lease kind up {}`)",
+                    kind.name
+                ),
+            };
+            return Err(Refusal::Down(format!(
+                "{} is down since {} ({}): {instead}",
+                kind.name,
+                short(d.since),
+                d.reason
+            )));
         }
         if let Some(max) = kind.max_per_holder {
             let n = self.state.leases.values().filter(|l| l.holder == req.holder && l.kind == kind.name).count();
