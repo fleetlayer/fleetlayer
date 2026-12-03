@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sealing keys anchored at the sign-in service** (sc-9054, item 5). A node enrolled for workload identity signs its
+  X25519 and post-quantum keys with its passkey-confirmed workload key and leaves the binding at the sign-in service
+  (`POST /workload/node_keys`, daily and at start). A source with an identity issuer checks a node's keys once against
+  that binding (`GET /workload/node_keys/<node>`, from its issuer, never the control plane) when it pins them, records
+  the result on the pin and never checks it again; a binding naming other keys refuses the node.
 - **Post-quantum checks** (sc-9054, item 6). age's ML-KEM-768 is cross-checked against aws-lc-rs's both ways, sealed
   files open between this and Go age v1.4.0 both ways (fixed test vectors), mangled ciphertext never panics the open
   path, and CI runs `cargo audit` on every push. curve25519-dalek moves to 5.1.0 (RUSTSEC-2026-0620, its AVX-512

@@ -103,6 +103,84 @@ pub async fn enrol(node: &Node) -> Result<Value, String> {
               "pinned": answer["pinned"] == true}))
 }
 
+/// Send this node's binding of its sealing keys (`wl::Binding`) to the sign-in service, signed with its workload key,
+/// so other nodes can check its keys against a key a person confirmed rather than the control plane's word (sc-9054).
+pub async fn post_binding(node: &Node) -> Result<(), String> {
+    let issuer = issuer(node)?;
+    let key = wl::NodeKey::load_or_create(&key_path(node))?;
+    let b = wl::Binding {
+        node: node.name.clone(),
+        kid: key.fingerprint(),
+        x25519: node.public_key.clone(),
+        pq: node.pq_public_key.clone(),
+        at: jiff::Timestamp::now().as_second(),
+    };
+    let (body, sig) = key.sign_binding(&b);
+    let url = format!("{issuer}/workload/node_keys");
+    let resp = client()?
+        .post(&url)
+        .form(&[("binding", body.as_str()), ("signature", sig.as_str())])
+        .send()
+        .await
+        .map_err(|e| format!("the sign-in service at {url} didn't answer: {}", e.without_url()))?;
+    let status = resp.status();
+    let v = json_of(resp).await;
+    if !status.is_success() {
+        return Err(format!(
+            "the sign-in service refused the binding ({status}): {}",
+            v["error"].as_str().unwrap_or("")
+        ));
+    }
+    Ok(())
+}
+
+/// Keep this node's binding at the sign-in service: at start, then daily; every ten minutes after a failure (not
+/// enrolled yet, the service unreachable). Nothing to do without an identity issuer.
+pub async fn keep_binding(node: std::sync::Arc<Node>) {
+    if node.workload_identity.is_none() {
+        return;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+    loop {
+        let wait = match post_binding(&node).await {
+            Ok(()) => 86_400,
+            Err(e) => {
+                tracing::info!("the sealing keys' binding isn't at the sign-in service yet: {e}");
+                600
+            }
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+}
+
+/// What the sign-in service says about `target`'s sealing keys: the bindings that check out against the workload key
+/// a person confirmed there, as (binding, that key's fingerprint). Fetched from this node's own identity issuer, over
+/// its own TLS, never through the control plane.
+pub async fn verified_bindings(node: &Node, target: &str) -> Result<Vec<(wl::Binding, String)>, String> {
+    let issuer = issuer(node)?;
+    let url = format!("{issuer}/workload/node_keys/{target}");
+    let resp = client()?.get(&url).send().await.map_err(|e| format!("{url}: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!("{url}: {}", resp.status()));
+    }
+    let v = json_of(resp).await;
+    let mut out = vec![];
+    for b in v["bindings"].as_array().into_iter().flatten() {
+        let (Some(body), Some(sig), Some(public)) =
+            (b["binding"].as_str(), b["signature"].as_str(), b["publicKey"].as_str())
+        else {
+            continue;
+        };
+        let Ok(raw) = wl::public_key(public) else { continue };
+        if let Ok(binding) = wl::verify_binding(body, sig, &raw)
+            && binding.node == target
+        {
+            out.push((binding, wl::fingerprint(&raw)));
+        }
+    }
+    Ok(out)
+}
+
 /// A signed form to the sign-in service; its JSON answer, or its error in words.
 async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, String> {
     let (body, sig) = key.sign(req);

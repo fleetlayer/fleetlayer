@@ -337,7 +337,66 @@ async fn plan(
         }
     }
     write_map(&pins_path, &pins).map_err(RpcError::internal)?;
-    Ok(out)
+    drop(_guard);
+    anchor(node, out, results).await
+}
+
+/// Check each planned target's sealing keys once against its binding at this node's identity issuer (the sign-in
+/// service, never the control plane), if its pin isn't anchored yet: a binding with both keys anchors the pin, for
+/// good; bindings that all name other keys refuse the target; none, or a failed fetch, leaves the pin unanchored, tried
+/// again on the next seal. Nothing without an identity issuer.
+async fn anchor(
+    node: &Node,
+    plans: Vec<(String, crate::pq::Plan)>,
+    results: &mut Vec<Value>,
+) -> Result<Vec<(String, crate::pq::Plan)>, RpcError> {
+    use crate::pq::{Anchoring, Pin, Plan};
+    let Some(issuer) = node.workload_identity.as_ref().map(|i| i.issuer.trim_end_matches('/').to_string()) else {
+        return Ok(plans);
+    };
+    let pins_path = state_dir(node).join("known-keys.json");
+    let pins = read_map(&pins_path);
+    let mut decided: Vec<(String, (String, String), Anchoring)> = vec![];
+    for (t, p) in &plans {
+        let Plan::Nested { x25519, pq, .. } = p else { continue };
+        let Some(pin) = pins.get(t).and_then(Pin::from_value) else { continue };
+        if pin.anchored.is_some() {
+            continue;
+        }
+        match crate::openbao::verified_bindings(node, t).await {
+            Ok(bindings) => {
+                let a = crate::pq::anchoring(&pin, &bindings, &issuer, now_s());
+                decided.push((t.clone(), (x25519.clone(), pq.clone()), a));
+            }
+            Err(e) => {
+                tracing::info!(target = %t, "checking its sealing keys at the sign-in service: {e}; tried again next time")
+            }
+        }
+    }
+    if decided.is_empty() {
+        return Ok(plans);
+    }
+    let _guard = node.sync.lock.lock().await;
+    let mut pins = read_map(&pins_path);
+    let mut refused = vec![];
+    for (t, (x, q), a) in decided {
+        match a {
+            Anchoring::Anchor(anchor) => {
+                tracing::info!(target = %t, key = %anchor.key, "anchored a node's sealing keys at the sign-in service");
+                crate::pq::mark_anchored(&mut pins, &t, (&x, &q), anchor);
+            }
+            Anchoring::Refuse(why) => {
+                tracing::error!(target = %t, "refusing to seal: {why}");
+                results.push(json!({"target": t, "ok": false, "error": format!("node {t}'s post-quantum key: {why}")}));
+                refused.push(t);
+            }
+            Anchoring::None => {
+                tracing::info!(target = %t, "its sealing keys have no binding at the sign-in service (is it enrolled for workload identity?)");
+            }
+        }
+    }
+    write_map(&pins_path, &pins).map_err(RpcError::internal)?;
+    Ok(plans.into_iter().filter(|(t, _)| !refused.contains(t)).collect())
 }
 
 /// Prove each target whose post-quantum key isn't proven yet, before anything secret goes to it: a probe (a challenge,
@@ -941,5 +1000,83 @@ mod tests {
         assert!(plans.is_empty(), "nothing to seal to");
         assert!(results[0]["error"].as_str().unwrap().contains("post-quantum"), "{results:?}");
         assert!(control.kept.lock().unwrap().is_empty());
+    }
+
+    /// A sign-in service in the test, serving `bindings` for any node.
+    async fn issuer_serving(bindings: Value) -> String {
+        let app = axum::Router::new().route(
+            "/workload/node_keys/{node}",
+            axum::routing::get(move || {
+                let b = bindings.clone();
+                async move { axum::Json(json!({"bindings": b})) }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, app).await });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    fn with_issuer(dir: &std::path::Path, issuer: Option<String>) -> Arc<Node> {
+        let mut n = Node::for_test(dir);
+        Arc::get_mut(&mut n).unwrap().workload_identity = issuer.map(|issuer| crate::config::IdentityConfig { issuer });
+        n
+    }
+
+    /// Anchoring: a target's sealing keys checked once against its binding at the source's own identity issuer. A
+    /// binding with both keys anchors the pin, for good; a listing whose post-quantum key the binding doesn't name is
+    /// refused; an issuer that's down leaves the pin unanchored and refuses nothing.
+    #[tokio::test]
+    async fn a_pin_is_anchored_at_the_sign_in_service_or_refused_on_a_mismatch() {
+        use fleetlayer_secrets::workload as wl;
+        let dirs: Vec<_> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
+        let b = Node::for_test(dirs[0].path());
+        let kb = wl::NodeKey::load_or_create(&dirs[0].path().join("node-sign-key")).unwrap();
+        let (body, sig) = kb.sign_binding(&wl::Binding {
+            node: "b".into(),
+            kid: kb.fingerprint(),
+            x25519: b.public_key.clone(),
+            pq: b.pq_public_key.clone(),
+            at: 100,
+        });
+        let issuer =
+            issuer_serving(json!([{"tenant": "t", "node": "b", "kid": kb.fingerprint(), "publicKey": kb.public(),
+            "binding": body, "signature": sig}]))
+            .await;
+        let targets = ["b".to_string()];
+        let listed = |pq: &str| {
+            HashMap::from([(
+                "b".to_string(),
+                crate::pq::Offered { x25519: b.public_key.clone(), pq: Some(pq.into()), online: true },
+            )])
+        };
+
+        // Matching keys: anchored, with the binding's time and the key's fingerprint.
+        let a = with_issuer(dirs[1].path(), Some(issuer.clone()));
+        let mut results = vec![];
+        let plans = plan(&a, &targets, &listed(&b.pq_public_key), &mut results).await.unwrap();
+        assert_eq!((plans.len(), results.len()), (1, 0), "{results:?}");
+        let pins = read_map(&state_dir(&a).join("known-keys.json"));
+        let anchor = crate::pq::Pin::from_value(&pins["b"]).unwrap().anchored.expect("anchored");
+        assert_eq!(
+            (anchor.binding_at, anchor.key.as_str(), anchor.issuer.as_str()),
+            (100, kb.fingerprint().as_str(), issuer.as_str())
+        );
+
+        // A swapped post-quantum key in the listing: the binding names the real one, so the target is refused.
+        let c = with_issuer(dirs[2].path(), Some(issuer.clone()));
+        let impostor = age::pq::Identity::generate().to_public().to_string();
+        let mut results = vec![];
+        let plans = plan(&c, &targets, &listed(&impostor), &mut results).await.unwrap();
+        assert!(plans.is_empty());
+        assert!(results[0]["error"].as_str().unwrap().contains("names other keys"), "{results:?}");
+
+        // The issuer down: nothing refused, the pin unanchored (tried again next time).
+        let d = with_issuer(dirs[3].path(), Some("http://127.0.0.1:9".into()));
+        let mut results = vec![];
+        let plans = plan(&d, &targets, &listed(&b.pq_public_key), &mut results).await.unwrap();
+        assert_eq!((plans.len(), results.len()), (1, 0));
+        let pins = read_map(&state_dir(&d).join("known-keys.json"));
+        assert!(crate::pq::Pin::from_value(&pins["b"]).unwrap().anchored.is_none());
     }
 }

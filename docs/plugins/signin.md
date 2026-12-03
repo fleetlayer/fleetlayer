@@ -511,6 +511,14 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   `{key, tenant, person, signKey}`, or 404. A node checks an approved change to its person's own instruction file
   against this, never against the control plane's copy ([Your own file](../guides/agent-instructions.md#your-own-file)).
 
+- `POST /workload/node_keys`: a node's binding of its sealing keys (form `binding`, `signature`): its age X25519 and
+  post-quantum public keys, signed with its confirmed workload key. Kept, the newest per key (an older or equal one is
+  refused), in `workload/pins.json`.
+- `GET /workload/node_keys/<node>`: that node's bindings, each with the workload key a person confirmed:
+  `{bindings: [{tenant, node, kid, publicKey, binding, signature}]}`. Other nodes check a node's sealing keys against
+  this once, when they first pin them, so a key the control plane swapped in can't pass ([Post-quantum
+  sealing](../credentials.md#post-quantum-sealing)).
+
 Tokens are never written to its log.
 
 ## Keep it running
