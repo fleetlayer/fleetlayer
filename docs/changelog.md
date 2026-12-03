@@ -40,6 +40,14 @@ Most releases need only the installer or a node's own update. These need more, o
   so the control plane doesn't count it for chat shares or changes to people and teams. Each report also names the
   sign-in session (`sid`, as in its ID tokens) and the passkey, so freshness belongs to the session that used it.
   A device the sign-in service adds (`POST /v1/signin/device`) carries the `sid` of the session that approved it.
+- **A fresh passkey counts only in the session that used it** (sc-9087, the control plane's half). Changes to people
+  and teams and chat shares need a passkey use from the last ten minutes by the same sign-in session that acts:
+  the sign-in service reports each use with its session (`sid`), the dashboard passes on the `sid` of its viewer's
+  own sign-in (`Fleetlayer-Sid`, read only from a delegate token), and a device token uses the session stored with
+  it. A real sign-in in one browser no longer makes someone else's session fresh. A held passkey never counts, the
+  last use in a session wins, and a report without a session counts for none. The refusal says which it was: held
+  ("your passkey is waiting for the operator's approval …"), too long ago, or no use in this session ("sign in again
+  with your passkey in this browser").
 - **Share a session from the dashboard** (sc-9063). A session's page has a **Share** button for the sessions you may
   share: a person or a team, Read or Chat, their agents too (Read only), how long, and why; and the list of its
   current shares, each with **Stop sharing**. It shares as you, through the control plane, and shows a refusal as

@@ -300,16 +300,40 @@ pub struct EventRequest {
 #[derive(Deserialize)]
 pub struct PasskeyRequest {
     person: String,
+    /// The passkey used waits for the operator's approval (an invite added it). Absent: not held.
+    #[serde(default)]
+    held: bool,
+    /// The SHA-256 hex of its credential ID (64 characters), for the audit.
+    #[serde(default)]
+    passkey: Option<String>,
+    /// The sign-in session that used it (the `sid` its ID tokens carry: 32 hex characters). Absent (an older
+    /// sign-in service): the use is kept, but counts for no session.
+    #[serde(default)]
+    sid: Option<String>,
 }
 
-/// `POST /v1/signin/passkey {person}`: the person just used their passkey (signing in, or making one with an invite).
-/// Kept as their last use, for changes to people that need a recent one (`people::PASSKEY_FRESH_MS`).
+/// `POST /v1/signin/passkey {person, held, passkey, sid}`: the person just used their passkey in the sign-in session
+/// `sid` (signing in, re-verifying, or making one with an invite). Kept per session, for changes to people and chat
+/// shares, which need a recent use by the session that acts (`people::passkey_fresh`); a held one never counts, and
+/// the last use in a session wins.
 pub async fn post_passkey(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PasskeyRequest>) -> ApiResult {
     guard(&app, &headers).await?;
+    if r.sid.as_deref().is_some_and(|s| !crate::people::valid_sid(s)) {
+        return Err(bad("sid is the sign-in session's ID: 32 hex characters"));
+    }
+    if r.passkey.as_deref().is_some_and(|p| p.len() != 64 || !p.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(bad("passkey is the SHA-256 hex of the credential ID: 64 hex characters"));
+    }
     if !crate::people::signs_in(&app.db, &r.person).await.map_err(internal)? {
         return Err((StatusCode::FORBIDDEN, format!("{} never signs in", r.person)));
     }
-    crate::people::passkey_used(&app.db, &r.person).await.map_err(internal)?;
+    let report = crate::people::PasskeyReport {
+        person: &r.person,
+        sid: r.sid.as_deref(),
+        held: r.held,
+        passkey: r.passkey.as_deref(),
+    };
+    crate::people::passkey_used(&app.db, &report).await.map_err(internal)?;
     Ok(Json(json!({})))
 }
 
@@ -325,13 +349,22 @@ pub struct DeviceRequest {
     /// Only say whether a device could be added now (a member, under the limit, a label that's allowed).
     #[serde(default)]
     dry: bool,
+    /// The sign-in session the device was approved in (its ID tokens' `sid`: 32 hex characters), stored with the
+    /// device: only that session's passkey uses count for it (`people::passkey_fresh`). Absent: none ever does.
+    #[serde(default)]
+    sid: Option<String>,
 }
 
-/// `POST /v1/signin/device` `{person, label, tenant, dry?}`: the sign-in service adds a device for someone who has
+/// `POST /v1/signin/device` `{person, label, tenant, dry?, sid?}`: the sign-in service adds a device for someone who has
 /// just signed in there for `tenant`, and passes its token on to that device. `{id, token}`: the token is shown once
 /// and acts as that person only. Recorded in the audit log. With `dry`, nothing is added: `{}` when one could be.
 pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<DeviceRequest>) -> ApiResult {
     let by = guard(&app, &headers).await?;
+    // An empty one is none (no session, so no chat shares from the device).
+    let sid = r.sid.as_deref().filter(|s| !s.is_empty());
+    if sid.is_some_and(|s| !crate::people::valid_sid(s)) {
+        return Err(bad("sid is the sign-in session's ID: 32 hex characters"));
+    }
     // Someone who never signs in gets device tokens only from an admin (`fleetlayer-control device add`).
     if !crate::people::signs_in(&app.db, &r.person).await.map_err(internal)? {
         return Err((StatusCode::FORBIDDEN, format!("{} never signs in", r.person)));
@@ -349,7 +382,7 @@ pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
         return Ok(Json(json!({})));
     }
     let (id, token) =
-        crate::devices::add(&app.db, crate::db::DEFAULT_TENANT, &r.person, &r.label, &format!("signin:{by}"))
+        crate::devices::add(&app.db, crate::db::DEFAULT_TENANT, &r.person, &r.label, sid, &format!("signin:{by}"))
             .await
             .map_err(bad)?;
     let added = format!("added for {} (by signin:{by})", serde_json::to_string(&r.label).unwrap_or_default());
@@ -725,6 +758,58 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert("authorization", format!("Bearer {t}").parse().unwrap());
         h
+    }
+
+    /// The sign-in service reports each passkey use with its session, whether it was held, and which passkey; the last
+    /// use in a session wins, and a report without a session (an older sign-in service) counts for none (sc-9087).
+    #[tokio::test]
+    async fn a_passkey_report_names_its_session_and_whether_it_was_held() {
+        let app = Arc::new(App {
+            db: crate::db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: None,
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        });
+        let code = people::invite(
+            &app.db,
+            "default",
+            NewInvite { handle: "a", role: "admin", teams: &[], person: None },
+            "admin",
+        )
+        .await
+        .unwrap();
+        let a = people::invite_redeem(&app.db, &code, Redeemer::New { display_name: "A" }).await.unwrap().person;
+        let t = token_add(&app.db, "signin").await.unwrap();
+        let report = |body: serde_json::Value| {
+            let app = app.clone();
+            let t = t.clone();
+            async move {
+                let r: PasskeyRequest = serde_json::from_value(body).unwrap();
+                let _ = post_passkey(State(app), bearer(&t), Json(r)).await.unwrap();
+            }
+        };
+        let sid = "0123456789abcdef0123456789abcdef";
+        let fresh = || people::passkey_fresh(&app.db, &a, Some(sid));
+        let pk = "ab".repeat(32);
+        report(json!({"person": a, "held": true, "passkey": pk, "sid": sid})).await;
+        assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Held);
+        report(json!({"person": a, "held": false, "passkey": pk, "sid": sid})).await;
+        assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Fresh);
+        report(json!({"person": a, "held": true, "passkey": pk, "sid": sid})).await;
+        assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Held, "the last use in the session wins");
+        // An older sign-in service: no sid (nor held, nor passkey). Kept, but it counts for no session.
+        report(json!({"person": a})).await;
+        assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Held, "session {sid} untouched");
+        assert_eq!(people::passkey_fresh(&app.db, &a, None).await.unwrap(), people::PasskeyUse::NotInSession);
+        // A malformed sid or passkey is refused.
+        for body in [json!({"person": a, "sid": "abc"}), json!({"person": a, "sid": sid, "passkey": "xyz"})] {
+            let r: PasskeyRequest = serde_json::from_value(body).unwrap();
+            let e = post_passkey(State(app.clone()), bearer(&t), Json(r)).await.unwrap_err();
+            assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);
+        }
     }
 
     #[tokio::test]

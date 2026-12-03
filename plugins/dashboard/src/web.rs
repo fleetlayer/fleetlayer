@@ -169,6 +169,14 @@ impl App {
         v.person.as_ref().map(|p| p.sub.as_str())
     }
 
+    /// The viewer's sign-in session (the `sid` of the ID token verified when they signed in, kept server-side with
+    /// their dashboard session), sent beside Fleetlayer-Person so a passkey counts only in that session. Never
+    /// anything the browser sends.
+    fn acting_sid<'a>(&self, v: &'a Viewer) -> Option<&'a str> {
+        self.acting_as(v)?;
+        v.person.as_ref().and_then(|p| p.sid.as_deref())
+    }
+
     /// The readings this viewer may see, for the pages that show readings wholesale (Capacity, Usage, Readings), with a
     /// line saying what was left out. With a delegate token the control plane answers as the person, from the nodes
     /// the policy lets them read. With any other token a person's view can't be filtered, so it leaves out every kind
@@ -947,7 +955,7 @@ async fn session_share(
     };
     let done = match &app.source {
         Source::Demo(d) => d.share(&body),
-        Source::Control(c) => c.post_for("/v1/shares", &body, person.as_deref()).await,
+        Source::Control(c) => c.post_in_session("/v1/shares", &body, person.as_deref(), app.acting_sid(&v)).await,
     };
     app.cache.forget().await;
     match done {
@@ -1177,7 +1185,7 @@ async fn people_change(
         Source::Demo(_) => Ok(serde_json::json!({"code": "demo-invite"})),
         Source::Control(c) => {
             let path = format!("/v1/people/{}", form_urlencoded::byte_serialize(action.as_bytes()).collect::<String>());
-            c.post_for(&path, &change, app.acting_as(&v)).await
+            c.post_in_session(&path, &change, app.acting_as(&v), app.acting_sid(&v)).await
         }
     };
     match done {
@@ -1836,6 +1844,63 @@ mod tests {
         assert!(posted.0.contains(r#""verb":"chat""#) && posted.1.as_deref() == Some("p_sam"), "{posted:?}");
     }
 
+    /// The dashboard sends the viewer's sign-in session (`Fleetlayer-Sid`) only from the ID token it verified when they
+    /// signed in, with chat shares and changes to people: never a sid the browser sends, as a header, a cookie or a
+    /// form field (sc-9087). A sign-in whose ID token named no session sends none.
+    #[tokio::test]
+    async fn the_sign_in_session_comes_from_the_verified_id_token_only() {
+        let (app, _, _, seen) = signed_in_person("delegate").await;
+        let real = "0123456789abcdef0123456789abcdef";
+        let evil = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let signed_in = |sid: Option<&str>| {
+            let person = fleetlayer_oidc::Person {
+                sub: "p_sam".into(),
+                tenant: "home".into(),
+                handle: Some("sam".into()),
+                name: None,
+                sid: sid.map(str::to_string),
+            };
+            let app = app.clone();
+            async move {
+                let id = app.auth.start_at(Some(person), Some(jiff::Timestamp::now().as_second())).await;
+                let cookie = format!("{}={id}", auth::COOKIE);
+                let mut h = HeaderMap::new();
+                h.insert(header::COOKIE, cookie.parse().unwrap());
+                let csrf = app.auth.viewer(&h).await.unwrap().csrf;
+                (cookie, csrf)
+            }
+        };
+        let sent = |what: &str| {
+            let s = seen.lock().unwrap();
+            s.iter().rev().find(|(w, _)| w.starts_with(what)).map(|(w, _)| w[what.len()..].to_string())
+        };
+        let (cookie, csrf) = signed_in(Some(real)).await;
+        let req = Request::post("/_/sessions/laptop/s1/share")
+            .header(header::COOKIE, format!("{cookie}; fleetlayer_sid={evil}; sid={evil}"))
+            .header("fleetlayer-sid", evil)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::REFERER, "https://d.example/access")
+            .body(Body::from(format!("csrf={csrf}&to=kim&verb=chat&for=hour&sid={evil}&fleetlayer_sid={evil}")))
+            .unwrap();
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert_eq!(sent("share-sid ").as_deref(), Some(real), "the verified ID token's sid, never the browser's");
+        let path = format!("/_/people/invite?sid={evil}");
+        post_form(&app, &path, &cookie, format!("csrf={csrf}&handle=lee&sid={evil}")).await;
+        assert_eq!(sent("people-sid ").as_deref(), Some(real));
+        // No sid in the ID token: none sent, whatever the browser says.
+        let (cookie, csrf) = signed_in(None).await;
+        let req = Request::post("/_/sessions/laptop/s1/share")
+            .header(header::COOKIE, cookie)
+            .header("fleetlayer-sid", evil)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::REFERER, "https://d.example/access")
+            .body(Body::from(format!("csrf={csrf}&to=kim&verb=chat&for=hour&sid={evil}")))
+            .unwrap();
+        router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(sent("share-sid ").as_deref(), Some("none"));
+    }
+
     /// Someone who may not share a session (the control plane says may_share false) sees no Share button.
     #[tokio::test]
     async fn a_session_they_may_not_share_has_no_share_button() {
@@ -2021,6 +2086,9 @@ mod tests {
         let s1 = seen.clone();
         let s2 = seen.clone();
         let person = |h: &HeaderMap| h.get("fleetlayer-person").and_then(|v| v.to_str().ok()).map(str::to_string);
+        fn sid_of(h: &HeaderMap) -> String {
+            h.get("fleetlayer-sid").and_then(|v| v.to_str().ok()).unwrap_or("none").to_string()
+        }
         let router = Router::new()
             .route("/v1/token", get(move || async move { axum::Json(serde_json::json!({"scope": scope, "name": "dashboard", "tenant": "default", "tenantSlug": "home"})) }))
             .route("/v1/nodes/ownerless", get(|| async { axum::Json(serde_json::json!({"nodes": ["build"]})) }))
@@ -2166,6 +2234,7 @@ mod tests {
                     let s3 = seen.clone();
                     move |UrlPath(action): UrlPath<String>, h: HeaderMap| async move {
                         s3.lock().unwrap().push((format!("people {action}"), person(&h)));
+                        s3.lock().unwrap().push((format!("people-sid {}", sid_of(&h)), person(&h)));
                         axum::Json(serde_json::json!({"code": "c0de"}))
                     }
                 }),
@@ -2192,6 +2261,7 @@ mod tests {
                     let s6 = seen.clone();
                     move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
                         s6.lock().unwrap().push((format!("share {b}"), person(&h)));
+                        s6.lock().unwrap().push((format!("share-sid {}", sid_of(&h)), person(&h)));
                         if person(&h).is_none() {
                             return (StatusCode::FORBIDDEN, "a session is shared by a person").into_response();
                         }
@@ -2576,8 +2646,10 @@ mod tests {
         assert_eq!(r.headers()[header::LOCATION], "/people?msg=Done.");
         let r = post_form(&app, "/_/people/invite", &fresh, format!("csrf={csrf}&handle=kim&role=member")).await;
         assert_eq!(r.headers()[header::LOCATION], "/people", "no code in the address");
+        let changes: Vec<_> =
+            seen.lock().unwrap().iter().filter(|(w, _)| !w.starts_with("people-sid ")).cloned().collect();
         assert_eq!(
-            *seen.lock().unwrap(),
+            changes,
             [
                 ("people member_remove".to_string(), Some("p_sam".to_string())),
                 ("people invite".to_string(), Some("p_sam".to_string()))

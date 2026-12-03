@@ -647,6 +647,24 @@ pub const CHAT_PASSKEY: &str = "A chat share lets them approve prompts as you, s
                                 again with your passkey (the dashboard asks for it when you choose Chat), then share \
                                 within ten minutes";
 
+/// A chat share whose sharer last signed in with a held passkey (`people::PasskeyUse::Held`): the refusal.
+pub fn chat_passkey_held() -> String {
+    format!(
+        "A chat share lets them approve prompts as you, so it needs your passkey first: {}",
+        crate::people::PASSKEY_HELD
+    )
+}
+
+/// A chat share whose sharer used no passkey in the sign-in session that acts (perhaps in another browser): the
+/// refusal.
+pub fn chat_passkey_not_in_session() -> String {
+    format!(
+        "A chat share lets them approve prompts as you, so it needs your passkey first: {}, then share within ten \
+         minutes",
+        crate::people::PASSKEY_NOT_IN_SESSION
+    )
+}
+
 /// `by` (a person's ID, or an agent) shares the session `target` (`session:<id>@<node>`, or `<tab or ID>@<node>`) with
 /// a person or a team (`with`: a handle or `team:<name>`), to read or, with `chat`, also to say things in it and answer
 /// its prompts; `agents` (read only) reaches the grantee's agents too. Decided and audited as `by`'s `share` on the
@@ -1700,18 +1718,35 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json
         };
         // Chat lets them approve prompts as this person: their passkey first, from a device or the dashboard alike,
         // exactly as a change to people needs it (the sign-in service reports each passkey use).
-        if chat && !crate::people::passkey_fresh(&app.db, &person).await.map_err(internal)? {
+        // In the same sign-in session that acts (the dashboard's viewer's, or the one a device was issued from): a
+        // passkey used in another browser doesn't count.
+        let refusal = match chat {
+            false => None,
+            true => {
+                use crate::people::PasskeyUse;
+                let sid = crate::api::acting_sid(&app, &headers).await?;
+                match crate::people::passkey_fresh(&app.db, &person, sid.as_deref()).await.map_err(internal)? {
+                    PasskeyUse::Fresh => None,
+                    PasskeyUse::Held => Some(("a chat share with a held passkey", chat_passkey_held())),
+                    PasskeyUse::Stale => Some(("a chat share without a recent passkey", CHAT_PASSKEY.into())),
+                    PasskeyUse::NotInSession => {
+                        Some(("a chat share without a passkey in this session", chat_passkey_not_in_session()))
+                    }
+                }
+            }
+        };
+        if let Some((reason, why)) = refusal {
             let entry = crate::audit::Entry {
                 decision: "denied".into(),
                 subject: who.clone(),
                 verb: "share".into(),
                 target: page.to_string(),
-                reason: "a chat share without a recent passkey".into(),
+                reason: reason.into(),
             };
             if let Err(e) = app.audit.record(&app.db, &tenant, entry).await {
                 tracing::error!("a refused chat share's audit entry couldn't be written: {e}");
             }
-            return Err((StatusCode::FORBIDDEN, CHAT_PASSKEY.into()));
+            return Err((StatusCode::FORBIDDEN, why));
         }
         let created = create_session(&app, &tenant, &person, with, page, chat, b.agents, until, b.why.as_deref());
         return match created.await.map_err(status)? {
@@ -2356,6 +2391,15 @@ mod tests {
     /// team `qa` has `qa-box`. Nobody's policy lets one read another's sessions.
     const SESSIONS: &str = "version: 2\ndefault: deny\nask: []\n";
 
+    const SID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// `person` used their passkey in the sign-in session `sid`.
+    async fn used(app: &App, person: &str, sid: &str, held: bool) {
+        let r = people::PasskeyReport { person, sid: Some(sid), held, passkey: None };
+        people::passkey_used(&app.db, &r).await.unwrap();
+    }
+
     struct Plane {
         app: App,
         sam: String,
@@ -2886,6 +2930,7 @@ mod tests {
             let mut h = HeaderMap::new();
             h.insert("authorization", format!("Bearer {token}").parse().unwrap());
             h.insert(crate::api::PERSON_HEADER, p.sam.parse().unwrap());
+            h.insert(crate::api::SID_HEADER, SID_A.parse().unwrap());
             h
         };
         let body = || PostShare {
@@ -2904,7 +2949,7 @@ mod tests {
         let e = post(State(app.clone()), headers(&speak), Json(body())).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
         assert!(!may(&app, "person:dana", "attach", "review@laptop").await);
-        people::passkey_used(&app.db, &p.sam).await.unwrap();
+        used(&app, &p.sam, SID_A, false).await;
         let made = post(State(app.clone()), headers(&delegate), Json(body())).await.unwrap();
         assert_eq!(made.0["share"]["level"], "chat", "{}", made.0);
         assert!(may(&app, "person:dana", "answer", "review@laptop").await);
@@ -2927,6 +2972,7 @@ mod tests {
             let mut h = HeaderMap::new();
             h.insert("authorization", format!("Bearer {delegate}").parse().unwrap());
             h.insert(crate::api::PERSON_HEADER, p.sam.parse().unwrap());
+            h.insert(crate::api::SID_HEADER, SID_A.parse().unwrap());
             h
         };
         let body = |verb: &str, to: &str| PostShare {
@@ -2942,15 +2988,21 @@ mod tests {
             edit: false,
             title: None,
         };
+        // Never used in this session: refused, saying to sign in again here.
         let e = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap_err();
-        assert_eq!((e.0, e.1.as_str()), (StatusCode::FORBIDDEN, CHAT_PASSKEY));
+        assert_eq!((e.0, e.1.clone()), (StatusCode::FORBIDDEN, chat_passkey_not_in_session()));
         assert!(e.1.starts_with("A chat share lets them approve prompts as you, so it needs your passkey first"));
         assert!(!may(&app, "person:dana", "attach", "review@laptop").await);
         // A read share never needs it.
         let made = post(State(app.clone()), headers(), Json(body("read", "lee"))).await.unwrap();
         assert_eq!(made.0["share"]["level"], "read");
+        // A fresh passkey in another sign-in session (another browser) doesn't count in this one (sc-9087).
+        used(&app, &p.sam, SID_B, false).await;
+        let e = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap_err();
+        assert_eq!((e.0, e.1.clone()), (StatusCode::FORBIDDEN, chat_passkey_not_in_session()), "another session");
+        assert!(e.1.contains("sign in again with your passkey in this browser"), "{}", e.1);
         // A stale passkey is refused; a fresh one lets it through.
-        people::passkey_used(&app.db, &p.sam).await.unwrap();
+        used(&app, &p.sam, SID_A, false).await;
         sqlx::query("UPDATE passkey_uses SET at = ? WHERE person = ?")
             .bind(now_ms() - people::PASSKEY_FRESH_MS - 60_000)
             .bind(&p.sam)
@@ -2959,10 +3011,63 @@ mod tests {
             .unwrap();
         let e = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap_err();
         assert_eq!(e.1, CHAT_PASSKEY, "stale");
-        people::passkey_used(&app.db, &p.sam).await.unwrap();
+        // A held passkey never counts, however recent, and the refusal names the operator's approval.
+        used(&app, &p.sam, SID_A, true).await;
+        let e = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap_err();
+        assert_eq!((e.0, e.1.clone()), (StatusCode::FORBIDDEN, chat_passkey_held()), "held");
+        assert!(e.1.contains("fleetlayer-signin passkeys approve"), "{}", e.1);
+        assert!(!may(&app, "person:dana", "attach", "review@laptop").await);
+        used(&app, &p.sam, SID_A, false).await;
         let made = post(State(app.clone()), headers(), Json(body("chat", "dana"))).await.unwrap();
         assert_eq!(made.0["share"]["level"], "chat", "{}", made.0);
         assert!(may(&app, "person:dana", "attach", "review@laptop").await);
+    }
+
+    /// A device token counts only the passkey uses of the sign-in session it was issued from, stored with it: a
+    /// Fleetlayer-Sid it sends is ignored, so a stolen token can't borrow another session's fresh passkey (sc-9087).
+    #[tokio::test]
+    async fn a_device_token_counts_only_its_own_sign_in_session() {
+        let p = plane().await;
+        let app = Arc::new(p.app);
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let (_, phone) =
+            crate::devices::add(&app.db, "default", &p.sam, "Sam's phone", Some(SID_A), "test").await.unwrap();
+        let (_, cli) = crate::devices::add(&app.db, "default", &p.sam, "Sam's rig", None, "test").await.unwrap();
+        let headers = |token: &str, sid: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert("authorization", format!("Bearer {token}").parse().unwrap());
+            if let Some(sid) = sid {
+                h.insert(crate::api::SID_HEADER, sid.parse().unwrap());
+            }
+            h
+        };
+        let body = || PostShare {
+            target: Some("review@laptop".into()),
+            verb: Some("chat".into()),
+            agents: false,
+            to: "dana".into(),
+            with: None,
+            until: None,
+            why: None,
+            chat: false,
+            session: None,
+            edit: false,
+            title: None,
+        };
+        // Sam signs in again in a browser (session B): the phone, issued from session A, gains nothing, even when its
+        // token is used with B's sid.
+        used(&app, &p.sam, SID_B, false).await;
+        for sid in [None, Some(SID_B)] {
+            let e = post(State(app.clone()), headers(&phone, sid), Json(body())).await.unwrap_err();
+            assert_eq!(e.1, chat_passkey_not_in_session(), "{sid:?}");
+        }
+        // A device added from the command line has no session at all.
+        let e = post(State(app.clone()), headers(&cli, Some(SID_B)), Json(body())).await.unwrap_err();
+        assert_eq!(e.1, chat_passkey_not_in_session());
+        // A fresh passkey in session A counts for the phone.
+        used(&app, &p.sam, SID_A, false).await;
+        let made = post(State(app.clone()), headers(&phone, None), Json(body())).await.unwrap();
+        assert_eq!(made.0["share"]["level"], "chat", "{}", made.0);
     }
 
     /// A team's shares end when the team is removed: one made again under the same name inherits none.

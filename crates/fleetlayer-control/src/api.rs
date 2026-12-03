@@ -38,6 +38,24 @@ pub(crate) enum Scope {
 /// The header a delegate token names the signed-in person in (their person ID, the sign-in's `sub`).
 pub const PERSON_HEADER: &str = "fleetlayer-person";
 
+/// The header a delegate token names the signed-in person's sign-in session in (the `sid` of the ID token the
+/// dashboard verified when they signed in), for the changes that need a passkey used in that same session.
+pub const SID_HEADER: &str = "fleetlayer-sid";
+
+/// The sign-in session the request acts in, for `people::passkey_fresh`: a device token's own (stored when it was
+/// issued; the device never presents one), or the `Fleetlayer-Sid` a delegate token sends beside Fleetlayer-Person.
+/// Any other token, or a header that isn't a sid: none, so no passkey use counts.
+pub(crate) async fn acting_sid(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+    if let Some(device) = crate::devices::of(app, headers).await? {
+        return Ok(device.sid);
+    }
+    if scope_of(app, headers).await != Some(Scope::Delegate) {
+        return Ok(None);
+    }
+    let sid = headers.get(SID_HEADER).and_then(|v| v.to_str().ok()).filter(|s| crate::people::valid_sid(s));
+    Ok(sid.map(str::to_string))
+}
+
 /// The scope the request's bearer token has: the admin token file's, or an API token's.
 pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
     let token = headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")?;
@@ -1703,12 +1721,24 @@ pub async fn post_people(
         audit_refusal(&app, &actor.by, &target, why.clone()).await;
         return Err((StatusCode::FORBIDDEN, why));
     }
-    if let Some(p) = &actor.person
-        && !crate::people::passkey_fresh(&app.db, p).await.map_err(internal)?
-    {
-        let why = "changing people needs your passkey from the last ten minutes: sign in again".to_string();
-        audit_refusal(&app, &actor.by, &target, why.clone()).await;
-        return Err((StatusCode::FORBIDDEN, why));
+    if let Some(p) = &actor.person {
+        use crate::people::PasskeyUse;
+        let sid = acting_sid(&app, &headers).await?;
+        let why = match crate::people::passkey_fresh(&app.db, p, sid.as_deref()).await.map_err(internal)? {
+            PasskeyUse::Fresh => None,
+            PasskeyUse::Held => Some(format!("changing people needs your passkey: {}", crate::people::PASSKEY_HELD)),
+            PasskeyUse::Stale => {
+                Some("changing people needs your passkey from the last ten minutes: sign in again".to_string())
+            }
+            PasskeyUse::NotInSession => Some(format!(
+                "changing people needs your passkey from the last ten minutes: {}",
+                crate::people::PASSKEY_NOT_IN_SESSION
+            )),
+        };
+        if let Some(why) = why {
+            audit_refusal(&app, &actor.by, &target, why.clone()).await;
+            return Err((StatusCode::FORBIDDEN, why));
+        }
     }
     match crate::people::apply(&app.db, DEFAULT_TENANT, &action, &c, &actor.by).await {
         Ok(v) => {
@@ -3273,8 +3303,8 @@ mod tests {
             .unwrap();
         assert!(announced >= 1, "a new active key is announced");
         // A device removes only its own person's keys.
-        let (_, lee_phone) = crate::devices::add(db, DEFAULT_TENANT, &lee, "Lee's phone", "test").await.unwrap();
-        let (_, sam_phone) = crate::devices::add(db, DEFAULT_TENANT, &sam, "Sam's phone", "test").await.unwrap();
+        let (_, lee_phone) = crate::devices::add(db, DEFAULT_TENANT, &lee, "Lee's phone", None, "test").await.unwrap();
+        let (_, sam_phone) = crate::devices::add(db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
         let del = |t: &str, k: &str| delete_approver_key(State(app.clone()), bearer(t), path(k));
         assert_eq!(del(&lee_phone, &late.id).await.unwrap_err().0, StatusCode::NOT_FOUND);
         assert!(del(&sam_phone, &late.id).await.is_ok());
@@ -3317,10 +3347,17 @@ mod tests {
             ids.push(r.await.unwrap().person);
         }
         let token = db::add_token(db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        // The dashboard's viewer signed in in session A.
+        let (sid_a, sid_b) = ("a".repeat(32), "b".repeat(32));
         let as_ = |person: &str| {
             let mut h = bearer(&token);
             h.insert(PERSON_HEADER, person.parse().unwrap());
+            h.insert(SID_HEADER, sid_a.parse().unwrap());
             h
+        };
+        let used = |person: String, sid: String, held: bool| async move {
+            let r = crate::people::PasskeyReport { person: &person, sid: Some(&sid), held, passkey: None };
+            crate::people::passkey_used(db, &r).await.unwrap()
         };
         let change = |handle: &str| Json(crate::people::Change { handle: Some(handle.into()), ..Default::default() });
         let path = |a: &str| axum::extract::Path(a.to_string());
@@ -3329,7 +3366,25 @@ mod tests {
         assert_eq!(v["members"].as_array().unwrap().len(), 2, "{v}");
         let e = post_people(State(app.clone()), as_(&ids[0]), path("invite"), change("kim")).await.unwrap_err();
         assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("passkey"), "{}", e.1);
-        crate::people::passkey_used(db, &ids[0]).await.unwrap();
+        // A fresh passkey in another sign-in session (another browser) doesn't count in this one (sc-9087).
+        used(ids[0].clone(), sid_b.clone(), false).await;
+        let e = post_people(State(app.clone()), as_(&ids[0]), path("invite"), change("kim")).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains(crate::people::PASSKEY_NOT_IN_SESSION), "{}", e.1);
+        // A held passkey (an invite added it, the operator hasn't approved it) never counts, and says so.
+        used(ids[0].clone(), sid_a.clone(), true).await;
+        let e = post_people(State(app.clone()), as_(&ids[0]), path("invite"), change("kim")).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains(crate::people::PASSKEY_HELD), "{}", e.1);
+        assert!(e.1.contains("fleetlayer-signin passkeys approve"), "{}", e.1);
+        // Fresh in session A, but the request names no session (or a malformed one): never counts.
+        used(ids[0].clone(), sid_a.clone(), false).await;
+        let mut no_sid = as_(&ids[0]);
+        no_sid.remove(SID_HEADER);
+        let e = post_people(State(app.clone()), no_sid, path("invite"), change("kim")).await.unwrap_err();
+        assert!(e.1.contains(crate::people::PASSKEY_NOT_IN_SESSION), "{}", e.1);
+        let mut bad_sid = as_(&ids[0]);
+        bad_sid.insert(SID_HEADER, "not-a-sid".parse().unwrap());
+        let e = post_people(State(app.clone()), bad_sid, path("invite"), change("kim")).await.unwrap_err();
+        assert!(e.1.contains(crate::people::PASSKEY_NOT_IN_SESSION), "{}", e.1);
         let Json(v) = post_people(State(app.clone()), as_(&ids[0]), path("invite"), change("kim")).await.unwrap();
         assert!(v["code"].as_str().is_some_and(|c| !c.is_empty()), "{v}");
         let by: String =
@@ -3372,7 +3427,7 @@ mod tests {
         )
         .await
         .unwrap();
-        crate::people::passkey_used(db, &ids[1]).await.unwrap();
+        used(ids[1].clone(), sid_a.clone(), false).await;
         assert!(get_people(State(app.clone()), as_(&ids[1])).await.is_ok());
         let e = post_people(
             State(app.clone()),

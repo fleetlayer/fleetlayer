@@ -677,10 +677,18 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   things in it and answering its prompts, which approves what they ask, permission prompts included; only a person
   makes one, never `link/share`) and `agents`
   (read only: the grantee's agents too; refused with `chat`). A `chat` share needs the person's passkey from the
-  last ten minutes (as `POST /v1/people/<action>` does, reported by the sign-in service's `POST /v1/signin/passkey`):
-  without it, 403 "A chat share lets them approve prompts as you, so it needs your passkey first: sign in again with
-  your passkey …", and the client signs them in again with their passkey (the dashboard sends them to the sign-in
-  service with `max_age=0`), then retries. `GET /v1/shares?target=…` lists a session's shares, and
+  last ten minutes, used in the same sign-in session that acts (as `POST /v1/people/<action>` does, reported by the
+  sign-in service's `POST /v1/signin/passkey` with the session's `sid`). The acting session is a device token's own
+  (the one it was issued from, stored with it; a device never names one), or, for a delegate token, the
+  `Fleetlayer-Sid` header beside `Fleetlayer-Person`: the `sid` of the ID token the dashboard verified when the
+  person signed in, never anything their browser sent. Any other token's header is ignored, and a request with no
+  session never counts. Without such a use, 403 "A chat share lets them approve prompts as you, so it needs your
+  passkey first: sign in again with your passkey …"; when that session's last use was a held passkey, "… your
+  passkey is waiting for the operator's approval on the sign-in machine (`fleetlayer-signin passkeys approve`); sign
+  in with an approved passkey"; when the session used none (perhaps another browser did), "… sign in again with your
+  passkey in this browser, then share within ten minutes". The client signs them in again with their passkey (the
+  dashboard sends them to the sign-in service with `max_age=0`, which keeps the same sign-in session), then
+  retries. `GET /v1/shares?target=…` lists a session's shares, and
   `?with=me` includes the sessions shared with them and their teams. A session share also shows `session` (its
   `<tab>@<node>` now), `level` and `agents`, and `with: {team}` for a team. `GET /v1/shares/people?to=session:<id>@<node>`
   (or `<tab>@<node>`) → `{people, teams}`: whom they may share it with (the tenant's people who sign in, but them, and

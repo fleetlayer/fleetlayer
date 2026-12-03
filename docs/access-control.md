@@ -497,8 +497,11 @@ and it lasts while its sharer may still share the session, until it's ended or i
     the person's passkey from the last ten minutes**, the same proof a change to people needs (the sign-in service
     tells the control plane each time someone uses their passkey): from a device or the dashboard alike, `POST
     /v1/shares` with `verb: chat` is refused otherwise ("A chat share lets them approve prompts as you, so it needs
-    your passkey first"), and the refusal is audited. The dashboard asks for the passkey when Chat is chosen. A read
-    share never needs it.
+    your passkey first"), and the refusal is audited. The passkey counts only in the sign-in session that used it:
+    the dashboard's own sign-in for the person at it, or the one a device was added from. Someone else's real sign-in
+    in another browser makes nobody else's session fresh. A held passkey (one an invite added, until the operator
+    approves it on the sign-in machine with `fleetlayer-signin passkeys approve`) never counts, however recent, and
+    the refusal says so. The dashboard asks for the passkey when Chat is chosen. A read share never needs it.
 - **To whom.** A person, or a team (`--with team:<name>`): its members as they are at each decision, sub-teams
   included, so someone who joins later is reached and someone who leaves the team isn't. Someone who leaves the tenant
   is never reached.

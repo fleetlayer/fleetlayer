@@ -78,7 +78,9 @@ request with a passkey, and "no access". Its signed-in page links admins to the 
 - Every change is made by the control plane, which checks again that it's that person's to make, and is recorded in
   the audit log as them.
 - Every change, invites included, asks for the passkey again when it was last used more than ten minutes ago, so a
-  browser left signed in can't make it.
+  browser left signed in can't make it. It counts only in the sign-in session that used it (signing in in another
+  browser doesn't make this one fresh), and a held passkey ([below](#tokens-for-nodes)) never counts: signing in
+  with one leaves the person unable to change people until they sign in with an approved one.
 - The last admin can't be removed or made a member: make someone else an admin first.
 - An admin can make 20 invites an hour.
 

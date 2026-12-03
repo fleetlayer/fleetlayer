@@ -53,15 +53,23 @@ pub async fn addable(db: &Db, tenant: &str, person: &str, label: &str) -> anyhow
     Ok(())
 }
 
-/// Add a device for `person` (a person ID): returns its ID and its token, shown once.
-pub async fn add(db: &Db, tenant: &str, person: &str, label: &str, by: &str) -> anyhow::Result<(String, String)> {
+/// Add a device for `person` (a person ID), issued from the sign-in session `sid` (None from the command line):
+/// returns its ID and its token, shown once.
+pub async fn add(
+    db: &Db,
+    tenant: &str,
+    person: &str,
+    label: &str,
+    sid: Option<&str>,
+    by: &str,
+) -> anyhow::Result<(String, String)> {
     anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
     let id = format!("dev_{}", db::new_id());
     let token = format!("{PREFIX}{}", db::new_secret());
     // The limit in the same statement as the insert, so two at once can't both pass it.
     let added = sqlx::query(
-        "INSERT INTO devices (id, tenant, person, label, token_hash, created_at, added_by)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+        "INSERT INTO devices (id, tenant, person, label, token_hash, created_at, added_by, sid)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
          WHERE (SELECT COUNT(*) FROM devices WHERE tenant = ?2 AND person = ?3) < ?8",
     )
     .bind(&id)
@@ -72,6 +80,7 @@ pub async fn add(db: &Db, tenant: &str, person: &str, label: &str, by: &str) -> 
     .bind(now_ms())
     .bind(by)
     .bind(MAX_DEVICES)
+    .bind(sid)
     .execute(db)
     .await?
     .rows_affected();
@@ -123,6 +132,9 @@ pub struct Device {
     /// The person's ID.
     pub person: String,
     pub handle: String,
+    /// The sign-in session it was issued from (its verified ID token's `sid`), whose passkey uses its requests count
+    /// (`people::passkey_fresh`); None for one added from the command line. Never anything the device presents.
+    pub sid: Option<String>,
 }
 
 impl Device {
@@ -144,7 +156,7 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
         return Ok(None);
     }
     let gone = || (StatusCode::UNAUTHORIZED, "this device isn't signed in any more: sign in again".to_string());
-    let row = sqlx::query("SELECT id, tenant, person, label, last_used_at FROM devices WHERE token_hash = ?")
+    let row = sqlx::query("SELECT id, tenant, person, label, last_used_at, sid FROM devices WHERE token_hash = ?")
         .bind(db::hash(token))
         .fetch_optional(&app.db)
         .await
@@ -166,7 +178,7 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
             tracing::warn!(device = %id, "a device's last use couldn't be written: {e}");
         }
     }
-    Ok(Some(Device { id, label, person, handle }))
+    Ok(Some(Device { id, label, person, handle, sid: row.get(5) }))
 }
 
 /// Like [`of`], for a route only a device reaches.
@@ -1078,7 +1090,7 @@ mod tests {
         crate::authz::store(&app.db, DEFAULT_TENANT, "version: 2\ndefault: allow\n").await.unwrap();
         session(&app.db, "laptop", "s1", "api", "done", "2026-11-29T10:00:00Z").await;
         session(&app.db, "billing", "s2", "invoices", "idle", "2026-11-29T10:00:00Z").await;
-        let (_, token) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", "test").await.unwrap();
+        let (_, token) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
         (app, sam, token)
     }
 
@@ -1767,7 +1779,7 @@ mod tests {
     async fn devices_are_listed_and_removed_by_their_person_only() {
         let (app, sam, token) = sam().await;
         let alex = person(&app.db, "alex").await;
-        let (alexs, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
+        let (alexs, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", None, "test").await.unwrap();
         let Json(mine) = get_devices(State(app.clone()), bearer(&token)).await.unwrap();
         assert_eq!(names(&mine, "devices", "label"), ["Sam's phone"]);
         assert_eq!(mine["devices"][0]["current"], true);
@@ -1778,11 +1790,11 @@ mod tests {
         let _ = delete_device(State(app.clone()), bearer(&token), Path(id)).await.unwrap();
         assert_eq!(get_me(State(app.clone()), bearer(&token)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
         assert!(list(&app.db, DEFAULT_TENANT, &sam).await.unwrap().is_empty());
-        assert!(add(&app.db, DEFAULT_TENANT, &sam, "two\nlines", "test").await.is_err());
+        assert!(add(&app.db, DEFAULT_TENANT, &sam, "two\nlines", None, "test").await.is_err());
         for n in 0..MAX_DEVICES {
-            add(&app.db, DEFAULT_TENANT, &sam, &format!("phone {n}"), "test").await.unwrap();
+            add(&app.db, DEFAULT_TENANT, &sam, &format!("phone {n}"), None, "test").await.unwrap();
         }
-        assert!(add(&app.db, DEFAULT_TENANT, &sam, "one too many", "test").await.is_err());
+        assert!(add(&app.db, DEFAULT_TENANT, &sam, "one too many", None, "test").await.is_err());
         // Removed from the tenant, their devices are gone for good: invited again, the old tokens stay dead.
         crate::people::member_remove(&app.db, DEFAULT_TENANT, "alex", "admin").await.unwrap();
         assert_ne!(get_me(State(app.clone()), bearer(&alex_token)).await.unwrap_err().0, StatusCode::OK);
@@ -1817,6 +1829,46 @@ mod tests {
         let v = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Phone"});
         let e = crate::signin::post_device(State(app.clone()), h, Json(serde_json::from_value(v).unwrap())).await;
         assert_eq!(e.unwrap_err().0, StatusCode::UNAUTHORIZED);
+    }
+
+    /// The sign-in service names the session a device was approved in (sc-9087): stored with it, and the device's
+    /// requests count only that session's passkey uses. One added without a session counts none; a malformed one is
+    /// refused.
+    #[tokio::test]
+    async fn a_device_keeps_the_sign_in_session_it_was_added_in() {
+        let (app, sam, _) = sam().await;
+        let signin = crate::signin::token_add(&app.db, "signin").await.unwrap();
+        let ask = |v: Value| {
+            let app = app.clone();
+            let h = bearer(&signin);
+            async move { crate::signin::post_device(State(app), h, Json(serde_json::from_value(v).unwrap())).await }
+        };
+        let sid = "0123456789abcdef0123456789abcdef";
+        let with = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Sam's iPad", "sid": sid});
+        let with = ask(with).await.unwrap().0["token"].as_str().unwrap().to_string();
+        let without = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Sam's phone"});
+        let without = ask(without).await.unwrap().0["token"].as_str().unwrap().to_string();
+        let bad = json!({"tenant": DEFAULT_TENANT, "person": sam, "label": "Odd", "sid": "nope"});
+        assert_eq!(ask(bad).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(crate::api::acting_sid(&app, &bearer(&with)).await.unwrap().as_deref(), Some(sid));
+        assert_eq!(crate::api::acting_sid(&app, &bearer(&without)).await.unwrap(), None);
+        // A sid the device sends itself is ignored.
+        let mut h = bearer(&without);
+        h.insert(crate::api::SID_HEADER, sid.parse().unwrap());
+        assert_eq!(crate::api::acting_sid(&app, &h).await.unwrap(), None);
+        // A fresh passkey in that session counts for the device that has it, and for no other.
+        let r = crate::people::PasskeyReport { person: &sam, sid: Some(sid), held: false, passkey: None };
+        crate::people::passkey_used(&app.db, &r).await.unwrap();
+        let fresh = |t: String| {
+            let app = app.clone();
+            let sam = sam.clone();
+            async move {
+                let sid = crate::api::acting_sid(&app, &bearer(&t)).await.unwrap();
+                crate::people::passkey_fresh(&app.db, &sam, sid.as_deref()).await.unwrap()
+            }
+        };
+        assert_eq!(fresh(with).await, crate::people::PasskeyUse::Fresh);
+        assert_eq!(fresh(without).await, crate::people::PasskeyUse::NotInSession);
     }
 
     #[test]
@@ -2003,7 +2055,7 @@ mod tests {
         assert_eq!(kept, saved);
         // Another person has their own, and never sees Sam's.
         let alex = person(&app.db, "alex").await;
-        let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
+        let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", None, "test").await.unwrap();
         let Json(theirs) = get_view(State(app.clone()), bearer(&alex_token)).await.unwrap();
         assert_eq!(theirs["rev"], 0);
         let Json(fleet) =
@@ -2057,7 +2109,7 @@ mod tests {
         let shared =
             "version: 2\ndefault: allow\nallow:\n  - who: person:alex\n    can: [read]\n    to: [\"*@laptop\"]\n";
         crate::authz::store(&app.db, DEFAULT_TENANT, shared).await.unwrap();
-        let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", "test").await.unwrap();
+        let (_, alex_token) = add(&app.db, DEFAULT_TENANT, &alex, "Alex's phone", None, "test").await.unwrap();
         let Json(fleet) =
             crate::api::get_fleet(State(app.clone()), bearer(&alex_token), Query(Default::default())).await.unwrap();
         assert_eq!(fleet["sessions"][0]["mark"], json!({"unread": true, "muted": false}));

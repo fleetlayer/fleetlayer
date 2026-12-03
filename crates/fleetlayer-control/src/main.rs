@@ -1704,7 +1704,7 @@ async fn main() -> anyhow::Result<()> {
                 DeviceCommand::Add { handle, label } => {
                     let fleet = directory::Fleet::load(&db).await?;
                     let person = person_of(&fleet, &handle)?;
-                    let (id, token) = devices::add(&db, t, &person, &label, &cli.actor).await?;
+                    let (id, token) = devices::add(&db, t, &person, &label, None, &cli.actor).await?;
                     let what = format!("added for {}", serde_json::to_string(&label)?);
                     people::log(&db, t, &cli.actor, "device.add", &format!("device:{id}"), &what).await?;
                     println!("{token}");

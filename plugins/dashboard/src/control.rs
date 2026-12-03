@@ -101,6 +101,23 @@ impl Control {
         self.send(Self::as_person(req, person), path).await
     }
 
+    /// `POST <path>` with a JSON body, as `person` in their sign-in session `sid` (`Fleetlayer-Sid`): for the changes
+    /// that need a passkey used in that same session (changes to people, chat shares). `sid` comes only from the ID
+    /// token the dashboard verified when they signed in, never from the browser.
+    pub async fn post_in_session(
+        &self,
+        path: &str,
+        body: &Value,
+        person: Option<&str>,
+        sid: Option<&str>,
+    ) -> Result<Value, Failed> {
+        let mut req = Self::as_person(self.http.post(format!("{}{path}", self.base)).json(body), person);
+        if let (Some(_), Some(sid)) = (person, sid) {
+            req = req.header("fleetlayer-sid", sid);
+        }
+        self.send(req, path).await
+    }
+
     /// `POST /v1/approvals/<id>` `{approve}`, as `person` when the token is a delegate token.
     pub async fn decide(&self, id: &str, approve: bool, person: Option<&str>) -> Result<Value, Failed> {
         let path = format!("/v1/approvals/{}", enc(id));
