@@ -37,7 +37,24 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.LastBaseline
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.runtime.mutableStateOf
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -46,7 +63,7 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Text in one of the app's styles. */
+/** Text in one of the app's styles. Cut short to `maxLines`, it ends at a word, as the iPhone's does ([WordText]). */
 @Composable
 fun Txt(
     text: String,
@@ -56,13 +73,59 @@ fun Txt(
     maxLines: Int = Int.MAX_VALUE,
     align: TextAlign? = null,
 ) {
-    BasicText(
-        text,
-        modifier = modifier,
-        style = style.copy(color = color, textAlign = align ?: TextAlign.Unspecified),
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-    )
+    val styled = style.copy(color = color, textAlign = align ?: TextAlign.Unspecified)
+    if (maxLines == Int.MAX_VALUE) {
+        BasicText(text, modifier = modifier, style = styled)
+    } else {
+        WordText(AnnotatedString(text), styled, maxLines, modifier)
+    }
+}
+
+/**
+ * Text cut short to `maxLines` the way the iPhone cuts it: at the end of a word, then "…" ("variables…", never
+ * "variables at r…"). Compose's own ellipsis cuts mid-word, so the text is laid out here: whole, and when it doesn't
+ * fit, a word shorter each time until it does with the "…" after it. A single word too long for its line is cut where
+ * it runs out of room, as the iPhone cuts it too. Every text the app cuts short goes through here.
+ */
+@Composable
+fun WordText(text: AnnotatedString, style: TextStyle, maxLines: Int, modifier: Modifier = Modifier) {
+    val measurer = rememberTextMeasurer(cacheSize = 8)
+    val shown = remember { mutableStateOf<TextLayoutResult?>(null) }
+    Layout(
+        modifier
+            .semantics { this.text = text }
+            .drawBehind { shown.value?.let { drawText(it) } },
+    ) { _, constraints ->
+        val result = wordCut(measurer, text, style, maxLines, constraints)
+        if (shown.value != result) shown.value = result
+        val width = constraints.constrainWidth(result.size.width)
+        val height = constraints.constrainHeight(result.size.height)
+        layout(width, height, mapOf(FirstBaseline to result.firstBaseline.roundToInt(), LastBaseline to result.lastBaseline.roundToInt())) {}
+    }
+}
+
+/** `text` laid out in at most `maxLines`, cut at the end of a word with "…" when it doesn't fit. */
+internal fun wordCut(measurer: TextMeasurer, text: AnnotatedString, style: TextStyle, maxLines: Int, constraints: Constraints): TextLayoutResult {
+    fun measure(t: AnnotatedString, overflow: TextOverflow = TextOverflow.Clip) =
+        measurer.measure(t, style, overflow = overflow, softWrap = true, maxLines = maxLines, constraints = constraints)
+    val whole = measure(text)
+    if (!whole.hasVisualOverflow) return whole
+    val s = text.text
+    var end = whole.getLineEnd(minOf(maxLines, whole.lineCount) - 1, visibleEnd = true)
+    // A few words back at most: past that, a line holds one long word, cut where it ends.
+    repeat(12) {
+        var cut = end
+        while (cut > 0 && !s[cut - 1].isWhitespace()) cut--
+        while (cut > 0 && s[cut - 1].isWhitespace()) cut--
+        if (cut <= 0) return measure(text, TextOverflow.Ellipsis)
+        val tried = measure(buildAnnotatedString {
+            append(text.subSequence(0, cut))
+            append("\u2026")
+        })
+        if (!tried.hasVisualOverflow) return tried
+        end = cut
+    }
+    return measure(text, TextOverflow.Ellipsis)
 }
 
 /** Where a row sits in its card: its corners and whether a line divides it from the next. */

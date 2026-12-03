@@ -65,6 +65,19 @@ data class DemoOptions(
      * so the sessions list stays the iPhone app's.
      */
     val extras: Boolean = false,
+    /** As just installed, with no fleet (`-fresh`): the sign-in screen. */
+    val fresh: Boolean = false,
+    /** The phone's lock over the app (`-demoLocked`), its prompt cancelled: the lock screen's picture. */
+    val locked: Boolean = false,
+    /** This phone already set up to approve (`-demoApprover`), so the Approvals tab shows from the start. */
+    val approver: Boolean = false,
+    /**
+     * Opens on one of the screens a person reaches by taps (`-demoPage icons`), for the pictures: `marks`,
+     * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `approver`,
+     * `addfleet`, a request by its ID on the Approvals tab (`ap_1`, `ap_2`), and with `-fresh` the sign-in screen's
+     * `signin.service` and `signin.token`.
+     */
+    val page: String? = null,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -85,6 +98,10 @@ data class DemoOptions(
                 search = after("-demoSearch"),
                 session = after("-place.sessions"),
                 extras = "-demoExtras" in arguments,
+                fresh = "-fresh" in arguments,
+                locked = "-demoLocked" in arguments,
+                approver = "-demoApprover" in arguments,
+                page = after("-demoPage"),
             )
         }
     }

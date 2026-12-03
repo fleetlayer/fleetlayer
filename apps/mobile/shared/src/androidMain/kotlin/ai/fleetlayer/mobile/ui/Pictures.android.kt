@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import java.io.ByteArrayInputStream
@@ -35,6 +36,15 @@ internal actual suspend fun drawPicture(bytes: ByteArray, side: Int): ImageBitma
         val (w, h) = bounds.outWidth to bounds.outHeight
         if (w <= 0 || h <= 0 || w > 30_000 || h > 30_000 || w.toLong() * h > PIXELS_MAX) return@withLock null
         decode(bytes, w, h, side)?.asImageBitmap()
+    }
+}
+
+actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? {
+    val bitmap = drawPicture(bytes, 192)?.asAndroidBitmap() ?: return null
+    return withContext(Dispatchers.IO) {
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        out.toByteArray()
     }
 }
 

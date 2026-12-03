@@ -46,3 +46,50 @@ fun paused(pause: Session.UsagePause, now: Instant = DisplayClock.now): String {
     if (resumes == null || resumes <= now) return "Paused: usage is low"
     return "Paused for usage until ${clockTime(resumes, weekday = !sameDay(resumes, now))}"
 }
+
+/**
+ * A time in words against now, as the iPhone's relative formatter writes it in full: "2 days ago", "in 3 hours", and
+ * with `named` the named days ("yesterday", "next week").
+ */
+fun inWords(date: Instant, now: Instant = DisplayClock.now, named: Boolean = true): String = relativeLong(date, now, named)
+
+/**
+ * When a request was made: how long ago first, then the date and time ("5 minutes ago · Dec 3, 2026 at 5:42 PM").
+ * Every request shows it, so an old one is never mistaken for one just made.
+ */
+fun askedAt(ms: Long, now: Instant = DisplayClock.now): String {
+    val at = Instant.fromEpochMilliseconds(ms)
+    val ago = if (abs((now - at).inWholeSeconds) < 60) "Just now" else relativeLong(at, now, named = false)
+    return "$ago · ${dateAndTime(at)}"
+}
+
+/** The phone's own full words for a time against another (the iPhone's formatter on iOS). */
+internal expect fun relativeLong(date: Instant, now: Instant, named: Boolean): String
+
+/** A date and a time in the phone's own format, the date abbreviated ("Dec 3, 2026 at 5:42 PM"). */
+internal expect fun dateAndTime(date: Instant): String
+
+/** The same words as the iPhone's in full, in English, where the platform has none of its own. */
+internal fun englishRelativeLong(date: Instant, now: Instant, named: Boolean): String {
+    val seconds = (date - now).inWholeSeconds
+    val ago = seconds < 0
+    val s = abs(seconds)
+    fun some(n: Long, unit: String) = "$n $unit${if (n == 1L) "" else "s"}"
+    if (named && s < 60) return "now"
+    val (n, unit) = when {
+        s < 60 -> s to "second"
+        s < 3600 -> s / 60 to "minute"
+        s < 86_400 -> s / 3600 to "hour"
+        s < 7 * 86_400 -> s / 86_400 to "day"
+        s < 30 * 86_400 -> s / (7 * 86_400) to "week"
+        s < 365 * 86_400 -> s / (30 * 86_400) to "month"
+        else -> s / (365 * 86_400) to "year"
+    }
+    if (named && n == 1L) {
+        when (unit) {
+            "day" -> return if (ago) "yesterday" else "tomorrow"
+            "week", "month", "year" -> return if (ago) "last $unit" else "next $unit"
+        }
+    }
+    return if (ago) "${some(n, unit)} ago" else "in ${some(n, unit)}"
+}

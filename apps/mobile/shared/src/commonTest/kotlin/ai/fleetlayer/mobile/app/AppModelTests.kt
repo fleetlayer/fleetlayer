@@ -63,7 +63,7 @@ class AppModelTests {
         accounts: List<Account> = listOf(first),
         settings: ViewSettings = ViewSettings(),
         kept: MutableList<ViewSettings> = mutableListOf(),
-        transport: ((Account) -> Transport)? = null,
+        transport: ((Endpoint) -> Transport)? = null,
     ): AppModel {
         DisplayClock.fixed = options.launched
         val server = DemoServer(options, backgroundScope)

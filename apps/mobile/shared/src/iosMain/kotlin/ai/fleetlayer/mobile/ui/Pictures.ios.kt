@@ -84,6 +84,7 @@ import platform.UIKit.UIDocumentPickerDelegateProtocol
 import platform.UIKit.UIDocumentPickerViewController
 import platform.UIKit.UIImage
 import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIImagePNGRepresentation
 import platform.UIKit.UIImagePickerController
 import platform.UIKit.UIImagePickerControllerDelegateProtocol
 import platform.UIKit.UIImagePickerControllerOriginalImage
@@ -141,6 +142,23 @@ actual suspend fun shrinkPicture(bytes: ByteArray, most: Int): ByteArray? = with
                 if (jpeg.size <= most) return@withSource jpeg
             }
             null
+        }
+    }
+}
+
+actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
+    if (imageType(bytes) == null) return@withContext null
+    turn.withLock {
+        withSource(bytes, hint = null) { source ->
+            if (CGImageSourceGetCount(source) == 0uL) return@withSource null
+            val (width, height) = pixels(source) ?: return@withSource null
+            if (width <= 0 || height <= 0 || width.toLong() * height > PIXELS_MAX) return@withSource null
+            val image = thumbnail(source, 192) ?: return@withSource null
+            try {
+                UIImagePNGRepresentation(UIImage.imageWithCGImage(image))?.toByteArray()
+            } finally {
+                CGImageRelease(image)
+            }
         }
     }
 }

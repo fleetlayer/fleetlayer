@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +41,8 @@ fun MachinesScreen() {
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle("Machines")
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+            val list = rememberLazyListState()
+            LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
                 machines.keys.sortedWith(::compareNames).forEachIndexed { index, machine ->
                     item("machine:$machine") { SectionHeader(machine, top = if (index == 0) 9.dp else 26.7.dp) }
                     val nodes = machines[machine].orEmpty()
@@ -80,11 +82,23 @@ fun TabPlaceholder(title: String) {
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) { TopTitle(title) }
 }
 
-/** A screen pushed over another, with the small title and the back button every pushed screen has. */
+/**
+ * A screen pushed over another, with the small title and the back button every pushed screen has, and maybe a button
+ * at the trailing end of its bar (Edit).
+ */
 @Composable
-fun Pushed(title: String, back: () -> Unit, content: @Composable () -> Unit = {}) {
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
-        Box(Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 16.dp)) {
+fun Pushed(
+    title: String,
+    back: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+    titleContent: (@Composable () -> Unit)? = null,
+    background: androidx.compose.ui.graphics.Color = colours.background,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {},
+) {
+    val inSheet = LocalInSheet.current
+    Column(Modifier.fillMaxSize().background(background).then(if (inSheet) Modifier else Modifier.statusBarsPadding())) {
+        // The bar's buttons sit a little above its middle, as the system's do under the status bar.
+        Box(Modifier.fillMaxWidth().height(if (inSheet) SHEET_BAR else 54.dp).padding(horizontal = 16.dp).padding(bottom = if (inSheet) 0.dp else 10.dp)) {
             Box(
                 Modifier
                     .align(Alignment.CenterStart)
@@ -94,12 +108,11 @@ fun Pushed(title: String, back: () -> Unit, content: @Composable () -> Unit = {}
                     .clickable(remember { MutableInteractionSource() }, indication = null, onClick = back),
                 contentAlignment = Alignment.Center,
             ) { Symbol(Symbols.chevron, colours.label, 17.dp, Modifier.padding(end = 2.dp).scale(-1f, 1f)) }
-            Txt(title, Type.headline, modifier = Modifier.align(Alignment.Center).padding(horizontal = 56.dp), maxLines = 1)
+            Box(Modifier.align(Alignment.Center).padding(horizontal = 76.dp)) {
+                if (titleContent != null) titleContent() else Txt(title, Type.headline, maxLines = 1)
+            }
+            if (trailing != null) Box(Modifier.align(Alignment.CenterEnd)) { trailing() }
         }
         content()
     }
 }
-
-/** A page that comes with part 3 of the port. */
-@Composable
-fun PushedPlaceholder(title: String, back: () -> Unit) = Pushed(title, back)

@@ -1,0 +1,201 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.demo.DemoOptions
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlin.coroutines.cancellation.CancellationException
+
+/** Why signing in stopped, in words for the screen. */
+class SignInProblem(val text: String) : Exception(text)
+
+/**
+ * Signing this phone in at a fleet's sign-in service, and the pages that service shows. Stage 4 brings the real one:
+ * OpenID Connect's authorization code flow with PKCE as the device client [CLIENT], in the system's own sign-in sheet
+ * (`ASWebAuthenticationSession` on iOS, a Custom Tab on Android), as the Swift app's `SignIn` does: the person uses
+ * their passkey there and says yes to adding the device, and the token response carries a device token for the
+ * control plane. Until then the app has [DemoSignIn], with no network.
+ */
+interface SignIn {
+    /** Where the fleet's sign-in service is, as its control plane says (`/.well-known/fleetlayer`); null when it doesn't. */
+    suspend fun service(fleet: String): String?
+
+    /**
+     * Signs in at the service at `service` in the system's sign-in sheet: the device token, or null when the person
+     * closed the sheet. Throws [SignInProblem] with what to show otherwise. Both of the service's endpoints must be on
+     * its own host: the code and its verifier go nowhere else.
+     */
+    suspend fun run(service: String): String?
+
+    /** Shows a page of the sign-in service in the system's sheet (the passkey step for an approver key) until it's closed. */
+    suspend fun open(page: String, callbackScheme: String)
+
+    companion object {
+        const val CLIENT = "mobile"
+        const val SCHEME = "ai.fleetlayer.mobile"
+        const val REDIRECT = "ai.fleetlayer.mobile:/signin"
+
+        /**
+         * An address as typed, made a URL: `https://` when it has no scheme, and only `https` (or `localhost`, for a
+         * fleet on the same machine); null when it isn't an address.
+         */
+        fun url(address: String): String? {
+            var text = address.trim()
+            if ("://" !in text) text = "https://$text"
+            val scheme = text.substringBefore("://").lowercase()
+            val rest = text.substringAfter("://")
+            val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }
+            val host = authority.substringAfterLast('@').let { if (it.startsWith("[")) it.substringBefore(']') + "]" else it.substringBefore(':') }
+            if (host.isEmpty() || host.any { it.isWhitespace() }) return null
+            if (scheme != "https" && host != "localhost") return null
+            return text
+        }
+    }
+}
+
+/**
+ * The sign-in until there's a network (stage 4): no control plane says where its sign-in service is, so the screen
+ * asks for it, and no sign-in service answers.
+ */
+class DemoSignIn : SignIn {
+    override suspend fun service(fleet: String): String? = null
+
+    override suspend fun run(service: String): String? {
+        if (SignIn.url(service) == null) throw SignInProblem("That isn't an address.")
+        throw SignInProblem("No sign-in service answered at that address.")
+    }
+
+    override suspend fun open(page: String, callbackScheme: String) {}
+}
+
+/**
+ * The phone's own lock: Face ID, Touch ID or the passcode on iOS (`LAContext` with `deviceOwnerAuthentication`),
+ * `BiometricPrompt` allowing the device's credential on Android. Stage 4 brings both; until then the app has
+ * [OpenLock], which has nothing to ask.
+ */
+interface DeviceLock {
+    /** Whether the phone has anything to ask for: one with no passcode stays open. */
+    fun available(): Boolean
+
+    /** Asks the person to unlock, showing `reason`: true once they did, false when they cancelled or it failed. */
+    suspend fun unlock(reason: String): Boolean
+}
+
+/** A phone with nothing to ask for: the app stays open, as the made-up fleet's always does. */
+class OpenLock : DeviceLock {
+    override fun available(): Boolean = false
+
+    override suspend fun unlock(reason: String): Boolean = true
+}
+
+/** A lock whose prompt is always cancelled: the lock screen's picture (`-demoLocked`). */
+class DemoLock : DeviceLock {
+    override fun available(): Boolean = true
+
+    override suspend fun unlock(reason: String): Boolean = false
+}
+
+/**
+ * What covers the app until the person unlocks it, and again each time it comes back from the background. An app with
+ * nothing to protect yet (`enabled` false: not connected to a fleet) stays open.
+ */
+@Stable
+class Lock(private val lock: DeviceLock) {
+    /** A phone with nothing to ask for starts open, so the cover never flashes up. */
+    var locked: Boolean by mutableStateOf(lock.available())
+        private set
+    var asking: Boolean by mutableStateOf(false)
+        private set
+
+    /** Whether the cover is drawn now. */
+    fun covers(enabled: Boolean): Boolean = locked && enabled
+
+    /** The app went to the background. */
+    fun left(enabled: Boolean) {
+        locked = enabled && lock.available()
+    }
+
+    suspend fun unlock(enabled: Boolean) {
+        if (!enabled) {
+            locked = false
+            return
+        }
+        if (!locked || asking) return
+        asking = true
+        try {
+            if (!lock.available()) {
+                locked = false
+                return
+            }
+            if (lock.unlock("Unlock Fleetlayer")) locked = false
+        } finally {
+            asking = false
+        }
+    }
+}
+
+/**
+ * The first screen's form: the fleet's address, then signing in at its sign-in service, or a device token from
+ * `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
+ */
+@Stable
+class ConnectForm(private val model: AppModel) {
+    var address: String by mutableStateOf("")
+    var service: String by mutableStateOf("")
+
+    /** The control plane didn't say where its sign-in service is: the screen asks. */
+    var asksForService: Boolean by mutableStateOf(false)
+        private set
+    var token: String by mutableStateOf("")
+    var problem: String? by mutableStateOf(null)
+        private set
+    var working: Boolean by mutableStateOf(false)
+        private set
+
+    /** Set when the sign-in service's field has just appeared: it takes the keyboard. */
+    var focusService: Boolean by mutableStateOf(false)
+
+    val canSignIn: Boolean get() = !working && address.isNotEmpty() && (!asksForService || service.isNotEmpty())
+    val canConnect: Boolean get() = !working && address.isNotEmpty() && token.isNotEmpty()
+
+    /** Whether the made-up fleet is offered: not once it's one of the fleets. */
+    val offersDemo: Boolean get() = model.accounts.none { it.address == DemoOptions.ADDRESS }
+
+    suspend fun signIn() = act {
+        var at = service
+        if (at.isEmpty()) {
+            val found = model.signIn.service(address)
+            if (found == null) {
+                asksForService = true
+                focusService = true
+                return@act null
+            }
+            at = found
+        }
+        try {
+            val token = model.signIn.run(at) ?: return@act null
+            model.connect(address, token)
+        } catch (e: SignInProblem) {
+            e.text
+        }
+    }
+
+    suspend fun connect() = act { model.connect(address, token) }
+
+    suspend fun demo() = act { model.connect(DemoOptions.ADDRESS, "demo") }
+
+    private suspend fun act(work: suspend () -> String?) {
+        working = true
+        try {
+            problem = work()
+        } catch (e: CancellationException) {
+            throw e
+        } finally {
+            working = false
+        }
+    }
+}
+
+/** The phone's name, as the person named it where the platform tells: what the control plane lists the device as. */
+internal expect fun deviceName(): String

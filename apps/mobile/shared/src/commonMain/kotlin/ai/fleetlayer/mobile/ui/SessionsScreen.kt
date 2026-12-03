@@ -4,6 +4,9 @@ import ai.fleetlayer.mobile.app.Link
 import ai.fleetlayer.mobile.app.Reach
 import ai.fleetlayer.mobile.app.justFinishedFor
 import ai.fleetlayer.mobile.core.APIError
+import ai.fleetlayer.mobile.core.IconChoice
+import ai.fleetlayer.mobile.core.find
+import ai.fleetlayer.mobile.core.fold
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Grouping
 import ai.fleetlayer.mobile.core.RowSize
@@ -51,7 +54,18 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -114,17 +128,23 @@ private data class Found(val text: String, val answer: TranscriptSearch? = null,
  * fleet's pictures can open it searching for `startSearch`.
  */
 @Composable
-fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null) {
+fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPage: String? = null) {
     val model = LocalModel.current
     var search by rememberSaveable { mutableStateOf(startSearch ?: "") }
     var searchOn by remember { mutableStateOf(startSearch != null) }
     var found by remember { mutableStateOf<Found?>(null) }
-    var choosingView by remember { mutableStateOf(false) }
+    var choosingView by remember { mutableStateOf(startPage == "view" || startPage == "view.custom" || startPage == "groups") }
     var iconFor by remember { mutableStateOf<Session?>(null) }
+    // The planning session's icon (`-demoPage icon`), once the list has it.
+    if (startPage == "icon") {
+        LaunchedEffect(model.loaded) { if (model.loaded && iconFor == null) iconFor = model.fleet.sessions.firstOrNull { it.name == "planning" } }
+    }
     var now by remember { mutableStateOf(DisplayClock.now) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
+    val lifting = remember { SessionDrag() }
+    var origin by remember { mutableStateOf(Offset.Zero) }
 
     // "Just finished" ends by the clock, not by anything the control plane sends.
     LaunchedEffect(Unit) {
@@ -178,8 +198,9 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null) {
             },
             chooseView = { choosingView = true },
         )
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+        Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() }) {
+          CompositionLocalProvider(LocalDrag provides lifting) {
+            LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
                 if (model.link == Link.WAITING || model.link == Link.SIGNED_OUT) {
                     item("link") {
                         CardRow(Place.alone, Modifier.padding(top = 16.dp), minHeight = 44.dp) {
@@ -209,6 +230,28 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null) {
                     }
                 }
             }
+          }
+            // The dragged row, lifted under the finger.
+            lifting.session?.let { session ->
+                val density = LocalDensity.current
+                val shape = RoundedCornerShape(Measure.cardCorner)
+                Row(
+                    Modifier
+                        .offset {
+                            IntOffset(
+                                (lifting.bounds.left - origin.x + lifting.at.x - lifting.start.x).roundToInt(),
+                                (lifting.bounds.top - origin.y + lifting.at.y - lifting.start.y).roundToInt(),
+                            )
+                        }
+                        .width(with(density) { lifting.bounds.width.toDp() })
+                        .shadow(18.dp, shape, ambientColor = colours.shadow, spotColor = colours.shadow)
+                        .background(colours.card, shape)
+                        .padding(Measure.rowInsets(compact)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SessionRow(session, now, showsNode = model.settings.grouping == Grouping.NONE, modifier = Modifier.weight(1f))
+                }
+            }
             when {
                 !model.loaded && model.link == Link.CONNECTING -> Spinner(Modifier.align(Alignment.Center))
                 model.loaded && model.sections.isEmpty() -> Unavailable("No sessions", Symbols.terminal)
@@ -217,10 +260,21 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null) {
             }
         }
     }
-    if (choosingView) ViewSheet(dismiss = { choosingView = false })
+    if (choosingView) ViewSheet(dismiss = { choosingView = false }, start = if (startPage == "groups") Route.Groups else null)
     iconFor?.let { session ->
-        // Choosing an icon comes with Settings (part 3 of the port).
-        Sheet(session.name, fraction = 0.9f, dismiss = { iconFor = null }) {}
+        val address = session.address
+        val rest = model.fleet.sessions.filter { it.address != address }
+        val own = model.settings.imageIcons[address]?.let { IconChoice(image = it) } ?: model.view.icons[address]?.let { IconChoice(icon = it) }
+        IconEditor(
+            session.name,
+            own,
+            dismiss = { iconFor = null },
+            others = rest.map { it.name },
+            saveOthers = { part, icon ->
+                val wanted = fold(part.trim()).text
+                model.setIcon(icon, rest.filter { wanted.isNotEmpty() && fold(it.name).find(wanted) != null }.map { it.address })
+            },
+        ) { icon -> model.setIcon(icon, listOf(address)) }
     }
     model.viewProblem?.let { Alert("Not saved", it, dismiss = { model.viewProblem = null }) }
 }
@@ -338,6 +392,64 @@ private fun Counts(now: Instant) {
     }
 }
 
+/**
+ * A session being dragged onto a group (Custom grouping), as the iPhone's list lets a row be dragged: held, lifted
+ * under the finger, and dropped on a group's heading or any of its rows.
+ */
+@Stable
+private class SessionDrag {
+    var session: Session? by mutableStateOf(null)
+        private set
+
+    /** Where the row was and where the finger is, in the window's coordinates. */
+    var bounds: Rect by mutableStateOf(Rect.Zero)
+        private set
+    var start: Offset by mutableStateOf(Offset.Zero)
+        private set
+    var at: Offset by mutableStateOf(Offset.Zero)
+        private set
+
+    /** The section under the finger, by its ID: its heading lights up. */
+    var target: String? by mutableStateOf(null)
+        private set
+
+    /** Each heading's and row's place, with the section it drops into. */
+    private val places = HashMap<String, Pair<SessionSection, Rect>>()
+
+    fun place(key: String, section: SessionSection, bounds: Rect) {
+        places[key] = section to bounds
+    }
+
+    fun forget(key: String) {
+        places.remove(key)
+    }
+
+    fun begin(session: Session, bounds: Rect, at: Offset) {
+        this.session = session
+        this.bounds = bounds
+        start = at
+        this.at = at
+        target = null
+    }
+
+    fun move(to: Offset) {
+        at = to
+        target = under(to)?.id
+    }
+
+    /** Ends the drag: the section it was dropped on, if any. */
+    fun end(): SessionSection? {
+        val dropped = if (target != null) under(at) else null
+        session = null
+        target = null
+        return dropped
+    }
+
+    private fun under(point: Offset): SessionSection? = places.values.firstOrNull { it.second.contains(point) }?.first
+}
+
+private val LocalDrag = staticCompositionLocalOf { SessionDrag() }
+
 private fun LazyListScope.sessionSection(
     section: SessionSection,
     first: Boolean,
@@ -354,7 +466,7 @@ private fun LazyListScope.sessionSection(
         // A search looks inside folded sections too.
         val folded = title != null && key in model.settings.collapsed && !typed
         if (title != null) {
-            GroupHeader(section, title, folded, first) {
+            GroupHeader(section, title, folded, first, LocalDrag.current.target == section.id) {
                 val collapsed = model.settings.collapsed
                 model.settings = model.settings.copy(collapsed = if (folded) collapsed - key else collapsed + key)
             }
@@ -367,19 +479,25 @@ private fun LazyListScope.sessionSection(
         val key = "${model.settings.grouping.raw}:${section.id}"
         val folded = title != null && key in model.settings.collapsed && !typed
         if (!folded) {
-            SessionCard(session, Place.of(i, section.sessions.size), compact, now, open, iconFor)
+            SessionCard(session, section, Place.of(i, section.sessions.size), compact, now, open, iconFor)
         }
     }
 }
 
 /** A group's heading: tapping it folds the group shut, and folded it still says how much is in it and whether anything waits. */
 @Composable
-private fun GroupHeader(section: SessionSection, title: String, folded: Boolean, first: Boolean, toggle: () -> Unit) {
+private fun GroupHeader(section: SessionSection, title: String, folded: Boolean, first: Boolean, targeted: Boolean, toggle: () -> Unit) {
     val turn by animateFloatAsState(if (folded) 0f else 90f, tween(200))
+    val drag = LocalDrag.current
+    val key = "header:${section.id}"
+    DisposableEffect(key) { onDispose { drag.forget(key) } }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(start = Measure.cardSide + 15.dp, end = Measure.cardSide + Measure.rowSide, top = if (first) 22.dp else 29.dp, bottom = 11.dp)
+            .onGloballyPositioned { drag.place(key, section, it.boundsInRoot()) }
+            // Where a dragged session would go.
+            .background(if (targeted) colours.accent.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(8.dp))
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = toggle)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -404,8 +522,13 @@ private class SwipeAction(val title: String, val symbol: ImageVector, val tint: 
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SessionCard(session: Session, place: Place, compact: Boolean, now: Instant, open: (String) -> Unit, iconFor: (Session) -> Unit) {
+private fun SessionCard(session: Session, section: SessionSection, place: Place, compact: Boolean, now: Instant, open: (String) -> Unit, iconFor: (Session) -> Unit) {
     val model = LocalModel.current
+    val lifting = LocalDrag.current
+    val custom = model.settings.grouping == Grouping.CUSTOM
+    val placeKey = "row:${section.id}:${session.id}"
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    DisposableEffect(placeKey) { onDispose { lifting.forget(placeKey) } }
     val mark = statusMark(session, now, model.settings.justFinishedFor)
     // Read and unread are about a finished turn: a session that's working, or one waiting on the person, has neither.
     val leading = if (mark != StatusMark.WORKING && mark != StatusMark.NEEDS_YOU) {
@@ -440,6 +563,12 @@ private fun SessionCard(session: Session, place: Place, compact: Boolean, now: I
             .clip(place.shape())
             .background(colours.card)
             .onSizeChanged { width = it.width.toFloat() }
+            .onGloballyPositioned {
+                bounds = it.boundsInRoot()
+                lifting.place(placeKey, section, bounds)
+            }
+            // Lifted out while it's dragged.
+            .graphicsLayer { alpha = if (lifting.session?.id == session.id) 0.4f else 1f }
             .drawWithContent {
                 drawContent()
                 if (!place.last) {
@@ -490,15 +619,43 @@ private fun SessionCard(session: Session, place: Place, compact: Boolean, now: I
                         scope.launch { drag.snapTo(if (leading == null) minOf(0f, next) else next) }
                     }
                 }
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onLongClick = { menu = true },
-                ) {
+                .clickable(interaction, indication = null) {
                     if (abs(drag.value) > 1f) {
                         scope.launch { drag.animateTo(0f, tween(200)) }
                     } else {
                         open(session.id)
+                    }
+                }
+                // A long press: the menu, or in Custom grouping a drag onto another group (the menu when it's let go
+                // without moving). Inside the tap, so it takes the release from it.
+                .pointerInput(custom, session.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val early = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            var ended = false
+                            while (!ended) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
+                                ended = change == null || !change.pressed || change.isConsumed ||
+                                    (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                            }
+                            true
+                        }
+                        if (early != null) return@awaitEachGesture
+                        if (custom) lifting.begin(session, bounds, bounds.topLeft + down.position)
+                        var moved = false
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                            if (custom) lifting.move(bounds.topLeft + change.position)
+                        }
+                        val target = if (custom) lifting.end() else null
+                        if (!moved) {
+                            menu = true
+                        } else if (target != null && model.view.group(session.address)?.id != target.group) {
+                            model.changeView { it.moved(session.address, target.group) }
+                        }
                     }
                 }
                 .heightIn(min = Measure.rowHeight(compact))
@@ -680,54 +837,66 @@ private fun HitRow(hit: TranscriptSearch.Hit, name: String, terms: List<String>,
             }
         }
         // Lines of a paragraph sit further apart than one line's own height, as the iPhone sets them.
-        BasicText(excerpt, style = Type.subheadline.copy(color = colours.secondary, lineHeight = 20.sp), maxLines = 4, overflow = TextOverflow.Ellipsis)
+        WordText(excerpt, Type.subheadline.copy(color = colours.secondary, lineHeight = 20.sp), maxLines = 4)
     }
 }
 
-/** Grouping and order for Sessions, kept on the phone. */
+/** Grouping and order for Sessions, kept on the phone, with the pages of Settings that shape the list. */
 @Composable
-private fun ViewSheet(dismiss: () -> Unit) {
+private fun ViewSheet(dismiss: () -> Unit, start: Route? = null) {
     val model = LocalModel.current
-    val pages = rememberNavigator<String>()
-    Sheet("View", dismiss = dismiss) {
+    val pages = rememberNavigator<Route>()
+    pages.still = model.settings.still
+    LaunchedEffect(Unit) { if (start != null && pages.entries.isEmpty()) pages.entries += start }
+    Sheet("View", fraction = 0.52f, dismiss = dismiss, bar = false) {
         NavigationStack(
             pages,
             root = {
-                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                    item { SectionHeader("Group by", top = 8.dp) }
-                    val groupings = listOf("Machine" to Grouping.MACHINE, "Node" to Grouping.NODE, "None" to Grouping.NONE, "Custom" to Grouping.CUSTOM)
-                    val custom = model.settings.grouping == Grouping.CUSTOM
-                    groupings.forEachIndexed { i, (title, grouping) ->
-                        item {
-                            Choice(title, model.settings.grouping == grouping, Place(i == 0, i == groupings.lastIndex && !custom)) {
-                                model.settings = model.settings.copy(grouping = grouping)
+                Column(Modifier.fillMaxSize().background(colours.background)) {
+                    SheetBar("View", trailing = SheetButton("Done", go = dismiss))
+                    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                        item { SectionHeader("Group by", top = 2.dp) }
+                        val groupings = listOf("Machine" to Grouping.MACHINE, "Node" to Grouping.NODE, "None" to Grouping.NONE, "Custom" to Grouping.CUSTOM)
+                        val custom = model.settings.grouping == Grouping.CUSTOM
+                        groupings.forEachIndexed { i, (title, grouping) ->
+                            item {
+                                Choice(title, model.settings.grouping == grouping, Place(i == 0, i == groupings.lastIndex && !custom)) {
+                                    model.settings = model.settings.copy(grouping = grouping)
+                                }
                             }
                         }
-                    }
-                    if (custom) item { Link("Groups", Place(first = false, last = true)) { pages.push("Groups") } }
-                    item { SectionHeader("Order") }
-                    val orders = listOf("Default" to SessionOrder.MANAGER, "Recently updated" to SessionOrder.RECENT, "Alphabetical" to SessionOrder.ALPHABETICAL)
-                    orders.forEachIndexed { i, (title, order) ->
-                        item {
-                            Choice(title, model.settings.order == order, Place.of(i, orders.size)) { model.settings = model.settings.copy(order = order) }
+                        if (custom) item { Link("Groups", Place(first = false, last = true)) { pages.push(Route.Groups) } }
+                        item { SectionHeader("Order") }
+                        val orders = listOf("Default" to SessionOrder.MANAGER, "Recently updated" to SessionOrder.RECENT, "Alphabetical" to SessionOrder.ALPHABETICAL)
+                        orders.forEachIndexed { i, (title, order) ->
+                            item {
+                                Choice(title, model.settings.order == order, Place.of(i, orders.size)) { model.settings = model.settings.copy(order = order) }
+                            }
                         }
+                        item { Spacer(Modifier.height(SECTION_GAP)) }
+                        item { Link("Status marks", Place(first = true, last = false)) { pages.push(Route.Marks) } }
+                        item { Link("Icons", Place(first = false, last = true)) { pages.push(Route.Icons) } }
                     }
-                    item { Spacer(Modifier.height(32.dp)) }
-                    item { Link("Status marks", Place(first = true, last = false)) { pages.push("Status marks") } }
-                    item { Link("Icons", Place(first = false, last = true)) { pages.push("Icons") } }
                 }
             },
-            // These come with Settings (part 3 of the port).
-            screen = { title -> PushedPlaceholder(title, back = { pages.pop() }) },
+            screen = { route ->
+                when (route) {
+                    Route.Groups -> GroupsEditor(back = { pages.pop() })
+                    Route.Marks -> MarkSettings(back = { pages.pop() }, push = { pages.push(it) })
+                    is Route.MarkColour -> MarkColourPage(route.mark, back = { pages.pop() })
+                    Route.Icons -> IconSettings(back = { pages.pop() })
+                    else -> Blank()
+                }
+            },
         )
     }
 }
 
 @Composable
 private fun Choice(title: String, chosen: Boolean, place: Place, choose: () -> Unit) {
-    CardRow(place, onClick = choose, minHeight = 52.dp) {
-        Txt(title, Type.body, modifier = Modifier.weight(1f))
-        if (chosen) Symbol(Symbols.checkmark, colours.accent, 15.dp)
+    CardRow(place, onClick = choose, minHeight = 50.dp) {
+        Txt(title, Type.body, colours.accent, Modifier.weight(1f))
+        if (chosen) Symbol(Symbols.checkmark, colours.accent, 17.dp)
     }
 }
 

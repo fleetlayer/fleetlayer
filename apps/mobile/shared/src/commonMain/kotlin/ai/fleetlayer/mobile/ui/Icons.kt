@@ -1,6 +1,5 @@
 package ai.fleetlayer.mobile.ui
 
-import ai.fleetlayer.mobile.core.IconChoice
 import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.resources.Res
 import ai.fleetlayer.mobile.resources.phosphor_fill
@@ -147,13 +146,4 @@ fun IconSquare(icon: SessionIcon, size: Dp = 26.dp, modifier: Modifier = Modifie
             )
         }
     }
-}
-
-/**
- * An icon, whichever kind it is, in a rounded square. Pictures saved on the phone come with Settings (part 3 of the
- * port); until then one draws as an empty square.
- */
-@Composable
-fun IconView(choice: IconChoice, size: Dp = 26.dp, modifier: Modifier = Modifier) {
-    IconSquare(choice.icon ?: SessionIcon(text = ""), size, modifier)
 }

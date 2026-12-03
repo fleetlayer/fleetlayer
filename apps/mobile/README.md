@@ -27,7 +27,15 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   conversation (the made-up sessions are `planning`, `docs` (working, with a subagent), `deploy` (asking permission)
   and `review` (one that can't be typed into) on `server`, and the rest of the list). `-demoExtras` adds what the
   iPhone app's demo has no picture of: `onboarding-1@server` stops to ask a question, and `release-1@studio` is a
-  finished conversation with an image, a notice and a thought. On iOS pass them to `xcrun simctl launch`; on Android as
+  finished conversation with an image, a notice and a thought. `-fresh` opens as just installed, on the sign-in screen
+  (only the made-up fleets answer: "Look around a demo fleet", or the device token `demo` at their address);
+  `-demoLocked` puts the lock screen over the app, its prompt always cancelled; `-demoApprover` sets the phone up to
+  approve, so the Approvals tab shows with its two made-up requests. `-demoPage <page>` opens on a screen reached by
+  taps: `marks`, `mark.working`, `icons`, `rule`, `approver` and `addfleet` under Settings; `icon` (the planning
+  session's icon), `view`, `view.custom` and `groups` (the Custom grouping with one group) over Sessions; `ap_1` and
+  `ap_2` (a request, with `-demoApprover`); and with `-fresh`, `signin.service` and `signin.token`. Until stage 4 the
+  phone's keys, keychain, sign-in sheet and lock are made-up stand-ins (`DemoSigner`, `MemoryTokens`, `DemoSignIn`,
+  `OpenLock`) that sign and keep nothing real. On iOS pass them to `xcrun simctl launch`; on Android as
   the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-frozen -plain"`).
 - Two things the build needs that aren't obvious: Compose resources (the icon font in `composeResources/`) need
   `androidResources { enable = true }` with the Android KMP library plugin, and `navigationevent-compose` must be a

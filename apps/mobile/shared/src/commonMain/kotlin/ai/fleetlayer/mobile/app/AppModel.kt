@@ -43,7 +43,13 @@ data class Account(
     val handle: String,
 ) {
     val host: String get() = address.substringAfter("://").substringBefore('/').substringBefore(':').ifEmpty { address }
+
+    /** What its device token is kept under: the address, and the fleet's ID when it isn't the first. */
+    val tokenName: String get() = if (id.isEmpty()) address else "$address#$id"
 }
+
+/** Where a fleet's requests go: its control plane's address, and this phone's device token there. */
+data class Endpoint(val address: String, val token: String)
 
 /** Where a search's hit is: a session (by its ID in the fleet), the subagent it's in, and the line's offset. */
 data class Reach(val session: String, val agent: String?, val offset: Long)
@@ -60,15 +66,14 @@ data class Reach(val session: String, val agent: String?, val offset: Long)
  * goes through [PhoneStore] and [PictureStore] (`stores`, `pictures`): in memory until stage 4 writes them to the
  * phone's storage.
  *
- * Seams for the parts still to come:
- * - Approvals, Settings, Usage and sign-in (part 3): [approvalsShown] and [approvalsPending] drive the Approvals tab;
- *   [usage] and [usageTrend] are ready for the Usage screen; [connect] takes the place of the demo once there's a
- *   network transport (stage 4).
+ * What stage 4 replaces with the platform's own: the device tokens ([TokenStore], the keychain), the approver keys
+ * ([ApprovalSigner], the Secure Enclave and Android Keystore), the sign-in sheet ([SignIn]), the phone's lock
+ * ([DeviceLock]) and the saved icon pictures ([IconPictures]).
  */
 class AppModel(
     private val scope: CoroutineScope,
     /** What carries a fleet's requests: the demo's server for now, the HTTP client from stage 4. */
-    private val transport: (Account) -> Transport,
+    private val transport: (Endpoint) -> Transport,
     accounts: List<Account>,
     settings: ViewSettings = ViewSettings(),
     /** Where the settings are kept: called on every change. */
@@ -80,6 +85,18 @@ class AppModel(
     private val stores: (Account) -> PhoneStore = memoryStores(),
     /** Where each fleet's picked pictures are kept, made small enough to send. */
     private val pictures: (Account) -> PictureStore = memoryPictures { bytes, _ -> bytes },
+    /** Each fleet's device token. */
+    private val tokens: TokenStore = MemoryTokens.demo(accounts),
+    /** Where the list of fleets is kept: called on every change. */
+    private val keepAccounts: (List<Account>) -> Unit = {},
+    /** This phone's approver keys for each fleet. */
+    private val signers: (Account) -> ApprovalSigner = { DemoSigner() },
+    /** Signing in at a fleet's sign-in service, and its pages. */
+    val signIn: SignIn = DemoSignIn(),
+    /** The pictures saved to use as icons. */
+    val iconPictures: IconPictures = MemoryIconPictures(),
+    /** What the control plane lists this phone as. */
+    private val deviceName: String = "Phone",
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -127,9 +144,13 @@ class AppModel(
     /** A place in a session to show on opening it, from a search's hit (part 2 scrolls there). */
     var reach: Reach? by mutableStateOf(null)
 
-    /** Whether this phone answers for the fleet, so the Approvals tab shows (part 3), and how many requests wait. */
-    var approvalsShown: Boolean by mutableStateOf(false)
-    var approvalsPending: Int by mutableStateOf(0)
+    /** What agents wait on the person for in the fleet shown, and this phone's key for answering. */
+    var approvals: Approvals? by mutableStateOf(null)
+        private set
+
+    /** Whether this phone answers for the fleet, so the Approvals tab shows, and how many requests wait. */
+    val approvalsShown: Boolean get() = approvals?.enrolment != null
+    val approvalsPending: Int get() = approvals?.pending?.size ?: 0
 
     /** The current fleet's client, for the screens still to come. */
     var client: Client<Transport>? = null
@@ -149,10 +170,69 @@ class AppModel(
 
     /** Shows another of the fleets the phone is signed in to. */
     fun show(account: Account) {
-        if (account == current) return
+        if (account == current || tokens.token(account.tokenName) == null) return
         leave()
         enter(account)
     }
+
+    /**
+     * Checks an address and a device token, and keeps them when the control plane knows the device: that fleet is
+     * shown. The problem in words when it isn't.
+     */
+    suspend fun connect(address: String, token: String): String? {
+        var text = address.trim()
+        if ("://" !in text) text = "https://$text"
+        val host = text.substringAfter("://").takeWhile { it != '/' && it != '?' && it != '#' }.substringBefore(':')
+        if (host.isEmpty() || host.any { it.isWhitespace() }) return "That isn't an address."
+        val url = text.trimEnd('/')
+        val key = token.trim()
+        val me = try {
+            Client(transport(Endpoint(url, key))).me()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: APIError) {
+            return when (e) {
+                APIError.SignedOut -> "That token isn't one of this fleet's devices."
+                APIError.Unreachable -> "No answer from that address."
+                else -> "That address didn't answer as a Fleetlayer control plane."
+            }
+        }
+        // Signing in again to a fleet that's here already replaces its token.
+        val account = accounts.firstOrNull { it.address == url && it.handle == me.person.handle }
+            ?: Account(id = if (accounts.isEmpty()) "" else newID(), address = url, handle = me.person.handle)
+        tokens.set(key, account.tokenName)
+        if (account !in accounts) {
+            accounts = accounts + account
+            keepAccounts(accounts)
+        }
+        leave()
+        enter(account)
+        return null
+    }
+
+    /**
+     * Signs out of a fleet (the one shown when none is named) and forgets what the phone kept of it. When it was the
+     * one shown, another fleet, if there is one, is shown in its place.
+     */
+    fun disconnect(which: Account? = null) {
+        val account = which ?: current ?: return
+        val shown = account == current
+        if (shown) leave()
+        tokens.set(null, account.tokenName)
+        Approvals.forget(signers(account), stores(account))
+        stores(account).clear()
+        accounts = accounts.filter { it.id != account.id }
+        keepAccounts(accounts)
+        if (!shown) {
+            // Its follower stops with the rest, and starts again for the fleets still here.
+            watchOthers()
+            return
+        }
+        accounts.firstOrNull { tokens.token(it.tokenName) != null }?.let { enter(it) }
+    }
+
+    @OptIn(kotlin.uuid.ExperimentalUuidApi::class)
+    private fun newID(): String = kotlin.uuid.Uuid.random().toString().lowercase().take(8)
 
     /** Stops everything it runs. */
     fun close() {
@@ -167,6 +247,8 @@ class AppModel(
         watching = emptyList()
         chats?.close()
         chats = null
+        approvals?.stop()
+        approvals = null
         pendingView = null
         viewProblem = null
         reach = null
@@ -178,10 +260,13 @@ class AppModel(
     }
 
     private fun enter(account: Account) {
+        val token = tokens.token(account.tokenName) ?: return
         current = account
-        val client = Client(transport(account))
+        val client = Client(transport(Endpoint(account.address, token)))
         this.client = client
-        chats = Chats(scope, client, stores(account), pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter)
+        val store = stores(account)
+        chats = Chats(scope, client, store, pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter)
+        approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName)
         link = Link.CONNECTING
         following = scope.launch { follow(client) }
         watchOthers()
@@ -219,8 +304,9 @@ class AppModel(
     private fun watchOthers() {
         for (job in watching) job.cancel()
         waiting = waiting.filterKeys { id -> accounts.any { it.id == id } && id != current?.id }
-        watching = accounts.filter { it.id != current?.id }.map { account ->
-            val client = Client(transport(account))
+        watching = accounts.filter { it.id != current?.id }.mapNotNull { account ->
+            val token = tokens.token(account.tokenName) ?: return@mapNotNull null
+            val client = Client(transport(Endpoint(account.address, token)))
             scope.launch {
                 var held = Fleet()
                 val backoff = Backoff()
@@ -340,6 +426,45 @@ class AppModel(
         settings.imageIcons[of.address]?.let { return IconChoice(image = it) }
         view.icons[of.address]?.let { return IconChoice(icon = it) }
         return iconRule(of.name, settings.iconRules)?.icon
+    }
+
+    /**
+     * Gives these sessions an icon of their own, or takes it away. A picture stays on this phone; the rest is kept
+     * with the fleet.
+     */
+    fun setIcon(choice: IconChoice?, addresses: List<String>) {
+        val images = settings.imageIcons.toMutableMap()
+        for (address in addresses) {
+            val image = choice?.image
+            if (image == null) images.remove(address) else images[address] = image
+        }
+        settings = settings.copy(imageIcons = images)
+        val kept = if (choice?.image == null) choice?.icon else null
+        changeView { view ->
+            val icons = view.icons.toMutableMap()
+            for (address in addresses) if (kept == null) icons.remove(address) else icons[address] = kept
+            view.copy(icons = icons)
+        }
+    }
+
+    /** These sessions drop their own icons, so the rules give them theirs. */
+    fun followRules(addresses: List<String>) = setIcon(null, addresses)
+
+    /** Keeps a picture to use as an icon: its name, or null when it isn't one. */
+    suspend fun addPicture(bytes: ByteArray): String? {
+        val name = iconPictures.keep(bytes) ?: return null
+        settings = settings.copy(pictures = settings.pictures + name)
+        return name
+    }
+
+    /** Forgets a saved picture, and every icon and rule that used it. */
+    fun removePicture(name: String) {
+        settings = settings.copy(
+            pictures = settings.pictures - name,
+            imageIcons = settings.imageIcons.filterValues { it != name },
+            iconRules = settings.iconRules.filter { it.icon.image != name },
+        )
+        iconPictures.remove(name)
     }
 
     /** Counts of the sessions that need the person, are working, or have finished since they looked. */

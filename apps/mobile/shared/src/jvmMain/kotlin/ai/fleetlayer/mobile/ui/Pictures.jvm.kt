@@ -30,6 +30,11 @@ actual suspend fun shrinkPicture(bytes: ByteArray, most: Int): ByteArray? = with
     null
 }
 
+actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? = withContext(Dispatchers.Default) {
+    if (imageType(bytes) == null) return@withContext null
+    fitted(bytes, 192)?.encodeToData(EncodedImageFormat.PNG)?.bytes
+}
+
 private fun fitted(bytes: ByteArray, side: Int): Image? = runCatching {
     val codec = Codec.makeFromData(Data.makeFromBytes(bytes))
     if (codec.width <= 0 || codec.height <= 0 || codec.width.toLong() * codec.height > PIXELS_MAX) return@runCatching null

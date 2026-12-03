@@ -1,6 +1,32 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.AppModel
+import ai.fleetlayer.mobile.app.Lock
+import ai.fleetlayer.mobile.app.OpenLock
+import ai.fleetlayer.mobile.core.StatusMark
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.IntSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import ai.fleetlayer.mobile.core.Theme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,7 +59,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -61,91 +86,224 @@ enum class Tab(val number: Int, val title: String, val symbol: ImageVector, val 
 sealed interface Route {
     /** A session's conversation, by the session's ID in the fleet. */
     data class Conversation(val session: String) : Route
+
+    /** Settings' pages. */
+    data object Marks : Route
+    data class MarkColour(val mark: StatusMark) : Route
+    data object Icons : Route
+    data object Groups : Route
+    data object Approver : Route
+
+    /** A request waiting for the person's say-so, by its ID only: the screen fetches the rest. */
+    data class Approval(val id: String) : Route
 }
 
-/** The app's frame: its theme, and the tabs with a stack of screens in each. */
+/**
+ * Where the app opens (the launch arguments of the made-up fleet's pictures): a tab, a search, a session, or one of
+ * the screens reached by taps (`-demoPage`).
+ */
+data class Start(val tab: Int? = null, val search: String? = null, val session: String? = null, val page: String? = null) {
+    /** The tab a page is on. */
+    val pageTab: Int?
+        get() = when (page) {
+            null -> null
+            "icon", "view", "view.custom", "groups" -> Tab.SESSIONS.number
+            "marks", "mark.working", "icons", "rule", "approver", "addfleet" -> Tab.SETTINGS.number
+            else -> if (page.startsWith("ap_")) Tab.APPROVALS.number else null
+        }
+
+    /** The pages over Settings' first screen for a page. */
+    val settingsPages: List<Route>
+        get() = when (page) {
+            "marks" -> listOf(Route.Marks)
+            "mark.working" -> listOf(Route.Marks, Route.MarkColour(StatusMark.WORKING))
+            "icons", "rule" -> listOf(Route.Icons)
+            "approver" -> listOf(Route.Approver)
+            else -> emptyList()
+        }
+}
+
+/** The page the app was opened on (`-demoPage`), for the screens that open a sheet of their own for it. */
+val LocalStartPage = staticCompositionLocalOf<String?> { null }
+
+/**
+ * The app's frame: its theme; the first screen until a fleet is connected, then the tabs with a stack of screens in
+ * each; and the phone's lock over all of it.
+ */
 @Composable
-fun Shell(model: AppModel, startTab: Int? = null, startSearch: String? = null, startSession: String? = null) {
+fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: Start = Start()) {
     val dark = when (model.settings.theme) {
         Theme.SYSTEM -> isSystemInDarkTheme()
         Theme.DARK -> true
         Theme.LIGHT -> false
     }
     SystemAppearance(dark)
-    CompositionLocalProvider(LocalModel provides model, LocalPalette provides if (dark) Palette.dark else Palette.light) {
+    CompositionLocalProvider(
+        LocalModel provides model,
+        LocalPalette provides if (dark) Palette.dark else Palette.light,
+        LocalStartPage provides start.page,
+    ) {
         LaunchedEffect(Unit) { IconSet.load() }
-        Tabs(model, startTab, startSearch, startSession)
+        val enabled = model.current != null
+        Box(Modifier.fillMaxSize()) {
+            if (model.current == null) ConnectScreen() else Tabs(model, start)
+            LockCover(lock, enabled)
+        }
+        LocksInBackground(lock, enabled)
+    }
+}
+
+/** Locks the app as it goes to the background, and asks to unlock as it comes back. */
+@Composable
+private fun LocksInBackground(lock: Lock, enabled: Boolean) {
+    val owner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val current by rememberUpdatedState(enabled)
+    DisposableEffect(owner, lock) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> lock.left(current)
+                Lifecycle.Event.ON_START -> scope.launch { lock.unlock(current) }
+                else -> {}
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
     }
 }
 
 @Composable
-private fun Tabs(model: AppModel, startTab: Int?, startSearch: String?, startSession: String?) {
+private fun Tabs(model: AppModel, start: Start) {
     // Only once this phone answers for the fleet: nobody needs an empty tab.
     val tabs = Tab.entries.filter { it != Tab.APPROVALS || model.approvalsShown }
-    var chosen by rememberSaveable { mutableIntStateOf(startTab?.takeIf { n -> tabs.any { it.number == n } } ?: Tab.SESSIONS.number) }
+    val first = start.pageTab ?: start.tab
+    var chosen by rememberSaveable { mutableIntStateOf(first?.takeIf { n -> tabs.any { it.number == n } || n == Tab.APPROVALS.number } ?: Tab.SESSIONS.number) }
     val tab = tabs.firstOrNull { it.number == chosen } ?: Tab.SESSIONS
     val sessions = rememberNavigator<Route>()
-    sessions.still = model.settings.still
-    // The session that was open (`-place.sessions <id>`, as the iPhone app keeps it): open again, without sliding in.
-    LaunchedEffect(Unit) { if (startSession != null && sessions.entries.isEmpty()) sessions.entries += Route.Conversation(startSession) }
+    val settings = rememberNavigator<Route>()
+    val approvals = rememberNavigator<Route>()
+    for (navigator in listOf(sessions, settings, approvals)) navigator.still = model.settings.still
+    LaunchedEffect(Unit) {
+        // The session that was open (`-place.sessions <id>`, as the iPhone app keeps it): open again, without sliding in.
+        if (start.session != null && sessions.entries.isEmpty()) sessions.entries += Route.Conversation(start.session)
+        if (settings.entries.isEmpty()) settings.entries += start.settingsPages
+        if (start.pageTab == Tab.APPROVALS.number && approvals.entries.isEmpty()) approvals.entries += Route.Approval(start.page!!)
+    }
     val saved = rememberSaveableStateHolder()
     val insets = WindowInsets.systemBars.asPaddingValues()
     // The bar floats a little lower than the safe area's edge, as the system's does.
     val barBottom = maxOf(insets.calculateBottomPadding() - 13.dp, 12.dp)
     val showsBar = tab != Tab.SESSIONS || sessions.entries.isEmpty()
+    // What's on screen, recorded once a frame, so the bar can draw it blurred behind its glass.
+    val backdrop = rememberGraphicsLayer()
     Box(Modifier.fillMaxSize().background(colours.background)) {
-        CompositionLocalProvider(LocalBottomClearance provides BAR_HEIGHT + barBottom + 12.dp) {
-            saved.SaveableStateProvider(tab.number) {
-                when (tab) {
-                    Tab.SESSIONS -> NavigationStack(
-                        sessions,
-                        root = { SessionsScreen(open = { sessions.push(Route.Conversation(it)) }, startSearch = startSearch) },
-                        screen = { route ->
-                            when (route) {
-                                is Route.Conversation -> SessionScreen(route.session, back = { sessions.pop() })
-                            }
-                        },
-                    )
-                    Tab.MACHINES -> MachinesScreen()
-                    Tab.USAGE -> TabPlaceholder("Usage")
-                    Tab.APPROVALS -> TabPlaceholder("Approvals")
-                    Tab.SETTINGS -> TabPlaceholder("Settings")
+        Box(
+            Modifier.fillMaxSize().drawWithContent {
+                backdrop.record { this@drawWithContent.drawContent() }
+                drawLayer(backdrop)
+            },
+        ) {
+            CompositionLocalProvider(LocalBottomClearance provides BAR_HEIGHT + barBottom + 12.dp) {
+                saved.SaveableStateProvider(tab.number) {
+                    when (tab) {
+                        Tab.SESSIONS -> NavigationStack(
+                            sessions,
+                            root = {
+                                SessionsScreen(
+                                    open = { sessions.push(Route.Conversation(it)) },
+                                    startSearch = start.search,
+                                    startPage = start.page.takeIf { start.pageTab == Tab.SESSIONS.number },
+                                )
+                            },
+                            screen = { route ->
+                                if (route is Route.Conversation) SessionScreen(route.session, back = { sessions.pop() })
+                            },
+                        )
+                        Tab.MACHINES -> MachinesScreen()
+                        Tab.USAGE -> UsageScreen()
+                        Tab.APPROVALS -> NavigationStack(
+                            approvals,
+                            root = { ApprovalsScreen(open = { approvals.push(Route.Approval(it)) }) },
+                            screen = { route -> if (route is Route.Approval) ApprovalScreen(route.id, back = { approvals.pop() }) },
+                        )
+                        Tab.SETTINGS -> NavigationStack(
+                            settings,
+                            root = { SettingsScreen(push = { settings.push(it) }) },
+                            screen = { route -> SettingsPage(route, back = { settings.pop() }, push = { settings.push(it) }) },
+                        )
+                    }
                 }
             }
         }
         if (showsBar) {
-            // What scrolls under the bar fades into the background, so the bar stands clear of it.
+            // The system's soft edge: what scrolls under the bar fades into the background around it, so the bar stands
+            // clear of it. Drawn over the screen but not into what the bar blurs, so its glass still shows what's under.
+            val fade = colours.background
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(BAR_HEIGHT + barBottom + 24.dp)
-                    .background(Brush.verticalGradient(listOf(colours.background.copy(alpha = 0f), colours.background.copy(alpha = 0.85f)))),
+                    .background(Brush.verticalGradient(0f to fade.copy(alpha = 0f), 0.45f to fade.copy(alpha = 0.85f), 1f to fade.copy(alpha = 0.95f))),
             )
             TabBar(
                 tabs = tabs,
                 chosen = tab,
                 badge = { if (it == Tab.APPROVALS) model.approvalsPending else 0 },
                 choose = { chosen = it.number },
+                backdrop = backdrop,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = barBottom),
             )
         }
     }
 }
 
+/** A page pushed over Settings' first screen. */
+@Composable
+private fun SettingsPage(route: Route, back: () -> Unit, push: (Route) -> Unit) {
+    when (route) {
+        Route.Marks -> MarkSettings(back, push)
+        is Route.MarkColour -> MarkColourPage(route.mark, back)
+        Route.Icons -> IconSettings(back)
+        Route.Groups -> GroupsEditor(back)
+        Route.Approver -> ApproverSettings(back)
+        else -> Blank()
+    }
+}
+
 private val BAR_HEIGHT = 62.dp
 
-/** The floating tab bar: a capsule with the chosen tab on a pill of its own. */
+/**
+ * The floating tab bar: a capsule of the system's glass, with what's under it blurred behind it and a soft shadow
+ * around it, and the chosen tab on a pill of its own.
+ */
 @Composable
-private fun TabBar(tabs: List<Tab>, chosen: Tab, badge: (Tab) -> Int, choose: (Tab) -> Unit, modifier: Modifier = Modifier) {
+private fun TabBar(tabs: List<Tab>, chosen: Tab, badge: (Tab) -> Int, choose: (Tab) -> Unit, backdrop: GraphicsLayer, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(50)
+    var at by remember { mutableStateOf(Offset.Zero) }
+    val blurred = rememberGraphicsLayer()
+    val tint = colours.bar.copy(alpha = if (colours.dark) 0.62f else 0.7f)
     Box(
         modifier
             .padding(horizontal = 21.dp)
             .fillMaxWidth()
             .height(BAR_HEIGHT)
-            .shadow(18.dp, shape, ambientColor = colours.shadow, spotColor = colours.shadow)
-            .background(colours.bar, shape)
+            .onGloballyPositioned { at = it.positionInRoot() }
+            .shadow(24.dp, shape, ambientColor = colours.shadow, spotColor = colours.shadow.copy(alpha = colours.shadow.alpha * 0.6f))
+            .clip(shape)
+            .drawBehind {
+                // What's behind the bar, blurred: only the bar's own stretch of the screen is recorded, its edges
+                // clamped, and the layer clips itself to the capsule (a parent's clip doesn't reach a layer's blur).
+                val radius = 16.dp.toPx()
+                blurred.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+                blurred.clip = true
+                blurred.setRoundRectOutline(Offset.Zero, size, size.height / 2)
+                blurred.record(IntSize(size.width.roundToInt(), size.height.roundToInt())) {
+                    translate(-at.x, -at.y) { drawLayer(backdrop) }
+                }
+                drawLayer(blurred)
+                drawRect(tint)
+            }
             .border(1.dp / LocalDensity.current.density, colours.barEdge, shape)
             .padding(4.dp),
     ) {

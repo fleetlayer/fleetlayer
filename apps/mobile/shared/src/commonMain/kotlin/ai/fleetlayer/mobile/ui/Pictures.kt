@@ -24,6 +24,12 @@ internal expect suspend fun drawPicture(bytes: ByteArray, side: Int): ImageBitma
  */
 expect suspend fun shrinkPicture(bytes: ByteArray, most: Int): ByteArray?
 
+/**
+ * A picture saved to use as an icon: a PNG of at most 192 pixels a side, its shape and transparency kept, drawn afresh
+ * so none of the original's metadata stays with it. Null when it isn't a picture. Runs off the main thread.
+ */
+expect suspend fun shrinkIcon(bytes: ByteArray): ByteArray?
+
 /** The sizes and qualities a picture is tried at, until one is small enough. */
 internal val SHRINK_STEPS = listOf(2048 to 0.85, 2048 to 0.7, 1600 to 0.7, 1280 to 0.6, 1024 to 0.5, 768 to 0.5)
 

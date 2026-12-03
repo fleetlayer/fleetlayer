@@ -393,6 +393,123 @@ object Symbols {
         }
     }
 
+    /** chevron.up.chevron.down, after a picker's value in a form. */
+    val chevronUpDown = symbol("chevron.up.chevron.down", 10f, 16f) {
+        stroke(1.7f) {
+            moveTo(1.6f, 5.6f); lineTo(5f, 2f); lineTo(8.4f, 5.6f)
+            moveTo(1.6f, 10.4f); lineTo(5f, 14f); lineTo(8.4f, 10.4f)
+        }
+    }
+
+    val minusCircleFill = symbol("minus.circle.fill") {
+        fill(evenOdd = true) {
+            circle(12f, 12f, 10f)
+            roundRect(6.5f, 11f, 17.5f, 13f, 1f)
+        }
+    }
+
+    /** line.3.horizontal: a row's handle for dragging it into place. */
+    val reorder = symbol("line.3.horizontal", 24f, 16f) {
+        stroke(1.8f) {
+            moveTo(3f, 2.5f); lineTo(21f, 2.5f)
+            moveTo(3f, 8f); lineTo(21f, 8f)
+            moveTo(3f, 13.5f); lineTo(21f, 13.5f)
+        }
+    }
+
+    val faceid = symbol("faceid") {
+        stroke(1.7f) {
+            moveTo(3f, 8f); lineTo(3f, 5.5f); arcTo(2.5f, 2.5f, 0f, false, true, 5.5f, 3f); lineTo(8f, 3f)
+            moveTo(16f, 3f); lineTo(18.5f, 3f); arcTo(2.5f, 2.5f, 0f, false, true, 21f, 5.5f); lineTo(21f, 8f)
+            moveTo(21f, 16f); lineTo(21f, 18.5f); arcTo(2.5f, 2.5f, 0f, false, true, 18.5f, 21f); lineTo(16f, 21f)
+            moveTo(8f, 21f); lineTo(5.5f, 21f); arcTo(2.5f, 2.5f, 0f, false, true, 3f, 18.5f); lineTo(3f, 16f)
+            moveTo(8.3f, 8.6f); lineTo(8.3f, 10.2f)
+            moveTo(15.7f, 8.6f); lineTo(15.7f, 10.2f)
+            moveTo(12f, 8.6f); lineTo(12f, 12.8f); lineTo(11f, 12.8f)
+            moveTo(8.8f, 15.4f); curveTo(10.6f, 17.1f, 13.4f, 17.1f, 15.2f, 15.4f)
+        }
+    }
+
+    val lockFill = symbol("lock.fill") {
+        stroke(2f) {
+            moveTo(8f, 10.5f); lineTo(8f, 7.5f); arcTo(4f, 4f, 0f, false, true, 16f, 7.5f); lineTo(16f, 10.5f)
+        }
+        fill { roundRect(5f, 10f, 19f, 21f, 2.2f) }
+    }
+
+    /** checkmark.seal, for "nothing waiting". */
+    val checkmarkSeal = symbol("checkmark.seal") {
+        stroke(1.6f) {
+            val points = 24
+            for (i in 0..points) {
+                val angle = 2 * PI * i / points - PI / 2
+                val r = if (i % 2 == 0) 10.2 else 8.6
+                val x = (12 + r * cos(angle)).toFloat()
+                val y = (12 + r * sin(angle)).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+            moveTo(8.2f, 12.2f); lineTo(10.9f, 14.8f); lineTo(15.9f, 9.4f)
+        }
+    }
+
+    /** person.badge.key, for a key waiting to be confirmed. */
+    val personBadgeKey = symbol("person.badge.key") {
+        stroke(1.6f) {
+            circle(9.5f, 7.5f, 3.8f)
+            moveTo(2.8f, 20f); curveTo(2.8f, 15.6f, 5.8f, 13.4f, 9.5f, 13.4f); curveTo(10.6f, 13.4f, 11.6f, 13.6f, 12.4f, 14f)
+            circle(17.6f, 14.6f, 2.4f)
+            moveTo(17.6f, 17f); lineTo(17.6f, 21.4f); lineTo(19.2f, 21.4f)
+            moveTo(17.6f, 19.4f); lineTo(18.9f, 19.4f)
+        }
+    }
+
+    /** building.2, before the fleet's name over a request. */
+    val building = symbol("building.2") {
+        stroke(1.5f) {
+            roundRect(4f, 5f, 13f, 21f, 1f)
+            moveTo(13f, 10f); lineTo(19f, 10f); arcTo(1f, 1f, 0f, false, true, 20f, 11f); lineTo(20f, 21f); lineTo(13f, 21f)
+            moveTo(7f, 8.5f); lineTo(10f, 8.5f)
+            moveTo(7f, 12f); lineTo(10f, 12f)
+            moveTo(7f, 15.5f); lineTo(10f, 15.5f)
+            moveTo(15.8f, 13.5f); lineTo(17.2f, 13.5f)
+            moveTo(15.8f, 17f); lineTo(17.2f, 17f)
+            moveTo(3f, 21f); lineTo(21f, 21f)
+        }
+    }
+
+    val exclamationTriangleFill = symbol("exclamationmark.triangle.fill") {
+        fill(evenOdd = true) {
+            moveTo(10.3f, 3.6f)
+            curveTo(11.1f, 2.2f, 12.9f, 2.2f, 13.7f, 3.6f)
+            lineTo(22f, 18.2f)
+            curveTo(22.8f, 19.6f, 21.8f, 21.2f, 20.2f, 21.2f)
+            lineTo(3.8f, 21.2f)
+            curveTo(2.2f, 21.2f, 1.2f, 19.6f, 2f, 18.2f)
+            close()
+            roundRect(11f, 8f, 13f, 14.6f, 1f)
+            circle(12f, 17.4f, 1.25f)
+        }
+    }
+
+    val globe = symbol("globe") {
+        stroke(1.5f) {
+            circle(12f, 12f, 9f)
+            moveTo(3f, 12f); lineTo(21f, 12f)
+            moveTo(12f, 3f); curveTo(9.2f, 5.6f, 8.2f, 8.6f, 8.2f, 12f); curveTo(8.2f, 15.4f, 9.2f, 18.4f, 12f, 21f)
+            moveTo(12f, 3f); curveTo(14.8f, 5.6f, 15.8f, 8.6f, 15.8f, 12f); curveTo(15.8f, 15.4f, 14.8f, 18.4f, 12f, 21f)
+            moveTo(4.6f, 7.4f); lineTo(19.4f, 7.4f)
+            moveTo(4.6f, 16.6f); lineTo(19.4f, 16.6f)
+        }
+    }
+
+    val xmark = symbol("xmark") {
+        stroke(2.1f) {
+            moveTo(6f, 6f); lineTo(18f, 18f)
+            moveTo(18f, 6f); lineTo(6f, 18f)
+        }
+    }
+
     // The tab bar's, filled as the system fills a tab's symbol.
 
     /** bubble.left.and.text.bubble.right.fill */

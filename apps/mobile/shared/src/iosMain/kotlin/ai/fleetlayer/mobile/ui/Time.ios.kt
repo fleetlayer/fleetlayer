@@ -5,7 +5,12 @@ import platform.Foundation.NSCalendar
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSRelativeDateTimeFormatter
+import platform.Foundation.NSDateFormatterMediumStyle
+import platform.Foundation.NSDateFormatterShortStyle
+import platform.Foundation.NSRelativeDateTimeFormatterStyleNamed
+import platform.Foundation.NSRelativeDateTimeFormatterStyleNumeric
 import platform.Foundation.NSRelativeDateTimeFormatterUnitsStyleAbbreviated
+import platform.Foundation.NSRelativeDateTimeFormatterUnitsStyleFull
 import platform.Foundation.dateWithTimeIntervalSince1970
 
 private fun Instant.date(): NSDate = NSDate.dateWithTimeIntervalSince1970(epochSeconds + nanosecondsOfSecond / 1e9)
@@ -23,3 +28,18 @@ internal actual fun clockTime(date: Instant, weekday: Boolean): String {
 }
 
 internal actual fun sameDay(a: Instant, b: Instant): Boolean = NSCalendar.currentCalendar.isDate(a.date(), inSameDayAsDate = b.date())
+
+internal actual fun relativeLong(date: Instant, now: Instant, named: Boolean): String {
+    val words = NSRelativeDateTimeFormatter()
+    words.unitsStyle = NSRelativeDateTimeFormatterUnitsStyleFull
+    words.dateTimeStyle = if (named) NSRelativeDateTimeFormatterStyleNamed else NSRelativeDateTimeFormatterStyleNumeric
+    return words.localizedStringForDate(date.date(), relativeToDate = now.date())
+}
+
+internal actual fun dateAndTime(date: Instant): String {
+    val format = NSDateFormatter()
+    format.dateStyle = NSDateFormatterMediumStyle
+    format.timeStyle = NSDateFormatterShortStyle
+    format.doesRelativeDateFormatting = false
+    return format.stringFromDate(date.date())
+}

@@ -1,0 +1,139 @@
+package ai.fleetlayer.mobile.ui
+
+import ai.fleetlayer.mobile.app.ConnectForm
+import ai.fleetlayer.mobile.app.Lock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+
+/**
+ * The first screen, and the sheet that adds one more fleet (`adding`): the fleet's address, then signing in at its
+ * sign-in service, or a device token from `fleetlayer-control device add` for a fleet that doesn't sign devices in yet.
+ */
+@Composable
+fun ConnectScreen(adding: Boolean = false) {
+    val model = LocalModel.current
+    val form = remember { ConnectForm(model) }
+    val scope = rememberCoroutineScope()
+    val onService = remember { FocusRequester() }
+    val startPage = LocalStartPage.current
+    var showsToken by remember { mutableStateOf(startPage == "signin.token") }
+    // The pictures of the sign-in service's field (`-demoPage signin.service`): an address typed, Sign in tapped.
+    if (startPage == "signin.service" && !adding) {
+        LaunchedEffect(Unit) {
+            form.address = "fleet.example.com"
+            form.signIn()
+        }
+    }
+    LaunchedEffect(form.focusService) {
+        if (form.focusService) {
+            // The field comes in with the same change, so it's there to focus a frame or two later.
+            for (attempt in 1..3) {
+                withFrameNanos {}
+                if (runCatching { onService.requestFocus() }.isSuccess) break
+            }
+            form.focusService = false
+        }
+    }
+    Column(Modifier.fillMaxSize().background(colours.background).then(if (adding) Modifier else Modifier.statusBarsPadding())) {
+        if (!adding) {
+            // The navigation bar's large title, lower than a tab's.
+            Txt("Fleetlayer", Type.largeTitle, modifier = Modifier.padding(start = Measure.side + 0.6.dp, top = 58.dp, bottom = 0.dp), maxLines = 1)
+        }
+        FormScroll {
+            FormSection(header = "Fleet", gap = if (adding) 13.dp else 21.dp) {
+                row { FieldRow(it, "fleet.example.com", form.address, { text -> form.address = text }, FieldKind.ADDRESS) }
+            }
+            if (form.asksForService) {
+                FormSection(header = "Sign-in service", footer = "Where you sign in to this fleet.") {
+                    row { FieldRow(it, "signin.example.com", form.service, { text -> form.service = text }, FieldKind.ADDRESS, focus = onService) }
+                }
+            }
+            Spacer(Modifier.height(SECTION_GAP + 1.dp))
+            BigButton(
+                enabled = form.canSignIn,
+                prominent = true,
+                modifier = Modifier.padding(horizontal = Measure.cardSide).fillMaxWidth(),
+                go = { scope.launch { form.signIn() } },
+            ) { ink ->
+                if (form.working) Spinner(colour = ink) else Txt("Sign in", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
+            }
+            form.problem?.let { problem -> SectionFooter { Txt(problem, Type.footnote, colours.red, Modifier.padding(top = 6.dp)) } }
+            if (form.offersDemo) {
+                FormSection(footer = "Made-up sessions that stay on this phone.", gap = SECTION_GAP + 1.dp) {
+                    row { ButtonRow(it, "Look around a demo fleet", enabled = !form.working, centred = true) { scope.launch { form.demo() } } }
+                }
+            }
+            FormSection(gap = if (form.offersDemo) 24.dp else SECTION_GAP + 1.dp) {
+                row { place ->
+                    FormRow(place, onClick = { showsToken = !showsToken }) {
+                        Txt("Device token", Type.body, modifier = Modifier.weight(1f), maxLines = 1)
+                        Symbol(Symbols.chevron, colours.label, 15.dp, Modifier.rotate(if (showsToken) 90f else 0f))
+                    }
+                }
+                if (showsToken) {
+                    row { FieldRow(it, "fld_…", form.token, { text -> form.token = text }, FieldKind.SECRET) }
+                    row { place ->
+                        FormRow(place) {
+                            BigButton(enabled = form.canConnect, prominent = false, height = 34.dp, go = { scope.launch { form.connect() } }) { ink ->
+                                Txt("Connect", Type.body, ink, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Covers the app until the person unlocks it with Face ID, Touch ID or the phone's passcode, and again each time it
+ * comes back from the background (the shell tells [Lock] when it goes and comes back).
+ */
+@Composable
+fun LockCover(lock: Lock, enabled: Boolean) {
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(enabled) { lock.unlock(enabled) }
+    if (!lock.covers(enabled)) return
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(colours.background)
+            // Nothing under it can be pressed.
+            .clickable(remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center,
+    ) {
+        BigButton(enabled = !lock.asking, prominent = true, go = { scope.launch { lock.unlock(enabled) } }) { ink ->
+            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Symbol(Symbols.faceid, ink, 19.dp)
+                Spacer(Modifier.width(8.dp))
+                Txt("Unlock", Type.body.weight(FontWeight.Medium), ink, maxLines = 1)
+            }
+        }
+    }
+}

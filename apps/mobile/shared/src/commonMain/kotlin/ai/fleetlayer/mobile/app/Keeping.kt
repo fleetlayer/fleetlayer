@@ -19,6 +19,9 @@ interface PhoneStore {
 
     /** Keeps `text` under `name`; null forgets it. */
     fun write(name: String, text: String?)
+
+    /** Forgets everything kept for the fleet: the phone was signed out of it. */
+    fun clear()
 }
 
 /** A fleet's state held in memory: gone when the app closes. */
@@ -29,6 +32,10 @@ class MemoryStore : PhoneStore {
 
     override fun write(name: String, text: String?) {
         if (text == null) held.remove(name) else held[name] = text
+    }
+
+    override fun clear() {
+        held.clear()
     }
 }
 
@@ -95,4 +102,75 @@ fun memoryStores(): (Account) -> PhoneStore {
 fun memoryPictures(shrink: suspend (ByteArray, Int) -> ByteArray?): (Account) -> PictureStore {
     val stores = HashMap<String, PictureStore>()
     return { account -> stores.getOrPut(account.id) { MemoryPictures(shrink) } }
+}
+
+/**
+ * The pictures saved to use as icons (a logo from the photo library, a website's own icon): kept on this phone, never
+ * with the fleet. Stage 4 keeps them in the app's own storage (the iPhone app's `IconPictures`, a folder readable once
+ * the phone has been unlocked) and fetches a website's icon over the network; until then [MemoryIconPictures] holds
+ * them while the app runs and finds no website's icon.
+ */
+interface IconPictures {
+    /** Keeps a picture, made small (192 points a side at most, its shape kept): the name it's kept under, or null. */
+    suspend fun keep(bytes: ByteArray): String?
+
+    fun read(name: String): ByteArray?
+
+    fun remove(name: String)
+
+    /** A website's own icon (the largest it offers), as a picture's bytes; null when none was found. */
+    suspend fun favicon(site: String): ByteArray?
+}
+
+/** Saved pictures held in memory, made small by `shrink` (the platform's). */
+class MemoryIconPictures(private val shrink: suspend (ByteArray) -> ByteArray? = { it }) : IconPictures {
+    private val held = HashMap<String, ByteArray>()
+
+    @OptIn(ExperimentalUuidApi::class)
+    override suspend fun keep(bytes: ByteArray): String? {
+        val small = shrink(bytes) ?: return null
+        val name = Uuid.random().toString().lowercase() + ".png"
+        held[name] = small
+        return name
+    }
+
+    override fun read(name: String): ByteArray? {
+        // A file's name only, never a path.
+        if (name.contains('/') || name.startsWith(".")) return null
+        return held[name]
+    }
+
+    override fun remove(name: String) {
+        held.remove(name)
+    }
+
+    /** No network until stage 4: no website answers. */
+    override suspend fun favicon(site: String): ByteArray? = null
+}
+
+/**
+ * The device tokens, one for each fleet, by the account's [Account.tokenName]. Stage 4 keeps them in the Keychain
+ * (iOS) and the Android Keystore's encrypted storage, readable only on this phone; until then [MemoryTokens] holds
+ * them while the app runs.
+ */
+interface TokenStore {
+    fun token(name: String): String?
+
+    /** Keeps `token` under `name`; null forgets it. */
+    fun set(token: String?, name: String)
+}
+
+class MemoryTokens(initial: Map<String, String> = emptyMap()) : TokenStore {
+    private val held = HashMap(initial)
+
+    override fun token(name: String): String? = held[name]
+
+    override fun set(token: String?, name: String) {
+        if (token == null) held.remove(name) else held[name] = token
+    }
+
+    companion object {
+        /** The made-up fleets' token for each of these accounts. */
+        fun demo(accounts: List<Account>) = MemoryTokens(accounts.associate { it.tokenName to "demo" })
+    }
 }
