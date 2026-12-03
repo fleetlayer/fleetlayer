@@ -1504,6 +1504,13 @@ impl Case {
             };
             for node in nodes {
                 fleet.set_node_owner(&t.id, node, o.clone());
+                // A node the case names is enrolled for the case, and its agents admitted as `node add` admits a
+                // person's node by default: otherwise a case about a node the real tenant doesn't have is refused
+                // for membership before any rule is read, and a `deny` case passes for the wrong reason.
+                let admitted = format!("*@{node}");
+                if !t.agents.contains(&admitted) {
+                    t.agents.push(admitted);
+                }
             }
         }
         (fleet, t)
@@ -2529,6 +2536,23 @@ owners:
         )
         .unwrap();
         assert_eq!(run_cases(&p, &real, Some((&fleet, &tenant))).unwrap(), Vec::<String>::new());
+        // A real tenant that admits only its own nodes' agents (no `*`), as a company's does: a case about a node it
+        // doesn't have, with an owner, is enrolled and admitted for the case, so the policy decides it, not membership.
+        let mut strict = tenant.clone();
+        strict.agents = vec!["*@nmac".into(), "*@dmac".into()];
+        let unknown: Vec<Case> = yaml_serde::from_str(
+            "- { from: qa@newlaptop, owner: person:nathan, can: read, to: web@nmac, expect: allow }\n\
+             - { from: qa@newlaptop, owner: person:nathan, can: read, to: notes@dmac, expect: deny }\n",
+        )
+        .unwrap();
+        assert_eq!(run_cases(&p, &unknown, Some((&fleet, &strict))).unwrap(), Vec::<String>::new());
+        let (f, t) = unknown[1].world(Some((&fleet, &strict)));
+        let d = p.decide_in(Some(Scope::new(&f, &t)), "qa@newlaptop", "read", "notes@dmac", false).unwrap();
+        assert!(
+            !d.because.iter().any(|b| b.contains("isn't a member")),
+            "refused by the policy, not membership: {:?}",
+            d.because
+        );
         // Offline, the nodes a case names are one owner's when it gives one; a case about an agent with no owner is decided
         // outside any tenant, as `acl test` always decided it.
         let offline: Vec<Case> = yaml_serde::from_str(

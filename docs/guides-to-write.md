@@ -2211,3 +2211,11 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   never chose. Emails carry nothing from the page (it may be private), so a page's title never reaches a mailbox.
   Written: `docs/plugins/mail.md` (Shares and mentions), `docs/guides/working-with-your-team.md`; to write: a guide on
   choosing how a team is told.
+- **Upgrading a plane to a release that adds a key type: restart targets before sources.** v0.4.27 gave every node a
+  post-quantum key (`node-pq-key`, made on first start). A playbook that restarted the Claude hub before the node it
+  seals to made the hub seal once with X25519 alone ("the target has no post-quantum key"), and the hub's heartbeat
+  failed until it was restarted after the node had its key. Here the bundle carried no accounts, but it could have.
+  Restart the nodes that receive sealed bundles first, then the sources (the Claude hub, the 1Password source); back
+  `node-pq-key` up encrypted like `node-key`. The hub also needs the `reading.subscribe` grant from v0.4.27. Where it
+  lives: docs/credentials.md (PQ keys), docs/plugins/claude-auth-manager.md, the release notes' "Read before
+  upgrading". A source that re-reads a target's key on its next seal is the real fix (to do).

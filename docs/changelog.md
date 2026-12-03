@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`acl test` in a real tenant decides a case about a node the tenant doesn't have by its rules, not by membership.**
+  A case giving `owner:` for such a node enrolls it for the case and admits its agents, as `node add` does for a
+  person's node; before, every such case was refused as "isn't a member", so an `expect: deny` case passed whatever
+  the policy said.
+
 - **The phone app can ask for a passkey again and come back** (sc-9064, the sign-in part): `/login` accepts
   `return=ai.fleetlayer.mobile:/<path>`, exactly the app's scheme with a plain path, and goes back there with nothing
   added.
