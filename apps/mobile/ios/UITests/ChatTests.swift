@@ -277,18 +277,10 @@ final class ChatTests: XCTestCase {
 
     private func takePictures(into folder: String, theme: String) throws {
         func shot(_ name: String) throws {
-            // A beat for scrolling and transitions, then pictures until two in a row are the same: the tab bar's glass
-            // settles at its own pace, and a picture taken while it does differs from the last run's by a few pixels.
+            // A beat for scrolling and transitions to settle.
             Thread.sleep(forTimeInterval: 1.2)
-            var picture = XCUIScreen.main.screenshot().pngRepresentation
-            for _ in 0..<12 {
-                Thread.sleep(forTimeInterval: 0.4)
-                let next = XCUIScreen.main.screenshot().pngRepresentation
-                if next == picture { break }
-                picture = next
-            }
             let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name)-\(theme).png")
-            try picture.write(to: file)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
         }
         // The conversation as someone looking around sees it, without the numbers the tests find their place by, in
         // one language and time zone so the times read the same on every Mac.
