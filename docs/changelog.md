@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`scripts/on-dev`: `slice=<unit>` and `cpus=<list|all>` on a `.dev-host` line**: a build's scope inside the host's
+  build slice, and its cores (0-7 as before by default; `all` pins none), so a host with two slots uses all its cores.
+- **The control plane's memory no longer grows when status events fall behind** (3 Dec 2026: killed at its 256 MiB
+  limit). An event goes to all its subscribers at once instead of one after another, each up to 8 seconds; each
+  subscriber still gets one publisher's events in order. A session status change waiting to go out keeps only the few
+  fields its event reads, not the whole session. `/healthz` reports `statusWaiting`, degraded above 500.
 - **The control plane reports its memory** on `/healthz` (`memory: {rss, peak, limit}`, the limit from its cgroup), and
   `?strict` fails once it uses over 80% of its limit. The fleet view no longer reads the newest summary of every
   session ever summarised on each change, only of the sessions it lists (3 Dec 2026: the control plane was killed at

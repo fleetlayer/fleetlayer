@@ -266,6 +266,19 @@ pub struct Queue {
     minute: HashMap<(String, String, String), Minute>,
 }
 
+/// How many changes wait in the queue now, for `/healthz`.
+pub fn waiting(app: &App) -> usize {
+    app.links
+        .status_queue
+        .lock()
+        .ok()
+        .and_then(|q| q.as_ref().map(|q| q.tx.max_capacity() - q.tx.capacity()))
+        .unwrap_or(0)
+}
+
+/// Past this many waiting changes, `/healthz` reports degraded: status events are going out late.
+pub const WAITING_WARN: usize = 500;
+
 /// One session's current minute.
 struct Minute {
     start: tokio::time::Instant,
@@ -276,7 +289,22 @@ struct Minute {
     held: Option<Change>,
 }
 
-fn queue(app: &Arc<App>, c: Change) {
+/// What a waiting change keeps of its session: the worker reads the session as it is now when the change goes out, so
+/// a change that isn't `gone` (whose snapshot is the record of how it was) keeps only what the event and its parent's
+/// notice read, in case that read fails. Whole snapshots, up to [`QUEUE_MAX`] of them, were most of the control plane's
+/// memory when the queue fell behind (3 Dec 2026).
+fn slim(session: &Value) -> Value {
+    let m = &session["meta"];
+    json!({"sessionId": session["sessionId"], "title": session["title"], "cwd": session["cwd"],
+        "ended": session["ended"], "meta": {"tab": m["tab"], "status": m["status"], "running": m["running"],
+        "statusChangedAt": m["statusChangedAt"], "prompt": m["prompt"], "turn": m["turn"],
+        "background": m["background"]}})
+}
+
+fn queue(app: &Arc<App>, mut c: Change) {
+    if c.status != "gone" {
+        c.session = slim(&c.session);
+    }
     let mut q = app.links.status_queue.lock().expect("status queue");
     if q.as_ref().is_none_or(|q| q.tx.is_closed()) {
         let (tx, rx) = mpsc::channel(QUEUE_MAX);
@@ -498,6 +526,18 @@ mod tests {
 
     fn s(id: &str, status: &str) -> Value {
         json!({"sessionId": id, "meta": {"tab": id, "status": status, "running": true}, "ended": null})
+    }
+
+    #[test]
+    fn a_waiting_change_keeps_only_what_its_event_reads() {
+        let mut full = s("a", "blocked");
+        full["meta"]["prompt"] = json!({"question": "Allow?"});
+        full["meta"]["queued"] = json!(["x".repeat(10_000)]);
+        full["meta"]["capabilities"] = json!({"say": true});
+        let kept = slim(&full);
+        assert_eq!(kept["meta"]["prompt"]["question"], "Allow?");
+        assert_eq!((kept["sessionId"].as_str(), status_of(&kept).as_str()), (Some("a"), "blocked"));
+        assert!(kept["meta"].get("queued").is_none() && kept.to_string().len() < 400, "{kept}");
     }
 
     #[test]

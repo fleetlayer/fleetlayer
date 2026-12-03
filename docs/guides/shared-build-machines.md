@@ -239,6 +239,15 @@ A `-` for heavy memory makes a host take light commands only. Use it for a small
 something more important (a CI runner, say): one heavy build there can starve its neighbour, while fmt, check and
 clippy fit.
 
+Two optional words can follow the memory. `slice=<unit>` runs each build's scope inside that systemd slice, so a cap
+on the slice (`MemoryMax` on `builds.slice`, say) holds for every build on the host together and keeps room for sshd.
+`cpus=<list|all>` sets the cores a build is pinned to: `0-7` by default, `all` for none. A host that takes two builds
+at once wants `cpus=all`, or both share the same eight cores while the rest sit idle:
+
+```text
+build-c  build-c  24G 12G slice=builds.slice cpus=all
+```
+
 `scripts/on-dev` gives each checkout one host, picked from the checkout's name, and keeps it: that host already has the
 checkout's copy and its warm `target/`, so moving between hosts for each command would cost a cold build every time.
 With a dozen worktrees, the names spread them over the hosts. It then takes that host's slot (heavy or light) and runs

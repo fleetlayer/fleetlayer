@@ -29,7 +29,8 @@
 #
 # The build hosts come from $FLEETLAYER_DEV_HOST, or from .dev-host at the checkout's root (gitignored): one SSH host
 # with Rust (rustup) and rsync per line, optionally followed by its build-slot name and the memory for heavy and light
-# commands (`build-a build-a 12G 6G`; heavy '-' means light commands only). With several hosts, each checkout always
+# commands (`build-a build-a 12G 6G`; heavy '-' means light commands only), then optionally `slice=<unit>` (the build's
+# scope goes inside that systemd slice) and `cpus=<list|all>` (the cores it's pinned to, 0-7 by default; all: none). With several hosts, each checkout always
 # uses the same one for each class (picked from its name), so its target/ stays warm there. A line `pool <name>` (or
 # $FLEETLAYER_DEV_POOL) takes the slot from that lease pool instead and builds on the line whose slot name is the member
 # the pool gave (own machines first, a rented box only as overflow: docs/plugins/leases.md).
@@ -65,7 +66,23 @@ if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_L
     exit 75
   fi
 fi
-read -r host slot_name heavy_mem light_mem <<<"$line"
+read -r host slot_name heavy_mem light_mem extra <<<"$line"
+# Optional words after the memory: slice=<unit> runs the build's scope inside that slice (the host's own cap on all
+# builds, which keeps room for sshd), cpus=<list|all> the cores it may use (0-7 by default; all: no pinning).
+slice= cpus=0-7
+for word in ${extra:-}; do
+  case $word in
+    slice=*) slice=${word#slice=} ;;
+    cpus=*) cpus=${word#cpus=} ;;
+    *) die "unknown word $word on the .dev-host line for ${slot_name:-$host} (slice=<unit> and cpus=<list|all> are known)" ;;
+  esac
+done
+case $slice in *[!A-Za-z0-9_.@-]*) die "slice=$slice isn't a unit name" ;; esac
+case $cpus in "" | *[!0-9,-]*) [ "$cpus" = all ] || die "cpus=$cpus isn't all or a list like 0-7" ;; esac
+scope_opts=
+[ -n "$slice" ] && scope_opts="--slice=$slice"
+pin="taskset -c $cpus"
+[ "$cpus" = all ] && pin=
 export FLEETLAYER_DEV_SLOT_RESOURCE=${slot_name:-}
 heavy_mem=${heavy_mem:-12G}
 light_mem=${light_mem:-6G}
@@ -147,7 +164,7 @@ run() {
   local log
   log=$(mktemp)
   remote_run() {
-    ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH && { $cache true; } && systemd-run --scope -q -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 taskset -c 0-7 $1" 2>&1 |
+    ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH && { $cache true; } && systemd-run --scope -q $scope_opts -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 $pin $1" 2>&1 |
       grep --line-buffered -v setlocale | tee "$log"
     return "${PIPESTATUS[0]}"
   }

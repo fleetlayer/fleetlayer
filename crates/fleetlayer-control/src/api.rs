@@ -1907,12 +1907,21 @@ pub async fn healthz(
     }
     let (memory, near_limit) = crate::memory::now();
     degraded.extend(near_limit);
+    let status_waiting = crate::status::waiting(&app);
+    if status_waiting > crate::status::WAITING_WARN {
+        degraded.push(format!(
+            "{status_waiting} session status changes wait to be published: their events go out late (a slow \
+             subscriber holds each one up)"
+        ));
+    }
     let ok = degraded.is_empty();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     Ok((
         status,
-        Json(json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "memory": memory,
-            "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit()})),
+        Json(
+            json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "memory": memory, "statusWaiting": status_waiting,
+            "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit()}),
+        ),
     ))
 }
 

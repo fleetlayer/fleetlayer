@@ -258,7 +258,7 @@ refused connections: with a network policy, a new pod's first connections can be
 - **Back up with SQLite, never a file copy:** `sqlite3 /data/control.db ".backup '<target>'"`, or `VACUUM INTO`. A
   copy of the file taken while the server writes can be corrupt. [Backups](backups.md) has the rest.
 - **Alert on `/healthz?strict`** from your uptime checker. It answers 503 while something is degraded: an audit write
-  failed (access decisions are being refused), the policy file couldn't be applied, the database is busy, or the
-  server uses over 80% of its memory limit. Plain `/healthz` stays 200 then, since a restart wouldn't fix any of those.
-  Its `memory` says what the server uses now and at its peak, and the limit it runs under (the container's cgroup
+  failed (access decisions are being refused), the policy file couldn't be applied, the database is busy, session status
+  events are falling behind (over 500 waiting, `statusWaiting`), or the server uses over 80% of its memory limit.
+  Plain `/healthz` stays 200 then, since a restart wouldn't fix any of those. Its `memory` says what the server uses now and at its peak, and the limit it runs under (the container's cgroup
   limit, `null` without one), in bytes. [Monitoring](monitoring.md) covers the nodes.

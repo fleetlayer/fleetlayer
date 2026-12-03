@@ -1318,13 +1318,11 @@ pub async fn publish_matching(
     }
     .map_err(RpcError::internal)?;
     let readable = async |t: &str| may_have_event(app, tenant, &e.channel, e.subject.as_deref(), &e.body, t).await;
-    let mut kept = vec![];
-    for t in targets {
-        if readable(&t).await {
-            kept.push(t);
-        }
-    }
-    targets = kept;
+    // Decided and delivered for every target at once: one after another, a busy fleet's status events (each waiting on
+    // every subscriber in turn, up to DELIVER_TIMEOUT each) came in faster than they went out, and the queue of
+    // waiting changes grew the control plane's memory until it was killed (3 Dec 2026).
+    let may: Vec<bool> = futures::future::join_all(targets.iter().map(|t| readable(t))).await;
+    targets = targets.into_iter().zip(may).filter(|(_, ok)| *ok).map(|(t, _)| t).collect();
     // The fallback is for events no subscriber gets; a watch never stands in for it.
     if targets.is_empty()
         && let Some(f) = db::fallback(&app.db, tenant, &e.channel).await.map_err(RpcError::internal)?
@@ -1333,35 +1331,39 @@ pub async fn publish_matching(
         targets.push(f);
     }
     // The watches it fires: only those whose session may read it are taken (removed, so each fires once).
-    let mut watching = vec![];
-    for w in crate::watches::matching(&app.db, tenant, &e).await.map_err(RpcError::internal)? {
-        if readable(&w.target).await {
-            watching.push(w.id);
-        }
-    }
+    let matching = crate::watches::matching(&app.db, tenant, &e).await.map_err(RpcError::internal)?;
+    let may: Vec<bool> = futures::future::join_all(matching.iter().map(|w| readable(&w.target))).await;
+    let watching: Vec<_> = matching.iter().zip(may).filter(|(_, ok)| *ok).map(|(w, _)| w.id.clone()).collect();
     let fired = crate::watches::take(&app.db, tenant, &watching).await.map_err(RpcError::internal)?;
-    let mut deliveries = vec![];
-    for f in fired {
-        // A target that subscribes too gets the event once, through its subscription.
-        if targets.contains(&f.target) {
-            continue;
+    let watched = futures::future::join_all(
+        fired
+            // A target that subscribes too gets the event once, through its subscription.
+            .iter()
+            .filter(|f| !targets.contains(&f.target))
+            .map(|f| async {
+                let line = crate::watches::fired_line(f);
+                deliver_event_with(app, tenant, id, &e, source, f.target.clone(), Some(&line)).await
+            }),
+    );
+    let subscribed = futures::future::join_all(targets.into_iter().map(|target| {
+        let (e, subjects) = (&e, &subjects);
+        async move {
+            let mut r = deliver_event(app, tenant, id, e, source, target).await;
+            // A session that isn't running, with a subscription that starts it: started, the event its first prompt.
+            if !r.ok
+                && let Some(note) = crate::starts::after_missed(app, tenant, id, e, subjects, &r.target).await
+            {
+                r.error = Some(match r.error.take() {
+                    Some(err) => format!("{err}; {note}"),
+                    None => note,
+                });
+            }
+            r
         }
-        let line = crate::watches::fired_line(&f);
-        deliveries.push(deliver_event_with(app, tenant, id, &e, source, f.target.clone(), Some(&line)).await);
-    }
-    for target in targets {
-        let mut r = deliver_event(app, tenant, id, &e, source, target).await;
-        // A session that isn't running, with a subscription that starts it: started, the event its first prompt.
-        if !r.ok
-            && let Some(note) = crate::starts::after_missed(app, tenant, id, &e, &subjects, &r.target).await
-        {
-            r.error = Some(match r.error.take() {
-                Some(err) => format!("{err}; {note}"),
-                None => note,
-            });
-        }
-        deliveries.push(r);
-    }
+    }));
+    let (watched, subscribed) = futures::join!(watched, subscribed);
+    let mut deliveries = watched;
+    deliveries.extend(subscribed);
     if deliveries.is_empty() {
         tracing::info!(channel = %e.channel, "an event reached no session: nobody subscribes and the channel has no fallback");
     }
@@ -1587,6 +1589,9 @@ mod tests {
                     if p["plugin"] == "down" {
                         return Err(RpcError::not_here("plugin down isn't running"));
                     }
+                    if p["plugin"].as_str().is_some_and(|n| n.starts_with("slow")) {
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    }
                     return Ok(json!({}));
                 }
                 assert_eq!(method, l::method::SESSION_SERVE);
@@ -1677,6 +1682,47 @@ mod tests {
                 missed[0]["watch"].as_str(),
                 Some(format!("This was your watch {id} (\"the deploy\"): it has fired and ended.").as_str())
             );
+        }
+
+        /// An event goes to all its subscribers at once: one after another, slow subscribers held up every status
+        /// event, and the queue of waiting changes grew the control plane's memory until it was killed (3 Dec 2026).
+        #[tokio::test]
+        async fn an_event_goes_to_every_subscriber_at_once() {
+            let (app, home) = fleet().await;
+            for target in ["plugin:slow1@home", "plugin:slow2@home", "plugin:slow3@home"] {
+                let s = crate::db::Subscription {
+                    channel: "rooms".into(),
+                    subject: None,
+                    target: target.into(),
+                    start: None,
+                };
+                crate::db::subscribe(&app.db, "default", &s).await.unwrap();
+            }
+            let e = Event {
+                channel: "rooms".into(),
+                kind: "matrix.message".into(),
+                subject: Some("!ops".into()),
+                at: jiff::Timestamp::now(),
+                dedupe_key: None,
+                summary: "sam: hi".into(),
+                body: json!({"text": "hi"}),
+            };
+            let started = std::time::Instant::now();
+            let r = publish(&app, "default", e.clone(), "matrix on home").await.unwrap();
+            assert!(r.deliveries.iter().all(|d| d.ok) && r.deliveries.len() == 3, "{:?}", r.deliveries);
+            assert!(started.elapsed() < std::time::Duration::from_secs(4), "took {:?}", started.elapsed());
+            // Each subscriber still gets one publisher's events in order: a publish ends once all its deliveries have.
+            let second = Event { summary: "sam: bye".into(), body: json!({"text": "bye"}), ..e };
+            publish(&app, "default", second, "matrix on home").await.unwrap();
+            let served = home.served.lock().await.clone();
+            for slow in ["slow1", "slow2", "slow3"] {
+                let texts: Vec<&str> = served
+                    .iter()
+                    .filter(|p| p["plugin"] == slow)
+                    .filter_map(|p| p["event"]["body"]["text"].as_str())
+                    .collect();
+                assert_eq!(texts, ["hi", "bye"], "{slow}");
+            }
         }
 
         #[tokio::test]
