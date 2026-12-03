@@ -1,0 +1,31 @@
+name: plane-signer
+summary: Holds a control plane's identity key on a node of its own and signs the plane's card; the control plane never holds it.
+kind: plugin
+roles: []
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/plane-signer
+install: bundled
+command: fleetlayer-plane-signer
+platforms: [linux, macos]
+min_fleetlayer: 0.4.27
+protocol: 1
+grants: [plane.sign]
+config: |
+  plugins:
+    - name: plane-signer
+      command: fleetlayer-plane-signer
+      grants: [plane.sign]
+  # and in control.yaml: plane_signer: { node: <this node>, plugin: plane-signer }
+security: >-
+  Runs on a node of its own Unix user: its key never leaves that user's state directory, and the control plane only
+  asks it for a freshly signed card. It builds the card from its own keys and history, signs at most 30 an hour, and
+  logs every signature. Rotation is a command on its own machine. The recovery key is handed out once at setup and
+  never kept.
+docs: plane-identity
+description: |
+  Gives a control plane an identity for connecting to other planes and for phones to pin: an ID that never changes,
+  Ed25519 keys with a signed history (rotation, replacement by a recovery key, revocation), and a public card served at
+  /.well-known/fleetlayer-plane, refreshed hourly and checked by the control plane before it serves it.

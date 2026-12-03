@@ -33,6 +33,11 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Fix: a node built from this release's workspace panicked on its first connection and stayed unlinked.** rustls
   found two crypto providers (the mail plugin's SMTP client asked for `ring`, the HTTP client for `aws-lc-rs`) and
   picked neither. Everything now uses `aws-lc-rs`, and a test fails when a dependency turns on both again.
+- **Plane identity** (sc-8086, federation stage 1): a control plane gets an ID that never changes, Ed25519 keys with a
+  signed history (rotation, replacement by a recovery key handed out once at setup, self-revocation) and a public card
+  at `/.well-known/fleetlayer-plane`. A new plugin, `fleetlayer-plane-signer`, holds the key on a node of its own Unix
+  user and builds and signs the card; the control plane (`plane_signer` in control.yaml) only asks for a fresh card
+  hourly, checks it, serves it, and reports on `/healthz` when it's near expiry. [Plane identity](plane-identity.md).
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no
   longer guesses what `--harness` takes.

@@ -88,6 +88,9 @@ pub mod method {
     /// Node → plugin: an event on a channel it subscribes to. `EventDelivery` → `{}`; an error (or no answer within 5
     /// seconds) leaves it missed, for `EVENT_MISSED`.
     pub const EVENT_DELIVER: &str = "_fleetlayer.dev/event/deliver";
+    /// Node → the plane signer plugin (federation): `{}` → `{card}`, the plane's public card freshly signed, built by
+    /// the signer from its own keys and history.
+    pub const PLANE_CARD: &str = "_fleetlayer.dev/plane/card";
     pub const EVENT_HEARTBEAT: &str = "_fleetlayer.dev/event/heartbeat";
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";

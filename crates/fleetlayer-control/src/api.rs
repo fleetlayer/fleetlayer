@@ -1939,6 +1939,7 @@ pub async fn healthz(
         degraded.extend(crate::approvers::problems(&app.db).await);
         degraded.extend(crate::instructions::problems(&app).await);
     }
+    degraded.extend(crate::plane::problem(jiff::Timestamp::now().as_second()));
     let (memory, near_limit) = crate::memory::now();
     degraded.extend(near_limit);
     let status_waiting = crate::status::waiting(&app);

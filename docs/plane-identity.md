@@ -1,0 +1,75 @@
+# Plane identity
+
+A control plane has an identity of its own, for joining other planes later (connected fleets) and for the phone to
+check it's talking to the right one: a key, an ID that comes from it, and a signed card. The control plane never holds
+the key. A small signer plugin does, on a node of its own Unix user, and signs the plane's card when the control plane
+asks.
+
+## What a plane has
+
+- **An ID**, such as `fp_k3v9…`: 26 base32 characters after `fp_`. It's a hash of the plane's first key and of its
+  recovery key, so it never changes, whatever happens to the keys.
+- **Keys** (Ed25519). The everyday key signs the card. A rotation adds a new key, signed by the current one, and the
+  old key stays accepted for seven days (or none, when it may have been stolen).
+- **A recovery key**, made at setup and given to you once to keep in your password manager. It does one thing: replace
+  every key of the plane if they're all lost or stolen. The signer doesn't keep it.
+- **A self-revocation of the first key**, signed at setup, given to you with the recovery key. It ends the first key
+  even if someone else holds it.
+- **A history**: every rotation, replacement and revocation, each numbered one more than the last, so nobody can roll
+  the keys back. Anyone can replay it from the first key to get the keys that are current now.
+- **A public card**, at `https://<control plane>/.well-known/fleetlayer-plane`: the ID, the first key, the recovery
+  key's hash, the history and the keys it leaves, signed by a current key. It lasts 24 hours. It carries no name or
+  address: those go only to connected fleets over an authenticated link.
+
+## Set it up
+
+The signer runs on a node of its own Unix user, so the plane's agents can't read its key:
+
+```sh
+sudo useradd --create-home plane-signer
+sudo -iu plane-signer fleetlayer-plane-signer init --recovery-out ~/recovery.json
+```
+
+`recovery.json` (readable only by that user) holds the recovery key and the self-revocation. Move both into your
+password manager, then delete the file: the signer won't show them again. Don't put them anywhere an agent can read
+them.
+
+Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as a plugin:
+
+```yaml
+plugins:
+  - name: plane-signer
+    command: fleetlayer-plane-signer
+    grants: [plane.sign]
+```
+
+And name it in the control plane's settings (`control.yaml`):
+
+```yaml
+plane_signer: { node: plane, plugin: plane-signer }
+```
+
+**Check:** `curl https://<control plane>/.well-known/fleetlayer-plane` answers with the card, and `/healthz` shows no
+plane problem. `sudo -iu plane-signer fleetlayer-plane-signer show` prints the ID and keys.
+
+## Rotating the key
+
+```sh
+sudo -iu plane-signer fleetlayer-plane-signer rotate                 # the old key stays for seven days
+sudo -iu plane-signer fleetlayer-plane-signer rotate --compromised   # it may have been stolen: it ends now
+```
+
+Rotation is only ever a command on the signer's machine: the control plane can't ask for it.
+
+## How it stays safe
+
+- **The control plane never holds the key.** It asks the signer for a freshly signed card every hour, checks it, and
+  serves the newest. The signer builds the card from its own keys and history, so a control plane taken over can't
+  make it say anything else.
+- **The signer signs only cards in this stage**, at most 30 an hour, and writes every signature and refusal to its own
+  log (`signer.log` in its state directory). Later stages add the proofs that join two planes and prove a link, each
+  bound to one peer and one link (the federation design).
+- **When the signer is unreachable**, the last card keeps being served until it expires. `/healthz` warns 12 hours
+  before that and fails once it has, so whoever watches the plane hears in time.
+- **Moving.** The key moves with the signer's node (stop it, copy its state directory, start it elsewhere), and the
+  ID stays the same. Moving the control plane needs nothing from the signer.
