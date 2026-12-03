@@ -108,6 +108,8 @@ pub trait PlaneKeys: Send + Sync {
         role: fleetlayer_plane::join::Role,
         transcript: &[u8; 32],
     ) -> Result<fleetlayer_plane::Signed, String>;
+    /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending` or `confirmed`.
+    async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String>;
 }
 
 /// The plane's keys through its signer.
@@ -150,6 +152,39 @@ impl PlaneKeys for Signer {
             .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
         serde_json::from_value(v["proof"].clone()).map_err(|e| format!("the signer's answer isn't a proof: {e}"))
     }
+
+    async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
+        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let link = self
+            .0
+            .links
+            .peer(crate::db::DEFAULT_TENANT, node)
+            .await
+            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        let v: Value = link
+            .request_within(l::method::PLANE_PEERS, &l::PlaneCard { plugin: plugin.clone() }, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+        Ok(v["peers"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        Some((
+                            p["peer"].as_str()?.to_string(),
+                            p["state"].as_str()?.to_string(),
+                            p["transcript"].as_str()?.to_string(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
+/// Whether this plane has a signer set up.
+pub fn has_signer() -> bool {
+    signer().is_some()
 }
 
 /// Every hour, a fresh card; a failure is kept for `/healthz` and tried again in five minutes.

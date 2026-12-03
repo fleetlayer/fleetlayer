@@ -13,6 +13,7 @@
 //! integers only): the same bytes on every side.
 
 pub mod join;
+pub mod link;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};

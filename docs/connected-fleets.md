@@ -22,7 +22,13 @@ peer_address: wss://fleet.example.com/v1/peer
 ```
 
 `/v1/peer` is on the control plane's API port. Expose it through the same proxy as the rest of the API, over TLS.
-Joining needs no token: the invite and the plane keys are the proof.
+Joining needs no token: the invite and the plane keys are the proof. The joining plane sends the invite's secret in
+its first message, so TLS must run from the joining plane to your proxy and on to the control plane over a network you
+trust: anyone who can read that traffic could use the invite up first (they still couldn't join, since the codes
+wouldn't match, but the invite would be gone).
+
+Joining dials only public addresses. For two planes on one network (a home lab, tests), allow loopback and private
+addresses with `peer_private_addresses: true`.
 
 ## Join two planes
 
@@ -41,19 +47,27 @@ Joining needs no token: the invite and the plane keys are the proof.
    fleetlayer-control peer join fli_… home
    ```
 
-   The two control planes check each other's cards and keys and each pins the other's key history. Each side then
-   shows a code of four words. `peer join` prints yours; on the inviting side, `peer list` shows it.
+   The two control planes check each other's cards and keys, each pins the other's key history, and each plane's
+   signer records the join as pending.
 
-3. **Each admin types the other's code.** Read your code to the other admin over a call or a chat you trust, and
-   type theirs:
+3. **Each admin types the other's code, on their own plane's signer.** The codes come from the signer, never from the
+   control plane, and only the signer's own Unix user can confirm, so a control plane someone has taken over can't
+   join a plane by itself. On each side, as the signer's user:
 
    ```sh
-   fleetlayer-control peer confirm home river cabin lunar wheat
+   fleetlayer-plane-signer peers
+   # fp_…  pending (58 min left)  your code: river cabin lunar wheat
    ```
 
-   The right code makes the peer active on your side. Typing the code from your own screen is refused and changes
-   nothing. Any other code ends the join: the peer is removed and the inviting side makes a new invite. A peer
-   nobody confirms within the hour is removed.
+   Read your code to the other admin over a call or a chat you trust, and type theirs:
+
+   ```sh
+   fleetlayer-plane-signer confirm fp_… maple orbit stone tiger
+   ```
+
+   The right code confirms the plane on that signer, and the control plane makes the peer active within ten seconds.
+   Typing your own code is refused and changes nothing. Any other code ends the join on that side, and the inviting
+   side makes a new invite. A join nobody confirms within the hour is dropped, on the signer and the control plane.
 
 The codes catch a join where someone in between swapped a key: the two screens would then show codes that don't
 match. Whoever moves second can't steer the codes, because the joining plane commits to its values before it sees the
@@ -85,7 +99,7 @@ including those made with `fleetlayer-control`.
 | card | its last public card |
 | transcript | what the join said, hashed; both codes come from it |
 | address | where to dial it, when it gave one |
-| confirmed by | who typed the code here, and when |
+| confirmed by | the plane signer, and when it confirmed |
 | suspension | why, when it's suspended |
 
 A peer's name, and anything its card says, are labels for people. They never become grants, policy names or
@@ -103,4 +117,6 @@ The joining plane dials the inviting plane's `peer_address` and they exchange tw
 
 The transcript hashes the invite's secret, both cards, the commitment and both nonces. Each code is four words of the
 BIP 39 English list from the transcript and the side's role. Each signer keeps its own list of the planes it signed a
-join proof for (5 an hour at most), which a control plane can't edit.
+join proof for (5 an hour at most), pending until a person confirms one there; a control plane can't edit it. The
+signer signs link proofs only for confirmed planes, and keeps its rate limits on disk, so a restart doesn't reset
+them.

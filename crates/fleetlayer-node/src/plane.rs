@@ -20,6 +20,17 @@ pub async fn join_proof(node: &Node, req: l::PlaneJoinProof) -> Result<Value, Rp
     ask(node, &req.plugin, ext::method::PLANE_JOIN_PROOF, p).await
 }
 
+/// A link proof, from the same plugin under the same grant; the signer refuses a plane nobody confirmed on it.
+pub async fn link_proof(node: &Node, req: l::PlaneLinkProof) -> Result<Value, RpcError> {
+    let p = serde_json::json!({"peer": req.peer, "role": req.role, "transcript": req.transcript});
+    ask(node, &req.plugin, ext::method::PLANE_LINK_PROOF, p).await
+}
+
+/// The signer's own list of joined planes.
+pub async fn peers(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
+    ask(node, &req.plugin, ext::method::PLANE_PEERS, serde_json::json!({})).await
+}
+
 async fn ask(node: &Node, name: &str, method: &str, p: Value) -> Result<Value, RpcError> {
     let plugin = node.plugin(name).ok_or_else(|| RpcError::not_here(format!("plugin {name} isn't configured here")))?;
     if !plugin.config.grants.iter().any(|g| g == "plane.sign") {

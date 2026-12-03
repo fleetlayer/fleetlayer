@@ -106,6 +106,10 @@ pub mod method {
     /// Control plane → node: a join proof from the signer plugin it names (federation stage 2), with the same grant.
     /// `PlaneJoinProof` → `{proof}`.
     pub const PLANE_JOIN_PROOF: &str = "link/plane_join_proof";
+    /// Control plane → node: a link proof from the signer plugin (`PlaneLinkProof` → `{proof}`), same grant.
+    pub const PLANE_LINK_PROOF: &str = "link/plane_link_proof";
+    /// Control plane → node: the signer plugin's list of joined planes (`PlaneCard` → `{peers}`), same grant.
+    pub const PLANE_PEERS: &str = "link/plane_peers";
     /// Node → control plane: a session posts a reply in a page's chat, or reads its history (`fleetlayer pages reply`,
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
@@ -944,6 +948,9 @@ pub struct PlaneJoinProof {
     pub role: String,
     pub transcript: String,
 }
+
+/// `link/plane_link_proof`: as a join proof, with the role `dialler` or `acceptor`.
+pub type PlaneLinkProof = PlaneJoinProof;
 
 /// `link/pages_serve`: the hosting node receives the push on stream `streamId`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

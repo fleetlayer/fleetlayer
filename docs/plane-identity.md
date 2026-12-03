@@ -65,6 +65,10 @@ plane_signer: { node: plane, plugin: plane-signer, id: fp_… }
 The control plane takes only a card for that ID, and only one whose history extends the history it accepted before
 (kept in its database), so a card rolled back to older keys is refused, even after a restart.
 
+A proxy that routes by path must send `/.well-known/fleetlayer-plane` (and, for [connected
+fleets](connected-fleets.md), `/v1/peer`) to the control plane, not only `/.well-known/fleetlayer`: otherwise the card
+gets whatever the proxy serves there, such as a sign-in redirect.
+
 **Check:** `curl https://<control plane>/.well-known/fleetlayer-plane` answers with the card, and `/healthz` shows no
 plane problem. `sudo -iu plane-signer fleetlayer-plane-signer show` prints the ID and keys.
 
@@ -85,7 +89,8 @@ Rotation is only ever a command on the signer's machine: the control plane can't
 - **The signer signs only a few kinds of thing**, each rate limited, and writes every signature and refusal to its own
   log (`signer.log` in its state directory): cards (30 an hour) and the join proofs of [connected
   fleets](connected-fleets.md) (5 an hour). A join proof names the other plane, which the signer adds to its own list
-  of peers (`peers.json`), which no control plane can edit.
+  of peers (`peers.json`), pending until a person confirms it with `fleetlayer-plane-signer confirm` as the signer's
+  user. Link proofs are signed only for confirmed planes, and the limits are kept on disk (`limits.json`).
 - **When the signer is unreachable**, the last card keeps being served until it expires. `/healthz` warns 12 hours
   before that and fails once it has, so whoever watches the plane hears in time.
 - **Moving.** The key moves with the signer's node (stop it, copy its state directory, start it elsewhere), and the

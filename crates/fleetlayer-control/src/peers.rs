@@ -13,10 +13,13 @@
 //! The transcript holds the secret's hash, both cards, the commitment and both nonces, so the codes change if
 //! anyone in between swapped a card or a nonce.
 //!
-//! Both sides then keep the other as `pending`, pinned to the history its card carried, and show their code. Each
-//! admin types the code the other screen shows (`peer confirm`); the right one makes the peer `active`, a wrong one
-//! removes it. A pending peer has no link and expires after an hour. Every change is audited, and the server
-//! publishes `peer.changed` on `access` for each change it sees.
+//! Both sides then keep the other as `pending`, pinned to the history its card carried. Confirming isn't the control
+//! plane's to do: each plane's signer keeps the join pending on its own list and shows its code
+//! (`fleetlayer-plane-signer peers`), and a person types the other side's code there (`fleetlayer-plane-signer
+//! confirm`), as the signer's Unix user. The control plane reads the signer's list and makes a pending peer `active`
+//! only once the signer has it confirmed, for the same join. So a control plane taken over can't confirm a plane, and
+//! the signer signs link proofs only for confirmed ones. A pending peer has no link and expires after an hour. Every
+//! change is audited, and the server publishes `peer.changed` on `access` for each change it sees.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -160,25 +163,12 @@ pub struct PeerRow {
     pub plane: String,
     pub state: String,
     pub role: String,
-    /// The code this plane's screen shows, while pending.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confirmed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suspended: Option<String>,
-}
-
-struct Pending {
-    id: i64,
-    role: Role,
-    transcript: [u8; 32],
-}
-
-fn role_of(s: &str) -> Role {
-    if s == "inviter" { Role::Inviter } else { Role::Joiner }
 }
 
 /// Pending peers past their hour become removed (audited).
@@ -201,7 +191,7 @@ pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRow>> {
     expire(db, now()).await?;
     let rows = sqlx::query(
-        "SELECT name, plane_id, state, role, transcript, expires_at, confirmed_by, suspended_reason FROM peers
+        "SELECT name, plane_id, state, role, '', expires_at, confirmed_by, suspended_reason FROM peers
          WHERE tenant = ? AND (? OR state != 'removed') ORDER BY name, id",
     )
     .bind(tenant)
@@ -213,17 +203,12 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRo
         .map(|r| {
             let state: String = r.get(2);
             let role: String = r.get(3);
-            let code = (state == "pending")
-                .then(|| unb64_32(&r.get::<String, _>(4), "transcript").ok())
-                .flatten()
-                .map(|t| join::code(role_of(&role), &t));
             PeerRow {
                 name: r.get(0),
                 plane: r.get(1),
                 expires: if state == "pending" { r.get(5) } else { None },
                 state,
                 role,
-                code,
                 confirmed_by: r.get(6),
                 suspended: r.get(7),
             }
@@ -231,53 +216,41 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRo
         .collect())
 }
 
-async fn pending(db: &Db, tenant: &str, name: &str) -> anyhow::Result<Pending> {
-    expire(db, now()).await?;
-    let r = sqlx::query("SELECT id, role, transcript FROM peers WHERE tenant = ? AND name = ? AND state = 'pending'")
-        .bind(tenant)
-        .bind(name)
+/// Make pending peers active that the signer has confirmed, for the same join (its transcript): one guarded update
+/// each, so a peer that expired or changed meanwhile stays as it is. Returns the names made active.
+pub async fn activate_confirmed(db: &Db, signer: &[(String, String, String)], at: i64) -> anyhow::Result<Vec<String>> {
+    let mut made = vec![];
+    for (plane, state, transcript) in signer {
+        if state != "confirmed" {
+            continue;
+        }
+        let row = sqlx::query(
+            "UPDATE peers SET state = 'active', confirmed_by = 'plane signer', confirmed_at = ?1, expires_at = NULL,
+                    updated_at = ?1
+             WHERE plane_id = ?2 AND transcript = ?3 AND state = 'pending' AND expires_at > ?1
+             RETURNING tenant, name",
+        )
+        .bind(at)
+        .bind(plane)
+        .bind(transcript)
         .fetch_optional(db)
-        .await?
-        .ok_or_else(|| {
-            anyhow::anyhow!("no pending peer called {name} (peer list shows them; one expires an hour after joining)")
-        })?;
-    Ok(Pending {
-        id: r.get(0),
-        role: role_of(&r.get::<String, _>(1)),
-        transcript: unb64_32(&r.get::<String, _>(2), "transcript").map_err(anyhow::Error::msg)?,
-    })
-}
-
-/// Type the code the other plane's screen shows. The right one makes the peer active here; one from this plane's own
-/// screen is refused (nothing changes); any other ends the join: the pending peer is removed.
-pub async fn confirm(db: &Db, tenant: &str, name: &str, typed: &str, by: &str) -> anyhow::Result<()> {
-    let p = pending(db, tenant, name).await?;
-    let typed = join::normalise_code(typed);
-    let target = format!("peer:{name}");
-    if typed == join::code(p.role, &p.transcript) {
-        anyhow::bail!("that's the code on this plane's own screen: type the one the other plane shows");
+        .await?;
+        if let Some(r) = row {
+            let (tenant, name): (String, String) = (r.get(0), r.get(1));
+            log(
+                db,
+                &tenant,
+                "plane signer",
+                "changed",
+                "peer.confirm",
+                &format!("peer:{name}"),
+                "confirmed on the plane signer: active on this side",
+            )
+            .await;
+            made.push(name);
+        }
     }
-    if typed != join::code(p.role.other(), &p.transcript) {
-        sqlx::query("UPDATE peers SET state = 'removed', updated_at = ? WHERE id = ?")
-            .bind(now())
-            .bind(p.id)
-            .execute(db)
-            .await?;
-        log(db, tenant, by, "denied", "peer.confirm", &target, "a wrong code: the join is ended").await;
-        anyhow::bail!("that code doesn't match: the join is ended, and the other plane needs a new invite");
-    }
-    sqlx::query(
-        "UPDATE peers SET state = 'active', confirmed_by = ?, confirmed_at = ?, expires_at = NULL, updated_at = ?
-         WHERE id = ? AND state = 'pending'",
-    )
-    .bind(by)
-    .bind(now())
-    .bind(now())
-    .bind(p.id)
-    .execute(db)
-    .await?;
-    log(db, tenant, by, "changed", "peer.confirm", &target, "the code matches: active on this side").await;
-    Ok(())
+    Ok(made)
 }
 
 /// Suspend, resume or remove a peer. Removing keeps its row (the history) but drops it from everything else.
@@ -561,7 +534,8 @@ async fn inviter(
     failed.map_or(Ok(()), Err)
 }
 
-/// Join the plane `invite_text` names, as `name` here. Returns the code this plane's screen shows.
+/// Join the plane `invite_text` names, as `name` here: pending until each plane's signer confirms it.
+#[allow(clippy::too_many_arguments)]
 pub async fn join_plane(
     app: &App,
     keys: &dyn PlaneKeys,
@@ -569,8 +543,9 @@ pub async fn join_plane(
     invite_text: &str,
     name: &str,
     address: Option<&str>,
+    allow_private: bool,
     by: &str,
-) -> Result<String, String> {
+) -> Result<(), String> {
     valid_name(name)?;
     if name_taken(&app.db, tenant, name).await.map_err(|e| e.to_string())? {
         return Err(format!("a peer is already called {name}"));
@@ -585,7 +560,7 @@ pub async fn join_plane(
     if already_peer(&app.db, &inv.plane).await? {
         return Err(format!("plane {} is already a peer here", inv.plane));
     }
-    let r = joiner(app, keys, &inv, &secret, &own, &own_card, tenant, name, address, by).await;
+    let r = joiner(app, keys, &inv, &secret, &own, &own_card, tenant, name, address, allow_private, by).await;
     let target = format!("peer:{name}");
     match &r {
         Ok(_) => {}
@@ -605,14 +580,14 @@ async fn joiner(
     tenant: &str,
     name: &str,
     address: Option<&str>,
+    allow_private: bool,
     by: &str,
-) -> Result<String, String> {
+) -> Result<(), String> {
     use futures::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message as M;
-    let (mut ws, _) = tokio::time::timeout(STEP, tokio_tungstenite::connect_async(inv.address.as_str()))
+    let mut ws = tokio::time::timeout(STEP, dial(&inv.address, allow_private))
         .await
-        .map_err(|_| format!("{} didn't answer", inv.address))?
-        .map_err(|e| format!("dialling {}: {e}", inv.address))?;
+        .map_err(|_| format!("{} didn't answer", inv.address))??;
     async fn call<S>(ws: &mut S, id: u64, method: &str, params: Value) -> Result<Value, String>
     where
         S: futures::Sink<M> + futures::Stream<Item = Result<M, tokio_tungstenite::tungstenite::Error>> + Unpin,
@@ -671,7 +646,55 @@ async fn joiner(
     let b: RevealAnswer = serde_json::from_value(b).map_err(|e| format!("the other plane's answer: {e}"))?;
     join::check_join_proof(&theirs, &b.proof, &own_card.id, Role::Inviter, &t, at)?;
     keep_pending(&app.db, tenant, name, Role::Joiner, &a.card, &theirs, &t, Some(&inv.address), by).await?;
-    Ok(join::code(Role::Joiner, &t))
+    Ok(())
+}
+
+/// An address is private when it's loopback, on a private or link-local network, unique-local, or unspecified.
+fn private(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64
+        }
+        std::net::IpAddr::V6(v) => {
+            v.is_loopback()
+                || v.is_unspecified()
+                || (v.segments()[0] & 0xfe00) == 0xfc00
+                || (v.segments()[0] & 0xffc0) == 0xfe80
+                || v.to_ipv4_mapped().is_some_and(|m| private(std::net::IpAddr::V4(m)))
+        }
+    }
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Dial another plane's `/v1/peer`: its host resolved once, every address checked (private ones only when
+/// `peer_private_addresses` allows them), then the connection made to that checked address, so a name that resolves
+/// differently a moment later can't redirect it. Frames are capped at 256 KiB.
+async fn dial(address: &str, allow_private: bool) -> Result<Ws, String> {
+    let url = url::Url::parse(address).map_err(|e| format!("{address}: {e}"))?;
+    let host = url.host_str().ok_or_else(|| format!("{address} has no host"))?.trim_matches(['[', ']']).to_string();
+    let port = url.port_or_known_default().ok_or_else(|| format!("{address} has no port"))?;
+    let addrs: Vec<std::net::SocketAddr> =
+        tokio::net::lookup_host((host.as_str(), port)).await.map_err(|e| format!("looking up {host}: {e}"))?.collect();
+    let first = *addrs.first().ok_or_else(|| format!("{host} has no address"))?;
+    if !allow_private && addrs.iter().any(|a| private(a.ip())) {
+        return Err(format!(
+            "{host} is on loopback or a private network: set peer_private_addresses: true in control.yaml to allow it"
+        ));
+    }
+    let tcp = tokio::net::TcpStream::connect(first).await.map_err(|e| format!("dialling {address}: {e}"))?;
+    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(256 * 1024))
+        .max_frame_size(Some(256 * 1024));
+    let (ws, _) = tokio_tungstenite::client_async_tls_with_config(address, tcp, Some(config), None)
+        .await
+        .map_err(|e| format!("dialling {address}: {e}"))?;
+    Ok(ws)
 }
 
 // ---------------------------------------------------------------- the server's side
@@ -695,8 +718,6 @@ pub async fn post_join(
         name: String,
         #[serde(default)]
         tenant: Option<String>,
-        #[serde(default)]
-        by: Option<String>,
     }
     let b: Body = serde_json::from_value(body).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     let tenant = crate::people::tenant_or_first(&app.db, b.tenant.as_deref())
@@ -704,8 +725,9 @@ pub async fn post_join(
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
         .id;
     let keys = crate::plane::Signer(app.clone());
-    let by = b.by.unwrap_or_else(|| "admin".into());
-    let code = join_plane(&app, &keys, &tenant, &b.invite, &b.name, peer_address(), &by)
+    // Who joined comes from the token, never the body: the admin token file is the operator's.
+    let by = "admin token";
+    join_plane(&app, &keys, &tenant, &b.invite, &b.name, peer_address(), allow_private(), by)
         .await
         .map_err(|e| (StatusCode::CONFLICT, e))?;
     let plane: String =
@@ -715,7 +737,7 @@ pub async fn post_join(
             .fetch_one(&app.db)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    Ok(axum::Json(json!({"name": b.name, "plane": plane, "code": code})))
+    Ok(axum::Json(json!({"name": b.name, "plane": plane})))
 }
 
 /// `fleetlayer-control peer join`: ask the running server (on its `listen` address, with the admin token) to join,
@@ -734,7 +756,8 @@ pub async fn cli_join(
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("peer join asks the running server: set admin_token_file in control.yaml"))?;
     let token = std::fs::read_to_string(token_file)?.trim().to_string();
-    let body = json!({"invite": invite, "name": name, "tenant": tenant, "by": by}).to_string();
+    let _ = by;
+    let body = json!({"invite": invite, "name": name, "tenant": tenant}).to_string();
     let req = format!(
         "POST /v1/peers/join HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -770,10 +793,17 @@ fn unchunk(s: &str) -> String {
 }
 
 static PEER_ADDRESS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static ALLOW_PRIVATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
-/// `peer_address` in control.yaml: where other planes dial this one (`wss://<host>/v1/peer`).
-pub fn configure(address: Option<String>) {
+/// `peer_address` in control.yaml: where other planes dial this one (`wss://<host>/v1/peer`); `peer_private_addresses`:
+/// whether joining may dial an address on loopback or a private network.
+pub fn configure(address: Option<String>, allow_private: bool) {
     let _ = PEER_ADDRESS.set(address);
+    let _ = ALLOW_PRIVATE.set(allow_private);
+}
+
+pub fn allow_private() -> bool {
+    ALLOW_PRIVATE.get().copied().unwrap_or(false)
 }
 
 pub fn peer_address() -> Option<&'static str> {
@@ -817,6 +847,22 @@ pub async fn run(app: Arc<App>) {
         if let Err(e) = expire(&app.db, now()).await {
             tracing::warn!("expiring pending peers: {e}");
         }
+        // Pending peers the signer has confirmed become active (a look at its list every ten seconds while any
+        // peer is pending).
+        let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peers WHERE state = 'pending'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap_or(0);
+        if waiting > 0 && crate::plane::has_signer() {
+            match crate::plane::Signer(app.clone()).signer_peers().await {
+                Ok(list) => {
+                    if let Err(e) = activate_confirmed(&app.db, &list, now()).await {
+                        tracing::warn!("activating confirmed peers: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("reading the plane signer's peers: {e}"),
+            }
+        }
         let Ok(after) = snapshot(&app.db).await else { continue };
         for (tenant, name, plane, from, to) in changes(&before, &after) {
             let e = fleetlayer_protocol::ext::Event {
@@ -846,12 +892,29 @@ mod tests {
     struct TestKeys {
         g: Key,
         r: Key,
-        joins: std::sync::Mutex<Vec<String>>,
+        /// What its signer's list would hold: (plane, role, transcript) for each join proof it signed.
+        joins: std::sync::Mutex<Vec<(String, Role, [u8; 32])>>,
     }
 
     impl TestKeys {
         fn new() -> Arc<TestKeys> {
             Arc::new(TestKeys { g: Key::generate().unwrap(), r: Key::generate().unwrap(), joins: Default::default() })
+        }
+
+        /// The signer's list with the join with `plane` confirmed (as `fleetlayer-plane-signer confirm` would).
+        fn confirmed(&self, plane: &str) -> Vec<(String, String, String)> {
+            self.joins
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(p, _, t)| (p.clone(), if p == plane { "confirmed" } else { "pending" }.to_string(), b64(t)))
+                .collect()
+        }
+
+        fn code(&self, plane: &str, of: Role) -> String {
+            let j = self.joins.lock().unwrap();
+            let (_, _, t) = j.iter().find(|(p, _, _)| p == plane).unwrap();
+            join::code(of, t)
         }
 
         fn id(&self) -> String {
@@ -879,8 +942,12 @@ mod tests {
         }
 
         async fn join_proof(&self, peer: &str, role: Role, t: &[u8; 32]) -> Result<Signed, String> {
-            self.joins.lock().unwrap().push(peer.to_string());
+            self.joins.lock().unwrap().push((peer.to_string(), role, *t));
             Ok(self.g.sign(join::DOMAIN_JOIN, &join::join_proof_payload(&self.id(), peer, role, t)))
+        }
+
+        async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
+            Ok(self.confirmed(""))
         }
     }
 
@@ -921,10 +988,12 @@ mod tests {
         n > 0
     }
 
-    /// Invite, join and confirm between two planes: each side pins the other, shows its own code, and becomes active
-    /// only when its admin types the other side's code. The invite works once; both signers listed the other plane.
+    /// Invite and join between two planes over a real WebSocket: each side keeps the other pending, pinned, and both
+    /// signers hold the same transcript, so their codes match across (each side's own code is the other's to type).
+    /// A pending peer becomes active only when the signer has that join confirmed, for that transcript: the control
+    /// plane alone can't make it active. The invite works once.
     #[tokio::test]
-    async fn two_planes_join_and_each_types_the_others_code() {
+    async fn two_planes_join_and_go_active_only_on_their_signers_confirmation() {
         let (a, b) = (app().await, app().await);
         let (ka, kb) = (TestKeys::new(), TestKeys::new());
         let t = crate::db::DEFAULT_TENANT;
@@ -934,8 +1003,9 @@ mod tests {
         let kept: String = sqlx::query_scalar("SELECT id FROM peer_invites").fetch_one(&a.db).await.unwrap();
         assert!(!text.contains(&kept), "only a hash of the secret is kept");
 
-        let code_b =
-            join_plane(&b, kb.as_ref(), t, &text, "alpha", Some("wss://beta.example/v1/peer"), "admin").await.unwrap();
+        join_plane(&b, kb.as_ref(), t, &text, "alpha", Some("wss://beta.example/v1/peer"), true, "admin")
+            .await
+            .unwrap();
         let la = list(&a.db, t, false).await.unwrap();
         let lb = list(&b.db, t, false).await.unwrap();
         assert_eq!((la.len(), lb.len()), (1, 1));
@@ -947,27 +1017,32 @@ mod tests {
             (lb[0].name.as_str(), lb[0].plane.as_str(), lb[0].role.as_str()),
             ("alpha", ka.id().as_str(), "joiner")
         );
-        assert_eq!(lb[0].code.as_deref(), Some(code_b.as_str()));
-        let code_a = la[0].code.clone().unwrap();
-        assert_ne!(code_a, code_b);
-        assert_eq!(*ka.joins.lock().unwrap(), [kb.id()]);
-        assert_eq!(*kb.joins.lock().unwrap(), [ka.id()]);
+        // Both signers signed for the same transcript: the joiner's code on b's signer is what a's admin types.
+        assert_eq!(ka.code(&kb.id(), Role::Joiner), kb.code(&ka.id(), Role::Joiner));
+        assert_ne!(ka.code(&kb.id(), Role::Inviter), kb.code(&ka.id(), Role::Joiner));
         let addr: Option<String> = sqlx::query_scalar("SELECT address FROM peers").fetch_one(&a.db).await.unwrap();
         assert_eq!(addr.as_deref(), Some("wss://beta.example/v1/peer"));
 
-        // Each admin's own code is refused without ending anything; the other side's code confirms.
-        assert!(confirm(&a.db, t, "beta", &code_a, "admin").await.unwrap_err().to_string().contains("own screen"));
-        confirm(&a.db, t, "beta", &code_b.to_uppercase(), "admin").await.unwrap();
-        confirm(&b.db, t, "alpha", &code_a, "admin").await.unwrap();
+        // Nothing the control plane does alone makes it active: a signer list without the confirmation, or with
+        // another join's transcript, leaves it pending.
+        assert!(activate_confirmed(&a.db, &ka.confirmed(""), now()).await.unwrap().is_empty());
+        let forged = vec![(kb.id(), "confirmed".to_string(), b64(&[9u8; 32]))];
+        assert!(activate_confirmed(&a.db, &forged, now()).await.unwrap().is_empty());
+        assert_eq!(list(&a.db, t, false).await.unwrap()[0].state, "pending");
+        // Confirmed on a's signer: active on a's side only.
+        assert_eq!(activate_confirmed(&a.db, &ka.confirmed(&kb.id()), now()).await.unwrap(), ["beta"]);
         assert_eq!(list(&a.db, t, false).await.unwrap()[0].state, "active");
-        assert_eq!(list(&b.db, t, false).await.unwrap()[0].code, None, "no code once active");
-        assert!(audit_has(&a.db, "peer.join", "changed").await && audit_has(&b.db, "peer.confirm", "changed").await);
+        assert_eq!(list(&b.db, t, false).await.unwrap()[0].state, "pending");
+        assert!(audit_has(&a.db, "peer.join", "changed").await && audit_has(&a.db, "peer.confirm", "changed").await);
+        // A pending peer past its hour isn't activated by a late confirmation.
+        sqlx::query("UPDATE peers SET expires_at = 1").execute(&b.db).await.unwrap();
+        assert!(activate_confirmed(&b.db, &kb.confirmed(&ka.id()), now()).await.unwrap().is_empty());
 
-        // The invite was good once.
+        // The invite was good once, and the failed use is audited against it.
         let (c, kc) = (app().await, TestKeys::new());
-        let e = join_plane(&c, kc.as_ref(), t, &text, "alpha", None, "admin").await.unwrap_err();
+        let e = join_plane(&c, kc.as_ref(), t, &text, "alpha", None, true, "admin").await.unwrap_err();
         assert!(e.contains("used"), "{e}");
-        assert!(audit_has(&a.db, "peer.join", "denied").await, "a failed use of a known invite is audited");
+        assert!(audit_has(&a.db, "peer.join", "denied").await);
 
         // Suspend, resume, remove.
         set_state(&a.db, t, "beta", "suspended", Some("testing"), "admin").await.unwrap();
@@ -979,37 +1054,59 @@ mod tests {
         assert_eq!(list(&a.db, t, true).await.unwrap().len(), 1, "removing keeps the row");
     }
 
-    /// A wrong code ends the join on that side; an expired invite, an invite for a plane we're joined to, and a
-    /// pending peer past its hour are all refused or removed.
+    /// An expired invite, an invite for a plane we're joined to, a pending peer past its hour, and an address on a
+    /// private network (unless allowed) are all refused or removed.
     #[tokio::test]
-    async fn wrong_codes_expired_invites_and_old_pending_peers() {
+    async fn expired_invites_private_addresses_and_old_pending_peers() {
         let (a, b) = (app().await, app().await);
         let (ka, kb) = (TestKeys::new(), TestKeys::new());
         let t = crate::db::DEFAULT_TENANT;
         let address = listen(a.clone(), ka.clone()).await;
         let text = invite(&a.db, t, &ka.id(), &address, "beta", 3600, "admin").await.unwrap();
-        join_plane(&b, kb.as_ref(), t, &text, "alpha", None, "admin").await.unwrap();
-        let e = confirm(&b.db, t, "alpha", "zoo zoo zoo zoo", "admin").await.unwrap_err();
-        assert!(e.to_string().contains("ended"), "{e}");
-        assert!(list(&b.db, t, false).await.unwrap().is_empty());
-        assert!(audit_has(&b.db, "peer.confirm", "denied").await);
-        // Joined already (a's side is still pending): a second join to the same plane is refused on a's side.
+        // Loopback isn't dialled unless peer_private_addresses allows it, and the invite isn't used up.
+        let e = join_plane(&b, kb.as_ref(), t, &text, "alpha", None, false, "admin").await.unwrap_err();
+        assert!(e.contains("private network"), "{e}");
+        join_plane(&b, kb.as_ref(), t, &text, "alpha", None, true, "admin").await.unwrap();
+        // Joined already: a second join to the same plane is refused.
         let again = invite(&a.db, t, &ka.id(), &address, "beta2", 3600, "admin").await.unwrap();
-        let e = join_plane(&b, kb.as_ref(), t, &again, "alpha", None, "admin").await.unwrap_err();
+        let e = join_plane(&b, kb.as_ref(), t, &again, "alpha2", None, true, "admin").await.unwrap_err();
         assert!(e.contains("already a peer"), "{e}");
         // An expired invite is refused before dialling.
-        sqlx::query("UPDATE peer_invites SET expires_at = 0").execute(&a.db).await.unwrap();
         let old = join::Invite { expires: now() - 1, ..join::Invite::decode(&again, now()).unwrap() }.encode();
-        assert!(join_plane(&b, kb.as_ref(), t, &old, "alpha", None, "admin").await.unwrap_err().contains("expired"));
+        assert!(
+            join_plane(&b, kb.as_ref(), t, &old, "alpha3", None, true, "admin").await.unwrap_err().contains("expired")
+        );
         // A pending peer past its hour is removed.
         sqlx::query("UPDATE peers SET expires_at = 1 WHERE state = 'pending'").execute(&a.db).await.unwrap();
         expire(&a.db, now()).await.unwrap();
         assert!(list(&a.db, t, false).await.unwrap().is_empty());
         assert!(audit_has(&a.db, "peer.expired", "changed").await);
-        // Names and invite lifetimes are checked.
+        // Names, invite lifetimes and addresses are checked.
         assert!(invite(&a.db, t, &ka.id(), &address, "Bad Name", 3600, "admin").await.is_err());
         assert!(invite(&a.db, t, &ka.id(), &address, "ok", 30 * 86_400, "admin").await.is_err());
         assert!(invite(&a.db, t, &ka.id(), "ws://127.0.0.1.example/v1/peer", "ok", 3600, "admin").await.is_err());
+    }
+
+    #[test]
+    fn private_addresses_are_known() {
+        for ip in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.1.1",
+            "172.16.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(private(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "100.128.0.1", "2001:db8::1", "::ffff:8.8.8.8"] {
+            assert!(!private(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     /// The inviter refuses a reveal that doesn't match the commitment, and a joiner's card for another plane than its

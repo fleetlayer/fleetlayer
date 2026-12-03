@@ -94,6 +94,12 @@ pub mod method {
     /// Node → the plane signer plugin (federation stage 2): `{peer, role, transcript}` → `{proof}`, a join proof
     /// over the transcript naming the peer plane, which the signer adds to its own list of peers.
     pub const PLANE_JOIN_PROOF: &str = "_fleetlayer.dev/plane/join_proof";
+    /// Node → the plane signer plugin: `{peer, role, transcript}` → `{proof}`, a link proof, signed only for a plane a
+    /// person confirmed on the signer itself (`fleetlayer-plane-signer confirm`).
+    pub const PLANE_LINK_PROOF: &str = "_fleetlayer.dev/plane/link_proof";
+    /// Node → the plane signer plugin: `{}` → `{peers: [{peer, state, transcript}]}`, the signer's own list of joined
+    /// planes (`pending` or `confirmed`).
+    pub const PLANE_PEERS: &str = "_fleetlayer.dev/plane/peers";
     pub const EVENT_HEARTBEAT: &str = "_fleetlayer.dev/event/heartbeat";
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";

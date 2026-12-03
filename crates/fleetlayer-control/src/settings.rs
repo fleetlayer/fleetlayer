@@ -53,6 +53,8 @@ struct File {
     usage: Option<UsageFile>,
     plane_signer: Option<PlaneSignerFile>,
     peer_address: Option<String>,
+    #[serde(default)]
+    peer_private_addresses: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,6 +125,8 @@ pub struct Settings {
     pub plane_signer: Option<(String, String, String)>,
     /// `peer_address`: where other planes dial this one to join and link (`wss://<host>/v1/peer`, `crate::peers`).
     pub peer_address: Option<String>,
+    /// `peer_private_addresses`: joining may dial a plane on loopback or a private network (off by default).
+    pub peer_private_addresses: bool,
 }
 
 fn home() -> PathBuf {
@@ -213,6 +217,7 @@ impl Settings {
                     Ok(a)
                 })
                 .transpose()?,
+            peer_private_addresses: f.peer_private_addresses,
         })
     }
 }

@@ -261,19 +261,13 @@ enum PeerCommand {
         #[arg(long, default_value_t = 1)]
         hours: i64,
     },
-    /// Join the plane an invite names, calling it <name> here. Prints the code to read to the other admin.
+    /// Join the plane an invite names, calling it <name> here. The codes are confirmed on each plane's signer
+    /// (`fleetlayer-plane-signer peers` and `confirm`), never here.
     Join {
         invite: String,
         name: String,
     },
-    /// Type the code the other plane's screen shows, to make the peer active on this side.
-    Confirm {
-        name: String,
-        /// The four words, as one argument or several.
-        #[arg(required = true, num_args = 1..)]
-        code: Vec<String>,
-    },
-    /// The peers, with each pending one's code.
+    /// The peers and their states.
     List {
         /// Removed peers too.
         #[arg(long)]
@@ -861,7 +855,7 @@ async fn main() -> anyhow::Result<()> {
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
     plane::configure(settings.plane_signer.clone());
-    peers::configure(settings.peer_address.clone());
+    peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -2023,24 +2017,17 @@ async fn main() -> anyhow::Result<()> {
                 }
                 PeerCommand::Join { invite, name } => {
                     let v = peers::cli_join(&settings, cli.tenant.as_deref(), &invite, &name, &cli.actor).await?;
+                    let plane = v["plane"].as_str().unwrap_or("?");
                     println!(
-                        "Joined {} ({}), pending. Your code: {}\nRead it to the other plane's admin, and type theirs with \
-                         `fleetlayer-control peer confirm {name} <their code>` within the hour.",
-                        name,
-                        v["plane"].as_str().unwrap_or("?"),
-                        v["code"].as_str().unwrap_or("?")
-                    );
-                }
-                PeerCommand::Confirm { name, code } => {
-                    peers::confirm(&db, &t, &name, &code.join(" "), &cli.actor).await?;
-                    println!(
-                        "{name} is active on this side. The link starts once the other side has typed your code too."
+                        "Joined {name} ({plane}), pending. Within the hour, on this plane's signer, as its own user:\n  \
+                         fleetlayer-plane-signer peers                      shows your code: read it to the other admin\n  \
+                         fleetlayer-plane-signer confirm {plane} <their code>"
                     );
                 }
                 PeerCommand::List { all } => {
                     for p in peers::list(&db, &t, all).await? {
                         let extra = match p.state.as_str() {
-                            "pending" => format!("  your code: {}", p.code.unwrap_or_default()),
+                            "pending" => "  (confirm on the plane signer: fleetlayer-plane-signer peers)".to_string(),
                             "suspended" => format!("  ({})", p.suspended.unwrap_or_default()),
                             _ => String::new(),
                         };
