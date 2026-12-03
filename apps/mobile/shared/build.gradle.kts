@@ -36,6 +36,8 @@ kotlin {
         compileSdk { version = release(libs.versions.android.compileSdk.get().toInt()) { minorApiLevel = 2 } }
         minSdk = libs.versions.android.minSdk.get().toInt()
         withHostTest {}
+        // Compose resources (the icon font) are packaged as Android resources.
+        androidResources { enable = true }
     }
     jvm()
     listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
@@ -52,6 +54,8 @@ kotlin {
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
             implementation(libs.compose.ui)
+            implementation(libs.compose.components.resources)
+            implementation(libs.navigationevent.compose)
             implementation(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.serialization.json)
         }
@@ -61,4 +65,9 @@ kotlin {
         }
         commonTest { kotlin.srcDir(generateImageLines) }
     }
+}
+
+compose.resources {
+    packageOfResClass = "ai.fleetlayer.mobile.resources"
+    publicResClass = false
 }

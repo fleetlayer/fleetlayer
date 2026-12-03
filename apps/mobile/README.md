@@ -20,3 +20,11 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   `Fleetlayer` scheme. Its build phase runs Gradle for the framework; set `JAVA_HOME` if `/usr/libexec/java_home`
   doesn't find the JDK. `./gradlew :shared:iosSimulatorArm64Test` runs the shared tests on the simulator.
 - CI: `.github/workflows/mobile.yml`.
+- **The made-up fleet:** until the app has a network transport, it always opens on a fake control plane
+  (`shared/.../demo/Demo.kt`, a port of the iPhone app's). It takes the iPhone app's launch arguments for pictures:
+  `-frozen` (the clock stops at 9:41 on 1 December 2026), `-plain`, `-two-fleets`, `-demoTheme dark`, `-place.tab 2`,
+  and `-demoSearch build` to open on a transcript search. On iOS pass them to `xcrun simctl launch`; on Android as
+  the activity's `args` extra (`adb shell am start -n ai.fleetlayer.mobile/.android.MainActivity --es args "-frozen -plain"`).
+- Two things the build needs that aren't obvious: Compose resources (the icon font in `composeResources/`) need
+  `androidResources { enable = true }` with the Android KMP library plugin, and `navigationevent-compose` must be a
+  direct dependency, because only Compose's iOS variant brings it in.

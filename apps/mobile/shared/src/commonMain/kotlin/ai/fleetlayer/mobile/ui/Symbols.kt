@@ -1,0 +1,430 @@
+package ai.fleetlayer.mobile.ui
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathBuilder
+import androidx.compose.ui.graphics.vector.PathData
+import androidx.compose.ui.graphics.vector.group
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * The symbols the iPhone app takes from SF Symbols, which only Apple's platforms have: drawn here in the same shapes,
+ * in one colour each (a lighter part, like the computer's screen, is drawn at a lower opacity of it).
+ */
+object Symbols {
+    val search = symbol("search") {
+        stroke(2.1f) { circle(10.5f, 10.5f, 6.8f) }
+        stroke(2.4f) {
+            moveTo(15.6f, 15.6f)
+            lineTo(20.6f, 20.6f)
+        }
+    }
+
+    val clear = symbol("clear") {
+        fill(evenOdd = true) {
+            circle(12f, 12f, 10f)
+            cross(12f, 12f, 5f, 0.95f, PI / 4)
+        }
+    }
+
+    /** line.3.horizontal.decrease */
+    val filter = symbol("filter") {
+        stroke(1.35f) {
+            moveTo(4.3f, 7.8f); lineTo(19.7f, 7.8f)
+            moveTo(6f, 12f); lineTo(18f, 12f)
+            moveTo(7.65f, 16.2f); lineTo(16.35f, 16.2f)
+        }
+    }
+
+    /** chevron.right, as a list row's disclosure mark. */
+    val chevron = symbol("chevron", 8f, 14f) {
+        stroke(2.2f) {
+            moveTo(1.4f, 1.4f)
+            lineTo(6.6f, 7f)
+            lineTo(1.4f, 12.6f)
+        }
+    }
+
+    val checkmark = symbol("checkmark") {
+        stroke(2.4f) {
+            moveTo(4.5f, 12.5f)
+            lineTo(9.5f, 17.5f)
+            lineTo(19.5f, 6.5f)
+        }
+    }
+
+    val bellFill = symbol("bell.fill") { fill { bell() } }
+
+    val bellSlashFill = symbol("bell.slash.fill") {
+        group(clipPathData = slashGap()) { fill { bell() } }
+        stroke(2f) { moveTo(3.8f, 3.8f); lineTo(20.2f, 20.2f) }
+    }
+
+    val bell = symbol("bell") { stroke(1.8f) { bell() } }
+
+    val bellSlash = symbol("bell.slash") {
+        group(clipPathData = slashGap()) { stroke(1.8f) { bell() } }
+        stroke(1.8f) { moveTo(3.8f, 3.8f); lineTo(20.2f, 20.2f) }
+    }
+
+    val pauseCircleFill = symbol("pause.circle.fill") {
+        fill(evenOdd = true) {
+            circle(12f, 12f, 10f)
+            roundRect(8.6f, 7.4f, 10.9f, 16.6f, 0.8f)
+            roundRect(13.1f, 7.4f, 15.4f, 16.6f, 0.8f)
+        }
+    }
+
+    val wifiSlash = symbol("wifi.slash") {
+        group(clipPathData = slashGap()) {
+            stroke(2.1f) {
+                arc(12f, 19f, 5.2f)
+                arc(12f, 19f, 10f)
+            }
+            fill { circle(12f, 19f, 1.6f) }
+        }
+        stroke(2f) { moveTo(3.8f, 3.8f); lineTo(20.2f, 20.2f) }
+    }
+
+    val personCropCircleBadgeXmark = symbol("person.crop.circle.badge.xmark") {
+        group(clipPathData = PathData { rect(0f, 0f, 24f, 24f); circleReversed(18f, 18f, 6f) }) {
+            stroke(1.7f) { circle(11f, 11f, 9f) }
+            fill {
+                circle(11f, 8.5f, 3.2f)
+                moveTo(5.2f, 17.6f)
+                curveTo(6.4f, 14.9f, 8.5f, 13.6f, 11f, 13.6f)
+                curveTo(13.5f, 13.6f, 15.6f, 14.9f, 16.8f, 17.6f)
+                curveTo(15.2f, 19.1f, 13.2f, 20f, 11f, 20f)
+                curveTo(8.8f, 20f, 6.8f, 19.1f, 5.2f, 17.6f)
+                close()
+            }
+        }
+        stroke(1.8f) {
+            moveTo(16f, 16f); lineTo(20f, 20f)
+            moveTo(20f, 16f); lineTo(16f, 20f)
+        }
+    }
+
+    val terminal = symbol("terminal") {
+        stroke(1.6f) {
+            roundRect(2.5f, 4f, 21.5f, 20f, 3f)
+            moveTo(6.5f, 9f); lineTo(9.5f, 12f); lineTo(6.5f, 15f)
+            moveTo(11.5f, 15.5f); lineTo(16.5f, 15.5f)
+        }
+    }
+
+    val textMagnifyingGlass = symbol("text.magnifyingglass") {
+        stroke(1.9f) {
+            moveTo(3f, 6f); lineTo(16f, 6f)
+            moveTo(3f, 11f); lineTo(8.5f, 11f)
+            moveTo(3f, 16f); lineTo(7.5f, 16f)
+            circle(15f, 14.5f, 4.2f)
+            moveTo(18f, 17.5f); lineTo(21f, 20.5f)
+        }
+    }
+
+    val personFill = symbol("person.fill") {
+        fill {
+            circle(12f, 7.5f, 4.3f)
+            moveTo(3.8f, 20.5f)
+            curveTo(3.8f, 16.2f, 7.4f, 13.6f, 12f, 13.6f)
+            curveTo(16.6f, 13.6f, 20.2f, 16.2f, 20.2f, 20.5f)
+            close()
+        }
+    }
+
+    val arrowLeftArrowRight = symbol("arrow.left.arrow.right") {
+        stroke(1.9f) {
+            moveTo(3.5f, 8f); lineTo(19.5f, 8f)
+            moveTo(15.5f, 4f); lineTo(19.5f, 8f); lineTo(15.5f, 12f)
+            moveTo(20.5f, 16f); lineTo(4.5f, 16f)
+            moveTo(8.5f, 12f); lineTo(4.5f, 16f); lineTo(8.5f, 20f)
+        }
+    }
+
+    val sparkle = symbol("sparkle") {
+        fill {
+            moveTo(12f, 2f)
+            curveTo(12.8f, 8f, 16f, 11.2f, 22f, 12f)
+            curveTo(16f, 12.8f, 12.8f, 16f, 12f, 22f)
+            curveTo(11.2f, 16f, 8f, 12.8f, 2f, 12f)
+            curveTo(8f, 11.2f, 11.2f, 8f, 12f, 2f)
+            close()
+        }
+    }
+
+    val wrench = symbol("wrench.and.screwdriver") {
+        stroke(2.6f) { moveTo(5f, 19f); lineTo(12.5f, 11.5f) }
+        stroke(2f) {
+            moveTo(13.9f, 4.4f)
+            arcTo(5f, 5f, 0f, true, false, 19.6f, 10.1f)
+            lineTo(16.6f, 9.4f)
+            lineTo(14.6f, 7.4f)
+            close()
+        }
+    }
+
+    val circle = symbol("circle") { stroke(1.8f) { circle(12f, 12f, 9f) } }
+
+    val circleFill = symbol("circle.fill") { fill { circle(12f, 12f, 9.8f) } }
+
+    val appBadge = symbol("app.badge") {
+        group(clipPathData = PathData { rect(0f, 0f, 24f, 24f); circleReversed(18.5f, 5.5f, 4.6f) }) {
+            stroke(1.8f) { roundRect(3f, 3f, 21f, 21f, 4.5f) }
+        }
+        fill { circle(18.5f, 5.5f, 3.2f) }
+    }
+
+    val folder = symbol("folder") {
+        stroke(1.8f) {
+            moveTo(3f, 7f)
+            lineTo(3f, 18f)
+            arcTo(2f, 2f, 0f, false, false, 5f, 20f)
+            lineTo(19f, 20f)
+            arcTo(2f, 2f, 0f, false, false, 21f, 18f)
+            lineTo(21f, 9f)
+            arcTo(2f, 2f, 0f, false, false, 19f, 7f)
+            lineTo(11f, 7f)
+            lineTo(9f, 5f)
+            lineTo(5f, 5f)
+            arcTo(2f, 2f, 0f, false, false, 3f, 7f)
+            close()
+        }
+    }
+
+    // The tab bar's, filled as the system fills a tab's symbol.
+
+    /** bubble.left.and.text.bubble.right.fill */
+    val sessions = symbol("sessions", 28f, 24f) {
+        // The bubble behind stops a little short of the one in front, all the way round it.
+        group(clipPathData = PathData { rect(0f, 0f, 28f, 24f); roundRectReversed(9.27f, 5.05f, 28.6f, 20.2f, 3.7f) }) {
+            fill { roundRect(0.3f, 1.6f, 20.85f, 17.05f, 2.55f) }
+            fill {
+                moveTo(5f, 16.5f)
+                lineTo(5f, 20f)
+                lineTo(5.6f, 20.9f)
+                lineTo(6.3f, 20.6f)
+                lineTo(9.8f, 16.5f)
+                close()
+            }
+        }
+        fill(evenOdd = true) {
+            roundRect(10.37f, 6.15f, 27.5f, 19.1f, 2.65f)
+            roundRect(14.65f, 10.25f, 23.6f, 11.65f, 0.7f)
+            roundRect(14.65f, 13.55f, 21.1f, 14.95f, 0.7f)
+        }
+        fill {
+            moveTo(18f, 18.8f)
+            lineTo(22.3f, 22.5f)
+            lineTo(22.9f, 22.8f)
+            lineTo(23.5f, 22.5f)
+            lineTo(23.8f, 21.8f)
+            lineTo(23.8f, 18.8f)
+            close()
+        }
+    }
+
+    /** desktopcomputer, with its screen lighter than its frame. */
+    val machines = symbol("machines", 28f, 24f) {
+        fill(evenOdd = true) {
+            roundRect(2f, 2f, 26f, 17f, 2.4f)
+            roundRect(3.9f, 3.9f, 24.1f, 15.1f, 0.8f)
+        }
+        fill(alpha = 0.32f) { rect(3.9f, 3.9f, 24.1f, 15.1f) }
+        fill {
+            rect(11.6f, 17f, 16.4f, 20.2f)
+            roundRect(8.4f, 19.6f, 19.6f, 21.8f, 1.1f)
+        }
+    }
+
+    /** gauge.with.needle.fill */
+    val usage = symbol("usage") {
+        fill(evenOdd = true) {
+            circle(12f, 12f, 10.6f)
+            moveTo(6.9f, 6.9f)
+            lineTo(13.5f, 11.2f)
+            arcTo(1.7f, 1.7f, 0f, false, true, 11.2f, 13.5f)
+            close()
+        }
+    }
+
+    /** checkmark.seal.fill */
+    val approvals = symbol("approvals") {
+        fill(evenOdd = true) {
+            val points = 24
+            for (i in 0 until points) {
+                val angle = 2 * PI * i / points - PI / 2
+                val r = if (i % 2 == 0) 11.2 else 9.4
+                val x = (12 + r * cos(angle)).toFloat()
+                val y = (12 + r * sin(angle)).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+            moveTo(7.4f, 12.3f)
+            lineTo(8.7f, 11f)
+            lineTo(10.8f, 13.1f)
+            lineTo(15.3f, 8.6f)
+            lineTo(16.6f, 9.9f)
+            lineTo(10.8f, 15.7f)
+            close()
+        }
+    }
+
+    /** gearshape.fill */
+    val settings = symbol("settings") {
+        fill(evenOdd = true) {
+            val teeth = 8
+            val outer = 11.2
+            val inner = 8.6
+            val steps = teeth * 4
+            for (i in 0 until steps) {
+                // Each tooth: up, across the top, down, across the root.
+                val angle = 2 * PI * i / steps - PI / steps * 1.5
+                val r = if (i % 4 == 1 || i % 4 == 2) outer else inner
+                val x = (12 + r * cos(angle)).toFloat()
+                val y = (12 + r * sin(angle)).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+            circle(12f, 12f, 3.6f)
+        }
+    }
+}
+
+/** A symbol in one colour, as tall as `size` (a wide symbol is wider). */
+@Composable
+fun Symbol(symbol: ImageVector, tint: Color, size: Dp = 17.dp, modifier: Modifier = Modifier) {
+    val ratio = symbol.viewportWidth / symbol.viewportHeight
+    Image(
+        painter = rememberVectorPainter(symbol),
+        contentDescription = null,
+        colorFilter = ColorFilter.tint(tint),
+        modifier = modifier.size(size * ratio, size),
+    )
+}
+
+private fun symbol(name: String, width: Float = 24f, height: Float = 24f, block: ImageVector.Builder.() -> Unit): ImageVector =
+    ImageVector.Builder(name, width.dp, height.dp, width, height).apply(block).build()
+
+private fun ImageVector.Builder.stroke(width: Float, block: PathBuilder.() -> Unit) = path(
+    stroke = SolidColor(Color.Black),
+    strokeLineWidth = width,
+    strokeLineCap = StrokeCap.Round,
+    strokeLineJoin = StrokeJoin.Round,
+    pathBuilder = block,
+)
+
+private fun ImageVector.Builder.fill(evenOdd: Boolean = false, alpha: Float = 1f, block: PathBuilder.() -> Unit) = path(
+    fill = SolidColor(Color.Black),
+    fillAlpha = alpha,
+    pathFillType = if (evenOdd) PathFillType.EvenOdd else PathFillType.NonZero,
+    pathBuilder = block,
+)
+
+private fun PathBuilder.circle(cx: Float, cy: Float, r: Float) {
+    moveTo(cx - r, cy)
+    arcTo(r, r, 0f, true, true, cx + r, cy)
+    arcTo(r, r, 0f, true, true, cx - r, cy)
+    close()
+}
+
+/** A circle drawn the other way round: inside a clip drawn clockwise, a hole. */
+private fun PathBuilder.circleReversed(cx: Float, cy: Float, r: Float) {
+    moveTo(cx - r, cy)
+    arcTo(r, r, 0f, true, false, cx + r, cy)
+    arcTo(r, r, 0f, true, false, cx - r, cy)
+    close()
+}
+
+/** The upper part of a circle's ring, from 45° left of straight up to 45° right of it. */
+private fun PathBuilder.arc(cx: Float, cy: Float, r: Float) {
+    val d = (r * cos(PI / 4)).toFloat()
+    moveTo(cx - d, cy - d)
+    arcTo(r, r, 0f, false, true, cx + d, cy - d)
+}
+
+private fun PathBuilder.rect(left: Float, top: Float, right: Float, bottom: Float) {
+    moveTo(left, top)
+    lineTo(right, top)
+    lineTo(right, bottom)
+    lineTo(left, bottom)
+    close()
+}
+
+private fun PathBuilder.roundRect(left: Float, top: Float, right: Float, bottom: Float, r: Float) {
+    moveTo(left + r, top)
+    lineTo(right - r, top)
+    arcTo(r, r, 0f, false, true, right, top + r)
+    lineTo(right, bottom - r)
+    arcTo(r, r, 0f, false, true, right - r, bottom)
+    lineTo(left + r, bottom)
+    arcTo(r, r, 0f, false, true, left, bottom - r)
+    lineTo(left, top + r)
+    arcTo(r, r, 0f, false, true, left + r, top)
+    close()
+}
+
+private fun PathBuilder.roundRectReversed(left: Float, top: Float, right: Float, bottom: Float, r: Float) {
+    moveTo(left + r, top)
+    arcTo(r, r, 0f, false, false, left, top + r)
+    lineTo(left, bottom - r)
+    arcTo(r, r, 0f, false, false, left + r, bottom)
+    lineTo(right - r, bottom)
+    arcTo(r, r, 0f, false, false, right, bottom - r)
+    lineTo(right, top + r)
+    arcTo(r, r, 0f, false, false, right - r, top)
+    close()
+}
+
+/** A plus of arms `reach` long and `half` thick on each side, turned by `angle`, as one outline. */
+private fun PathBuilder.cross(cx: Float, cy: Float, reach: Float, half: Float, angle: Double) {
+    val outline = listOf(
+        half to reach, half to half, reach to half, reach to -half, half to -half, half to -reach,
+        -half to -reach, -half to -half, -reach to -half, -reach to half, -half to half, -half to reach,
+    )
+    for ((i, p) in outline.withIndex()) {
+        val x = (cx + p.first * cos(angle) - p.second * sin(angle)).toFloat()
+        val y = (cy + p.first * sin(angle) + p.second * cos(angle)).toFloat()
+        if (i == 0) moveTo(x, y) else lineTo(x, y)
+    }
+    close()
+}
+
+/** Everything but a band along the diagonal a slash is drawn on, so the slash stands apart from what it crosses. */
+private fun slashGap(gap: Float = 2.4f): List<androidx.compose.ui.graphics.vector.PathNode> = PathData {
+    moveTo(gap, 0f); lineTo(24f, 0f); lineTo(24f, 24f - gap); close()
+    moveTo(0f, gap); lineTo(24f - gap, 24f); lineTo(0f, 24f); close()
+}
+
+private fun PathBuilder.bell() {
+    moveTo(12f, 3f)
+    curveTo(8.4f, 3f, 6.1f, 5.7f, 6.1f, 9.2f)
+    lineTo(6.1f, 13.1f)
+    lineTo(4.4f, 15.6f)
+    curveTo(3.9f, 16.4f, 4.4f, 17.2f, 5.3f, 17.2f)
+    lineTo(18.7f, 17.2f)
+    curveTo(19.6f, 17.2f, 20.1f, 16.4f, 19.6f, 15.6f)
+    lineTo(17.9f, 13.1f)
+    lineTo(17.9f, 9.2f)
+    curveTo(17.9f, 5.7f, 15.6f, 3f, 12f, 3f)
+    close()
+    moveTo(9.4f, 18.4f)
+    curveTo(9.6f, 19.8f, 10.7f, 20.8f, 12f, 20.8f)
+    curveTo(13.3f, 20.8f, 14.4f, 19.8f, 14.6f, 18.4f)
+    close()
+}

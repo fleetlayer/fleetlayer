@@ -1,0 +1,585 @@
+package ai.fleetlayer.mobile.demo
+
+import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.Theme
+import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.TransportResponse
+import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+
+/**
+ * A made-up fleet served inside the app, for anyone without a fleet of their own yet and for whoever reviews the app.
+ * Nothing leaves the phone: its addresses can't exist on any network. Until the app has a network transport (stage 4
+ * of sc-9048) it always starts here.
+ */
+data class DemoOptions(
+    /**
+     * The pictures of the app (`-frozen`) are taken at one fixed moment, so every run draws the same times and a
+     * changed picture means changed code. Otherwise the made-up fleet's times are counted back from its launch.
+     */
+    val frozen: Boolean = false,
+    /**
+     * The tests find their place in the long conversation by a number on each message. Someone looking around, and the
+     * pictures of the app (`-plain`), get the conversation without them.
+     */
+    val numbered: Boolean = true,
+    /** A second made-up fleet, signed in as well (`-two-fleets`). */
+    val two: Boolean = false,
+    /** The pictures of the app take each screen light and dark (`-demoTheme dark`). */
+    val theme: Theme? = null,
+    /** The tab to open on (`-place.tab 2`), by the iPhone app's numbers: 1 Sessions, 2 Machines, 3 Settings, 4 Usage. */
+    val tab: Int? = null,
+    /**
+     * Opens on a search of the transcripts for this text (`-demoSearch build`), for the pictures of the search: a
+     * picture taken without a person can't type into the box.
+     */
+    val search: String? = null,
+) {
+    /** Tuesday 1 December 2026, 9:41 in the morning in California. */
+    val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
+
+    companion object {
+        const val ADDRESS = "https://demo.invalid"
+        const val SECOND = "https://work.invalid"
+
+        /** Read from the launch arguments the iPhone app's pictures and tests use. */
+        fun from(arguments: List<String>): DemoOptions {
+            fun after(flag: String): String? = arguments.indexOf(flag).takeIf { it >= 0 }?.let { arguments.getOrNull(it + 1) }
+            return DemoOptions(
+                frozen = "-frozen" in arguments,
+                numbered = "-plain" !in arguments,
+                two = "-two-fleets" in arguments,
+                theme = after("-demoTheme")?.let { raw -> Theme.entries.firstOrNull { it.raw == raw } },
+                tab = after("-place.tab")?.toIntOrNull(),
+                search = after("-demoSearch"),
+            )
+        }
+    }
+}
+
+/** The control plane's answers for one of the made-up fleets, by its address. */
+class DemoTransport(private val server: DemoServer, private val address: String) : Transport {
+    override suspend fun send(request: APIRequest): TransportResponse {
+        val (status, json) = server.answer(address, request)
+        return TransportResponse(status, json.toString().encodeToByteArray())
+    }
+}
+
+/** The made-up fleets' state and answers. Every item of a conversation counts as 1,000 bytes of transcript. */
+class DemoServer(private val options: DemoOptions, private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)) {
+    private val lock = Mutex()
+    private val launched = options.launched
+    private var items: MutableList<JsonObject> = history()
+
+    /** `docs` is always working: what's said to it waits in its queue until Send now. */
+    private var docs = mutableListOf(
+        obj("id" to "0.0", "kind" to "user", "text" to "Rewrite the install guide", "at" to "2026-11-29T09:00:00Z"),
+        obj("id" to "1000.0", "kind" to "assistant", "text" to "On it. Reading the current guide first.", "at" to "2026-11-29T09:00:20Z"),
+    )
+    private var docsQueue = mutableListOf<JsonObject>()
+    private var view: JsonObject = obj("groups" to JsonArray(emptyList()), "icons" to JsonObject(emptyMap()))
+    private var viewRev = 0
+    private var rev = 1
+    private var working = false
+
+    /** Whether the session that asks for permission still does. */
+    private var asking = true
+
+    /** Whether the phone has enrolled an approver key, and whether the made-up requests still wait. */
+    private var enrolled = false
+    private var approving = true
+    private var proposing = true
+
+    /** Whether the made-up Mac still approves. */
+    private var macApproves = true
+
+    private val now: Instant get() = DisplayClock.now
+
+    suspend fun answer(address: String, request: APIRequest): Pair<Int, JsonElement> {
+        val query = request.query.associate { it.name to (it.value ?: "") }
+        val body = request.body?.let { runCatching { Json.parseToJsonElement(it.decodeToString()) as? JsonObject }.getOrNull() } ?: JsonObject(emptyMap())
+        val path = "/" + request.path.trimStart('/')
+        return when (request.method to path) {
+            "GET" to "/v1/me" -> 200 to obj(
+                "person" to obj("id" to "p1", "handle" to "sam"), "tenant" to "t1", "device" to obj("id" to "d1", "label" to "Simulator"),
+            )
+            "POST" to "/v1/approver_keys" -> {
+                lock.withLock { enrolled = true }
+                200 to obj("id" to "apk_demo", "request" to "ap_enrol", "fleet" to APPROVER_FLEET)
+            }
+            "GET" to "/v1/approver_keys" -> lock.withLock {
+                val keys = mutableListOf<JsonElement>()
+                if (macApproves) {
+                    keys += obj(
+                        "id" to "apk_mac", "handle" to "sam", "name" to "Studio Mac", "node" to "device Studio Mac", "status" to "active",
+                        "createdAt" to 1_795_000_000_000, "lastUsedAt" to 1_795_900_000_000,
+                    )
+                }
+                if (enrolled) {
+                    keys += obj("id" to "apk_demo", "handle" to "sam", "name" to "Simulator", "node" to "device Simulator", "status" to "active", "createdAt" to 1_796_000_000_000)
+                }
+                200 to obj("keys" to JsonArray(keys), "fleet" to APPROVER_FLEET)
+            }
+            "DELETE" to "/v1/approver_keys/apk_mac" -> {
+                lock.withLock { macApproves = false }
+                200 to obj()
+            }
+            "DELETE" to "/v1/approver_keys/apk_demo" -> {
+                lock.withLock { enrolled = false }
+                200 to obj()
+            }
+            "GET" to "/v1/approvals" -> lock.withLock {
+                if (!enrolled) return@withLock 403 to obj("error" to "key not active")
+                val list = mutableListOf<JsonElement>()
+                if (approving) {
+                    list += obj("id" to "ap_1", "line" to APPROVAL_LINE, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true)
+                }
+                if (proposing) {
+                    list += obj("id" to "ap_2", "line" to PROPOSAL_LINE, "from" to "docs@server", "verb" to "update", "to" to "instructions:everyone", "status" to "pending", "strong" to true, "detailBy" to "fleetlayer")
+                }
+                200 to obj("approvals" to JsonArray(list))
+            }
+            "GET" to "/v1/approvals/ap_2" -> lock.withLock {
+                if (!proposing) return@withLock 404 to obj()
+                200 to obj(
+                    "request" to obj(
+                        "id" to "ap_2", "from" to "docs@server", "verb" to "update", "to" to "instructions:everyone", "detail" to PROPOSAL,
+                        "detailBy" to "fleetlayer", "holdMs" to 0, "createdAt" to 1_796_000_000_000, "status" to "pending",
+                    ),
+                    "line" to PROPOSAL_LINE, "fleet" to APPROVER_FLEET,
+                )
+            }
+            "POST" to "/v1/approvals/ap_2" -> {
+                if (request.headers["Fleetlayer-Approver-Signature"].isNullOrEmpty()) return 403 to obj()
+                lock.withLock { proposing = false }
+                200 to obj("id" to "ap_2", "approved" to (body.bool("approve") ?: false))
+            }
+            "GET" to "/v1/approvals/ap_1" -> lock.withLock {
+                if (!approving) return@withLock 404 to obj()
+                val detail = """{"refs":["op://infra/registry/password"],"command":"make release","cwd":"/home/sam/app","why":"Publishing this week's release."}"""
+                200 to obj(
+                    "request" to obj(
+                        "id" to "ap_1", "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "detail" to detail,
+                        "holdMs" to 600_000, "createdAt" to 1_796_000_000_000, "status" to "pending",
+                    ),
+                    "line" to APPROVAL_LINE, "fleet" to APPROVER_FLEET,
+                )
+            }
+            "POST" to "/v1/approvals/ap_1" -> {
+                if (request.headers["Fleetlayer-Approver-Signature"].isNullOrEmpty()) return 403 to obj()
+                lock.withLock { approving = false }
+                200 to obj("id" to "ap_1", "approved" to (body.bool("approve") ?: false))
+            }
+            "GET" to "/v1/fleet" -> if (address == DemoOptions.SECOND) secondFleet(query) else fleet(query)
+            "GET" to "/v1/sessions/timeline" -> timeline(query)
+            "POST" to "/v1/sessions/say" -> say(body)
+            "POST" to "/v1/sessions/withdraw" -> lock.withLock {
+                val at = docsQueue.indexOfFirst { it.str("messageId") == body.str("messageId") }
+                if (at < 0) return@withLock 409 to obj("error" to "delivered", "message" to "It was delivered.")
+                val text = docsQueue.removeAt(at).str("text") ?: ""
+                rev += 1
+                200 to obj("done" to "unqueued", "text" to text)
+            }
+            "POST" to "/v1/sessions/answer" -> lock.withLock {
+                if (!asking) return@withLock 409 to obj("error" to "conflict", "message" to "That prompt is gone.")
+                asking = false
+                rev += 1
+                200 to obj("done" to "answered")
+            }
+            "POST" to "/v1/sessions/send-now" -> lock.withLock {
+                if (docsQueue.isEmpty()) return@withLock 409 to obj("error" to "conflict", "message" to "Nothing is queued.")
+                for (line in docsQueue) {
+                    docs += obj("id" to "${docs.size.toLong() * STEP}.0", "kind" to "user", "text" to (line.str("text") ?: ""), "at" to time(Clock.System.now()))
+                }
+                docsQueue = mutableListOf()
+                rev += 1
+                200 to obj("done" to "sent")
+            }
+            "GET" to "/v1/sessions/subagents" -> {
+                if (query["to"]?.startsWith("docs@") != true) return 200 to obj("subagents" to JsonArray(emptyList()))
+                val at = time(now)
+                200 to obj("subagents" to JsonArray(listOf(obj("agentId" to "a1", "description" to "Check the links", "kind" to "general-purpose", "startedAt" to at, "updatedAt" to at))))
+            }
+            "POST" to "/v1/search" -> 200 to lock.withLock { search(body.str("q") ?: "") }
+            "GET" to "/v1/usage/trend" -> 200 to usageTrend()
+            "GET" to "/v1/readings" -> 200 to readings()
+            "GET" to "/v1/me/view" -> lock.withLock { 200 to obj("rev" to viewRev, "view" to view) }
+            "PUT" to "/v1/me/view" -> lock.withLock {
+                view = body["view"] as? JsonObject ?: view
+                viewRev += 1
+                rev += 1
+                200 to obj("rev" to viewRev, "view" to view)
+            }
+            "POST" to "/v1/sessions/mark" -> 200 to obj("mark" to obj("unread" to false, "muted" to false))
+            else -> 404 to obj("error" to "not_found", "message" to "The demo fleet has no $path.")
+        }
+    }
+
+    /** Held open until something changes, as the control plane does. */
+    private suspend fun fleet(query: Map<String, String>): Pair<Int, JsonElement> {
+        val unless = query["unless"]
+        if (unless != null) {
+            // Counted in steps rather than by the clock, so a test's virtual time runs it out too.
+            val steps = ((query["wait"]?.toDoubleOrNull() ?: 50.0) * 1000 / 50).toInt()
+            var step = 0
+            while (step < steps && lock.withLock { "e$rev" } == unless) {
+                delay(50.milliseconds)
+                step += 1
+            }
+            if (lock.withLock { "e$rev" } == unless) return 200 to obj("unchanged" to true)
+        }
+        return 200 to lock.withLock { fleetNow() }
+    }
+
+    /** The second fleet never changes: a wait is held open, as the control plane does. */
+    private suspend fun secondFleet(query: Map<String, String>): Pair<Int, JsonElement> {
+        if (query["unless"] == "w1") {
+            delay((query["wait"]?.toDoubleOrNull() ?: 50.0).seconds)
+            return 200 to obj("unchanged" to true)
+        }
+        return 200 to work()
+    }
+
+    private suspend fun timeline(query: Map<String, String>): Pair<Int, JsonElement> {
+        val to = query["to"] ?: ""
+        if (to.startsWith("docs@") && query["agentId"] == "a1") {
+            // Its conversation takes a moment to arrive, as a far machine's does.
+            delay(600.milliseconds)
+            val at = time(Clock.System.now())
+            val lines = (0 until 40).map { i ->
+                obj("id" to "${i.toLong() * STEP}.0", "kind" to "assistant", "text" to "Link ${i + 1} of the guide answers.\n\nChecked it twice.", "at" to at)
+            }
+            // Its newest stretch has no message in it (one huge line, in a real transcript): the page is empty and says
+            // where it starts, and the messages are in the page before it.
+            if (query["after"] == null && query["before"] == null) {
+                val end = lines.size.toLong() * STEP
+                return 200 to obj("sessionId" to "docs-1", "epoch" to "a", "size" to end + STEP, "offset" to end, "next" to end + STEP, "items" to JsonArray(emptyList()))
+            }
+            val after = query["after"]?.toLongOrNull()
+            if (after != null && after > lines.size.toLong() * STEP) {
+                return 200 to obj("sessionId" to "docs-1", "epoch" to "a", "size" to after, "offset" to after, "next" to after, "items" to JsonArray(emptyList()))
+            }
+            return 200 to page(query, lines, "docs-1")
+        }
+        if (to.startsWith("docs@") && query["agentId"] == null) return 200 to lock.withLock { page(query, docs, "docs-1") }
+        if (!to.startsWith("planning@") || query["agentId"] != null) {
+            return 200 to obj("sessionId" to "other", "epoch" to "a", "size" to 0, "offset" to 0, "next" to 0, "items" to JsonArray(emptyList()))
+        }
+        return 200 to lock.withLock { page(query, items, "planning-1") }
+    }
+
+    private suspend fun say(body: JsonObject): Pair<Int, JsonElement> {
+        val text = body.str("text") ?: ""
+        val pictures = (body["images"] as? JsonArray)?.size ?: 0
+        if (text.isEmpty() && pictures == 0) return 400 to obj("error" to "bad_request", "message" to "no text")
+        if (body.str("to")?.startsWith("docs@") == true) {
+            // As slow as a real say to a far machine, then queued behind the session's work.
+            delay(3.seconds)
+            lock.withLock {
+                docsQueue += obj("text" to text, "at" to time(Clock.System.now()), "from" to "person:sam", "messageId" to (body.str("messageId") ?: ""))
+                rev += 1
+            }
+            return 200 to obj("delivered" to true)
+        }
+        lock.withLock {
+            // As a node types it: the words, then a line for the pictures.
+            add("user", if (pictures > 0) "$text\nPicture${if (pictures == 1) "" else "s"}:" + (1..pictures).joinToString(" ") { "[Image #$it]" } else text)
+            working = true
+            rev += 1
+        }
+        scope.launch {
+            delay(1500.milliseconds)
+            lock.withLock {
+                add("assistant", "Done. You said: $text")
+                working = false
+                rev += 1
+            }
+        }
+        return 200 to obj("delivered" to true)
+    }
+
+    private fun usageTrend(): JsonElement {
+        val week = time(now + 4.days)
+        val series = (0 until 48).map { i ->
+            // Two days of steady use, with one account's reset a day ago.
+            val hoursAgo = (47 - i).toDouble()
+            val left = 96 - i * 1.2 + (if (i > 24) 22 else 0)
+            obj("at" to time(now - (hoursAgo * 3600).seconds), "left" to left)
+        }
+        return obj(
+            "now" to time(now),
+            "accounts" to JsonArray(
+                listOf(
+                    obj(
+                        "kind" to "claude", "key" to "a",
+                        "windows" to obj(
+                            "sevenDay" to obj("pct" to 63, "resetsAt" to week), "fiveHour" to obj("pct" to 41),
+                            "models" to obj("Fable" to obj("pct" to 92, "resetsAt" to week, "runsOutAt" to time(now + 9.hours), "beforeReset" to true)),
+                        ),
+                    ),
+                    obj("kind" to "claude", "key" to "b", "windows" to obj("sevenDay" to obj("pct" to 8, "resetsAt" to week))),
+                ),
+            ),
+            "fleets" to obj(
+                "claude" to obj(
+                    "accounts" to 2, "capacity" to 200, "left" to 61.6, "ratePerHour" to 3.1, "avgPerHour" to 2.2,
+                    "atRate" to obj("dryAt" to time(now + 20.hours), "backAt" to week, "gapHours" to 76, "apiCost" to 2371),
+                    "costPerHour" to 31.2, "avgCostPerHour" to 26.0, "series" to JsonArray(series),
+                ),
+            ),
+        )
+    }
+
+    private fun readings(): JsonElement {
+        val week = time(now + 4.days)
+        val at = time(now)
+        return obj(
+            "readings" to JsonArray(
+                listOf(
+                    obj(
+                        "kind" to "claude.usage", "key" to "a", "node" to "server", "at" to at,
+                        "data" to obj("fiveHour" to obj("pct" to 41, "resetsAt" to time(now + 2.hours)), "sevenDay" to obj("pct" to 63, "resetsAt" to week), "models" to obj("Fable" to obj("pct" to 92, "resetsAt" to week))),
+                    ),
+                    obj("kind" to "claude.usage", "key" to "b", "node" to "server", "at" to at, "data" to obj("sevenDay" to obj("pct" to 8, "resetsAt" to week))),
+                    obj("kind" to "claude.signin_age", "key" to "a", "node" to "server", "at" to at, "data" to obj("email" to "sam@example.com", "number" to 1)),
+                    obj("kind" to "claude.signin_age", "key" to "b", "node" to "server", "at" to at, "data" to obj("email" to "sam.work@example.com", "number" to 2)),
+                ),
+            ),
+        )
+    }
+
+    private fun add(kind: String, text: String) {
+        items += obj("id" to "${items.size.toLong() * STEP}.0", "kind" to kind, "text" to text, "at" to time(Clock.System.now()))
+    }
+
+    private fun page(query: Map<String, String>, of: List<JsonObject>, id: String): JsonElement {
+        val size = of.size.toLong() * STEP
+        val tail = query["tail"]?.toLongOrNull() ?: (2L shl 20)
+        var from = if (size > tail) size - tail else 0
+        var to = size
+        query["after"]?.toLongOrNull()?.let { from = minOf(it, size) }
+        query["before"]?.toLongOrNull()?.let { before ->
+            to = minOf(before, size)
+            from = if (to > tail) to - tail else 0
+        }
+        val slice = of.subList((from / STEP).toInt(), (to / STEP).toInt())
+        return obj("sessionId" to id, "epoch" to "a", "size" to size, "offset" to from, "next" to to, "items" to JsonArray(slice))
+    }
+
+    /**
+     * A search of the demo's conversations, as a fleet answers one: the newest lines holding every word, three a
+     * session, and the machine that's offline named.
+     */
+    private fun search(q: String): JsonElement {
+        val words = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val hits = mutableListOf<JsonElement>()
+        for ((tab, lines) in listOf("planning" to items, "docs" to docs)) {
+            var found = 0
+            for (line in lines.asReversed()) {
+                if (found >= 3) break
+                val text = line.str("text") ?: continue
+                if (line.str("kind") !in listOf("user", "assistant", "peer")) continue
+                val lower = text.lowercase()
+                val first = words.firstOrNull() ?: continue
+                if (!words.all { lower.contains(it) }) continue
+                val at = lower.indexOf(first)
+                if (at < 0) continue
+                val from = maxOf(0, at - 60)
+                val to = minOf(text.length, at + first.length + 120)
+                val excerpt = (if (from > 0) "…" else "") + text.substring(from, to) + (if (to < text.length) "…" else "")
+                val offset = (line.str("id") ?: "0").substringBefore('.').toLongOrNull() ?: 0
+                hits += obj(
+                    "node" to "server", "sessionId" to "$tab-1", "tab" to tab, "offset" to offset, "kind" to (line.str("kind") ?: ""),
+                    "timestamp" to (line.str("at") ?: ""), "excerpt" to excerpt, "score" to 1000 - hits.size,
+                )
+                found += 1
+            }
+        }
+        return obj("hits" to JsonArray(hits), "missing" to JsonArray(listOf(obj("node" to "laptop", "why" to "offline"))))
+    }
+
+    /** The second fleet: one machine, two sessions, one of them waiting on the person. */
+    private fun work(): JsonElement {
+        fun session(tab: String, status: String, order: Int) = obj(
+            "node" to "office", "sessionId" to "$tab-1", "cwd" to "/home/sam/$tab", "title" to tab,
+            "meta" to obj("harness" to "claude", "tab" to tab, "order" to order, "status" to status, "running" to true),
+            "mark" to obj("unread" to false, "muted" to false),
+        )
+        return obj(
+            "etag" to "w1",
+            "nodes" to JsonArray(listOf(obj("name" to "office", "machine" to "office", "user" to "sam", "version" to "0.4.15", "online" to true))),
+            "sessions" to JsonArray(listOf(session("payroll", "blocked", 1), session("website", "idle", 2))),
+        )
+    }
+
+    private fun fleetNow(): JsonElement {
+        fun session(node: String, tab: String, status: String, order: Int, ago: Duration, unread: Boolean = false): MutableMap<String, JsonElement> {
+            val queued = if (tab == "docs") JsonArray(docsQueue) else JsonArray(emptyList())
+            return mutableMapOf(
+                "node" to JsonPrimitive(node), "sessionId" to JsonPrimitive("$tab-1"), "cwd" to JsonPrimitive("/home/sam/$tab"), "title" to JsonPrimitive(tab),
+                "meta" to obj(
+                    "harness" to "claude", "tab" to tab, "order" to order, "status" to status, "running" to true, "queued" to queued,
+                    "statusChangedAt" to time(launched - ago),
+                ),
+                "mark" to obj("unread" to unread, "muted" to false),
+            )
+        }
+        val sessions = mutableListOf(session("server", "planning", if (working) "working" else "idle", 1, 60.seconds))
+        val names = listOf("billing", "search", "docs", "release", "onboarding", "api", "mobile", "infra", "support", "design")
+        for ((i, name) in names.withIndex()) {
+            sessions += session(if (i % 2 == 0) "server" else "studio", name, listOf("done", "idle", "working")[i % 3], i + 2, (i * 900 + 240).seconds, unread = i % 4 == 0)
+        }
+        // One the fleet paused while usage is low.
+        sessions.firstOrNull { (it["title"] as? JsonPrimitive)?.content == "support" }?.let {
+            it["usageTier"] = JsonPrimitive(1)
+            it["pausedForUsage"] = obj("since" to time(now - 1800.seconds), "until" to time(now + 4.days), "why" to "30% of the week is left")
+        }
+        // One that stopped to ask whether it may run a command.
+        val deploy = session("server", "deploy", if (asking) "blocked" else "working", names.size + 2, 30.seconds)
+        if (asking) {
+            deploy["meta"] = JsonObject(
+                deploy.getValue("meta").jsonObject + mapOf(
+                    "prompt" to obj(
+                        "id" to "ask-1", "kind" to "permission", "source" to "hook", "optionsFrom" to "screen",
+                        "tool" to obj(
+                            "name" to "Bash",
+                            "input" to obj(
+                                "command" to "cd site/content && python3 - <<'EOF'\np = 'guide.md'\ns = open(p).read()\nopen(p, 'w').write(s.replace('\$HOME', '\$\$HOME'))\nEOF\ngrep -n HOME guide.md | head",
+                                "description" to "Make the guide's example read its variables at run time",
+                            ),
+                        ),
+                        "options" to JsonArray(listOf(obj("n" to 1, "label" to "Yes"), obj("n" to 2, "label" to "No"))),
+                    ),
+                ),
+            )
+        }
+        sessions += deploy
+        // One on a harness the node can read and stop but not type into.
+        val review = session("server", "review", "working", names.size + 3, 45.seconds)
+        review["meta"] = JsonObject(
+            review.getValue("meta").jsonObject + mapOf(
+                "harness" to JsonPrimitive("pi"),
+                "capabilities" to obj("interrupt" to true, "prompts" to obj("kinds" to JsonArray(listOf(JsonPrimitive("question")))), "transcript" to true),
+            ),
+        )
+        sessions += review
+        return obj(
+            "etag" to "e$rev",
+            "nodes" to JsonArray(
+                listOf(
+                    obj("name" to "server", "machine" to "server", "user" to "sam", "version" to "0.4.15", "online" to true),
+                    obj("name" to "studio", "machine" to "studio", "user" to "sam", "version" to "0.4.13", "online" to true),
+                    obj("name" to "laptop", "machine" to "laptop", "user" to "sam", "version" to "0.4.12", "online" to false),
+                ),
+            ),
+            "sessions" to JsonArray(sessions.map { JsonObject(it) }),
+            "view" to view, "viewRev" to viewRev,
+        )
+    }
+
+    /** A long conversation with the kinds of rows a real one has: short asks, long answers, lists, code, tools. */
+    private fun history(): MutableList<JsonObject> {
+        val asks = listOf("Can you check why the build is slow?", "Ship it.", "What changed in the last release?", "Try again with the cache off", "Why do some rows show twice?")
+        val answers = listOf(
+            "The build spends most of its time linking. I moved the link step to the fast linker and it now takes **41 seconds**, down from 3 minutes.",
+            "Three things changed:\n\n- The list keeps its place when older messages load.\n- Images are shown in the conversation.\n- A queued message can be sent now.\n\nNothing else is different.",
+            "Here's the command I ran:\n\n```sh\ncargo build --release --timings\n```\n\nThe report is in `target/cargo-timings`. The slowest crate is the parser, which rebuilds whenever the grammar file changes, and that happens on every run because a build script touches it. I've stopped the script touching the file when nothing in it changed, and the second build is now a no-op as it should be.",
+            "Done.",
+            "I looked at four places this could come from and ruled out three. The remaining one is the retry loop: when the first request times out it starts a second while the first is still open, and both answers are applied. That explains the doubled rows you saw.\n\nI've made the second request wait for the first to end. A test now covers it.",
+        )
+        val out = mutableListOf<JsonObject>()
+        val start = launched - (600 * 240).seconds
+        for (i in 0 until 600) {
+            val at = time(start + (i * 240).seconds)
+            val id = "${i.toLong() * STEP}.0"
+            out += when (i % 4) {
+                0 -> obj("id" to id, "kind" to "user", "text" to asks[(i / 4) % asks.size] + (if (options.numbered) " (${i / 4 + 1})" else ""), "at" to at)
+                1 -> obj("id" to id, "kind" to "tool", "at" to at, "tool" to obj("id" to "t$i", "name" to "Bash", "summary" to "cargo build --release"))
+                2 -> obj("id" to id, "kind" to "result", "at" to at, "tool" to obj("id" to "t${i - 1}"), "text" to "Finished in 41.2s")
+                else -> obj("id" to id, "kind" to "assistant", "text" to answers[(i / 4) % answers.size] + (if (options.numbered) "\n\nAnswer ${i / 4 + 1}." else ""), "at" to at)
+            }
+        }
+        return out
+    }
+
+    companion object {
+        private const val STEP = 1000L
+
+        /**
+         * The fleet an approver key decides for (sc-8761), as the control plane gives it with enrolment and every request:
+         * a v2 decision is bound to it, so without it the phone signs nothing.
+         */
+        private val APPROVER_FLEET = obj("id" to "t1", "name" to "Sam's fleet")
+        private const val APPROVAL_LINE = "release@studio may call tool:1password/reveal/deploy@secrets"
+        private const val PROPOSAL_LINE = "docs@server proposes new fleet instructions for everyone"
+
+        /** A proposed change to the fleet's instructions, as the control plane writes its detail. */
+        private val PROPOSAL = """
+            FROM FLEETLAYER: docs@server proposes new fleet instructions for `everyone`, read by every agent on every node in every session. Based on version 4 of that part.
+
+            THE AGENT'S REASON (its own words, one line, not checked):
+            Three sessions this week wrote dates as 12/03, which reads differently in different countries.
+
+            THE CHANGE (built by Fleetlayer from the stored texts):
+            --- everyone (version 4)
+            +++ everyone (proposed)
+            @@ -2,3 +2,4 @@
+             Run the tests before you push.
+            -Write dates however you like.
+            +Write dates as 3 Dec 2026, never 12/03.
+            +Times carry their zone.
+             Ask before deleting anything.
+
+            THE NEW TEXT IN FULL (139 bytes, about 35 tokens):
+            Keep commits small.
+            Run the tests before you push.
+            Write dates as 3 Dec 2026, never 12/03.
+            Times carry their zone.
+            Ask before deleting anything.
+
+        """.trimIndent() + "\n"
+
+        /** A time as the control plane writes it, to the second. */
+        internal fun time(instant: Instant): String = Instant.fromEpochSeconds(instant.epochSeconds).toString()
+    }
+}
+
+/** An object from pairs, in order; a null value leaves its key out. */
+internal fun obj(vararg pairs: Pair<String, Any?>): JsonObject = JsonObject(
+    buildMap { for ((key, value) in pairs) if (value != null) put(key, element(value)) },
+)
+
+private fun element(value: Any): JsonElement = when (value) {
+    is JsonElement -> value
+    is String -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is Boolean -> JsonPrimitive(value)
+    is List<*> -> JsonArray(value.map { it?.let(::element) ?: JsonNull })
+    else -> error("not JSON: $value")
+}
+
+private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+
+private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull

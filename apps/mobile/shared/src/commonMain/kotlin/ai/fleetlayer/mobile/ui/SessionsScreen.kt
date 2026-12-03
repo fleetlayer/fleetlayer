@@ -1,0 +1,740 @@
+package ai.fleetlayer.mobile.ui
+
+import ai.fleetlayer.mobile.app.Link
+import ai.fleetlayer.mobile.app.Reach
+import ai.fleetlayer.mobile.app.justFinishedFor
+import ai.fleetlayer.mobile.core.APIError
+import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.Grouping
+import ai.fleetlayer.mobile.core.RowSize
+import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.SessionOrder
+import ai.fleetlayer.mobile.core.SessionSection
+import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.StatusMark
+import ai.fleetlayer.mobile.core.TranscriptSearch
+import ai.fleetlayer.mobile.core.homeAsTilde
+import ai.fleetlayer.mobile.core.searched
+import ai.fleetlayer.mobile.core.statusMark
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** A search of the transcripts, for the text it was asked for. */
+private data class Found(val text: String, val answer: TranscriptSearch? = null, val problem: String? = null) {
+    companion object {
+        fun words(error: APIError): String = when (error) {
+            APIError.TooManyRequests -> "Ten searches a minute at most. Try again in a moment."
+            APIError.NotFound -> "This fleet's control plane doesn't search transcripts yet."
+            APIError.Unreachable -> "Couldn't reach the fleet."
+            is APIError.Refused -> error.reason
+            is APIError.Conflict -> error.reason
+            APIError.SignedOut -> "This device was removed."
+            APIError.NodeOffline, is APIError.Server -> "The search failed. Try again in a moment."
+            APIError.Unreadable -> "The answer couldn't be read."
+        }
+    }
+}
+
+/**
+ * The fleet's sessions, grouped, with the search box over them. Tapping one opens it (`open`, by its ID). The made-up
+ * fleet's pictures can open it searching for `startSearch`.
+ */
+@Composable
+fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null) {
+    val model = LocalModel.current
+    var search by rememberSaveable { mutableStateOf(startSearch ?: "") }
+    var searchOn by remember { mutableStateOf(startSearch != null) }
+    var found by remember { mutableStateOf<Found?>(null) }
+    var choosingView by remember { mutableStateOf(false) }
+    var iconFor by remember { mutableStateOf<Session?>(null) }
+    var now by remember { mutableStateOf(DisplayClock.now) }
+    val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
+    val list = rememberLazyListState()
+
+    // "Just finished" ends by the clock, not by anything the control plane sends.
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10.seconds)
+            now = DisplayClock.now
+        }
+    }
+    LaunchedEffect(search) { if (search.isEmpty()) found = null }
+    // The keyboard goes as soon as the list moves.
+    LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) focus.clearFocus() }
+
+    // What every session said, searched for the text in the box: on asking, never as it's typed (the fleet takes ten
+    // searches a minute).
+    fun searchTranscripts() {
+        val text = search.trim()
+        if (text.isEmpty() || (found?.text == text && found?.problem == null)) return
+        TranscriptSearch.problem(text)?.let {
+            found = Found(text, problem = it)
+            return
+        }
+        found = Found(text)
+        scope.launch {
+            val answer = try {
+                Found(text, answer = model.search(text))
+            } catch (e: APIError) {
+                Found(text, problem = Found.words(e))
+            }
+            if (found?.text == text) found = answer
+        }
+    }
+
+    LaunchedEffect(model.loaded) { if (startSearch != null && model.loaded) searchTranscripts() }
+
+    val typed = search.isNotBlank()
+    // From the moment the box is tapped: the sessions come up under it, with nothing between.
+    val searching = typed || searchOn
+    val sections = remember(model.sections, search) { searched(model.sections, search) }
+    val compact = model.settings.size == RowSize.COMPACT
+
+    Column(Modifier.fillMaxSize().background(colours.background)) {
+        Top(
+            search = search,
+            change = { search = it },
+            searchOn = searchOn,
+            focused = { searchOn = it },
+            submit = { searchTranscripts() },
+            cancel = {
+                search = ""
+                focus.clearFocus()
+            },
+            chooseView = { choosingView = true },
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+                if (model.link == Link.WAITING || model.link == Link.SIGNED_OUT) {
+                    item("link") {
+                        CardRow(Place.alone, Modifier.padding(top = 16.dp), minHeight = 44.dp) {
+                            val signedOut = model.link == Link.SIGNED_OUT
+                            Symbol(if (signedOut) Symbols.personCropCircleBadgeXmark else Symbols.wifiSlash, colours.secondary, 16.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Txt(if (signedOut) "This device was removed" else "Waiting for network…", Type.footnote, colours.secondary)
+                        }
+                    }
+                }
+                if (model.loaded && model.sections.isNotEmpty() && !searching) {
+                    item("counts") { Counts(now) }
+                }
+                sections.forEachIndexed { index, section ->
+                    sessionSection(section, index == 0, typed, compact, now, open, iconFor = { iconFor = it })
+                }
+                if (typed) transcripts(search.trim(), found, ask = { searchTranscripts() }, open = open)
+                val offline = model.fleet.nodes.filter { it.online == false }
+                if (offline.isNotEmpty() && !searching) {
+                    item("offline-header") { SectionHeader("Offline", top = 31.dp) }
+                    itemsIndexed(offline, key = { _, node -> "offline:${node.name}" }) { i, node ->
+                        CardRow(Place.of(i, offline.size), lineStart = 50.dp, minHeight = 52.dp) {
+                            Symbol(Symbols.wifiSlash, colours.secondary, 19.dp)
+                            Spacer(Modifier.width(14.dp))
+                            Txt(node.name, Type.body, colours.secondary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            when {
+                !model.loaded && model.link == Link.CONNECTING -> Spinner(Modifier.align(Alignment.Center))
+                model.loaded && model.sections.isEmpty() -> Unavailable("No sessions", Symbols.terminal)
+                typed && sections.isEmpty() && TranscriptSearch.problem(search) != null ->
+                    Unavailable("No Results for “${search.trim()}”", Symbols.search, "Check the spelling or try a new search.")
+            }
+        }
+    }
+    if (choosingView) ViewSheet(dismiss = { choosingView = false })
+    iconFor?.let { session ->
+        // Choosing an icon comes with Settings (part 3 of the port).
+        Sheet(session.name, fraction = 0.9f, dismiss = { iconFor = null }) {}
+    }
+    model.viewProblem?.let { Alert("Not saved", it, dismiss = { model.viewProblem = null }) }
+}
+
+/** The search box and the view button, at the top of the screen, where other tabs have their title. */
+@Composable
+private fun Top(
+    search: String,
+    change: (String) -> Unit,
+    searchOn: Boolean,
+    focused: (Boolean) -> Unit,
+    submit: () -> Unit,
+    cancel: () -> Unit,
+    chooseView: () -> Unit,
+) {
+    val model = LocalModel.current
+    val requester = remember { FocusRequester() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(colours.background)
+            .statusBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = Measure.titleTop, bottom = Measure.titleBottom),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (model.accounts.size > 1 && !searchOn && search.isEmpty()) Fleets()
+        Row(
+            Modifier
+                .weight(1f)
+                .height(40.dp)
+                .background(colours.fillTertiary, RoundedCornerShape(12.dp))
+                .clickable(remember { MutableInteractionSource() }, indication = null) { requester.requestFocus() }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Symbol(Symbols.search, colours.secondary, 18.dp)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (search.isEmpty()) Txt("Search", Type.body, colours.secondary, maxLines = 1)
+                BasicTextField(
+                    value = search,
+                    onValueChange = change,
+                    singleLine = true,
+                    textStyle = Type.body.copy(color = colours.label),
+                    cursorBrush = SolidColor(colours.accent),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submit() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { focused(it.isFocused) },
+                )
+            }
+            if (search.isNotEmpty()) {
+                Box(Modifier.clickable(remember { MutableInteractionSource() }, indication = null) { change("") }) {
+                    Symbol(Symbols.clear, colours.secondary, 20.dp)
+                }
+            }
+        }
+        if (searchOn || search.isNotEmpty()) {
+            Txt("Cancel", Type.body, colours.accent, Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = cancel), maxLines = 1)
+        } else {
+            Box(
+                Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = chooseView),
+                contentAlignment = Alignment.Center,
+            ) { Symbol(Symbols.filter, colours.accent, 24.dp) }
+        }
+    }
+}
+
+/** Which fleet is shown, with the others a tap away: only when the phone is signed in to several. */
+@Composable
+private fun Fleets() {
+    val model = LocalModel.current
+    var open by remember { mutableStateOf(false) }
+    val others = model.waiting.values.sum()
+    Box {
+        Box(
+            Modifier.size(40.dp).background(colours.fillTertiary, RoundedCornerShape(12.dp)).clickable { open = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Txt(model.current?.host?.take(1)?.uppercase() ?: "F", Type.subheadline.copy(fontWeight = FontWeight.SemiBold))
+        }
+        // Something waits on the person in a fleet that isn't the one shown.
+        if (others > 0) MarkView(StatusMark.NEEDS_YOU, 9.dp, Modifier.align(Alignment.TopEnd).offset(3.dp, (-3).dp))
+        if (open) {
+            Menu(
+                model.accounts.map { account ->
+                    val n = model.waiting[account.id] ?: 0
+                    MenuItem(if (n > 0) "${account.host} · $n waiting" else account.host, chosen = account == model.current) { model.show(account) }
+                },
+                dismiss = { open = false },
+            )
+        }
+    }
+}
+
+/** How many sessions need the person, are working, or have finished since they looked. */
+@Composable
+private fun Counts(now: Instant) {
+    val model = LocalModel.current
+    val counts = model.counts(now)
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 19.7.dp)) {
+        listOf(
+            Triple(StatusMark.NEEDS_YOU, "Need you", counts.needYou),
+            Triple(StatusMark.WORKING, "Working", counts.working),
+            Triple(StatusMark.UNREAD, "Finished", counts.finished),
+        ).forEach { (mark, title, n) ->
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                MarkView(mark, 8.dp)
+                Spacer(Modifier.width(6.dp))
+                Txt("$n", Type.subheadline.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), if (n == 0) colours.tertiary else colours.label)
+                Spacer(Modifier.width(6.dp))
+                Txt(title, Type.caption, colours.secondary, maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun LazyListScope.sessionSection(
+    section: SessionSection,
+    first: Boolean,
+    typed: Boolean,
+    compact: Boolean,
+    now: Instant,
+    open: (String) -> Unit,
+    iconFor: (Session) -> Unit,
+) {
+    val title = section.title
+    item("header:${section.id}") {
+        val model = LocalModel.current
+        val key = "${model.settings.grouping.raw}:${section.id}"
+        // A search looks inside folded sections too.
+        val folded = title != null && key in model.settings.collapsed && !typed
+        if (title != null) {
+            GroupHeader(section, title, folded, first) {
+                val collapsed = model.settings.collapsed
+                model.settings = model.settings.copy(collapsed = if (folded) collapsed - key else collapsed + key)
+            }
+        } else {
+            Spacer(Modifier.height(if (first) 16.dp else 32.dp))
+        }
+    }
+    itemsIndexed(section.sessions, key = { _, s -> "session:${section.id}:${s.id}" }) { i, session ->
+        val model = LocalModel.current
+        val key = "${model.settings.grouping.raw}:${section.id}"
+        val folded = title != null && key in model.settings.collapsed && !typed
+        if (!folded) {
+            SessionCard(session, Place.of(i, section.sessions.size), compact, now, open, iconFor)
+        }
+    }
+}
+
+/** A group's heading: tapping it folds the group shut, and folded it still says how much is in it and whether anything waits. */
+@Composable
+private fun GroupHeader(section: SessionSection, title: String, folded: Boolean, first: Boolean, toggle: () -> Unit) {
+    val turn by animateFloatAsState(if (folded) 0f else 90f, tween(200))
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Measure.cardSide + 15.dp, end = Measure.cardSide + Measure.rowSide, top = if (first) 22.dp else 29.dp, bottom = 11.dp)
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = toggle)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Symbol(Symbols.chevron, colours.secondary, 11.dp, Modifier.rotate(turn))
+        section.icon?.let { IconSquare(it, 18.dp) }
+        Txt(title, Type.headline, colours.secondary, Modifier.weight(1f), maxLines = 1)
+        if (folded) {
+            if (section.sessions.any { it.status == Status.BLOCKED }) MarkView(StatusMark.NEEDS_YOU, 9.dp)
+            Txt("${section.sessions.size}", Type.headline.copy(fontFeatureSettings = "tnum"), colours.secondary)
+        }
+    }
+}
+
+/** An action a row shows when it's swiped. */
+private class SwipeAction(val title: String, val symbol: ImageVector, val tint: Color, val act: () -> Unit)
+
+/**
+ * A session's row on its card: tapped it opens, swiped from the leading edge it's marked read or unread, from the
+ * trailing edge muted or unmuted, and a long press offers its icon and group.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SessionCard(session: Session, place: Place, compact: Boolean, now: Instant, open: (String) -> Unit, iconFor: (Session) -> Unit) {
+    val model = LocalModel.current
+    val mark = statusMark(session, now, model.settings.justFinishedFor)
+    // Read and unread are about a finished turn: a session that's working, or one waiting on the person, has neither.
+    val leading = if (mark != StatusMark.WORKING && mark != StatusMark.NEEDS_YOU) {
+        SwipeAction(
+            if (session.mark.unread) "Read" else "Unread",
+            if (session.mark.unread) Symbols.circle else Symbols.circleFill,
+            Color(model.settings.colour(StatusMark.UNREAD, dark = colours.dark)),
+        ) { model.mark(session, read = session.mark.unread) }
+    } else {
+        null
+    }
+    val trailing = SwipeAction(
+        if (session.mark.muted) "Unmute" else "Mute",
+        if (session.mark.muted) Symbols.bell else Symbols.bellSlash,
+        colours.gray,
+    ) { model.mark(session, muted = !session.mark.muted) }
+    var menu by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val drag = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val actionWidth = with(density) { 82.dp.toPx() }
+    var width by remember { mutableStateOf(1f) }
+    val separator = colours.separator
+    val lineStart = Measure.rowSide + Measure.mark(compact) + Measure.rowGap(compact)
+
+    Box(
+        Modifier
+            .padding(horizontal = Measure.cardSide)
+            .fillMaxWidth()
+            .clip(place.shape())
+            .background(colours.card)
+            .onSizeChanged { width = it.width.toFloat() }
+            .drawWithContent {
+                drawContent()
+                if (!place.last) {
+                    val y = size.height - 1.dp.toPx() / 2
+                    drawLine(separator, Offset(lineStart.toPx(), y), Offset(size.width - Measure.rowSide.toPx(), y), 1.dp.toPx())
+                }
+            },
+    ) {
+        // The actions under the row, uncovered as it slides.
+        if (drag.value > 0f && leading != null) {
+            ActionButton(leading, Modifier.align(Alignment.CenterStart).fillMaxHeight().width(with(density) { drag.value.toDp() }))
+        }
+        if (drag.value < 0f) {
+            ActionButton(trailing, Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(with(density) { (-drag.value).toDp() }))
+        }
+        Row(
+            Modifier
+                .offset { IntOffset(drag.value.roundToInt(), 0) }
+                .fillMaxWidth()
+                .background(if (pressed) pressedColour() else colours.card)
+                .pointerInput(leading != null) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            scope.launch {
+                                val x = drag.value
+                                when {
+                                    // A long swipe does the first action at once, as the system's does.
+                                    x > width * 0.55f && leading != null -> {
+                                        drag.animateTo(width, tween(160))
+                                        leading.act()
+                                        drag.animateTo(0f, tween(240))
+                                    }
+                                    x < -width * 0.55f -> {
+                                        drag.animateTo(-width, tween(160))
+                                        trailing.act()
+                                        drag.animateTo(0f, tween(240))
+                                    }
+                                    x > actionWidth / 2 && leading != null -> drag.animateTo(actionWidth, tween(200))
+                                    x < -actionWidth / 2 -> drag.animateTo(-actionWidth, tween(200))
+                                    else -> drag.animateTo(0f, tween(200))
+                                }
+                            }
+                        },
+                        onDragCancel = { scope.launch { drag.animateTo(0f) } },
+                    ) { change, amount ->
+                        change.consume()
+                        val next = drag.value + amount
+                        scope.launch { drag.snapTo(if (leading == null) minOf(0f, next) else next) }
+                    }
+                }
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    onLongClick = { menu = true },
+                ) {
+                    if (abs(drag.value) > 1f) {
+                        scope.launch { drag.animateTo(0f, tween(200)) }
+                    } else {
+                        open(session.id)
+                    }
+                }
+                .heightIn(min = Measure.rowHeight(compact))
+                .padding(Measure.rowInsets(compact)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SessionRow(session, now, showsNode = model.settings.grouping == Grouping.NONE, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(13.dp))
+            Chevron()
+        }
+        if (menu) {
+            val items = buildList {
+                add(MenuItem("Icon", Symbols.appBadge) { iconFor(session) })
+                if (model.settings.grouping == Grouping.CUSTOM && model.view.groups.isNotEmpty()) {
+                    val address = session.address
+                    val current = model.view.group(address)?.id
+                    for (group in model.view.groups) {
+                        add(MenuItem(group.label, Symbols.folder, chosen = group.id == current) { model.changeView { it.moved(address, group.id) } })
+                    }
+                    if (current != null) add(MenuItem("Ungrouped") { model.changeView { it.moved(address, null) } })
+                }
+            }
+            Menu(items, dismiss = { menu = false })
+        }
+    }
+}
+
+@Composable
+private fun pressedColour(): Color = if (colours.dark) Color(0xFF3A3A3C) else Color(0xFFD1D1D6)
+
+@Composable
+private fun ActionButton(action: SwipeAction, modifier: Modifier) {
+    Box(modifier.background(action.tint).clickable { action.act() }, contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Symbol(action.symbol, Color.White, 20.dp)
+            Txt(action.title, Type.footnote.copy(fontWeight = FontWeight.Medium), Color.White, maxLines = 1)
+        }
+    }
+}
+
+/** A session's name and line, its mark and icon, and when it last changed. */
+@Composable
+fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Modifier = Modifier) {
+    val model = LocalModel.current
+    val mark = statusMark(session, now, model.settings.justFinishedFor)
+    val compact = model.settings.size == RowSize.COMPACT
+    val icon = model.icon(session)
+    val density = LocalDensity.current
+    val bold = mark == StatusMark.UNREAD || mark == StatusMark.NEEDS_YOU || mark == StatusMark.JUST_FINISHED
+    // With an icon, the mark and the icon sit at the row's middle, the icon as tall as the row's two lines.
+    Row(
+        modifier.padding(vertical = Measure.rowPadding(compact)),
+        verticalAlignment = if (icon == null) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Measure.rowGap(compact)),
+    ) {
+        val markSize = Measure.mark(compact)
+        if (icon == null) {
+            // The mark's foot sits 3 points under the name's baseline.
+            val nameStyle = Measure.name(compact)
+            val baseline = with(density) { (nameStyle.lineHeight.toDp() + nameStyle.fontSize.toDp() * 0.7f) / 2 }
+            MarkView(mark, markSize, Modifier.padding(top = baseline - markSize + 3.dp))
+        } else {
+            MarkView(mark, markSize)
+            IconView(icon, if (compact) 34.dp else 40.dp)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
+            Row(Modifier.fillMaxWidth()) {
+                Row(Modifier.weight(1f).alignByBaseline(), verticalAlignment = Alignment.CenterVertically) {
+                    Txt(
+                        session.name,
+                        Measure.name(compact).copy(fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal),
+                        modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1,
+                    )
+                    if (session.mark.muted) {
+                        Spacer(Modifier.width(6.dp))
+                        Symbol(Symbols.bellSlashFill, colours.tertiary, 11.dp)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                session.changedAt?.let {
+                    Txt(shortly(it, now), Type.caption.copy(fontFeatureSettings = "tnum"), colours.tertiary, Modifier.alignByBaseline(), maxLines = 1)
+                }
+            }
+            val line = session.summary ?: if (showsNode) null else session.cwd?.let { homeAsTilde(it, model.user(session)) }
+            if (line != null) Txt(line, Measure.detail(compact), colours.secondary, maxLines = if (compact) 1 else 2)
+            if (showsNode) Txt(session.node, Type.caption, colours.tertiary, maxLines = 1)
+            session.pausedForUsage?.let { pause ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Symbol(Symbols.pauseCircleFill, colours.orange, 13.dp)
+                    Txt(paused(pause, now), Type.caption, colours.orange, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+private fun LazyListScope.transcripts(text: String, found: Found?, ask: () -> Unit, open: (String) -> Unit) {
+    if (TranscriptSearch.problem(text) != null && found?.text != text) return
+    item("transcripts-header") { SectionHeader("Transcripts", top = 9.dp) }
+    val mine = found?.takeIf { it.text == text }
+    when {
+        mine == null -> item("transcripts-ask") {
+            CardRow(Place.alone, onClick = ask, minHeight = 44.dp) {
+                Symbol(Symbols.textMagnifyingGlass, colours.accent, 18.dp)
+                Spacer(Modifier.width(12.dp))
+                Txt("Search transcripts", Type.body, colours.accent)
+            }
+        }
+        mine.problem != null -> item("transcripts-problem") {
+            CardRow(Place.alone, minHeight = 44.dp) { Txt(mine.problem, Type.body, colours.secondary) }
+        }
+        mine.answer != null -> {
+            val answer = mine.answer
+            val terms = TranscriptSearch.terms(text)
+            if (answer.hits.isEmpty()) {
+                item("transcripts-none") { CardRow(Place.alone, minHeight = 44.dp) { Txt("Nothing found", Type.body, colours.secondary) } }
+            }
+            itemsIndexed(answer.hits, key = { _, hit -> "hit:${hit.id}" }) { i, hit ->
+                val model = LocalModel.current
+                val session = model.session(hit.session)
+                CardRow(
+                    Place.of(i, answer.hits.size),
+                    onClick = if (session == null) null else ({
+                        model.reach = Reach(hit.session, hit.agentId, hit.offset)
+                        open(hit.session)
+                    }),
+                ) {
+                    HitRow(hit, hit.tab ?: session?.name ?: hit.sessionId.take(8), terms, gone = session == null)
+                }
+            }
+            val notes = notes(answer)
+            if (notes.isNotEmpty()) {
+                item("transcripts-notes") {
+                    SectionFooter {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { notes.forEach { Txt(it, Type.footnote, colours.secondary) } }
+                    }
+                }
+            }
+        }
+        else -> item("transcripts-wait") {
+            CardRow(Place.alone, minHeight = 44.dp) { Spinner() }
+        }
+    }
+}
+
+/** What a search couldn't cover, never left out: nodes not searched, nodes still indexing, and more hits than shown. */
+private fun notes(answer: TranscriptSearch): List<String> = buildList {
+    if (answer.missing.isNotEmpty()) add("Not searched: ${answer.missing.joinToString(", ") { "${it.node} (${it.why})" }}.")
+    if (answer.indexing.isNotEmpty()) add("Still indexing, so searched newest first rather than ranked: ${answer.indexing.joinToString(", ")}.")
+    if (answer.partial) add("There's more: add words to narrow it down.")
+}
+
+/** One place a search found: whose transcript, when, and the words around it, all as plain text. */
+@Composable
+private fun HitRow(hit: TranscriptSearch.Hit, name: String, terms: List<String>, gone: Boolean) {
+    val icon = when (hit.kind) {
+        "user" -> Symbols.personFill
+        "peer" -> Symbols.arrowLeftArrowRight
+        "assistant" -> Symbols.sparkle
+        "tool", "result" -> Symbols.wrench
+        else -> null
+    }
+    Column(Modifier.padding(top = 6.3.dp, bottom = 5.dp).graphicsLayer { alpha = if (gone) 0.6f else 1f }, verticalArrangement = Arrangement.spacedBy(1.7.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (icon != null) Symbol(icon, colours.secondary, 14.dp)
+            Txt(name, Type.subheadline.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+            Txt(if (hit.agentId == null) "@${hit.node}" else "@${hit.node} · subagent", Type.subheadline, colours.secondary, Modifier.weight(1f), maxLines = 1)
+            hit.timestamp?.let { Txt(shortly(it), Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, maxLines = 1) }
+            if (!gone) Chevron(height = 11.dp)
+        }
+        // The excerpt as written, never read as markup, with the words searched for in bold.
+        val text = hit.excerpt.replace("\n", " ")
+        val label = colours.label
+        val excerpt: AnnotatedString = buildAnnotatedString {
+            append(text)
+            for (range in TranscriptSearch.matches(terms, text)) {
+                addStyle(SpanStyle(color = label, fontWeight = FontWeight.SemiBold), range.first, range.last + 1)
+            }
+        }
+        // Lines of a paragraph sit further apart than one line's own height, as the iPhone sets them.
+        BasicText(excerpt, style = Type.subheadline.copy(color = colours.secondary, lineHeight = 20.sp), maxLines = 4, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Grouping and order for Sessions, kept on the phone. */
+@Composable
+private fun ViewSheet(dismiss: () -> Unit) {
+    val model = LocalModel.current
+    val pages = rememberNavigator<String>()
+    Sheet("View", dismiss = dismiss) {
+        NavigationStack(
+            pages,
+            root = {
+                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                    item { SectionHeader("Group by", top = 8.dp) }
+                    val groupings = listOf("Machine" to Grouping.MACHINE, "Node" to Grouping.NODE, "None" to Grouping.NONE, "Custom" to Grouping.CUSTOM)
+                    val custom = model.settings.grouping == Grouping.CUSTOM
+                    groupings.forEachIndexed { i, (title, grouping) ->
+                        item {
+                            Choice(title, model.settings.grouping == grouping, Place(i == 0, i == groupings.lastIndex && !custom)) {
+                                model.settings = model.settings.copy(grouping = grouping)
+                            }
+                        }
+                    }
+                    if (custom) item { Link("Groups", Place(first = false, last = true)) { pages.push("Groups") } }
+                    item { SectionHeader("Order") }
+                    val orders = listOf("Default" to SessionOrder.MANAGER, "Recently updated" to SessionOrder.RECENT, "Alphabetical" to SessionOrder.ALPHABETICAL)
+                    orders.forEachIndexed { i, (title, order) ->
+                        item {
+                            Choice(title, model.settings.order == order, Place.of(i, orders.size)) { model.settings = model.settings.copy(order = order) }
+                        }
+                    }
+                    item { Spacer(Modifier.height(32.dp)) }
+                    item { Link("Status marks", Place(first = true, last = false)) { pages.push("Status marks") } }
+                    item { Link("Icons", Place(first = false, last = true)) { pages.push("Icons") } }
+                }
+            },
+            // These come with Settings (part 3 of the port).
+            screen = { title -> PushedPlaceholder(title, back = { pages.pop() }) },
+        )
+    }
+}
+
+@Composable
+private fun Choice(title: String, chosen: Boolean, place: Place, choose: () -> Unit) {
+    CardRow(place, onClick = choose, minHeight = 52.dp) {
+        Txt(title, Type.body, modifier = Modifier.weight(1f))
+        if (chosen) Symbol(Symbols.checkmark, colours.accent, 15.dp)
+    }
+}
+
+@Composable
+private fun Link(title: String, place: Place, go: () -> Unit) {
+    CardRow(place, onClick = go, minHeight = 52.dp) {
+        Txt(title, Type.body, modifier = Modifier.weight(1f))
+        Chevron()
+    }
+}

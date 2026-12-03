@@ -1,0 +1,25 @@
+package ai.fleetlayer.mobile.ui
+
+import kotlin.time.Instant
+import platform.Foundation.NSCalendar
+import platform.Foundation.NSDate
+import platform.Foundation.NSDateFormatter
+import platform.Foundation.NSRelativeDateTimeFormatter
+import platform.Foundation.NSRelativeDateTimeFormatterUnitsStyleAbbreviated
+import platform.Foundation.dateWithTimeIntervalSince1970
+
+private fun Instant.date(): NSDate = NSDate.dateWithTimeIntervalSince1970(epochSeconds + nanosecondsOfSecond / 1e9)
+
+internal actual fun relativeShort(date: Instant, now: Instant): String {
+    val words = NSRelativeDateTimeFormatter()
+    words.unitsStyle = NSRelativeDateTimeFormatterUnitsStyleAbbreviated
+    return words.localizedStringForDate(date.date(), relativeToDate = now.date())
+}
+
+internal actual fun clockTime(date: Instant, weekday: Boolean): String {
+    val format = NSDateFormatter()
+    format.setLocalizedDateFormatFromTemplate(if (weekday) "EEEjmm" else "jmm")
+    return format.stringFromDate(date.date())
+}
+
+internal actual fun sameDay(a: Instant, b: Instant): Boolean = NSCalendar.currentCalendar.isDate(a.date(), inSameDayAsDate = b.date())

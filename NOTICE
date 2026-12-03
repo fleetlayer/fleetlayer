@@ -112,8 +112,9 @@ serves only the diagrams they draw, and no EPL code is copied into Fleetlayer's 
 
 The mobile app carries the filled set of Phosphor Icons as a font and a list of its names
 (apps/mobile/ios/Fleetlayer/Resources/Phosphor-Fill.ttf and PhosphorFill.json, from @phosphor-icons/web 2.1.2 and
-@phosphor-icons/core 2.1.1, https://github.com/phosphor-icons), unmodified apart from the list's shape. Phosphor Icons
-is under the MIT License:
+@phosphor-icons/core 2.1.1, https://github.com/phosphor-icons), unmodified apart from the list's shape; the Kotlin
+Multiplatform app carries the same two files as apps/mobile/shared/src/commonMain/composeResources/font/phosphor_fill.ttf
+and files/phosphor_fill.json. Phosphor Icons is under the MIT License:
 
 MIT License
 
@@ -161,9 +162,10 @@ Its Kotlin side (apps/mobile/android-core/kotlin) depends on kotlinx.serializati
 
 The phone app's Kotlin Multiplatform build (apps/mobile: shared, androidApp, iosApp) depends on, unmodified: Kotlin
 and its standard library, kotlinx.coroutines and kotlinx.serialization (https://github.com/JetBrains/kotlin,
-https://github.com/Kotlin), Compose Multiplatform (https://github.com/JetBrains/compose-multiplatform) and the AndroidX
-libraries it and the Android host use (https://android.googlesource.com/platform/frameworks/support), all under the
-Apache License 2.0, as are JSpecify's annotations (https://jspecify.dev), JetBrains' annotations and Guava's
+https://github.com/Kotlin), Compose Multiplatform (https://github.com/JetBrains/compose-multiplatform, with its
+resources library for the icon font and JetBrains' multiplatform build of AndroidX navigationevent for the back
+gesture) and the AndroidX libraries it and the Android host use
+(https://android.googlesource.com/platform/frameworks/support), all under the Apache License 2.0, as are JSpecify's annotations (https://jspecify.dev), JetBrains' annotations and Guava's
 listenablefuture placeholder, which they pull in. Its Gradle wrapper (apps/mobile/gradlew, gradle/wrapper) is Gradle's
 (https://github.com/gradle/gradle, Apache License 2.0).
 
