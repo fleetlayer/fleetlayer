@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fix: a node built from this release's workspace panicked on its first connection and stayed unlinked.** rustls
+  found two crypto providers (the mail plugin's SMTP client asked for `ring`, the HTTP client for `aws-lc-rs`) and
+  picked neither. Everything now uses `aws-lc-rs`, and a test fails when a dependency turns on both again.
 - **`fleetlayer me` lists the harnesses each node can start sessions with** (sc-8985), beside where you may start
   them, marking an ACP agent's as having no terminal (`harnesses` per start target in `--json`), so an agent no
   longer guesses what `--harness` takes.

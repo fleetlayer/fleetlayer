@@ -2071,3 +2071,12 @@ managers, machines that sleep.
   account's own; Postmark needs DKIM and Return-Path records for the sending domain. A sign-in email for every sign-in
   is noise: mail only a new device or network, and remember the first one without mailing. Where it lives:
   `docs/guides/security-email.md`, `docs/plugins/mail.md`, `plugins/mail/`.
+
+- **Building plugins in one Rust workspace: rustls's crypto provider.** A rustls client picks its crypto provider
+  by itself only when exactly one of rustls's `ring` and `aws-lc-rs` features is on, and cargo turns features on for
+  everything built together. Adding a plugin whose dependency asks for the other provider makes every binary built in
+  the same workspace panic on its first TLS connection ("Could not automatically determine the process-level
+  CryptoProvider"); the node then stays unlinked. Solved by keeping every dependency on `aws-lc-rs` (lettre's
+  `aws-lc-rs` feature, not `ring`) and a test that fails when both are on. For anyone writing plugins: build a
+  release the way it ships (the whole workspace) before deploying, and check `cargo tree -i ring -e features`. Where
+  it lives: `crates/fleetlayer-node/tests/tls_provider.rs`, `plugins/mail/Cargo.toml`.
