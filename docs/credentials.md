@@ -241,6 +241,14 @@ anything, since the outer layer still needs the node's own X25519 key.
   from nodes without them (a fleet upgrading together), failing the heartbeat for each one. After that it refuses: a
   linked node on an older version fails the heartbeat until it's upgraded, while one that's away (a laptop asleep) is
   tried again quietly and gets its secrets once it's back on a current version. A node set up new has no such window.
+- **Back up a node's keys only encrypted.** `~/.config/fleetlayer/node-key` and `node-pq-key` open every secret sealed
+  to the node: a plain backup of the node's home holds them in the clear. Keep them in a password manager (as a fleet
+  playbook can, restoring them at 0600 before the node starts) or in an encrypted backup, and leave them out of plain
+  ones.
+- **Moving a node** (`fleetlayer move node`) seals what it carries, keys included, to a one-off post-quantum key the
+  destination makes for that move, inside the SSH session. SSH's own key exchange protects only the move's commands
+  and paths: OpenSSH 9.0 and later negotiate the post-quantum `sntrup761x25519` by default, and 9.9 and later
+  `mlkem768x25519`; an older server falls back to X25519 for those.
 - **What came before stays as it was.** Copies sealed before this, with the X25519 layer alone, open if X25519 falls.
   Rotate the long-lived secrets that crossed before (Claude setup tokens, Codex tokens, 1Password items, cookies).
 
