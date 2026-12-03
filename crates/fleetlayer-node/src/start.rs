@@ -227,7 +227,7 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         let (id, name) = created.ok_or_else(|| RpcError::internal(format!("{plugin} made no session")))?;
         return started_hosted(node, &spec, plan, &plugin, id, name, from).await;
     }
-    let manager = manager(node).await?;
+    let manager = manager(node, spec.manager.as_deref()).await?;
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
     // session doesn't open.
@@ -861,14 +861,30 @@ async fn unprepare(node: &Node, plugins: &[String], harness: &str, cwd: &str) {
     }
 }
 
-/// The session manager that opens sessions here.
-async fn manager(node: &Node) -> Result<std::sync::Arc<crate::plugins::PluginHandle>, RpcError> {
+/// The session manager that opens sessions here: the plugin named `wanted`, else the first that can open them.
+async fn manager(node: &Node, wanted: Option<&str>) -> Result<std::sync::Arc<crate::plugins::PluginHandle>, RpcError> {
+    let mut can_open = vec![];
     for p in &node.plugins {
         if p.roles().await.session_manager.is_some_and(|r| r.open) {
-            return Ok(p.clone());
+            if wanted.is_none_or(|w| w == p.name()) {
+                return Ok(p.clone());
+            }
+            can_open.push(p.name().to_string());
         }
     }
-    Err(RpcError::refused(format!("no session manager on {} can open sessions", node.name)))
+    Err(RpcError::refused(no_manager(&node.name, wanted, &can_open)))
+}
+
+/// Why no session manager opens the session, naming the ones that could.
+fn no_manager(node: &str, wanted: Option<&str>, can_open: &[String]) -> String {
+    match (wanted, can_open) {
+        (_, []) => format!("no session manager on {node} can open sessions"),
+        (Some(w), [one]) => format!("{w} isn't a session manager on {node} that can open sessions: {one} is"),
+        (Some(w), all) => {
+            format!("{w} isn't a session manager on {node} that can open sessions: {} are", all.join(", "))
+        }
+        (None, _) => format!("no session manager on {node} can open sessions"),
+    }
 }
 
 /// The started session's ID, once the node lists it: at the address it opened at, or (before the session manager
@@ -1127,6 +1143,20 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_manager_that_cant_open_is_refused_naming_those_that_can() {
+        let can = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            super::no_manager("laptop", Some("zellij"), &can(&["herdr", "rex"])),
+            "zellij isn't a session manager on laptop that can open sessions: herdr, rex are"
+        );
+        assert_eq!(
+            super::no_manager("laptop", Some("tmux"), &can(&["herdr"])),
+            "tmux isn't a session manager on laptop that can open sessions: herdr is"
+        );
+        assert_eq!(super::no_manager("laptop", Some("rex"), &[]), "no session manager on laptop can open sessions");
+    }
+
     use super::*;
 
     #[test]

@@ -806,7 +806,7 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
 ### Starting sessions
 
 `fleetlayer session start|resume` asks its node on the local socket: `node/session_open` `{tab?, cwd?, harness?,
-prompt?, resume?, model?, effort?, notify?, on?, why?, wait?, caller?}` → `{node, tab, address, sessionId, promptError,
+prompt?, resume?, model?, effort?, manager?, notify?, on?, why?, wait?, caller?}` → `{node, tab, address, sessionId, promptError,
 promptDelivered}`, plus `{reply, replyStatus}` with `wait` (`true` or seconds): the caller's node waits for the turn
 to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
@@ -817,13 +817,17 @@ through the control plane (`link/session_start` → `link/session_serve`, [link.
    (`_fleetlayer.dev/harness/locate`);
 3. expands a leading `~/` against its own home (a caller on another node can't know it), then refuses a folder that
    isn't absolute, doesn't exist, or is the home folder;
-4. asks the harness plugins for that harness to get the folder ready (`_fleetlayer.dev/harness/prepare`), once the
-   session manager that will open it is found, and takes that back (`undo`) if the open fails;
-5. builds the agent's arguments: its own `harnesses.<harness>.args` from `node.yaml`, then Fleetlayer's
+4. finds the session manager that will open it: the plugin `manager` names (refused, naming the session managers that
+   can open, when it isn't one of them), else the first in `node.yaml` that can open sessions. A node with herdr and
+   Rex opens in either, and a resume with another `manager` moves a session from one to the other (close its old tab
+   first: two copies of one session must never run at once);
+5. asks the harness plugins for that harness to get the folder ready (`_fleetlayer.dev/harness/prepare`), and takes
+   that back (`undo`) if the open fails;
+6. builds the agent's arguments: its own `harnesses.<harness>.args` from `node.yaml`, then Fleetlayer's
    (`--name <tab>`, `--resume <id>` for Claude Code; `resume <id>` for Codex; `--name <tab>`, `--session <id>` for
    pi; `--resume=<id>` for oh-my-pi; `--session <id>` for OpenCode; `--resume <id>` for Cursor and Gemini CLI). A
    caller can't send arguments;
-6. asks the session manager to `open`, and answers once the session is listed (up to 15 seconds after it opened).
+7. asks the session manager to `open`, and answers once the session is listed (up to 15 seconds after it opened).
 
 A `prompt` from a session, or from another node, arrives rendered as a message from the caller (section 5's header,
 plus the outside-data notice when the caller reads untrusted input); one typed in a shell on the same node
@@ -867,7 +871,7 @@ result, so a parent that was offline reads it with `fleetlayer events`; one that
 Knowing a parent grants nothing: reading the child's transcript is still up to the policy.
 
 **A plugin starts sessions** (a runner carrying out an approved "start a session for this" action) with
-`_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, notify?, why?}` → the
+`_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, notify?, why?}` → the
 same answer, with the grant `session.start`. It always goes through the control plane, even for its own node (`on` defaults
 to it), so the policy decides `start` for `plugin:<name>@<node>`, an `ask:` rule waits for the person's approval like
 any other (bound to the whole start: node, tab, folder, harness, model, effort, resumed session, prompt hash), the policy's start limits apply (`starts_per_hour`, `starts_per_day` in `limits:`), and it's audited. The
@@ -974,7 +978,7 @@ checked under the tabs it had.
 ### Handoffs
 
 `fleetlayer session handoff [<from>] --to <node> [--note …]` moves a session's work to a new session: `node/session_handoff`
-`{from?, to, note?, tab?, cwd?, harness?, prompt?, model?, effort?, why?, caller?}` → `{handoff, node, tab, address,
+`{from?, to, note?, tab?, cwd?, harness?, prompt?, model?, effort?, manager?, why?, caller?}` → `{handoff, node, tab, address,
 sessionId, promptError}`. `from` defaults to the calling session, `tab` to the old session's, `cwd` to the old
 session's folder when it's on this node. The node makes the handoff's ID (`h` and 16 hex digits) and writes the new
 session's first prompt: who it takes over from, the note (or, past 2,000 characters, `fleetlayer session handoff-note
@@ -1429,7 +1433,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/plugin/status` `{problem, detail}` | A notification: whether this plugin does its job (below) |
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
 | `_fleetlayer.dev/session/close` `{to, why?}` | Close a session, here or on another node (grant `session.close`) |
-| `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
+| `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |
 
 Each is allowed only if the node's config grants it to that plugin (`grants:` in its plugin section), and the control

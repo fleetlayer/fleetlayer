@@ -359,8 +359,8 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 return Err(format!("cwd {c:?}: give an absolute folder, or one under ~/"));
             }
             let mut params = json!({"tab": a.s("tab"), "cwd": cwd, "on": a.s("on"), "prompt": a.s("prompt"),
-                "model": a.s("model"), "effort": a.s("effort"), "notify": a.s("notify"), "why": a.s("why"),
-                "wait": a.get("wait"), "caller": caller});
+                "model": a.s("model"), "effort": a.s("effort"), "manager": a.s("manager"), "notify": a.s("notify"),
+                "why": a.s("why"), "wait": a.get("wait"), "caller": caller});
             if name == "session_start" {
                 params["tab"] = json!(a.need("tab")?);
                 params["cwd"] = json!(cwd.ok_or("cwd is required")?);

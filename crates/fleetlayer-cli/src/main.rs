@@ -432,6 +432,10 @@ enum SessionCommand {
         /// How hard it thinks: low, medium, high, xhigh or max, as the agent accepts. Default: its own.
         #[arg(long)]
         effort: Option<String>,
+        /// The session manager that opens its tab: herdr, rex, tmux or another session manager plugin on that node,
+        /// by its name in node.yaml. Default: the node's first that can open sessions.
+        #[arg(long)]
+        manager: Option<String>,
         #[command(flatten)]
         notify: NotifyArgs,
         /// Mark it optional: paused when your accounts run low, tier 1 first (`fleetlayer session tier`).
@@ -579,6 +583,10 @@ enum SessionCommand {
         model: Option<String>,
         #[arg(long)]
         effort: Option<String>,
+        /// The session manager that opens its tab: herdr, rex, tmux or another session manager plugin on that node,
+        /// by its name in node.yaml. Default: the node's first that can open sessions.
+        #[arg(long)]
+        manager: Option<String>,
         #[command(flatten)]
         notify: NotifyArgs,
         #[arg(long, env = "FLEETLAYER_WHY")]
@@ -655,6 +663,10 @@ enum SessionCommand {
         /// How hard it thinks from now on: low, medium, high, xhigh or max. Default: its own.
         #[arg(long)]
         effort: Option<String>,
+        /// The session manager that opens its tab (to move a session from one to another, close its old tab first): herdr, rex, tmux or another session manager plugin on that node,
+        /// by its name in node.yaml. Default: the node's first that can open sessions.
+        #[arg(long)]
+        manager: Option<String>,
         #[command(flatten)]
         notify: NotifyArgs,
         /// With a prompt: wait for its reply (up to five minutes, or this many seconds, at most 600) and print its first
@@ -2951,7 +2963,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Session {
             command:
-                SessionCommand::Handoff { from, to, note, note_file, tab, cwd, harness, prompt, model, effort, notify, why },
+                SessionCommand::Handoff {
+                    from,
+                    to,
+                    note,
+                    note_file,
+                    tab,
+                    cwd,
+                    harness,
+                    prompt,
+                    model,
+                    effort,
+                    manager,
+                    notify,
+                    why,
+                },
         } => {
             let note = match note_file.as_deref() {
                 Some("-") => Some(std::io::read_to_string(std::io::stdin())?),
@@ -2960,8 +2986,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let req = json!({
                 "from": from, "to": to, "note": note, "tab": tab, "cwd": cwd.map(|c| absolute(&c, true)),
-                "harness": harness, "prompt": prompt, "model": model, "effort": effort, "notify": notify.value(),
-                "why": why, "caller": caller(),
+                "harness": harness, "prompt": prompt, "model": model, "effort": effort, "manager": manager,
+                "notify": notify.value(), "why": why, "caller": caller(),
             });
             let v: Value =
                 peer.request_within("node/session_handoff", &req, std::time::Duration::from_secs(180)).await?;
@@ -3123,17 +3149,43 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Share { .. }
                 | SessionCommand::Unshare { .. }
                 | SessionCommand::Shares { .. } => unreachable!("handled above"),
-                SessionCommand::Start { tab, cwd, on, harness, prompt, model, effort, notify, tier, wait, why } => {
+                SessionCommand::Start {
+                    tab,
+                    cwd,
+                    on,
+                    harness,
+                    prompt,
+                    model,
+                    effort,
+                    manager,
+                    notify,
+                    tier,
+                    wait,
+                    why,
+                } => {
                     json!({
                         "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
-                        "model": model, "effort": effort, "notify": notify.value(), "tier": tier, "wait": wait, "why": why,
+                        "model": model, "effort": effort, "manager": manager, "notify": notify.value(), "tier": tier,
+                        "wait": wait, "why": why,
                         "caller": caller(),
                     })
                 }
-                SessionCommand::Resume { session_id, on, tab, cwd, prompt, model, effort, notify, wait, why } => {
+                SessionCommand::Resume {
+                    session_id,
+                    on,
+                    tab,
+                    cwd,
+                    prompt,
+                    model,
+                    effort,
+                    manager,
+                    notify,
+                    wait,
+                    why,
+                } => {
                     json!({
                         "resumeTab": session_id.is_none(), "resume": session_id, "tab": tab, "cwd": cwd.map(|c| absolute(&c, on.is_some())), "on": on,
-                        "notify": notify.value(), "wait": wait,
+                        "manager": manager, "notify": notify.value(), "wait": wait,
                         "prompt": prompt, "model": model, "effort": effort, "why": why, "caller": caller(),
                     })
                 }

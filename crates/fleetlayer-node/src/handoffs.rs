@@ -35,6 +35,8 @@ pub struct Ask {
     /// When the caller hears from the new session (default: once it's done).
     pub notify: Option<fleetlayer_protocol::link::Notify>,
     pub why: Option<String>,
+    /// The session manager plugin on `to` that opens the new session's tab. Default: that node's first.
+    pub manager: Option<String>,
 }
 
 /// Hand `ask.from`'s work to a new session on `ask.to`, for `caller`.
@@ -89,6 +91,7 @@ pub async fn send(
         model: ask.model,
         effort: ask.effort,
         notify: ask.notify,
+        manager: ask.manager,
     };
     let req = SessionHandoff {
         id,

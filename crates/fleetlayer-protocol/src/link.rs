@@ -1025,6 +1025,10 @@ pub struct StartSpec {
     /// start's approval is bound to: it changes only what the caller is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Notify>,
+    /// The session manager plugin that opens its tab (`herdr`, `rex`, `tmux`), by its name in the node's node.yaml.
+    /// Default: the node's first session manager that can open sessions. A node older than v0.4.28 ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manager: Option<String>,
 }
 
 /// When a started session's parent is told about it: once when it's done (finished a turn after working, with no

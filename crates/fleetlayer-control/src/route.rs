@@ -293,10 +293,14 @@ fn definitely_not_started(e: &RpcError) -> bool {
 pub fn start_spec(t: &l::SessionStart) -> (String, String) {
     use sha2::Digest;
     let prompt = t.spec.prompt.as_deref().map(|p| (p.len(), hex::encode(sha2::Sha256::digest(p.as_bytes()))));
-    let canonical = serde_json::json!({
+    let mut canonical = serde_json::json!({
         "node": t.node, "tab": t.spec.tab, "cwd": t.spec.cwd, "harness": t.spec.harness, "model": t.spec.model,
         "effort": t.spec.effort, "resume": t.spec.resume, "prompt": prompt.as_ref().map(|(_, h)| h),
     });
+    // Only when given, so a start that names none is bound to the same hash as before managers could be named.
+    if let Some(m) = &t.spec.manager {
+        canonical["manager"] = serde_json::json!(m);
+    }
     let hash = hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()));
     let mut detail = match (&t.spec.tab, &t.spec.resume) {
         (Some(tab), Some(id)) => format!("resume session {id} as {tab} on {}", t.node),
@@ -307,10 +311,11 @@ pub fn start_spec(t: &l::SessionStart) -> (String, String) {
     if let Some(cwd) = &t.spec.cwd {
         detail.push_str(&format!(" in {cwd}"));
     }
-    let how: Vec<String> = [("harness", &t.spec.harness), ("model", &t.spec.model), ("effort", &t.spec.effort)]
-        .iter()
-        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
-        .collect();
+    let how: Vec<String> =
+        [("harness", &t.spec.harness), ("model", &t.spec.model), ("effort", &t.spec.effort), ("in", &t.spec.manager)]
+            .iter()
+            .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
+            .collect();
     if !how.is_empty() {
         detail.push_str(&format!(" ({})", how.join(", ")));
     }
@@ -1507,6 +1512,31 @@ pub async fn deliver_event_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_named_manager_is_part_of_what_a_start_is_bound_to() {
+        let start = |manager: Option<&str>| l::SessionStart {
+            node: "laptop".into(),
+            spec: l::StartSpec {
+                tab: Some("review".into()),
+                resume: Some("s1".into()),
+                manager: manager.map(Into::into),
+                ..Default::default()
+            },
+            caller: "planning".into(),
+            justification: None,
+        };
+        let (plain, detail) = start_spec(&start(None));
+        assert_eq!(detail, "resume session s1 as review on laptop");
+        let (in_rex, detail) = start_spec(&start(Some("rex")));
+        assert_eq!(detail, "resume session s1 as review on laptop (in rex)");
+        assert_ne!(plain, in_rex, "approving it in herdr doesn't approve it in Rex");
+        // A start that names no manager hashes as it did before the field existed.
+        let before = serde_json::json!({"node": "laptop", "tab": "review", "cwd": null, "harness": null,
+            "model": null, "effort": null, "resume": "s1", "prompt": null});
+        use sha2::Digest;
+        assert_eq!(plain, hex::encode(sha2::Sha256::digest(before.to_string().as_bytes())));
+    }
 
     #[test]
     fn stored_sessions_give_running_tabs() {

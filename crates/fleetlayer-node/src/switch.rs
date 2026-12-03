@@ -112,6 +112,8 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
     while node.registry.get(&id).await.is_some_and(|s| s.running()) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    // In the session manager it ran in: the new agent takes over its tab, not a tab in another manager.
+    let manager = old.manager.clone();
     let handoff = crate::handoffs::Ask {
         to: node.name.clone(),
         note: ask.note.clone(),
@@ -119,6 +121,7 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
         model: ask.model.clone(),
         effort: ask.effort.clone(),
         why: ask.why.clone(),
+        manager: manager.clone(),
         ..Default::default()
     };
     match crate::handoffs::send(&node, who.clone(), tab.clone(), cwd.clone(), handoff, None, true).await {
@@ -135,6 +138,7 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
                 model: None,
                 effort: None,
                 notify: None,
+                manager,
             };
             if let Err(e2) = crate::start::open(&node, spec, None, ask.why.clone(), None).await {
                 tracing::error!(session = %who, "the switch failed and the old session couldn't be resumed: {}", e2.message);

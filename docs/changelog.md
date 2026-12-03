@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Choose the session manager a session opens in** (sc-9129). `fleetlayer session start`, `session resume` and
+  `session handoff` take `--manager <plugin>` (and the MCP tools `session_start` and `session_resume` a `manager`), so
+  a machine that runs herdr and Rex opens a session in either; a resume with another manager moves a session from one
+  to the other. Left out, the node's first session manager that can open sessions, as before. A plugin that isn't a
+  session manager that can open is refused, with the ones that can. A named manager is part of what a start's approval
+  is bound to. `fleetlayer session switch` now keeps the session in the manager it ran in.
+
 - **Rex sessions are named by their tabs, as Rex's apps show them.** A Rex session is now a session's workspace, and
   its window the tab: the window's label when it has one, else the title the agent gave its terminal (Claude Code's
   conversation title), else the Rex session's label as before. A session the person opened in Rex no longer shows

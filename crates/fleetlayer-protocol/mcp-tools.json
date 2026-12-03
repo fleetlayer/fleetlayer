@@ -238,6 +238,10 @@
           "description": "How hard it thinks: low, medium, high, xhigh or max, as the agent accepts. Default: its own",
           "type": "string"
         },
+        "manager": {
+          "description": "The session manager that opens its tab: herdr, rex, tmux or another session manager plugin on that node, by its name in node.yaml. Default: the node's first that can open sessions",
+          "type": "string"
+        },
         "harness": {
           "description": "The agent: claude (default) or codex. Its arguments (permission mode...) come from that node's config",
           "type": "string"
@@ -301,6 +305,10 @@
         },
         "effort": {
           "description": "How hard it thinks from now on: low, medium, high, xhigh or max. Default: its own",
+          "type": "string"
+        },
+        "manager": {
+          "description": "The session manager that opens its tab (to move a session from one to another, close its old tab first): herdr, rex, tmux or another session manager plugin on that node, by its name in node.yaml. Default: the node's first that can open sessions",
           "type": "string"
         },
         "model": {

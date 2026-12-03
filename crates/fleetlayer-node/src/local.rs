@@ -9,10 +9,10 @@
 //! - `node/transcript_search` `{text, limit?, perSession?, on?, all?, caller?}` → `TranscriptHits`: every transcript
 //!   here, or on `on` through the control plane, searched for `text`; with `all`, every node's at once through the
 //!   control plane, as one search (`{hits: [{node, …}], missing, partial?, indexing?}`).
-//! - `node/session_handoff` `{from?, to, note?, tab?, cwd?, harness?, prompt?, model?, effort?, why?, caller?}` →
+//! - `node/session_handoff` `{from?, to, note?, tab?, cwd?, harness?, prompt?, model?, effort?, manager?, why?, caller?}` →
 //!   `HandoffStarted`: a new session on `to` takes over `from`'s work (the caller when absent), through the control
 //!   plane, which keeps the note; `node/handoff_get` `{id, why?, caller?}` → `Handoff`: one, with its note.
-//! - `node/session_open` `{tab?, cwd?, harness?, prompt?, resume?, model?, effort?, on?, why?, caller?}` → `SessionStarted`: start or
+//! - `node/session_open` `{tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, on?, why?, caller?}` → `SessionStarted`: start or
 //!   resume a session here or on node `on` (`crate::start`).
 //! - `node/session_close` `{to, why?, caller?}`, `node/session_answer` `{to, prompt, answers, why?, caller?}` and
 //!   `node/session_command` `{to, command, why?, caller?}` → `SessionActed`: close a session, answer the prompt it's
