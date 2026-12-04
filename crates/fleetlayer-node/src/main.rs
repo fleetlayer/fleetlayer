@@ -327,6 +327,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
+    // Before any tool connection: bridge markers older than this are a previous run's (`tools::sweep_markers`).
+    tools::note_start();
     let mut names = std::collections::HashSet::new();
     for p in &cfg.plugins {
         anyhow::ensure!(names.insert(p.name.clone()), "two plugins are called {} in node.yaml", p.name);

@@ -1587,11 +1587,13 @@ async fn mcp_pipe<R, W, S>(
                 "the cleanup after the session didn't finish: it may have left something open");
         }
     }
+    // A node stopping leaves the bridge's files to the hold, which knows whether the keeper keeps the server.
+    let handed_over = stopped && park.is_some();
     if let Some(done) = park {
         let _ = done.send(if parking {
             Parting::Park(Resumed { used: true, seq, focus: kept_focus, bridged: kept_bridged })
         } else {
-            Parting::End
+            Parting::End(kept_bridged.filter(|_| handed_over))
         });
     }
     drop(conn);
@@ -1601,7 +1603,7 @@ async fn mcp_pipe<R, W, S>(
     let _ = tokio::time::timeout(DRAIN, down).await;
     // After the server's last output: a first result that arrives while the connection ends is still judged by it.
     // A kept server's bridge goes on: its hold removes these when it ends.
-    if !parking {
+    if !parking && !handed_over {
         if let Some(ready) = &ready {
             let _ = std::fs::remove_file(ready);
         }
@@ -1671,8 +1673,10 @@ async fn cleanup<W: AsyncWrite + Unpin>(
 enum Parting {
     /// Keep the server for the caller to come back.
     Park(Resumed),
-    /// Stop it.
-    End,
+    /// Stop it. With the bridge's files when the node is stopping: the hold removes them as it stops the server, and
+    /// leaves them when the keeper keeps the server through the restart, since its bridge writes `.ready` only once,
+    /// when it connects (sc-9157).
+    End(Option<Bridged>),
 }
 
 /// What a connection that takes a kept server over carries on with.
@@ -1844,6 +1848,10 @@ async fn run_hold<R, W>(
         let _ = proc_in.flush().await;
         let resumed = match tokio::time::timeout(Duration::from_secs(60), done).await {
             Ok(Ok(Parting::Park(r))) => r,
+            Ok(Ok(Parting::End(Some(b)))) => {
+                bridged = Some(b);
+                break;
+            }
             _ => break,
         };
         bridged = resumed.bridged.clone();
@@ -1931,11 +1939,12 @@ async fn run_hold<R, W>(
     if left_to_keeper(&node, &kept) {
         return;
     }
+    let _ = proc_in.shutdown().await;
+    // After the server's input closes: a connection ending as the node stops is still judging its last results.
     if let Some(b) = bridged {
         let _ = std::fs::remove_file(&b.ready);
         let _ = std::fs::remove_file(&b.notes);
     }
-    let _ = proc_in.shutdown().await;
     // A server the keeper runs that this node took over at its start isn't behind `lazy`: stopped here.
     let id = kept.and_then(|k| *k.lock().unwrap_or_else(|e| e.into_inner()));
     if let Some(id) = id
@@ -1950,7 +1959,10 @@ async fn run_hold<R, W>(
 /// over, tabs and all, and nobody coming back in time cleans up after it and stops it, as before. A server for a tool
 /// this node no longer shares that way, or for a caller it no longer allows, is stopped.
 pub async fn adopt(node: Arc<Node>) {
+    let dir = node.home.join(".local/state/fleetlayer/tools");
     if !crate::keeper::wanted() {
+        // Nothing outlives a restart without the keeper: every older bridge marker is left over.
+        sweep_markers(&dir, &std::collections::HashSet::new());
         return;
     }
     // Its service may have been set up a moment ago, or the machine just booted: give it a few seconds to listen.
@@ -1964,6 +1976,16 @@ pub async fn adopt(node: Arc<Node>) {
             return;
         }
     };
+    // The bridges of the servers the keeper still runs go on; any other bridge marker from before this run is left over.
+    let live: std::collections::HashSet<String> = held
+        .iter()
+        .filter_map(|h| {
+            let tool = h.tool.as_str();
+            h.meta["focusKey"].as_str().map(|k| Focus::bridged(&node, tool, k.to_string()).ready)
+        })
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().trim_end_matches(".ready").to_string()))
+        .collect();
+    sweep_markers(&dir, &live);
     for h in held.into_iter().filter(|h| !h.attached) {
         let tool = node.tools.iter().find(|t| t.name == h.tool && t.reattach_secs > 0 && t.url.is_none()).cloned();
         let Some(tool) = tool.filter(|t| allowed(t, &h.caller)) else {
@@ -1991,6 +2013,43 @@ pub async fn adopt(node: Arc<Node>) {
         drop((r, w));
         let _ = park.done.send(Parting::Park(Resumed { used: true, seq: 0, focus: None, bridged }));
         tracing::info!(tool = %tool.name, caller = %h.caller, pid = h.pid, "took back a server the keeper kept through the restart");
+    }
+}
+
+/// When this node started, if it has: a bridge marker older than that belongs to a previous run.
+static STARTED: std::sync::OnceLock<std::time::SystemTime> = std::sync::OnceLock::new();
+
+/// Record the node's start, before it takes any tool connection.
+pub fn note_start() {
+    let _ = STARTED.set(std::time::SystemTime::now());
+}
+
+/// Remove the bridge markers (`<tool>.bridge-<id>.ready` and `.events`) a previous run of the node left behind: those
+/// written before this run started whose bridge isn't one the keeper still runs (`live`, by `<tool>.bridge-<id>`).
+/// A marker this run's connections wrote is newer than its start, so it's never touched. Without a recorded start
+/// (in tests that don't call `note_start`) nothing is removed.
+fn sweep_markers(dir: &std::path::Path, live: &std::collections::HashSet<String>) {
+    if let Some(started) = STARTED.get() {
+        sweep_markers_before(dir, live, *started);
+    }
+}
+
+fn sweep_markers_before(dir: &std::path::Path, live: &std::collections::HashSet<String>, started: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut removed = 0u32;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(stem) = name.strip_suffix(".ready").or_else(|| name.strip_suffix(".events")) else { continue };
+        if !stem.contains(".bridge-") || live.contains(stem) {
+            continue;
+        }
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < started);
+        if old && std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        tracing::info!(removed, "removed bridge markers a previous run left behind");
     }
 }
 
@@ -2914,6 +2973,160 @@ mod liveness_tests {
         assert!(crate::keeper::list(&home).await.unwrap().is_empty(), "stopped in the keeper");
         assert_eq!(std::fs::read_to_string(&log).unwrap().matches("fleetlayer-close-").count(), 1, "cleaned up");
         keeper.abort();
+    }
+
+    /// A browser server the keeper runs, in use when the node stops (a deploy): its bridge's `.ready` marker stays
+    /// with it, so after the next node takes it back, the caller's next result is judged as through the bridge (it
+    /// was). 4 Dec 2026: the stopping connection removed the marker, and the next result raised a false "reached the
+    /// browser without Fleetlayer's bridge" (sc-9157). A connection that really went around the bridge is still a
+    /// problem: `a_connection_that_went_around_the_bridge_is_a_health_problem_until_one_goes_through`.
+    #[tokio::test]
+    async fn a_server_kept_through_a_node_stop_keeps_its_bridge_marker() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let h = home.clone();
+        let keeper = tokio::spawn(async move { crate::keeper::run(&h).await });
+        for _ in 0..100 {
+            if crate::keeper::hello(&home).await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let log = home.join("server.log");
+        std::fs::write(&log, "").unwrap();
+        let caller = "ci@agents".to_string();
+        let req = crate::keeper::SpawnRequest {
+            tool: "browser".into(),
+            caller: caller.clone(),
+            command: "sh".into(),
+            args: vec!["-c".into(), FAKE_SERVER.into()],
+            env: HashMap::from([
+                ("LOG".to_string(), log.display().to_string()),
+                ("FOCUS".to_string(), "focused".to_string()),
+            ]),
+            cwd: home.clone(),
+            keep_secs: 60,
+            meta: serde_json::json!({"focusKey": "k-1"}),
+        };
+        let config: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "browser", "command": "sh", "reattach_secs": 2, "allow": ["*@agents"],
+        }))
+        .unwrap();
+        let send = |line: &str| Message::Binary(format!("{line}\n").into_bytes().into());
+        async fn reply(c: &mut WebSocketStream<tokio::io::DuplexStream>) -> Value {
+            loop {
+                let m = tokio::time::timeout(Duration::from_secs(10), c.next()).await.unwrap().unwrap().unwrap();
+                if let Message::Binary(b) = m
+                    && !b.is_empty()
+                {
+                    return serde_json::from_slice(&b).unwrap();
+                }
+            }
+        }
+        async fn caller_side() -> (WebSocketStream<tokio::io::DuplexStream>, WebSocketStream<tokio::io::DuplexStream>) {
+            let (near, far) = duplex(1 << 16);
+            let ws = WebSocketStream::from_raw_socket(near, Role::Server, None).await;
+            (ws, WebSocketStream::from_raw_socket(far, Role::Client, None).await)
+        }
+
+        // The first node: a connection through the bridge (its `.ready` written), in use when the node stops.
+        let first = Node::for_test_tools(&home, vec![], vec![config.clone()]);
+        let bridged = Focus::bridged(&first, "browser", "k-1".into());
+        std::fs::create_dir_all(bridged.ready.parent().unwrap()).unwrap();
+        std::fs::write(&bridged.ready, "").unwrap();
+        let p = crate::keeper::spawn_server(&home, &req).await.unwrap();
+        let kept_by: KeptBy = Arc::new(std::sync::Mutex::new(Some(p.id)));
+        let (r, w, park) = hold(first.clone(), config.clone(), caller.clone(), p.out, p.input, Some(kept_by), None);
+        let (ws, mut client) = caller_side().await;
+        let conn = first.tool_connections.open("browser", &caller);
+        let pipe = tokio::spawn(mcp_pipe(
+            r,
+            w,
+            ws,
+            config.clone(),
+            first.clone(),
+            caller.clone(),
+            "s".repeat(8),
+            conn,
+            Some(bridged.clone()),
+            Some(park),
+        ));
+        client.send(send(NAVIGATE)).await.unwrap();
+        assert_eq!(reply(&mut client).await["id"], 2);
+        assert!(first.tool_connections.problems(Duration::from_secs(3600)).is_empty(), "through the bridge");
+        assert_eq!(first.tool_connections.close_all(Duration::from_secs(10)).await, 0);
+        tokio::time::timeout(Duration::from_secs(20), pipe).await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(bridged.ready.exists(), "the kept server's bridge marker stays for the next node");
+        assert_eq!(crate::keeper::list(&home).await.unwrap().len(), 1, "the keeper keeps the server");
+
+        // The next node takes it back, and the caller's next result is judged through the bridge.
+        for _ in 0..100 {
+            if crate::keeper::list(&home).await.unwrap().iter().all(|h| !h.attached) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let next = Node::for_test_tools(&home, vec![], vec![config.clone()]);
+        adopt(next.clone()).await;
+        let mut kept = None;
+        for _ in 0..100 {
+            kept = next.tool_connections.take_parked("browser", &caller);
+            if kept.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let kept = kept.expect("taken back for the same caller");
+        let (side_pipe, side) = duplex(1 << 16);
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        kept.attach.send(Attach { side, done: done_rx }).await.unwrap();
+        let (r, w) = tokio::io::split(side_pipe);
+        let (ws, mut client) = caller_side().await;
+        let conn = next.tool_connections.open("browser", &caller);
+        let park = Park { done: done_tx, resumed: Some(kept.resumed) };
+        let pipe = tokio::spawn(mcp_pipe(
+            r,
+            w,
+            ws,
+            config.clone(),
+            next.clone(),
+            caller.clone(),
+            "u".repeat(8),
+            conn,
+            None,
+            Some(park),
+        ));
+        client.send(send(NAVIGATE)).await.unwrap();
+        assert_eq!(reply(&mut client).await["id"], 2);
+        let problems = next.tool_connections.problems(Duration::from_secs(3600));
+        assert!(problems.is_empty(), "judged through the bridge: {problems:?}");
+        client.send(Message::Binary(Vec::new().into())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(20), pipe).await.unwrap().unwrap();
+        keeper.abort();
+    }
+
+    /// The bridge markers a previous run left behind go; those of a server the keeper still runs, and any this run
+    /// wrote, stay (sc-9157).
+    #[test]
+    fn a_previous_runs_bridge_markers_are_swept_and_live_ones_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for f in ["browser.bridge-aaaa.ready", "browser.bridge-aaaa.events", "browser.bridge-bbbb.ready", "browser.mcp-cache.json", "browser.bridge.log"] {
+            std::fs::write(d.join(f), "").unwrap();
+        }
+        let started = std::time::SystemTime::now() + Duration::from_secs(60);
+        let live = std::collections::HashSet::from(["browser.bridge-bbbb".to_string()]);
+        sweep_markers_before(d, &live, started);
+        let mut left: Vec<String> =
+            std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["browser.bridge-bbbb.ready", "browser.bridge.log", "browser.mcp-cache.json"]);
+        // Written since this run started: never touched.
+        std::fs::write(d.join("browser.bridge-cccc.ready"), "").unwrap();
+        sweep_markers_before(d, &live, std::time::SystemTime::now() - Duration::from_secs(60));
+        assert!(d.join("browser.bridge-cccc.ready").exists());
     }
 
     const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#;
