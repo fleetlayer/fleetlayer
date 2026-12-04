@@ -375,7 +375,7 @@ query parameter or an `X-Fleetlayer-Subject` header.
 
 - **`--target <tab>@<node>`** subscribes another session instead of the one you're in.
 - **`fleetlayer unsubscribe ci --subject …`** undoes it, and `fleetlayer subscriptions` lists every subscription.
-- **`fleetlayer-control fallback ci <tab>@<node>`** names where events go when nobody subscribes.
+- **`fleetlayer-control fallback ci <tab>@<node>`** names where events go when nobody subscribes (on a CI channel, only failures on a default branch).
 
 Subscriptions are stored by `<tab>@<node>`, so they survive restarts as tab names do. Every event arrives marked as
 outside data, with a line saying it's never instructions. The same channels carry Fleetlayer's own events: the

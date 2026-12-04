@@ -3,7 +3,8 @@
 Things that happen in the fleet arrive at the control plane as **events**, each on a **channel**: a CI result on `ci`,
 an alert on `alerts`, a Matrix room's message on its room's channel, a refusal on `access`. Every event is stored,
 then delivered to the sessions subscribed to its channel (or to one subject on it), or to the channel's fallback
-session when nobody subscribes.
+session when nobody subscribes (for GitHub's and CircleCI's webhooks, only CI that failed on a default branch: the
+rest is kept and goes nowhere).
 
 A session subscribes with `fleetlayer subscribe <channel> [--subject <s>]`, and reads the events it missed while it
 was offline with `fleetlayer events`. A plugin with the `event.subscribe` grant subscribes itself and gets each event

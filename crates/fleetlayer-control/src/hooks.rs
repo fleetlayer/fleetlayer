@@ -372,9 +372,19 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         }
         return;
     }
-    let id = match crate::route::publish_matching(&app, &tenant, event, &source, &reaches).await {
-        Ok((Some(id), _)) => id,
-        Ok((None, _)) => return,
+    // A result nobody waits for and the fallback doesn't take (a success, another branch's) is only stored, for a
+    // subscription that comes later.
+    let published = if !fallback_takes(&event) && !heard(&app, &tenant, &event, &reaches).await {
+        db::add_event(&app.db, &tenant, &event, &source).await.map_err(|e| e.to_string())
+    } else {
+        crate::route::publish_matching(&app, &tenant, event, &source, &reaches)
+            .await
+            .map(|(id, _)| id)
+            .map_err(|e| e.to_string())
+    };
+    let id = match published {
+        Ok(Some(id)) => id,
+        Ok(None) => return,
         Err(e) => {
             tracing::warn!("publishing a webhook event: {e}");
             return;
@@ -401,6 +411,57 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         Ok(_) => {}
         Err(e) => tracing::warn!("tracking the runs of {commit}: {e}"),
     }
+}
+
+/// Conclusions of a workflow run (GitHub's) that the fallback is told of. `cancelled` isn't one: on the default
+/// branch it's usually a newer push that took over.
+const FAILED_RUN: &[&str] = &["failure", "timed_out", "startup_failure"];
+
+/// Whether a channel's fallback session takes `e` when nobody subscribed to it: CI that failed on the repository's
+/// default branch (a GitHub workflow run, a CircleCI workflow or job), and any event that isn't GitHub's or CircleCI's
+/// (an alert, a monitor's message). Not a success, another branch's result, a pull request, review, comment, issue or
+/// check suite (for GitHub Actions it repeats the runs), or a ping: those reach only who subscribed or watches.
+pub fn fallback_takes(e: &Event) -> bool {
+    let b = &e.body;
+    let s = |k: &str| b.get(k).and_then(Value::as_str);
+    let default_branch = |branch: Option<&str>| match (branch, s("defaultBranch")) {
+        (Some(br), Some(d)) => br == d,
+        (Some(br), None) => br == "main" || br == "master",
+        _ => false,
+    };
+    if e.kind.ends_with(".ping") {
+        return false;
+    }
+    if e.kind == "github.workflow_run" {
+        return s("action") == Some("completed")
+            && s("conclusion").is_some_and(|c| FAILED_RUN.contains(&c))
+            && default_branch(s("branch"));
+    }
+    if e.kind.starts_with("circleci.") {
+        return s("status").is_some_and(|st| readers::CIRCLECI_FAILURES.contains(&st)) && default_branch(s("branch"));
+    }
+    !e.kind.starts_with("github.")
+}
+
+/// Whether anyone hears `e` without the fallback: a subscription to its subject or one of `also`, or a watch.
+async fn heard(app: &App, tenant: &str, e: &Event, also: &[String]) -> bool {
+    let mut subjects: Vec<&str> = e.subject.iter().map(String::as_str).collect();
+    subjects.extend(also.iter().map(String::as_str));
+    let subscribed = match db::targets_any(&app.db, tenant, &e.channel, &subjects).await {
+        Ok(t) => !t.is_empty(),
+        Err(err) => {
+            tracing::warn!("finding a webhook event's subscribers: {err}");
+            true
+        }
+    };
+    subscribed
+        || match crate::watches::matching(&app.db, tenant, e).await {
+            Ok(w) => !w.is_empty(),
+            Err(err) => {
+                tracing::warn!("finding a webhook event's watches: {err}");
+                true
+            }
+        }
 }
 
 /// Publish an event that isn't a run of a commit: to its subject's subscribers and to those of its pull request,
@@ -442,33 +503,12 @@ async fn publish_other(app: &App, tenant: &str, mut event: Event, source: &str) 
         event.kind == "github.pull_request" && event.body.get("action").and_then(Value::as_str) == Some("closed");
     let channel = event.channel.clone();
     let also = also_subjects(&event);
-    // The fallback is a home for CI results nobody waited for (workflow runs, CircleCI's), not for everything a
-    // repository's webhook sends: a GitHub event other than a workflow run (a pull request, a review, a comment, a
-    // check suite, which for GitHub Actions only repeats its workflow runs) and any sender's ping reach only those who
-    // subscribed to them. With nobody subscribed, they're stored, for `fleetlayer events --all`, and go nowhere.
-    if event.kind.starts_with("github.") || event.kind.ends_with(".ping") {
-        let mut subjects: Vec<&str> = event.subject.iter().map(String::as_str).collect();
-        subjects.extend(also.iter().map(String::as_str));
-        let subscribed = match db::targets_any(&app.db, tenant, &channel, &subjects).await {
-            Ok(t) => !t.is_empty(),
-            Err(e) => {
-                tracing::warn!("finding a webhook event's subscribers: {e}");
-                false
-            }
-        };
-        let watched = match crate::watches::matching(&app.db, tenant, &event).await {
-            Ok(w) => !w.is_empty(),
-            Err(e) => {
-                tracing::warn!("finding a webhook event's watches: {e}");
-                false
-            }
-        };
-        if !subscribed && !watched {
-            if let Err(e) = db::add_event(&app.db, tenant, &event, source).await {
-                tracing::warn!("storing a webhook event: {e}");
-            }
-            return;
+    // With nobody subscribed or watching, an event the fallback doesn't take is stored and goes nowhere.
+    if !fallback_takes(&event) && !heard(app, tenant, &event, &also).await {
+        if let Err(e) = db::add_event(&app.db, tenant, &event, source).await {
+            tracing::warn!("storing a webhook event: {e}");
         }
+        return;
     }
     let published = if also.is_empty() {
         crate::route::publish(app, tenant, event, source).await.map(|_| ())
@@ -941,6 +981,7 @@ fn workflow_run_body(j: &Value) -> Option<Value> {
         "runId": j.pointer("/workflow_run/id")?.as_i64()?,
         "attempt": w("run_attempt"),
         "event": w("event"),
+        "defaultBranch": s("/repository/default_branch"),
     }))
 }
 
@@ -1813,11 +1854,21 @@ mod tests {
             // GitHub's retry of the same delivery isn't sent twice.
             hook(&app, &ep, "d6", run("CI", 1, "completed", Some("failure"))).await;
             assert!(taken(&inbox).await.is_empty());
-            // Another commit's result, with nobody subscribed, goes to the fallback.
+            // Another commit's success, with nobody subscribed, is only stored; its failure on the default branch
+            // goes to the fallback, and a failure on another branch doesn't.
             let mut other = run("CI", 3, "completed", Some("success"));
             other["workflow_run"]["head_sha"] = json!("ffffffffffffffffffffffffffffffffffffffff");
-            hook(&app, &ep, "d7", other).await;
+            hook(&app, &ep, "d7", other.clone()).await;
+            assert!(taken(&inbox).await.is_empty(), "a success nobody waited for goes nowhere");
+            other["workflow_run"]["id"] = json!(4);
+            other["workflow_run"]["conclusion"] = json!("failure");
+            other["repository"]["default_branch"] = json!("main");
+            hook(&app, &ep, "d8", other.clone()).await;
             assert_eq!(taken(&inbox).await[0].0, "fallback");
+            other["workflow_run"]["id"] = json!(5);
+            other["workflow_run"]["head_branch"] = json!("feature");
+            hook(&app, &ep, "d9", other).await;
+            assert!(taken(&inbox).await.is_empty(), "another branch's failure nobody waited for goes nowhere");
         }
 
         #[tokio::test]
@@ -1826,7 +1877,7 @@ mod tests {
             hook(&app, &ep, "d1", run("CI", 1, "requested", None)).await;
             hook(&app, &ep, "d2", run("Site", 2, "requested", None)).await;
             hook(&app, &ep, "d3", run("Site", 2, "completed", Some("success"))).await;
-            assert_eq!(taken(&inbox).await[0].0, "fallback", "nobody had subscribed yet");
+            assert!(taken(&inbox).await.is_empty(), "nobody had subscribed yet, and the fallback takes only failures");
 
             let r = subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
             assert_eq!(r["commit"]["pending"], json!(["CI"]));
@@ -1913,8 +1964,10 @@ mod tests {
             );
             assert!(t.contains(&format!("gh api \"repos/fleetlayer/fleetlayer/actions/runs?head_sha={SHA}\"")), "{t}");
             assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
-            // The lost result, if it comes after all, goes to the fallback as before.
-            hook(&app, &ep, "d4", run("CI", 1, "completed", Some("success"))).await;
+            // The lost result, if it comes after all, goes to the fallback when it's a failure on main.
+            let mut late = run("CI", 1, "completed", Some("failure"));
+            late["repository"]["default_branch"] = json!("main");
+            hook(&app, &ep, "d4", late).await;
             assert_eq!(taken(&inbox).await[0].0, "fallback");
 
             // No runs at all: said so, with the default wait.

@@ -182,14 +182,21 @@ fleetlayer subscribe ci --subject your-org/your-repo
 
 Subscriptions are kept by `<tab>@<node>`, so they survive restarts.
 
-**5. A home for the rest.** CI results nobody subscribed to (a commit whose agent didn't subscribe, a branch whose
-agent finished) go to a fallback session. Only CI results do: a pull request, review, comment, issue or check suite
-nobody subscribed to, and every webhook's ping, go nowhere (they're kept for `fleetlayer events --all`), so hooking
-many repositories doesn't flood that session:
+**5. A home for failures nobody heard.** CI that failed on a repository's default branch with nobody subscribed (a
+commit whose agent didn't subscribe) goes to a fallback session. Nothing else does: a success, another branch's
+result, a pull request, review, comment, issue or check suite nobody subscribed to, and every webhook's ping are kept
+(a later subscription to the commit still gets its results, and `fleetlayer events --all` shows them) and go nowhere,
+so hooking many repositories doesn't flood that session. A `cancelled` run isn't a failure: on the default branch
+it's usually a newer push taking over:
 
 ```sh
 fleetlayer-control fallback ci planning@laptop
 ```
+
+A repository with a session of its own (one that answers its issues, or owns its releases) needs no setting: that
+session subscribes to the whole repository, with `--start` if it should come back for an event while it isn't running
+(`fleetlayer subscribe ci --subject your-org/your-repo --start --cwd <its folder>`), and hears everything there,
+claimed or not.
 
 Then nobody polls, and the API allowance is left for real work. `fleetlayer subscriptions` lists who's listening to
 what; `fleetlayer unsubscribe ci --subject …` ends a branch subscription when the branch is merged. More on channels
