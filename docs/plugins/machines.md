@@ -7,7 +7,8 @@ the agent that asked. When the work is done the machine pauses: it's snapshotted
 machine costs only its snapshot. Resuming it brings the same node back, with its files where they were.
 
 Hetzner Cloud is the first provider, on your own account and token. A `local` provider (folders on the provisioner's
-machine) is there for trying it out and for tests.
+machine) is there for trying it out and for tests. Resuming on Hetzner hasn't been tried on a real server yet: run
+`fleetlayer-machines smoke` (below) on your account before you rely on it.
 
 It's for what one agent or a few need now: a bigger build box for an hour, a machine per batch of agents during the
 day, a clean box for something you don't want on your own servers. It isn't a cluster manager: no autoscaling groups,
@@ -193,7 +194,14 @@ other spending.
   machine uses are listed. `fleetlayer-machines cleanup` removes those (snapshots only when you name them with
   `--snapshot <id>`).
 
-Admin commands on the provisioner's machine: `fleetlayer-machines list|show|pause|destroy|reconcile|cleanup|status|check`.
+Admin commands on the provisioner's machine: `fleetlayer-machines list|show|pause|destroy|reconcile|cleanup|status|check|smoke`.
+
+**A smoke run** tries the provider for real, with no control plane or node: `fleetlayer-machines smoke --token-file
+~/.config/fleetlayer/hetzner-token --sizes 5,20,60`. For each size it makes a server as a create does, fills that many
+GB of its disk, snapshots it and deletes it, then makes it again from the snapshot as a resume does and checks over SSH,
+with the host key pinned before the pause, that the box and its data came back. It prints how long each step took (a
+guide for `drain_timeout` and lifetimes) and deletes everything it made, which costs a few cents. `--type` (default
+`cx33`, which has room for 60 GB) and `--location` (default `fsn1`) pick the server.
 
 ## Not built yet
 

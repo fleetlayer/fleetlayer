@@ -47,6 +47,8 @@ impl std::fmt::Display for ProviderError {
     }
 }
 
+impl std::error::Error for ProviderError {}
+
 pub type Result<T> = std::result::Result<T, ProviderError>;
 
 /// What a server type costs and where it can be ordered now.

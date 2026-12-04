@@ -82,7 +82,8 @@ subscribers. The control plane's health shows a problem when two commits of a re
   to sessions again. A failed machine is put right after an hour (a pause tried again, a resume back to paused, a
   create destroyed), never losing a disk in use. Lifetimes with an hour's warning, a monthly spending limit (refuse or
   pause), spend readings, events on `machines`, a reconcile every five minutes, and a `local` provider for trying it
-  out. Docs: plugins/machines.
+  out. `fleetlayer-machines smoke` tries a real create, pause and resume on your account and times each step.
+  Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you
   might notice:

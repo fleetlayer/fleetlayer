@@ -21,6 +21,7 @@ mod local;
 mod provider;
 mod serve;
 mod settings;
+mod smoke;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -98,6 +99,23 @@ enum Command {
     Status,
     /// Read a settings file (default ~/.config/fleetlayer/machines.yaml) and print its profiles.
     Check { file: Option<PathBuf> },
+    /// One real round trip at the provider, with no control plane or node: for each size, a server made as a create
+    /// makes it, its disk filled, snapshotted and deleted, then made again from the snapshot and checked over SSH
+    /// against the host key pinned before (a resume). Prints each step's time; deletes everything it made.
+    Smoke {
+        /// The provider's API token, in a file only this user can read.
+        #[arg(long)]
+        token_file: PathBuf,
+        #[arg(long = "type", default_value = "cx33")]
+        server_type: String,
+        #[arg(long, default_value = "fsn1")]
+        location: String,
+        #[arg(long, default_value = "debian-13")]
+        image: String,
+        /// GB of random data to write before each snapshot, one round per size.
+        #[arg(long, value_delimiter = ',', default_value = "5,20,60")]
+        sizes: Vec<u64>,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -413,6 +431,10 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Check { file }) => check(&file.unwrap_or_else(|| default_settings(&home)), &home),
+        Some(Command::Smoke { token_file, server_type, location, image, sizes }) => {
+            let token_file = expand(&home, token_file);
+            smoke::run(smoke::Options { token_file, server_type, location, image, sizes_gb: sizes }).await
+        }
     }
 }
 
