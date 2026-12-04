@@ -337,6 +337,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/people/{action}", post(people_change))
         .fallback(not_found)
         .layer(axum::middleware::map_response(security_headers))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app)
 }
 
@@ -345,17 +346,22 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
     Ok(())
 }
 
+/// Scripts and styles from the dashboard itself, plus the inline styles of Fleetlayer's shared pages (the first
+/// paint's background, the sign-in hop), allowed by their hashes.
+static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; \
+        connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        *fleetlayer_web::STYLE_SRC
+    )
+});
+
 async fn security_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
     let set = |h: &mut HeaderMap, k: &'static str, v: &'static str| {
         h.insert(header::HeaderName::from_static(k), HeaderValue::from_static(v));
     };
-    set(
-        h,
-        "content-security-policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; \
-        connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-    );
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&CSP).expect("a header value"));
     set(h, "x-frame-options", "DENY");
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-content-type-options", "nosniff");
@@ -533,9 +539,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
         r#"<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
+{head}
 <meta name="robots" content="noindex">
 <title>{title} · Fleetlayer</title>
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
@@ -555,6 +559,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 </html>"#,
         esc(refresh),
         menu = crate::icons::icon("menu-2"),
+        head = fleetlayer_web::HEAD,
     )
 }
 
@@ -564,8 +569,9 @@ fn simple(status: StatusCode, title: &str, body: &str) -> Response {
     (
         status,
         Html(format!(
-            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><meta name="robots" content="noindex"><title>{t} · Fleetlayer</title><link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/_/assets/dashboard.css"></head><body class="login-body"><main class="login"><div class="login-brand"><img src="/_/assets/mark.svg" alt="" width="32" height="32"><h1>Fleetlayer</h1></div><div class="login-card">{heading}{body}</div></main></body></html>"#,
-            t = esc(title)
+            r#"<!doctype html><html lang="en"><head>{head}<meta name="robots" content="noindex"><title>{t} · Fleetlayer</title><link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/_/assets/dashboard.css"></head><body class="login-body"><main class="login"><div class="login-brand"><img src="/_/assets/mark.svg" alt="" width="32" height="32"><h1>Fleetlayer</h1></div><div class="login-card">{heading}{body}</div></main></body></html>"#,
+            t = esc(title),
+            head = fleetlayer_web::HEAD,
         )),
     )
         .into_response()
@@ -1483,8 +1489,12 @@ async fn confirm(
     // Arriving from the sign-in service is a cross-site navigation, which doesn't carry the SameSite=Strict session
     // cookie: go round once through a page here, so the browser sends it.
     if auth::session_id(&headers).is_none() && !q.contains_key("again") {
-        return Html(fleetlayer_oidc::continue_page(&format!("{here}?again=1"), "Fleetlayer", "Continue"))
-            .into_response();
+        return Html(fleetlayer_web::continue_page(
+            &format!("{here}?again=1"),
+            fleetlayer_web::Hop::Continue,
+            "Fleetlayer",
+        ))
+        .into_response();
     }
     let v = match viewer(&app, &headers, &here).await {
         Ok(v) => v,
@@ -1694,7 +1704,7 @@ async fn auth_callback(State(app): St, headers: HeaderMap, Query(q): Query<Callb
             tracing::info!(who = %person.sub, handle = ?person.handle, "signed in to the dashboard");
             let sid = app.auth.start_at(Some(person), auth_time).await;
             // A page, not a redirect: the SameSite=Strict cookie isn't sent on the issuer's cross-site redirect.
-            let body = fleetlayer_oidc::continue_page(&next, "Signed in · Fleetlayer", "Continue");
+            let body = fleetlayer_web::continue_page(&next, fleetlayer_web::Hop::SignIn, "Fleetlayer");
             let mut res = Html(body).into_response();
             let h = res.headers_mut();
             h.append(header::SET_COOKIE, auth::cookie(&sid, secure).parse().expect("a cookie"));
@@ -1777,7 +1787,7 @@ async fn logout(State(app): St, headers: HeaderMap, Form(f): Form<CsrfForm>) -> 
         && let Some(oidc) = &app.auth.oidc
         && let Some(url) = oidc.logout_url().await
     {
-        let body = fleetlayer_oidc::continue_page(&url, "Signing out · Fleetlayer", "Continue signing out");
+        let body = fleetlayer_web::continue_page(&url, fleetlayer_web::Hop::SignOut, "Fleetlayer");
         return (clear, Html(body)).into_response();
     }
     (StatusCode::SEE_OTHER, clear, [(header::LOCATION, "/_/signed-out")]).into_response()
@@ -1814,6 +1824,38 @@ mod tests {
         let (status, headers) = (r.status(), r.headers().clone());
         let b = axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap();
         (status, headers, String::from_utf8_lossy(&b).into())
+    }
+
+    /// Nothing a browser lands on paints unstyled or white in dark mode (sc-9172): the app's shell, the sign-in page,
+    /// a 404, the sign-in hop, and axum's own plain-text rejections, which become styled pages for a browser.
+    #[tokio::test]
+    async fn every_page_a_browser_lands_on_is_styled() {
+        let css = Some("/_/assets/dashboard.css");
+        for (app, path) in [(demo(), "/"), (demo(), "/sessions"), (demo(), "/nope"), (keyed(), "/_/login")] {
+            let (_, h, b) = get(&app, path, None).await;
+            fleetlayer_web::check_page(&b, css).unwrap_or_else(|e| panic!("{path}: {e}\n{b}"));
+            let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+            assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{csp}");
+        }
+        // The hop back from the sign-in service: inline styles, allowed by their hashes.
+        let (_, h, b) = get(&keyed(), "/_/approvals/a1/confirm", None).await;
+        assert!(b.contains("One moment…"), "{b}");
+        fleetlayer_web::check_page(&b, None).unwrap();
+        assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains(fleetlayer_web::STYLE_SRC.as_str()));
+        // A GET of a form's address: axum's empty 405, as a page for a browser, as it was for a script.
+        let nav = |path: &str| {
+            Request::get(path)
+                .header("sec-fetch-mode", "navigate")
+                .header("accept", "text/html")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let r = router(demo()).oneshot(nav("/_/links")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let b = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        fleetlayer_web::check_page(&b, None).unwrap();
+        let (status, _, b) = get(&demo(), "/_/links", None).await;
+        assert_eq!((status, b.as_str()), (StatusCode::METHOD_NOT_ALLOWED, ""));
     }
 
     /// A session's page reads its conversation and handoffs as the person signed in, shows a refusal as the control

@@ -500,6 +500,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/upstream/{name}/callback", get(crate::upstream::callback))
         .route("/", get(home))
         .layer(axum::middleware::from_fn_with_state(app.clone(), previous_issuer))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app)
 }
 
@@ -1701,9 +1702,9 @@ pub(crate) const KEY_ICON: &str = "<svg class=\"i\" viewBox=\"0 0 24 24\"><circl
 
 fn document(status: StatusCode, title: &str, body_class: &str, inner: &str) -> Response {
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <meta name=\"color-scheme\" content=\"light dark\"><meta name=\"robots\" content=\"noindex\">\
+        "<!doctype html><html lang=\"en\"><head>{head}<meta name=\"robots\" content=\"noindex\">\
          <title>{title} · Fleetlayer</title><style>{CSS}</style></head><body class=\"{body_class}\">{inner}</body></html>",
+        head = fleetlayer_web::HEAD,
         title = esc(title)
     );
     let mut resp = (status, Html(html)).into_response();

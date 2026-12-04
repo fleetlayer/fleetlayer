@@ -1,0 +1,417 @@
+//! Fleetlayer's browser pages, shared by every web service (the dashboard, sign-in, pages and apps, the Claude hub,
+//! the gateway, the control plane): nothing a browser can land on is unstyled, and nothing flashes white when the
+//! person's system is dark.
+//!
+//! - [`HEAD`]: what every HTML page's `<head>` starts with: `color-scheme: light dark`, so the browser paints a dark
+//!   canvas from the first frame, and an inline background for both schemes before any stylesheet arrives. A page
+//!   with its own stylesheet (the dashboard's shell) puts it in its head too.
+//! - [`pane_page`]: a page with one centred pane (the Fleetlayer mark, a card): refusals, confirmations, notices.
+//! - [`continue_page`]: the sign-in hop ("Signing you in…"), a page that moves the browser on where a redirect
+//!   can't.
+//! - [`error_page`] and [`style_errors`]: a styled page for an error status, and a layer that puts one in place of a
+//!   plain-text or empty error body (axum's own rejections, a bare `404`) when a browser navigated there. API clients
+//!   keep their JSON and text.
+//!
+//! Every style is inline, in two `<style>` elements whose hashes are [`STYLE_SRC`]: a service whose
+//! Content-Security-Policy doesn't allow `'unsafe-inline'` styles adds `STYLE_SRC` to its `style-src`.
+
+use std::sync::LazyLock;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use sha2::{Digest, Sha256};
+
+/// The page's background and text colour for both schemes, before any stylesheet loads (fleetlayer.css's paper and
+/// ink, with a hex value first for a browser without oklch).
+pub const HEAD_STYLE: &str = "html{background:#f8f9fb;background:oklch(98.5% 0.004 250);color:#1d2430}\
+@media (prefers-color-scheme:dark){html{background:#101318;background:oklch(17.5% 0.012 260);color:#eef0f3}}";
+
+/// Fleetlayer's shared look and the pane's own styles, inline in every page this crate writes.
+pub const CSS: &str = concat!(include_str!("../../../web/fleetlayer.css"), include_str!("../../../web/pane.css"));
+
+/// What every page's `<head>` starts with: charset, viewport, `color-scheme`, and [`HEAD_STYLE`].
+pub const HEAD: &str = concat!(
+    "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+    "<meta name=\"color-scheme\" content=\"light dark\">",
+    "<style>html{background:#f8f9fb;background:oklch(98.5% 0.004 250);color:#1d2430}",
+    "@media (prefers-color-scheme:dark){html{background:#101318;background:oklch(17.5% 0.012 260);color:#eef0f3}}</style>"
+);
+
+fn csp_hash(s: &str) -> String {
+    format!("'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(Sha256::digest(s.as_bytes())))
+}
+
+/// The CSP sources that allow this crate's inline styles: [`HEAD_STYLE`]'s hash and [`CSS`]'s. Add them to a
+/// `style-src` that doesn't say `'unsafe-inline'` (where it does, a hash would switch that off).
+pub static STYLE_SRC: LazyLock<String> = LazyLock::new(|| format!("{} {}", csp_hash(HEAD_STYLE), csp_hash(CSS)));
+
+/// The policy for a page this crate writes and nothing else serves: its inline styles, links and forms back to the
+/// same site, never framed.
+pub static PAGE_CSP: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "default-src 'none'; style-src {}; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        *STYLE_SRC
+    )
+});
+
+/// The Fleetlayer mark (a light tile, the cells lit as an F), inline: these pages load nothing.
+pub const MARK: &str = "<svg viewBox=\"0 0 1024 1024\" aria-hidden=\"true\">\
+<rect width=\"1024\" height=\"1024\" rx=\"224\" fill=\"#f6f7fa\"/><g fill=\"#2f5fe0\">\
+<rect x=\"200\" y=\"200\" width=\"176\" height=\"176\" rx=\"40\"/><rect x=\"424\" y=\"200\" width=\"176\" height=\"176\" rx=\"40\"/>\
+<rect x=\"648\" y=\"200\" width=\"176\" height=\"176\" rx=\"40\"/><rect x=\"200\" y=\"424\" width=\"176\" height=\"176\" rx=\"40\"/>\
+<rect x=\"424\" y=\"424\" width=\"176\" height=\"176\" rx=\"40\"/><rect x=\"200\" y=\"648\" width=\"176\" height=\"176\" rx=\"40\"/>\
+</g><g fill=\"#cfdcfa\"><rect x=\"648\" y=\"424\" width=\"176\" height=\"176\" rx=\"40\"/>\
+<rect x=\"424\" y=\"648\" width=\"176\" height=\"176\" rx=\"40\"/><rect x=\"648\" y=\"648\" width=\"176\" height=\"176\" rx=\"40\"/>\
+</g></svg>";
+
+/// HTML-escape text for an element or an attribute.
+pub fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
+}
+
+/// A status mark at the top of a pane's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Something isn't where it was asked for (a 404).
+    Missing,
+    /// Not allowed, or not signed in.
+    Locked,
+    /// Something went wrong.
+    Problem,
+    /// Information.
+    Info,
+}
+
+impl Mark {
+    fn html(self) -> &'static str {
+        match self {
+            Mark::Missing => {
+                "<div class=\"pane-mark\"><svg class=\"i\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"6\"/><path d=\"M20 20l-4.5-4.5\"/></svg></div>"
+            }
+            Mark::Locked => {
+                "<div class=\"pane-mark is-bad\"><svg class=\"i\" viewBox=\"0 0 24 24\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8.5 11V8a3.5 3.5 0 0 1 7 0v3\"/></svg></div>"
+            }
+            Mark::Problem => {
+                "<div class=\"pane-mark is-warn\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M12 4l9 16H3z\"/><path d=\"M12 10v4M12 17h.01\"/></svg></div>"
+            }
+            Mark::Info => {
+                "<div class=\"pane-mark\"><svg class=\"i\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 11v5M12 8h.01\"/></svg></div>"
+            }
+        }
+    }
+}
+
+/// A whole page: [`HEAD`], the title, `extra_head` (a meta refresh), [`CSS`], and `body` in a `<body class="pane-body">`.
+fn document(title: &str, extra_head: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html lang=\"en\"><head>{HEAD}<meta name=\"robots\" content=\"noindex\">{extra_head}\
+         <title>{}</title><style>{CSS}</style></head><body class=\"pane-body\"><main class=\"pane\">\
+         <a class=\"pane-brand\" href=\"/\">{MARK}<span>Fleetlayer</span></a>{body}</main></body></html>",
+        esc(title)
+    )
+}
+
+/// A page with one centred card: a mark, a heading, then `body_html` (paragraphs, a `.pane-actions` with `.btn`
+/// links), which the caller has escaped. `title` is the browser tab's.
+pub fn pane_page(title: &str, mark: Option<Mark>, heading: &str, body_html: &str) -> String {
+    document(
+        title,
+        "",
+        &format!(
+            "<section class=\"pane-card\">{}<h1>{}</h1>{body_html}</section>",
+            mark.map(Mark::html).unwrap_or(""),
+            esc(heading)
+        ),
+    )
+}
+
+/// [`pane_page`] as a response: the status, `no-store`, and [`PAGE_CSP`].
+pub fn pane_response(status: StatusCode, title: &str, mark: Option<Mark>, heading: &str, body_html: &str) -> Response {
+    let mut res = (status, axum::response::Html(pane_page(title, mark, heading, body_html))).into_response();
+    own_page_headers(res.headers_mut());
+    res
+}
+
+fn own_page_headers(h: &mut HeaderMap) {
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&PAGE_CSP).expect("a header value"));
+    h.insert("x-frame-options", HeaderValue::from_static("DENY"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+}
+
+/// Where a [`continue_page`] is taking the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hop {
+    /// Back from the sign-in service, signed in.
+    SignIn,
+    /// On to the sign-in service to sign out there too.
+    SignOut,
+    /// Round once more so the browser sends the session cookie.
+    Continue,
+}
+
+/// A page that moves the browser on to `url`, for the places a redirect doesn't work: after the sign-in callback (a
+/// `SameSite=Strict` session cookie isn't sent with a redirect that's still the issuer's cross-site navigation), when
+/// signing out (a form's `form-action 'self'` stops a redirect to the sign-in service), and a step back from the
+/// sign-in service. A meta refresh moves on at once; a quiet spinner shows meanwhile, and a button to go on by hand
+/// appears only if the browser is still here a couple of seconds later. No script: it works under any policy that
+/// allows [`STYLE_SRC`]. `service` names where the person is going ("Pages", "the Claude hub"), in the tab title.
+pub fn continue_page(url: &str, hop: Hop, service: &str) -> String {
+    let (doing, button) = match hop {
+        Hop::SignIn => ("Signing you in…", "Continue"),
+        Hop::SignOut => ("Signing you out…", "Continue signing out"),
+        Hop::Continue => ("One moment…", "Continue"),
+    };
+    let title = format!("{} · {service}", doing.trim_end_matches('…'));
+    document(
+        &title,
+        &format!("<meta http-equiv=\"refresh\" content=\"0;url={}\">", esc(url)),
+        &format!(
+            "<section class=\"pane-card is-hop\" aria-live=\"polite\"><div class=\"pane-hop\">\
+             <span class=\"spinner\" role=\"status\" aria-label=\"Loading\"></span><h1>{doing}</h1></div>\
+             <div class=\"pane-later\"><p>This is taking longer than it should.</p>\
+             <a class=\"btn btn-primary btn-block\" href=\"{}\">{button}</a></div></section>",
+            esc(url)
+        ),
+    )
+}
+
+/// What an error page says for a status: a heading and a sentence.
+fn wording(status: StatusCode) -> (Mark, &'static str, &'static str) {
+    match status.as_u16() {
+        400 | 422 => (
+            Mark::Problem,
+            "That didn't work",
+            "Something in the address or the form wasn't right. Go back and try again.",
+        ),
+        401 => (Mark::Locked, "Sign in first", "You need to be signed in to open this page."),
+        403 => (Mark::Locked, "You can't open this", "Your account doesn't have access to this page."),
+        404 | 410 => (
+            Mark::Missing,
+            "Nothing here",
+            "There's no page at this address. It may have moved, or the link may be wrong.",
+        ),
+        405 => (Mark::Problem, "Not like that", "This address doesn't open in a browser this way."),
+        408 | 429 => (Mark::Problem, "Too many requests", "Wait a moment and try again."),
+        413 => (Mark::Problem, "That's too big", "What you sent is larger than this page takes."),
+        502..=504 => (
+            Mark::Problem,
+            "Not answering right now",
+            "This service isn't answering. It may be starting or restarting: try again in a moment.",
+        ),
+        _ if status.is_server_error() => {
+            (Mark::Problem, "Something went wrong", "This service hit a problem. Try again in a moment.")
+        }
+        _ => (Mark::Problem, "That didn't work", "Go back and try again."),
+    }
+}
+
+/// A styled page for an error status, with the service's own explanation (`detail`, plain text) under it when
+/// there is one.
+pub fn error_page(status: StatusCode, detail: &str) -> String {
+    let (mark, heading, sentence) = wording(status);
+    let detail = detail.trim();
+    let detail = if detail.is_empty() {
+        String::new()
+    } else {
+        let cut: String = detail.chars().take(400).collect();
+        format!("<p class=\"why\">{}</p>", esc(&cut))
+    };
+    let title = format!("{heading} · Fleetlayer");
+    pane_page(
+        &title,
+        Some(mark),
+        heading,
+        &format!(
+            "<p>{sentence}</p>{detail}<div class=\"pane-actions\"><a class=\"btn btn-block\" href=\"/\">Go to the start</a></div>"
+        ),
+    )
+}
+
+/// [`error_page`] as a response, with [`PAGE_CSP`].
+pub fn error_response(status: StatusCode, detail: &str) -> Response {
+    let mut res = (status, axum::response::Html(error_page(status, detail))).into_response();
+    own_page_headers(res.headers_mut());
+    res
+}
+
+/// Whether a request is a browser opening a page (a link, the address bar, a form): `Sec-Fetch-Mode: navigate`, or
+/// with no fetch metadata (an older browser, a proxy that drops it) an `Accept` that asks for HTML.
+pub fn is_navigation(h: &HeaderMap) -> bool {
+    match h.get("sec-fetch-mode") {
+        Some(v) => v.as_bytes() == b"navigate",
+        None => h.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.contains("text/html")),
+    }
+}
+
+/// A layer (`axum::middleware::from_fn(style_errors)`) that puts a styled [`error_page`] in place of an error
+/// response whose body is plain text or empty, when a browser navigated there: axum's own rejections ("Missing
+/// request header", "Failed to deserialize form"), a bare `StatusCode`, a handler's short text. JSON, HTML and
+/// anything else keeps its body, and so does every response to a script or an API client. The headers the service
+/// set (cookies, redirects' targets, cache rules) stay; the policy becomes [`PAGE_CSP`], since the body is now this
+/// crate's.
+pub async fn style_errors(req: Request, next: Next) -> Response {
+    let navigation = is_navigation(req.headers()) && req.method() != axum::http::Method::HEAD;
+    restyle(navigation, next.run(req).await).await
+}
+
+/// What [`style_errors`] does to one response, for a service that can't use it as a layer on everything (the
+/// gateway, which must pass its backends' answers through as they are): `navigation` is [`is_navigation`] of the
+/// request (and not a HEAD).
+pub async fn restyle(navigation: bool, res: Response) -> Response {
+    if !navigation || !(res.status().is_client_error() || res.status().is_server_error()) {
+        return res;
+    }
+    let plain = match res.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(t) => t.starts_with("text/plain"),
+    };
+    if !plain {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let detail = axum::body::to_bytes(body, 8 * 1024)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    let html = error_page(parts.status, &detail);
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    own_page_headers(&mut parts.headers);
+    Response::from_parts(parts, Body::from(html))
+}
+
+/// For tests across the services: whether `html` is a whole page that can't paint unstyled or flash white in dark
+/// mode. Its `<head>` declares `color-scheme`, sets a background before anything loads, and brings Fleetlayer's
+/// look (inline, or the service's stylesheet when `stylesheet` names it). The reason when it isn't.
+pub fn check_page(html: &str, stylesheet: Option<&str>) -> Result<(), String> {
+    let Some(head_end) = html.find("</head>") else { return Err("no </head>".into()) };
+    let head = &html[..head_end];
+    if !head.contains(r#"<meta name="color-scheme" content="light dark">"#) {
+        return Err("no color-scheme meta in <head>".into());
+    }
+    if !head.contains(HEAD_STYLE) {
+        return Err("no inline background (fleetlayer_web::HEAD) in <head>".into());
+    }
+    let styled = head.contains("--color-paper")
+        || stylesheet.is_some_and(|s| head.contains(&format!(r#"rel="stylesheet" href="{s}""#)));
+    if !styled {
+        return Err("no Fleetlayer stylesheet in <head>".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::Router;
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    #[test]
+    fn head_style_is_heads() {
+        assert!(HEAD.contains(&format!("<style>{HEAD_STYLE}</style>")));
+        assert!(STYLE_SRC.starts_with("'sha256-") && STYLE_SRC.matches("'sha256-").count() == 2);
+        // The hash a browser checks is over the element's exact text.
+        assert_eq!(csp_hash("a"), "'sha256-ypeBEsobvcr6wjGzmiPcTaeG7/gUfE5yuYB3ha/uSLs='");
+    }
+
+    #[test]
+    fn every_page_is_styled_from_the_first_paint() {
+        for html in [
+            pane_page("T", Some(Mark::Info), "H", "<p>x</p>"),
+            continue_page("/x", Hop::SignIn, "Pages"),
+            error_page(StatusCode::NOT_FOUND, ""),
+        ] {
+            check_page(&html, None).unwrap();
+            assert!(html.contains(&format!("<style>{CSS}</style>")));
+        }
+        assert!(check_page("<!doctype html><head><title>x</title></head>", None).is_err());
+    }
+
+    #[test]
+    fn the_hop_moves_on_and_keeps_a_way_by_hand() {
+        let p = continue_page("https://signin.example/x?a=1&b=\"2\"", Hop::SignOut, "Pages");
+        assert!(p.contains(
+            r#"<meta http-equiv="refresh" content="0;url=https://signin.example/x?a=1&amp;b=&quot;2&quot;">"#
+        ));
+        assert!(p.contains("Signing you out…") && p.contains("<title>Signing you out · Pages</title>"));
+        assert!(p.contains(r#"class="pane-later""#) && p.contains("Continue signing out</a>"));
+        assert!(!p.contains("<script"));
+        assert!(continue_page("/", Hop::SignIn, "Fleetlayer").contains("Signing you in…"));
+    }
+
+    #[test]
+    fn errors_escape_the_detail() {
+        let p = error_page(StatusCode::FORBIDDEN, "<b>no</b>");
+        assert!(p.contains("You can&#39;t open this") && p.contains("&lt;b&gt;no&lt;/b&gt;"));
+    }
+
+    /// Every page this crate writes, printed between `=== <name>.html` lines, to look at in a browser:
+    /// `cargo test -p fleetlayer-web gallery -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn gallery() {
+        let pages = [
+            ("signing-in", continue_page("about:blank", Hop::SignIn, "Fleetlayer")),
+            ("signing-out", continue_page("about:blank", Hop::SignOut, "Pages")),
+            ("not-found", error_page(StatusCode::NOT_FOUND, "")),
+            ("unauthorized", error_page(StatusCode::UNAUTHORIZED, "Missing request header `authorization`")),
+            ("forbidden", error_page(StatusCode::FORBIDDEN, "person:sam may not read s1@laptop: deny[0]")),
+            ("bad-gateway", error_page(StatusCode::BAD_GATEWAY, "")),
+        ];
+        for (name, html) in pages {
+            println!("=== {name}.html\n{html}");
+        }
+    }
+
+    fn app() -> Router {
+        Router::new()
+            .route(
+                "/text",
+                get(|| async { (StatusCode::UNAUTHORIZED, [(header::SET_COOKIE, "a=b")], "Missing token") }),
+            )
+            .route("/json", get(|| async { (StatusCode::FORBIDDEN, axum::Json(serde_json_free())) }))
+            .route("/ok", get(|| async { "fine" }))
+            .layer(axum::middleware::from_fn(style_errors))
+    }
+
+    fn serde_json_free() -> std::collections::BTreeMap<&'static str, &'static str> {
+        [("error", "no")].into()
+    }
+
+    async fn go(path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, String) {
+        let mut req = Request::builder().uri(path);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = app().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let (p, b) = res.into_parts();
+        (p.status, p.headers, String::from_utf8(axum::body::to_bytes(b, usize::MAX).await.unwrap().to_vec()).unwrap())
+    }
+
+    const NAV: &[(&str, &str)] = &[("sec-fetch-mode", "navigate"), ("accept", "text/html,*/*")];
+
+    #[tokio::test]
+    async fn browsers_get_a_page_api_clients_keep_their_text() {
+        let (s, h, b) = go("/text", NAV).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert!(h[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
+        assert_eq!(h[header::SET_COOKIE], "a=b");
+        assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains(STYLE_SRC.as_str()));
+        assert!(b.contains("Sign in first") && b.contains("Missing token"));
+        check_page(&b, None).unwrap();
+
+        let (_, _, b) = go("/nowhere", &[("accept", "text/html")]).await;
+        assert!(b.contains("Nothing here"), "{b}");
+
+        assert_eq!(go("/text", &[("sec-fetch-mode", "cors"), ("accept", "text/html")]).await.2, "Missing token");
+        assert_eq!(go("/text", &[]).await.2, "Missing token");
+        assert_eq!(go("/json", NAV).await.2, r#"{"error":"no"}"#);
+        assert_eq!(go("/ok", NAV).await.2, "fine");
+    }
+}

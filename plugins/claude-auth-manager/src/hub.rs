@@ -1384,6 +1384,7 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/flows/{id}/code", post(api_code))
         .route("/assets/{name}", get(asset))
         .layer(axum::middleware::map_response(security_headers))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(hub)
 }
 
@@ -1403,19 +1404,24 @@ async fn asset(UrlPath(name): UrlPath<String>) -> Response {
     }
 }
 
-/// On every answer: scripts and styles only from the hub itself (none inline), no framing, no referrer to the
+/// Scripts and styles only from the hub itself, plus the inline styles of Fleetlayer's shared pages (the first
+/// paint's background, the sign-in hop), allowed by their hashes.
+static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; img-src 'self'; connect-src 'self'; \
+        form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        *fleetlayer_web::STYLE_SRC
+    )
+});
+
+/// On every answer: scripts and styles only from the hub itself (inline only by hash), no framing, no referrer to the
 /// sign-in page it links to, and nothing cached but its own files.
 async fn security_headers(mut res: Response) -> Response {
     let h = res.headers_mut();
     let set = |h: &mut HeaderMap, k: &'static str, v: &'static str| {
         h.insert(header::HeaderName::from_static(k), header::HeaderValue::from_static(v));
     };
-    set(
-        h,
-        "content-security-policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; \
-        form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-    );
+    h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_str(&CSP).expect("a header value"));
     set(h, "x-frame-options", "DENY");
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-content-type-options", "nosniff");
@@ -1500,7 +1506,13 @@ fn login_html(hub: &Hub, msg: &str) -> Html<String> {
         msg
     };
     let hint = if hub.login.is_some() { hint } else { String::new() };
-    Html(LOGIN_HTML.replace("{signin}", signin).replace("{form}", &form).replace("{hint}", &hint))
+    Html(
+        LOGIN_HTML
+            .replace("{head_style}", fleetlayer_web::HEAD_STYLE)
+            .replace("{signin}", signin)
+            .replace("{form}", &form)
+            .replace("{hint}", &hint),
+    )
 }
 
 async fn login_page(State(hub): Ctx) -> Html<String> {
@@ -1583,9 +1595,9 @@ async fn signin_callback(State(hub): Ctx, headers: HeaderMap, Query(q): Query<Ca
         Ok((person, _)) => {
             tracing::info!(who = %person.sub, handle = ?person.handle, tenant = %person.tenant, "signed in to the hub through Fleetlayer");
             let session = hub.start_session(Some(person)).await;
-            // A page, not a redirect: the session cookie is SameSite=Strict (fleetlayer_oidc::continue_page).
+            // A page, not a redirect: the session cookie is SameSite=Strict (fleetlayer_web::continue_page).
             let mut res =
-                Html(fleetlayer_oidc::continue_page("/", "Signed in · Claude hub", "Continue")).into_response();
+                Html(fleetlayer_web::continue_page("/", fleetlayer_web::Hop::SignIn, "Claude hub")).into_response();
             let h = res.headers_mut();
             h.append(header::SET_COOKIE, session.parse().expect("a cookie"));
             h.append(header::SET_COOKIE, oidc_cookie("", 0).parse().expect("a cookie"));
@@ -1642,7 +1654,7 @@ async fn logout(State(hub): Ctx, headers: HeaderMap) -> Response {
         {
             return (
                 [(header::SET_COOKIE, "hub_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0")],
-                Html(fleetlayer_oidc::continue_page(&url, "Signing out · Claude hub", "Continue signing out")),
+                Html(fleetlayer_web::continue_page(&url, fleetlayer_web::Hop::SignOut, "Claude hub")),
             )
                 .into_response();
         }
@@ -1658,7 +1670,7 @@ async fn page(State(hub): Ctx, headers: HeaderMap) -> Response {
     if !hub.authed(&headers).await {
         return Redirect::to("/login").into_response();
     }
-    Html(PAGE_HTML).into_response()
+    Html(PAGE_HTML.replace("{head_style}", fleetlayer_web::HEAD_STYLE)).into_response()
 }
 
 macro_rules! guard {
@@ -2330,6 +2342,38 @@ mod tests {
         // Deleting the account stops its flow too.
         assert!(hub.delete(1).await.unwrap());
         assert!(hub.flow_json(&second).await.is_none());
+    }
+
+    /// Nothing a browser lands on paints unstyled or white in dark mode (sc-9172): the login page, the hub's page, a
+    /// 404 opened in a browser.
+    #[tokio::test]
+    async fn every_page_a_browser_lands_on_is_styled() {
+        let d = tempfile::tempdir().unwrap();
+        let hub = test_hub(d.path(), "claude".into());
+        fleetlayer_web::check_page(
+            &PAGE_HTML.replace("{head_style}", fleetlayer_web::HEAD_STYLE),
+            Some("/assets/hub.css"),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router(hub).into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        for (path, css) in [("/login", Some("/assets/hub.css")), ("/nowhere", None)] {
+            let r = client
+                .get(format!("http://{addr}{path}"))
+                .header("sec-fetch-mode", "navigate")
+                .header("accept", "text/html")
+                .send()
+                .await
+                .unwrap();
+            let csp = r.headers()["content-security-policy"].to_str().unwrap().to_string();
+            assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{path}: {csp}");
+            let b = r.text().await.unwrap();
+            fleetlayer_web::check_page(&b, css).unwrap_or_else(|e| panic!("{path}: {e}\n{b}"));
+        }
     }
 
     #[tokio::test]

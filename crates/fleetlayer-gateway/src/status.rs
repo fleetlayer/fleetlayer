@@ -167,19 +167,23 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         ));
     }
     let body = format!(
-        r#"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Fleetlayer on this machine</title><meta http-equiv=refresh content=15><style>{CSS}</style></head><body><main>
+        r#"<!doctype html><html lang=en><head>{head}<meta name="robots" content="noindex">
+<title>Fleetlayer on this machine</title><meta http-equiv=refresh content=15><style>{shared}{CSS}</style></head><body class=status><main>
+<a class="pane-brand" href="/">{mark}<span>Fleetlayer</span></a>
 <h1>Fleetlayer is running on this machine</h1>
 {missing}
-<table><thead><tr><th>Service</th><th>State</th><th>Last answered</th></tr></thead><tbody>{rows}</tbody></table>
-<table><tbody>{others}</tbody></table>
+<div class=card><table><thead><tr><th>Service</th><th>State</th><th>Last answered</th></tr></thead><tbody>{rows}</tbody></table></div>
+<div class=card><table><tbody>{others}</tbody></table></div>
 <p>When something goes down or comes back: {alerts}.</p>{queued}
 <p>Moving a piece to a server: see the guide “Start on your laptop” in Fleetlayer's docs.</p>
 <details><summary>Advanced</summary>
 <p>Gateway on {listen} (this machine only), services at <code>&lt;name&gt;.{domain}</code>. Settings: <code>{cfgpath}</code>. State: <code>{state}</code>.</p>
-<table><thead><tr><th>Name</th><th>Backend</th><th>Other hosts</th><th>From</th></tr></thead><tbody>{advanced}</tbody></table>
+<div class=card><table><thead><tr><th>Name</th><th>Backend</th><th>Other hosts</th><th>From</th></tr></thead><tbody>{advanced}</tbody></table></div>
 <p>For a server's proxy and monitor: <code>fleetlayer-gateway emit traefik</code>, <code>fleetlayer-gateway emit gatus</code>. JSON: <a href="/api/status">/api/status</a>.</p>
 </details></main></body></html>"#,
+        head = fleetlayer_web::HEAD,
+        shared = fleetlayer_web::CSS,
+        mark = fleetlayer_web::MARK,
         listen = {
             let mut l = app.listening.lock().expect("not poisoned").clone();
             if l.is_empty() {
@@ -197,20 +201,33 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
 
 /// A route whose backend doesn't answer: say so, with the way to the status page.
 pub fn backend_down(app: &App, name: &str, why: &str) -> Response {
-    let body = format!(
-        r#"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>{n} isn't answering</title><style>{CSS}</style></head><body><main><h1>{n} isn't answering</h1>
-<p><small>{why}</small></p><p>It may be starting or restarting. <a href="{status}/">What's running on this machine</a></p></main></body></html>"#,
-        n = esc(name),
-        why = esc(why),
-        status = esc(&app.reg.cfg.address(crate::registry::STATUS)),
-    );
-    (StatusCode::BAD_GATEWAY, [(header::CACHE_CONTROL, "no-store")], Html(body)).into_response()
+    fleetlayer_web::pane_response(
+        StatusCode::BAD_GATEWAY,
+        &format!("{name} isn't answering"),
+        Some(fleetlayer_web::Mark::Problem),
+        &format!("{name} isn't answering"),
+        &format!(
+            r#"<p>It may be starting or restarting: try again in a moment.</p><p class="why">{why}</p>
+<div class="pane-actions"><a class="btn btn-block" href="{status}/">What's running on this machine</a></div>"#,
+            why = esc(why),
+            status = esc(&app.reg.cfg.address(crate::registry::STATUS)),
+        ),
+    )
 }
 
-const CSS: &str = r#":root{color-scheme:light dark;--bg:#fafaf9;--fg:#1c1917;--mute:#78716c;--line:#e7e5e4;--up:#15803d;--down:#b91c1c}
-@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#f5f5f4;--mute:#a8a29e;--line:#44403c;--up:#4ade80;--down:#f87171}}
-body{background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,sans-serif;margin:0}main{max-width:52rem;margin:0 auto;padding:2rem 1rem}
-h1{font-size:1.5rem}table{width:100%;border-collapse:collapse;margin:1rem 0}td,th{text-align:left;padding:.5rem;border-bottom:1px solid var(--line);vertical-align:top}
-th{color:var(--mute);font-weight:500;font-size:.875rem}small{color:var(--mute)}a{color:inherit}.up{color:var(--up);font-weight:600}.down{color:var(--down);font-weight:600}
-.wait{color:var(--mute)}.note{border-left:3px solid var(--line);padding-left:.75rem}details{margin-top:2rem}summary{cursor:pointer;color:var(--mute)}code{font-size:.875em}"#;
+/// Fleetlayer's look (fleetlayer_web::CSS), then the status page's tables and states.
+const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--space-lg) var(--space-sm) var(--space-xl)}
+.status .pane-brand{margin-bottom:var(--space-md)}
+.status h1{font-size:var(--text-xl);margin-bottom:var(--space-sm)}
+.status p{color:var(--color-ink-2);font-size:var(--text-sm);margin:var(--space-sm) 0}
+.status .card{border:1px solid var(--color-rule);border-radius:var(--radius-lg);background:var(--color-surface);box-shadow:var(--shadow-card);overflow:clip;margin:var(--space-sm) 0}
+.status table{width:100%;border-collapse:collapse;font-size:var(--text-sm)}
+.status td,.status th{text-align:left;padding:var(--space-2xs) var(--space-sm);border-bottom:1px solid var(--color-rule);vertical-align:top;overflow-wrap:anywhere}
+.status tr:last-child td{border-bottom:0}
+.status th{color:var(--color-ink-3);font-weight:500;font-size:var(--text-xs);background:var(--color-surface-2)}
+.status td a{font-weight:550;text-decoration:none}
+.status small{color:var(--color-ink-3);font-size:var(--text-xs)}
+.status code{font-family:var(--font-mono);font-size:var(--text-xs)}
+.status .up{color:var(--color-ok);font-weight:600}.status .down{color:var(--color-bad);font-weight:600}.status .wait{color:var(--color-ink-3)}
+.status .note{padding:var(--space-xs);border-radius:var(--radius-md);background:var(--color-warn-soft);color:var(--color-warn-ink)}
+.status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}"#;

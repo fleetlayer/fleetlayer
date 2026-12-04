@@ -57,6 +57,15 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
 - Check a project's licence before taking anything from it, and ask Nathan about anything else: LGPL with no
   permissive choice, and licences that aren't open source (SSPL, BUSL, "source available").
 
+## Browser pages
+
+Nothing a browser can land on may be unstyled or flash white in dark mode (Nathan, 4 Dec 2026). Every HTML page's
+`<head>` starts with `fleetlayer_web::HEAD` (`color-scheme` and an inline background); a one-off page (a refusal, a
+notice, a hop) is `fleetlayer_web::pane_page` or `continue_page`, never hand-written bare HTML; every web service's
+router has the `fleetlayer_web::style_errors` layer, so plain-text errors become styled pages for browsers. A policy
+with a strict `style-src` adds `fleetlayer_web::STYLE_SRC`. Each service's tests run its pages through
+`fleetlayer_web::check_page`.
+
 ## Builds and tests run on a build server
 
 Rust builds, tests and clippy run on a build server, never on a laptop or the small agents VM. Use

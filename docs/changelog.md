@@ -37,6 +37,12 @@ Most releases need only the installer or a node's own update. These need more, o
   place in the chat to the whole screen, a drag takes it away back into the chat (it springs back if let go early),
   and pinch or double tap zooms; there's no Done button. With Reduce Motion (or Android's animations off) it fades in
   place. iPhone and Android, in the Kotlin Multiplatform app.
+- **No more white flash or bare "Continue" link** (sc-9172). The sign-in hop between a service and the sign-in
+  service is a styled page ("Signing you in…" with a quiet spinner, a button only if the browser hasn't moved on after
+  a couple of seconds), and every page a browser can land on (the dashboard, sign-in, pages and apps, the Claude hub,
+  the gateway, the control plane's address) follows the system's light or dark mode from the first paint. Errors a
+  browser opens (a 404, a refusal, a form's address opened by hand) are styled pages too; scripts and API clients get
+  the same plain text and JSON as before.
 - **The iPhone app is on the App Store** (free, [Fleetlayer](https://apps.apple.com/app/fleetlayer/id6841242922)), in place of the TestFlight beta; the homepage
   and the app's page link to it.
 - **Sessions grouped by project** (sc-9141). List your projects in a node's `projects:`, each with folder patterns

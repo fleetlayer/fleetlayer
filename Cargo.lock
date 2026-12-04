@@ -1711,6 +1711,7 @@ dependencies = [
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "fleetlayer-secrets",
+ "fleetlayer-web",
  "form_urlencoded",
  "futures",
  "hex",
@@ -1789,6 +1790,7 @@ dependencies = [
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "fleetlayer-secrets",
+ "fleetlayer-web",
  "futures",
  "hex",
  "hmac 0.13.0",
@@ -1849,6 +1851,7 @@ dependencies = [
  "fleetlayer-oidc",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-web",
  "form_urlencoded",
  "hex",
  "jiff 1.0.3",
@@ -1912,6 +1915,7 @@ dependencies = [
  "clap",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-web",
  "futures",
  "hyper",
  "hyper-util",
@@ -2102,6 +2106,7 @@ dependencies = [
  "fleetlayer-oidc",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
+ "fleetlayer-web",
  "form_urlencoded",
  "futures",
  "hex",
@@ -2284,6 +2289,7 @@ dependencies = [
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "fleetlayer-secrets",
+ "fleetlayer-web",
  "form_urlencoded",
  "hex",
  "jiff 1.0.3",
@@ -2396,6 +2402,17 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "fleetlayer-web"
+version = "0.4.27"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "sha2 0.11.2",
+ "tokio",
+ "tower",
 ]
 
 [[package]]

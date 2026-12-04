@@ -177,10 +177,31 @@ async fn status_page_unknown_hosts_and_down_backends() {
     assert!(out.starts_with("HTTP/1.1 404") && out.contains("Nothing called <b>nope</b>"), "{out}");
 
     let out = raw(gw, &get_req("gone.localhost:7680", "/")).await;
-    assert!(out.starts_with("HTTP/1.1 502") && out.contains("gone isn't answering"), "{out}");
+    assert!(out.starts_with("HTTP/1.1 502") && out.contains("gone isn&#39;t answering"), "{out}");
 
     let out = raw(gw, &get_req("example.com", "/")).await;
     assert!(out.starts_with("HTTP/1.1 421"), "{out}");
+
+    // Every page of the gateway's own is styled from the first paint (sc-9172); its plain answers, opened in a
+    // browser, become pages, and a script still gets the text.
+    let page = |out: &str| out.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    let nav = |host: &str, path: &str| {
+        format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nSec-Fetch-Mode: navigate\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
+        )
+    };
+    for (host, path) in [
+        ("fleetlayer.localhost:7680", "/"),
+        ("nope.localhost:7680", "/"),
+        ("gone.localhost:7680", "/"),
+        ("example.com", "/"),
+        ("fleetlayer.localhost:7680", "/nowhere"),
+    ] {
+        let out = raw(gw, &nav(host, path)).await;
+        fleetlayer_web::check_page(&page(&out), None).unwrap_or_else(|e| panic!("{host}{path}: {e}\n{out}"));
+    }
+    let out = raw(gw, &get_req("fleetlayer.localhost:7680", "/nowhere")).await;
+    assert!(out.ends_with("not found\n"), "{out}");
 }
 
 #[tokio::test]

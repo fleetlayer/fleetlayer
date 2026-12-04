@@ -41,7 +41,11 @@ const MAX_REFS: usize = 500;
 const MAX_REF_BYTES: u64 = 16 * 1024 * 1024;
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new().fallback(handle).layer(axum::middleware::map_response(headers)).with_state(app)
+    Router::new()
+        .fallback(handle)
+        .layer(axum::middleware::map_response(headers))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
+        .with_state(app)
 }
 
 pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
@@ -50,8 +54,14 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 }
 
 /// The rendered page: its own stylesheet, its own images, nothing else, and no scripts at all.
-const PAGE_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; style-src-attr 'unsafe-inline'; \
-    img-src 'self'; font-src 'self'; media-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+/// Inline, only the first paint's background (fleetlayer_web::HEAD), by its hash.
+static PAGE_CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "default-src 'none'; script-src 'none'; style-src 'self' {}; style-src-attr 'unsafe-inline'; \
+        img-src 'self'; font-src 'self'; media-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+        *fleetlayer_web::STYLE_SRC
+    )
+});
 
 /// A mock-up and the page's files: sandboxed, no scripts, only the page's own files. Links may open new tabs; a
 /// mock-up may frame its own HTML files.
@@ -68,7 +78,7 @@ async fn headers(mut res: Response) -> Response {
         h.insert(header::HeaderName::from_static(k), HeaderValue::from_static(v));
     };
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
-        set(h, "content-security-policy", PAGE_CSP);
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&PAGE_CSP).expect("a header value"));
     }
     if !h.contains_key(header::X_FRAME_OPTIONS) {
         set(h, "x-frame-options", "DENY");
@@ -122,16 +132,20 @@ fn healthz(app: &App) -> Response {
     }
 }
 
-const NOT_FOUND: &str = r#"<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark"><meta name="robots" content="noindex, nofollow">
+static NOT_FOUND: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        r#"<!doctype html>
+<html lang="en"><head>{}<meta name="robots" content="noindex, nofollow">
 <title>Not found</title><link rel="stylesheet" href="/s/_/pages.css"></head>
 <body class="shared"><main class="wrap empty-page"><div class="empty"><h1>Not found</h1><p>There's nothing at this address.</p></div></main></body></html>
-"#;
+"#,
+        fleetlayer_web::HEAD
+    )
+});
 
 /// The one answer for anything that isn't a live shared page or one of its files.
 fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], NOT_FOUND).into_response()
+    (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/html; charset=utf-8")], NOT_FOUND.as_str()).into_response()
 }
 
 /// `%xx` decoded; None for a malformed escape, a NUL or text that isn't UTF-8.
@@ -205,9 +219,7 @@ fn page(app: &App, token: &str) -> Response {
         r#"<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
+{head}
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>{t}</title>
@@ -220,6 +232,7 @@ fn page(app: &App, token: &str) -> Response {
 </html>
 "#,
         t = web::esc(&title),
+        head = fleetlayer_web::HEAD,
     );
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response()
 }
@@ -521,6 +534,20 @@ mod tests {
 
     async fn body(r: Response) -> String {
         String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+    }
+
+    /// A shared page and the public 404 are styled from the first paint (sc-9172), under the public policy.
+    #[tokio::test]
+    async fn the_public_pages_are_styled_from_the_first_paint() {
+        let (app, _d) = app();
+        let at = share(&app, QA);
+        for path in [at.as_str(), "/s/nope/", "/"] {
+            let r = get(&app, path).await;
+            let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+            assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{path}: {csp}");
+            let b = body(r).await;
+            fleetlayer_web::check_page(&b, Some("/s/_/pages.css")).unwrap_or_else(|e| panic!("{path}: {e}\n{b}"));
+        }
     }
 
     #[tokio::test]

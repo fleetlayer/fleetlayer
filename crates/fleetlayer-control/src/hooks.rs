@@ -117,6 +117,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/hooks/{id}/{secret}", post(receive))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app)
 }
 

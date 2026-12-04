@@ -1,0 +1,38 @@
+/* Fleetlayer's one-pane pages: the sign-in hop ("Signing you in…"), error and refusal pages, and every other page a
+ * browser can land on that isn't a service's own app. On top of web/fleetlayer.css; served inline by
+ * crates/fleetlayer-web, so it can't load anything (no fonts, no images: the mark is inline SVG).
+ * states: default · loading (the hop's spinner) · error
+ */
+
+.pane-body { min-height: 100dvh; display: grid; place-items: center; padding: var(--space-md) var(--space-sm); }
+.pane { width: 100%; max-width: 24rem; }
+.pane-brand { display: inline-flex; align-items: center; gap: var(--space-xs); margin-bottom: var(--space-md); color: var(--color-ink); text-decoration: none; }
+.pane-brand svg { width: 2.25rem; height: 2.25rem; flex: none; }
+.pane-brand span { font-family: var(--font-display); font-size: var(--text-lg); font-weight: 600; letter-spacing: -0.015em; }
+.pane-card {
+  display: grid; gap: var(--space-sm);
+  padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg);
+  background: var(--color-surface); box-shadow: var(--shadow-card);
+}
+.pane-card h1 { font-size: var(--text-xl); overflow-wrap: anywhere; }
+.pane-card p { color: var(--color-ink-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.pane-card p.why { padding: var(--space-xs); border-radius: var(--radius-md); background: var(--color-surface-2); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.5; }
+.pane-card code { font-family: var(--font-mono); font-size: var(--text-xs); overflow-wrap: anywhere; }
+.pane-actions { display: grid; gap: var(--space-2xs); }
+
+/* A status mark at the top of the card */
+.pane-mark { display: grid; place-items: center; width: 2.75rem; height: 2.75rem; border-radius: var(--radius-lg); background: var(--color-accent-soft); color: var(--color-accent); }
+.pane-mark svg.i { width: 1.25rem; height: 1.25rem; stroke-width: 2; }
+.pane-mark.is-bad { background: var(--color-bad-soft); color: var(--color-bad); }
+.pane-mark.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
+
+/* The hop: a quiet spinner beside what's happening; the link only if the browser hasn't moved on after a while. */
+.pane-hop { display: flex; align-items: center; gap: var(--space-xs); }
+.pane-hop h1 { font-size: var(--text-lg); }
+.pane-hop .spinner { width: 1.125rem; height: 1.125rem; }
+.pane-card.is-hop { gap: 0; }
+.pane-later { display: grid; gap: var(--space-xs); overflow: hidden; animation: pane-later 1ms linear 2.5s both; }
+@keyframes pane-later {
+  from { max-height: 0; padding-top: 0; opacity: 0; visibility: hidden; }
+  to { max-height: 10rem; padding-top: var(--space-sm); opacity: 1; visibility: visible; }
+}

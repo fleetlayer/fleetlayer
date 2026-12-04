@@ -2265,3 +2265,16 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   shared tool reached by a home hostname, `fleetlayer lease`, build hosts. `scutil --dns` shows it. The fix is to drag
   the iPhone USB service below Wi-Fi in System Settings › Network (the ⋯ menu, Set Service Order), or to unplug the
   phone. Where it lives: here, for the troubleshooting guide.
+- **Pages that flash white in dark mode, and a bare "Continue" link.** A sign-in round trip has hops a redirect can't
+  do (a `SameSite=Strict` cookie isn't sent on the issuer's cross-site redirect; `form-action 'self'` stops a form's
+  redirect to the sign-in service), so a meta-refresh page stands in. Unstyled, it paints white with a link at the top
+  left, even for half a second; so does any page whose stylesheet hasn't arrived and that doesn't declare
+  `color-scheme`, and axum's plain-text rejections ("Missing request header") opened in a browser. Solved (sc-9172):
+  every page's `<head>` starts with `color-scheme: light dark` and an inline background for both schemes; the hop is a
+  styled pane whose manual button appears only after a CSS-delayed animation (no script); plain-text and empty error
+  bodies become styled pages for navigations (`Sec-Fetch-Mode: navigate`, or `Accept: text/html` without fetch
+  metadata), never for scripts. Footgun: a strict `style-src 'self'` blocks the inline styles: allow them by their
+  sha256 hashes, and never add a hash to a policy that relies on `'unsafe-inline'` (a hash switches it off). A gateway
+  that proxies other services restyles only its own answers, never its backends'. Where it lives:
+  `crates/fleetlayer-web` (`HEAD`, `continue_page`, `style_errors`, `check_page` for tests); to write: a short guide
+  on putting your own service behind Fleetlayer with pages that match.

@@ -2413,6 +2413,8 @@ async fn serve(
         .route("/v1/signin/enrol_confirm", axum::routing::post(signin::post_enrol_confirm))
         .route("/v1/signin/join", axum::routing::post(signin::post_join))
         .route("/v1/signin/teams_sync", axum::routing::post(signin::post_teams_sync))
+        .route("/", get(home))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app.clone());
     let hooks = hooks::router(app.clone());
     let api_listener = tokio::net::TcpListener::bind(listen).await?;
@@ -2606,9 +2608,42 @@ mod skill_command_tests {
 
 /// `GET /version`: the build, `{version, commit}` (commit null when the build doesn't know it), for a deployer that
 /// checks which build answers.
+/// `/` in a browser: what this address is, on a styled page (it serves only machines and apps otherwise).
+async fn home(headers: axum::http::HeaderMap) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if !fleetlayer_web::is_navigation(&headers) {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    fleetlayer_web::pane_response(
+        axum::http::StatusCode::OK,
+        "Fleetlayer control plane",
+        Some(fleetlayer_web::Mark::Info),
+        "Fleetlayer's control plane",
+        "<p>This address is where your machines, apps and the dashboard connect. There's nothing to open here: \
+         your fleet is on your dashboard.</p>",
+    )
+}
+
 async fn version() -> axum::Json<serde_json::Value> {
     axum::Json(serde_json::json!({
         "version": fleetlayer_protocol::build::VERSION,
         "commit": fleetlayer_protocol::build::commit(),
     }))
+}
+
+#[cfg(test)]
+mod home_tests {
+    use axum::http::{HeaderMap, StatusCode};
+
+    /// The control plane's address opened in a browser: a styled page, never a white bare 404 (sc-9172).
+    #[tokio::test]
+    async fn a_browser_at_the_control_planes_address_gets_a_styled_page() {
+        let mut h = HeaderMap::new();
+        h.insert("sec-fetch-mode", "navigate".parse().unwrap());
+        let r = super::home(h).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        fleetlayer_web::check_page(&String::from_utf8_lossy(&b), None).unwrap();
+        assert_eq!(super::home(HeaderMap::new()).await.status(), StatusCode::NOT_FOUND);
+    }
 }

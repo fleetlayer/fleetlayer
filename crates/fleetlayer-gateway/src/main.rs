@@ -139,16 +139,19 @@ async fn handle(
         .unwrap_or("")
         .to_string();
     let routes = app.reg.routes().await;
+    // The gateway's own answers become styled pages for a browser; a backend's pass through as they are.
+    let nav = fleetlayer_web::is_navigation(req.headers()) && req.method() != Method::HEAD;
     match registry::resolve(&routes, &app.reg.cfg.domain, &host) {
         Target::Status | Target::Foreign
             if host.is_empty() || host.starts_with("127.0.0.1") || host.starts_with("[::1]") =>
         {
-            status_routes(&app, req).await
+            fleetlayer_web::restyle(nav, status_routes(&app, req).await).await
         }
-        Target::Status => status_routes(&app, req).await,
+        Target::Status => fleetlayer_web::restyle(nav, status_routes(&app, req).await).await,
         Target::Unknown(name) => status::page(&app, Some(&name)).await,
         Target::Foreign => {
-            (axum::http::StatusCode::MISDIRECTED_REQUEST, "not a host this gateway serves\n").into_response()
+            let res = (axum::http::StatusCode::MISDIRECTED_REQUEST, "not a host this gateway serves\n").into_response();
+            fleetlayer_web::restyle(nav, res).await
         }
         Target::Route(r) => match proxy::forward(&app.client, &r.url, peer, app.reg.cfg.scheme(), req).await {
             Ok(resp) => resp,

@@ -3451,3 +3451,34 @@ async fn a_passkey_asked_for_by_the_phone_app_comes_back_to_it_with_nothing_adde
     let r = passkey_for(&a, &mut key, Some(&cookie), "ai.fleetlayer.mobile:/fresh", true).await;
     assert_eq!(r.body["redirect"], "ai.fleetlayer.mobile:/fresh");
 }
+
+/// Nothing a browser lands on paints unstyled or white in dark mode (sc-9172): the sign-in page, the invite page, a
+/// refusal, and an OAuth error that would otherwise be axum's plain text, as a styled page for a browser and the
+/// same text for a script.
+#[tokio::test]
+async fn every_page_a_browser_lands_on_is_styled() {
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let nav = |uri: &str| {
+        Request::builder()
+            .uri(uri)
+            .header("sec-fetch-mode", "navigate")
+            .header("accept", "text/html")
+            .body(Body::empty())
+            .unwrap()
+    };
+    for uri in ["/login", "/invite?code=nope", "/", "/nowhere", "/authorize", "/token", "/stepup"] {
+        let resp = web::router(a.clone()).oneshot(nav(uri)).await.unwrap();
+        let status = resp.status();
+        if status.is_redirection() {
+            continue;
+        }
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        let page = String::from_utf8_lossy(&bytes);
+        fleetlayer_web::check_page(&page, None).unwrap_or_else(|e| panic!("{uri} ({status}): {e}\n{page}"));
+    }
+    // A script asking the same keeps its plain answer (axum's empty 405).
+    let r = call(&a, "GET", "/token", None, None, "").await;
+    assert_eq!((r.status, r.text.as_str()), (StatusCode::METHOD_NOT_ALLOWED, ""));
+}

@@ -1,0 +1,20 @@
+[package]
+name = "fleetlayer-web"
+description = "Fleetlayer's browser pages that every web service shares: the page shell (system light or dark from the first paint), the sign-in hop, styled error pages and a layer that turns plain-text errors into them for browsers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum = "0.8.9"
+sha2 = "0.11"
+base64 = "0.23.1"
+
+[dev-dependencies]
+tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

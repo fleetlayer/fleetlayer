@@ -291,7 +291,7 @@ pub async fn start(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Qu
                 .await;
         }
         let mut r =
-            Html(fleetlayer_oidc::continue_page(rd.as_str(), "Signed in · Fleetlayer", "Continue")).into_response();
+            Html(fleetlayer_web::continue_page(rd.as_str(), fleetlayer_web::Hop::SignIn, "Fleetlayer")).into_response();
         r.headers_mut().append(header::SET_COOKIE, fwd_cookie(&app, f, &id, max_age));
         r
     }

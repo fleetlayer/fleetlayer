@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+fleetlayer-web = { path = "../../crates/fleetlayer-web" }
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 fleetlayer-secrets.workspace = true

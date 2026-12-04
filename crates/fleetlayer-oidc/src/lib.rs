@@ -115,23 +115,6 @@ pub fn new_id() -> String {
     hex::encode(b)
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
-}
-
-/// A page that moves the browser on to `url`, for two places a redirect doesn't work: after the callback (a
-/// `SameSite=Strict` session cookie isn't sent with a redirect that's still the issuer's cross-site navigation) and
-/// when signing out (a form's `form-action 'self'` stops a redirect to the sign-in service). `title` and `link` are
-/// what the page says while it moves on.
-pub fn continue_page(url: &str, title: &str, link: &str) -> String {
-    format!(
-        r#"<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url={0}"><title>{1}</title><p><a href="{0}">{2}</a></p>"#,
-        esc(url),
-        esc(title),
-        esc(link)
-    )
-}
-
 /// An issuer address: https, or plain http only on this machine.
 pub fn valid_issuer(issuer: &str) -> bool {
     if issuer.starts_with("https://") {

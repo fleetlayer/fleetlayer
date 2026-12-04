@@ -258,10 +258,10 @@ pub async fn callback(
     app.control.event_from(&tenant_id, &person, "signed_in", None, &u.name, &app.seen(&headers)).await;
     match app.start_session_via(&person, Some(&tenant_id)).await {
         Ok((_, c)) => {
-            // A page, so the session cookie set here comes with the next request (fleetlayer_oidc::continue_page).
+            // A page, so the session cookie set here comes with the next request (fleetlayer_web::continue_page).
             let mut r = (
                 StatusCode::OK,
-                axum::response::Html(fleetlayer_oidc::continue_page(&ret, "Signed in · Fleetlayer", "Continue")),
+                axum::response::Html(fleetlayer_web::continue_page(&ret, fleetlayer_web::Hop::SignIn, "Fleetlayer")),
             )
                 .into_response();
             r.headers_mut().append(header::SET_COOKIE, c);

@@ -102,6 +102,7 @@ pub fn router(app: Arc<App>) -> Router {
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn_with_state(app.clone(), by_host))
         .layer(axum::middleware::from_fn_with_state(app.clone(), not_through_the_tunnel))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app)
 }
 
@@ -169,6 +170,16 @@ impl App {
 
 // ------------------------------------------------------------ headers
 
+/// The app's own policy: scripts and styles from the service, plus the inline styles of Fleetlayer's shared pages
+/// (the first paint's background, the sign-in hop), allowed by their hashes.
+static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self'; \
+        connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        *fleetlayer_web::STYLE_SRC
+    )
+});
+
 /// The app's pages: scripts and styles only from the service, frames only of its own files, nothing cached. A page's
 /// own files get their own, stricter policy (see `file`), which this leaves alone.
 async fn security_headers(mut res: Response) -> Response {
@@ -177,12 +188,7 @@ async fn security_headers(mut res: Response) -> Response {
         h.insert(header::HeaderName::from_static(k), HeaderValue::from_static(v));
     };
     if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
-        set(
-            h,
-            "content-security-policy",
-            "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; \
-            connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-        );
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&CSP).expect("a header value"));
         set(h, "x-frame-options", "DENY");
     }
     set(h, "referrer-policy", "no-referrer");
@@ -313,7 +319,8 @@ fn login_html(app: &App, msg: &str, next: &str) -> Html<String> {
             .replace("btn btn-primary btn-block\" type=\"submit\"", "btn btn-ghost btn-block\" type=\"submit\"");
     }
     Html(
-        page.replace("{sso}", &sso)
+        page.replace("{head_style}", fleetlayer_web::HEAD_STYLE)
+            .replace("{sso}", &sso)
             .replace("{hint}", &hint)
             .replace("{msg}", &msg)
             .replace("{invalid}", invalid)
@@ -408,7 +415,7 @@ async fn auth_callback(State(app): Ctx, headers: HeaderMap, Query(q): Query<Call
             let sid = app.auth.start(Viewer { person: Some(person) }).await;
             // A page, not a redirect: the session cookie is SameSite=Strict, and a redirect still counts as the
             // issuer's cross-site navigation, so the browser wouldn't send the cookie with it.
-            let body = fleetlayer_oidc::continue_page(&next, "Signed in · Pages", "Continue");
+            let body = fleetlayer_web::continue_page(&next, fleetlayer_web::Hop::SignIn, "Pages");
             let mut res = Html(body).into_response();
             let h = res.headers_mut();
             h.append(header::SET_COOKIE, auth::cookie(&sid, secure).parse().expect("a cookie"));
@@ -501,7 +508,7 @@ async fn logout(State(app): Ctx, headers: HeaderMap) -> Response {
         && let Some(oidc) = &app.auth.oidc
         && let Some(url) = oidc.logout_url().await
     {
-        let body = fleetlayer_oidc::continue_page(&url, "Signing out · Pages", "Continue signing out");
+        let body = fleetlayer_web::continue_page(&url, fleetlayer_web::Hop::SignOut, "Pages");
         return (clear, Html(body)).into_response();
     }
     (StatusCode::SEE_OTHER, clear, [(header::LOCATION, "/_/signed-out")]).into_response()
@@ -609,9 +616,7 @@ pub(crate) fn layout_full(
         r#"<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light dark">
+{head}
 <meta name="robots" content="noindex">
 <title>{title}</title>
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
@@ -624,6 +629,7 @@ pub(crate) fn layout_full(
 </body>
 </html>
 "#,
+        head = fleetlayer_web::HEAD,
         title = esc(title),
     )
 }
@@ -2393,6 +2399,38 @@ pub(crate) mod tests {
         app.auth.start(Viewer { person: None }).await
     }
 
+    /// Nothing a browser lands on paints unstyled or white in dark mode (sc-9172): sign-in, signed out, a page, a 404,
+    /// the sign-in hop, and a plain-text refusal opened in a browser.
+    #[tokio::test]
+    async fn every_page_a_browser_lands_on_is_styled() {
+        let (app, _d) = app();
+        let sid = signed_in(&app).await;
+        let css = Some("/_/assets/pages.css");
+        for (path, cookie) in [
+            ("/_/login", None),
+            ("/_/signed-out", None),
+            ("/personal/", Some(sid.as_str())),
+            ("/personal/2026-11-27-qa/", Some(sid.as_str())),
+            ("/personal/nope/", Some(sid.as_str())),
+            ("/nope/at/all/here", Some(sid.as_str())),
+        ] {
+            let r = get(&app, path, cookie).await;
+            let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+            assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{path}: {csp}");
+            let b = body(r).await;
+            fleetlayer_web::check_page(&b, css).unwrap_or_else(|e| panic!("{path}: {e}\n{b}"));
+        }
+        let mut req = Request::get("/_/events?path=personal")
+            .header("sec-fetch-mode", "navigate")
+            .header("accept", "text/html")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        fleetlayer_web::check_page(&body(r).await, None).unwrap();
+    }
+
     #[tokio::test]
     async fn everything_but_health_and_sign_in_needs_the_login() {
         let (app, _d) = app();
@@ -2440,6 +2478,7 @@ pub(crate) mod tests {
         assert!(!b.contains("data-edit="), "the login key can't change pages");
         let b = body(get(&app, "/_/history/personal/2026-11-27-qa/", Some(&sid)).await).await;
         assert!(b.contains("#2") && b.contains("nathan") && b.contains("first kept"), "{b}");
+        let b = b.split_once("</head>").unwrap().1;
         assert!(b.find("#2").unwrap() < b.find("#1").unwrap(), "newest first");
         let b = body(get(&app, "/_/history/personal/2026-11-27-qa/2/", Some(&sid)).await).await;
         assert!(b.contains("diff-add") && b.contains("What it shows now."), "{b}");
