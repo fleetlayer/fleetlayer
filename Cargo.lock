@@ -2137,6 +2137,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hkdf",
  "jiff 1.0.3",
+ "ml-kem",
  "serde",
  "serde_json",
  "sha2 0.11.2",

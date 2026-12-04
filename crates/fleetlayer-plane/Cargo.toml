@@ -22,6 +22,8 @@ x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 hkdf = "0.13"
 chacha20poly1305 = "0.10.1"
 zeroize = "1"
+# The link's post-quantum half: ML-KEM-768 (FIPS 203), MIT or Apache-2.0, already in the tree through age.
+ml-kem = { version = "0.3.4", features = ["zeroize"] }
 
 [lints]
 workspace = true
