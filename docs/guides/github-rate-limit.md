@@ -75,5 +75,8 @@ schedule sends `If-None-Match`, or better, subscribes to the event it waits for.
 
 **Watch the webhooks too.** Once agents rely on webhooks, a webhook that stops delivering leaves them waiting. The
 control plane's health shows a problem when a repository's pushes go unheard (two commits in a row with agents
-waiting and nothing delivered), so an uptime check on `/healthz?strict` catches a missing or broken webhook:
+waiting and nothing delivered), so an uptime check on `/healthz?strict` catches a missing or broken webhook. It
+counts only repositories whose CI results have come in the last week (a repository whose CI is CircleCI, without
+CircleCI's own webhook, never sends one), and any delivery from the repository (a pull request, a check suite)
+clears it:
 [Watch the pipe](ci-results.md).

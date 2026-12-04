@@ -2427,6 +2427,16 @@ surprise them, so the coordinator's recommended command names its actions instea
 Dependabot's pull requests; a project that triages them names the noisy bot with `--skip-author`. Where it lives:
 the same files, and the recommended command in the fleetlayer skill and `docs/guides/ci-results.md`.
 
+## A CircleCI repository failing the "nothing delivered" health check
+
+`/healthz?strict` failed for hours with "nothing delivered for <repo> while agents waited on 4 commits in a row", and
+the autodeploy rolled back a good commit for it (4 Dec 2026). The repository's CI is CircleCI, so GitHub never sends it
+a workflow run: every `--commit` wait there ended with no run and counted as a miss, and only a workflow run cleared
+the count, though its webhook delivered pull requests and check suites fine. Solved: a miss counts only for a
+repository with a CI result in the last week (`db::had_ci_result`), and any delivery naming the repository clears it.
+CircleCI's own webhook (sc-9323) will bring its results. Where it lives: `crates/fleetlayer-control/src/hooks.rs`
+(`handle`, `expire_commit_subscriptions`), `docs/guides/github-rate-limit.md`.
+
 ## A commit's CI result that never reached its session
 
 A session subscribed with `fleetlayer subscribe ci --commit` heard two other apps' check suites for its commit but

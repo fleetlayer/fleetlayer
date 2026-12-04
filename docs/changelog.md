@@ -110,6 +110,10 @@ Most releases need only the installer or a node's own update. These need more, o
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it.
+- **Fixed: `/healthz?strict` said a CircleCI repository's webhook was down**: with no GitHub workflow runs (its
+  CI is CircleCI), every commit an agent waited on counted as a missed delivery, and its pull requests and check suites
+  didn't count as deliveries, so health failed and a deploy was rolled back. A commit with no run now counts only for a
+  repository whose CI results came in the last week, and any delivery from a repository clears its problem.
 - **Fixed: a `--commit` subscription could end without its result**: when the commit's last run completed, every
   subscription to the commit ended, even for a session the result hadn't reached (its node's link down for a moment,
   the control plane restarting), so that session heard neither the result nor that none came. Such a subscription now

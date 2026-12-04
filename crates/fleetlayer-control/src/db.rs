@@ -1694,7 +1694,24 @@ pub async fn note_delivery_miss(db: &Db, tenant: &str, channel: &str, repo: &str
     Ok(())
 }
 
-/// A run of `repo` was heard: its deliveries work.
+/// Whether a CI result of `repo` (a GitHub workflow run, CircleCI's) came on `channel` since `since` (ms).
+pub async fn had_ci_result(db: &Db, tenant: &str, channel: &str, repo: &str, since: i64) -> anyhow::Result<bool> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM events WHERE tenant = ? AND channel = ? AND at >= ?
+           AND (kind = 'github.workflow_run' OR kind LIKE 'circleci.%')
+           AND (json_extract(body, '$.repository') = ? OR json_extract(body, '$.project') = ?) LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(since)
+    .bind(repo)
+    .bind(repo)
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// A repository's webhook delivered something: its deliveries work.
 pub async fn clear_delivery_misses(db: &Db, tenant: &str, channel: &str, repo: &str) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM ci_delivery_gaps WHERE tenant = ? AND channel = ? AND repo = ?")
         .bind(tenant)

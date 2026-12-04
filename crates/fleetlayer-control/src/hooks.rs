@@ -341,6 +341,14 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         tracing::warn!(endpoint = %endpoint.id, "dropped a webhook: {}", e.message);
         return;
     }
+    // Any delivery naming a repository shows its webhook works: whatever "nothing delivered" problem it had is over
+    // (a repository whose CI isn't GitHub Actions sends pull requests and check suites, never a workflow run).
+    let named = ["repository", "project"].iter().find_map(|k| event.body.get(*k).and_then(Value::as_str));
+    if let Some(repo) = named
+        && let Err(e) = db::clear_delivery_misses(&app.db, &tenant, &endpoint.channel, repo).await
+    {
+        tracing::warn!("clearing {repo}'s missed deliveries: {e}");
+    }
     let Some(run) = commit_run(&event) else {
         return publish_other(&app, &tenant, event, &source).await;
     };
@@ -352,10 +360,6 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     if let Err(e) = db::prune_commits(&app.db).await {
         tracing::warn!("forgetting old workflow runs: {e}");
-    }
-    // The repository's deliveries reach us: whatever "no delivery" problem it had is over.
-    if let Err(e) = db::clear_delivery_misses(&app.db, &tenant, channel, &run.repo).await {
-        tracing::warn!("clearing {}'s missed deliveries: {e}", run.repo);
     }
     if run.status != "completed" {
         if let Err(e) = db::record_run(&app.db, &tenant, channel, &run, None).await {
@@ -745,8 +749,13 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
     for (tenant, channel, subject, target, within) in db::take_expired_subscriptions(&app.db, now).await? {
         let Some((repo, sha)) = commit_subject(&subject) else { continue };
         let (pending, done) = db::commit_state(&app.db, &tenant, &channel, repo, sha).await?;
-        if pending.is_empty() && done.is_empty() {
-            // Not one run of the commit was heard while a session waited for it.
+        // Not one run of the commit was heard while a session waited for it: a miss, for a repository whose CI
+        // results do come here (one in the last week). A repository whose CI reports elsewhere (CircleCI without its
+        // own webhook) never sends a run, and that's no sign its webhook is down.
+        if pending.is_empty()
+            && done.is_empty()
+            && db::had_ci_result(&app.db, &tenant, &channel, repo, now - CI_RESULTS_SEEN_MS).await?
+        {
             db::note_delivery_miss(&app.db, &tenant, &channel, repo, sha).await?;
         }
         if pending.is_empty() && !done.is_empty() {
@@ -1135,6 +1144,9 @@ pub async fn endpoint_config(
     let e = db::find_endpoint(&app.db, tenant, &e.id).await.map_err(RpcError::internal)?;
     Ok(json!({"endpoint": e}))
 }
+
+/// How far back a repository's CI results must have come for a commit with no run to count as a missed delivery.
+pub const CI_RESULTS_SEEN_MS: i64 = 7 * 24 * 3600 * 1000;
 
 /// How many different commits in a row, with no delivery from their repository in between, make a problem.
 pub const DELIVERY_MISSES_PROBLEM: i64 = 2;
@@ -2482,6 +2494,11 @@ mod tests {
             let (app, inbox, ep) = fleet().await;
             let other = "ffffffffffffffffffffffffffffffffffffffff";
             let late = || db::now_ms() + COMMIT_WITHIN_MAX_SECS as i64 * 1000;
+            // The repository's CI results have come here before (another commit's run).
+            let mut before = run("CI", 9, "completed", Some("success"));
+            before["workflow_run"]["head_sha"] = json!("e".repeat(40));
+            hook(&app, &ep, "d0", before).await;
+            taken(&inbox).await;
             subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
             subscribe(&app, "default", &sub("other@laptop"), None).await.unwrap();
             assert_eq!(expire_commit_subscriptions(&app, late()).await.unwrap(), 2);
@@ -2500,6 +2517,44 @@ mod tests {
             taken(&inbox).await;
             hook(&app, &ep, "d1", run("CI", 1, "requested", None)).await;
             assert!(delivery_problems(&app.db).await.is_empty(), "a delivery clears it");
+        }
+
+        /// A repository whose CI isn't reported here (CircleCI, with only GitHub's check suites and pull requests
+        /// coming) never makes a "nothing delivered" problem, however many commits sessions wait on; and any delivery
+        /// from a repository clears one it had (4 Dec 2026: a CircleCI repository failed /healthz and rolled back a
+        /// deploy).
+        #[tokio::test]
+        async fn a_repository_without_workflow_runs_isnt_starved() {
+            let (app, _inbox, ep) = fleet().await;
+            let late = || db::now_ms() + COMMIT_WITHIN_MAX_SECS as i64 * 1000;
+            let repo = "acme/circle";
+            for (i, sha) in ["a".repeat(40), "b".repeat(40), "c".repeat(40)].iter().enumerate() {
+                let suite = json!({"action": "completed", "repository": {"full_name": repo},
+                    "check_suite": {"head_branch": "main", "head_sha": sha, "conclusion": "success",
+                        "app": {"slug": "circleci-checks"}}});
+                gh(&app, &ep, "check_suite", &format!("c{i}"), suite).await;
+                let pr = json!({"action": "opened", "repository": {"full_name": repo}, "sender": {"login": "a"},
+                    "pull_request": {"number": i, "title": "x", "head": {"ref": "x", "sha": sha}}});
+                gh(&app, &ep, "pull_request", &format!("p{i}"), pr).await;
+                subscribe(&app, "default", &subscription(&format!("{repo}@{sha}"), "pusher@laptop"), None)
+                    .await
+                    .unwrap();
+                expire_commit_subscriptions(&app, late()).await.unwrap();
+            }
+            assert!(delivery_problems(&app.db).await.is_empty(), "{:?}", delivery_problems(&app.db).await);
+
+            // A repository that does get workflow runs and then stops: a problem, which its next pull request clears.
+            let other = "ffffffffffffffffffffffffffffffffffffffff";
+            hook(&app, &ep, "w1", run("CI", 1, "completed", Some("success"))).await;
+            for sha in ["1".repeat(40), other.to_string()] {
+                subscribe(&app, "default", &subscription(&format!("fleetlayer/fleetlayer@{sha}"), "p@laptop"), None)
+                    .await
+                    .unwrap();
+                expire_commit_subscriptions(&app, late()).await.unwrap();
+            }
+            assert_eq!(delivery_problems(&app.db).await.len(), 1);
+            gh(&app, &ep, "pull_request", "p9", pr_event("opened", false)).await;
+            assert!(delivery_problems(&app.db).await.is_empty(), "any delivery clears it");
         }
 
         #[tokio::test]
