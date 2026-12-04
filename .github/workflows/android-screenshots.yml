@@ -1,0 +1,135 @@
+name: Android screenshots
+
+# The Android app's screens, light and dark, from its made-up fleet at a fixed moment (`-demo -frozen`): the same
+# screens as the iPhone app's pictures, drawn on the JVM by Robolectric with Android's own graphics code (androidApp's
+# ScreenshotsTest, `scripts/kmp.sh screenshots`), no emulator, and sent to VisualCI as their own suite (`--name
+# android`, check "VisualCI: android"). A changed screen never fails this; it waits for review on VisualCI. Approved
+# shots on main are published in the gallery (visualci.yml, group "Android") for fleetlayer.ai/screenshots/.
+#
+# It runs on every push and pull request, so the check always arrives, but draws only when the app changed; otherwise
+# a quick job sends an empty build (`--subset`, `--allow-empty`) that carries the last pictures forward.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # On demand (`gh workflow run android-screenshots.yml`): pictures whatever changed, for new baselines.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-screenshots-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            app:
+              - "apps/mobile/shared/**"
+              - "apps/mobile/androidApp/**"
+              - "apps/mobile/gradle/**"
+              - "apps/mobile/*.gradle.kts"
+              - "apps/mobile/gradle.properties"
+              - "apps/mobile/docker/**"
+              - "apps/mobile/kmp-versions.env"
+              - "apps/mobile/scripts/kmp.sh"
+              - "visualci.yml"
+              - ".github/workflows/android-screenshots.yml"
+
+  unchanged:
+    needs: changes
+    if: needs.changes.outputs.app != 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Carry the last pictures forward
+        if: env.VISUALCI_TOKEN != ''
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          export VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name android --subset)
+          "$RUNNER_TEMP/visualci" build finalize --allow-empty
+
+  android:
+    needs: changes
+    if: needs.changes.outputs.app == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
+      - name: Toolchain versions
+        id: versions
+        run: |
+          {
+            echo 'args<<EOF'
+            grep -E '^[A-Z_]+=' apps/mobile/kmp-versions.env
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        timeout-minutes: 15
+        with:
+          context: apps/mobile/docker
+          build-args: ${{ steps.versions.outputs.args }}
+          tags: fleetlayer-kmp
+          load: true
+          cache-from: type=gha,scope=fleetlayer-kmp
+      # Gradle's downloads, shared with mobile.yml's (read only here: that workflow saves them). Robolectric's
+      # Android jar comes from Maven Central on the first run.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            apps/mobile/.gradle-home/caches
+            apps/mobile/.gradle-home/wrapper
+          key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: kmp-gradle-
+      - name: Install VisualCI
+        if: env.VISUALCI_TOKEN != ''
+        timeout-minutes: 3
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Start a VisualCI build
+        if: env.VISUALCI_TOKEN != ''
+        timeout-minutes: 2
+        run: echo "VISUALCI_BUILD_ID=$(visualci build create --name android)" >> "$GITHUB_ENV"
+      - name: Draw the pictures
+        timeout-minutes: 25
+        run: |
+          docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh screenshots
+          sudo chown -R "$(id -u):$(id -g)" apps/mobile/out apps/mobile/.gradle-home || true
+      # The platform names what draws them: Robolectric's Android version and the screen (ScreenshotsTest's @Config).
+      # A new one starts its own baselines.
+      - name: Send them to VisualCI
+        if: always() && env.VISUALCI_BUILD_ID != ''
+        timeout-minutes: 5
+        run: |
+          visualci upload --platform robolectric-34/w411dp-420dpi --prefix android/ apps/mobile/out/screenshots
+          visualci build finalize
+      - name: Keep them with the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-screenshots
+          path: apps/mobile/out/screenshots
+          if-no-files-found: ignore

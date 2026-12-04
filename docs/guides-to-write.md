@@ -2417,3 +2417,23 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
   doesn't allow the forward, since its sshd settings came from its first boot.
 - **Where the knowledge lives:** `docs/plugins/machines.md` ("When the box can't reach your control plane"),
   `plugins/machines/src/tunnel.rs`.
+
+## Screenshots of a Compose Multiplatform Android app without an emulator
+
+- **What it is:** pictures of the Android app's screens for a gallery and visual review, in CI, without booting an
+  emulator (slow, flaky, and it needs KVM on the runner).
+- **How it was solved:** a Robolectric test in the Android host app (`src/test`) with `@GraphicsMode(NATIVE)` draws the
+  real app with Android's own graphics code; Compose's test rule waits for words on the screen, and Roborazzi's
+  `captureScreenRoboImage` saves the whole screen, popups and sheets included. Each screen opens from launch
+  arguments (the demo's `-demo -frozen -place.tab 2`), since nobody taps. Four footguns:
+  - Robolectric refuses Android SDK 35 and later on a Java 17 JDK ("Android SDK 36 requires Java 21"): pin
+    `@Config(sdk = [34])` or run the tests on Java 21. The app can still compile against the newest SDK.
+  - AndroidX's `ui-test-manifest` (which declares the activity Compose's test rule uses) pulls in AndroidX's own
+    Compose beside Compose Multiplatform's artifacts: declare `androidx.activity.ComponentActivity` in a debug-only
+    manifest instead.
+  - Roborazzi saves nothing unless the `roborazzi.test.record` system property is true (its Gradle plugin sets it):
+    set it on the test task.
+  - Robolectric runs every test of a class in one process, so app state kept in a singleton (the app's `Started`)
+    survives into the next picture: reset it before each one.
+- **Where the knowledge lives:** `apps/mobile/androidApp/src/test/.../ScreenshotsTest.kt`, `apps/mobile/scripts/kmp.sh`,
+  `.github/workflows/android-screenshots.yml`.

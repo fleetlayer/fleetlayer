@@ -53,6 +53,12 @@ Most releases need only the installer or a node's own update. These need more, o
   `fleetlayer-approve --snapshots <dir>`, and the Approve (macOS) workflow sends them to VisualCI as the `mac` suite.
   Every request's "asked" line now counts from the app's fixed moment in pictures, on the phone too.
 
+- **An Android tab on fleetlayer.ai/screenshots** (sc-9282): the Android app's screens (sessions, a conversation,
+  search, machines, usage, settings, an approval and a proposal), light and dark, from its made-up fleet at a fixed
+  moment. They're drawn on the JVM by Robolectric with Android's own graphics code, no emulator
+  (`apps/mobile/scripts/kmp.sh screenshots`, or `scripts/on-dev kmp screenshots`), and checked by VisualCI as their own
+  suite on every change to the app (the `Android screenshots` workflow).
+
 - **The Claude hub is now the AI auth hub, and claude-auth-manager is `ai-auth`** (sc-9248): it signs in Claude and
   Codex accounts, and more providers to come. The plugin, its binary (`fleetlayer-ai-auth`), its bundles
   (`ai-auth/tokens`, `ai-auth/codex`), its state folders, the hub's gateway name, login file and pages, and the

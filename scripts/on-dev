@@ -25,7 +25,7 @@
 #   scripts/on-dev kmp [test|android|<gradle tasks>]   the Kotlin Multiplatform app's JVM and Android parts (apps/mobile,
 #       its scripts/kmp.sh), in a container built from apps/mobile/docker/Dockerfile at the versions in kmp-versions.env:
 #       `test` (the default) runs the shared tests on the JVM and Android's host, `android` builds the debug APK and
-#       copies it back to apps/mobile/out/. Its iOS parts build on a Mac (Kotlin/Native for iOS needs Xcode).
+#       copies it back to apps/mobile/out/, `screenshots` draws the Android tab's screens (apps/mobile/out/screenshots/). Its iOS parts build on a Mac (Kotlin/Native for iOS needs Xcode).
 #   scripts/on-dev sync     only copy the checkout there
 #   scripts/on-dev clean    delete this checkout's copy and target/ there
 #
@@ -247,6 +247,9 @@ case $cmd in
     run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
     if [ "${1:-}" = android ]; then
       mkdir -p "$dir/apps/mobile/out" && rsync -a "$host:$remote/apps/mobile/out/fleetlayer-kmp-debug.apk" "$dir/apps/mobile/out/"
+    fi
+    if [ "${1:-}" = screenshots ]; then
+      mkdir -p "$dir/apps/mobile/out" && rsync -a --delete "$host:$remote/apps/mobile/out/screenshots/" "$dir/apps/mobile/out/screenshots/"
     fi ;;
   clean) ssh "$host" "rm -rf '$remote'" ;;
   *) die "unknown command $cmd" ;;

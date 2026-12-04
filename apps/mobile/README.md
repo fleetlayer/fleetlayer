@@ -20,6 +20,9 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   `Fleetlayer` scheme. Its build phase runs Gradle for the framework; set `JAVA_HOME` if `/usr/libexec/java_home`
   doesn't find the JDK. `./gradlew :shared:iosSimulatorArm64Test` runs the shared tests on the simulator.
 - CI: `.github/workflows/mobile.yml`.
+- **Screenshots** of the Android app (fleetlayer.ai/screenshots' Android tab): `scripts/on-dev kmp screenshots` draws
+  them on the JVM with Robolectric (`androidApp/src/test/.../ScreenshotsTest.kt`, the made-up fleet with `-demo
+  -frozen`) and copies them back to `out/screenshots/`; CI sends them to VisualCI (`android-screenshots.yml`).
 - **The real thing and the made-up fleet** (`shared/.../Launch.kt` picks at launch): normally the app talks to fleets
   over the network (Ktor's client: URLSession on iOS, OkHttp on Android) and keeps what the iPhone app keeps, laid out
   as it lays it out (`app/FileStores.kt`): JSON files in Application Support on iOS (the app's files folder on Android),

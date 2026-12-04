@@ -28,7 +28,8 @@ ignore:
     region: { bottom: 260 }
 # The iPhone app's (ios/*), from its UI test on a simulator, are a suite of their own (`--name ios`,
 # .github/workflows/ios-screenshots.yml). The Mac approver's (mac/*), from the app's `--snapshots` on a macOS runner,
-# are the `mac` suite (.github/workflows/approve.yml).
+# are the `mac` suite (.github/workflows/approve.yml). The Android app's (android/*), drawn on the JVM by
+# Robolectric, are the `android` suite (.github/workflows/android-screenshots.yml).
 # Published at https://app.visualci.com/g/docspring/fleetlayer.json for fleetlayer.ai/screenshots/: only the approved
 # shots on main. Each suite's newest build on main publishes its own groups, so the iPhone group is here for the ios
 # suite's builds too.
@@ -40,6 +41,9 @@ gallery:
     - name: iPhone
       title: The iPhone app
       include: ["ios/**"]
+    - name: Android
+      title: The Android app
+      include: ["android/**"]
     - name: Mac approver
       title: Fleetlayer Approve for the Mac
       include: ["mac/**"]

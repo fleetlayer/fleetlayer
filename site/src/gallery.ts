@@ -85,6 +85,15 @@ const KNOWN: Record<string, [string, string]> = {
   "mac/setup": ["Setting up", "Type your fleet's address, then sign in with your passkey."],
   "mac/confirm": ["Confirming this Mac", "The two fingerprints the sign-in page shows too, before your passkey adds the Mac."],
   "mac/ready": ["Ready", "Set up: approval requests open a window of their own."],
+  // The Android app's, under android/: the same screens, drawn by Robolectric from the same made-up fleet.
+  "android/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
+  "android/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
+  "android/search": ["Search", "Find a session by name, or by anything said in it."],
+  "android/machines": ["Machines", "Each machine in your fleet, its version and how many sessions it runs."],
+  "android/usage": ["Usage", "How much of each subscription is left, and when it runs dry."],
+  "android/settings": ["Settings", "Themes, icons, sizes, and approving from the phone."],
+  "android/approval": ["An approval", "What an agent asks to do, approved with your fingerprint or face."],
+  "android/proposal": ["A proposal", "An agent proposes a change to its rules: read it in its own words before you decide."],
 };
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
 const GROUPS = ["Web", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];

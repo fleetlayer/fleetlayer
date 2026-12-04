@@ -1,0 +1,85 @@
+package ai.fleetlayer.mobile.android
+
+import ai.fleetlayer.mobile.App
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import java.io.File
+import java.util.Locale
+import java.util.TimeZone
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.ParameterizedRobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The Android tab of fleetlayer.ai/screenshots: the app's screens from its made-up fleet at a fixed moment (`-demo
+ * -frozen`), light and dark, the same screens as the iPhone app's pictures (ios/UITests/ChatTests.swift). Drawn on the
+ * JVM by Robolectric with Android's own graphics code, on a phone-sized screen (411 × 914 dp at 420 dpi, a Pixel's),
+ * with no emulator. Each screen is opened by the launch arguments the iPhone app's pictures use, since nobody taps.
+ *
+ * Runs only when `SHOTS` names a folder (CI's Android screenshots job); writes `<screen>-<light|dark>.png` there.
+ */
+@RunWith(ParameterizedRobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h914dp-420dpi")
+class ScreenshotsTest(private val screen: String, private val theme: String) {
+    @get:Rule
+    val compose = createComposeRule()
+
+    /** Each screen's launch arguments, and words on it that say it has loaded. */
+    private class Screen(val arguments: List<String>, val shows: String)
+
+    companion object {
+        private val SCREENS = linkedMapOf(
+            "sessions" to Screen(listOf(), "Paused for usage until"),
+            "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
+            "search" to Screen(listOf("-demoSearch", "build"), "Not searched"),
+            "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
+            "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
+            "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
+            "approval" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes"),
+            "proposal" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates"),
+        )
+
+        @JvmStatic
+        @ParameterizedRobolectricTestRunner.Parameters(name = "{0}-{1}")
+        fun screens(): List<Array<String>> = SCREENS.keys.flatMap { s -> listOf("light", "dark").map { arrayOf(s, it) } }
+    }
+
+    @Before
+    fun setUp() {
+        // One language and time zone, so the times read as the iPhone app's pictures do (9:41 in California).
+        Locale.setDefault(Locale.US)
+        TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"))
+        // The app keeps its state for the process (App.kt's Started), and Robolectric runs every test in one: each
+        // picture starts the app afresh with its own arguments.
+        val started = Class.forName("ai.fleetlayer.mobile.Started")
+        val instance = started.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
+        started.getDeclaredField("started").apply { isAccessible = true }.set(instance, null)
+    }
+
+    @OptIn(ExperimentalRoborazziApi::class)
+    @Test
+    fun takesThePicture() {
+        val folder = System.getenv("SHOTS")
+        assumeTrue("no folder for pictures (SHOTS)", folder != null)
+        val s = SCREENS.getValue(screen)
+        val arguments = listOf("-demo", "-plain", "-frozen", "-demoTheme", theme) + s.arguments
+        compose.setContent { App(arguments, null) }
+        compose.waitUntil(timeoutMillis = 20_000) {
+            compose.onAllNodesWithText(s.shows, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // A beat for scrolling and transitions to settle.
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        File(folder!!).mkdirs()
+        captureScreenRoboImage("$folder/$screen-$theme.png")
+        println("android/$screen-$theme")
+    }
+}

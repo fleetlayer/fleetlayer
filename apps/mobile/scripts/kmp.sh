@@ -2,6 +2,8 @@
 # The Kotlin Multiplatform build's JVM and Android parts, in the container (../docker/Dockerfile), from apps/mobile:
 #   kmp.sh test      the shared tests on the JVM and Android's host
 #   kmp.sh android   the Android app's debug APK, left in out/fleetlayer-kmp-debug.apk
+#   kmp.sh screenshots   the Android app's screens from its made-up fleet, drawn on the JVM (androidApp's
+#                        ScreenshotsTest), left in out/screenshots/<screen>-<light|dark>.png
 #   kmp.sh <tasks>   any other Gradle tasks
 set -euo pipefail
 # Gradle's downloads and caches stay in the checkout's copy on the build host (gitignored), not in the container,
@@ -16,5 +18,10 @@ case "${1:-test}" in
     mkdir -p out
     cp androidApp/build/outputs/apk/debug/androidApp-debug.apk out/fleetlayer-kmp-debug.apk
     ls -l out/fleetlayer-kmp-debug.apk ;;
+  screenshots) shift
+    rm -rf out/screenshots
+    mkdir -p out/screenshots
+    SHOTS=$PWD/out/screenshots gradle :androidApp:testDebugUnitTest --tests '*ScreenshotsTest*' "$@"
+    ls out/screenshots ;;
   *) gradle "$@" ;;
 esac

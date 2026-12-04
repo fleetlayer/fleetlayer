@@ -20,6 +20,19 @@ android {
         manifestPlaceholders["sentryDsn"] = providers.environmentVariable("SENTRY_DSN").orElse("").get()
     }
     buildFeatures { compose = true }
+    // The screenshots' test (src/test, ScreenshotsTest) draws the app with Robolectric, which needs the app's resources.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { test ->
+                // Pictures only when asked for, into $SHOTS (CI's screenshots step): Roborazzi saves only when recording.
+                providers.environmentVariable("SHOTS").orNull?.let {
+                    test.systemProperty("roborazzi.test.record", "true")
+                    test.environment("SHOTS", it)
+                }
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -30,4 +43,8 @@ dependencies {
     implementation(project(":shared"))
     implementation(libs.activity.compose)
     implementation(libs.fragment)
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.compose.ui.test.junit4)
 }
