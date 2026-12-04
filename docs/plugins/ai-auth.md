@@ -370,8 +370,7 @@ claude-swap. It needs this machine's node running and linked, a control plane an
   `relogin_required` when the hub has no sign-in for the account, its last poll needed one, or the sign-in's 30 days
   are up (the hub can't poll its usage); `unavailable` with no usage reading yet; else `ok`.
 - **Failures** print `{schemaVersion: 1, error: {type, message}}` and exit non-zero: `NodeUnreachable`,
-  `NodeTooOld`, `NoAccounts` (no hub readings this node may read), `HubTooOld` (readings without account numbers),
-  `Timeout` (10 seconds). `--switch-to` always fails with `SwitchingUnsupported`.
+  `NoAccounts` (no hub readings this node may read), `Timeout` (10 seconds). `--switch-to` always fails with `SwitchingUnsupported`.
 - It's a short run on each refresh, nothing in the background: what keeps the figures fresh is the hub's poll, which
   has its own heartbeat.
 - Codex and Gemini get their own binary over the same code (`crates/fleetlayer-accounts`, a `Provider` naming the

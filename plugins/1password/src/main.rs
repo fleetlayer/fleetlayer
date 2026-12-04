@@ -1009,7 +1009,7 @@ fn check_source(
     let change = fleetlayer_secrets::pin::check(
         pins,
         &a.bundle,
-        a.from.as_deref(),
+        &a.from,
         signer.as_deref(),
         a.version,
         &fleetlayer_secrets::pin::Rules { from_node: configured, ..Default::default() },

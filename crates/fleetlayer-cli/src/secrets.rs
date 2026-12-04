@@ -989,7 +989,7 @@ mod tests {
     fn unpin_finds_the_bundle_in_any_plugins_pins() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(".local/state/fleetlayer/ai-auth/sources.json");
-        fleetlayer_secrets::pin::check(&file, "ai-auth/tokens", Some("laptop"), None, 1, &Default::default()).unwrap();
+        fleetlayer_secrets::pin::check(&file, "ai-auth/tokens", "laptop", None, 1, &Default::default()).unwrap();
         assert_eq!(pin_files(home.path()), std::slice::from_ref(&file));
         assert_eq!(unpin(home.path(), Some("cookies/x")).unwrap(), 1, "not pinned anywhere");
         assert_eq!(unpin(home.path(), Some("ai-auth/tokens")).unwrap(), 0);

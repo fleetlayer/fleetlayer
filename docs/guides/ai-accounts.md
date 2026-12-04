@@ -346,4 +346,4 @@ sync:ai-auth/tokens@laptop` shows the decision.
   ai-auth/tokens` on that machine (with no name, it lists what's pinned), and the next bundle is trusted
   from scratch.
 - **CodexBar shows nothing:** run `fleetlayer-claude-accounts --list --json` in a terminal. It prints the reason
-  (`NodeUnreachable`, `NoAccounts` when this node may not read the hub's readings, `HubTooOld`).
+  (`NodeUnreachable`, or `NoAccounts` when this node may not read the hub's readings).

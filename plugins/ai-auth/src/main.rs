@@ -1177,8 +1177,7 @@ fn check_source_with(
         rotation: rotation.as_ref().map(|(o, n)| (o.as_str(), n.as_str())),
         vouched_by,
     };
-    let change =
-        fleetlayer_secrets::pin::check(pins, &a.bundle, a.from.as_deref(), signer.as_deref(), a.version, &rules)?;
+    let change = fleetlayer_secrets::pin::check(pins, &a.bundle, &a.from, signer.as_deref(), a.version, &rules)?;
     if let Some(c) = &change {
         tracing::warn!(bundle = %c.bundle, was = ?c.was, now = %c.now, "the bundle's trusted source changed");
     }
@@ -1225,7 +1224,7 @@ mod signing_tests {
             bundle: BUNDLE.into(),
             version,
             items: signed_items(&key, Bundle::Tokens, version, "[]".into()),
-            from: Some(from.into()),
+            from: from.into(),
         };
         let pins = d.path().join("sources.json");
         for (from, version) in [("laptop", 1), ("server-aiauthhub", 2)] {
@@ -1235,7 +1234,7 @@ mod signing_tests {
             fleetlayer_secrets::pin::check(
                 &pins,
                 BUNDLE,
-                a.from.as_deref(),
+                &a.from,
                 signer.as_deref(),
                 version,
                 &fleetlayer_secrets::pin::Rules { key: Some(&key.id()), ..Default::default() },
@@ -1260,7 +1259,7 @@ mod signing_tests {
             bundle: codex::BUNDLE.into(),
             version,
             items: signed_items(key, Bundle::Codex, version, "[]".into()),
-            from: Some(from.into()),
+            from: from.into(),
         };
         // Before the tokens have pinned the hub, no Codex bundle is taken, not even the hub's.
         let e = check_codex_source(&pins, &codex(&hub, "server", 1), None, None).unwrap_err();
@@ -1275,7 +1274,7 @@ mod signing_tests {
             bundle: BUNDLE.into(),
             version: 1,
             items: signed_items(&hub, Bundle::Tokens, 1, "[]".into()),
-            from: Some("server".into()),
+            from: "server".into(),
         };
         // A hub this machine hasn't been told to trust: refused, never pinned on sight (sc-7968). With its key
         // configured (`key:`), pinned.
@@ -1384,7 +1383,7 @@ mod signing_tests {
             bundle: codex::BUNDLE.into(),
             version,
             items: signed_items(key, Bundle::Codex, version, "[]".into()),
-            from: Some(from.into()),
+            from: from.into(),
         };
         let from = Some("server-aiauthhub");
         // Its key named in the config too: a new key is never pinned on sight, even from the configured node.

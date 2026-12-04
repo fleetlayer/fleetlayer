@@ -145,16 +145,11 @@ pub struct Rules<'a> {
 pub fn check(
     pin_file: &Path,
     bundle: &str,
-    from: Option<&str>,
+    from: &str,
     signer: Option<&str>,
     version: u64,
     rules: &Rules,
 ) -> Result<Option<PinChange>, String> {
-    let Some(from) = from else {
-        return Err(format!(
-            "{bundle} arrived without its sender's name (the node is older than this plugin): update fleetlayer-node"
-        ));
-    };
     let _held = lock(pin_file)?;
     let mut pins = read(pin_file)?;
     let mut entry = pins.get(bundle).cloned().unwrap_or_default();
@@ -345,7 +340,7 @@ mod tests {
     use crate::sign::{BundleKey, revoke, rotate, rotation_for, verify_rotation_at};
 
     fn c(pin: &Path, b: &str, from: &str, signer: Option<&str>, v: u64, r: Rules) -> Result<Option<PinChange>, String> {
-        check(pin, b, Some(from), signer, v, &r)
+        check(pin, b, from, signer, v, &r)
     }
     fn none() -> Rules<'static> {
         Rules::default()
@@ -367,7 +362,6 @@ mod tests {
         let e = c(&pin, "cookies/x", "agents", None, 1, none()).unwrap_err();
         assert!(e.contains("first came from laptop") && e.contains("from: agents"), "{e}");
         assert!(c(&pin, "cookies/y", "agents", None, 1, none()).is_ok());
-        assert!(check(&pin, "cookies/x", None, None, 1, &none()).unwrap_err().contains("update fleetlayer-node"));
     }
 
     /// A key is pinned only on this machine's config (sc-7968); once pinned, from any node; never on sight.

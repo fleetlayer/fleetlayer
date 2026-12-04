@@ -111,6 +111,7 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   - The mail and Slack plugins treat a mention without `routes` as the default route; the leases, cookies and egress
     plugins read access decisions from their fields, never their wording.
   - Hello and `link/moved` messages must carry the node's keys and the move's proof.
+  - `sync/apply` must name the node that published the bundle (`from`).
   - Version 1 access rules are gone: every tenant decides with its policy file, or the built-in default when none is
     applied. `fleetlayer-control acl list|add|remove|default|check` and `acl apply` of a version 1 rules file (with
     its `--confirm-sensitive` flag) are removed; `acl apply` takes a version 2 policy, and a rule confirms a sensitive
