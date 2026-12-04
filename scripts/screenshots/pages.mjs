@@ -25,11 +25,22 @@ mkdirSync(out, { recursive: true });
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 const host = new URL(base).hostname;
 
+// The whole run gives up after five minutes rather than holding the job to its time limit with nothing in the log.
+setTimeout(() => {
+  console.error("pages.mjs: still running after five minutes, giving up");
+  process.exit(1);
+}, 5 * 60 * 1000).unref();
+
 async function shot(p, name, theme, width, full = true) {
+  // Fonts and images loaded, but never waiting more than ten seconds on them.
   await p.evaluate(async () => {
-    await document.fonts.ready;
-    await Promise.all([...document.images].map((i) => (i.complete ? null : new Promise((ok) => { i.onload = i.onerror = ok; }))));
+    const loaded = Promise.all([
+      document.fonts.ready,
+      ...[...document.images].map((i) => (i.complete ? null : new Promise((ok) => { i.onload = i.onerror = ok; }))),
+    ]);
+    await Promise.race([loaded, new Promise((ok) => setTimeout(ok, 10000))]);
   });
+  console.log(`pages-${name}-${theme}-${width}`);
   await p.screenshot({ path: `${out}/pages-${name}-${theme}-${width}.png`, fullPage: full, animations: "disabled", caret: "hide" });
 }
 
@@ -48,6 +59,7 @@ try {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
       await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
       const p = await context.newPage();
+      p.setDefaultTimeout(20000);
       // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
       await p.goto(base + page, { waitUntil: "load" });
       await p.waitForSelector('#live[data-state="on"]');
@@ -80,16 +92,20 @@ try {
         const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
         await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
         const p = await context.newPage();
-        await p.goto(`${base}${page}?edit=1`, { waitUntil: "load" });
-        await p.waitForSelector(".editor-preview h1", { state: "attached" });
+        p.setDefaultTimeout(20000);
         try {
+          await p.goto(`${base}${page}?edit=1`, { waitUntil: "load" });
+          await p.waitForSelector(".editor-preview h1", { state: "attached" });
+          await p.waitForTimeout(1000); // the previous run's restored file has reached the page
           writeFileSync(file, before.replace("Ready for review.", "Ready for review: two fixes left."));
           await p.waitForSelector(".editor-banner:not([hidden])", { timeout: 15000 });
           await p.click(".editor-theirs");
           await p.waitForSelector(".editor-theirs-diff:not([hidden]) .diff");
           await steady(p);
           await shot(p, "edit-changed", theme, width, false);
-          await p.click(".editor-cancel");
+        } catch (e) {
+          // One missing shot shows as removed in VisualCI; the rest of the run still goes out.
+          console.error(`pages-edit-changed-${theme}-${width}: ${e.message.split("\n")[0]}`);
         } finally {
           writeFileSync(file, before);
         }
