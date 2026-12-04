@@ -746,14 +746,13 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
             node = esc(&node)
         )
     };
+    // One tenant isn't named (AGENTS.md: someone with one of each never sees tenants); several get a button each.
+    let one = admin_of.len() == 1;
     let buttons: String = admin_of
         .iter()
         .map(|m| {
-            format!(
-                "<button class=\"btn btn-primary btn-block\" data-tenant=\"{}\">Confirm for {}</button>",
-                esc(&m.tenant),
-                esc(&m.name)
-            )
+            let label = if one { "Confirm".to_string() } else { format!("Confirm for {}", esc(&m.name)) };
+            format!("<button class=\"btn btn-primary btn-block\" data-tenant=\"{}\">{label}</button>", esc(&m.tenant))
         })
         .collect();
     let body = json!({"code": code});

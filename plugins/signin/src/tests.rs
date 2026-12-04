@@ -2188,7 +2188,8 @@ async fn a_node_gets_workload_tokens_only_after_an_admin_confirms_its_key() {
     assert!(!call(&app, "GET", "/healthz", None, None, "").await.text.contains("no admin is listed"));
     let page = call(&app, "GET", &path, Some(&cookie), None, "").await;
     assert!(page.text.contains("agents") && page.text.contains(&key.fingerprint()), "{}", page.text);
-    assert!(page.text.contains("Confirm for Acme"));
+    // One tenant: the button doesn't name it.
+    assert!(page.text.contains(">Confirm</button>") && !page.text.contains("Confirm for"), "{}", page.text);
     let confirm = |code: String| {
         let (app, cookie) = (app.clone(), cookie.clone());
         async move {
