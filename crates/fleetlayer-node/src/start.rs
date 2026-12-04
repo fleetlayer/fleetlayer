@@ -249,7 +249,8 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
     // session doesn't open.
-    let trusted = prepare(node, &plan.harness, &plan.cwd).await?;
+    // Never for an interview: its folder stays untrusted, so nothing in it would load.
+    let trusted = if plan.interview { vec![] } else { prepare(node, &plan.harness, &plan.cwd).await? };
     // A harness that made the thread itself (Codex's daemon) takes the first prompt through its own channel once the
     // session is listed: typed into the pane, it can land in a screen the agent shows first (Codex's hooks review on a
     // resume) and be lost (sc-8652).
@@ -459,9 +460,81 @@ struct Plan {
     cwd: String,
     harness: String,
     args: Vec<String>,
+    /// An interview: its folder isn't marked trusted, and its arguments are the profile's alone.
+    interview: bool,
+}
+
+/// The tools of Fleetlayer's MCP server an interviewer's session gets (sc-9183): its reply to its guest and its
+/// note. Nothing else of the server's, and none of the harness's own.
+pub const INTERVIEWER_TOOLS: &[&str] = &["reply", "note"];
+
+/// Whether this start is an interview, refused unless it's the `interviewer` profile on a node with
+/// `role: interviewer`, fresh (no resume; a handoff arrives as a start without the profile), in Claude Code, with none of the fleet's
+/// instructions in the node's home and nothing in its folder.
+fn interviewer(node: &Node, spec: &StartSpec) -> Result<bool, RpcError> {
+    let on = node.role == Some(crate::config::NodeRole::Interviewer);
+    match (on, spec.profile.as_deref()) {
+        (false, None) => Ok(false),
+        (false, Some(p)) => {
+            Err(RpcError::refused(format!("the {p} profile starts only on a node with role: interviewer")))
+        }
+        (true, None) => Err(RpcError::refused(format!(
+            "{} is an interviewer node: it starts only a guest door's interviews (the interviewer profile)",
+            node.name
+        ))),
+        (true, Some(p)) if p != "interviewer" => Err(RpcError::refused(format!("no profile called {p}"))),
+        (true, Some(_)) => {
+            if spec.resume.is_some() {
+                return Err(RpcError::refused("an interviewer node starts each interview fresh: it resumes nothing"));
+            }
+            if spec.harness.as_deref().is_some_and(|h| h != "claude") {
+                return Err(RpcError::refused("an interview runs in Claude Code (harness claude)"));
+            }
+            for f in [".claude/CLAUDE.md", ".claude/skills", ".claude/settings.json", ".codex/AGENTS.md"] {
+                if node.home.join(f).exists() {
+                    return Err(RpcError::refused(format!(
+                        "{} is an interviewer node but ~/{f} exists: an interview reads nothing of the fleet's, so \
+                         remove it (and set instructions: false and skills: false in node.yaml)",
+                        node.name
+                    )));
+                }
+            }
+            Ok(true)
+        }
+    }
+}
+
+/// An interview's arguments, built here alone: none of node.yaml's for the harness (they may switch approvals off),
+/// none of the caller's. Bare mode (no hooks, plugins, auto memory, CLAUDE.md or OAuth sign-in: it runs on an API key
+/// only, never the fleet's Claude accounts), no tools of its own, only Fleetlayer's server, and only its two tools
+/// allowed, no slash commands or skills, and no settings but these.
+fn interviewer_args(tab: &str, spec: &StartSpec, cli: &str) -> Result<Vec<String>, RpcError> {
+    let name = fleetlayer_protocol::mcp::SERVER_NAME;
+    let allowed: Vec<String> = INTERVIEWER_TOOLS.iter().map(|t| format!("mcp__{name}__{t}")).collect();
+    let mcp = json!({"mcpServers": {name: {"type": "stdio", "command": cli, "args": ["mcp", "serve"]}}});
+    let settings = json!({"disableAllHooks": true, "autoMemoryEnabled": false, "enableAllProjectMcpServers": false,
+        "permissions": {"defaultMode": "default", "allow": allowed}});
+    let mut a: Vec<String> =
+        vec!["--name".into(), tab.into(), "--bare".into(), "--permission-mode".into(), "default".into()];
+    a.extend(["--tools".into(), String::new(), "--strict-mcp-config".into(), "--mcp-config".into(), mcp.to_string()]);
+    a.extend(["--setting-sources".into(), String::new(), "--settings".into(), settings.to_string()]);
+    a.extend(["--disable-slash-commands".into(), "--allowedTools".into(), allowed.join(",")]);
+    a.extend(model_args("claude", spec.model.as_deref(), spec.effort.as_deref())?);
+    Ok(a)
+}
+
+/// An interview's folder holds nothing (no `.claude/`, `CLAUDE.md`, `.mcp.json` or anything else a session would
+/// read): the node empties it when an interview ends.
+fn empty_folder(cwd: &str) -> Result<(), RpcError> {
+    let mut d = std::fs::read_dir(cwd).map_err(|e| RpcError::refused(format!("{cwd}: {e}")))?;
+    if d.next().is_some() {
+        return Err(RpcError::refused(format!("an interview's folder must be empty, and {cwd} isn't")));
+    }
+    Ok(())
 }
 
 async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
+    let interview = interviewer(node, spec)?;
     let running = node.registry.all().await.into_iter().filter(Session::running).collect::<Vec<_>>();
     let (tab, cwd, harness) = match &spec.resume {
         None => {
@@ -501,6 +574,11 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
         return Err(RpcError::refused(format!("a session is already running in a tab named {tab} on {}", node.name)));
     }
     let cwd = check_dir(&cwd, &node.home)?;
+    if interview {
+        empty_folder(&cwd)?;
+        let args = interviewer_args(&tab, spec, &cli_path())?;
+        return Ok(Plan { tab, cwd, harness, args, interview });
+    }
     // A harness plugin that creates sessions (Codex) gives the session Fleetlayer's tools itself: a flag would make
     // Codex leave its daemon, where nothing outside can reach it.
     let creates = creator(node, &harness).await.is_some();
@@ -516,7 +594,7 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     } else {
         build_args(node, &harness, &tab, spec.resume.as_deref(), spec, !creates)?
     };
-    Ok(Plan { tab, cwd, harness, args })
+    Ok(Plan { tab, cwd, harness, args, interview })
 }
 
 /// The agent's arguments: the node's own for the harness, then the model, the session's ID when it's resumed, and
@@ -1170,6 +1248,70 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    /// An interviewer node starts only fresh interviews in Claude Code, built from the profile alone: node.yaml's own
+    /// arguments (bypass on a trusting fleet) never reach one, and nothing else starts there.
+    #[tokio::test]
+    async fn an_interviewer_node_starts_only_interviews_built_here() {
+        use fleetlayer_protocol::link::StartSpec;
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("interview");
+        std::fs::create_dir(&folder).unwrap();
+        let mut node = crate::Node::for_test(d.path());
+        let spec = |profile: Option<&str>| StartSpec {
+            tab: Some("guest-amber".into()),
+            cwd: Some(folder.to_string_lossy().into_owned()),
+            profile: profile.map(Into::into),
+            model: Some("sonnet".into()),
+            ..Default::default()
+        };
+        assert!(!super::interviewer(&node, &spec(None)).unwrap());
+        let e = super::plan(&node, &spec(Some("interviewer"))).await.err().unwrap();
+        assert!(e.message.contains("role: interviewer"), "{e:?}");
+
+        {
+            let n = Arc::get_mut(&mut node).unwrap();
+            n.role = Some(crate::config::NodeRole::Interviewer);
+            let bypass = crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()] };
+            n.harnesses.insert("claude".into(), bypass);
+        }
+        let e = super::plan(&node, &spec(None)).await.err().unwrap();
+        assert!(e.message.contains("starts only a guest door's interviews"), "{e:?}");
+        let p = super::plan(&node, &spec(Some("interviewer"))).await.unwrap();
+        assert!(p.interview);
+        let a = &p.args;
+        assert!(!a.iter().any(|x| x.contains("dangerously")), "node.yaml's arguments never reach an interview: {a:?}");
+        for flag in ["--bare", "--strict-mcp-config", "--disable-slash-commands"] {
+            assert!(a.contains(&flag.to_string()), "{flag}: {a:?}");
+        }
+        let after = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+        assert_eq!(after("--tools"), "", "none of Claude Code's own tools (its SendMessage included)");
+        assert_eq!(after("--setting-sources"), "");
+        assert_eq!(after("--permission-mode"), "default");
+        assert_eq!(after("--allowedTools"), "mcp__fleetlayer__reply,mcp__fleetlayer__note");
+        assert_eq!(after("--model"), "sonnet");
+        let mcp: serde_json::Value = serde_json::from_str(&after("--mcp-config")).unwrap();
+        assert_eq!(mcp["mcpServers"].as_object().unwrap().len(), 1, "only Fleetlayer's server");
+
+        let mut resume = spec(Some("interviewer"));
+        resume.resume = Some("abc".into());
+        assert!(super::plan(&node, &resume).await.err().unwrap().message.contains("resumes nothing"));
+        let mut codex = spec(Some("interviewer"));
+        codex.harness = Some("codex".into());
+        assert!(super::plan(&node, &codex).await.is_err());
+        assert!(super::plan(&node, &spec(Some("helper"))).await.is_err());
+        // Its folder must be empty, and the fleet's instructions mustn't be in its home.
+        std::fs::write(folder.join("CLAUDE.md"), "x").unwrap();
+        assert!(super::plan(&node, &spec(Some("interviewer"))).await.err().unwrap().message.contains("must be empty"));
+        std::fs::remove_file(folder.join("CLAUDE.md")).unwrap();
+        std::fs::create_dir_all(d.path().join(".claude")).unwrap();
+        std::fs::write(d.path().join(".claude/CLAUDE.md"), "fleet").unwrap();
+        assert!(
+            super::plan(&node, &spec(Some("interviewer"))).await.err().unwrap().message.contains("~/.claude/CLAUDE.md")
+        );
+    }
+
     #[test]
     fn a_resumed_sessions_old_state_isnt_its_reply() {
         use std::time::Duration;
@@ -1342,7 +1484,7 @@ mod tests {
 
     #[test]
     fn a_start_finds_the_harnesss_new_session_only_when_nothing_else_could_be_it() {
-        let plan = Plan { tab: "t".into(), cwd: "/w".into(), harness: "claude".into(), args: vec![] };
+        let plan = Plan { tab: "t".into(), cwd: "/w".into(), harness: "claude".into(), args: vec![], interview: false };
         let opened = jiff::Timestamp::now();
         let after = opened + jiff::SignedDuration::from_secs(2);
         let earlier = opened - jiff::SignedDuration::from_secs(2);

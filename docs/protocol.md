@@ -844,6 +844,11 @@ runs the session then:
    (`--name <tab>`, `--resume <id>` for Claude Code; `resume <id>` for Codex; `--name <tab>`, `--session <id>` for
    pi; `--resume=<id>` for oh-my-pi; `--session <id>` for OpenCode; `--resume <id>` for Cursor and Gemini CLI). A
    caller can't send arguments;
+   an interview (`profile: "interviewer"`, only on a node whose `node.yaml` says `role: interviewer`, which starts
+   nothing else and no resume) gets none of `node.yaml`'s: Claude Code with `--bare`, `--tools ""`,
+   `--strict-mcp-config` and only Fleetlayer's server, `--setting-sources ""` and its own `--settings`,
+   `--disable-slash-commands`, `--allowedTools` for the interviewer's two tools, in an empty folder it doesn't mark
+   trusted, refused while the fleet's instructions are in the node's home;
 7. asks the session manager to `open`, and answers once the session is listed (up to 15 seconds after it opened).
 
 A `prompt` from a session, or from another node, arrives rendered as a message from the caller (section 5's header,

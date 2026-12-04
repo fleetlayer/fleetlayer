@@ -85,7 +85,13 @@ pub async fn announce_to(node: &Node, peer: &Peer) {
     let commands = node.commands.iter().map(|c| c.info()).collect();
     peer.notify(
         l::method::TOOLS,
-        &l::Tools { tools: infos(node).await, commands, harnesses: node.registry.harnesses(), host_user: host_user() },
+        &l::Tools {
+            tools: infos(node).await,
+            commands,
+            harnesses: node.registry.harnesses(),
+            host_user: host_user(),
+            role: node.role.map(|_| "interviewer".to_string()),
+        },
     );
 }
 

@@ -81,6 +81,10 @@ pub const LINK_METHODS_CONTAINED: &[&str] = &[
     l::method::INSTRUCTIONS_SHOW,
 ];
 
+/// The link methods an interviewer node is served (`role: interviewer`, sc-9183): its hello. An interviewer's reply
+/// and note are its only other methods, each checked against the guest it interviews.
+pub const LINK_METHODS_INTERVIEWER: &[&str] = &[fleetlayer_protocol::ext::method::PING, l::method::HELLO];
+
 const DELIVERED: &str = "delivered";
 const NOT: &str = "not delivered";
 
@@ -241,7 +245,10 @@ async fn recorded(db: &Db, name: &str, matched: bool) -> String {
 pub async fn contained(db: &Db, tenant: &str, node: &str) -> bool {
     let n: i64 = sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) FROM peer_pairs WHERE tenant = ?1 AND local_node = ?2 AND plane != '')
-              + (SELECT COUNT(*) FROM peer_opened WHERE tenant = ?1 AND local_node = ?2)",
+              + (SELECT COUNT(*) FROM peer_opened WHERE tenant = ?1 AND local_node = ?2)
+              + (SELECT COUNT(*) FROM node_tools WHERE tenant = ?1 AND node = ?2 AND role = 'interviewer')
+              + (SELECT COUNT(*) FROM peer_doors WHERE tenant = ?1 AND interviewers != ''
+                   AND (',' || interviewers || ',') LIKE ('%,' || ?2 || ',%'))",
     )
     .bind(tenant)
     .bind(node)
@@ -252,8 +259,36 @@ pub async fn contained(db: &Db, tenant: &str, node: &str) -> bool {
     n > 0
 }
 
-/// A link method from a contained node: only [`LINK_METHODS_CONTAINED`].
+/// Whether `node` is an interviewer node, keyed on its token: an admin named it in a door's interviewers, or it once
+/// said `role: interviewer` (kept until an admin clears it).
+pub async fn interviewer_node(db: &Db, tenant: &str, node: &str) -> bool {
+    if crate::guests::named_interviewer(db, tenant, node).await {
+        return true;
+    }
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM node_tools WHERE tenant = ? AND node = ? AND role = 'interviewer'",
+    )
+    .bind(tenant)
+    .bind(node)
+    .fetch_one(db)
+    .await
+    // Not knowing is treated as an interviewer node.
+    .unwrap_or(1)
+        > 0
+}
+
+/// A link method from a contained node: only [`LINK_METHODS_CONTAINED`]; from an interviewer node, only
+/// [`LINK_METHODS_INTERVIEWER`].
 pub async fn check_link_method(db: &Db, tenant: &str, node: &str, method: &str) -> Result<(), RpcError> {
+    if interviewer_node(db, tenant, node).await {
+        if LINK_METHODS_INTERVIEWER.contains(&method) {
+            return Ok(());
+        }
+        return Err(RpcError::refused(format!(
+            "node {node} is a guest door's interviewer node: its sessions may only answer their guest and write their \
+             note"
+        )));
+    }
     if LINK_METHODS_CONTAINED.contains(&method) || !contained(db, tenant, node).await {
         return Ok(());
     }

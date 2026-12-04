@@ -128,6 +128,8 @@ pub struct Node {
     pub socket: std::path::PathBuf,
     /// Sessions started here get Fleetlayer's own MCP tools (`mcp_server:` in node.yaml).
     pub mcp_server: bool,
+    /// `role:` in node.yaml: an interviewer node runs only interviews (`crate::start::interviewer`).
+    pub role: Option<config::NodeRole>,
     pub has_control: bool,
     /// The gateway's address, checked as part of the node's health.
     pub gateway: Option<String>,
@@ -211,6 +213,7 @@ impl Node {
             capacity: Default::default(),
             socket: home.join("node.sock"),
             mcp_server: false,
+            role: None,
             has_control: false,
             gateway: None,
             control: None,
@@ -385,6 +388,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         capacity: cfg.capacity.limits().unwrap_or_default(),
         socket: cfg.socket(),
         mcp_server: cfg.mcp_server,
+        role: cfg.role,
         has_control: cfg.control.is_some(),
         gateway: cfg.gateway.clone(),
         control: cfg.control.clone().map(|mut c| {

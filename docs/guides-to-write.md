@@ -2479,3 +2479,22 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
   an allow rule for `service:leases/kind/<kind>`.
 - **Where the knowledge lives:** `docs/plugins/machines.md` ("Idle machines", "Machines as lease kinds"),
   `docs/guides/elastic-capacity.md`.
+
+- **Where the knowledge lives:** `docs/plugins/machines.md` ("Idle machines"), `docs/guides/elastic-capacity.md`.
+
+## An agent that talks to strangers: locking down its Claude Code session
+
+- **What it is:** an agent that reads text from people or agents outside your fleet (a public intake desk, a guest
+  door's interviewer) must not be steerable into reading your other sessions or using tools. Claude Code loads a lot by
+  default: the node's own harness arguments (bypass, on a trusting fleet), the folder's `.claude/settings.json` hooks
+  and `CLAUDE.md` once the folder is trusted, `~/.claude/CLAUDE.md` with the fleet's instructions, user and plugin MCP
+  servers, skills and slash commands, auto memory, and its own tools (SendMessage among them).
+- **How it was solved (sc-9183):** a node with `role: interviewer` builds the interview's arguments itself:
+  `--bare` (no hooks, plugins, auto memory or CLAUDE.md discovery, and an API key only, so it can't run on the
+  fleet's Claude accounts), `--tools ""`, `--strict-mcp-config` with only Fleetlayer's server, `--setting-sources ""`
+  and its own `--settings`, `--disable-slash-commands`, and `--allowedTools` for the two tools it has (without that,
+  every call waits on a permission prompt). The folder is empty and never marked trusted, and the node refuses to start
+  one while the fleet's instructions sit in its home. Its MCP server offers only those tools, and the control plane
+  refuses the node everything else.
+- **Where the knowledge lives:** `docs/protocol.md` (starting a session), `docs/connected-fleets.md`, and
+  `crates/fleetlayer-node/src/start.rs` (`interviewer_args`).

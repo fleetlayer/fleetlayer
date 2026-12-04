@@ -131,6 +131,15 @@ pub trait PlaneKeys: Send + Sync {
         let _ = (peer, keep_out);
         Err("this plane's signer takes no guest joins".into())
     }
+    /// The doors open on the signer (`fleetlayer-plane-signer door open`): it answers guest joins only through these.
+    async fn open_doors(&self) -> Result<Vec<String>, String> {
+        Err("this plane's signer takes no guest joins".into())
+    }
+    /// Close a door on the signer. The control plane may close one there, never open one.
+    async fn close_door(&self, door: &str) -> Result<(), String> {
+        let _ = door;
+        Err("this plane's signer takes no guest joins".into())
+    }
 }
 
 /// The plane's keys through its signer.
@@ -176,6 +185,15 @@ impl PlaneKeys for Signer {
         self.join_step(serde_json::json!({"step": "guest_forget", "peer": peer, "keep_out": keep_out}))
             .await
             .map(|_| ())
+    }
+
+    async fn open_doors(&self) -> Result<Vec<String>, String> {
+        let v = self.join_step(serde_json::json!({"step": "doors"})).await?;
+        Ok(v["doors"].as_array().into_iter().flatten().filter_map(|d| d.as_str().map(str::to_string)).collect())
+    }
+
+    async fn close_door(&self, door: &str) -> Result<(), String> {
+        self.join_step(serde_json::json!({"step": "door_close", "door": door})).await.map(|_| ())
     }
 
     async fn link_proof(

@@ -99,7 +99,9 @@ Rotation is only ever a command on the signer's machine: the control plane can't
   of peers (`peers.json`), pending until a person confirms it with `fleetlayer-plane-signer confirm` as the signer's
   user. Guest proofs (a plane joining by a [public door](connected-fleets.md#guests-a-public-door), no codes) have
   their own limits (60 answered an hour; 5 joins an hour, counted only once a guest's proof checks out) and add `guest`
-  or `joined` entries that end after 48 hours on the signer's own clock. Link proofs are signed only for confirmed
+  or `joined` entries that end after 48 hours on the signer's own clock. A guest join is answered only through a door
+open on the signer (`fleetlayer-plane-signer door open <door>`, `doors.json`): the control plane can close a door
+there, never open one. Link proofs are signed only for confirmed
   planes and those entries (a guest only accepted, a plane joined as one only dialled, within the guests' own limits:
   4 an hour each, 100 in all), each counted only once the entry checks out, and the limits are kept on disk
   (`limits.json`).

@@ -138,6 +138,7 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
                 model: None,
                 effort: None,
                 notify: None,
+                profile: None,
                 manager,
             };
             if let Err(e2) = crate::start::open(&node, spec, None, ask.why.clone(), None).await {

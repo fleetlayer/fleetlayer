@@ -88,7 +88,10 @@ pub fn clean(s: &str, max: usize) -> String {
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]
 pub struct Door {
     pub door: String,
+    /// Open in its settings here (`peer guests open`); it takes guests only while `signer_open` too.
     pub open: bool,
+    /// Open on the plane signer (`fleetlayer-plane-signer door open`), as last read.
+    pub signer_open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Leading zero bits of the proof of work a join must bring (0: none).
@@ -165,14 +168,28 @@ pub async fn signer_apart(app: &App, node: &str) -> Result<(), String> {
 
 /// What a node said about itself in `link/tools`, kept for [`signer_apart`]: its machine-and-user hash and how many
 /// harnesses it can start sessions with.
-pub async fn store_node(db: &Db, tenant: &str, node: &str, host_user: Option<&str>, harnesses: usize) {
-    let _ = sqlx::query("UPDATE node_tools SET host_user = ?, harnesses = ? WHERE tenant = ? AND node = ?")
-        .bind(host_user)
-        .bind(harnesses as i64)
-        .bind(tenant)
-        .bind(node)
-        .execute(db)
-        .await;
+pub async fn store_node(
+    db: &Db,
+    tenant: &str,
+    node: &str,
+    host_user: Option<&str>,
+    harnesses: usize,
+    role: Option<&str>,
+) {
+    // A node that once said it's an interviewer stays one until an admin clears it (`peer guests clear-interviewer`):
+    // editing its node.yaml doesn't give it a normal node's rights back.
+    let _ = sqlx::query(
+        "UPDATE node_tools SET host_user = ?, harnesses = ?,
+                role = CASE WHEN role = 'interviewer' THEN 'interviewer' ELSE ? END
+         WHERE tenant = ? AND node = ?",
+    )
+    .bind(host_user)
+    .bind(harnesses as i64)
+    .bind(role)
+    .bind(tenant)
+    .bind(node)
+    .execute(db)
+    .await;
 }
 
 /// Open a door (or change its message and work). Refused without a plane signer, and on a plane whose signer's node
@@ -246,19 +263,137 @@ pub async fn close_door(db: &Db, tenant: &str, door: &str, message: Option<&str>
 }
 
 pub async fn doors(db: &Db, tenant: &str) -> Vec<Door> {
-    sqlx::query("SELECT door, open, message, pow FROM peer_doors WHERE tenant = ? ORDER BY door")
+    sqlx::query("SELECT door, open, message, pow, signer_open FROM peer_doors WHERE tenant = ? ORDER BY door")
         .bind(tenant)
         .fetch_all(db)
         .await
         .unwrap_or_default()
         .iter()
-        .map(|r| Door { door: r.get(0), open: r.get(1), message: r.get(2), pow: r.get::<i64, _>(3) as u32 })
+        .map(|r| Door {
+            door: r.get(0),
+            open: r.get(1),
+            message: r.get(2),
+            pow: r.get::<i64, _>(3) as u32,
+            signer_open: r.get(4),
+        })
         .collect()
 }
 
-/// A door's tenant, whether it's open, its message and its work.
+/// Read the signer's list of open doors into `signer_open`, and close on the signer a door closed here (narrowing
+/// reaches the signer; opening never goes that way). A signer that doesn't answer changes nothing: it refuses joins
+/// through a door it doesn't hold open whatever this copy says.
+pub async fn refresh_doors(db: &Db, keys: &dyn PlaneKeys) {
+    let open = match keys.open_doors().await {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::debug!("reading the signer's open doors: {e}");
+            return;
+        }
+    };
+    let rows: Vec<(String, bool)> =
+        sqlx::query_as("SELECT door, open FROM peer_doors").fetch_all(db).await.unwrap_or_default();
+    for (door, here) in &rows {
+        let on_signer = open.contains(door);
+        if on_signer && !here {
+            match keys.close_door(door).await {
+                Ok(()) => tracing::info!(door, "closed the door on the plane signer too"),
+                Err(e) => tracing::warn!(door, "closing the door on the plane signer: {e}"),
+            }
+        }
+        let _ = sqlx::query("UPDATE peer_doors SET signer_open = ? WHERE door = ?")
+            .bind(on_signer && *here)
+            .bind(door)
+            .execute(db)
+            .await;
+    }
+}
+
+/// Name a door's interviewer nodes (`peer guests open --interviewers`): each is served only an interviewer's methods
+/// from now on, whatever it says about itself, and its link is refused while it doesn't say `role: interviewer`.
+pub async fn set_interviewers(db: &Db, tenant: &str, door: &str, nodes: &[String], by: &str) -> Result<(), String> {
+    let name_ok = |n: &str| {
+        !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    if let Some(bad) = nodes.iter().find(|n| !name_ok(n)) {
+        return Err(format!("{bad:?} isn't a node name"));
+    }
+    if crate::plane::signer_node().is_some_and(|s| nodes.contains(&s)) {
+        return Err("the plane signer's node can't be an interviewer node".into());
+    }
+    let r = sqlx::query("UPDATE peer_doors SET interviewers = ?, updated_at = ? WHERE tenant = ? AND door = ?")
+        .bind(nodes.join(","))
+        .bind(now())
+        .bind(tenant)
+        .bind(door)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if r.rows_affected() == 0 {
+        return Err(format!("no door called {door}"));
+    }
+    log(
+        db,
+        tenant,
+        by,
+        "changed",
+        "peer.door",
+        &format!("door:{door}"),
+        &format!("interviewers: {}", nodes.join(", ")),
+    )
+    .await;
+    Ok(())
+}
+
+/// Whether an admin named `node` as one of a door's interviewer nodes.
+pub async fn named_interviewer(db: &Db, tenant: &str, node: &str) -> bool {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM peer_doors WHERE tenant = ? AND interviewers != ''
+           AND (',' || interviewers || ',') LIKE ('%,' || ? || ',%')",
+    )
+    .bind(tenant)
+    .bind(node)
+    .fetch_one(db)
+    .await
+    .unwrap_or(1)
+        > 0
+}
+
+/// A node named as an interviewer that doesn't say `role: interviewer` (its node.yaml was changed): why its link is
+/// refused, or None.
+pub async fn role_refusal(db: &Db, tenant: &str, node: &str, reported: Option<&str>) -> Option<String> {
+    (reported != Some("interviewer") && named_interviewer(db, tenant, node).await).then(|| {
+        format!(
+            "node {node} is named as a guest door's interviewer node but its node.yaml doesn't say role: interviewer: \
+             its link is refused until it does (or an admin takes it off the door's --interviewers)"
+        )
+    })
+}
+
+/// The audit line for a refused interviewer node's link.
+pub async fn audit_refusal(db: &Db, tenant: &str, node: &str, why: &str) {
+    log(db, tenant, "fleetlayer", "denied", "peer.interviewer", &format!("node:{node}"), why).await;
+}
+
+/// Clear a node's interviewer status (`peer guests clear-interviewer`): refused while a door still names it.
+pub async fn clear_interviewer(db: &Db, tenant: &str, node: &str, by: &str) -> Result<(), String> {
+    if named_interviewer(db, tenant, node).await {
+        return Err(format!(
+            "a door still names {node} as an interviewer node: take it off the door's --interviewers first"
+        ));
+    }
+    sqlx::query("UPDATE node_tools SET role = NULL WHERE tenant = ? AND node = ? AND role = 'interviewer'")
+        .bind(tenant)
+        .bind(node)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    log(db, tenant, by, "changed", "peer.interviewer", &format!("node:{node}"), "no longer an interviewer node").await;
+    Ok(())
+}
+
+/// A door's tenant, whether it takes guests (open here and on the signer), its message and its work.
 async fn door(db: &Db, door: &str) -> Option<(String, bool, Option<String>, u32)> {
-    sqlx::query("SELECT tenant, open, message, pow FROM peer_doors WHERE door = ?")
+    sqlx::query("SELECT tenant, open AND signer_open, message, pow FROM peer_doors WHERE door = ?")
         .bind(door)
         .fetch_optional(db)
         .await
@@ -1469,6 +1604,11 @@ mod tests {
         // Opening it again without --pow keeps its proof of work; a new door asks for the default.
         open_door(&a.db, t, "cigen", None, None, Some("signer"), "admin").await.unwrap();
         assert_eq!(door(&a.db, "cigen").await.unwrap().3, 8);
+        // Open in its settings but not on the signer: it takes no guests yet.
+        let e = connect(&b.db, kb.as_ref(), t, &link, None, "amber", true, "admin").await.unwrap_err();
+        assert!(e.contains("isn't taking guests now"), "{e}");
+        ka.doors.lock().unwrap().insert("cigen".into());
+        refresh_doors(&a.db, ka.as_ref()).await;
         let wrong = format!("{base}/join/cigen#{}", TestKeys::new().id());
         let e = connect(&b.db, kb.as_ref(), t, &wrong, None, "amber", true, "admin").await.unwrap_err();
         assert!(e.contains("refused"), "{e}");
@@ -1575,6 +1715,8 @@ mod tests {
         }
         open_door(&a.db, t, "cigen", None, Some(0), Some("signer"), "admin").await.unwrap();
         open_door(&a.db, t, "other", None, Some(0), Some("signer"), "admin").await.unwrap();
+        ka.doors.lock().unwrap().extend(["cigen".to_string(), "other".to_string()]);
+        refresh_doors(&a.db, ka.as_ref()).await;
         let by = crate::peer_msgs::By { actor: "admin", signer_node: None, privileged_ok: None, shared_ok: None };
         let ok = crate::peer_msgs::By { shared_ok: Some("one machine in the test"), ..by };
         crate::peer_msgs::open(&a, t, "desk@home", "guests:cigen", &ok).await.unwrap();
@@ -1615,6 +1757,78 @@ mod tests {
         let params = json!({"fx": "fx_00000000000000aa", "from": "desk@home", "to": "quiet@laptop", "text": "hi"});
         let r = crate::peer_msgs::receive(&b, &alpha, params).await.unwrap();
         assert_eq!(r["result"], "not delivered");
+    }
+
+    /// A door takes guests only while the signer holds it open: the control plane can close one there, and nothing
+    /// it does (reopening, or a restore of an older database) opens one.
+    #[tokio::test]
+    async fn doors_open_only_on_the_signer() {
+        let (a, ka) = (app().await, TestKeys::new());
+        let t = crate::db::DEFAULT_TENANT;
+        open_door(&a.db, t, "cigen", None, Some(0), Some("signer"), "admin").await.unwrap();
+        refresh_doors(&a.db, ka.as_ref()).await;
+        assert!(!door(&a.db, "cigen").await.unwrap().1, "not open on the signer yet");
+        ka.doors.lock().unwrap().insert("cigen".into());
+        refresh_doors(&a.db, ka.as_ref()).await;
+        assert!(door(&a.db, "cigen").await.unwrap().1);
+        assert!(doors(&a.db, t).await[0].signer_open);
+        // Closed here: closed on the signer at the next refresh.
+        close_door(&a.db, t, "cigen", None, "admin").await.unwrap();
+        refresh_doors(&a.db, ka.as_ref()).await;
+        assert!(ka.doors.lock().unwrap().is_empty());
+        // Opening it here again (or a restored row that says open) doesn't open it on the signer.
+        open_door(&a.db, t, "cigen", None, None, Some("signer"), "admin").await.unwrap();
+        sqlx::query("UPDATE peer_doors SET signer_open = 1").execute(&a.db).await.unwrap();
+        refresh_doors(&a.db, ka.as_ref()).await;
+        assert!(!door(&a.db, "cigen").await.unwrap().1);
+        assert!(ka.doors.lock().unwrap().is_empty());
+    }
+
+    /// An interviewer node (it said `role: interviewer`, on its own token) is served its hello and nothing else yet:
+    /// no messages, tools, subscriptions, starts or events.
+    #[tokio::test]
+    async fn an_interviewer_node_is_contained() {
+        use fleetlayer_protocol::link::method as lm;
+        let a = app().await;
+        let t = crate::db::DEFAULT_TENANT;
+        crate::sensitive::store(&a.db, t, "intake-1", &[]).await.unwrap();
+        crate::sensitive::store(&a.db, t, "laptop", &[]).await.unwrap();
+        store_node(&a.db, t, "intake-1", Some("h"), 1, Some("interviewer")).await;
+        store_node(&a.db, t, "laptop", Some("l"), 1, None).await;
+        use crate::peer_msgs::check_link_method as check;
+        assert!(check(&a.db, t, "intake-1", lm::HELLO).await.is_ok());
+        for m in [lm::SEND, lm::TOOL_OPEN, lm::SUBSCRIBE, lm::EVENTS, lm::INSTRUCTIONS_SHOW] {
+            let e = check(&a.db, t, "intake-1", m).await.unwrap_err();
+            assert!(e.message.contains("interviewer node"), "{m}: {e:?}");
+        }
+        assert!(check(&a.db, t, "laptop", lm::TOOL_OPEN).await.is_ok());
+        assert!(crate::peer_msgs::refuse_contained(&a.db, t, "guest-amber@intake-1", "start sessions").await.is_err());
+        assert!(crate::peer_msgs::contained_local(&a.db, t, "guest-amber@intake-1", "desk@home").await.is_err());
+
+        // Once an interviewer, always one until an admin clears it: dropping role from node.yaml changes nothing.
+        store_node(&a.db, t, "intake-1", Some("h"), 1, None).await;
+        assert!(check(&a.db, t, "intake-1", lm::SEND).await.is_err(), "still contained");
+        clear_interviewer(&a.db, t, "intake-1", "admin").await.unwrap();
+        assert!(check(&a.db, t, "intake-1", lm::SEND).await.is_ok());
+
+        // A node an admin names as a door's interviewer is contained whatever it says, and its link is refused while
+        // it doesn't say role: interviewer.
+        crate::sensitive::store(&a.db, t, "intake-2", &[]).await.unwrap();
+        store_node(&a.db, t, "intake-2", Some("i2"), 1, None).await;
+        assert!(check(&a.db, t, "intake-2", lm::SEND).await.is_ok(), "not named yet");
+        open_door(&a.db, t, "cigen", None, Some(0), Some("signer"), "admin").await.unwrap();
+        assert!(set_interviewers(&a.db, t, "cigen", &["bad name".into()], "admin").await.is_err());
+        assert!(set_interviewers(&a.db, t, "nope", &["intake-2".into()], "admin").await.is_err());
+        set_interviewers(&a.db, t, "cigen", &["intake-2".into(), "intake-3".into()], "admin").await.unwrap();
+        assert!(check(&a.db, t, "intake-2", lm::SEND).await.is_err(), "named: contained");
+        assert!(check(&a.db, t, "intake-2", lm::HELLO).await.is_ok());
+        assert!(!crate::peer_msgs::interviewer_node(&a.db, t, "intake").await, "a prefix of a name isn't the name");
+        let why = role_refusal(&a.db, t, "intake-2", None).await.unwrap();
+        assert!(why.contains("doesn't say role: interviewer"), "{why}");
+        assert!(role_refusal(&a.db, t, "intake-2", Some("other")).await.is_some());
+        assert!(role_refusal(&a.db, t, "intake-2", Some("interviewer")).await.is_none());
+        assert!(role_refusal(&a.db, t, "laptop", None).await.is_none());
+        assert!(clear_interviewer(&a.db, t, "intake-3", "admin").await.unwrap_err().contains("still names"));
     }
 
     /// A guest that pings every second can't hold its slot past the step's deadline.
@@ -1669,7 +1883,7 @@ mod tests {
             let db = a.db.clone();
             async move {
                 crate::sensitive::store(&db, tenant, node, &[]).await.unwrap();
-                store_node(&db, tenant, node, Some(user), harnesses).await;
+                store_node(&db, tenant, node, Some(user), harnesses, None).await;
             }
         };
         says(t, "h", "h-user", 1).await;

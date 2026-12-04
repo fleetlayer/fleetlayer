@@ -43,6 +43,20 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Guest doors open on the plane signer** (sc-9183, step 3): the signer keeps the list of open doors
+  (`fleetlayer-plane-signer door open|close <door>`, `doors`) and answers a guest join only through one on it, so no
+  door opens without that command, run as the signer's user: not from the control plane, an agent or a restored
+  database. `peer guests open` saves a door's settings and says to open it at the signer; `peer guests close` closes
+  it on the signer too; `peer guests list` shows a door that's "not open on the signer".
+- **Interviewer nodes** (sc-9183, step 3): `role: interviewer` in node.yaml makes a node that starts only interviews
+  (the `interviewer` profile), each fresh in an empty, untrusted folder, never a resume or a handoff, and refuses one
+  while the fleet's instructions are in its home. An interview's arguments are the node's own, never node.yaml's:
+  Claude Code in bare mode (an API key only, never the fleet's Claude accounts), no tools of its own, only
+  Fleetlayer's MCP server with only the interviewer's tools, no settings, slash commands or skills. An admin names a door's
+  interviewer nodes (`peer guests open <door> --interviewers a,b`): the control plane serves a named node, or one that
+  ever said `role: interviewer` (until `peer guests clear-interviewer <node>`), its hello and nothing else yet, and
+  refuses a named node's link while it doesn't say `role: interviewer`. The interviews themselves (a door's pool, replies and notes) come
+  next.
 - **More of Fleetlayer on fleetlayer.ai/screenshots** (sc-9282): an AI Auth Hub tab (its login, its accounts and a
   sign-in waiting for its code) a Status page tab (the page `fleetlayer up` opens, a name nothing runs under, and
   a service that isn't answering) and an SSO Sign-in tab (signing in, an invite, signed in, your passkeys, a request

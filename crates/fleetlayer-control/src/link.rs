@@ -1409,8 +1409,23 @@ impl Handler for FromNode {
                     }
                     crate::peer_msgs::store_commands(&self.app.db, tenant, node, &t.commands).await;
                     self.app.links.commands.lock().await.insert(key.clone(), t.commands);
-                    crate::guests::store_node(&self.app.db, tenant, node, t.host_user.as_deref(), t.harnesses.len())
-                        .await;
+                    // A node an admin named as an interviewer that stopped saying so: its link goes.
+                    if let Some(why) = crate::guests::role_refusal(&self.app.db, tenant, node, t.role.as_deref()).await
+                    {
+                        tracing::warn!(%node, "{why}");
+                        crate::guests::audit_refusal(&self.app.db, tenant, node, &why).await;
+                        self.app.links.kick(tenant, node);
+                        return;
+                    }
+                    crate::guests::store_node(
+                        &self.app.db,
+                        tenant,
+                        node,
+                        t.host_user.as_deref(),
+                        t.harnesses.len(),
+                        t.role.as_deref(),
+                    )
+                    .await;
                     self.app.links.harnesses.lock().await.insert(key, t.harnesses);
                     Ok(())
                 }

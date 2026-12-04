@@ -1126,6 +1126,10 @@ pub struct StartSpec {
     /// start's approval is bound to: it changes only what the caller is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Notify>,
+    /// A profile the node builds the session from itself, ignoring its own harness arguments: `interviewer` (a guest
+    /// door's interviewer, only on a node with `role: interviewer`, which starts nothing else).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The session manager plugin that opens its tab (`herdr`, `rex`, `tmux`), by its name in the node's node.yaml.
     /// Default: the node's first session manager that can open sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1466,6 +1470,10 @@ pub struct Tools {
     /// as the same user on one machine (a plane signer beside agents) without learning either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_user: Option<String>,
+    /// `role:` in its node.yaml (`interviewer`): the control plane refuses such a node everything but an interviewer's
+    /// own methods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
 }
 
 /// A harness a node can start sessions with.

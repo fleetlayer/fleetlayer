@@ -91,6 +91,7 @@ pub async fn send(
         model: ask.model,
         effort: ask.effort,
         notify: ask.notify,
+        profile: None,
         manager: ask.manager,
     };
     let req = SessionHandoff {

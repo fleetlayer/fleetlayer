@@ -271,7 +271,14 @@ enum GuestsCommand {
         /// network).
         #[arg(long)]
         pow: Option<u32>,
+        /// The door's interviewer nodes (`intake-1,intake-2`): each is served only an interviewer's methods, whatever
+        /// it says about itself. Kept when not given.
+        #[arg(long, value_delimiter = ',')]
+        interviewers: Option<Vec<String>>,
     },
+    /// A node that once said `role: interviewer` stays an interviewer node until this clears it (refused while a
+    /// door still names it).
+    ClearInterviewer { node: String },
     /// Stop new guests coming in by a door; those who joined stay.
     Close {
         door: String,
@@ -2141,11 +2148,16 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
                 PeerCommand::Guests { command } => match command {
-                    GuestsCommand::Open { door, message, pow } => {
+                    GuestsCommand::Open { door, message, pow, interviewers } => {
                         let signer = settings.plane_signer.as_ref().map(|(node, _, _)| node.as_str());
                         guests::open_door(&db, &t, &door, message.as_deref(), pow, signer, &cli.actor)
                             .await
                             .map_err(anyhow::Error::msg)?;
+                        if let Some(nodes) = &interviewers {
+                            guests::set_interviewers(&db, &t, &door, nodes, &cli.actor)
+                                .await
+                                .map_err(anyhow::Error::msg)?;
+                        }
                         if settings.trusted_proxies.is_empty() {
                             println!(
                                 "Note: trusted_proxies isn't set in control.yaml. Behind a proxy or a tunnel (cloudflared), \
@@ -2154,11 +2166,18 @@ async fn main() -> anyhow::Result<()> {
                             );
                         }
                         let plane = settings.plane_signer.as_ref().map(|(_, _, id)| id.as_str()).unwrap_or("?");
-                        match settings.peer_address.as_deref().and_then(guests::door_link_base) {
-                            Some(base) => println!("The door {door} is open. Its link: {base}/join/{door}#{plane}"),
-                            None => {
-                                println!("The door {door} is open (set peer_address in control.yaml for its link).")
-                            }
+                        let signer_open = guests::doors(&db, &t).await.iter().any(|d| d.door == door && d.signer_open);
+                        let link = match settings.peer_address.as_deref().and_then(guests::door_link_base) {
+                            Some(base) => format!("Its link: {base}/join/{door}#{plane}"),
+                            None => "Set peer_address in control.yaml for its link.".to_string(),
+                        };
+                        if signer_open {
+                            println!("The door {door} takes guests. {link}");
+                        } else {
+                            println!(
+                                "The door {door}'s settings are saved. It takes guests once it's open on the plane \
+                                 signer: run `fleetlayer-plane-signer door open {door}` as the signer's Unix user. {link}"
+                            );
                         }
                     }
                     GuestsCommand::Close { door, message } => {
@@ -2167,14 +2186,22 @@ async fn main() -> anyhow::Result<()> {
                             .map_err(anyhow::Error::msg)?;
                         println!("The door {door} is closed to new guests; those who joined stay.");
                     }
+                    GuestsCommand::ClearInterviewer { node } => {
+                        guests::clear_interviewer(&db, &t, &node, &cli.actor).await.map_err(anyhow::Error::msg)?;
+                        println!("{node} is no longer an interviewer node.");
+                    }
                     GuestsCommand::List => {
                         let base = settings.peer_address.as_deref().and_then(guests::door_link_base);
                         let plane = settings.plane_signer.as_ref().map(|(_, _, id)| id.as_str()).unwrap_or("?");
                         for d in guests::doors(&db, &t).await {
                             let link =
                                 base.as_ref().map(|b| format!("{b}/join/{}#{plane}", d.door)).unwrap_or_default();
-                            let state = if d.open { "open" } else { "closed" };
-                            println!("{:<20} {state:<7} {link}", d.door);
+                            let state = match (d.open, d.signer_open) {
+                                (true, true) => "open",
+                                (true, false) => "not open on the signer",
+                                _ => "closed",
+                            };
+                            println!("{:<20} {state:<22} {link}", d.door);
                         }
                     }
                 },

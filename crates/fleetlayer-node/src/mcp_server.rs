@@ -108,7 +108,7 @@ where
                 let _ = tx.send(ok(id, json!({}))).await;
             }
             "tools/list" => {
-                let _ = tx.send(ok(id, json!({"tools": mcp::tools()}))).await;
+                let _ = tx.send(ok(id, json!({"tools": offered(&node)}))).await;
             }
             "tools/call" => {
                 // Calls run side by side: a lease waiting in line doesn't hold up a message.
@@ -408,7 +408,30 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
 }
 
 /// One tool call, as the CLI command it comes from would make it.
+/// The tools this node's sessions get: on an interviewer node, only an interviewer's (`start::INTERVIEWER_TOOLS`).
+fn offered(node: &Node) -> Value {
+    let all = mcp::tools();
+    if node.role.is_none() {
+        return all;
+    }
+    let only: Vec<Value> = all
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["name"].as_str().is_some_and(|n| crate::start::INTERVIEWER_TOOLS.contains(&n)))
+        .cloned()
+        .collect();
+    Value::Array(only)
+}
+
 async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Result<Answer, String> {
+    // Whatever the session asks for: on an interviewer node, nothing but an interviewer's tools.
+    if node.role.is_some() && !crate::start::INTERVIEWER_TOOLS.contains(&name) {
+        return Err(format!(
+            "{name} isn't offered on an interviewer node: only {}",
+            crate::start::INTERVIEWER_TOOLS.join(" and ")
+        ));
+    }
     match plan(name, &Args::new(args), &caller.fields)? {
         Plan::Local { method, params, shape } => {
             let v = crate::local::call(node.clone(), method, params).await.map_err(|e| e.message)?;
@@ -802,6 +825,24 @@ mod tests {
         assert_eq!(pong["id"], 2, "a cancel needs no answer: {pong}");
         cw.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), serving).await.expect("it ends when the client hangs up").unwrap();
+    }
+
+    /// An interviewer node's sessions see only an interviewer's tools, and a call to any other is refused before
+    /// anything runs.
+    #[tokio::test]
+    async fn an_interviewer_node_offers_only_the_interviewers_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(home.path());
+        assert!(offered(&node).as_array().unwrap().len() > 2);
+        Arc::get_mut(&mut node).unwrap().role = Some(crate::config::NodeRole::Interviewer);
+        let names: Vec<String> =
+            offered(&node).as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        assert!(names.iter().all(|n| crate::start::INTERVIEWER_TOOLS.contains(&n.as_str())), "{names:?}");
+        let caller = Caller { fields: json!({"sessionId": "s1"}), leases: None };
+        for tool in ["sessions", "transcript", "message", "fleet", "me", "watch"] {
+            let e = call(&node, &caller, tool, &json!({"to": "x@n"})).await.err().unwrap();
+            assert!(e.contains("isn't offered on an interviewer node"), "{tool}: {e}");
+        }
     }
 
     #[test]

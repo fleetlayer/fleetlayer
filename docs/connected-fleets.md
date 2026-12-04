@@ -274,11 +274,25 @@ proxy's address and they all share one address's allowance (`peer guests open` s
 
 ```sh
 fleetlayer-control peer guests open cigen --message "Talk to us about cigen"
-# The door cigen is open. Its link: https://fleet.example.com/join/cigen#fp_…
+# The door cigen's settings are saved. It takes guests once it's open on the plane signer: …
+fleetlayer-plane-signer door open cigen      # as the signer's Unix user: now it takes guests
 fleetlayer-control peer open interviewer@desk-box --to guests:cigen
 fleetlayer-control peer guests close cigen --message "Back on Monday"   # those who joined stay
 fleetlayer-control peer guests list
 ```
+
+**A door opens only on the signer.** The signer keeps the list of open doors (`fleetlayer-plane-signer door open
+<door>`, `door close <door>`, `doors`) and answers a guest join only through a door on it, so nothing opens a door but
+that command, run as the signer's user: not the control plane, not an agent, not a restore of an older database. The
+control plane reads the list every few seconds (`peer guests list` shows a door that's set up but "not open on the
+signer"), and `peer guests close` closes the door at once here and on the signer too; reopening it takes the signer's
+command again.
+
+**Interviewer nodes** (`peer guests open <door> --interviewers intake-1,intake-2`) are each a Unix user of their own
+whose node.yaml says `role: interviewer`. Naming them here is what counts: a named node is served only an
+interviewer's methods whatever it says about itself, and its link is refused while its node.yaml doesn't say `role:
+interviewer`. A node that once said it's an interviewer stays one until an admin runs `peer guests clear-interviewer
+<node>` (refused while a door still names it), so editing its node.yaml gives it nothing back.
 
 The link ends with your plane's ID, so the joining side checks it's talking to your plane and not whoever holds the
 address. `https://<host>/join/<door>` describes the door to anyone who asks (your plane's card, where to join, open or

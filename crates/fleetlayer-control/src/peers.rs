@@ -1022,7 +1022,10 @@ pub async fn run(app: Arc<App>) {
             tracing::warn!("declining silent guests: {e}");
         }
         if crate::plane::has_signer() {
-            crate::guests::forget_removed(&app.db, &crate::plane::Signer(app.clone())).await;
+            let signer = crate::plane::Signer(app.clone());
+            crate::guests::forget_removed(&app.db, &signer).await;
+            // Which doors the signer holds open, and doors closed here closed there too.
+            crate::guests::refresh_doors(&app.db, &signer).await;
         }
         // Pending peers the signer has confirmed become active (a look at its list every ten seconds while any
         // peer is pending).
@@ -1083,6 +1086,8 @@ pub(crate) mod tests {
         /// Guest joins between their steps, and the guests and planes joined as one it recorded.
         guest_steps: std::sync::Mutex<plane::guest::Guests>,
         pub(crate) guests: std::sync::Mutex<Vec<(String, Role)>>,
+        /// The doors open on the stand-in signer: it answers guest joins only through these, as the real one does.
+        pub(crate) doors: std::sync::Mutex<std::collections::BTreeSet<String>>,
     }
 
     impl TestKeys {
@@ -1095,6 +1100,7 @@ pub(crate) mod tests {
                 refuse_links: Default::default(),
                 guest_steps: Default::default(),
                 guests: Default::default(),
+                doors: Default::default(),
             })
         }
 
@@ -1155,6 +1161,12 @@ pub(crate) mod tests {
         }
 
         async fn guest(&self, step: plane::guest::Step) -> Result<Value, String> {
+            if let plane::guest::Step::Answer { door, .. } = &step {
+                let name = door.rsplit_once('#').map_or("", |(_, d)| d);
+                if !self.doors.lock().unwrap().contains(name) {
+                    return Err(format!("the door {name:?} isn't open on this plane's signer"));
+                }
+            }
             let (own, _) = self.card(now())?;
             let done = self.guest_steps.lock().unwrap().step(&self.id(), &own, &self.g, step, now())?;
             if let Some((peer, role, _)) = done.record {
@@ -1165,6 +1177,15 @@ pub(crate) mod tests {
 
         async fn forget_guest(&self, peer: &str, _keep_out: bool) -> Result<(), String> {
             self.guests.lock().unwrap().retain(|(p, _)| p != peer);
+            Ok(())
+        }
+
+        async fn open_doors(&self) -> Result<Vec<String>, String> {
+            Ok(self.doors.lock().unwrap().iter().cloned().collect())
+        }
+
+        async fn close_door(&self, door: &str) -> Result<(), String> {
+            self.doors.lock().unwrap().remove(door);
             Ok(())
         }
 

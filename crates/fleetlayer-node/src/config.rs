@@ -29,6 +29,16 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// What a node is for, when it's only one thing (`role:` in node.yaml).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeRole {
+    /// One of a guest door's interviewer nodes (sc-9183): it starts only interviews (the `interviewer` profile), each
+    /// fresh, never a resume or a handoff; its sessions get only the interviewer's tools; and it refuses to start one
+    /// while the fleet's instructions sit in its home.
+    Interviewer,
+}
+
 /// What happens to a message for a session waiting on its person.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +53,9 @@ pub enum BlockedMessages {
 pub struct NodeConfig {
     /// The node's name. Default: the machine's name, plus `-<user>` for a user other than the machine's first.
     pub name: Option<String>,
+    /// What this node is for, when it's only one thing: `interviewer` for a guest door's interviewer node.
+    #[serde(default)]
+    pub role: Option<NodeRole>,
     /// The machine's name. Default: its hostname, without a domain.
     pub machine: Option<String>,
     /// The local socket the CLI talks to.

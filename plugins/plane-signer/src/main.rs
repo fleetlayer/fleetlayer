@@ -14,6 +14,9 @@
 //! - `confirm <peer> <code>`: type the code the other plane's admin reads out. Only then does the signer sign link
 //!   proofs for that plane: a control plane can't confirm a peer, since it can't run this command as this user.
 //! - `forget <peer>`: drop a plane from the list.
+//! - `door open <door>`, `door close <door>`, `doors`: the public doors this plane takes guests through (sc-9183). The
+//!   signer answers a guest join only for a door on this list, so no door opens without this command, run as this
+//!   user: not from the control plane, not after a restore of its database. The control plane may close a door here.
 //! - no command: the plugin, under a node with the `plane.sign` grant.
 
 use std::path::{Path, PathBuf};
@@ -91,6 +94,63 @@ enum Command {
     },
     /// Drop a plane from this signer's list: it signs nothing more for it.
     Forget { peer: String },
+    /// Open or close a public door: guest joins are answered only through a door open here.
+    Door {
+        #[command(subcommand)]
+        action: DoorAction,
+    },
+    /// The doors open here.
+    Doors,
+}
+
+#[derive(Subcommand, Debug)]
+enum DoorAction {
+    /// Take guests through this door (its settings are the control plane's: `fleetlayer-control peer guests open`).
+    Open { door: String },
+    /// Stop taking guests through it. Guests already joined stay.
+    Close { door: String },
+}
+
+/// The doors open on this signer (`doors.json`), each with when it was opened.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Doors {
+    doors: std::collections::BTreeMap<String, i64>,
+}
+
+fn doors_path(dir: &Path) -> PathBuf {
+    dir.join("doors.json")
+}
+
+fn load_doors(dir: &Path) -> anyhow::Result<Doors> {
+    match std::fs::read(doors_path(dir)) {
+        Ok(b) => Ok(serde_json::from_slice(&b)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Doors::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Open or close a door. Opening is only ever this command's, as this user; closing is also the control plane's.
+fn set_door(dir: &Path, door: &str, open: bool, by: &str, at: i64) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        plane::guest::door_ok(door),
+        "{door:?}: a door's name is lower-case letters, digits and hyphens, starting with a letter"
+    );
+    let _lock = lock(dir)?;
+    let mut d = load_doors(dir)?;
+    let changed = if open { d.doors.insert(door.to_string(), at).is_none() } else { d.doors.remove(door).is_some() };
+    if changed {
+        write_private(&doors_path(dir), &serde_json::to_vec_pretty(&d)?, false)?;
+        log(dir, json!({"event": if open { "door_opened" } else { "door_closed" }, "door": door, "by": by}));
+    }
+    Ok(changed)
+}
+
+/// The door a guest join's door address names (`<address>#<door>`), if it's open here.
+fn door_open(dir: &Path, address: &str) -> anyhow::Result<()> {
+    let door = address.rsplit_once('#').map_or("", |(_, d)| d);
+    anyhow::ensure!(load_doors(dir)?.doors.contains_key(door), "the door {door:?} isn't open on this plane's signer");
+    Ok(())
 }
 
 /// What the signer keeps: its keys' seeds and the plane's history. Never leaves this machine.
@@ -631,6 +691,10 @@ async fn guest_step(
         RpcError::refused(e)
     };
     may_join(dir, &k.id, &peer, at).map_err(|e| refused(e.to_string()))?;
+    // Answered only through a door open on this signer, whatever the control plane's database says.
+    if let Step::Answer { door, .. } = &step {
+        door_open(dir, door).map_err(|e| refused(e.to_string()))?;
+    }
     let busy = |what: String| {
         log(dir, json!({"event": "refused", "kind": "guest", "peer": peer, "why": "rate limit", "pool": what}));
         RpcError::new(fleetlayer_protocol::rpc::code::BUSY, what)
@@ -871,6 +935,17 @@ impl Handler for SignerHandler {
                 let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
                 // Guest joins and their forgetting travel as join steps with their own tags.
                 match p["step"].as_str().unwrap_or_default() {
+                    // The control plane may close a door (narrowing), never open one.
+                    "door_close" => {
+                        let door = p["door"].as_str().unwrap_or_default();
+                        set_door(&dir, door, false, "the control plane", at)
+                            .map_err(|e| RpcError::refused(e.to_string()))?;
+                        Ok(json!({}))
+                    }
+                    "doors" => {
+                        let d = load_doors(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
+                        Ok(json!({"doors": d.doors.keys().collect::<Vec<_>>()}))
+                    }
                     "guest_forget" => {
                         let peer = p["peer"].as_str().unwrap_or_default();
                         let keep_out = p["keep_out"].as_bool().unwrap_or(true);
@@ -1023,6 +1098,34 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Forget { peer }) => {
             forget(&dir, &peer, now())?;
             println!("{peer} is off this signer's list: it signs nothing more for it.");
+            Ok(())
+        }
+        Some(Command::Door { action }) => {
+            let (door, open) = match &action {
+                DoorAction::Open { door } => (door, true),
+                DoorAction::Close { door } => (door, false),
+            };
+            let changed = set_door(&dir, door, open, "the signer's command", now())?;
+            match (open, changed) {
+                (true, true) => println!(
+                    "The door {door} is open on this signer: guest joins through it are answered, with the settings \
+                     `fleetlayer-control peer guests open {door}` gave it."
+                ),
+                (true, false) => println!("The door {door} was open already."),
+                (false, true) => println!("The door {door} is closed: no more guests join through it."),
+                (false, false) => println!("The door {door} wasn't open."),
+            }
+            Ok(())
+        }
+        Some(Command::Doors) => {
+            let d = load_doors(&dir)?;
+            if d.doors.is_empty() {
+                println!("No doors open.");
+            }
+            for (door, since) in &d.doors {
+                let since = jiff::Timestamp::from_second(*since).map(|t| t.to_string()).unwrap_or_default();
+                println!("{door}  open since {since}");
+            }
             Ok(())
         }
         Some(Command::Rotate { compromised }) => {
@@ -1311,6 +1414,19 @@ mod tests {
         let ocard = o.card(at);
         let mut og = plane::guest::Guests::default();
         let door = plane::guest::door_address("wss://fleet.example.com/v1/peer/guest", "cigen");
+        // Answered only through a door open on this signer, opened by its command.
+        let ask = |x: &Other| Step::Answer {
+            peer: x.id(),
+            door: door.clone(),
+            name: String::new(),
+            peer_card: x.card(at),
+            peer_nonce: b64(&[9u8; 32]),
+        };
+        let e = guest_step(&dir, &k, &guests, ask(&Other::new()), at).await.unwrap_err();
+        assert!(e.message.contains("isn't open on this plane's signer"), "{e:?}");
+        assert!(set_door(&dir, "cigen", true, "test", at).unwrap());
+        assert!(!set_door(&dir, "cigen", true, "test", at).unwrap(), "open already");
+        assert!(set_door(&dir, "Cigen", true, "test", at).is_err());
         // Planes that are answered and never prove don't spend the guest-join pool (5 an hour).
         for _ in 0..GUEST_JOINS_PER_HOUR + 1 {
             let x = Other::new();
@@ -1397,6 +1513,43 @@ mod tests {
         let r = Other::new();
         record(&dir, &k.id, &r.id(), plane::join::Role::Inviter, &[2u8; 32], PeerState::Confirmed, at).unwrap();
         assert!(forget_guest(&dir, &r.id(), true, at).unwrap_err().to_string().contains("isn't a guest"));
+    }
+
+    /// A door closed (by the control plane or the command) stops answers through it; nothing but the command opens one.
+    #[tokio::test]
+    async fn a_closed_door_answers_nobody() {
+        use plane::guest::Step;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        init(&dir, &d.path().join("r.json")).unwrap();
+        let k = load(&dir).unwrap();
+        let guests = Mutex::new(plane::guest::Guests::default());
+        let at = now();
+        let door = plane::guest::door_address("wss://fleet.example.com/v1/peer/guest", "cigen");
+        let ask = |x: &Other| Step::Answer {
+            peer: x.id(),
+            door: door.clone(),
+            name: String::new(),
+            peer_card: x.card(at),
+            peer_nonce: b64(&[9u8; 32]),
+        };
+        set_door(&dir, "cigen", true, "test", at).unwrap();
+        guest_step(&dir, &k, &guests, ask(&Other::new()), at).await.unwrap();
+        // Another door's name in the address doesn't count.
+        let other = plane::guest::door_address("wss://fleet.example.com/v1/peer/guest", "other");
+        let x = Other::new();
+        let wrong = Step::Answer {
+            peer: x.id(),
+            door: other,
+            name: String::new(),
+            peer_card: x.card(at),
+            peer_nonce: b64(&[9; 32]),
+        };
+        assert!(guest_step(&dir, &k, &guests, wrong, at).await.is_err());
+        assert!(set_door(&dir, "cigen", false, "the control plane", at).unwrap());
+        let e = guest_step(&dir, &k, &guests, ask(&Other::new()), at).await.unwrap_err();
+        assert!(e.message.contains("isn't open"), "{e:?}");
+        assert!(load_doors(&dir).unwrap().doors.is_empty());
     }
 
     #[test]
