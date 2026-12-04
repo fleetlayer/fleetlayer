@@ -166,10 +166,12 @@ for (const f of files) {
   dt.items.add(new File([bytes], f.name, { type: f.type }));
 }
 if (!input.multiple && dt.files.length > 1) { throw new Error('this input takes one file; attach one at a time'); }
+// Described before the events fire: a page that reads the files and then clears the input empties dt.files too.
+const attached = 'Attached ' + dt.files.length + ' file(s): ' + Array.from(dt.files).map((f) => f.name + ' (' + f.size + ' bytes)').join(', ');
 input.files = dt.files;
 input.dispatchEvent(new Event('input', { bubbles: true }));
 input.dispatchEvent(new Event('change', { bubbles: true }));
-return 'Attached ' + dt.files.length + ' file(s): ' + Array.from(dt.files).map((f) => f.name + ' (' + f.size + ' bytes)').join(', ');
+return attached;
 "#;
 
 /// A file's type from its name, for the common kinds; anything else is plain bytes.

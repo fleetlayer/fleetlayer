@@ -30,6 +30,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The browser's file upload reports what it attached** even when the page clears its file input after reading it
+  (GitHub's logo upload does): it said "Attached 0 file(s)" though the files had gone in.
 - **A node can say when it's full** (sc-9199). `capacity:` in node.yaml takes `max_sessions`, `max_swap` (`8G`) and
   `memory_pressure` (`warn` or `critical`, read from the capacity plugin's reading), all off unless set. A start,
   resume or handoff onto a full node, from anywhere, the node's own shell included, is refused before anything is
