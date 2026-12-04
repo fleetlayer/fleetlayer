@@ -21,6 +21,14 @@ use crate::config::ControlConfig;
 use crate::sessions::Change;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// The longest wait between tries for [`RELINK_WAIT`] after a link that worked closed: the control plane is most
+/// likely restarting for a deploy, and callers are waiting on it ([`Link::ask_through_restart`]), so the node finds it
+/// within seconds of its return instead of after a backoff grown to half a minute.
+const RESTART_BACKOFF: Duration = Duration::from_secs(3);
+
+/// How long a caller waits for the control plane through a restart (the link down, or the control plane not answering)
+/// before it fails closed: long enough for a deploy's restart, short enough that one that's really gone fails the call.
+pub const RELINK_WAIT: Duration = Duration::from_secs(120);
 /// The control plane pings every linked node every 30 seconds. A link that hears nothing at all for this long (no
 /// ping, no other frame) died without saying so: a laptop that slept, a NAT that forgot the connection. The node then
 /// drops it and links again, with the usual backoff, instead of waiting for a close that never comes.
@@ -47,6 +55,8 @@ pub struct Link {
     /// Asked to link again now (`node/relink`, after a control-plane move or its rollback) instead of waiting out the
     /// backoff.
     relink: tokio::sync::Notify,
+    /// Told each time the node links, for callers waiting out a restart ([`Link::peer_within`]).
+    linked: tokio::sync::Notify,
 }
 
 #[derive(Debug, Clone)]
@@ -97,6 +107,16 @@ impl Link {
         self.welcomed.lock().await.clone()
     }
 
+    /// Linked to `peer` (or not linked, with None), as the link task does, waking callers waiting for the link.
+    #[cfg(test)]
+    pub async fn set_peer_for_test(&self, peer: Option<Peer>) {
+        let up = peer.is_some();
+        *self.peer.lock().await = peer;
+        if up {
+            self.linked.notify_waiters();
+        }
+    }
+
     #[cfg(test)]
     pub async fn set_welcomed(&self, name: &str) {
         *self.welcomed.lock().await = Some(name.to_string());
@@ -104,6 +124,66 @@ impl Link {
 
     pub async fn peer(&self) -> Option<Peer> {
         self.peer.lock().await.clone().filter(|p| !p.is_closed())
+    }
+
+    /// The link once it's up, waiting until `until` for it: None if it isn't back by then.
+    pub async fn peer_within(&self, until: tokio::time::Instant) -> Option<Peer> {
+        loop {
+            let linked = self.linked.notified();
+            tokio::pin!(linked);
+            linked.as_mut().enable();
+            if let Some(p) = self.peer().await {
+                return Some(p);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= until {
+                return None;
+            }
+            tokio::select! {
+                _ = linked => {}
+                _ = tokio::time::sleep((until - now).min(Duration::from_secs(1))) => {}
+            }
+        }
+    }
+
+    /// Ask the control plane, riding out a restart (sc-9348): while the node isn't linked, or the link closes before
+    /// an answer, it waits for the link to come back and asks again, until [`RELINK_WAIT`] has passed since the first
+    /// try; then it fails closed, as it did at once before. A request that simply goes unanswered within `each` is
+    /// asked again only when `plane_only` (the control plane answers it alone, so silence means the control plane is
+    /// stalled, as during a deploy); one that waits on another node (an open) fails then, so a machine asleep still
+    /// fails fast. Any answer, a refusal included, comes back at once. Ask only what's safe to ask twice: the control
+    /// plane answers a repeated check with the approval request already waiting, and an open nobody connects to
+    /// lapses.
+    pub async fn ask_through_restart<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+        each: Duration,
+        plane_only: bool,
+    ) -> Result<R, RpcError> {
+        let until = tokio::time::Instant::now() + RELINK_WAIT;
+        loop {
+            let Some(peer) = self.peer_within(until).await else {
+                return Err(RpcError::new(
+                    fleetlayer_protocol::rpc::code::CLOSED,
+                    format!("not linked to it, and it wasn't back within {}s", RELINK_WAIT.as_secs()),
+                ));
+            };
+            match peer.request_within(method, params, each).await {
+                Err(e) if tokio::time::Instant::now() < until && worth_asking_again(method, &e, plane_only) => {
+                    tracing::info!(
+                        method,
+                        "the control plane didn't answer ({}): asking again once it's back",
+                        e.message
+                    );
+                    if !peer.is_closed() {
+                        // Linked but silent: a moment before asking again, so a stalled control plane isn't pressed.
+                        tokio::time::sleep(Duration::from_secs(1).min(until - tokio::time::Instant::now())).await;
+                    }
+                }
+                r => return r,
+            }
+        }
     }
 
     /// Send a notification to the control plane now, or hold it until the link is back.
@@ -170,6 +250,8 @@ impl Link {
 /// until the move is confirmed: a move that's undone costs nothing.
 pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
     let mut backoff = Duration::from_secs(1);
+    // When a link that worked last closed: for RELINK_WAIT after it, tries stay close together.
+    let mut closed_at: Option<tokio::time::Instant> = None;
     loop {
         if let Some(u) = node.link.url().await {
             cfg.url = u;
@@ -190,6 +272,7 @@ pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
             match connect_once(&node, &attempt).await {
                 Ok(()) => {
                     backoff = Duration::from_secs(1);
+                    closed_at = Some(tokio::time::Instant::now());
                     tracing::warn!("the control plane link closed; reconnecting");
                     break;
                 }
@@ -201,7 +284,30 @@ pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
         }
         *node.link.peer.lock().await = None;
         backoff = wait_to_relink(&node.link, backoff).await;
+        if closed_at.is_some_and(|t| t.elapsed() < RELINK_WAIT) {
+            backoff = backoff.min(RESTART_BACKOFF);
+        }
     }
+}
+
+/// What a caller is told when [`Link::ask_through_restart`] fails: the control plane's own words for an answer it gave,
+/// and that it couldn't be reached (and for how long it was waited for) otherwise.
+pub fn failed(node: &str, e: RpcError) -> String {
+    if e.code == fleetlayer_protocol::rpc::code::CLOSED {
+        format!("{node} couldn't reach its control plane ({})", e.message)
+    } else {
+        e.message
+    }
+}
+
+/// Whether a request that failed is worth asking again once the control plane is back: the link closed before an
+/// answer, or (for what the control plane answers alone) no answer in time.
+fn worth_asking_again(method: &str, e: &RpcError, plane_only: bool) -> bool {
+    use fleetlayer_protocol::rpc::code;
+    e.code == code::CLOSED
+        || (plane_only
+            && e.code == code::INTERNAL_ERROR
+            && e.message.starts_with(&format!("{method} didn't answer within")))
 }
 
 /// Wait out `backoff` before linking again, unless asked to link now ([`Link::relink_now`]): the next backoff.
@@ -330,6 +436,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     }
     *node.link.peer.lock().await = Some(peer.clone());
     *node.link.last_error.lock().await = None;
+    node.link.linked.notify_waiters();
 
     // The whole list first, then every change. A watcher that falls behind sends the whole list again.
     let mut changes = node.registry.subscribe();
@@ -695,5 +802,111 @@ mod tests {
     fn the_deadline_outlasts_three_missed_pings() {
         // The control plane pings every 30 s: three gone by means the link is dead, not slow.
         assert!(READ_DEADLINE > Duration::from_secs(90));
+    }
+
+    struct Nothing;
+    #[async_trait]
+    impl Handler for Nothing {
+        async fn request(&self, _peer: &Peer, _method: &str, _p: Value) -> Result<Value, RpcError> {
+            Err(RpcError::method_not_found("nothing here"))
+        }
+    }
+
+    /// A control plane that allows every check, and refuses anything else.
+    struct Allows;
+    #[async_trait]
+    impl Handler for Allows {
+        async fn request(&self, _peer: &Peer, method: &str, _p: Value) -> Result<Value, RpcError> {
+            match method {
+                l::method::COMMAND_CALL => Ok(json!({"decision": "allowed", "reason": "ok"})),
+                _ => Err(RpcError::refused("not for you")),
+            }
+        }
+    }
+
+    /// The node's end of a link to a control plane answering as `plane` does.
+    fn plane<H: Handler>(plane: H) -> Peer {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (node_end, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+        let (plane_end, _) = fleetlayer_plugin::connect(br, bw, Arc::new(plane));
+        std::mem::forget(plane_end);
+        node_end
+    }
+
+    /// sc-9348: a check asked while the control plane restarts (it took the request and went away, then the link was
+    /// down for a while) is asked again once it's back, and answered; nothing fails meanwhile.
+    #[tokio::test]
+    async fn a_check_waits_out_a_control_plane_restart() {
+        crate::test_watchdog::watch();
+        use tokio::io::AsyncBufReadExt;
+        let link = Arc::new(Link::default());
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (ar, aw) = tokio::io::split(a);
+        let (going, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+        link.set_peer_for_test(Some(going)).await;
+        let asking = {
+            let link = link.clone();
+            tokio::spawn(async move {
+                link.ask_through_restart::<_, Value>(l::method::COMMAND_CALL, &json!({}), Duration::from_secs(20), true)
+                    .await
+            })
+        };
+        // The old control plane reads the request and stops; the link is down.
+        let mut old = tokio::io::BufReader::new(b);
+        let mut line = String::new();
+        old.read_line(&mut line).await.unwrap();
+        assert!(line.contains(l::method::COMMAND_CALL), "{line}");
+        drop(old);
+        link.set_peer_for_test(None).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!asking.is_finished(), "it waits for the control plane to come back");
+        // The new one links: the check is asked again there.
+        link.set_peer_for_test(Some(plane(Allows))).await;
+        let got = tokio::time::timeout(Duration::from_secs(5), asking).await.unwrap().unwrap().unwrap();
+        assert_eq!(got["decision"], "allowed");
+        // An answer, even a refusal, comes back at once and isn't asked again.
+        let e = link.ask_through_restart::<_, Value>("link/other", &json!({}), Duration::from_secs(20), true).await;
+        assert_eq!(e.unwrap_err().message, "not for you");
+    }
+
+    /// It fails closed once RELINK_WAIT has passed with no link, and an open (which waits on another node) that
+    /// simply goes unanswered isn't asked again, so a machine asleep still fails fast.
+    #[tokio::test(start_paused = true)]
+    async fn it_fails_closed_after_the_wait_and_doesnt_retry_a_silent_open() {
+        crate::test_watchdog::watch();
+        let link = Link::default();
+        let started = tokio::time::Instant::now();
+        let e = link
+            .ask_through_restart::<_, Value>(l::method::COMMAND_CALL, &json!({}), Duration::from_secs(20), true)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, fleetlayer_protocol::rpc::code::CLOSED);
+        assert!(e.message.contains("wasn't back within 120s"), "{}", e.message);
+        assert!(started.elapsed() >= RELINK_WAIT && started.elapsed() < RELINK_WAIT + Duration::from_secs(2));
+        assert!(failed("box", e).starts_with("box couldn't reach its control plane"));
+
+        // A control plane that reads requests and never answers.
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (ar, aw) = tokio::io::split(a);
+        let (silent, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+        let _kept = b;
+        link.set_peer_for_test(Some(silent)).await;
+        let started = tokio::time::Instant::now();
+        let e = link
+            .ask_through_restart::<_, Value>(l::method::TOOL_OPEN, &json!({}), Duration::from_secs(30), false)
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("didn't answer within 30s"), "{}", e.message);
+        assert!(started.elapsed() < Duration::from_secs(31), "asked once");
+        // A check the control plane answers alone is asked again until the wait is up.
+        let started = tokio::time::Instant::now();
+        let e = link
+            .ask_through_restart::<_, Value>(l::method::COMMAND_CALL, &json!({}), Duration::from_secs(20), true)
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("didn't answer within 20s"), "{}", e.message);
+        assert!(started.elapsed() >= RELINK_WAIT, "asked until the wait was up: {:?}", started.elapsed());
     }
 }

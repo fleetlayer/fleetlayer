@@ -1073,6 +1073,11 @@ where
         always_ask: false,
     };
     match decide(&node, &call, cmd.approval_wait(), &mut out, &mut cancel).await {
+        // The caller gone by the time it was allowed (its stream ended in a control plane restart): not started.
+        Ok(()) if *cancel.borrow() => {
+            tracing::info!(command = %cmd.name, caller = %req.caller, "a command run's caller went away before it started");
+            return;
+        }
         Ok(()) => {}
         Err(mut why) => {
             if detail.is_none() && why.contains("too long to show") {
@@ -1166,16 +1171,25 @@ async fn decide<W: AsyncWrite + Unpin>(
     cancel: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), String> {
     let started = tokio::time::Instant::now();
-    let ask = |c: ToolCall| async move {
-        let peer = node.link.peer().await.ok_or_else(|| "not linked to it now".to_string())?;
-        peer.request_within::<_, l::ToolCallDecision>(l::method::COMMAND_CALL, &c, Duration::from_secs(20))
-            .await
-            .map_err(|e| e.message)
+    // Through a control plane restart (a deploy), the check waits for it to come back (sc-9348), unless the caller
+    // goes away first; then the run is never started.
+    let ask = |c: ToolCall, cancel: tokio::sync::watch::Receiver<bool>| async move {
+        let asked = node.link.ask_through_restart::<_, l::ToolCallDecision>(
+            l::method::COMMAND_CALL,
+            &c,
+            Duration::from_secs(20),
+            true,
+        );
+        let mut cancel = cancel;
+        tokio::select! {
+            r = asked => r.map_err(|e| e.message),
+            _ = cancelled(&mut cancel) => Err("the caller went away while it was checked".to_string()),
+        }
     };
     let unreachable = |e: String| {
         format!("{} couldn't check this run with the control plane ({e}), so it didn't start it", node.name)
     };
-    let mut d = ask(call.clone()).await.map_err(unreachable)?;
+    let mut d = ask(call.clone(), cancel.clone()).await.map_err(unreachable)?;
     let mut told = false;
     loop {
         match d.decision.as_str() {
@@ -1191,9 +1205,9 @@ async fn decide<W: AsyncWrite + Unpin>(
                     _ = cancelled(cancel) => return Err("cancelled while it waited for approval".into()),
                 }
                 let peek = ToolCall { peek: d.approval.clone(), ..call.clone() };
-                let looked = ask(peek).await.map_err(unreachable)?;
+                let looked = ask(peek, cancel.clone()).await.map_err(unreachable)?;
                 d = match looked.decision.as_str() {
-                    "ready" => ask(call.clone()).await.map_err(unreachable)?,
+                    "ready" => ask(call.clone(), cancel.clone()).await.map_err(unreachable)?,
                     _ => looked,
                 };
             }
@@ -1482,15 +1496,16 @@ async fn open(
         return Err(format!("{}: name the command and its node, <command>@<node>", req.command));
     };
     let caller = crate::tools::caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await;
-    let peer = node.link.peer().await.ok_or_else(|| format!("{} isn't linked to a control plane now", node.name))?;
-    let opened: ToolOpened = peer
-        .request_within(
+    let opened: ToolOpened = node
+        .link
+        .ask_through_restart(
             l::method::COMMAND_OPEN,
             &CommandOpen { command: command.into(), node: on.into(), caller, justification: req.why.clone() },
             Duration::from_secs(30),
+            false,
         )
         .await
-        .map_err(|e| e.message)?;
+        .map_err(|e| crate::link::failed(&node.name, e))?;
     crate::tools::connect_stream(node, &opened.stream_id, "use").await.map_err(|e| e.to_string())
 }
 
@@ -1719,6 +1734,35 @@ timeout: 30m
         assert_eq!(quote("it's"), "'it'\\''s'");
         assert_eq!(quote(""), "''");
         assert_eq!(quote("$(x)"), "'$(x)'");
+    }
+
+    /// sc-9348: a run whose check waits out a control plane restart stops waiting the moment its caller goes away
+    /// (its stream ended with the restart), and is never started.
+    #[tokio::test]
+    async fn a_check_waiting_for_the_control_plane_stops_when_the_caller_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let node = Node::for_test(tmp.path());
+        let call = ToolCall {
+            stream_id: "s1".into(),
+            targets: vec![],
+            args_hash: "h".into(),
+            detail: None,
+            justification: None,
+            audit: Some("t".into()),
+            peek: None,
+            always_ask: false,
+        };
+        let (mut w, _r) = tokio::io::duplex(64 * 1024);
+        let mut out = Out { w: &mut w };
+        let (tx, mut cancel) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let _ = tx.send(true);
+        });
+        let started = std::time::Instant::now();
+        let e = decide(&node, &call, Duration::from_secs(60), &mut out, &mut cancel).await.unwrap_err();
+        assert!(e.contains("the caller went away"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(5), "it didn't wait out the whole relink");
     }
 
     /// A real run: a program started with exactly its arguments (no shell), its output streamed as lines, its exit

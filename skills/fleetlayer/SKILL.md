@@ -528,8 +528,8 @@ around the gate is going around your person. What its answers mean:
   (an Executor `call` without a `path`). Fix the arguments.
 - **"… this call is too long to show them whole …"**: it needs approval, and your person can't approve what they
   can't read. Make smaller calls: fewer calls in one, shorter arguments.
-- **"… couldn't check this call with the control plane …"**: the gate fails closed. Try again in a minute; tell your
-  person if it keeps failing.
+- **"… couldn't check this call with the control plane …"**: the gate fails closed. It has already waited up to two
+  minutes for a restarting control plane, so this one is down for longer: tell your person if it keeps failing.
 
 ## Shared commands
 
@@ -774,5 +774,7 @@ changed this way.
 ## When `fleetlayer` doesn't answer
 
 "can't reach the node" means the node isn't running on this machine: tell your person (`fleetlayer status` shows it
-once it's back). "isn't linked to a control plane" means other machines are out of reach for now; this node's own
-sessions still work.
+once it's back). "couldn't reach its control plane (… wasn't back within 120s)" means other machines are out of reach
+for now (it waited two minutes for a restart first); this node's own sessions still work. A call through a shared tool
+that "went away during this call" may or may not have done its work: check before you repeat anything that changes
+something.

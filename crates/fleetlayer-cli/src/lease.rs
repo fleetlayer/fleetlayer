@@ -614,9 +614,9 @@ async fn open_once(socket: &Path, (tool, node): &(String, String), client: &str)
         "why": std::env::var("FLEETLAYER_WHY").ok()});
     w.write_all(format!("{req}\n").as_bytes()).await?;
     let mut lines = BufReader::new(r).lines();
-    let first = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+    let first = tokio::time::timeout(crate::OPEN_WAIT, lines.next_line())
         .await
-        .map_err(|_| anyhow::anyhow!("{tool}@{node} didn't answer within 30s"))??
+        .map_err(|_| anyhow::anyhow!("{tool}@{node} didn't answer within {}s", crate::OPEN_WAIT.as_secs()))??
         .ok_or_else(|| anyhow::anyhow!("the node closed the tools socket"))?;
     let answer: Value = serde_json::from_str(&first).unwrap_or_default();
     if let Some(e) = answer["error"].as_str() {

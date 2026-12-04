@@ -255,8 +255,11 @@ pub async fn decide(node: &Node, stream_id: &str, call: &ToolCall, wait: Duratio
 }
 
 async fn ask(node: &Node, call: &ToolCall) -> Result<ToolCallDecision, String> {
-    let peer = node.link.peer().await.ok_or_else(|| "not linked to it now".to_string())?;
-    peer.request_within(l::method::TOOL_CALL, call, Duration::from_secs(20)).await.map_err(|e| e.message)
+    // Through a control plane restart, the check waits for it to come back (sc-9348).
+    node.link
+        .ask_through_restart(l::method::TOOL_CALL, call, Duration::from_secs(20), true)
+        .await
+        .map_err(|e| e.message)
 }
 
 /// The `_meta` key of a checked `tools/call` that carries the control plane's ID for the allowed call.

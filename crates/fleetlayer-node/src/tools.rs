@@ -2305,9 +2305,9 @@ pub(crate) async fn open(
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
     let req: OpenRequest = serde_json::from_str(line).map_err(|e| format!("unreadable request: {e}"))?;
     let caller_name = caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await;
-    let peer = node.link.peer().await.ok_or_else(|| format!("{} isn't linked to a control plane now", node.name))?;
-    let opened: ToolOpened = peer
-        .request_within(
+    let opened: ToolOpened = node
+        .link
+        .ask_through_restart(
             l::method::TOOL_OPEN,
             &ToolOpen {
                 tool: req.tool.clone(),
@@ -2316,9 +2316,10 @@ pub(crate) async fn open(
                 justification: req.why.clone(),
             },
             Duration::from_secs(30),
+            false,
         )
         .await
-        .map_err(|e| e.message)?;
+        .map_err(|e| crate::link::failed(&node.name, e))?;
     connect_stream(node, &opened.stream_id, "use").await.map_err(|e| e.to_string())
 }
 

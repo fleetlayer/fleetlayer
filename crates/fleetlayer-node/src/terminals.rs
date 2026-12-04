@@ -249,9 +249,9 @@ async fn open_remote(
         (None, None) => None,
     };
     let caller = caller.as_ref().and_then(|c| c.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
-    let peer = node.link.peer().await.ok_or_else(|| format!("{} isn't linked to a control plane now", node.name))?;
-    let opened: ToolOpened = peer
-        .request_within(
+    let opened: ToolOpened = node
+        .link
+        .ask_through_restart(
             l::method::TERMINAL_OPEN,
             &TerminalOpen {
                 session: session.into(),
@@ -263,9 +263,10 @@ async fn open_remote(
                 justification: req.why.clone(),
             },
             Duration::from_secs(30),
+            false,
         )
         .await
-        .map_err(|e| e.message)?;
+        .map_err(|e| crate::link::failed(&node.name, e))?;
     crate::tools::connect_stream(node, &opened.stream_id, "use").await.map_err(|e| e.to_string())
 }
 

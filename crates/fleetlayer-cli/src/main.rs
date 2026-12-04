@@ -1154,6 +1154,11 @@ async fn open_own(socket: &std::path::Path) -> Result<(mcp_bridge::Reader, mcp_b
     Ok((Box::new(r), Box::new(w)))
 }
 
+/// How long the node has to answer an open of a shared tool or command: through a control plane restart it waits up to
+/// two minutes for the link to come back before asking (sc-9348), then up to 30 seconds for the open and 15 for the
+/// stream, so this covers all of it.
+pub const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+
 /// Open a stream to `tool` on `node` through this node's tools socket.
 async fn open_tool(
     socket: &std::path::Path,
@@ -1171,11 +1176,13 @@ async fn open_tool(
     w.write_all(format!("{req}\n").as_bytes()).await.map_err(|e| e.to_string())?;
     let mut r = BufReader::new(r);
     let mut line = String::new();
-    match tokio::time::timeout(std::time::Duration::from_secs(30), r.read_line(&mut line)).await {
+    match tokio::time::timeout(OPEN_WAIT, r.read_line(&mut line)).await {
         Ok(read) => read.map_err(|e| e.to_string())?,
         Err(_) => {
             return Err(format!(
-                "{tool}@{node} didn't answer within 30s (the node or the control plane may be restarting, or {node} asleep)"
+                "{tool}@{node} didn't answer within {}s (the node or the control plane may be restarting, or {node} \
+                 asleep)",
+                OPEN_WAIT.as_secs()
             ));
         }
     };
@@ -1206,11 +1213,12 @@ async fn tool_once(
     let req = json!({"tool": tool, "node": node, "sessionId": c["sessionId"], "address": c["address"], "why": why});
     w.write_all(format!("{req}\n").as_bytes()).await?;
     let mut lines = BufReader::new(r).lines();
-    let first = tokio::time::timeout(std::time::Duration::from_secs(30), lines.next_line())
+    let first = tokio::time::timeout(OPEN_WAIT, lines.next_line())
         .await
         .map_err(|_| {
             anyhow::anyhow!(
-                "{target} didn't answer within 30s (the node or the control plane may be restarting, or {node} asleep)"
+                "{target} didn't answer within {}s (the node or the control plane may be restarting, or {node} asleep)",
+                OPEN_WAIT.as_secs()
             )
         })??
         .ok_or_else(|| anyhow::anyhow!("{target} closed the connection"))?;

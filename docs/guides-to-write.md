@@ -2565,3 +2565,19 @@ fleetlayer skill.
   the session manager starts agents, so the node passes `apiKeyHelper: cat ~/.config/fleetlayer/interviewer-api-key`
   in its own settings and refuses to start an interview while that file is missing or empty. Give it a key with a
   spending limit, never one of the fleet's.
+
+## Deploying the control plane often, without breaking agents' work (sc-9348)
+
+- **What happened:** a fleet that deploys every green commit restarts its control plane many times a day. Each
+  restart refused shared command runs and tool opens for a minute or two: the node failed a check at once when it
+  wasn't linked, or when the link closed before the answer, and a node whose tries had backed off to half a minute
+  came back long after the control plane did. An agent's worker run failed on a command that takes milliseconds.
+- **How it's solved:** the node's checks and opens wait up to two minutes for the link and ask again (`Link::
+  ask_through_restart`), failing closed after that; the node relinks within 3 seconds for two minutes after a working
+  link closes; `fleetlayer run` opens a run again when its stream ended before the command started; a run whose caller
+  left while it was checked never starts. Docs: link.md ("Through a restart, nothing fails at once").
+- **For the guide (deploying and upgrading):** the control plane stops cleanly in about 5 seconds on SIGTERM; most of
+  a deploy's downtime is the deployer's own steps (the backup, pulling the image, the health check). Pull the new
+  image and take the backup before stopping the old process, keep the restart under two minutes, and calls made
+  meanwhile just wait. A call already in flight through a shared tool still fails with "try again", since it may have
+  done its work.

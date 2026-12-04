@@ -7,6 +7,19 @@ with requests in both directions (the same peer as plugins use, `fleetlayer-plug
 with `_fleetlayer.dev/ping` every 30 seconds and drops the link after three missed pings. The node drops a link it
 has heard nothing on (no ping, no other frame) for 100 seconds, since a path that died without closing (a laptop that
 slept, a NAT that forgot the connection) never says so, and it reconnects with backoff from 1 second up to a minute.
+For two minutes after a link that worked closes (most likely the control plane restarting for a deploy), the tries stay
+at most 3 seconds apart, so the node is back within seconds of the control plane.
+
+**Through a restart, nothing fails at once.** What the node asks the control plane on someone's behalf (checking a
+tool call or a shared command's run, opening a shared tool, command, terminal or pages space) waits up to two minutes
+for the link to come back and asks then, instead of failing because the node isn't linked or the link closed before an
+answer. A check the control plane answers alone is asked again when it doesn't answer in time too (a control plane
+stalled mid-deploy); an open, which waits on another node, isn't, so a machine asleep still fails fast. After two
+minutes it fails closed, as before. Asking twice is safe: a repeated check is answered with the approval request
+already waiting, and an open nobody connects to lapses. A run's check stops waiting the moment its caller goes away,
+and a run allowed after its caller left is never started. `fleetlayer run` opens a run again when its connection ended
+before the command started (the restart took its stream, so nothing ran); a call in flight through a shared tool when
+the control plane goes away fails with "try again", since it may already have done its work.
 
 ## Node → control plane
 

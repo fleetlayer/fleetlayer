@@ -191,6 +191,10 @@ pub fn request(command: &Value, args: BTreeMap<String, String>, cwd: &Path) -> a
 /// Run it: the program's stdout and stderr come out here as they arrive; the answer is the exit code to leave with.
 /// Ctrl-C asks the other node to stop it (a second one leaves at once). With `raw`, the stream's JSON lines are printed
 /// as they come.
+/// How long after the first try a run whose connection ended before it started is opened again: a control plane
+/// restart (a deploy) takes the stream down, and nothing ran yet, so trying again is safe (sc-9348).
+const AGAIN_WITHIN: std::time::Duration = std::time::Duration::from_secs(150);
+
 pub async fn run(
     tools_socket: &Path,
     target: &str,
@@ -199,6 +203,42 @@ pub async fn run(
     raw: bool,
     caller: Value,
 ) -> anyhow::Result<i32> {
+    let first = tokio::time::Instant::now();
+    loop {
+        match run_once(tools_socket, target, why, &req, raw, &caller).await? {
+            Ran::Ended(code) => return Ok(code),
+            Ran::EndedBeforeStart if first.elapsed() < AGAIN_WITHIN => {
+                if !raw {
+                    eprintln!(
+                        "fleetlayer: the connection to {target} ended before the command started (the control plane \
+                         may be restarting); trying again"
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            Ran::EndedBeforeStart => {
+                eprintln!("fleetlayer: the connection to {target} ended before the command started");
+                return Ok(REFUSED);
+            }
+        }
+    }
+}
+
+/// How one try went: ended with this exit status (the command's, or ours for a refusal), or the connection ended
+/// before the command started, so nothing ran.
+enum Ran {
+    Ended(i32),
+    EndedBeforeStart,
+}
+
+async fn run_once(
+    tools_socket: &Path,
+    target: &str,
+    why: Option<&str>,
+    req: &Value,
+    raw: bool,
+    caller: &Value,
+) -> anyhow::Result<Ran> {
     let stream = tokio::net::UnixStream::connect(tools_socket)
         .await
         .map_err(|e| anyhow::anyhow!("can't reach the node's tools socket {} ({e})", tools_socket.display()))?;
@@ -210,9 +250,13 @@ pub async fn run(
     let answer: Value = serde_json::from_str(&first).unwrap_or_default();
     if let Some(e) = answer["error"].as_str() {
         eprintln!("fleetlayer: {e}");
-        return Ok(REFUSED);
+        return Ok(Ran::Ended(REFUSED));
+    }
+    if first.is_empty() {
+        return Ok(Ran::EndedBeforeStart);
     }
     w.write_all(format!("{req}\n").as_bytes()).await?;
+    let mut started = false;
     let mut out = tokio::io::stdout();
     let mut err = tokio::io::stderr();
     let mut interrupts = 0;
@@ -220,14 +264,23 @@ pub async fn run(
         tokio::select! {
             line = lines.next_line() => {
                 let Some(line) = line? else {
+                    if !started && interrupts == 0 {
+                        return Ok(Ran::EndedBeforeStart);
+                    }
+                    if !started {
+                        return Ok(Ran::Ended(CANCELLED));
+                    }
                     eprintln!("fleetlayer: the connection to {target} ended before the command did");
-                    return Ok(REFUSED);
+                    return Ok(Ran::Ended(REFUSED));
                 };
                 if raw {
                     out.write_all(format!("{line}\n").as_bytes()).await?;
                     out.flush().await?;
                 }
                 let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if v["type"] == "started" {
+                    started = true;
+                }
                 match v["type"].as_str() {
                     Some("output") if !raw => {
                         let text = v["text"].as_str().unwrap_or_default().as_bytes();
@@ -249,20 +302,20 @@ pub async fn run(
                         if !raw {
                             eprintln!("fleetlayer: {}", v["reason"].as_str().unwrap_or("refused"));
                         }
-                        return Ok(REFUSED);
+                        return Ok(Ran::Ended(REFUSED));
                     }
                     Some("exit") => {
                         if let Some(c) = v["code"].as_i64() {
-                            return Ok(c as i32);
+                            return Ok(Ran::Ended(c as i32));
                         }
                         if !raw {
                             eprintln!("fleetlayer: {target} {}", v["reason"].as_str().unwrap_or("was stopped"));
                         }
-                        return Ok(match v["stopped"].as_str() {
+                        return Ok(Ran::Ended(match v["stopped"].as_str() {
                             Some("timeout") => TIMED_OUT,
                             Some("cancelled") => CANCELLED,
                             _ => 128 + v["signal"].as_i64().unwrap_or(1) as i32,
-                        });
+                        }));
                     }
                     _ => {}
                 }
@@ -270,7 +323,7 @@ pub async fn run(
             _ = tokio::signal::ctrl_c() => {
                 interrupts += 1;
                 if interrupts > 1 {
-                    return Ok(CANCELLED);
+                    return Ok(Ran::Ended(CANCELLED));
                 }
                 eprintln!("fleetlayer: stopping {target} (Ctrl-C again to leave without waiting)");
                 let _ = w.write_all(b"{\"type\":\"cancel\"}\n").await;
@@ -292,6 +345,41 @@ mod tests {
             {"name": "reason", "type": "text", "maxLength": 200},
             {"name": "n", "type": "pattern", "pattern": "[0-9]+", "maxLength": 200, "default": "1"},
         ]})
+    }
+
+    /// sc-9348: a run whose connection ends before the command started (a control plane restart took the stream) is
+    /// opened again, and its second try runs; one that ended after it started isn't.
+    #[tokio::test]
+    async fn a_run_cut_off_before_it_started_is_opened_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("tools.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = opens.clone();
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                let n = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let (r, mut w) = s.into_split();
+                let mut lines = BufReader::new(r).lines();
+                let _open = lines.next_line().await.unwrap();
+                w.write_all(b"{\"ok\":true}\n").await.unwrap();
+                let _req = lines.next_line().await.unwrap();
+                match n {
+                    // Cut off while it was checked.
+                    0 => drop(w),
+                    1 => w.write_all(b"{\"type\":\"started\"}\n{\"type\":\"exit\",\"code\":7}\n").await.unwrap(),
+                    // Started, then cut off: not opened again.
+                    _ => w.write_all(b"{\"type\":\"started\"}\n").await.unwrap(),
+                }
+            }
+        });
+        let code = run(&sock, "t@box", None, json!({}), true, json!({})).await.unwrap();
+        assert_eq!(code, 7);
+        assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let code = run(&sock, "t@box", None, json!({}), true, json!({})).await.unwrap();
+        assert_eq!(code, REFUSED);
+        assert_eq!(opens.load(std::sync::atomic::Ordering::SeqCst), 3, "a run that started isn't opened again");
     }
 
     #[test]
