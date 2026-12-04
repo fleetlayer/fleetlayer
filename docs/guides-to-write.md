@@ -2258,3 +2258,10 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   restarts, so the node re-sends every five minutes. "Remove from group" can't be told from a server that lost its
   tokens, so it isn't kept; moving a session to Other is. Spell projects the same on every node. Where it lives:
   `docs/guides/project-groups.md`, `docs/protocol.md` (Project groups).
+- **A phone on USB takes over the Mac's DNS.** With an iPhone plugged in over USB and Personal Hotspot available, macOS
+  can put the phone's network above Wi-Fi in the service order, and its resolver (172.20.10.1) becomes the default.
+  The home network's names then stop resolving even though Wi-Fi is still up. Connections already open keep working,
+  so `fleetlayer status` looks healthy while new connections fail with "failed to lookup address information": a
+  shared tool reached by a home hostname, `fleetlayer lease`, build hosts. `scutil --dns` shows it. The fix is to drag
+  the iPhone USB service below Wi-Fi in System Settings › Network (the ⋯ menu, Set Service Order), or to unplug the
+  phone. Where it lives: here, for the troubleshooting guide.
