@@ -636,7 +636,7 @@ pub async fn fallback(db: &Db, tenant: &str, channel: &str) -> anyhow::Result<Op
     Ok(row.and_then(|r| r.get(0)))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Subscription {
     pub channel: String,
     pub subject: Option<String>,
@@ -644,6 +644,59 @@ pub struct Subscription {
     /// It starts its session when an event comes and the session isn't running (`starts.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<StartWith>,
+    /// Only events of these kinds (`github.issues`); empty: every kind (`fleetlayer subscribe --kind`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kinds: Vec<String>,
+    /// CI results only when they failed, timed out or didn't start; other kinds of event as they come
+    /// (`fleetlayer subscribe --failures`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failures: bool,
+}
+
+/// How many kinds a subscription may name.
+pub const SUBSCRIPTION_KINDS_MAX: usize = 20;
+
+impl Subscription {
+    /// Whether this subscription takes `e`, as far as its filters go (its subject is matched elsewhere). A check suite
+    /// or check run GitHub Actions reports is never delivered: the workflow runs it's made of already are.
+    pub fn wants(&self, e: &fleetlayer_protocol::ext::Event) -> bool {
+        wants(&self.kinds, self.failures, e)
+    }
+}
+
+/// [`Subscription::wants`] from a subscription's filters.
+pub fn wants(kinds: &[String], failures: bool, e: &fleetlayer_protocol::ext::Event) -> bool {
+    if repeats_runs(e) {
+        return false;
+    }
+    if !kinds.is_empty() && !kinds.iter().any(|k| k == &e.kind) {
+        return false;
+    }
+    !(failures && ci_result(e).is_some_and(|failed| !failed))
+}
+
+/// A check suite or check run that GitHub Actions reports: the workflow runs of the same commit say the same thing,
+/// one message per workflow, so a subscriber would hear each result twice.
+pub fn repeats_runs(e: &fleetlayer_protocol::ext::Event) -> bool {
+    matches!(e.kind.as_str(), "github.check_suite" | "github.check_run")
+        && e.body.get("app").and_then(serde_json::Value::as_str) == Some("github-actions")
+}
+
+/// Whether `e` is a CI result, and if so whether it failed, timed out or didn't start: a GitHub workflow run, check
+/// suite or check run, a commit status, or CircleCI's. A run still going (`requested`, `in_progress`) is a result that
+/// hasn't failed. None for every other kind of event.
+pub fn ci_result(e: &fleetlayer_protocol::ext::Event) -> Option<bool> {
+    let s = |k: &str| e.body.get(k).and_then(serde_json::Value::as_str);
+    match e.kind.as_str() {
+        "github.workflow_run" | "github.check_suite" | "github.check_run" => {
+            Some(s("conclusion").is_some_and(|c| crate::hooks::FAILED_RUN.contains(&c)))
+        }
+        "github.status" => Some(matches!(s("state"), Some("failure" | "error"))),
+        k if k.starts_with("circleci.") => {
+            Some(s("status").is_some_and(|st| crate::readers::CIRCLECI_FAILURES.contains(&st)))
+        }
+        _ => None,
+    }
 }
 
 /// How a subscription starts its session, and its record of doing so.
@@ -679,13 +732,16 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
         Some(w) => (true, w.cwd.as_deref(), w.harness.as_deref()),
         None => (false, None, None),
     };
+    let kinds = serde_json::to_string(&s.kinds)?;
     let updated = sqlx::query(
-        "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?
+        "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?, kinds = ?, failures = ?
          WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
     )
     .bind(start)
     .bind(cwd)
     .bind(harness)
+    .bind(&kinds)
+    .bind(s.failures)
     .bind(tenant)
     .bind(&s.channel)
     .bind(&s.subject)
@@ -697,7 +753,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     }
     sqlx::query(
         "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
-         start_harness) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         start_harness, kinds, failures) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
@@ -707,6 +763,8 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(start)
     .bind(cwd)
     .bind(harness)
+    .bind(&kinds)
+    .bind(s.failures)
     .execute(db)
     .await?;
     Ok(())
@@ -837,6 +895,7 @@ fn pending_row(r: &sqlx::sqlite::SqliteRow) -> PendingStart {
             subject: r.get("subject"),
             target: r.get("target"),
             start: start_with(r),
+            ..Default::default()
         },
         state: r.get("start_state"),
         event_id: r.get("start_event_id"),
@@ -908,7 +967,7 @@ pub async fn start_ended(db: &Db, id: i64, error: Option<&str>) -> anyhow::Resul
 pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, Subscription)>> {
     let rows = sqlx::query(
         "SELECT tenant, channel, subject, target, start, start_cwd, start_harness, starts, last_start_at,
-         last_start_error, last_start_error_at FROM subscriptions
+         last_start_error, last_start_error_at, kinds, failures FROM subscriptions
          WHERE start = 1 AND last_start_error IS NOT NULL AND last_start_error_at >= ?",
     )
     .bind(since)
@@ -924,6 +983,8 @@ pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, S
                     subject: r.get("subject"),
                     target: r.get("target"),
                     start: start_with(r),
+                    kinds: kinds_of(r),
+                    failures: r.get("failures"),
                 },
             )
         })
@@ -944,7 +1005,7 @@ pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Res
 pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscription>> {
     let rows = sqlx::query(
         "SELECT channel, subject, target, start, start_cwd, start_harness, starts, last_start_at, last_start_error,
-         last_start_error_at FROM subscriptions WHERE tenant = ? ORDER BY channel, target",
+         last_start_error_at, kinds, failures FROM subscriptions WHERE tenant = ? ORDER BY channel, target",
     )
     .bind(tenant)
     .fetch_all(db)
@@ -956,35 +1017,55 @@ pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscrip
             subject: r.get("subject"),
             target: r.get("target"),
             start: start_with(r),
+            kinds: kinds_of(r),
+            failures: r.get("failures"),
         })
         .collect())
 }
 
-/// The targets an event on `channel` goes to when it matches any of `subjects` (a GitHub workflow run matches its
-/// branch and its commit): each target once.
-pub async fn targets_any(db: &Db, tenant: &str, channel: &str, subjects: &[&str]) -> anyhow::Result<Vec<String>> {
-    let mut out = targets(db, tenant, channel, subjects.first().copied()).await?;
+/// A subscription row's kinds (`[]` when the column holds anything else).
+fn kinds_of(r: &sqlx::sqlite::SqliteRow) -> Vec<String> {
+    serde_json::from_str(&r.get::<String, _>("kinds")).unwrap_or_default()
+}
+
+/// The targets event `e` goes to when it matches any of `subjects` (a GitHub workflow run matches its branch and its
+/// commit): each target once, whichever of its subscriptions takes it.
+pub async fn targets_any(
+    db: &Db,
+    tenant: &str,
+    e: &fleetlayer_protocol::ext::Event,
+    subjects: &[&str],
+) -> anyhow::Result<Vec<String>> {
+    let mut out = targets(db, tenant, e, subjects.first().copied()).await?;
     for s in subjects.iter().skip(1) {
-        out.extend(targets(db, tenant, channel, Some(s)).await?);
+        out.extend(targets(db, tenant, e, Some(s)).await?);
     }
     out.sort();
     out.dedup();
     Ok(out)
 }
 
-/// The targets an event on `channel` about `subject` goes to: subscriptions to the whole channel, and those to its
-/// subject.
-pub async fn targets(db: &Db, tenant: &str, channel: &str, subject: Option<&str>) -> anyhow::Result<Vec<String>> {
+/// The targets event `e` goes to as about `subject`: subscriptions to its whole channel, and those to that subject,
+/// whose filters take it ([`Subscription::wants`]).
+pub async fn targets(
+    db: &Db,
+    tenant: &str,
+    e: &fleetlayer_protocol::ext::Event,
+    subject: Option<&str>,
+) -> anyhow::Result<Vec<String>> {
     let rows = sqlx::query(
-        "SELECT DISTINCT target FROM subscriptions WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ?)
-         ORDER BY target",
+        "SELECT target, kinds, failures FROM subscriptions WHERE tenant = ? AND channel = ?
+         AND (subject IS NULL OR subject = ?) ORDER BY target",
     )
     .bind(tenant)
-    .bind(channel)
+    .bind(&e.channel)
     .bind(subject)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+    let mut out: Vec<String> =
+        rows.iter().filter(|r| wants(&kinds_of(r), r.get("failures"), e)).map(|r| r.get("target")).collect();
+    out.dedup();
+    Ok(out)
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -1823,6 +1904,7 @@ mod tests {
     }
 
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn tokens_find_their_node_and_reenrolling_replaces_the_token() {
@@ -1864,6 +1946,72 @@ mod tests {
         assert_ne!(crate::directory::Fleet::version(&db).await.unwrap(), before, "a new send token is seen");
     }
 
+    fn ev(kind: &str, body: serde_json::Value) -> fleetlayer_protocol::ext::Event {
+        fleetlayer_protocol::ext::Event {
+            channel: "ci".into(),
+            kind: kind.into(),
+            subject: Some("o/r".into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: kind.into(),
+            body,
+        }
+    }
+
+    /// A subscription's filters (sc-9345): `--kind` keeps only its kinds, `--failures` drops CI results that didn't
+    /// fail and nothing else, and GitHub Actions' check suites and check runs never reach anyone (its workflow runs do).
+    /// A target with two subscriptions gets an event either one takes, once.
+    #[tokio::test]
+    async fn a_subscriptions_kinds_and_failures_filter_what_it_hears() {
+        let db = open_memory().await.unwrap();
+        let repo = |target: &str, kinds: &[&str], failures: bool| Subscription {
+            channel: "ci".into(),
+            subject: Some("o/r".into()),
+            target: target.into(),
+            kinds: kinds.iter().map(|k| k.to_string()).collect(),
+            failures,
+            ..Default::default()
+        };
+        subscribe(&db, DEFAULT_TENANT, &repo("all@n", &[], false)).await.unwrap();
+        subscribe(&db, DEFAULT_TENANT, &repo("talk@n", &["github.issues", "github.issue_comment"], false))
+            .await
+            .unwrap();
+        subscribe(&db, DEFAULT_TENANT, &repo("fails@n", &[], true)).await.unwrap();
+        let to =
+            async |e: &fleetlayer_protocol::ext::Event| targets(&db, DEFAULT_TENANT, e, Some("o/r")).await.unwrap();
+        let issue = ev("github.issues", json!({"action": "opened"}));
+        assert_eq!(to(&issue).await, ["all@n", "fails@n", "talk@n"]);
+        let passed = ev("github.workflow_run", json!({"action": "completed", "conclusion": "success"}));
+        assert_eq!(to(&passed).await, ["all@n"]);
+        for c in ["failure", "timed_out", "startup_failure"] {
+            let failed = ev("github.workflow_run", json!({"action": "completed", "conclusion": c}));
+            assert_eq!(to(&failed).await, ["all@n", "fails@n"], "{c}");
+        }
+        let cancelled = ev("github.workflow_run", json!({"action": "completed", "conclusion": "cancelled"}));
+        assert_eq!(to(&cancelled).await, ["all@n"]);
+        let going = ev("github.workflow_run", json!({"action": "in_progress"}));
+        assert_eq!(to(&going).await, ["all@n"], "a run still going hasn't failed");
+        assert_eq!(to(&ev("circleci.workflow-completed", json!({"status": "failed"}))).await, ["all@n", "fails@n"]);
+        assert_eq!(to(&ev("circleci.workflow-completed", json!({"status": "success"}))).await, ["all@n"]);
+        assert_eq!(to(&ev("github.status", json!({"state": "error"}))).await, ["all@n", "fails@n"]);
+        // GitHub Actions' suites repeat its runs; another app's suite is that app's result.
+        let actions = json!({"action": "completed", "conclusion": "failure", "app": "github-actions"});
+        assert!(to(&ev("github.check_suite", actions.clone())).await.is_empty());
+        assert!(to(&ev("github.check_run", actions)).await.is_empty());
+        let circle = json!({"action": "completed", "conclusion": "failure", "app": "circleci-checks"});
+        assert_eq!(to(&ev("github.check_suite", circle)).await, ["all@n", "fails@n"]);
+        // Kept and listed; subscribing again replaces the filters; one subscription that takes it is enough.
+        let listed = subscriptions(&db, DEFAULT_TENANT).await.unwrap();
+        let talk = listed.iter().find(|s| s.target == "talk@n").unwrap();
+        assert_eq!(talk.kinds, ["github.issues", "github.issue_comment"]);
+        assert!(listed.iter().find(|s| s.target == "fails@n").unwrap().failures);
+        subscribe(&db, DEFAULT_TENANT, &repo("talk@n", &["github.workflow_run"], true)).await.unwrap();
+        assert_eq!(to(&issue).await, ["all@n", "fails@n"]);
+        let whole = Subscription { subject: None, ..repo("talk@n", &[], false) };
+        subscribe(&db, DEFAULT_TENANT, &whole).await.unwrap();
+        assert_eq!(to(&issue).await, ["all@n", "fails@n", "talk@n"]);
+    }
+
     #[tokio::test]
     async fn subscriptions_match_whole_channels_and_subjects() {
         let db = open_memory().await.unwrap();
@@ -1872,14 +2020,16 @@ mod tests {
             subject: subject.map(str::to_string),
             target: target.into(),
             start: None,
+            ..Default::default()
         };
         subscribe(&db, DEFAULT_TENANT, &sub(None, "sre@server")).await.unwrap();
         subscribe(&db, DEFAULT_TENANT, &sub(Some("repo@fix"), "fix@laptop")).await.unwrap();
         subscribe(&db, DEFAULT_TENANT, &sub(Some("repo@fix"), "fix@laptop")).await.unwrap();
-        assert_eq!(targets(&db, DEFAULT_TENANT, "ci", Some("repo@fix")).await.unwrap(), ["fix@laptop", "sre@server"]);
-        assert_eq!(targets(&db, DEFAULT_TENANT, "ci", Some("repo@main")).await.unwrap(), ["sre@server"]);
+        let e = ev("github.workflow_run", json!({"conclusion": "success"}));
+        assert_eq!(targets(&db, DEFAULT_TENANT, &e, Some("repo@fix")).await.unwrap(), ["fix@laptop", "sre@server"]);
+        assert_eq!(targets(&db, DEFAULT_TENANT, &e, Some("repo@main")).await.unwrap(), ["sre@server"]);
         assert!(unsubscribe(&db, DEFAULT_TENANT, &sub(None, "sre@server")).await.unwrap());
-        assert!(targets(&db, DEFAULT_TENANT, "ci", None).await.unwrap().is_empty());
+        assert!(targets(&db, DEFAULT_TENANT, &e, None).await.unwrap().is_empty());
     }
 
     #[tokio::test]

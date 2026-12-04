@@ -1558,13 +1558,14 @@ async fn main() -> anyhow::Result<()> {
         Command::Subscribe { channel, target, subject, start, cwd, harness } => {
             anyhow::ensure!(route::split_target(&target).is_some(), "{target} isn't <tab>@<node>");
             let start = start.then(|| db::StartWith { cwd, harness, ..Default::default() });
-            let s = Subscription { channel, subject, target, start };
+            let s = Subscription { channel, subject, target, start, ..Default::default() };
             starts::check(&s).map_err(|e| anyhow::anyhow!("{}", e.message))?;
             db::subscribe(&db, t, &s).await
         }
         Command::Unsubscribe { channel, target, subject } => {
             anyhow::ensure!(
-                db::unsubscribe(&db, t, &Subscription { channel, subject, target, start: None }).await?,
+                db::unsubscribe(&db, t, &Subscription { channel, subject, target, start: None, ..Default::default() })
+                    .await?,
                 "no such subscription"
             );
             Ok(())

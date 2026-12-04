@@ -181,6 +181,18 @@ opened or commented on, with the start of what was written:
 fleetlayer subscribe ci --subject your-org/your-repo
 ```
 
+That's a lot: each merge to main brings one message per workflow. A session that answers issues and triages pull
+requests usually wants those and only failed CI, so it narrows the subscription with `--kind` (only those kinds of
+event) and `--failures` (CI results only when they failed, timed out or didn't start; other kinds as they come):
+
+```sh
+fleetlayer subscribe ci --subject your-org/your-repo --failures \
+  --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run
+```
+
+Subscribing again to the same subject replaces the filters, and `fleetlayer subscriptions` shows them. GitHub Actions'
+own check suites never reach a subscriber, filtered or not: the workflow runs they're made of already have.
+
 Subscriptions are kept by `<tab>@<node>`, so they survive restarts.
 
 **5. A home for failures nobody heard.** CI that failed on a repository's default branch with nobody subscribed (a

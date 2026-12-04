@@ -1386,9 +1386,9 @@ pub async fn publish_matching(
     }
     subjects.extend(also.iter().map(String::as_str));
     let mut targets = if subjects.len() > 1 {
-        db::targets_any(&app.db, tenant, &e.channel, &subjects).await
+        db::targets_any(&app.db, tenant, &e, &subjects).await
     } else {
-        db::targets(&app.db, tenant, &e.channel, subjects.first().copied()).await
+        db::targets(&app.db, tenant, &e, subjects.first().copied()).await
     }
     .map_err(RpcError::internal)?;
     let readable = async |t: &str| may_have_event(app, tenant, &e.channel, e.subject.as_deref(), &e.body, t).await;
@@ -1824,6 +1824,7 @@ mod tests {
                     subject: None,
                     target: target.into(),
                     start: None,
+                    ..Default::default()
                 };
                 crate::db::subscribe(&app.db, "default", &s).await.unwrap();
             }
@@ -1863,6 +1864,7 @@ mod tests {
                     subject: None,
                     target: target.into(),
                     start: None,
+                    ..Default::default()
                 };
                 crate::db::subscribe(&app.db, "default", &s).await.unwrap();
             }
@@ -1958,6 +1960,7 @@ mod tests {
                     subject: None,
                     target: target.into(),
                     start: None,
+                    ..Default::default()
                 };
                 crate::db::subscribe(&app.db, "default", &sub).await.unwrap();
             }

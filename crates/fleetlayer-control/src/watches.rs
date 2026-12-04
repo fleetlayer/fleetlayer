@@ -370,7 +370,13 @@ mod tests {
     async fn a_subscriber_that_watches_too_gets_the_event_once() {
         let app = app().await;
         let t = db::DEFAULT_TENANT;
-        let s = db::Subscription { channel: "ci".into(), subject: None, target: "me@n".into(), start: None };
+        let s = db::Subscription {
+            channel: "ci".into(),
+            subject: None,
+            target: "me@n".into(),
+            start: None,
+            ..Default::default()
+        };
         db::subscribe(&app.db, t, &s).await.unwrap();
         add(&app, t, &watch("ci", None, &[])).await.unwrap();
         let r = crate::route::publish(&app, t, ev("ci", "ci.done", "x"), "test").await.unwrap();

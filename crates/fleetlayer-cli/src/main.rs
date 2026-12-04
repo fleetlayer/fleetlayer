@@ -847,6 +847,15 @@ struct SubscribeArgs {
     /// With --start: claude (the default) or codex, for a fresh start.
     #[arg(long, requires = "start")]
     harness: Option<String>,
+    /// Only events of these kinds (repeat it, or separate with commas): github.issues, github.issue_comment,
+    /// github.pull_request, github.pull_request_review, github.workflow_run... Default: every kind. Subscribing
+    /// again to the same channel and subject replaces the filters.
+    #[arg(long = "kind", value_delimiter = ',')]
+    kinds: Vec<String>,
+    /// CI results (GitHub workflow runs and checks, commit statuses, CircleCI) only when they failed, timed out or
+    /// didn't start; other kinds of event as they come.
+    #[arg(long)]
+    failures: bool,
 }
 
 #[derive(clap::Args)]
@@ -2570,7 +2579,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .transpose()
                 .map_err(|e| anyhow::anyhow!(e))?;
             let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
-                "start": start, "within": within});
+                "start": start, "within": within, "kinds": a.kinds, "failures": a.failures});
             let v: Value = peer.request(method, &args).await?;
             if cli.json {
                 println!("{v}");
@@ -2609,6 +2618,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     None => s["channel"].as_str().unwrap_or("?").to_string(),
                 };
                 println!("{on:<40} {}", s["target"].as_str().unwrap_or("?"));
+                let kinds: Vec<&str> = s["kinds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                if !kinds.is_empty() {
+                    println!("    only {}", kinds.join(", "));
+                }
+                if s["failures"].as_bool() == Some(true) {
+                    println!("    CI results only when they failed");
+                }
                 let w = &s["start"];
                 if !w.is_null() {
                     let mut line = String::from("    starts its session");

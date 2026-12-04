@@ -415,7 +415,7 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
 
 /// Conclusions of a workflow run (GitHub's) that the fallback is told of. `cancelled` isn't one: on the default
 /// branch it's usually a newer push that took over.
-const FAILED_RUN: &[&str] = &["failure", "timed_out", "startup_failure"];
+pub const FAILED_RUN: &[&str] = &["failure", "timed_out", "startup_failure"];
 
 /// Whether a channel's fallback session takes `e` when nobody subscribed to it: CI that failed on the repository's
 /// default branch (a GitHub workflow run, a CircleCI workflow or job), and any event that isn't GitHub's or CircleCI's
@@ -447,7 +447,7 @@ pub fn fallback_takes(e: &Event) -> bool {
 async fn heard(app: &App, tenant: &str, e: &Event, also: &[String]) -> bool {
     let mut subjects: Vec<&str> = e.subject.iter().map(String::as_str).collect();
     subjects.extend(also.iter().map(String::as_str));
-    let subscribed = match db::targets_any(&app.db, tenant, &e.channel, &subjects).await {
+    let subscribed = match db::targets_any(&app.db, tenant, e, &subjects).await {
         Ok(t) => !t.is_empty(),
         Err(err) => {
             tracing::warn!("finding a webhook event's subscribers: {err}");
@@ -620,6 +620,14 @@ pub const RERUN_GRACE_SECS: u64 = 5 * 60;
 /// re-run for [`RERUN_GRACE_SECS`]. The answer says what it found: `{commit: {subject, pending: [workflow],
 /// delivered: [{summary, ok}], ended: false, waitSecs, rerunGrace}}`.
 pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option<u64>) -> Result<Value, RpcError> {
+    let kind_ok =
+        |k: &str| !k.is_empty() && k.len() <= 100 && k.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c));
+    if s.kinds.len() > db::SUBSCRIPTION_KINDS_MAX || s.kinds.iter().any(|k| !kind_ok(k)) {
+        return Err(RpcError::invalid_params(format!(
+            "kinds: at most {}, each 1 to 100 letters, digits and - _ . : (github.issues, github.workflow_run)",
+            db::SUBSCRIPTION_KINDS_MAX
+        )));
+    }
     if let Some(subject) = s.subject.as_deref().filter(|x| short_sha_subject(x)) {
         return Err(RpcError::invalid_params(format!(
             "{subject} names a commit by a short sha, which no event matches: subscribe with the full sha \
@@ -636,7 +644,9 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option
     let (pending, done) = db::commit_state(&app.db, tenant, &s.channel, repo, sha).await.map_err(RpcError::internal)?;
     let mut delivered = vec![];
     for id in done.iter().copied() {
-        if let Some((e, source)) = db::event(&app.db, id).await.map_err(RpcError::internal)? {
+        // Only the results its filters take (`--kind`, `--failures`).
+        if let Some((e, source)) = db::event(&app.db, id).await.map_err(RpcError::internal)?.filter(|(e, _)| s.wants(e))
+        {
             let r = crate::route::deliver_event(app, tenant, id, &e, &source, s.target.clone()).await;
             delivered.push(json!({"summary": e.summary, "ok": r.ok, "error": r.error}));
         }
@@ -1817,6 +1827,7 @@ mod tests {
                 subject: Some(format!("fleetlayer/fleetlayer@{SHA}")),
                 target: target.into(),
                 start: None,
+                ..Default::default()
             }
         }
 
@@ -1989,6 +2000,7 @@ mod tests {
                 subject: Some("fleetlayer/fleetlayer@main".into()),
                 target: "watcher@laptop".into(),
                 start: None,
+                ..Default::default()
             };
             subscribe(&app, "default", &branch, None).await.unwrap();
             subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
@@ -2009,7 +2021,13 @@ mod tests {
         }
 
         fn subscription(subject: &str, target: &str) -> Subscription {
-            Subscription { channel: "ci".into(), subject: Some(subject.into()), target: target.into(), start: None }
+            Subscription {
+                channel: "ci".into(),
+                subject: Some(subject.into()),
+                target: target.into(),
+                start: None,
+                ..Default::default()
+            }
         }
 
         fn pr_event(action: &str, merged: bool) -> Value {
@@ -2131,6 +2149,42 @@ mod tests {
             gh(&app, &ep, "ping", "g2", ping("fleetlayer/fleetlayer")).await;
             let got = taken(&inbox).await;
             assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["owner"]);
+        }
+
+        /// One merge to main heard by the repository's session (sc-9345): one message per workflow, never GitHub
+        /// Actions' check suite repeating them; with --failures only the failed workflow, with --kind only its kinds.
+        #[tokio::test]
+        async fn one_merge_gives_one_message_per_workflow_and_filters_hold() {
+            let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer", "owner@laptop"), None).await.unwrap();
+            let failures = Subscription { failures: true, ..subscription("fleetlayer/fleetlayer", "fails@laptop") };
+            subscribe(&app, "default", &failures, None).await.unwrap();
+            let talk = Subscription {
+                kinds: vec!["github.issues".into()],
+                ..subscription("fleetlayer/fleetlayer", "talk@laptop")
+            };
+            subscribe(&app, "default", &talk, None).await.unwrap();
+            gh(&app, &ep, "workflow_run", "m1", run("CI", 1, "completed", Some("success"))).await;
+            gh(&app, &ep, "workflow_run", "m2", run("Site", 2, "completed", Some("failure"))).await;
+            let suite = json!({"action": "completed", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "check_suite": {"head_branch": "main", "head_sha": SHA, "conclusion": "failure",
+                    "app": {"slug": "github-actions"}}});
+            gh(&app, &ep, "check_suite", "m3", suite).await;
+            let issue = json!({"action": "opened", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "sender": {"login": "erin"}, "issue": {"number": 4, "title": "It crashes", "body": "When I…",
+                    "html_url": "https://github.com/fleetlayer/fleetlayer/issues/4"}});
+            gh(&app, &ep, "issues", "m4", issue).await;
+            let got = taken(&inbox).await;
+            let to = |t: &str| got.iter().filter(|g| g.0 == t).map(|g| g.1.clone()).collect::<Vec<_>>();
+            let owner = to("owner");
+            assert_eq!(owner.len(), 3, "two workflows and the issue, no check suite: {owner:?}");
+            assert!(!owner.iter().any(|m| m.contains("check_suite")), "{owner:?}");
+            let fails = to("fails");
+            assert_eq!(fails.len(), 2, "the failed workflow and the issue: {fails:?}");
+            assert!(fails[0].contains("Site failure"), "{}", fails[0]);
+            let talk = to("talk");
+            assert_eq!(talk.len(), 1, "{talk:?}");
+            assert!(talk[0].contains("github.issues"), "{}", talk[0]);
         }
 
         #[tokio::test]

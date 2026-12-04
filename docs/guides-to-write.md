@@ -2388,6 +2388,19 @@ endpoint on its own channel never reached `subscribe ci --commit`; a subscriptio
 quietly; listing an organisation's webhooks needs the `admin:org_hook` scope, which an agent's `gh` sign-in usually
 lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-results.md`, the fleetlayer skill.
 
+## A repository's own session drowning in CI messages
+
+A session that looks after a whole repository (`fleetlayer subscribe ci --subject owner/repo`) heard every event of
+it: each merge to main brought a workflow run per workflow plus GitHub Actions' check suite repeating them, four
+messages for one merge, while what it wanted was issues, pull requests, reviews and failures (4 Dec 2026). Solved
+(sc-9345): `--kind` and `--failures` on the subscription, kept with it and applied when the control plane picks an
+event's subscribers (so a filtered-out event also doesn't count as heard, and the default branch's failures still go
+to the fallback when nobody takes them); GitHub Actions' check suites and check runs are never delivered, since its
+workflow runs are. Footguns: a run that's still going (`requested`, `in_progress`, sent with `--all-actions`) hasn't
+failed, so `--failures` drops it; `cancelled` isn't a failure either (on the default branch it's usually a newer push
+taking over). Where it lives: `crates/fleetlayer-control/src/db.rs` (`Subscription::wants`), `docs/guides/ci-results.md`,
+`docs/events.md`, the fleetlayer skill.
+
 ## Telling a draft from Claude Code's grey suggestion before closing a session
 
 An agent tidying up checked each tab for unsent text with a plain `herdr agent read` and kept two finished sessions

@@ -548,6 +548,7 @@ mod tests {
             subject: Some("talira".into()),
             target: "sentry-errors@infra".into(),
             start: Some(StartWith { cwd: cwd.map(str::to_string), ..Default::default() }),
+            ..Default::default()
         }
     }
 
@@ -870,6 +871,7 @@ mod tests {
             subject: Some("o/r@main".into()),
             target: "sentry-errors@infra".into(),
             start: Some(StartWith { cwd: Some("/srv".into()), ..Default::default() }),
+            ..Default::default()
         };
         db::subscribe(&app.db, "default", &ci).await.unwrap();
         publish(&app, 1).await;

@@ -196,6 +196,12 @@ struct SubscribeArgs {
     /// A commit subscription's wait in seconds (`--within`).
     #[serde(default)]
     within: Option<u64>,
+    /// Only events of these kinds (`--kind`).
+    #[serde(default)]
+    kinds: Vec<String>,
+    /// CI results only when they failed (`--failures`).
+    #[serde(default)]
+    failures: bool,
 }
 
 impl Local {
@@ -315,7 +321,7 @@ impl Local {
                         (
                             m,
                             json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start,
-                            "within": s.within}),
+                            "within": s.within, "kinds": s.kinds, "failures": s.failures}),
                         )
                     }
                 };

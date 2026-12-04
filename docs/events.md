@@ -7,7 +7,11 @@ session when nobody subscribes (for GitHub's and CircleCI's webhooks, only CI th
 rest is kept and goes nowhere).
 
 A session subscribes with `fleetlayer subscribe <channel> [--subject <s>]`, and reads the events it missed while it
-was offline with `fleetlayer events`. A plugin with the `event.subscribe` grant subscribes itself and gets each event
+was offline with `fleetlayer events`. Two filters narrow a subscription: `--kind` (repeat it, or a comma list) keeps
+only events of those kinds, and `--failures` keeps CI results (GitHub workflow runs, check suites and runs, commit
+statuses, CircleCI) only when they failed, timed out or didn't start, leaving other kinds alone. Subscribing again to
+the same channel and subject replaces its filters; `fleetlayer subscriptions` shows them. A check suite or check run
+that GitHub Actions reports is never delivered to a subscriber: its workflow runs say the same, one message each. A plugin with the `event.subscribe` grant subscribes itself and gets each event
 as data ([Plugin protocol](protocol.md#receiving-events-plugins-as-subscribers)): a runner acting on alerts, a bridge
 copying a room into another app. The [CI results guide](guides/ci-results.md) shows the whole path for one kind
 of event.

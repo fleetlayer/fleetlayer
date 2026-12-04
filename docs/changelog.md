@@ -50,6 +50,15 @@ Most releases need only the installer or a node's own update. These need more, o
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it. `fleetlayer-plane-signer door open` still refuses until the
   transcript is taken and the node wiped between guests, and a decline survives a crash (part 4).
+- **Filters on a subscription** (sc-9345): `fleetlayer subscribe --kind <kinds>` keeps only those kinds of event, and
+  `--failures` keeps CI results (GitHub workflow runs, check suites and runs, commit statuses, CircleCI) only when they
+  failed, timed out or didn't start, so a repository's own session hears issues, pull requests, reviews and failures
+  without a message per workflow on every merge. Subscribing again replaces the filters; `fleetlayer subscriptions`
+  lists them. A check suite or check run GitHub Actions reports no longer reaches any subscriber: its workflow runs
+  already did, one message each.
+- **No door opens yet:** `fleetlayer-plane-signer door open` refuses ("interviews aren't finished yet") until guest
+  interviews have all their guards: the credential check on replies and notes, the reply and context caps, and the
+  API-key check (sc-9183, part 3).
 - **Guest interviews** (sc-9183, step 3): each guest that joins by a door gets an interviewer session of its own, on a
   free node of the door's pool (`peer guests open --interviewers`, 1 to 8 nodes, one guest each; a join waits while
   they're all taken, and a door with none takes nobody), started fresh with the interviewer profile on the door's

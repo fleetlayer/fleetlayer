@@ -191,6 +191,10 @@ fleetlayer subscribe ci --commit --within 20m                # ...and tells you 
 fleetlayer subscribe ci --branch                             # the checked-out branch: CI, and its PR's reviews,
                                                              # comments, merge and close (until you unsubscribe)
 fleetlayer subscribe ci --pr 123                             # one PR's reviews and comments (ends when it closes)
+fleetlayer subscribe ci --subject your-org/your-repo --failures \
+  --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run
+                                                             # a repository you look after: only those kinds, and
+                                                             # CI results only when they failed
 fleetlayer subscriptions
 fleetlayer unsubscribe infrastructure-alerts
 ```
