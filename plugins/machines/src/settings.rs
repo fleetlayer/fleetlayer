@@ -352,6 +352,19 @@ struct Raw {
     #[serde(default)]
     profiles: BTreeMap<String, RawProfile>,
     limits: Option<Limits>,
+    #[serde(default)]
+    unknown: Unknown,
+}
+
+/// What the reconcile does with servers and snapshots carrying this fleet's label that no machine owns: they're
+/// always counted against the limits and shown as a problem; `delete` also deletes them once two reconciles in a row
+/// have found them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unknown {
+    #[default]
+    Report,
+    Delete,
 }
 
 #[derive(Debug, Clone)]
@@ -360,6 +373,7 @@ pub struct Settings {
     pub accounts: BTreeMap<String, Account>,
     pub profiles: BTreeMap<String, Profile>,
     pub limits: Limits,
+    pub unknown: Unknown,
 }
 
 impl Settings {
@@ -588,7 +602,7 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
-    Ok(Settings { fleet: raw.fleet, accounts, profiles, limits })
+    Ok(Settings { fleet: raw.fleet, accounts, profiles, limits, unknown: raw.unknown })
 }
 
 #[cfg(test)]

@@ -280,11 +280,11 @@ impl engine::Node for ToNode {
             .map_err(words)
     }
 
-    async fn send(&self, to: &str, text: &str) -> Result<(), String> {
+    async fn send(&self, to: &str, text: &str, untrusted: bool) -> Result<(), String> {
         let m = MessageSend {
             to: to.into(),
             text: text.into(),
-            untrusted: false,
+            untrusted,
             subkind: Some("machines".into()),
             refuse_if_blocked: false,
             repeat_key: None,

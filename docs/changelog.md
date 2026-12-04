@@ -134,7 +134,9 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   through the plugin's own audited tool call, within the profile's caps, announced as `machine.wake` on `capacity`,
   backing off after a failed start. Capacity events count only from the control plane (`node.idle`) or the leases
   authority (`lease.*`). Keys are wiped as root, and a forced pause the box keeps breaking goes on without the box's
-  steps, its keys then counting as exposed (a new key at the resume).
+  steps, its keys then counting as exposed (a new key at the resume). Servers and snapshots with the fleet's label that
+  no machine owns count against the limits and show in the status (`unknown: delete` deletes them); failure messages
+  quoting the box are marked untrusted.
   Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you

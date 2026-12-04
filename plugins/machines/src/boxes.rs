@@ -127,7 +127,13 @@ if [ -d "$lib/versions/$version/skills" ]; then rm -rf "$lib/skills"; cp -R "$li
 printf "%s\n" "$version" > "$lib/VERSION"
 rm -rf "$tmp"
 echo "$version"
-' _ "$tmp"
+' _ "$tmp" > "$tmp.version" || { rm -f "$tmp.version"; exit 1; }
+version=$(tail -1 "$tmp.version"); rm -f "$tmp.version"
+# A copy the agents' user can't replace, for the pause's scan (from the release just unpacked, before any agent runs).
+if [ -n "$FL_ROOT" ]; then
+  $FL_ROOT install -D -o root -g root -m 755 "$FL_HOME/.local/lib/fleetlayer/versions/$version/fleetlayer" /usr/local/lib/fleetlayer/fleetlayer
+fi
+echo "$version"
 "#;
 
 /// Write standard input to a file of the agent user's (mode 0600, renamed into place). `$1` is its path under the
@@ -171,7 +177,9 @@ echo stopped
 pub const SCAN: &str = r#"
 dirs="$FL_HOME"
 for d in /tmp /var/tmp; do [ -d "$d" ] && dirs="$dirs $d"; done
-$FL_AS "$FL_HOME/.local/bin/fleetlayer" secrets scrub --check $dirs
+bin=/usr/local/lib/fleetlayer/fleetlayer
+[ -x "$bin" ] || bin="$FL_HOME/.local/bin/fleetlayer"
+$FL_AS "$bin" secrets scrub --check $dirs
 "#;
 
 /// Print the node's post-quantum key (base64; an empty line when it has none), leaving it in place: the provisioner

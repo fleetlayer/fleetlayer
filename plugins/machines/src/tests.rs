@@ -38,6 +38,8 @@ struct FakeNode {
     wakes: Mutex<Vec<(String, Option<String>, String)>>,
     /// Why a wake fails, if it should.
     wake_fails: Mutex<Option<String>>,
+    /// Messages sent: (to, text, untrusted).
+    sent: Mutex<Vec<(String, String, bool)>>,
 }
 
 #[async_trait]
@@ -125,7 +127,8 @@ impl engine::Node for FakeNode {
         Ok(())
     }
 
-    async fn send(&self, _to: &str, _text: &str) -> Result<(), String> {
+    async fn send(&self, to: &str, text: &str, untrusted: bool) -> Result<(), String> {
+        self.sent.lock().unwrap().push((to.into(), text.into(), untrusted));
         Ok(())
     }
 
@@ -384,7 +387,8 @@ async fn the_round_reports_unknown_servers_and_problems() {
     t.a.round().await;
     assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.unknown"));
     assert_eq!(t.servers().len(), 1, "an unknown server is never deleted");
-    assert_eq!(*t.node.status.lock().unwrap(), Some(None));
+    let problem = t.node.status.lock().unwrap().clone().flatten().unwrap_or_default();
+    assert!(problem.contains("owned by no machine") && problem.contains("stray"), "{problem}");
 
     // Sessions on the provisioner's own node are a problem: agents beside it could read the token.
     *t.node.sessions.lock().unwrap() = vec![json!({"node": "prov", "meta": {"tab": "oops"}})];
@@ -994,4 +998,64 @@ async fn a_machine_paused_by_force_isnt_woken_again_at_once() {
     assert!(t.node.wakes.lock().unwrap().is_empty(), "not straight back up");
     let status = t.node.status.lock().unwrap().clone().flatten().unwrap_or_default();
     assert!(status.contains("forced"), "{status}");
+}
+
+#[tokio::test]
+async fn what_the_box_said_reaches_the_requester_as_untrusted() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let token = t.servers()[0].join("home/.config/fleetlayer/node-token");
+    std::fs::remove_file(&token).unwrap();
+    std::fs::create_dir_all(token.join("x")).unwrap();
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    until_state(&t.a, "build-1", "failed").await;
+    let sent = t.node.sent.lock().unwrap().clone();
+    let failure = sent.iter().find(|(_, text, _)| text.contains("failed at")).expect("told");
+    assert_eq!(failure.0, "ci@agents");
+    assert!(failure.2, "its failure carries the box's output: untrusted");
+}
+
+fn stray_spec(name: &str) -> crate::provider::ServerSpec {
+    crate::provider::ServerSpec {
+        name: name.into(),
+        server_type: "small".into(),
+        location: "here".into(),
+        image: "debian-13".into(),
+        labels: crate::provider::machine_labels("prov", &format!("m-{name}"), "build"),
+        user_data: None,
+        ssh_key: None,
+        firewall: None,
+        ipv4: true,
+        ipv6: false,
+    }
+}
+
+async fn reconcile_now(a: &Arc<Authority>) {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    a.clone().handle(&json!({"op": "reconcile"}).to_string(), tx).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_no_machine_owns_counts_against_the_limits() {
+    let t = setup("", 50.0);
+    let yaml = std::fs::read_to_string(t.dir.path().join("machines.yaml")).unwrap();
+    std::fs::write(t.dir.path().join("machines.yaml"), yaml.replace("limits:\n", "limits:\n  machines: 1\n")).unwrap();
+    crate::local::LocalProvider::new(t.root()).create(&stray_spec("stray")).await.unwrap();
+    reconcile_now(&t.a).await;
+    let e = t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap_err();
+    assert!(e.contains("no machine owns"), "{e}");
+}
+
+#[tokio::test]
+async fn unknown_delete_deletes_strays_found_twice() {
+    let t = setup("", 50.0);
+    let yaml = std::fs::read_to_string(t.dir.path().join("machines.yaml")).unwrap();
+    std::fs::write(t.dir.path().join("machines.yaml"), format!("{yaml}unknown: delete\n")).unwrap();
+    crate::local::LocalProvider::new(t.root()).create(&stray_spec("stray")).await.unwrap();
+    reconcile_now(&t.a).await;
+    assert_eq!(t.servers().len(), 1, "never on the reconcile that first finds it");
+    reconcile_now(&t.a).await;
+    assert!(t.servers().is_empty(), "deleted once found twice");
+    assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.unknown_deleted"));
 }

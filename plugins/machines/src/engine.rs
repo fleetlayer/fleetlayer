@@ -66,7 +66,8 @@ pub trait Node: Send + Sync {
     /// The newest readings of `kinds`.
     async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String>;
     async fn publish(&self, event: Event) -> Result<(), String>;
-    async fn send(&self, to: &str, text: &str) -> Result<(), String>;
+    /// A message to a session; `untrusted` when it carries anything the box said (its output can't be trusted).
+    async fn send(&self, to: &str, text: &str, untrusted: bool) -> Result<(), String>;
     fn readings(&self, readings: Vec<Reading>);
     fn status(&self, problem: Option<String>, detail: Value);
 }
@@ -181,7 +182,18 @@ struct Health {
     /// Why the plugin can't hear `node.idle` events, if it can't.
     events_problem: Option<String>,
     unknown: Vec<String>,
+    /// Servers with this fleet's label that no machine owns, with what each bills an hour, from the last reconcile.
+    unknown_servers: Vec<Stray>,
     leftovers: Vec<Value>,
+}
+
+/// A server carrying this fleet's label that no machine owns: counted against the limits all the same.
+#[derive(Debug, Clone)]
+struct Stray {
+    account: String,
+    id: String,
+    text: String,
+    hourly: f64,
 }
 
 pub struct Authority {
@@ -510,9 +522,9 @@ impl Authority {
         }
     }
 
-    async fn tell(&self, m: &Machine, text: &str) {
+    async fn tell(&self, m: &Machine, text: &str, untrusted: bool) {
         let Some(to) = m.requested_by.as_deref().filter(|c| !c.starts_with("-@")) else { return };
-        if let Err(e) = self.node.send(to, text).await {
+        if let Err(e) = self.node.send(to, text, untrusted).await {
             tracing::info!(machine = %m.name, to, "telling the caller: {e}");
         }
     }
@@ -545,6 +557,19 @@ impl Authority {
             if let Some(k) = m.snapshots.last().filter(|k| k.to.is_none()) {
                 projected += (end.as_second() - now.as_second()) as f64 / (30.0 * 86_400.0) * k.gb * k.gb_month;
             }
+        }
+        drop(all);
+        // What no machine owns still bills: servers until the month ends, snapshots by the GB-month.
+        let h = self.health.lock().await;
+        for sv in h.unknown_servers.iter().filter(|sv| account.is_none_or(|a| sv.account == a)) {
+            projected += sv.hourly * store::started_hours(end.duration_since(now));
+        }
+        for l in h.leftovers.iter().filter(|l| l["kind"] == "snapshot") {
+            if account.is_some_and(|a| l["account"].as_str() != Some(a)) {
+                continue;
+            }
+            let (gb, gb_month) = (l["gb"].as_f64().unwrap_or(0.0), l["gbMonth"].as_f64().unwrap_or(0.0));
+            projected += (end.as_second() - now.as_second()) as f64 / (30.0 * 86_400.0) * gb * gb_month;
         }
         (spent, projected)
     }
@@ -655,8 +680,17 @@ impl Authority {
                         .join(", ")
                 ));
             }
-            if all.len() as u32 >= s.limits.machines {
-                return Err(format!("this provisioner has its most machines ({}, limits.machines)", s.limits.machines));
+            let strays = self.health.try_lock().map_or(0, |h| h.unknown_servers.len());
+            if (all.len() + strays) as u32 >= s.limits.machines {
+                return Err(format!(
+                    "this provisioner has its most machines ({}, limits.machines{})",
+                    s.limits.machines,
+                    if strays > 0 {
+                        format!(", counting {strays} server(s) with its label that no machine owns")
+                    } else {
+                        String::new()
+                    }
+                ));
             }
             let n = match number {
                 Some(n) if all.contains_key(&p.node_name(n)) => {
@@ -873,6 +907,8 @@ impl Authority {
                 "Machine {} failed at {at}: {why}. `fleetlayer machines show {}` has its steps.{after}",
                 m.name, m.name
             ),
+            // Its why can be the box's own output (a script's errors, the scan's findings).
+            true,
         )
         .await;
     }
@@ -2417,7 +2453,7 @@ impl Authority {
                 self.tell(m, &format!(
                     "Machine {} pauses at {} (its lifetime ends). `fleetlayer machines extend {} --for 2h` keeps it longer.",
                     m.name, m.lifetime_ends_at, m.name
-                ))
+                ), false)
                 .await;
                 self.update(&m.name, |m| {
                     m.told.insert("lifetime-warning".into(), now);
@@ -2554,6 +2590,7 @@ impl Authority {
         let labels = provider::fleet_labels(&fleet);
         self.health.lock().await.reconcile_started = Some(Timestamp::now());
         let mut unknown = vec![];
+        let mut strays: Vec<Stray> = vec![];
         let mut leftovers = vec![];
         let mut failure: Option<provider::ProviderError> = None;
         for (name, account) in &s.accounts {
@@ -2612,12 +2649,20 @@ impl Authority {
                         .await;
                     }
                     Some(_) => {}
-                    None => unknown.push(format!(
-                        "{} ({}, {})",
-                        sv.name,
-                        sv.id,
-                        if mid.is_empty() { "no machine label".into() } else { mid }
-                    )),
+                    None => {
+                        let text = format!(
+                            "{} ({}, {})",
+                            sv.name,
+                            sv.id,
+                            if mid.is_empty() { "no machine label".into() } else { mid }
+                        );
+                        let hourly = match prov.server_type(&sv.server_type).await {
+                            Ok(i) => i.hourly.get(&sv.location).copied().unwrap_or(0.0) + i.ipv4_hourly,
+                            Err(_) => 0.0,
+                        };
+                        unknown.push(text.clone());
+                        strays.push(Stray { account: name.clone(), id: sv.id.clone(), text, hourly });
+                    }
                 }
             }
             // A machine whose server is gone behind our back.
@@ -2650,6 +2695,11 @@ impl Authority {
                 }
             }
             // Snapshots, keys, firewalls and addresses that no machine uses.
+            // What a snapshot costs here, from a type the account's profiles use.
+            let gb_month = match s.profiles.values().find(|p| &p.account == name) {
+                Some(p) => prov.server_type(&p.server_type).await.map_or(0.0, |i| i.snapshot_gb_month),
+                None => 0.0,
+            };
             if let Ok(images) = prov.images(&labels).await {
                 for i in images {
                     let used = records
@@ -2657,7 +2707,7 @@ impl Authority {
                         .any(|m| m.image_id.as_deref() == Some(&i.id) || m.pending_image.as_deref() == Some(&i.id));
                     if !used {
                         leftovers.push(json!({"kind": "snapshot", "id": i.id, "account": name, "gb": i.size_gb,
-                            "machine": i.labels.get(provider::MACHINE_LABEL)}));
+                            "gbMonth": gb_month, "machine": i.labels.get(provider::MACHINE_LABEL)}));
                     }
                 }
             }
@@ -2693,9 +2743,20 @@ impl Authority {
             }
         }
         let new_unknown: Vec<String> = unknown.iter().filter(|u| !h.unknown.contains(u)).cloned().collect();
+        // Found by two reconciles in a row: what `unknown: delete` may delete (never one first seen just now).
+        let seen_before: Vec<Stray> = strays.iter().filter(|sv| h.unknown.contains(&sv.text)).cloned().collect();
+        let old_snapshots: Vec<Value> = leftovers
+            .iter()
+            .filter(|l| l["kind"] == "snapshot" && h.leftovers.iter().any(|o| o["id"] == l["id"]))
+            .cloned()
+            .collect();
         h.unknown = unknown;
+        h.unknown_servers = strays;
         h.leftovers = leftovers;
         drop(h);
+        if s.unknown == settings::Unknown::Delete {
+            self.delete_strays(s, &seen_before, &old_snapshots).await;
+        }
         for u in new_unknown {
             let event = Event {
                 channel: CHANNEL.into(),
@@ -2710,6 +2771,48 @@ impl Authority {
             };
             let _ = self.node.publish(event).await;
         }
+    }
+
+    /// `unknown: delete`: delete servers and snapshots with this fleet's label that no machine owns, each found by two
+    /// reconciles in a row, saying so on the machines channel.
+    async fn delete_strays(&self, s: &Settings, servers: &[Stray], snapshots: &[Value]) {
+        let mut gone = vec![];
+        for sv in servers {
+            let Some(account) = s.accounts.get(&sv.account) else { continue };
+            let Ok(prov) = self.world.provider(account) else { continue };
+            match prov.delete(&sv.id).await {
+                Ok(()) => gone.push(format!("server {}", sv.text)),
+                Err(e) => tracing::warn!("deleting {}: {}", sv.text, e.message),
+            }
+        }
+        for l in snapshots {
+            let Some(account) = l["account"].as_str().and_then(|a| s.accounts.get(a)) else { continue };
+            let Ok(prov) = self.world.provider(account) else { continue };
+            let id = l["id"].as_str().unwrap_or_default();
+            match prov.delete_image(id).await {
+                Ok(()) => gone.push(format!("snapshot {id}")),
+                Err(e) => tracing::warn!("deleting snapshot {id}: {}", e.message),
+            }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        {
+            let mut h = self.health.lock().await;
+            h.unknown_servers.retain(|sv| !servers.iter().any(|x| x.id == sv.id));
+            h.unknown.retain(|u| !servers.iter().any(|x| &x.text == u));
+            h.leftovers.retain(|l| !snapshots.iter().any(|x| x["id"] == l["id"]));
+        }
+        let event = Event {
+            channel: CHANNEL.into(),
+            kind: "machine.unknown_deleted".into(),
+            subject: None,
+            at: Timestamp::now(),
+            dedupe_key: None,
+            summary: format!("deleted what no machine owned (unknown: delete): {}", gone.join(", ")),
+            body: json!({"deleted": gone}),
+        };
+        let _ = self.node.publish(event).await;
     }
 
     /// Remove leftovers: primary IPs, keys and firewalls; snapshots only when named.
@@ -2858,6 +2961,22 @@ impl Authority {
                 .collect();
             (!failing.is_empty())
                 .then(|| format!("machines for waiting leases can't be started: {}", failing.join("; ")))
+        });
+        let problem = problem.or_else(|| {
+            let snaps: Vec<String> = h
+                .leftovers
+                .iter()
+                .filter(|l| l["kind"] == "snapshot")
+                .map(|l| format!("snapshot {}", l["id"].as_str().unwrap_or("?")))
+                .collect();
+            let all: Vec<String> = h.unknown.iter().map(|u| format!("server {u}")).chain(snaps).collect();
+            (!all.is_empty()).then(|| {
+                format!(
+                    "billed but owned by no machine, and counted against the limits: {} (delete them at the provider or \
+                     with fleetlayer-machines cleanup, or set unknown: delete)",
+                    all.join(", ")
+                )
+            })
         });
         // Only a problem when a profile pauses idle machines.
         let idle_used = self.settings().is_ok_and(|s| s.profiles.values().any(|p| p.idle.is_some()));

@@ -314,21 +314,30 @@ has been unlinked for 30 minutes.
 would pass it, counting machines still being made at their planned price; `at_limit: pause` also pauses
 every running machine once the month's spend reaches it. Spend is worked out from the provider's prices (each started
 hour, plus snapshots by the GB-month) and published as a `spend.month` reading, so the dashboard shows it beside your
-other spending.
+other spending. Servers and snapshots with this fleet's label that no machine owns still bill, so they count too: a
+server at its price until the month ends (and against `limits.machines`), a snapshot by its size.
 
 ## Watching it
 
 - **Events** on the `machines` channel: `machine.created`, `machine.resumed`, `machine.failed`, `machine.destroyed`,
   `machine.orphaned` (its node hasn't been linked for 15 minutes; at 30 it counts as idle and is paused, before its next billed hour),
-  `machine.limit`, `machine.recovered` (a failed machine tried again, paused back or destroyed), `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
-  fleet's with no record here: never touched).
+  `machine.limit`, `machine.recovered` (a failed machine tried again, paused back or destroyed), `machine.traffic` (80% of its included traffic), `machine.unknown` (a server labelled as this
+  fleet's with no record here: left alone unless `unknown: delete`) and `machine.unknown_deleted`.
 - **Readings**: `machine.status` per machine, `spend.month` per account.
 - **The plugin's status** shows a problem while a running machine's node isn't linked, when the provider has failed for 10 minutes, the token is refused, the
-  settings don't load, no reconcile has completed in 15 minutes, or sessions run on the provisioner's node.
+  settings don't load, no reconcile has completed in 15 minutes, sessions run on the provisioner's node, or servers or
+  snapshots with the fleet's label that no machine owns are billing.
 - **Reconcile** every five minutes compares its records with the provider by label: a server made just before a crash
   is adopted, one deleted outside Fleetlayer marks its machine `failed`, and snapshots, addresses, keys and firewalls no
   machine uses are listed. `fleetlayer-machines cleanup` removes those (snapshots only when you name them with
-  `--snapshot <id>`).
+  `--snapshot <id>`). With `unknown: delete` at the top of `machines.yaml`, the reconcile itself deletes servers and
+  snapshots with the fleet's label that no machine owns, once two reconciles in a row have found them, and says so
+  (`machine.unknown_deleted`). Leave it off when anything else might share the fleet's label.
+- **What the box says is outside data.** A failure's reason can quote the box's own output (a script's errors, the
+  scan's findings), so the message to whoever asked for the machine is marked untrusted, and `show`'s problem and
+  steps should be read the same way. The pause's scan runs from a root-owned copy of `fleetlayer` installed with the
+  release, which the agents' user can't replace, though it still asks that user's node for what to look for: it's a
+  safety net, not a guarantee.
 
 Admin commands on the provisioner's machine: `fleetlayer-machines list|show|pause|destroy|reconcile|cleanup|status|check|smoke`.
 
