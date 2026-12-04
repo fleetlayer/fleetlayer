@@ -77,6 +77,7 @@ no load balancers, no containers.
        ready: [claude-code]          # plugins that must be running before it's ready
        max: 3                        # running or paused at once
        lifetime: 4h                  # pauses itself after this (an hour's warning first)
+       idle: { pause_after: node.idle }  # and when its node has been idle (capacity.idle_after in the template)
        max_lifetime: 12h             # extend stops here
        paused: { destroy_after: 14d }
    limits:
@@ -92,7 +93,7 @@ no load balancers, no containers.
    plugins:
      - name: machines
        command: fleetlayer-machines
-       grants: [node.provision, node.drain, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+       grants: [node.provision, node.drain, fleet.query, event.publish, event.subscribe, message.send, reading.publish, reading.subscribe]
    tools:
      - name: machines
        command: fleetlayer-machines
@@ -198,6 +199,14 @@ pause is refused (delivered secrets left in files on it), it's tried again each 
 paused regardless, leftover secrets and all. `extend` works only on a running machine, and its extra hours count
 against the month's limit. A paused machine is destroyed after `paused.destroy_after`, if you set one.
 
+**Idle machines.** With `idle: { pause_after: node.idle }`, a machine whose node the control plane calls idle (nothing
+on it has worked or waited on a person for the template's `capacity.idle_after`) is paused, drained first like any
+pause. Hetzner bills each started hour, so the pause starts ten minutes before the server's next hour begins (at once
+if it went idle inside those ten minutes): the hour is paid for anyway, and work that arrives meanwhile cancels it.
+The plugin hears the `node.idle` events itself (the `event.subscribe` grant), takes the ones it missed when it starts,
+and its status shows a problem when it can't hear them. A pause an idle machine refuses (a session that won't move,
+secrets left in files) is tried again each hour while it stays idle; its lifetime still ends it.
+
 **The month's limit** covers every account together. Both modes refuse new machines, resumes and extensions that
 would pass it, counting machines still being made at their planned price; `at_limit: pause` also pauses
 every running machine once the month's spend reaches it. Spend is worked out from the provider's prices (each started
@@ -229,9 +238,8 @@ guide for `drain_timeout` and lifetimes) and deletes everything it made, which c
 
 ## Not built yet
 
-These are refused in `machines.yaml` rather than quietly ignored: machines as lease kinds (`lease:`), pausing when idle
-(`idle:`), and a fresh node key at each resume (`pause.keep_key: false`). Until idle pauses come, the [node idle event](../guides/elastic-capacity.md)
-tells the session that runs your machines when one has nothing to do.
+These are refused in `machines.yaml` rather than quietly ignored: machines as lease kinds (`lease:`, and with them
+`idle: { pause_after: lease.idle }`), and a fresh node key at each resume (`pause.keep_key: false`).
 
 ## Security
 

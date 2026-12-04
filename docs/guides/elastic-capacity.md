@@ -54,7 +54,9 @@ fleetlayer subscribe capacity --start --cwd ~/infra
 Its instructions say what to do, for example: "On `node.full` for every node of a pool, create one more machine (at
 most 4). On `node.idle` for a rented machine, drain it, then pause it once it's empty. Never pause a node that holds a
 lease or has a session waiting on someone." The control plane publishes these events itself, so they need no grant;
-the `/healthz` check fails when it has stopped looking for five minutes.
+the `/healthz` check fails when it has stopped looking for five minutes. Machines rented by the
+[machines plugin](../plugins/machines.md) can be paused when idle by the plugin itself (`idle: { pause_after:
+node.idle }` in their profile), timed against the provider's billed hour.
 
 ## 3. Drain a node before it goes
 

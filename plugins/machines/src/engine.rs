@@ -166,6 +166,8 @@ struct Health {
     sessions_here: bool,
     /// Machines whose tunnel couldn't be opened, and why.
     tunnel_errors: BTreeMap<String, String>,
+    /// Why the plugin can't hear `node.idle` events, if it can't.
+    events_problem: Option<String>,
     unknown: Vec<String>,
     leftovers: Vec<Value>,
 }
@@ -210,6 +212,18 @@ impl Drop for Tunnel {
         self.holder.abort();
     }
 }
+
+/// When a machine idle since `since` is paused: `IDLE_MARGIN` before the next hour its server is billed for (counted
+/// from `run_from`, when it started), or at once when it isn't billed by the hour.
+pub(crate) fn idle_due(since: Timestamp, run_from: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    let Some(from) = run_from else { return since };
+    let elapsed = now.duration_since(from).max(SignedDuration::ZERO);
+    let next = from + SignedDuration::from_secs((elapsed.as_secs() / 3600 + 1) * 3600);
+    (next - IDLE_MARGIN).max(since)
+}
+
+/// How long before a server's next billed hour an idle machine's pause starts: time to drain, snapshot and delete.
+const IDLE_MARGIN: SignedDuration = SignedDuration::from_mins(10);
 
 /// How long a tunnel may be down while its box runs before the plugin's status shows a problem.
 const TUNNEL_DOWN: SignedDuration = SignedDuration::from_mins(5);
@@ -622,6 +636,7 @@ impl Authority {
             failed_at: None,
             planned_hourly: Some(hourly),
             tunnel_port: None,
+            idle_since: None,
             told: Default::default(),
             steps: vec![],
         };
@@ -1683,6 +1698,8 @@ impl Authority {
                 let now = Timestamp::now();
                 m.state = State::Resuming;
                 m.step = "server".into();
+                m.idle_since = None;
+                m.told.remove("idle-pause");
                 m.started_at = now;
                 m.lifetime_ends_at = now + lifetime;
                 m.planned_hourly = Some(hourly);
@@ -1932,6 +1949,59 @@ impl Authority {
         self.report().await;
     }
 
+    /// When an idle machine is paused: a few minutes before its server's next billed hour (the hour is paid for
+    /// anyway, and work may still come), at once where the provider doesn't bill by the hour. None when it isn't idle
+    /// or its profile doesn't pause idle machines.
+    fn idle_pause_at(&self, s: &Settings, m: &Machine, now: Timestamp) -> Option<Timestamp> {
+        let p = s.profiles.get(&m.profile)?;
+        if !matches!(p.idle, Some(settings::Idle { pause_after: settings::IdleSignal::NodeIdle })) {
+            return None;
+        }
+        let since = m.idle_since?;
+        let hourly = s.accounts.get(&m.account).is_some_and(|a| a.provider == settings::ProviderKind::Hetzner);
+        let run = m.runs.last().filter(|r| r.to.is_none()).map(|r| r.from);
+        Some(idle_due(since, if hourly { run } else { None }, now))
+    }
+
+    pub async fn set_events_problem(&self, why: Option<String>) {
+        self.health.lock().await.events_problem = why;
+    }
+
+    /// A `node.idle` event from the control plane (the `capacity` channel): marks the machine whose node it is idle,
+    /// or busy again. Only for profiles with `idle: { pause_after: node.idle }`.
+    pub async fn on_event(&self, e: &Event) {
+        if e.channel != "capacity" || e.kind != "node.idle" {
+            return;
+        }
+        let Some(node) = e.body["node"].as_str().or(e.subject.as_deref()).map(str::to_string) else { return };
+        let Ok(s) = self.settings() else { return };
+        let idle = match e.body["state"].as_str() {
+            Some("idle") => true,
+            Some("busy") => false,
+            _ => return,
+        };
+        let since = e.body["since"].as_str().and_then(|t| t.parse::<Timestamp>().ok()).unwrap_or(e.at);
+        let mut all = self.machines.lock().await;
+        let Some(m) = all.get_mut(&node) else { return };
+        let wanted = s
+            .profiles
+            .get(&m.profile)
+            .is_some_and(|p| matches!(p.idle, Some(settings::Idle { pause_after: settings::IdleSignal::NodeIdle })));
+        if !wanted || matches!(m.state, State::Paused | State::Destroying) {
+            return;
+        }
+        if idle {
+            m.idle_since = Some(since);
+            m.note(format!("its node idle since {since}"));
+        } else if m.idle_since.take().is_some() {
+            m.told.remove("idle-pause");
+            m.note("its node busy again");
+        } else {
+            return;
+        }
+        let _ = self.store.save(m);
+    }
+
     /// Machines whose lifetime ended are paused (their caller told an hour before); orphaned boxes are reported and
     /// paused.
     async fn lifetimes(self: &Arc<Self>, s: &Settings, now: Timestamp) {
@@ -1966,6 +2036,20 @@ impl Authority {
                     m.told.insert("lifetime-warning".into(), now);
                 })
                 .await;
+            }
+            // Idle (its node said so, and nothing has started since): paused just before its next billed hour, once
+            // an hour at most if the pause is refused.
+            if let Some(due) = self.idle_pause_at(s, m, now)
+                && now >= due
+                && m.told.get("idle-pause").is_none_or(|t| now.duration_since(*t) >= SignedDuration::from_hours(1))
+            {
+                let since = m.idle_since.unwrap_or(now);
+                self.update(&m.name, |m| {
+                    m.told.insert("idle-pause".into(), now);
+                })
+                .await;
+                let _ = self.pause(&m.name, false, false, &format!("its node has been idle since {since}")).await;
+                continue;
             }
             // A box whose node isn't linked costs money and nobody can use it.
             if let Some(ready) = m.ready_at
@@ -2342,6 +2426,9 @@ impl Authority {
             let down: Vec<String> = down.into_iter().chain(errors).collect();
             (!down.is_empty()).then(|| down.join("; "))
         });
+        // Only a problem when a profile pauses idle machines.
+        let idle_used = self.settings().is_ok_and(|s| s.profiles.values().any(|p| p.idle.is_some()));
+        let problem = problem.or_else(|| h.events_problem.clone().filter(|_| idle_used));
         let count = |st: State| all.values().filter(|m| m.state == st).count();
         let detail = json!({"ready": count(State::Ready), "paused": count(State::Paused), "failed": count(State::Failed),
             "lastReconcile": h.last_reconcile, "unknown": h.unknown.len(), "leftovers": h.leftovers.len()});

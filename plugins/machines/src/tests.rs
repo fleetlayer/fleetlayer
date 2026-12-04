@@ -8,6 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fleetlayer_protocol::ext::{Event, Reading};
 use fleetlayer_protocol::link::{NodeProvision, NodeProvisioned};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::engine::{self, Authority, Paths, World};
@@ -552,4 +553,66 @@ async fn a_tunnelled_machine_links_through_the_listener_until_it_pauses() {
     until(&t.a, "build-1", "paused").await;
     t.a.round().await;
     assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the listener is gone");
+}
+
+#[test]
+fn an_idle_machine_pauses_just_before_its_next_billed_hour() {
+    let t = |s: &str| s.parse::<Timestamp>().unwrap();
+    let from = t("2026-12-04T10:00:00Z");
+    // Idle at 10:05: paused at 10:50, ten minutes before the second hour starts.
+    assert_eq!(
+        crate::engine::idle_due(t("2026-12-04T10:05:00Z"), Some(from), t("2026-12-04T10:06:00Z")),
+        t("2026-12-04T10:50:00Z")
+    );
+    // Idle at 11:55, inside the margin: at once.
+    assert_eq!(
+        crate::engine::idle_due(t("2026-12-04T11:55:00Z"), Some(from), t("2026-12-04T11:56:00Z")),
+        t("2026-12-04T11:55:00Z")
+    );
+    // Not billed by the hour: at once.
+    assert_eq!(
+        crate::engine::idle_due(t("2026-12-04T10:05:00Z"), None, t("2026-12-04T10:06:00Z")),
+        t("2026-12-04T10:05:00Z")
+    );
+}
+
+fn idle_event(node: &str, state: &str) -> fleetlayer_protocol::ext::Event {
+    fleetlayer_protocol::ext::Event {
+        channel: "capacity".into(),
+        kind: "node.idle".into(),
+        subject: Some(node.into()),
+        at: Timestamp::now(),
+        dedupe_key: None,
+        summary: format!("{node} {state}"),
+        body: json!({"node": node, "state": state, "since": Timestamp::now().to_string()}),
+    }
+}
+
+#[tokio::test]
+async fn an_idle_machine_is_paused_unless_its_node_gets_busy_again() {
+    let t = setup("    idle: { pause_after: node.idle }\n", 50.0);
+    std::fs::write(
+        t.dir.path().join("node.yaml"),
+        "control:\n  url: wss://control.example/v1/link\n  token_file: ~/.config/fleetlayer/node-token\ncapacity:\n  idle_after: 30m\nplugins: []\n",
+    )
+    .unwrap();
+    t.a.create("build", Some("ci@agents"), Some("gc_create"), "the test suite", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+
+    // Idle, then busy again before the round: it runs on.
+    t.a.on_event(&idle_event("build-1", "idle")).await;
+    t.a.on_event(&idle_event("build-1", "busy")).await;
+    t.a.round().await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+
+    // Another node's idleness, or another channel's event, changes nothing.
+    t.a.on_event(&idle_event("other-1", "idle")).await;
+    t.a.round().await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+
+    // Idle and left so: the round pauses it (the local provider doesn't bill by the hour, so at once).
+    t.a.on_event(&idle_event("build-1", "idle")).await;
+    t.a.round().await;
+    until(&t.a, "build-1", "paused").await;
+    assert_eq!(*t.node.drains.lock().unwrap(), [("build-1".to_string(), false)], "drained first");
 }

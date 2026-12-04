@@ -37,7 +37,7 @@ use clap::{Parser, Subcommand};
 use fleetlayer_plugin::{Handler, Peer, answer, params};
 use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeRequest, InitializeResponse};
 use fleetlayer_protocol::ext::{
-    self, Event, MessageSend, NodeMeta, PluginMeta, PluginStatusReport, Reading, Roles, meta_key,
+    self, Event, EventDelivery, MessageSend, NodeMeta, PluginMeta, PluginStatusReport, Reading, Roles, meta_key,
 };
 use fleetlayer_protocol::link::{NodeProvision, NodeProvisionEnd, NodeProvisioned};
 use fleetlayer_protocol::rpc::RpcError;
@@ -232,6 +232,7 @@ impl engine::Node for ToNode {
 #[derive(Default)]
 struct Plugin {
     started: Mutex<bool>,
+    authority: std::sync::OnceLock<Arc<Authority>>,
 }
 
 struct Shared(Arc<Plugin>);
@@ -273,6 +274,7 @@ impl Handler for Shared {
                     .map_err(RpcError::internal)?;
                     let listener = bind(&authority.socket()).map_err(RpcError::internal)?;
                     *started = true;
+                    let _ = self.0.authority.set(authority.clone());
                     start(authority, listener, peer.clone());
                 }
                 let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
@@ -291,6 +293,13 @@ impl Handler for Shared {
                 })
             }
             ext::method::PING => Ok(json!({})),
+            ext::method::EVENT_DELIVER => {
+                let d: EventDelivery = params(p)?;
+                if let Some(a) = self.0.authority.get() {
+                    a.on_event(&d.event).await;
+                }
+                Ok(json!({}))
+            }
             _ => Err(RpcError::method_not_found(method)),
         }
     }
@@ -334,6 +343,7 @@ fn bind(path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
 
 fn start(authority: Arc<Authority>, listener: tokio::net::UnixListener, peer: Peer) {
     tokio::spawn(authority.clone().serve(listener));
+    tokio::spawn(hear_idle(authority.clone(), peer.clone()));
     let a = authority.clone();
     let closed = peer.clone();
     tokio::spawn(async move {
@@ -471,4 +481,42 @@ fn check(file: &Path, home: &Path) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Hear the control plane's `node.idle` events (the `capacity` channel) for idle pauses: subscribe, trying again while
+/// the node isn't linked, then take the ones missed while the plugin wasn't running, oldest first.
+async fn hear_idle(authority: Arc<Authority>, peer: Peer) {
+    let mut wait = Duration::from_secs(2);
+    while !peer.is_closed() {
+        let r = peer
+            .request_within::<_, Value>(ext::method::EVENT_SUBSCRIBE, &json!({"channel": "capacity"}), NODE_TIMEOUT)
+            .await;
+        match r {
+            Ok(_) => {
+                authority.set_events_problem(None).await;
+                let missed: Result<Value, RpcError> =
+                    peer.request_within(ext::method::EVENT_MISSED, &json!({"channel": "capacity"}), NODE_TIMEOUT).await;
+                if let Ok(m) = missed {
+                    for e in m["events"].as_array().into_iter().flatten() {
+                        let e = e.get("event").unwrap_or(e);
+                        if let Ok(e) = serde_json::from_value::<Event>(e.clone()) {
+                            authority.on_event(&e).await;
+                        }
+                    }
+                }
+                return;
+            }
+            Err(e) => {
+                authority
+                    .set_events_problem(Some(format!(
+                        "can't hear idle nodes (subscribing to the capacity channel: {}); add event.subscribe to the \
+                         plugin's grants",
+                        e.message
+                    )))
+                    .await;
+            }
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
 }

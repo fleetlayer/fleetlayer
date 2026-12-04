@@ -131,6 +131,9 @@ pub struct Machine {
     /// starts, so creates a few seconds apart can't each pass the limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned_hourly: Option<f64>,
+    /// Since when its node has been idle, as the control plane's `node.idle` said (profiles with `idle:` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_since: Option<Timestamp>,
     /// The port its tunnel's listener had on the provisioner (`reach: tunnel`), taken again after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel_port: Option<u16>,

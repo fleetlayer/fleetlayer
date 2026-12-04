@@ -12,12 +12,12 @@ command: fleetlayer-machines
 platforms: [linux, macos]
 min_fleetlayer: 0.4.28
 protocol: 1
-grants: [node.provision, node.drain, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+grants: [node.provision, node.drain, fleet.query, event.publish, event.subscribe, message.send, reading.publish, reading.subscribe]
 config: |
   plugins:
     - name: machines
       command: fleetlayer-machines
-      grants: [node.provision, node.drain, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+      grants: [node.provision, node.drain, fleet.query, event.publish, event.subscribe, message.send, reading.publish, reading.subscribe]
       # profiles, accounts and limits go in ~/.config/fleetlayer/machines.yaml
   tools:
     - name: machines

@@ -97,7 +97,7 @@ pub struct NodeSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Read once lease kinds and idle pauses are built: refused until then.
+#[allow(dead_code)] // Read once lease kinds are built: refused until then.
 pub struct LeaseSpec {
     pub pool: Option<String>,
     /// One lease kind per machine (`rented-build-1`...): a machine marks its kind up when ready, down when it pauses.
@@ -114,7 +114,6 @@ pub enum IdleSignal {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Read once lease kinds and idle pauses are built: refused until then.
 pub struct Idle {
     pub pause_after: IdleSignal,
 }
@@ -242,7 +241,6 @@ pub struct Profile {
     pub max: u32,
     pub lifetime: SignedDuration,
     pub max_lifetime: SignedDuration,
-    #[allow(dead_code)]
     pub idle: Option<Idle>,
     pub pause: Pause,
     pub destroy_after: Option<SignedDuration>,
@@ -464,8 +462,21 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
         if r.lease.is_some() {
             bad("lease: isn't built yet (machines as lease kinds come in a later release)".into());
         }
-        if r.idle.is_some() {
-            bad("idle: isn't built yet: a machine pauses at the end of its lifetime, or when asked".into());
+        if let Some(i) = &r.idle {
+            if i.pause_after == IdleSignal::LeaseIdle {
+                bad("idle: { pause_after: lease.idle } isn't built yet (it comes with machines as lease kinds): use \
+                     node.idle"
+                    .into());
+            }
+            // node.idle only comes from nodes that say when they're idle.
+            if let Ok(t) = std::fs::read_to_string(expand(home, &r.node.template))
+                && let Ok(v) = yaml_serde::from_str::<serde_json::Value>(&t)
+                && v["capacity"]["idle_after"].is_null()
+            {
+                bad("idle: { pause_after: node.idle } needs capacity.idle_after in the node template (how long \
+                     before its node counts as idle, like 30m)"
+                    .into());
+            }
         }
         if !r.pause.keep_key {
             bad("pause.keep_key: false isn't built yet: a resumed machine keeps its node key".into());
@@ -555,6 +566,19 @@ mod tests {
     }
 
     #[test]
+    fn idle_pauses_need_node_idle_from_the_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let with = |tpl: &str| {
+            std::fs::write(dir.path().join("b.yaml"), tpl).unwrap();
+            parse(&GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: node.idle }"), dir.path())
+        };
+        let ok = with("control: { url: wss://c/v1/link }\ncapacity: { idle_after: 30m }\n").unwrap();
+        assert!(matches!(ok.profiles["build"].idle, Some(Idle { pause_after: IdleSignal::NodeIdle })));
+        let e = with("control: { url: wss://c/v1/link }\n").unwrap_err();
+        assert!(e.contains("capacity.idle_after"), "{e}");
+    }
+
+    #[test]
     fn mistakes_are_named() {
         for (bad, says) in [
             (GOOD.replace("limits:\n  month: { limit: 50 }\n", ""), "limits.month is required"),
@@ -563,7 +587,7 @@ mod tests {
             (GOOD.replace("max: 2", "max: 2\n    lifetime: 30h"), "longer than max_lifetime"),
             (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a] }"), "one per machine"),
             (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a, b] }"), "isn't built yet"),
-            (GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: node.idle }"), "isn't built yet"),
+            (GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: lease.idle }"), "isn't built yet"),
             (GOOD.replace("token_file: ~/t", "token_file: ~/t, extra: 1"), "unknown field"),
             (GOOD.replace("max: 2", "max: 2\n    install: { tarball: x.tgz, sha256: abc }"), "64 hex"),
             (GOOD.replace("profiles:\n", "profiles:\n  b2:\n    account: h\n    type: cx22\n    location: fsn1\n    node: { name: \"build-x{n}\", team: infra, template: b }\n"), "overlap"),

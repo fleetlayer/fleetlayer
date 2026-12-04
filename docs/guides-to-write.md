@@ -2442,3 +2442,14 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
     survives into the next picture: reset it before each one.
 - **Where the knowledge lives:** `apps/mobile/androidApp/src/test/.../ScreenshotsTest.kt`, `apps/mobile/scripts/kmp.sh`,
   `.github/workflows/android-screenshots.yml`.
+
+## Rented machines left running when nobody uses them
+
+- **What it is:** a forgotten cloud box bills every hour until its lifetime ends. Pausing on idleness saves that, but
+  a naive idle pause wastes the hour already paid for and can pull a box out from under work that's about to start.
+- **How it was solved:** the machines plugin's `idle: { pause_after: node.idle }` acts on the control plane's
+  `node.idle` events (the one definition of idle), never on its own guess, and starts the pause ten minutes before the
+  server's next billed hour, cancelled if the node turns busy first. Footguns: `node.idle` only comes from nodes whose
+  `node.yaml` sets `capacity.idle_after` (the settings check refuses an idle profile whose template lacks it); the
+  plugin needs the `event.subscribe` grant, and missed events are fetched when it starts.
+- **Where the knowledge lives:** `docs/plugins/machines.md` ("Idle machines"), `docs/guides/elastic-capacity.md`.
