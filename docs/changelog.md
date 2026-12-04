@@ -30,6 +30,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Pictures in the new phone app open the way they do in Photos and WhatsApp** (sc-9169): a tap grows the picture from its
+  place in the chat to the whole screen, a drag takes it away back into the chat (it springs back if let go early),
+  and pinch or double tap zooms; there's no Done button. With Reduce Motion (or Android's animations off) it fades in
+  place. iPhone and Android, in the Kotlin Multiplatform app.
 - **The iPhone app is on the App Store** (free, [Fleetlayer](https://apps.apple.com/app/fleetlayer/id6841242922)), in place of the TestFlight beta; the homepage
   and the app's page link to it.
 - **Sessions grouped by project** (sc-9141). List your projects in a node's `projects:`, each with folder patterns

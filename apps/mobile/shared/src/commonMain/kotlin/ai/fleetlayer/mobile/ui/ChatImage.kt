@@ -6,10 +6,35 @@ import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.ShownImage
 import ai.fleetlayer.mobile.core.sha256
 import androidx.compose.foundation.Image
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionOnScreen
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.toSize
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,7 +46,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,11 +64,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
 import androidx.navigationevent.compose.rememberNavigationEventState
@@ -138,6 +160,7 @@ fun ChatImage(session: Session, agent: String?, item: ItemID, shown: ShownImage)
     var failed by remember(key) { mutableStateOf(false) }
     var tries by remember(key) { mutableStateOf(0) }
     var open by remember { mutableStateOf(false) }
+    val place = remember { PicturePlace() }
     LaunchedEffect(key, tries) {
         if (image != null) return@LaunchedEffect
         failed = false
@@ -164,6 +187,8 @@ fun ChatImage(session: Session, agent: String?, item: ItemID, shown: ShownImage)
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .size(width, height)
+                        .picturePlace(place)
+                        .graphicsLayer { alpha = if (open) 0f else 1f }
                         .clip(shape)
                         .clickable(remember { MutableInteractionSource() }, indication = null) { open = true },
                 )
@@ -190,63 +215,164 @@ fun ChatImage(session: Session, agent: String?, item: ItemID, shown: ShownImage)
         // The chat's small picture at once, a sharper one for zooming when it's ready.
         var large by remember { mutableStateOf<ImageBitmap?>(null) }
         LaunchedEffect(Unit) { large = ImageShelf.bytes(key)?.let { drawPicture(it, 4096) } }
-        ImageLook(large ?: current, close = { open = false })
+        ImageLook(large ?: current, from = place.rect, corner = 12.dp, close = { open = false })
     }
 }
 
-/** An image on the whole screen: pinch or double tap to zoom, Done or the back gesture to close. */
+/** Where a picture sits on the screen, so a look at it can grow from there and go back. */
+class PicturePlace {
+    var rect by mutableStateOf<Rect?>(null)
+}
+
+/** Keeps [place] up to date with where this picture is drawn on the screen. */
+fun Modifier.picturePlace(place: PicturePlace): Modifier = onGloballyPositioned { place.rect = Rect(it.positionOnScreen(), it.size.toSize()) }
+
+/**
+ * An image on the whole screen. It grows from [from], its place in the chat (with [corner]'s rounding), over a background
+ * that darkens, and goes back there when it closes. Pinch or double tap to zoom; drag it away (at its own size) or use
+ * the back gesture to close it. With Reduce Motion it fades in and out in place.
+ */
 @Composable
-fun ImageLook(image: ImageBitmap, close: () -> Unit) {
-    val state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
-    NavigationBackHandler(state = state, isBackEnabled = true, onBackCompleted = close)
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+fun ImageLook(image: ImageBitmap, from: Rect?, corner: Dp, close: () -> Unit) {
     val scope = rememberCoroutineScope()
-    Popup(onDismissRequest = close, properties = PopupProperties(focusable = true)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            Image(
-                image,
-                contentDescription = "Image",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
+    val still = remember { reduceMotion() }
+    // 0 at its place in the chat, 1 on the whole screen.
+    val shown = remember { Animatable(0f) }
+    var drag by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var closing by remember { mutableStateOf(false) }
+    var origin by remember { mutableStateOf<Offset?>(null) }
+    fun dismiss() {
+        if (closing) return
+        closing = true
+        scale = 1f
+        pan = Offset.Zero
+        scope.launch {
+            shown.animateTo(0f, if (still) tween(180) else spring(dampingRatio = 0.9f, stiffness = 420f, visibilityThreshold = 0.002f))
+            close()
+        }
+    }
+    LaunchedEffect(Unit) {
+        shown.animateTo(1f, if (still) tween(200) else spring(dampingRatio = 0.86f, stiffness = 360f, visibilityThreshold = 0.002f))
+    }
+    val state = rememberNavigationEventState(currentInfo = NavigationEventInfo.None)
+    NavigationBackHandler(state = state, isBackEnabled = !closing, onBackCompleted = { dismiss() })
+    Popup(onDismissRequest = { dismiss() }, properties = sheetWindow()) {
+        BoxWithConstraints(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionOnScreen() }) {
+            val density = LocalDensity.current
+            val w = constraints.maxWidth.toFloat()
+            val h = constraints.maxHeight.toFloat()
+            val ratio = image.width.toFloat() / image.height
+            val fit = if (w / h > ratio) Size(h * ratio, h) else Size(w, w / ratio)
+            val full = Rect(Offset((w - fit.width) / 2, (h - fit.height) / 2), fit)
+            // How far a drag has taken it, from none to enough to close; it shrinks a little as it goes.
+            val away = (drag.getDistance() / (h * 0.45f)).coerceIn(0f, 1f)
+            val shrink = 1f - 0.22f * away
+            val dragged = Rect(
+                Offset(full.center.x + drag.x - full.width * shrink / 2, full.center.y + drag.y - full.height * shrink / 2),
+                Size(full.width * shrink, full.height * shrink),
+            )
+            val p = shown.value
+            val start = from?.let { place -> origin?.let { place.translate(-it) } }
+            val grows = start != null && !still
+            val rect = if (grows) lerp(start!!, dragged, p) else dragged
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = p * (1f - away) }.background(Color.Black))
+            Box(
+                Modifier
+                    .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                    .size(with(density) { rect.width.toDp() }, with(density) { rect.height.toDp() })
+                    .graphicsLayer {
+                        alpha = if (grows) 1f else p
+                        clip = p < 1f
+                        shape = RoundedCornerShape(corner * (1f - p))
+                    },
+            ) {
+                Image(
+                    image,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = pan.x
+                        translationY = pan.y
+                    },
+                )
+            }
+            Box(
+                Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 6f)
-                            offset = if (scale == 1f) Offset.Zero else offset + pan
-                        }
+                    .semantics {
+                        contentDescription = "Image"
+                        customActions = listOf(CustomAccessibilityAction("Close") { dismiss(); true })
                     }
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onDoubleTap = { at ->
-                                scope.launch {
-                                    if (scale > 1f) {
-                                        scale = 1f
-                                        offset = Offset.Zero
-                                    } else {
-                                        scale = 3f
-                                        offset = (Offset(size.width / 2f, size.height / 2f) - at) * 3f
-                                    }
+                                if (closing) return@detectTapGestures
+                                if (scale > 1f) {
+                                    scale = 1f
+                                    pan = Offset.Zero
+                                } else {
+                                    scale = 3f
+                                    pan = (Offset(size.width / 2f, size.height / 2f) - at) * 2f
                                 }
                             },
                         )
                     }
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offset.x
-                        translationY = offset.y
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (closing) return@awaitEachGesture
+                            val tracker = VelocityTracker()
+                            tracker.addPosition(down.uptimeMillis, down.position)
+                            var zooming = false
+                            var dragging = false
+                            var moved = Offset.Zero
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } > 1) zooming = true
+                                when {
+                                    zooming -> {
+                                        scale = (scale * event.calculateZoom()).coerceIn(1f, 6f)
+                                        pan = if (scale <= 1f) Offset.Zero else pan + event.calculatePan()
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                    scale > 1f -> {
+                                        pan += event.calculatePan()
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    }
+                                    else -> {
+                                        val change = event.changes.first()
+                                        tracker.addPosition(change.uptimeMillis, change.position)
+                                        moved += change.positionChange()
+                                        if (!dragging && moved.getDistance() > viewConfiguration.touchSlop) dragging = true
+                                        if (dragging) {
+                                            drag += change.positionChange()
+                                            change.consume()
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+                            if (scale < 1.02f) {
+                                scale = 1f
+                                pan = Offset.Zero
+                            }
+                            if (dragging) {
+                                val velocity = tracker.calculateVelocity()
+                                val fast = hypot(velocity.x, velocity.y) > 1200.dp.toPx()
+                                if (drag.getDistance() > 110.dp.toPx() || fast) {
+                                    dismiss()
+                                } else {
+                                    val back = drag
+                                    scope.launch {
+                                        Animatable(back, Offset.VectorConverter).animateTo(Offset.Zero, spring(dampingRatio = 0.8f, stiffness = 500f)) { drag = value }
+                                    }
+                                }
+                            }
+                        }
                     },
-            )
-            Txt(
-                "Done",
-                Type.body.copy(fontWeight = FontWeight.SemiBold),
-                Color.White,
-                Modifier
-                    .statusBarsPadding()
-                    .padding(start = 8.dp, top = 6.dp)
-                    .clickable(remember { MutableInteractionSource() }, indication = null, onClick = close)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
             )
         }
     }
@@ -258,6 +384,7 @@ fun OutgoingThumb(name: String, side: Dp = 64.dp, opens: Boolean = false) {
     val chats = LocalModel.current.chats ?: return
     var image by remember(name) { mutableStateOf(ImageShelf.image("outgoing|$name")) }
     var open by remember { mutableStateOf(false) }
+    val place = remember { PicturePlace() }
     LaunchedEffect(name) {
         if (image != null) return@LaunchedEffect
         val drawnImage = chats.pictures.read(name)?.let { drawPicture(it, 480) } ?: return@LaunchedEffect
@@ -268,6 +395,8 @@ fun OutgoingThumb(name: String, side: Dp = 64.dp, opens: Boolean = false) {
     Box(
         Modifier
             .size(side)
+            .picturePlace(place)
+            .graphicsLayer { alpha = if (open) 0f else 1f }
             .clip(shape)
             .background(colours.fillTertiary)
             .then(if (opens) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) { if (image != null) open = true } else Modifier),
@@ -278,7 +407,7 @@ fun OutgoingThumb(name: String, side: Dp = 64.dp, opens: Boolean = false) {
     if (open && current != null) {
         var large by remember { mutableStateOf<ImageBitmap?>(null) }
         LaunchedEffect(Unit) { large = chats.pictures.read(name)?.let { drawPicture(it, 4096) } }
-        ImageLook(large ?: current, close = { open = false })
+        ImageLook(large ?: current, from = place.rect, corner = 10.dp, close = { open = false })
     }
 }
 
