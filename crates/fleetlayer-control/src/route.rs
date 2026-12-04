@@ -2074,6 +2074,63 @@ mod tests {
             start_session(&app, "default", "laptop", req("planning", "third")).await.unwrap();
         }
 
+        fn ask(undo: bool, to: &[&str], only: &[&str], reason: Option<&str>) -> crate::room::DrainAsk {
+            crate::room::DrainAsk {
+                undo,
+                to: to.iter().map(|s| s.to_string()).collect(),
+                only: only.iter().map(|s| s.to_string()).collect(),
+                reason: reason.map(str::to_string),
+            }
+        }
+
+        /// Moving chosen sessions (`--only`): just those, by tab, session ID or project, and the node stays open.
+        #[tokio::test]
+        async fn moving_chosen_sessions_leaves_the_node_open() {
+            let (app, home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            crate::db::enrol(&app.db, "default", "build").await.unwrap();
+            crate::people::agent_admit(&app.db, "default", "*@build", "admin").await.unwrap();
+            let _build = link(&app, "build").await;
+            for (n, m) in [("home", "home"), ("build", "build-box")] {
+                crate::db::node_seen(&app.db, "default", n, m, "u", "0.1.0", None).await.unwrap();
+                app.links.harnesses.lock().await.insert(
+                    ("default".into(), n.into()),
+                    vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
+                );
+            }
+            for (id, project) in [("api", "Work"), ("docs", "Talira"), ("site", "talira"), ("notes", "Home")] {
+                let s = json!({"sessionId": format!("id-{id}"), "meta": {"tab": id, "project": project}});
+                crate::db::upsert_session(&app.db, "default", "home", &s).await.unwrap();
+            }
+            let v = crate::room::drain(
+                &app,
+                "default",
+                "ops@laptop",
+                "home",
+                ask(false, &[], &["project:Talira", "notes"], None),
+            )
+            .await
+            .unwrap();
+            assert_eq!(v["drained"], false, "{v}");
+            let tabs: Vec<_> = v["sessions"].as_array().unwrap().iter().map(|s| s["tab"].as_str().unwrap()).collect();
+            assert_eq!(tabs, vec!["docs", "notes", "site"], "{v}");
+            assert!(v["sessions"].as_array().unwrap().iter().all(|s| s["to"] == "build"), "{v}");
+            let v = crate::room::drain(&app, "default", "ops@laptop", "home", ask(false, &[], &["id-api"], None))
+                .await
+                .unwrap();
+            assert_eq!(v["sessions"][0]["tab"], "api", "by session ID: {v}");
+            // Nothing marked: home still starts sessions, and no node.drain was published.
+            start_session(&app, "default", "laptop", req("planning", "fifth")).await.unwrap();
+            assert!(!home.served.lock().await.is_empty());
+            let events = crate::db::recent_events(&app.db, "default", 10).await.unwrap();
+            assert!(!events.iter().any(|e| e["kind"] == "node.drain"), "{events:?}");
+            assert!(
+                crate::room::drain(&app, "default", "ops@laptop", "home", ask(true, &[], &["api"], None))
+                    .await
+                    .is_err()
+            );
+        }
+
         /// A drained node starts nothing; its sessions are each given a node with room, spread so none goes past its
         /// cap; undo lets it start again. A session refused for room is told once a node has room, and the signals
         /// say when a node fills, empties of work, or is drained (sc-9203).
@@ -2108,7 +2165,7 @@ mod tests {
             app.links.capacity.lock().await.insert(("default".into(), "build".into()), cap(2));
             app.links.capacity.lock().await.insert(("default".into(), "spare".into()), cap(2));
 
-            let v = crate::room::drain(&app, "default", "ops@laptop", "home", false, &[], Some("pausing".into()))
+            let v = crate::room::drain(&app, "default", "ops@laptop", "home", ask(false, &[], &[], Some("pausing")))
                 .await
                 .unwrap();
             assert_eq!(v["drained"], true);
@@ -2124,11 +2181,13 @@ mod tests {
             let events = crate::db::recent_events(&app.db, "default", 10).await.unwrap();
             assert!(events.iter().any(|e| e["kind"] == "node.drain" && e["channel"] == "capacity"), "{events:?}");
             // Again: the drain keeps its start, and says nothing new.
-            crate::room::drain(&app, "default", "ops@laptop", "home", false, &["build".into()], None).await.unwrap();
+            crate::room::drain(&app, "default", "ops@laptop", "home", ask(false, &["build"], &[], None)).await.unwrap();
             let n = crate::db::recent_events(&app.db, "default", 10).await.unwrap().len();
             assert_eq!(n, events.len());
             // A node nobody has is refused.
-            assert!(crate::room::drain(&app, "default", "ops@laptop", "nope", false, &[], None).await.is_err());
+            assert!(
+                crate::room::drain(&app, "default", "ops@laptop", "nope", ask(false, &[], &[], None)).await.is_err()
+            );
 
             // The signals: the first look only learns; then build filling up is node.full, and the session refused
             // earlier hears there's room once a node has it.
@@ -2156,7 +2215,7 @@ mod tests {
             assert_eq!(told(&laptop).await, 1, "told once");
 
             // Undo: home starts again.
-            let v = crate::room::drain(&app, "default", "ops@laptop", "home", true, &[], None).await.unwrap();
+            let v = crate::room::drain(&app, "default", "ops@laptop", "home", ask(true, &[], &[], None)).await.unwrap();
             assert_eq!(v["was"], true);
             start_session(&app, "default", "laptop", req("planning", "fourth")).await.unwrap();
         }

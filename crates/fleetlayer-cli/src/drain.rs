@@ -17,8 +17,12 @@ pub struct DrainArgs {
     /// Hand sessions off only to these nodes (each needs room). Default: any node with room you may start on.
     #[arg(long = "to", value_delimiter = ',')]
     pub to: Vec<String>,
+    /// Move only these sessions (tabs, session IDs, or project:<name> for a project's), leaving the node open for new
+    /// starts and the rest of its sessions where they are.
+    #[arg(long, value_delimiter = ',')]
+    pub only: Vec<String>,
     /// Let the node take sessions again.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "only")]
     pub undo: bool,
     /// How long to wait for the sessions to move or close: 30m (the default), 2h; 0 asks them and returns.
     #[arg(long, default_value = "30m")]
@@ -35,7 +39,8 @@ pub async fn run(peer: &Peer, a: DrainArgs, caller: Value, json_out: bool) -> an
     let wait = fleetlayer_protocol::mcp::duration_secs(&a.wait, "--wait")
         .or_else(|e| if a.wait.trim() == "0" { Ok(0) } else { Err(e) })
         .map_err(|e| anyhow::anyhow!(e))?;
-    let req = json!({"node": a.node, "undo": a.undo, "to": a.to, "why": a.why, "caller": caller});
+    let req = json!({"node": a.node, "undo": a.undo, "to": a.to, "only": a.only, "why": a.why, "caller": caller});
+    let whole = a.only.is_empty();
     let v: Value = peer.request("node/drain", &req).await?;
     let node = v["node"].as_str().unwrap_or("?").to_string();
     if a.undo {
@@ -52,9 +57,11 @@ pub async fn run(peer: &Peer, a: DrainArgs, caller: Value, json_out: bool) -> an
     let with_room: Vec<String> =
         v["withRoom"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_string)).collect();
     if !json_out {
-        println!("{node} is drained: it starts nothing new until `fleetlayer node drain --undo {node}`.");
+        if whole {
+            println!("{node} is drained: it starts nothing new until `fleetlayer node drain --undo {node}`.");
+        }
         if sessions.is_empty() {
-            println!("It has no sessions.");
+            println!("{}", if whole { "It has no sessions." } else { "None of its running sessions matches --only." });
             return Ok(());
         }
         println!(
@@ -68,7 +75,7 @@ pub async fn run(peer: &Peer, a: DrainArgs, caller: Value, json_out: bool) -> an
         let Some(id) = s["sessionId"].as_str() else { continue };
         let name = s["tab"].as_str().unwrap_or(id).to_string();
         let to = s["to"].as_str().map(str::to_string);
-        let text = message(&node, &name, to.as_deref(), a.why.as_deref());
+        let text = message(&node, &name, to.as_deref(), a.why.as_deref(), whole);
         let r: Result<Value, _> = peer
             .request(
                 "_fleetlayer.dev/message/send",
@@ -105,7 +112,7 @@ pub async fn run(peer: &Peer, a: DrainArgs, caller: Value, json_out: bool) -> an
                        "error": a.note})
             })
             .collect();
-        println!("{}", json!({"node": node, "drained": true, "sessions": list}));
+        println!("{}", json!({"node": node, "drained": whole, "sessions": list}));
         return Ok(());
     }
     let (mut moved, mut closed, mut left) = (vec![], vec![], vec![]);
@@ -130,7 +137,8 @@ pub async fn run(peer: &Peer, a: DrainArgs, caller: Value, json_out: bool) -> an
     if !left.is_empty() {
         println!(
             "Read what those say (fleetlayer transcript <tab>@{node}), answer what they wait on, or close them \
-             (fleetlayer session close <tab>@{node}; each resumes later by its ID). {node} stays drained."
+             (fleetlayer session close <tab>@{node}; each resumes later by its ID).{}",
+            if whole { format!(" {node} stays drained.") } else { String::new() }
         );
     }
     Ok(())
@@ -163,7 +171,7 @@ fn settle(asked: &mut BTreeMap<String, Asked>, fleet: &Value, node: &str) {
 }
 
 /// What a session on a drained node is asked to do.
-pub fn message(node: &str, name: &str, to: Option<&str>, why: Option<&str>) -> String {
+pub fn message(node: &str, name: &str, to: Option<&str>, why: Option<&str>, whole: bool) -> String {
     let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
     let target = match to {
         Some(t) => format!(
@@ -172,9 +180,13 @@ pub fn message(node: &str, name: &str, to: Option<&str>, why: Option<&str>) -> S
         ),
         None => "no node with room was found for you: tell your person, and stop at a good point".to_string(),
     };
+    let opening = if whole {
+        format!("{node} is being drained{why}: it will pause or stop soon, and starts nothing new.")
+    } else {
+        format!("You're asked to move off {node}{why}.")
+    };
     format!(
-        "{node} is being drained{why}: it will pause or stop soon, and starts nothing new. Finish the step you're on, \
-         commit and push your work, then {target}. If your work is finished, just close yourself instead. If you can't \
+        "{opening} Finish the step you're on, commit and push your work, then {target}. If your work is finished, just close yourself instead. If you can't \
          leave now (you're waiting on your person, or mid-way through something that can't stop), say why in a reply."
     )
 }
@@ -204,9 +216,11 @@ mod tests {
 
     #[test]
     fn the_message_says_where_and_how() {
-        let m = message("mac", "api", Some("box"), Some("pausing for the night"));
+        let m = message("mac", "api", Some("box"), Some("pausing for the night"), true);
         assert!(m.starts_with("mac is being drained (pausing for the night)"), "{m}");
         assert!(m.contains("fleetlayer session handoff --to box") && m.contains("fleetlayer session close api@mac"));
-        assert!(message("mac", "api", None, None).contains("no node with room"));
+        assert!(message("mac", "api", None, None, true).contains("no node with room"));
+        let m = message("mac", "api", Some("box"), None, false);
+        assert!(m.starts_with("You're asked to move off mac. Finish"), "{m}");
     }
 }

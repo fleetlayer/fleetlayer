@@ -54,6 +54,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Tokens go in the clear only to private addresses.** A node links over `ws://` and sends a join token over
   `http://` only when the control plane's host resolves to loopback or private addresses alone, connects to the address
   it checked, never follows a redirect with a join token, and refuses anywhere else, saying why.
+- **Move chosen sessions off a node** (sc-9240). `fleetlayer node drain <node> --only <tab,…|project:<name>>` asks
+  just those sessions to push and hand off to a node with room, with the same message, wait and report, and leaves the
+  node open for new starts. [Elastic agent capacity](guides/elastic-capacity.md#3-drain-a-node-before-it-goes).
 - **Drain a node; hear when one is full or idle** (sc-9203). `fleetlayer node drain <node> [--to <node>…]` stops a
   node taking new sessions (a start onto it is refused with who drained it and how to undo it, kept across restarts)
   and asks each of its sessions, as you, to push its work and hand itself off to a node with room (named for each,

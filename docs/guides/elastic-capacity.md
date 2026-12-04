@@ -82,8 +82,11 @@ and is listed under "Still there". Answer it, or close it yourself: `fleetlayer 
 session ID, and `fleetlayer session resume <session-id> --on <node>` brings it back anywhere.
 
 - `--to server,build-1` hands off only to those nodes.
+- `--only api,docs` or `--only project:Website` (a [project](project-groups.md)'s sessions) moves just those sessions and
+  leaves the node open: nothing is refused there, and its other sessions stay. Use it when some work can only run on
+  that machine (a checkout that exists nowhere else) while the rest moves to a box with room.
 - `fleetlayer node drain --undo build-3` lets it take sessions again.
-- With `--json`: `{node, drained, sessions: [{sessionId, tab, to, outcome, error}]}`, `outcome` being `moved to
+- With `--json` (`drained` is false with `--only`): `{node, drained, sessions: [{sessionId, tab, to, outcome, error}]}`, `outcome` being `moved to
   <tab>@<node>`, `closed` or `still there`.
 
 Who may drain: any session or shell on the node itself; anyone else needs `close` on that node's sessions

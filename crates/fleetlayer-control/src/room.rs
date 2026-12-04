@@ -221,18 +221,36 @@ pub fn listing(r: &NodeRoom) -> Value {
 
 // ---------------------------------------------------------------- draining
 
+/// What a `link/node_drain` asks.
+#[derive(Debug, Default, Clone)]
+pub struct DrainAsk {
+    /// Let the node take sessions again.
+    pub undo: bool,
+    /// Hand off only to these nodes.
+    pub to: Vec<String>,
+    /// Move only these sessions (a tab, a session ID, or `project:<name>`), leaving the node open for new starts.
+    pub only: Vec<String>,
+    pub reason: Option<String>,
+}
+
+/// Whether session `s` is one `only` names: its tab or session ID, or `project:<name>` for its project (any case).
+pub fn chosen(s: &Value, only: &[String]) -> bool {
+    only.iter().any(|o| match o.strip_prefix("project:") {
+        Some(p) => s["meta"]["project"].as_str().is_some_and(|sp| sp.eq_ignore_ascii_case(p.trim())),
+        None => s["meta"]["tab"].as_str() == Some(o.as_str()) || s["sessionId"].as_str() == Some(o.as_str()),
+    })
+}
+
 /// `link/node_drain`: drain `node` for `caller` (or undrain it, `undo`). Decided as `close` on `-@<node>` (its own
 /// node's sessions and shell may drain it freely). Answers the node's live sessions, each with the node with room it
 /// should hand off to (spread so none goes past its cap; only among `to` when given), for the caller to ask them.
-pub async fn drain(
-    app: &App,
-    tenant: &str,
-    caller: &str,
-    node: &str,
-    undo: bool,
-    to: &[String],
-    reason: Option<String>,
-) -> Result<Value, RpcError> {
+/// With `only`, just those sessions, and the node isn't marked drained.
+pub async fn drain(app: &App, tenant: &str, caller: &str, node: &str, ask: DrainAsk) -> Result<Value, RpcError> {
+    let DrainAsk { undo, to, only, reason } = ask;
+    let to = to.as_slice();
+    if undo && !only.is_empty() {
+        return Err(RpcError::invalid_params("--undo undoes a whole node's drain: leave out --only"));
+    }
     let reason = reason.map(|r| r.trim().chars().take(200).collect::<String>()).filter(|r| !r.is_empty());
     if !db::nodes(&app.db, tenant).await.map_err(RpcError::internal)?.iter().any(|n| n.name == node) {
         return Err(RpcError::no_such(&format!("there's no node {node}"), vec![]));
@@ -264,32 +282,35 @@ pub async fn drain(
         }
         return Ok(json!({"node": node, "drained": false, "was": n > 0}));
     }
-    // A drain already under way keeps its start and who began it.
-    sqlx::query(
-        "INSERT INTO node_drains (tenant, node, by_who, reason, since) VALUES (?, ?, ?, ?, ?)
+    // A drain already under way keeps its start and who began it. Moving chosen sessions marks nothing.
+    if only.is_empty() {
+        sqlx::query(
+            "INSERT INTO node_drains (tenant, node, by_who, reason, since) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (tenant, node) DO NOTHING",
-    )
-    .bind(tenant)
-    .bind(node)
-    .bind(caller)
-    .bind(&reason)
-    .bind(now)
-    .execute(&app.db)
-    .await
-    .map_err(RpcError::internal)?;
-    let d = drain_of(&app.db, tenant, node).await.map_err(RpcError::internal)?;
-    if d.as_ref().is_some_and(|d| d.since == now) {
-        publish(
-            app,
-            tenant,
-            "node.drain",
-            node,
-            format!("{node} is being drained by {caller}: it starts nothing new"),
-            json!({"node": node, "state": "draining", "by": caller, "reason": reason}),
         )
-        .await;
-        app.links.fleet_touched();
+        .bind(tenant)
+        .bind(node)
+        .bind(caller)
+        .bind(&reason)
+        .bind(now)
+        .execute(&app.db)
+        .await
+        .map_err(RpcError::internal)?;
+        let d = drain_of(&app.db, tenant, node).await.map_err(RpcError::internal)?;
+        if d.as_ref().is_some_and(|d| d.since == now) {
+            publish(
+                app,
+                tenant,
+                "node.drain",
+                node,
+                format!("{node} is being drained by {caller}: it starts nothing new"),
+                json!({"node": node, "state": "draining", "by": caller, "reason": reason}),
+            )
+            .await;
+            app.links.fleet_touched();
+        }
     }
+    let d = if only.is_empty() { drain_of(&app.db, tenant, node).await.map_err(RpcError::internal)? } else { None };
     let table = table(app, tenant).await.map_err(RpcError::internal)?;
     let mut targets: Vec<NodeRoom> = with_room(app, tenant, caller, &table, node)
         .await
@@ -301,7 +322,7 @@ pub async fn drain(
         .await
         .map_err(RpcError::internal)?
         .into_iter()
-        .filter(|(n, s)| n == node && live(s))
+        .filter(|(n, s)| n == node && live(s) && (only.is_empty() || chosen(s, &only)))
         .map(|(_, s)| s)
         .collect();
     sessions.sort_by(|a, b| a["meta"]["tab"].as_str().cmp(&b["meta"]["tab"].as_str()));
@@ -319,7 +340,7 @@ pub async fn drain(
         .filter(|r| to.is_empty() || to.contains(&r.node))
         .map(|r| room::room_words(&r.node, &r.limits, r.sessions, r.host.as_ref()))
         .collect();
-    Ok(json!({"node": node, "drained": true, "drain": d, "sessions": out, "withRoom": rooms}))
+    Ok(json!({"node": node, "drained": only.is_empty(), "drain": d, "sessions": out, "withRoom": rooms}))
 }
 
 /// The emptiest node in `targets` that still has room for one more, counting it in; None when none has.

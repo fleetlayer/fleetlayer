@@ -1186,7 +1186,10 @@ impl Handler for FromNode {
                     p.get("to").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
                 let undo = p.get("undo").and_then(Value::as_bool).unwrap_or(false);
                 let why = p.get("why").and_then(Value::as_str).map(str::to_string);
-                crate::room::drain(app, tenant, &format!("{caller}@{}", self.node), &node, undo, &to, why).await
+                let only: Vec<String> =
+                    p.get("only").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
+                let ask = crate::room::DrainAsk { undo, to, only, reason: why };
+                crate::room::drain(app, tenant, &format!("{caller}@{}", self.node), &node, ask).await
             }
             l::method::ROOM_CHECK => {
                 let caller = p.get("caller").and_then(Value::as_str).unwrap_or("-");

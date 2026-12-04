@@ -347,7 +347,7 @@ stops): finish the step you're on, commit and push, then `fleetlayer session han
 and close yourself (`fleetlayer session close <tab>@<node>`); if your work is done, just close. If you're waiting on
 your person or can't stop now, reply saying why. To drain a node yourself when the person or your instructions say
 to (before pausing a machine): `fleetlayer node drain <node> [--to <node>] --why "…"`, which asks its sessions, waits
-and reports who moved, closed or stayed; `fleetlayer node drain --undo <node>` lets it take sessions again. The
+and reports who moved, closed or stayed (`--only <tab,…|project:<name>>` moves just those and leaves the node open); `fleetlayer node drain --undo <node>` lets it take sessions again. The
 `capacity` channel's `node.full`, `node.idle` and `node.drain` events are for the session that runs the machines
 (`fleetlayer subscribe capacity`).
 

@@ -636,6 +636,8 @@ impl Local {
                     undo: bool,
                     #[serde(default)]
                     to: Vec<String>,
+                    #[serde(default)]
+                    only: Vec<String>,
                     why: Option<String>,
                     caller: Option<Caller>,
                 }
@@ -646,7 +648,7 @@ impl Local {
                     node.link.peer().await.ok_or_else(|| {
                         RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
                     })?;
-                let req = json!({"node": d.node.unwrap_or_else(|| node.name.clone()), "undo": d.undo, "to": d.to,
+                let req = json!({"node": d.node.unwrap_or_else(|| node.name.clone()), "undo": d.undo, "to": d.to, "only": d.only,
                     "why": d.why, "caller": name});
                 peer.request::<_, Value>(l::method::NODE_DRAIN, &req).await.map_err(|e| {
                     if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
