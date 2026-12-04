@@ -46,9 +46,9 @@ person too), open to sessions again. `fleetlayer machines destroy build-1` delet
 - A profile with `lease:` makes each machine a lease kind (`rented-build-1`…): builds reach it through `fleetlayer
   lease`, it's marked up when ready and down when it pauses, and a held lease stops its pause. Take a lease of the kind
   (or its pool) to use it, rather than starting work on it outside leases.
-- With `wake:` in the profile, a paused machine of a lease kind is started for you when your lease has waited a few
-  minutes (`machine.wake` on the `capacity` channel says so): wait in the lease's line rather than resuming it
-  yourself.
+- With `wake:` in the profile, a lease kind's machine is started for you (resumed if it's paused, made if there's none)
+  once your lease has waited a few minutes (`machine.wake` on the `capacity` channel says so): wait in the lease's
+  line rather than creating or resuming one yourself. A machine whose pause was forced isn't woken for an hour.
 - A machine pauses itself when its lifetime ends (the profile's, or `--lifetime 2h` at create). You get a message an
   hour before: `fleetlayer machines extend build-1 --for 2h` keeps it longer, up to the profile's max_lifetime from
   when it started. Past that, pause and resume it.

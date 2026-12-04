@@ -128,8 +128,8 @@ branches' results, other GitHub events and webhook pings reach only their subscr
 - **Machines for agents, rented on demand** (sc-9206): the new machines plugin (`fleetlayer-machines`) rents servers
   from your own Hetzner Cloud account and makes each a node of the fleet, owned by a profile's team and shared with
   the agent that asked. `fleetlayer machines profiles|create|list|show|pause|resume|extend|destroy`, and the same as
-  MCP tools on the `machines` tool, with creates and resumes asked of you by default. Nothing secret goes into the
-  provider's user data: Fleetlayer, the node's key and a join token bound to that key each arrive over SSH. Pausing
+  MCP tools on the `machines` tool, with creates and resumes asked of you by default. No Fleetlayer credential goes
+  into the provider's user data: Fleetlayer, the node's key and a join token bound to that key each arrive over SSH. Pausing
   drains the machine first (its sessions asked to move or close), stops if one stays or delivered secrets are left in
   files, then takes the node's keys off, snapshots and deletes the server; resuming brings the same node back, open
   to sessions again. A failed machine is put right after an hour (a pause tried again, a resume back to paused, a
@@ -148,7 +148,8 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   authority (`lease.*`). Keys are wiped as root, and a forced pause the box keeps breaking goes on without the box's
   steps, its keys then counting as exposed (a new key at the resume). Servers and snapshots with the fleet's label that
   no machine owns count against the limits and show in the status (`unknown: delete` deletes them); failure messages
-  quoting the box are marked untrusted.
+  quoting the box are marked untrusted. The provisioner's SSH key and its fleet label live in its state directory, so it
+  moves with it. Sessions in `untrusted:` can't create, resume or wake machines either.
   Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you

@@ -800,13 +800,14 @@ impl Compiled {
         let mut enforced = PolicySet::new();
         let mut notes = HashMap::new();
         forbids(&mut enforced, &mut notes, "", &file.deny, &file.only, g)?;
-        // A session that reads untrusted input never pauses, extends or destroys a machine (sc-9206): a crafted email
-        // mustn't be able to take a box away from the agent using it, or keep one running past its lifetime.
+        // A session that reads untrusted input never makes, resumes, wakes, pauses, extends or destroys a machine
+        // (sc-9206): a crafted email mustn't be able to rent a box, take one away from the agent using it, or keep one
+        // running past its lifetime.
         if !file.untrusted.is_empty() && !file.provisioners.is_empty() {
             let who = any("principal", &file.untrusted, g)?;
             let mut to = vec![];
             for p in &file.provisioners {
-                for m in ["pause", "pause-force", "extend", "destroy"] {
+                for m in ["create", "resume", "wake", "pause", "pause-force", "extend", "destroy"] {
                     to.push(format!("resource.name like {}", quote(&format!("tool:{}/{m}/*@{}", p.tool(), p.node))));
                 }
             }
@@ -818,7 +819,7 @@ impl Compiled {
                 &mut enforced,
                 &mut notes,
                 "deny[machines]".into(),
-                Some("sessions that read untrusted input can't pause, extend or destroy machines"),
+                Some("sessions that read untrusted input can't make, resume, pause, extend or destroy machines"),
                 src,
             )?;
         }

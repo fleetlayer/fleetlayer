@@ -841,6 +841,14 @@ mod tests {
         let d = p.decide_in(scope, "t@triage", "call", destroy, false).unwrap();
         assert!(!d.allowed && d.because.iter().any(|b| b.contains("untrusted")), "{:?}", d.because);
         assert!(p.decide_in(scope, "t@triage", "call", "tool:machines/list@machines", false).unwrap().allowed);
+        // Nor can it rent one, bring one back or wake one.
+        for t in [
+            "tool:machines/create/build@machines",
+            "tool:machines/resume/build-1@machines",
+            "tool:machines/wake/build@machines",
+        ] {
+            assert!(!p.decide_in(scope, "t@triage", "call", t, false).unwrap().allowed, "{t}");
+        }
         // The default asks.
         let defaults = Compiled::parse(POLICY.replace("ask: []\n", "").as_str()).unwrap();
         let ask = |who: &str, t: &str| defaults.ask_for_in(scope, who, "call", t);

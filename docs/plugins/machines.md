@@ -25,11 +25,13 @@ no load balancers, no containers.
   (`link/node_provision`), so a stolen provisioner token alone makes nothing. It owns the profile's names (`build-*`),
   so nothing else can take `build-3`. [Provisioners](../access-control.md#provisioners-nodes-made-for-machines) has
   the rules.
-- **Nothing secret is in the user data.** The server boots with cloud-init that makes two users (`fl-admin`, the
-  provisioner's SSH key and passwordless sudo, the only user SSH lets in; and the agents' user, with no sudo) and an
-  SSH host key the provisioner made, so the first connection is checked. The box then makes a host key of its own.
-  Fleetlayer, the node's key, its `node.yaml` and its join token each arrive over their own SSH command. The join
-  token is bound to the node's key, so a token read on the way is useless to anyone else.
+- **No Fleetlayer credential is in the user data.** The server boots with cloud-init that makes two users (`fl-admin`,
+  the provisioner's SSH key and passwordless sudo, the only user SSH lets in; and the agents' user, with no sudo) and
+  installs an SSH host key the provisioner made, so the first connection is checked; the box keeps that host key
+  for good, snapshots included. Fleetlayer, the node's key, its `node.yaml` and its join token each arrive over their
+  own SSH command. The join token is bound to the node's key, so a token read on the way is useless to anyone else.
+  The host key's private part is in the user data, which any process on the box can read from the provider's
+  metadata service: an agent there could pose as its own box to the provisioner, and nothing more.
 
 ## Set it up
 
@@ -221,8 +223,10 @@ profiles:
   blocked its own pause is never woken by itself: resume it by hand once you've looked.
 - Every start goes through the plugin's own tool, as its node, so the control plane checks and audits it like anyone
   else's call: a new machine is the `wake` tool (`tool:machines/wake/<profile>@<provisioner>`), a paused one the
-  `resume` tool on its name. `max`, `limits.machines` and the month's limit apply as to any create or resume. The
-  policy decides whether waking may spend without the person:
+  `resume` tool on its name. `max`, `limits.machines` and the month's limit apply as to any create or resume.
+  Fleetlayer's default rules ask the person for every `create`, `resume` and `wake`, so until you allow them a wake
+  waits on an approval: unanswered within a minute, it counts as a failed start and is tried again after its
+  back-off. To let waking spend without asking, allow the provisioner's own calls:
 
   ```yaml
   rules:
@@ -288,9 +292,9 @@ control plane (its token stops working, its key stays), powers off, snapshots, a
 the call you allowed, runs your setup scripts again, opens the node to sessions again (it was drained before its pause), and deletes the old
 snapshot once the machine is ready.
 
-**A fresh key at each resume.** With `pause: { keep_key: false }` in a profile, a pause keeps no copy of the node's
-keys anywhere (they're wiped off the box and deleted on the provisioner), and the resume gives the box a new key and
-joins with it. The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
+**A fresh key at each resume.** With `pause: { keep_key: false }` in a profile, the provisioner keeps no copy of the
+node's keys while the machine is paused (they're wiped off the box before its snapshot and deleted on the
+provisioner), and the resume gives the box a new key and joins with it. The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
 does: what was bound to the old key (sealed-secret pins, a confirmation of its key) starts again. Use it for boxes
 whose keys you don't want kept while they sleep.
 
@@ -324,7 +328,7 @@ server at its price until the month ends (and against `limits.machines`), a snap
   `machine.limit`, `machine.recovered` (a failed machine tried again, paused back or destroyed), `machine.traffic` (80% of its included traffic), `machine.unknown` (a server labelled as this
   fleet's with no record here: left alone unless `unknown: delete`) and `machine.unknown_deleted`.
 - **Readings**: `machine.status` per machine, `spend.month` per account.
-- **The plugin's status** shows a problem while a running machine's node isn't linked, when the provider has failed for 10 minutes, the token is refused, the
+- **The plugin's status** shows a problem once a running machine's node hasn't been linked for 15 minutes, when the provider has failed for 10 minutes, the token is refused, the
   settings don't load, no reconcile has completed in 15 minutes, sessions run on the provisioner's node, or servers or
   snapshots with the fleet's label that no machine owns are billing.
 - **Reconcile** every five minutes compares its records with the provider by label: a server made just before a crash
@@ -354,6 +358,10 @@ Nothing listed here now: what's described above is built.
 
 ## Moving the provisioner
 
+Each provisioner on a provider account needs a fleet label of its own (`fleet:` in `machines.yaml`, or a different
+node name): two that share one see each other's servers as unknown, and `cleanup` or `unknown: delete` on one would
+delete the other's keys, firewalls, servers or snapshots.
+
 Everything the plugin keeps is in its state directory (`~/.local/state/fleetlayer/machines` unless `state_dir` says
 otherwise): the machines' records, their sealed node keys and the key that seals them, its SSH key for the boxes
 (`ssh-key`), and the label its servers and snapshots carry (`fleet`, the provisioner node's name when it first ran,
@@ -375,8 +383,8 @@ nodes with nothing to re-approve.
 ## Security
 
 - The provider's token is root on every machine: whoever reads it can rent servers on the account, read any machine's
-  disk or delete them all. Keep the provisioner on a Unix user of its own; its status warns when anything else runs
-  there.
+  disk or delete them all. Keep the provisioner on a Unix user of its own; its status warns when agent sessions run on
+  its node (it can't see other processes of that user).
 - Each machine's node keys are kept on the provisioner (`state_dir/keys`), so a paused machine resumes as the same
   node; destroying it deletes them (and pausing does, with `pause: { keep_key: false }`). They're encrypted to a key in the same directory, so what protects them is the
   provisioner's Unix user and its file permissions, as for the provider's token.

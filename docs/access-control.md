@@ -171,8 +171,8 @@ asked for, so it can't keep extending its own machine or pause and destroy its n
 
 Fleetlayer's default `ask:` rules for each provisioner's tool (`machines`, or its `tool:`): each `create`, `resume`
 and `wake` is asked (they spend money); `extend`, `pause`, `pause-force` and `destroy` are asked unless the caller is
-a `machine-owner`; `list`, `show` and `profiles` aren't asked. Subjects in `untrusted:` can never pause, extend or
-destroy a machine.
+a `machine-owner`; `list`, `show` and `profiles` aren't asked. Subjects in `untrusted:` can never create, resume,
+wake, pause, extend or destroy a machine.
 
 Each join token a provisioner gets is bound to the node key it placed on the machine: only a node that proves it holds
 that key can trade it, so a token read on its way to the machine is useless to anyone else, and is spent when someone
