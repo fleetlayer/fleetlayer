@@ -89,12 +89,27 @@ pub async fn announce_to(node: &Node, peer: &Peer) {
     );
 }
 
-/// A hash of this machine (its machine ID, or else its host name) and this process's Unix user.
+/// A Mac's hardware UUID (`IOPlatformUUID`), which a Mac has in place of `/etc/machine-id`.
+fn platform_uuid() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out =
+        std::process::Command::new("/usr/sbin/ioreg").args(["-rd1", "-c", "IOPlatformExpertDevice"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains("\"IOPlatformUUID\""))?;
+    let uuid = line.rsplit('"').nth(1)?.to_string();
+    (!uuid.is_empty()).then_some(uuid)
+}
+
+/// A hash of this machine (its machine ID or a Mac's hardware UUID, or else its host name) and this process's Unix
+/// user.
 pub fn host_user() -> Option<String> {
     use sha2::Digest;
     let machine = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .or_else(platform_uuid)
         .or_else(|| nix::unistd::gethostname().ok().map(|h| h.to_string_lossy().into_owned()))?;
     let uid = nix::unistd::getuid().as_raw();
     let mut h = sha2::Sha256::new();

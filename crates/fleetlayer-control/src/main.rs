@@ -266,10 +266,11 @@ enum GuestsCommand {
         /// One line anyone who asks at the door sees.
         #[arg(long)]
         message: Option<String>,
-        /// Ask each guest join for a small proof of work, in leading zero bits (0, none, by default; 16 to 20 slows
-        /// throwaway planes; 24 at most).
-        #[arg(long, default_value_t = 0)]
-        pow: u32,
+        /// Ask each guest join for a small proof of work, in leading zero bits: 18 by default (a moment for one
+        /// joining plane, much more for a stream of throwaway ones), 24 at most, 0 for none (a door on a private
+        /// network).
+        #[arg(long)]
+        pow: Option<u32>,
     },
     /// Stop new guests coming in by a door; those who joined stay.
     Close {

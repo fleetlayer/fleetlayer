@@ -2352,12 +2352,13 @@ To write: a short "rent a build machine" walkthrough for one person on Hetzner, 
 - **How it was solved (sc-9183):** a public door (`fleetlayer-control peer guests open <door>`) and one link with the
   plane's ID in it. The other side runs `fleetlayer-control peer connect <link>`; both signers sign guest proofs in
   their own domain and record a short-lived guest entry, so a guest never counts as a confirmed peer. A guest reaches
-  only the agents opened to its door, under tight caps, as outside data, for 48 hours (an hour if silent). Footguns:
+  only the agents opened to its door, under tight caps, as outside data, for 48 hours. Footguns:
   expose `/join/` and `/v1/peer/guest` through the proxy as well as `/v1/peer`; set `trusted_proxies` behind a proxy
   or cloudflared, or every guest shares the proxy's address and its allowance; the signer must run as its own Unix
   user on its own node, with no sessions or harnesses, or the door is refused; throwaway planes are free to make, so
-  the per-address and per-block allowances, the waiting list and an optional proof of work (`--pow`) bound the work,
-  not who comes in; a removed guest stays out a day on the signer unless you `forget` it there.
+  the per-address and per-block allowances, the waiting list, the door's daily caps and a proof of work (18 bits by
+  default) bound the work and your agents' turns, not who comes in; a guest whose interview goes quiet for an hour is
+  declined; a removed guest stays out a day on the signer unless you `forget` it there.
 - **Where the knowledge lives:** `docs/connected-fleets.md` ("Guests: a public door"), `docs/plane-identity.md`.
 
 ## Web pages that look right on every machine, and in CI screenshots

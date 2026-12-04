@@ -52,6 +52,9 @@ pub const GUEST_HOUR: i64 = 30;
 pub const GUEST_DAY: i64 = 60;
 pub const GUEST_TEXT: usize = 8 * 1024;
 pub const GUEST_AGENTS: i64 = 2;
+/// Through one door in a day: messages from all its guests, and turns its agents take answering them.
+pub const DOOR_DAY: i64 = 600;
+pub const DOOR_TURNS: i64 = 300;
 /// How long a delivered message lets the local agent reply.
 pub const REPLY_SECS: i64 = 24 * 3600;
 /// How long federation IDs are kept against replays.
@@ -742,19 +745,45 @@ async fn counted(db: &Db, plane: &str, pair: Option<&str>, dir: &str, since: i64
     .unwrap_or(0)
 }
 
-/// Which limits a message counts against: a pair's, or a guest's too.
+/// Which limits a message counts against: a pair's, or a guest's at its door too.
 #[derive(Clone, Copy, PartialEq)]
-enum Limits {
+enum Limits<'a> {
     Peer,
-    Guest,
+    Guest(&'a str),
 }
 
-/// Take one place in a pair's limits this way, or say which limit is reached. Outbound, the peer's hourly limit too;
-/// from a guest, its own (30 an hour, 60 a day, two of its agents).
-async fn take_pair(db: &Db, tenant: &str, plane: &str, pair: &str, dir: &str, kind: Limits) -> Result<(), String> {
+/// Messages one way through a door since `since`, across all its guests.
+async fn door_counted(db: &Db, door: &str, dir: &str, since: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM peer_counts
+         WHERE dir = ? AND at >= ? AND plane IN (SELECT plane_id FROM peers WHERE trust = 'guest' AND door = ?)",
+    )
+    .bind(dir)
+    .bind(since)
+    .bind(door)
+    .fetch_one(db)
+    .await
+    .unwrap_or(i64::MAX)
+}
+
+/// Take one place in a pair's limits this way, or say which limit is reached. Outbound, the peer's hourly limit too.
+/// From a guest, its own (30 an hour, 60 a day, two of its agents) and its door's (600 a day); to one, its door's turn
+/// budget (300 a day).
+async fn take_pair(db: &Db, tenant: &str, plane: &str, pair: &str, dir: &str, kind: Limits<'_>) -> Result<(), String> {
     let _held = PAIR_LOCK.lock().await;
     let at = now();
-    if kind == Limits::Guest {
+    if let Limits::Guest(door) = kind
+        && dir == "out"
+        && door_counted(db, door, "out", at - 86_400).await >= DOOR_TURNS
+    {
+        return Err(format!("{DOOR_TURNS} answers a day to the guests of door {door}"));
+    }
+    if let Limits::Guest(door) = kind
+        && dir == "in"
+    {
+        if door_counted(db, door, "in", at - 86_400).await >= DOOR_DAY {
+            return Err(format!("{DOOR_DAY} messages a day through door {door}"));
+        }
         if counted(db, plane, None, dir, at - 3600).await >= GUEST_HOUR {
             return Err(format!("{GUEST_HOUR} messages an hour from a guest"));
         }
@@ -941,14 +970,21 @@ pub async fn send(
             )));
         }
     }
-    if s.text.is_empty() || s.text.len() > MAX_TEXT {
+    // To a guest: its own size limit, and the door's turn budget.
+    let (trust, door) = trust_of(db, &peer.plane).await;
+    let (max, kind) = match (trust.as_str(), door.as_deref()) {
+        ("guest", Some(d)) => (GUEST_TEXT, Limits::Guest(d)),
+        _ => (MAX_TEXT, Limits::Peer),
+    };
+    if s.text.is_empty() || s.text.len() > max {
         return Err(RpcError::invalid_params(format!(
-            "a message to another fleet is 1 byte to {} KiB",
-            MAX_TEXT / 1024
+            "a message to {} is 1 byte to {} KiB",
+            if max == GUEST_TEXT { "a guest" } else { "another fleet" },
+            max / 1024
         )));
     }
     let pair_key = format!("{local}|{remote}");
-    if let Err(limit) = take_pair(db, tenant, &peer.plane, &pair_key, "out", Limits::Peer).await {
+    if let Err(limit) = take_pair(db, tenant, &peer.plane, &pair_key, "out", kind).await {
         return Err(RpcError::refused(format!("{local} may send at most {limit}: try later")));
     }
     let h = hmac16(db, s.text.as_bytes()).await;
@@ -1106,7 +1142,10 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
         audit(app, tenant, "denied", &subject, to, reason("joined as a guest: only replies to what we wrote")).await;
         return NOT;
     }
-    let kind = if trust == "guest" { Limits::Guest } else { Limits::Peer };
+    let kind = match (trust.as_str(), door.as_deref()) {
+        ("guest", Some(d)) => Limits::Guest(d),
+        _ => Limits::Peer,
+    };
     if let Err(limit) = take_pair(db, tenant, &peer.plane, &format!("{to}|{from}"), "in", kind).await {
         audit(app, tenant, "denied", &subject, to, reason(&format!("over {limit}"))).await;
         return NOT;
@@ -1160,6 +1199,69 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn guest_db() -> Db {
+        let db = crate::db::open_memory().await.unwrap();
+        for (plane, door) in [("fp_g1", "cigen"), ("fp_g2", "cigen")] {
+            sqlx::query(
+                "INSERT INTO peers (tenant, name, plane_id, role, state, history, card, transcript, created_by,
+                                    created_at, updated_at, trust, door)
+                 VALUES ('default', ?, ?, 'inviter', 'active', '[]', '{}', '', 'guest', 0, 0, 'guest', ?)",
+            )
+            .bind(format!("guest-{plane}"))
+            .bind(plane)
+            .bind(door)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        db
+    }
+
+    async fn fill(db: &Db, plane: &str, pair: &str, dir: &str, n: usize, ago: i64) {
+        for _ in 0..n {
+            sqlx::query("INSERT INTO peer_counts (tenant, plane, pair, dir, at) VALUES ('default', ?, ?, ?, ?)")
+                .bind(plane)
+                .bind(pair)
+                .bind(dir)
+                .bind(now() - ago)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A guest's own caps (30 an hour, 60 a day, two of its agents) and its door's (600 a day in, 300 answers out).
+    #[tokio::test]
+    async fn a_guests_caps_and_its_doors() {
+        let g = Limits::Guest("cigen");
+        let db = guest_db().await;
+        fill(&db, "fp_g1", "desk@home|pitch@laptop", "in", 30, 60).await;
+        let e = take_pair(&db, "default", "fp_g1", "desk@home|pitch@laptop", "in", g).await.unwrap_err();
+        assert!(e.contains("30 messages an hour from a guest"), "{e}");
+
+        let db = guest_db().await;
+        fill(&db, "fp_g1", "desk@home|pitch@laptop", "in", 60, 7200).await;
+        let e = take_pair(&db, "default", "fp_g1", "desk@home|pitch@laptop", "in", g).await.unwrap_err();
+        assert!(e.contains("60 messages a day"), "{e}");
+
+        let db = guest_db().await;
+        fill(&db, "fp_g1", "desk@home|a@laptop", "in", 1, 60).await;
+        fill(&db, "fp_g1", "desk@home|b@laptop", "in", 1, 60).await;
+        assert!(take_pair(&db, "default", "fp_g1", "desk@home|a@laptop", "in", g).await.is_ok(), "one of its two");
+        let e = take_pair(&db, "default", "fp_g1", "desk@home|c@laptop", "in", g).await.unwrap_err();
+        assert!(e.contains("2 of a guest's agents"), "{e}");
+
+        // The door: 600 a day across its guests, and 300 answers.
+        let db = guest_db().await;
+        fill(&db, "fp_g2", "desk@home|x@n", "in", DOOR_DAY as usize, 7200).await;
+        let e = take_pair(&db, "default", "fp_g1", "desk@home|pitch@laptop", "in", g).await.unwrap_err();
+        assert!(e.contains("600 messages a day through door cigen"), "{e}");
+        fill(&db, "fp_g2", "desk@home|x@n", "out", DOOR_TURNS as usize, 7200).await;
+        let e = take_pair(&db, "default", "fp_g1", "desk@home|pitch@laptop", "out", g).await.unwrap_err();
+        assert!(e.contains("300 answers a day to the guests of door cigen"), "{e}");
+        assert!(!valid_agent("a|b@laptop"), "'|' separates a pair's agents");
+    }
 
     #[test]
     fn names_across_planes_are_checked_and_shown_safely() {

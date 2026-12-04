@@ -55,8 +55,6 @@ pub struct Links {
     pub commands: Mutex<HashMap<(String, String), Vec<l::CommandInfo>>>,
     /// Each node's harnesses (from its tools announcement), for `me`'s list of where a session may start.
     pub harnesses: Mutex<HashMap<(String, String), Vec<l::HarnessInfo>>>,
-    /// Each node's machine-and-user hash (from its tools announcement), for the guest doors' signer check.
-    pub host_users: Mutex<HashMap<(String, String), String>>,
     /// Each node's `capacity:` limits, by (tenant, node), from its `link/hello` (`room.rs`).
     pub capacity: Mutex<HashMap<(String, String), fleetlayer_protocol::room::Limits>>,
     /// Sessions refused for room, as (tenant, `<tab>@<node>`, when), told once a node has room (`room.rs`).
@@ -1415,10 +1413,8 @@ impl Handler for FromNode {
                     }
                     crate::peer_msgs::store_commands(&self.app.db, tenant, node, &t.commands).await;
                     self.app.links.commands.lock().await.insert(key.clone(), t.commands);
-                    match t.host_user {
-                        Some(h) => self.app.links.host_users.lock().await.insert(key.clone(), h),
-                        None => self.app.links.host_users.lock().await.remove(&key),
-                    };
+                    crate::guests::store_node(&self.app.db, tenant, node, t.host_user.as_deref(), t.harnesses.len())
+                        .await;
                     self.app.links.harnesses.lock().await.insert(key, t.harnesses);
                     Ok(())
                 }

@@ -115,15 +115,20 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   one link (`https://<host>/join/<door>#<plane ID>`) any plane can join by with `fleetlayer-control peer connect
   <link>`, with no invite and no codes. A guest reaches only the agents opened to its door (`peer open --to
   guests:<door>`) and agents an admin paired with it, 30 messages an hour, 60 a day, 8 KiB each, from two of its
-  agents, always as outside data, and is gone after 48 hours, or after an hour if it says nothing. The joining side
+  agents (and at most 600 a day through a door, with 300 answers), always as outside data, and is gone after 48
+  hours, or once its interview has gone quiet for an hour. The joining side
   opens nothing and hears back only from agents it wrote to. Guest joins have their own path (`/v1/peer/guest`),
   slots and five-second steps; one guest at a time and 2 joins a day per address (4 per /48 or /24), 20 guests at once
-  with a waiting list, and an optional proof of work (`--pow`). Each signer signs guest proofs in their own domain and
+  with a waiting list (`peer.guests_full` when it's full), and a proof of work of 18 bits for a new door (`--pow`,
+  kept when the door is opened again). A
+  join refused by the plane itself (its signer busy or set up wrongly, the door closed while it waited, the waiting
+  list full) doesn't use up the address's allowance; a wait the guest leaves or outlasts does. Each signer signs guest proofs in their own domain and
   limits (spent only once a guest's proof checks out; `peer.guest_pool_dry` when they run out), records `guest` and
   `joined` entries that end on its own clock after 48 hours and are forgotten when the peer is removed, and signs their
   link proofs only on their side, counted after the entry checks out. A door, and each guest join, is refused while
   the signer's node runs or can start agent sessions, or shares a Unix user on its machine with a node that does
-  (nodes now send a hash of machine and user in `link/tools`). Errors from another plane are printed cleaned.
+  among the default tenant's nodes, offline ones included (nodes now send a hash of machine and user in `link/tools`,
+  the hardware UUID on macOS; a guard against mistakes, not against a lying node). Errors from another plane are printed cleaned.
 - **Agents message each other across connected fleets** (sc-8088): `fleetlayer msg send --to <tab>@<node>@<peer>`.
   Nothing crosses until both admins pair the two agents on their own plane (`fleetlayer-control peer pair add`, with
   `--send start|reply|none`); a message always arrives as outside data, named with the peer; the sender learns only

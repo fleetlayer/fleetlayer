@@ -936,8 +936,8 @@ pub async fn cli_post(settings: &crate::settings::Settings, path: &str, body: Va
         .map_err(|e| anyhow::anyhow!("the control plane isn't answering on {addr}: {e}"))?;
     s.write_all(req.as_bytes()).await?;
     let mut out = Vec::new();
-    // A guest join may wait four minutes on a door's waiting list.
-    tokio::time::timeout(Duration::from_secs(300), s.read_to_end(&mut out)).await??;
+    // A guest join may wait four minutes on a door's waiting list, and fetch, dial and finish around it.
+    tokio::time::timeout(Duration::from_secs(360), s.read_to_end(&mut out)).await??;
     let text = String::from_utf8_lossy(&out);
     let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let ok = head.starts_with("HTTP/1.1 200");
@@ -1427,7 +1427,7 @@ pub(crate) mod tests {
         assert_eq!((c[1].1.as_str(), c[1].3.as_deref()), ("c", None));
     }
 
-    async fn eventually(what: &str, mut f: impl AsyncFnMut() -> bool) {
+    pub(crate) async fn eventually(what: &str, mut f: impl AsyncFnMut() -> bool) {
         for _ in 0..300 {
             if f().await {
                 return;
@@ -1516,8 +1516,8 @@ pub(crate) mod tests {
 
     /// A linked node standing in for a plane's machine: it takes every delivery, keeping each.
     #[derive(Default)]
-    struct Sessions {
-        got: tokio::sync::Mutex<Vec<Value>>,
+    pub(crate) struct Sessions {
+        pub(crate) got: tokio::sync::Mutex<Vec<Value>>,
     }
 
     #[async_trait::async_trait]
@@ -1547,7 +1547,7 @@ pub(crate) mod tests {
         }
     }
 
-    async fn machine(app: &App, node: &str) -> Arc<Sessions> {
+    pub(crate) async fn machine(app: &App, node: &str) -> Arc<Sessions> {
         crate::db::enrol(&app.db, "default", node).await.unwrap();
         crate::people::agent_admit(&app.db, "default", &format!("*@{node}"), "admin").await.unwrap();
         let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
@@ -1563,7 +1563,7 @@ pub(crate) mod tests {
         sessions
     }
 
-    fn message(from: &str, to: &str, text: &str) -> fleetlayer_protocol::link::SendRequest {
+    pub(crate) fn message(from: &str, to: &str, text: &str) -> fleetlayer_protocol::link::SendRequest {
         fleetlayer_protocol::link::SendRequest {
             to: to.into(),
             delivery_id: format!("d-{}", rand::random::<u32>()),

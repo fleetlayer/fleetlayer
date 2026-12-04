@@ -266,12 +266,14 @@ outside data under tight caps, and it's gone after 48 hours unless you promote i
 
 **Open a door** on the inviting plane. It needs `peer_address`, and a signer that runs as its own Unix user, on its own
 node: a door is refused, and every guest join with it, while the signer's node runs agent sessions or has a harness to
-start them, or runs as the same Unix user on the same machine as a node that does, since a guest's proofs would come
-from a key those agents could read. Behind a proxy or a tunnel, set `trusted_proxies`, or every guest comes from the
+start them, or runs as the same Unix user on the same machine as a node of the default tenant that does (online or
+not), since a guest's proofs would come from a key those agents could read. Each node reports a hash of its machine's ID
+and Unix user (on macOS the hardware UUID); this check catches a signer set up in the wrong place by mistake, not a
+node that lies about itself, and it knows only nodes that have connected since they began sending it. Behind a proxy or a tunnel, set `trusted_proxies`, or every guest comes from the
 proxy's address and they all share one address's allowance (`peer guests open` says so).
 
 ```sh
-fleetlayer-control peer guests open cigen --message "Talk to us about cigen" --pow 18
+fleetlayer-control peer guests open cigen --message "Talk to us about cigen"
 # The door cigen is open. Its link: https://fleet.example.com/join/cigen#fp_…
 fleetlayer-control peer open interviewer@desk-box --to guests:cigen
 fleetlayer-control peer guests close cigen --message "Back on Monday"   # those who joined stay
@@ -295,21 +297,31 @@ write to its agents you pair them with (`peer pair add cigen --local … --remot
 from agents they wrote to in the last 24 hours. A closed door says so, with its message, cleaned and cut short:
 `The connected fleet at fleet.example.com (plane fp_abcdefg…) isn't taking guests now. Its message: "Back on Monday"`.
 
-A guest that hasn't sent a message within an hour of joining is declined. `--pow <bits>` asks each join for a small
-proof of work tied to the door, a challenge that changes every ten minutes and the joining plane (off by default; 16
-to 20 bits costs a joining plane a moment and a stream of throwaway planes much more).
+A guest whose interview goes quiet is declined: an hour after joining, and from then on, it stays only while the last
+hour holds both a message from it and an answer to it. Each join does a small proof of work tied to the door, a
+challenge that changes every ten minutes and the joining plane: 18 bits for a new door (`--pow <bits>`, at most 24, 0
+for none; opening a door again keeps its value unless `--pow` is given), a moment for one joining plane and much more
+for a stream of throwaway planes.
 
 **What a guest may do here:** write to the agents opened to its door (`--to guests:<door>`) and to agents an admin
-paired with it, at most 30 messages an hour and 60 a day in all, 8 KiB each, from at most two of its agents. Its
+paired with it, at most 30 messages an hour and 60 a day in all, 8 KiB each, from at most two of its agents. A door takes at most 600 messages a day from all its guests together, and its
+agents send them at most 300 answers a day, so a crowd of guests can't run up your agents' turns. The caps are shared,
+not split per guest: a handful of busy guests can use a door's day up for everyone, the price of a fixed ceiling on
+your agents' work. Once the answers are used up, a guest still writing isn't declined as quiet. Its
 messages arrive labelled `the connected fleet "guest-amber" (guest, door cigen): pitch (laptop); reply to …`.
 
 **Caps and the waiting list.** Guest joins have their own path, `/v1/peer/guest`, with their own connection slots (8
 at once, 2 from one address) and five seconds for each step, so strangers never take the capacity your peers' links
 use; each step has five seconds, whatever else the guest sends meanwhile. One address (an IPv6 /64) may have one guest
 joined at a time and make 2 guest joins a day, and its wider block (an IPv6 /48, an IPv4 /24) 2 at a time and 4 a day;
-a join is counted when it's let in, before any wait. With 20 guests already joined, a join waits on a waiting list of
-50 (one place per address), first come first served, for four minutes at most, holding no connection slot, and
-nothing is signed while it waits. The signer counts its own guest-join allowance (5 an hour) only when a guest's proof
+a join is counted when it's let in, before any wait, and handed back when the refusal is the plane's own (the signer
+busy or set up wrongly, the door closed while it waited, the waiting list full), so a guest isn't charged for it. A wait
+the guest leaves or outlasts stays counted, and so does a join the signer did its part for and then ran out of guest
+joins: otherwise waiting, or starting joins while the signer is out of them, would cost nothing. A join
+whose address isn't an IP address (a misconfigured proxy) is refused. With 20 guests already joined, a join waits on a
+waiting list of 50 (one place per address), first come first served, for four minutes at most, holding no connection
+slot, and nothing is signed while it waits; when the waiting list is full too the plane says so on `access`
+(`peer.guests_full`, at most once an hour). The signer counts its own guest-join allowance (5 an hour) only when a guest's proof
 checks out, so planes that start and never finish can't spend it; when it runs dry the plane says so on `access`
 (`peer.guest_pool_dry`). Anyone can make plane keys, so throwaway planes can use the daily allowance up: the limits keep the signer's
 work and your agents' attention bounded, not strangers out.
