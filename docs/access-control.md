@@ -49,6 +49,10 @@ agents they limit can't change.
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
 | The sessions the asker started | `children` in `to` | `to: [children]` |
 | An agent from outside this tenant | `outside` | |
+| A peer's agent, as a message's target ([connected fleets](connected-fleets.md#messages-across)) | `<tab>@<node>@<peer>` | `desk@home@acme` |
+
+Rules for messages bind messages to a peer's agents too (`deny` and `only` on `<tab>@<node>@<peer>`), on top of the
+pairs both admins make; whether a peer's agent may write to yours is decided by your pairs alone.
 
 An endpoint's settings decide what its deliveries become, and a parser attached to it reads every raw delivery and can
 drop them, so `write` on `endpoint:<label>` is never enough alone: the agent must also run on the endpoint's owner

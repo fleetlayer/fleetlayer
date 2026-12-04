@@ -30,6 +30,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Agents message each other across connected fleets** (sc-8088): `fleetlayer msg send --to <tab>@<node>@<peer>`.
+  Nothing crosses until both admins pair the two agents on their own plane (`fleetlayer-control peer pair add`, with
+  `--send start|reply|none`); a message always arrives as outside data, named with the peer; the sender learns only
+  whether it was delivered; each side audits it under one federation ID with an HMAC of the text, never the text; caps
+  per peer and per pair. An agent can be opened to a collaborator fleet's agents (`peer open`, the front desk), and is
+  then held in: no starting sessions, no events, local sessions only through a local pair. Pairing an agent on a node
+  that shares tools, receives secrets or holds the plane signer needs `--allow-privileged --why`. A peer can no longer
+  take a node's name. [Connected fleets](connected-fleets.md#messages-across).
 - **fleetlayer.ai has a blog** (sc-9179): posts at `/blog/`, each with its Markdown copy, an Atom feed at
   `/blog/feed.xml`, and the posts listed in llms.txt and the sitemap. A "Blog" link joins the footer once the first post
   is published. How to write one: `site/README.md`.

@@ -189,6 +189,7 @@ pub async fn start_session_via(
         ));
     }
     let caller = format!("{}@{from_node}", t.caller);
+    crate::peer_msgs::refuse_opened(&app.db, tenant, &caller, "start or resume sessions").await?;
     start_checked(app, tenant, &caller, t, via, None).await
 }
 
@@ -1214,10 +1215,17 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         check_name("the sender's name", n).map_err(RpcError::invalid_params)?;
     }
     let from = format!("{}@{from_node}", s.from.name.as_deref().unwrap_or("-"));
+    // `<tab>@<node>@<peer>`: an agent of a connected fleet (sc-8088). It never touches the local message log.
+    if let Some((peer, remote)) = crate::peer_msgs::peer_target(app, tenant, &s.to).await {
+        return crate::peer_msgs::send(app, tenant, &from, s, peer, remote).await;
+    }
     if !s.to.contains('@') {
         s.to = resolve_anywhere(app, tenant, &from, from_node, &s.to).await?;
     }
     crate::authz::check_why(app, tenant, &from, "message", &s.to, s.justification.as_deref()).await?;
+    // An agent that talks to other fleets writes only to sessions an admin paired it with, and what it writes is
+    // outside data: it may be passing on another fleet's words.
+    let from_opened = crate::peer_msgs::opened_local(&app.db, tenant, &from, &s.to).await?;
     crate::authz::within_limits(app, tenant, &from, &s.to).await?;
     let _ = crate::acl::log_message(&app.db, tenant, &from, &s.to).await;
     // A message from an agent that reads untrusted input is itself outside data, and so is one typed into a session on
@@ -1225,9 +1233,11 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     let by_policy = crate::authz::untrusted(app, tenant, &from).await;
     let to_tenant = crate::authz::outside_to_tenant(app, tenant, &from, &s.to).await;
     // The sending node already marked text its sender called outside data; the policy's mark is added here.
-    let untrusted = by_policy || to_tenant || s.untrusted;
+    let untrusted = by_policy || to_tenant || s.untrusted || from_opened;
     let mut sender = From { node: Some(from_node.into()), ..s.from };
-    if by_policy {
+    if from_opened {
+        sender.label = format!("{} (talks to other fleets)", sender.label);
+    } else if by_policy {
         sender.label = format!("{} (reads untrusted input)", sender.label);
     } else if to_tenant {
         sender.label = format!("{} (not one of the tenant's own agents)", sender.label);
@@ -1240,7 +1250,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         untrusted,
         from: sender,
         text: s.text,
-        outside_data: s.untrusted,
+        outside_data: s.untrusted || from_opened,
         untrusted_sender: by_policy || to_tenant,
         queue: s.queue,
         repeat_key: s.repeat_key,

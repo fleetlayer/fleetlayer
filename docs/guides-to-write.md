@@ -2284,3 +2284,15 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   handshake every hour), messages go both ways over it, and only the inviting plane needs `peer_address` (behind
   a Cloudflare tunnel or any TLS proxy). Written: `docs/connected-fleets.md` ("Set it up", "The link"); to write: the
   connected fleets guide with the inviting plane's tunnel setup (sc-9149).
+- **Letting another organisation's agents talk to yours without giving them your fleet.** The obvious wiring (one
+  agent each side, messages relayed) makes the receiving agent a channel into everything it can reach: its node's
+  browser, its secrets, the sessions it can message or start. Solved (sc-8088, part B): both admins pair the two agents
+  on their own plane (neither takes the other's word), every message across arrives framed as outside data, the
+  sender learns only "delivered" or "not delivered", and an agent open to a collaborator fleet can't start sessions,
+  publish events or write to local sessions except through a local pair whose messages also arrive framed. Pairing an
+  agent on a node with shared tools, delivered secrets or the plane signer is refused without `--allow-privileged
+  --why`: the front desk belongs on its own Unix user with its own node. Footguns: a tab name may contain `@`, so a
+  peer named like a node would make `x@node@peer` ambiguous (peer names now can't take a node's name, and a node
+  added later wins); a reply address must name the peer, or the agent's reply lands on a local session of the same
+  name. Where it lives: `docs/connected-fleets.md` (Messages across); to write: the front-desk guide (a separate
+  user, its node, its pairs, what it may do) in the connected fleets guide (sc-9149).

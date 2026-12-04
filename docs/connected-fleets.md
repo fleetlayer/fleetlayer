@@ -1,16 +1,14 @@
 # Connected fleets
 
-Two Fleetlayer control planes can join, so that later their agents can message each other across them: your own
-fleet and your company's, or two companies working together. Each side stays in charge of its own fleet. A connected
+Two Fleetlayer control planes can join, so that their agents can message each other across them: your own fleet and
+your company's, or two companies working together. Each side stays in charge of its own fleet. A connected
 fleet is called a peer here.
 
 Joining needs [plane identity](plane-identity.md) on both sides: each plane proves who it is with its own key, held by
 its signer, never by the control plane.
 
-> [!NOTE]
-> Joining and the link between two active peers are here: invites, the codes each admin types, the list of peers,
-> and an encrypted link that stays up between them. Messages across the link come in the next release. Until then a
-> joined peer can't reach anything on your plane.
+Joining by itself lets nothing through: a message crosses only between two agents both admins paired, each on their
+own side ([Messages across](#messages-across)).
 
 ## Set it up
 
@@ -85,6 +83,9 @@ fleetlayer-control peer resume acme
 fleetlayer-control peer remove acme    # forgets its keys; its row stays in the list with --all
 ```
 
+After `peer remove`, run `fleetlayer-plane-signer forget <plane>` on the signer too, so it stops signing link proofs
+for that plane.
+
 A peer belongs to the tenant it joined (`--tenant`), and a plane can be a peer of only one tenant here. Every change
 goes into the audit log, and the control plane publishes `peer.changed` on the `access` channel for each one,
 including those made with `fleetlayer-control`.
@@ -142,7 +143,9 @@ anything in a listed range can claim any address.
 ## The link
 
 Once both sides are active, the plane that joined dials the inviting plane's address and keeps a link up; the inviting
-plane never dials, and accepts a link only from a peer that joined it. Messages will go both ways over that one link.
+plane never dials, and accepts a link only from a peer that joined it. Messages go both ways over that one link, as
+`peer/send` requests (`{fx, from, to, text}`) answered `{result: "delivered"}` or `"not delivered"`; each plane
+answers at most eight at once on a link.
 
 - **Authenticated by both signers.** The joining plane says hello with a nonce and ephemeral keys, the inviting plane
   answers with its card, and each proves itself with a link proof from its own signer over everything said. The
@@ -169,3 +172,68 @@ plane never dials, and accepts a link only from a peer that joined it. Messages 
 - **Health.** An active peer with no link for ten minutes, or whose card expires within a day, is a problem in the
   control plane's `/healthz`, on both sides.
 
+
+## Messages across
+
+An agent writes to a peer's agent by adding the peer's name to its address: `<tab>@<node>@<peer>`, the tab and node
+as the peer names them.
+
+```sh
+fleetlayer msg send --to "desk@home@acme" "We've shipped the fix for your ticket."
+```
+
+Nothing crosses until **both admins pair the two agents**, each on their own plane. Neither side takes the other's
+word for who may write to whom:
+
+```sh
+# on your plane: your pitch@laptop may write to acme's desk@home first; acme's desk may write back
+fleetlayer-control peer pair add acme --local pitch@laptop --remote desk@home
+
+# on acme's plane: their desk may only answer your pitch, within 24 hours of a message from it
+fleetlayer-control peer pair add yours --local desk@home --remote pitch@laptop --send reply
+
+fleetlayer-control peer pair list           # the pairs, and each reply window that's open
+fleetlayer-control peer pair remove acme --local pitch@laptop --remote desk@home
+```
+
+`--send` is `start` (may write first, the default), `reply` (only within 24 hours of the other agent's last delivered
+message) or `none`; `--receive no` stops the other agent writing to this one. A message crosses only when the sending
+side allows it (a pair that sends, or a reply within its window, and the [access policy](access-control.md)'s rules
+for messages, so `deny` and `only` rules bind) and the receiving side does too (a pair that receives). Removing a pair
+closes its reply window.
+
+**What the receiving agent sees.** Always outside data, whatever the other plane says: the message is framed like
+any outside text, from a sender named with the peer, its trust level and where a reply goes, as in
+`pitch (laptop) on the connected fleet "yours" (peer; reply to pitch@laptop@yours)`. A name with anything but
+letters, digits, `.`, `_`, `-` and single spaces is shown quoted and escaped, without the reply hint.
+
+**What the sender learns:** only whether the message was delivered, never why not, nor whether such an agent exists.
+With no pair on its own side, the sender is told there's no such session.
+
+**Limits.** A message is at most 16 KiB. Each plane takes at most 120 messages an hour from one peer (refused ones
+count too), and one pair carries at most 30 an hour and 300 a day each way.
+
+**Records.** Each side writes every message to its own audit log under one federation ID (`fx_` and 16 hex digits),
+the same on both sides: its names for both agents, the length, and an HMAC of the text with a key of the plane's own,
+never the text. A name the peer sent that no pair matches is recorded only as "an unpaired name", its length and its
+HMAC, since the peer chose it. A repeated federation ID is answered from the record and never delivered twice.
+Messages across never go into the local message log.
+
+### The front desk: an agent open to collaborators
+
+A peer an admin promoted to collaborator (with guest doors, coming next) can have any of its
+agents write to an agent you open to collaborators:
+
+```sh
+fleetlayer-control peer open front@desk-box --to collaborators
+fleetlayer-control peer close front@desk-box --to collaborators
+```
+
+An open agent may reply to them within 24 hours, and is held in: it may not start or resume sessions or publish
+events, and it writes to your own sessions only through a local pair an admin made (`peer pair add '' --local
+front@desk-box --remote cigen@build`), where what it writes arrives as outside data, marked "(talks to other fleets)".
+
+**Run it as its own Unix user, with nothing to steal.** `peer pair add` and `peer open` refuse a local agent on a node
+that shares tools (a browser, folders), has secrets delivered to it (other than its Claude or Codex sign-ins) or holds
+the plane signer, unless you add `--allow-privileged --why "…"`. That node's agents read everything another fleet
+sends, so give the front desk a node of its own: a separate Unix user with its own node token.

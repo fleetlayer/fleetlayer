@@ -30,6 +30,7 @@ mod pages;
 mod parents;
 mod pausing;
 mod peer_link;
+mod peer_msgs;
 mod peers;
 mod people;
 mod pin_check;
@@ -288,6 +289,65 @@ enum PeerCommand {
     /// Remove a peer: its link ends and its pins go; its row stays in the history.
     Remove {
         name: String,
+    },
+    /// Which of this fleet's agents may message which of a peer's (`docs/connected-fleets.md`).
+    Pair {
+        #[command(subcommand)]
+        command: PairCommand,
+    },
+    /// Let any agent of a fleet at a trust level message one of this fleet's agents (the front desk).
+    Open {
+        /// The local agent, `<tab>@<node>`.
+        agent: String,
+        /// `collaborators`.
+        #[arg(long)]
+        to: String,
+        /// Allow an agent on a node that shares tools, receives secrets or holds the plane signer.
+        #[arg(long, requires = "why")]
+        allow_privileged: bool,
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// Stop an agent being open to a trust level.
+    Close {
+        agent: String,
+        #[arg(long)]
+        to: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum PairCommand {
+    /// Pair one of this fleet's agents with one of a peer's. Both fleets' admins add the pair, each on their own side.
+    /// <peer> '' makes a local pair, so an opened agent may write to one of this fleet's sessions.
+    Add {
+        peer: String,
+        /// This fleet's agent, `<tab>@<node>`.
+        #[arg(long)]
+        local: String,
+        /// The peer's agent, `<tab>@<node>` as the peer names it.
+        #[arg(long)]
+        remote: String,
+        /// `start` (may write first), `reply` (only within 24 hours of a message from it) or `none`.
+        #[arg(long, default_value = "start")]
+        send: String,
+        /// Whether the peer's agent may write to this one: yes or no.
+        #[arg(long, default_value = "yes", value_parser = ["yes", "no"])]
+        receive: String,
+        /// Allow a local agent on a node that shares tools, receives secrets or holds the plane signer.
+        #[arg(long, requires = "why")]
+        allow_privileged: bool,
+        #[arg(long)]
+        why: Option<String>,
+    },
+    /// The pairs, with each reply window that's open.
+    List { peer: Option<String> },
+    Remove {
+        peer: String,
+        #[arg(long)]
+        local: String,
+        #[arg(long)]
+        remote: String,
     },
 }
 
@@ -2144,7 +2204,73 @@ async fn main() -> anyhow::Result<()> {
                     peers::set_state(&db, &t, &name, "suspended", reason.as_deref(), &cli.actor).await?
                 }
                 PeerCommand::Resume { name } => peers::set_state(&db, &t, &name, "active", None, &cli.actor).await?,
-                PeerCommand::Remove { name } => peers::set_state(&db, &t, &name, "removed", None, &cli.actor).await?,
+                PeerCommand::Remove { name } => {
+                    peers::set_state(&db, &t, &name, "removed", None, &cli.actor).await?;
+                    println!(
+                        "Removed {name}. On this plane's signer, as its own user, run `fleetlayer-plane-signer forget <plane>` so \
+                         its link proofs stop too."
+                    );
+                }
+                PeerCommand::Pair { command } => {
+                    let signer = settings.plane_signer.as_ref().map(|(node, _, _)| node.as_str());
+                    match command {
+                        PairCommand::Add { peer, local, remote, send, receive, allow_privileged, why } => {
+                            let by = peer_msgs::By {
+                                actor: &cli.actor,
+                                signer_node: signer,
+                                privileged_ok: why.as_deref().filter(|_| allow_privileged),
+                            };
+                            peer_msgs::add_pair(&db, &t, &peer, &local, &remote, &send, receive == "yes", &by)
+                                .await
+                                .map_err(anyhow::Error::msg)?;
+                            if !peer.is_empty() {
+                                println!(
+                                    "Paired {local} with {remote} on {peer}. {peer}'s admin adds the same pair on their side \
+                                     (local and remote swapped) before a message crosses."
+                                );
+                            }
+                        }
+                        PairCommand::List { peer } => {
+                            for p in peer_msgs::pairs(&db, &t, peer.as_deref()).await {
+                                let until = p["repliesUntil"]
+                                    .as_i64()
+                                    .and_then(|u| jiff::Timestamp::from_second(u).ok())
+                                    .map(|u| format!("  (may reply until {u})"))
+                                    .unwrap_or_default();
+                                let peer = p["peer"].as_str().unwrap_or_default();
+                                println!(
+                                    "{:<16} {} -> {}  send {}, receive {}{}{until}",
+                                    if peer.is_empty() { "(local)" } else { peer },
+                                    p["local"].as_str().unwrap_or_default(),
+                                    p["remote"].as_str().unwrap_or_default(),
+                                    p["send"].as_str().unwrap_or_default(),
+                                    if p["receive"] == true { "yes" } else { "no" },
+                                    if p["privileged"] == true { ", privileged node" } else { "" },
+                                );
+                            }
+                        }
+                        PairCommand::Remove { peer, local, remote } => {
+                            peer_msgs::remove_pair(&db, &t, &peer, &local, &remote, &cli.actor)
+                                .await
+                                .map_err(anyhow::Error::msg)?
+                        }
+                    }
+                }
+                PeerCommand::Open { agent, to, allow_privileged, why } => {
+                    let by = peer_msgs::By {
+                        actor: &cli.actor,
+                        signer_node: settings.plane_signer.as_ref().map(|(node, _, _)| node.as_str()),
+                        privileged_ok: why.as_deref().filter(|_| allow_privileged),
+                    };
+                    peer_msgs::open(&db, &t, &agent, &to, &by).await.map_err(anyhow::Error::msg)?;
+                    println!(
+                        "{agent} is open to {to}: it may reply to them, and write to this fleet's sessions only through local \
+                         pairs (`peer pair add '' --local {agent} --remote <tab>@<node>`)."
+                    );
+                }
+                PeerCommand::Close { agent, to } => {
+                    peer_msgs::close(&db, &t, &agent, &to, &cli.actor).await.map_err(anyhow::Error::msg)?
+                }
             }
             Ok(())
         }
@@ -2552,7 +2678,9 @@ fn reads_only(c: &Command) -> bool {
             | Command::Team { command: TeamCommand::List }
             | Command::Agent { command: AgentCommand::List }
             | Command::Invite { command: InviteCommand::List }
-            | Command::Peer { command: PeerCommand::List { .. } }
+            | Command::Peer {
+                command: PeerCommand::List { .. } | PeerCommand::Pair { command: PairCommand::List { .. } }
+            }
     )
 }
 

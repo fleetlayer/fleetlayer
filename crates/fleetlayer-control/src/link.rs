@@ -688,6 +688,7 @@ impl Handler for FromNode {
                 let (who, source) = publisher(&self.node, p.get("caller").and_then(Value::as_str))?;
                 let e: Event = params(p)?;
                 crate::route::outside_publish_allowed(&e.channel)?;
+                crate::peer_msgs::refuse_opened(&app.db, tenant, &who, "publish events").await?;
                 crate::authz::check(app, tenant, &who, "publish", &format!("channel:{}", e.channel)).await?;
                 let out = crate::route::publish(app, tenant, e, &source).await?;
                 answer(&out)
