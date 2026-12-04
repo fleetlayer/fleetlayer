@@ -115,8 +115,9 @@ so it can't). Without either, it says GitHub couldn't be asked. It's one request
 That covers every way a result goes missing: a delivery GitHub sent while the control plane was restarting (GitHub
 gets an error and never retries), a webhook that was switched off, a workflow that never reports.
 
-`--commit` reads the repository from the `origin` remote and the commit from `HEAD` (or give one: `--commit
-<rev>`), and subscribes to `<owner/repo>@<sha>`. This is what makes it work when every agent pushes to the same
+`--commit` reads the repository from the remote you push to (the branch's `pushRemote`, `remote.pushDefault`, the
+branch's upstream, else `origin`, so a fork's checkout names the fork; `--remote <name>` picks one) and the commit
+from `HEAD` (or give one: `--commit <rev>`), and subscribes to `<owner/repo>@<sha>`. This is what makes it work when every agent pushes to the same
 branch: results for `main` go to whoever pushed that commit, not to every session on `main`. The command says what it
 found:
 

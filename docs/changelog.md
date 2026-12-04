@@ -77,7 +77,8 @@ Most releases need only the installer or a node's own update. These need more, o
   o/r#12 (fix-login) …`), and reach `<owner/repo>#<number>` as well as the branch; a comment on a pull request finds
   its branch from the pull request's earlier events. `fleetlayer subscribe ci --branch` (the branch checked out) and
   `--pr <number>` (ends when the pull request closes) subscribe to them, and `--subject <owner/repo>` hears every
-event of the repository, issues and discussions included. CircleCI's workflow results reach the
+event of the repository, issues and discussions included. `--commit`, `--branch` and `--pr` name the repository of the
+remote you push to (a fork's, in a fork's checkout), or `--remote <name>`'s. CircleCI's workflow results reach the
   commit's subscribers (`--commit`) on the same channel, successes included by default (jobs still only when they
   fail), and so does another app's check suite. A subscription to a short sha, which never matched anything, is
   refused. A channel's fallback takes only CI that failed on a repository's default branch: successes, other

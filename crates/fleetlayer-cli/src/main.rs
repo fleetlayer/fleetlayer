@@ -821,6 +821,11 @@ struct SubscribeArgs {
     /// `<owner/repo>#<number>`. Ends by itself when the pull request is merged or closed.
     #[arg(long, value_name = "NUMBER", conflicts_with_all = ["subject", "commit", "branch"])]
     pr: Option<u64>,
+    /// With --commit, --branch or --pr: the git remote whose GitHub repository it's about (a fork you push to).
+    /// Default: the remote you push to (the branch's pushRemote, remote.pushDefault, the branch's upstream), else
+    /// origin.
+    #[arg(long, value_name = "NAME", conflicts_with = "subject")]
+    remote: Option<String>,
     /// With --commit: how long to wait for its results, from the last time one of its runs started: 20m, 1h (default
     /// 45m, at most 1d). Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
@@ -2537,9 +2542,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let subscribing = matches!(cli.command_name, "subscribe");
             let method = if subscribing { "node/subscribe" } else { "node/unsubscribe" };
             let subject = match (&a.commit, &a.branch, a.pr) {
-                (Some(rev), _, _) => Some(commit_subject(rev)?),
-                (_, Some(branch), _) => Some(branch_subject(branch)?),
-                (_, _, Some(n)) => Some(format!("{}#{n}", origin_repo()?)),
+                (Some(rev), _, _) => Some(commit_subject(rev, a.remote.as_deref())?),
+                (_, Some(branch), _) => Some(branch_subject(branch, a.remote.as_deref())?),
+                (_, _, Some(n)) => Some(format!("{}#{n}", push_repo(a.remote.as_deref(), None)?)),
                 _ => a.subject.clone(),
             };
             let start = if a.start {
@@ -3362,15 +3367,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 /// `<owner/repo>@<full sha>` for `rev` in the git repository here, from its `origin` remote on GitHub.
-fn commit_subject(rev: &str) -> anyhow::Result<String> {
-    let repo = origin_repo()?;
+fn commit_subject(rev: &str, remote: Option<&str>) -> anyhow::Result<String> {
+    let repo = push_repo(remote, None)?;
     let sha = git_here(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
     Ok(format!("{repo}@{sha}"))
 }
 
 /// `<owner/repo>@<branch>` for --branch: the one named, or the one checked out here.
-fn branch_subject(branch: &str) -> anyhow::Result<String> {
-    let repo = origin_repo()?;
+fn branch_subject(branch: &str, remote: Option<&str>) -> anyhow::Result<String> {
     let branch = if branch.is_empty() {
         git_here(&["symbolic-ref", "--short", "HEAD"]).map_err(|_| {
             anyhow::anyhow!("no branch is checked out here (a detached HEAD); name one: --branch <name>")
@@ -3378,13 +3382,31 @@ fn branch_subject(branch: &str) -> anyhow::Result<String> {
     } else {
         branch.to_string()
     };
+    let repo = push_repo(remote, Some(&branch))?;
     Ok(format!("{repo}@{branch}"))
 }
 
-/// `owner/repo` of the git repository here, from its `origin` remote.
-fn origin_repo() -> anyhow::Result<String> {
-    let url = git_here(&["remote", "get-url", "origin"])?;
-    github_repo(&url).ok_or_else(|| anyhow::anyhow!("origin ({url}) isn't a GitHub repository; use --subject"))
+/// `owner/repo` of the GitHub repository you push to from here: `remote`'s, else the remote a push of `branch` (default
+/// the one checked out) goes to, so a fork's checkout names the fork, not the upstream that `origin` often is.
+fn push_repo(remote: Option<&str>, branch: Option<&str>) -> anyhow::Result<String> {
+    let current = git_here(&["symbolic-ref", "--short", "HEAD"]).ok();
+    let config = |key: &str| git_here(&["config", "--get", key]).ok();
+    let name = push_remote(remote, branch.map(str::to_string).or(current).as_deref(), config);
+    let url = git_here(&["remote", "get-url", &name])?;
+    github_repo(&url)
+        .ok_or_else(|| anyhow::anyhow!("remote {name} ({url}) isn't a GitHub repository; use --remote or --subject"))
+}
+
+/// The remote a push of `branch` goes to, as git decides it: the one named, the branch's pushRemote,
+/// remote.pushDefault, the branch's upstream remote, else origin. `config` reads one git setting.
+fn push_remote(remote: Option<&str>, branch: Option<&str>, config: impl Fn(&str) -> Option<String>) -> String {
+    let get = |key: String| config(&key).filter(|v| !v.is_empty() && v != ".");
+    remote
+        .map(str::to_string)
+        .or_else(|| branch.and_then(|b| get(format!("branch.{b}.pushRemote"))))
+        .or_else(|| get("remote.pushDefault".into()))
+        .or_else(|| branch.and_then(|b| get(format!("branch.{b}.remote"))))
+        .unwrap_or_else(|| "origin".into())
 }
 
 /// Run git here and answer its output.
@@ -3589,6 +3611,21 @@ mod commit_tests {
         }
         assert_eq!(github_repo("git@gitlab.com:a/b.git"), None);
         assert_eq!(github_repo("https://github.com/a"), None);
+    }
+
+    #[test]
+    fn the_remote_a_push_goes_to() {
+        let cfg = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| v.to_string())
+        };
+        assert_eq!(push_remote(None, Some("fix"), cfg(&[])), "origin");
+        assert_eq!(push_remote(None, Some("fix"), cfg(&[("branch.fix.remote", "fork")])), "fork");
+        let both = cfg(&[("branch.fix.remote", "origin"), ("remote.pushDefault", "fork")]);
+        assert_eq!(push_remote(None, Some("fix"), both), "fork", "a push default wins over the upstream");
+        let push = cfg(&[("branch.fix.pushRemote", "mine"), ("remote.pushDefault", "fork")]);
+        assert_eq!(push_remote(None, Some("fix"), push), "mine");
+        assert_eq!(push_remote(Some("other"), Some("fix"), cfg(&[("branch.fix.remote", "fork")])), "other");
+        assert_eq!(push_remote(None, Some("fix"), cfg(&[("branch.fix.remote", ".")])), "origin", "a local upstream");
     }
 
     #[test]
