@@ -131,14 +131,34 @@ pub struct Store {
 }
 
 /// A clock pinned by `demo`, so its pages show the same dates on every run (for screenshots).
+/// In tests it holds for the thread that set it only (each `#[tokio::test]` runs on a thread of its own), so the demo's
+/// test never moves the clock under the crate's other tests.
+#[cfg(not(test))]
 static FROZEN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static FROZEN: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
 
 pub fn freeze(ms: i64) {
+    #[cfg(not(test))]
     let _ = FROZEN.set(ms);
+    #[cfg(test)]
+    FROZEN.with(|f| f.set(Some(ms)));
+}
+
+#[cfg(not(test))]
+fn frozen() -> Option<i64> {
+    FROZEN.get().copied()
+}
+
+#[cfg(test)]
+fn frozen() -> Option<i64> {
+    FROZEN.with(|f| f.get())
 }
 
 pub fn now_ms() -> i64 {
-    FROZEN.get().copied().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
+    frozen().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }
 
 pub fn sha256_hex(s: &str) -> String {

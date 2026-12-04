@@ -444,11 +444,35 @@ fn days_since(t: Timestamp) -> i64 {
 }
 
 /// A clock pinned by `demo`, so its page shows the same dates and days left on every run (for screenshots).
+/// In tests it holds for the thread that set it only (each `#[tokio::test]` runs on a thread of its own), so the demo's
+/// test never moves the clock under the crate's other tests.
+#[cfg(not(test))]
 static FROZEN: std::sync::OnceLock<Timestamp> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static FROZEN: std::cell::Cell<Option<Timestamp>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn freeze(at: Timestamp) {
+    #[cfg(not(test))]
+    let _ = FROZEN.set(at);
+    #[cfg(test)]
+    FROZEN.with(|f| f.set(Some(at)));
+}
+
+#[cfg(not(test))]
+fn frozen() -> Option<Timestamp> {
+    FROZEN.get().copied()
+}
+
+#[cfg(test)]
+fn frozen() -> Option<Timestamp> {
+    FROZEN.with(|f| f.get())
+}
 
 /// The time the page's dates and days left are counted from: now, or the demo's pinned moment.
 fn now() -> Timestamp {
-    FROZEN.get().copied().unwrap_or_else(Timestamp::now)
+    frozen().unwrap_or_else(Timestamp::now)
 }
 
 #[path = "hub_demo.rs"]

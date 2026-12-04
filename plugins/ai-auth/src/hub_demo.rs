@@ -37,7 +37,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         "the demo signs anyone in with its cookie, so only on loopback (127.0.0.1)"
     );
     let at = Timestamp::from_millisecond(FROZEN_AT_MS)?;
-    let _ = super::FROZEN.set(at);
+    super::freeze(at);
     let dir = tempfile::tempdir()?;
     // A throwaway login key: the login page wants one, and nobody needs to know it.
     let login = dir.path().join("login");
@@ -176,7 +176,7 @@ mod tests {
     #[tokio::test]
     async fn the_demo_shows_made_up_accounts_on_a_pinned_clock() {
         let at = Timestamp::from_millisecond(FROZEN_AT_MS).unwrap();
-        let _ = super::super::FROZEN.set(at);
+        super::super::freeze(at);
         let dir = tempfile::tempdir().unwrap();
         let login = dir.path().join("login");
         std::fs::write(&login, "x".repeat(40)).unwrap();

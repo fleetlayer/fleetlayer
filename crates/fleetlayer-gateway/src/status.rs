@@ -77,17 +77,37 @@ fn state_cell(c: Option<&Check>) -> String {
 }
 
 /// A clock pinned by `demo`, so its page says the same "N s ago" on every run (for screenshots).
+/// In tests it holds for the thread that set it only (each `#[tokio::test]` runs on a thread of its own), so the demo's
+/// test never moves the clock under the crate's other tests.
+#[cfg(not(test))]
 static FROZEN: std::sync::OnceLock<jiff::Timestamp> = std::sync::OnceLock::new();
+#[cfg(test)]
+thread_local! {
+    static FROZEN: std::cell::Cell<Option<jiff::Timestamp>> = const { std::cell::Cell::new(None) };
+}
 
 pub fn freeze(at: jiff::Timestamp) {
+    #[cfg(not(test))]
     let _ = FROZEN.set(at);
+    #[cfg(test)]
+    FROZEN.with(|f| f.set(Some(at)));
+}
+
+#[cfg(not(test))]
+fn frozen() -> Option<jiff::Timestamp> {
+    FROZEN.get().copied()
+}
+
+#[cfg(test)]
+fn frozen() -> Option<jiff::Timestamp> {
+    FROZEN.with(|f| f.get())
 }
 
 fn ago(t: Option<jiff::Timestamp>) -> String {
     match t {
         None => "never".into(),
         Some(t) => {
-            let now = FROZEN.get().copied().unwrap_or_else(jiff::Timestamp::now);
+            let now = frozen().unwrap_or_else(jiff::Timestamp::now);
             let s = now.duration_since(t).as_secs().max(0);
             match s {
                 0..60 => format!("{s} s ago"),
