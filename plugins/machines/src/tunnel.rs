@@ -8,6 +8,7 @@
 //! The SSH connection uses the provisioner's own key and the box's pinned host key, like every other step, and the
 //! box's sshd allows that one remote forward and nothing else (`PermitListen`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,6 +33,9 @@ const DROPPED: [&str; 7] = [
     "x-real-ip",
     "proxy-authorization",
 ];
+
+/// Headers a request may have once at most: two of one is how one server is made to read a request another doesn't.
+const SINGLE: [&str; 5] = ["host", "content-length", "transfer-encoding", "upgrade", "connection"];
 
 /// The most a request's head may be.
 const MAX_HEAD: usize = 16 * 1024;
@@ -175,22 +179,49 @@ pub async fn listen(port: u16, up: Upstream) -> std::io::Result<(u16, tokio::tas
     };
     let port = l.local_addr()?.port();
     let up = Arc::new(up);
+    // One box needs a link and the odd join at once: a few connections, never thousands.
+    let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let task = tokio::spawn(async move {
         loop {
-            let Ok((conn, _)) = l.accept().await else { continue };
+            let conn = match l.accept().await {
+                Ok((c, _)) => c,
+                Err(e) => {
+                    // Out of file descriptors and the like: wait rather than spin.
+                    tracing::warn!("tunnel listener: {e}");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+            };
+            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                drop(conn);
+                continue;
+            };
             let up = up.clone();
             tokio::spawn(async move {
                 if let Err(e) = forward(conn, &up).await {
                     tracing::debug!("tunnel: {e}");
                 }
+                drop(slot);
             });
         }
     });
     Ok((port, task))
 }
 
-/// One connection from a box: one request, checked, rewritten and passed on; a WebSocket upgrade then carries on both
-/// ways.
+/// At most this many connections through one box's tunnel at once.
+const MAX_CONNECTIONS: usize = 8;
+
+/// A plain request (the join) and its answer must be done within this.
+const PLAIN_DEADLINE: Duration = Duration::from_secs(120);
+
+async fn refuse(conn: &mut TcpStream, status: &str) {
+    let _ =
+        conn.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await;
+    let _ = conn.shutdown().await;
+}
+
+/// One connection from a box: one request, checked, rewritten and passed on, and only its answer passed back. A
+/// WebSocket upgrade the plane accepts (a 101) then carries on both ways.
 async fn forward(mut conn: TcpStream, up: &Upstream) -> Result<(), String> {
     let (head, rest) = match tokio::time::timeout(Duration::from_secs(30), read_head(&mut conn)).await {
         Ok(Ok(x)) => x,
@@ -200,69 +231,122 @@ async fn forward(mut conn: TcpStream, up: &Upstream) -> Result<(), String> {
     let req = match Request::parse(&head) {
         Ok(r) => r,
         Err(e) => {
-            let _ = conn.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            refuse(&mut conn, "400 Bad Request").await;
             return Err(e);
         }
     };
     if !PATHS.iter().any(|p| req.path == *p || req.path.starts_with(&format!("{p}?"))) {
-        let _ = conn.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        refuse(&mut conn, "404 Not Found").await;
         return Ok(());
     }
     if req.chunked {
-        let _ = conn.write_all(b"HTTP/1.1 411 Length Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        refuse(&mut conn, "411 Length Required").await;
         return Ok(());
+    }
+    // Nothing may follow an upgrade's head until the plane has said yes: bytes sent early would reach the plane as a
+    // second request if it said no.
+    if req.upgrade && !rest.is_empty() {
+        refuse(&mut conn, "400 Bad Request").await;
+        return Err("bytes after an upgrade's head".into());
     }
     let out = req.rewrite(up);
     let tcp = TcpStream::connect((up.host.trim_start_matches('[').trim_end_matches(']'), up.port))
         .await
         .map_err(|e| format!("connecting to the control plane: {e}"))?;
-    if up.tls {
-        let tls = tls_connect(tcp, &up.host).await?;
-        relay(conn, tls, out, rest, &req).await
+    let go = async {
+        if up.tls {
+            let tls = tls_connect(tcp, &up.host).await?;
+            relay(&mut conn, tls, out, rest, &req).await
+        } else {
+            relay(&mut conn, tcp, out, rest, &req).await
+        }
+    };
+    if req.upgrade {
+        go.await
     } else {
-        relay(conn, tcp, out, rest, &req).await
+        tokio::time::timeout(PLAIN_DEADLINE, go).await.map_err(|_| "the join took over two minutes".to_string())?
     }
 }
 
 async fn relay<U: AsyncRead + AsyncWrite + Unpin>(
-    mut conn: TcpStream,
+    conn: &mut TcpStream,
     mut up: U,
     head: Vec<u8>,
     rest: Vec<u8>,
     req: &Request,
 ) -> Result<(), String> {
     up.write_all(&head).await.map_err(|e| e.to_string())?;
-    if req.upgrade {
-        // The upgrade's answer first: only a 101 carries on both ways. Anything else is passed back and the
-        // connection closed, so a box can't send a second request past the path check.
-        up.write_all(&rest).await.map_err(|e| e.to_string())?;
-        let (answer, extra) = read_head(&mut up).await?;
-        conn.write_all(&answer).await.map_err(|e| e.to_string())?;
-        conn.write_all(&extra).await.map_err(|e| e.to_string())?;
-        if answer.starts_with(b"HTTP/1.1 101") {
-            tokio::io::copy_bidirectional(&mut conn, &mut up).await.map_err(|e| e.to_string())?;
-        } else {
-            let _ = tokio::time::timeout(Duration::from_secs(10), tokio::io::copy(&mut up, &mut conn)).await;
+    if !req.upgrade {
+        // Exactly its body: anything after it is dropped, never sent on as another request.
+        let mut body = rest;
+        body.truncate(req.length);
+        up.write_all(&body).await.map_err(|e| e.to_string())?;
+        let mut left = req.length - body.len();
+        let mut buf = [0u8; 8192];
+        while left > 0 {
+            let n = conn.read(&mut buf[..left.min(8192)]).await.map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("the box closed mid-body".into());
+            }
+            up.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
+            left -= n;
         }
+    }
+    let (answer, extra) = tokio::time::timeout(Duration::from_secs(60), read_head(&mut up))
+        .await
+        .map_err(|_| "no answer from the control plane within a minute".to_string())??;
+    conn.write_all(&answer).await.map_err(|e| e.to_string())?;
+    if req.upgrade && answer.starts_with(b"HTTP/1.1 101 ") {
+        conn.write_all(&extra).await.map_err(|e| e.to_string())?;
+        tokio::io::copy_bidirectional(conn, &mut up).await.map_err(|e| e.to_string())?;
         return Ok(());
     }
-    // A plain request: exactly its body, then the answer until the plane closes (it was asked to).
-    let mut body = rest;
-    body.truncate(req.length);
-    up.write_all(&body).await.map_err(|e| e.to_string())?;
-    let mut left = req.length - body.len();
-    let mut buf = [0u8; 8192];
-    while left > 0 {
-        let n = conn.read(&mut buf[..left.min(8192)]).await.map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+    // Only this answer's body goes back, then the connection closes: a second answer can't follow it.
+    match answer_length(&answer) {
+        Some(n) => {
+            let mut body = extra;
+            body.truncate(n);
+            conn.write_all(&body).await.map_err(|e| e.to_string())?;
+            let mut left = n - body.len();
+            let mut buf = [0u8; 8192];
+            while left > 0 {
+                let got = up.read(&mut buf[..left.min(8192)]).await.map_err(|e| e.to_string())?;
+                if got == 0 {
+                    break;
+                }
+                conn.write_all(&buf[..got]).await.map_err(|e| e.to_string())?;
+                left -= got;
+            }
         }
-        up.write_all(&buf[..n]).await.map_err(|e| e.to_string())?;
-        left -= n;
+        // No length (chunked, or until close): passed back for a few seconds at most, up to 1 MiB.
+        None => {
+            conn.write_all(&extra).await.map_err(|e| e.to_string())?;
+            let mut limited = (&mut up).take(1024 * 1024);
+            let _ = tokio::time::timeout(Duration::from_secs(10), tokio::io::copy(&mut limited, conn)).await;
+        }
     }
-    let _ = tokio::time::timeout(Duration::from_secs(60), tokio::io::copy(&mut up, &mut conn)).await;
     let _ = conn.shutdown().await;
     Ok(())
+}
+
+/// An answer's Content-Length, when it has exactly one and isn't chunked.
+fn answer_length(head: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(head).ok()?;
+    let mut length = None;
+    for line in text.split("\r\n").skip(1) {
+        let Some((k, v)) = line.split_once(':') else { continue };
+        let k = k.trim().to_ascii_lowercase();
+        if k == "transfer-encoding" {
+            return None;
+        }
+        if k == "content-length" {
+            if length.is_some() {
+                return None;
+            }
+            length = Some(v.trim().parse().ok()?);
+        }
+    }
+    length
 }
 
 async fn tls_connect(tcp: TcpStream, host: &str) -> Result<tokio_rustls::client::TlsStream<TcpStream>, String> {
@@ -322,19 +406,39 @@ impl Request {
         }
         let mut headers = Vec::new();
         let (mut upgrade, mut chunked, mut length) = (false, false, 0usize);
+        let mut seen = HashSet::new();
         for line in lines.filter(|l| !l.is_empty()) {
+            // Bare CR or LF, NUL and other control bytes would let one header hide another past this check.
+            if line.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+                return Err("a control byte in a header".into());
+            }
+            if line.starts_with([' ', '\t']) {
+                return Err("a folded header line".into());
+            }
             let (k, v) = line.split_once(':').ok_or_else(|| format!("a bad header line {line:?}"))?;
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_string());
-            if k.is_empty() || k.contains(' ') {
+            let (k, v) = (k.to_ascii_lowercase(), v.trim().to_string());
+            if k.is_empty() || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_!#$%&'*+.^`|~".contains(&b)) {
                 return Err(format!("a bad header name {k:?}"));
             }
+            if SINGLE.contains(&k.as_str()) && !seen.insert(k.clone()) {
+                return Err(format!("{k} twice"));
+            }
             match k.as_str() {
-                "upgrade" => upgrade = v.eq_ignore_ascii_case("websocket"),
+                "upgrade" => {
+                    if !v.eq_ignore_ascii_case("websocket") {
+                        return Err(format!("an upgrade to {v:?}"));
+                    }
+                    upgrade = true;
+                }
                 "transfer-encoding" => chunked = true,
                 "content-length" => length = v.parse().map_err(|_| "a bad Content-Length")?,
                 _ => {}
             }
             headers.push((k, v));
+        }
+        // A WebSocket upgrade is a GET with no body; a POST is the join, which never upgrades.
+        if upgrade && (method != "GET" || length > 0 || chunked) {
+            return Err("an upgrade that isn't a plain GET".into());
         }
         if length > 1024 * 1024 {
             return Err("a request body over 1 MiB".into());
@@ -347,14 +451,12 @@ impl Request {
     fn rewrite(&self, up: &Upstream) -> Vec<u8> {
         let mut out = format!("{} {}{} HTTP/1.1\r\nHost: {}\r\n", self.method, up.base, self.path, up.host_header());
         for (k, v) in &self.headers {
-            if DROPPED.contains(&k.as_str()) || (!self.upgrade && k == "connection") {
+            if DROPPED.contains(&k.as_str()) || k == "connection" {
                 continue;
             }
             out.push_str(&format!("{k}: {v}\r\n"));
         }
-        if !self.upgrade {
-            out.push_str("connection: close\r\n");
-        }
+        out.push_str(if self.upgrade { "connection: upgrade\r\n" } else { "connection: close\r\n" });
         out.push_str("\r\n");
         out.into_bytes()
     }
@@ -404,7 +506,13 @@ mod tests {
                     let (head, _) = read_head(&mut c).await.unwrap();
                     let head = String::from_utf8(head).unwrap();
                     tx.send(head.clone()).unwrap();
-                    if head.contains("upgrade: websocket") {
+                    if head.contains("?refuse") {
+                        // A plane that says no and keeps the connection, reading whatever comes next.
+                        c.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\n\r\nno!").await.unwrap();
+                        while let Ok((more, _)) = read_head(&mut c).await {
+                            tx.send(String::from_utf8_lossy(&more).into_owned()).unwrap();
+                        }
+                    } else if head.contains("upgrade: websocket") {
                         c.write_all(b"HTTP/1.1 101 Switching Protocols\r\n\r\n").await.unwrap();
                         let mut b = [0u8; 4];
                         c.read_exact(&mut b).await.unwrap();
@@ -453,5 +561,44 @@ mod tests {
         c.read_exact(&mut b).await.unwrap();
         assert_eq!(&b, b"ping");
         assert!(seen.recv().await.unwrap().starts_with("GET /v1/link HTTP/1.1"));
+    }
+
+    #[tokio::test]
+    async fn requests_that_could_smuggle_a_second_one_are_refused() {
+        let (plane_port, mut seen) = plane().await;
+        let up = Upstream::parse(&format!("ws://127.0.0.1:{plane_port}/v1/link")).unwrap();
+        let (port, _task) = listen(0, up).await.unwrap();
+        let smuggled = "GET /v1/admin/nodes HTTP/1.1\r\nHost: cp\r\n\r\n";
+        for (what, req) in [
+            ("a POST upgrade", format!("POST /v1/link HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nContent-Length: 0\r\n\r\n{smuggled}")),
+            ("bytes after an upgrade's head", format!("GET /v1/link HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n{smuggled}")),
+            ("a bare LF in a header", "POST /v1/nodes/join HTTP/1.1\r\nHost: x\r\nX-A: 1\nX-Forwarded-For: 6.6.6.6\r\nContent-Length: 0\r\n\r\n".to_string()),
+            ("two Hosts", "POST /v1/nodes/join HTTP/1.1\r\nHost: x\r\nHost: admin\r\nContent-Length: 0\r\n\r\n".to_string()),
+            ("two Content-Lengths", "POST /v1/nodes/join HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 40\r\n\r\n".to_string()),
+            ("a folded header", "POST /v1/nodes/join HTTP/1.1\r\nHost: x\r\nX-A: 1\r\n Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n".to_string()),
+            ("an upgrade to something else", "GET /v1/link HTTP/1.1\r\nHost: x\r\nUpgrade: h2c\r\n\r\n".to_string()),
+        ] {
+            let a = ask(port, req.as_bytes()).await;
+            assert!(a.starts_with("HTTP/1.1 400"), "{what}: {a}");
+        }
+        assert!(seen.try_recv().is_err(), "the plane saw none of them");
+
+        // A body's extra bytes are dropped, never sent on as a second request.
+        let a = ask(
+            port,
+            format!("POST /v1/nodes/join HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{{}}{smuggled}").as_bytes(),
+        )
+        .await;
+        assert!(a.ends_with("\r\n\r\nok"), "{a}");
+        assert!(seen.recv().await.unwrap().starts_with("POST /v1/nodes/join"));
+
+        // A refused upgrade: only its answer comes back, and the connection closes though the plane keeps it.
+        let a =
+            ask(port, b"GET /v1/link?refuse HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+                .await;
+        assert!(a.starts_with("HTTP/1.1 400") && a.ends_with("no!"), "{a}");
+        assert!(seen.recv().await.unwrap().starts_with("GET /v1/link?refuse"));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(seen.try_recv().is_err(), "nothing more reached the plane");
     }
 }

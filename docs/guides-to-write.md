@@ -2414,7 +2414,12 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
   ClearAllForwardings=yes`, sensible for every other command, silently cancels `-R` too, so the tunnel's command needs
   its own options; without `ExitOnForwardFailure=yes`, ssh stays connected with no forward when the box's port is still
   held by the last connection, and the tunnel looks up while carrying nothing; a box made before `reach` was set
-  doesn't allow the forward, since its sshd settings came from its first boot.
+  doesn't allow the forward, since its sshd settings came from its first boot. A path-filtering proxy in front of an HTTP server is a request-smuggling target:
+  a refused WebSocket upgrade, a body's extra bytes, a bare LF or a second Host or Content-Length can each slip a
+  second request past the filter. The listener allows an upgrade only as a bodiless GET with nothing after its head,
+  sends on exactly one request's body, passes back only one answer and closes, and refuses control bytes and repeated
+  framing headers. ssh run by a plugin also reads the user's own ssh config (a ProxyCommand, a shared ControlMaster)
+  unless told `-F /dev/null`.
 - **Where the knowledge lives:** `docs/plugins/machines.md` ("When the box can't reach your control plane"),
   `plugins/machines/src/tunnel.rs`.
 

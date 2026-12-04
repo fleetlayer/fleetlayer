@@ -164,6 +164,8 @@ struct Health {
     reconcile_started: Option<Timestamp>,
     settings_error: Option<String>,
     sessions_here: bool,
+    /// Machines whose tunnel couldn't be opened, and why.
+    tunnel_errors: BTreeMap<String, String>,
     unknown: Vec<String>,
     leftovers: Vec<Value>,
 }
@@ -349,8 +351,23 @@ impl Authority {
         self.tunnels.lock().unwrap_or_else(|e| e.into_inner()).retain(|id, _| ids.contains(id));
         for m in &all {
             let (Some(p), Some(a)) = (s.profiles.get(&m.profile), s.accounts.get(&m.account)) else { continue };
-            if let Err(e) = self.sync_tunnel(m, p, a).await {
+            let r = self.sync_tunnel(m, p, a).await;
+            if let Err(e) = &r {
                 tracing::warn!(machine = %m.name, "its tunnel: {e}");
+            }
+            self.tunnel_error(&m.name, r.err()).await;
+        }
+    }
+
+    /// Why a machine's tunnel couldn't be opened, kept for the plugin's status; none once it could.
+    async fn tunnel_error(&self, name: &str, why: Option<String>) {
+        let mut h = self.health.lock().await;
+        match why {
+            Some(w) => {
+                h.tunnel_errors.insert(name.to_string(), w);
+            }
+            None => {
+                h.tunnel_errors.remove(name);
             }
         }
     }
@@ -890,7 +907,22 @@ impl Authority {
         let fleet = self.fleet_name(&s);
         let resuming = m.state == State::Resuming;
         self.say(&m.name, format!("{}: {}", m.state.word(), m.step));
-        let tunnel_port = self.sync_tunnel(m, &p, account).await.map_err(Fail::again)?;
+        let tunnel_port = match self.sync_tunnel(m, &p, account).await {
+            Ok(port) => {
+                self.tunnel_error(&m.name, None).await;
+                port
+            }
+            // A pause or destroy goes on without it (its drain may find the node unreachable); nothing that stops a
+            // machine costing money waits for a tunnel.
+            Err(e) if matches!(m.state, State::Pausing | State::Destroying) => {
+                self.tunnel_error(&m.name, Some(e)).await;
+                None
+            }
+            Err(e) => {
+                self.tunnel_error(&m.name, Some(e.clone())).await;
+                return Err(Fail::again(format!("its tunnel: {e}")));
+            }
+        };
         match (m.state, m.step.as_str()) {
             (State::Creating | State::Resuming, "server") => {
                 self.make_server(m, &p, &fleet, prov.as_ref(), resuming).await
@@ -2306,6 +2338,8 @@ impl Authority {
                     format!("{name}'s tunnel is {why}")
                 })
                 .collect();
+            let errors = h.tunnel_errors.iter().map(|(name, why)| format!("{name}'s tunnel can't be opened: {why}"));
+            let down: Vec<String> = down.into_iter().chain(errors).collect();
             (!down.is_empty()).then(|| down.join("; "))
         });
         let count = |st: State| all.values().filter(|m| m.state == st).count();

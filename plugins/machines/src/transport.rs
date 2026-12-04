@@ -80,7 +80,8 @@ impl Ssh {
 
     fn options(&self, to: &BoxAddr) -> Vec<String> {
         let o = |s: &str| ["-o".to_string(), s.to_string()];
-        let mut a = vec!["-i".to_string(), self.key.display().to_string()];
+        // Only these options: the user's ssh config (a ProxyCommand, a shared ControlMaster) never applies.
+        let mut a = vec!["-F".to_string(), "/dev/null".to_string(), "-i".to_string(), self.key.display().to_string()];
         for opt in [
             format!("UserKnownHostsFile={}", to.known_hosts.display()),
             "GlobalKnownHostsFile=/dev/null".into(),
@@ -90,6 +91,8 @@ impl Ssh {
             "IdentityAgent=none".into(),
             "ForwardAgent=no".into(),
             "ForwardX11=no".into(),
+            "ControlMaster=no".into(),
+            "ControlPath=none".into(),
             "ConnectTimeout=10".into(),
             "ServerAliveInterval=15".into(),
             "ServerAliveCountMax=4".into(),
