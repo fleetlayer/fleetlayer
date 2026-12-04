@@ -2442,6 +2442,21 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
     survives into the next picture: reset it before each one.
 - **Where the knowledge lives:** `apps/mobile/androidApp/src/test/.../ScreenshotsTest.kt`, `apps/mobile/scripts/kmp.sh`,
   `.github/workflows/android-screenshots.yml`.
+- **Screenshots of a service's own pages that stay the same pixel for pixel.** Give the service a `demo` subcommand
+  that serves its real pages on loopback for made-up data, with no network and no real keys, and run a Playwright
+  script against it in CI (`fleetlayer-ai-auth demo`, `fleetlayer-gateway demo`, `fleetlayer-signin demo`, shot by
+  `scripts/screenshots/*.mjs`). Footguns:
+  - Every "3 days left", "41 min ago" or "added 5 May" reads the wall clock: route them all through one `now()` that a
+    `OnceLock` set by the demo pins (1 December 2026, the dashboard demo's moment), or every run differs.
+  - A page that needs passkeys can't be seeded by hand: make throwaway public-only passkeys once with a software
+    authenticator (webauthn-rs's `SoftPasskey`) and keep them as a JSON fixture; nothing can sign in with them.
+  - A page that asks another service (the sign-in service asks the control plane) needs a stand-in for it inside the
+    demo, health check included, or the service's own `/healthz` fails and CI waits on it for nothing.
+  - A service that routes by `Host` (the status page answers on `fleetlayer.localhost`) needs that header on CI's
+    `curl` health wait; Chromium itself resolves every `*.localhost` name to loopback, so the script needs no hosts file.
+  - `scripts/on-dev` runs cargo with `-q`, so a check that passes prints nothing; and a binary fetched back from a
+    pool of build hosts may be an old one from another host, so take the newest.
+  Where it lives: each crate's `demo.rs`, `scripts/screenshots/`, `.github/workflows/screenshots.yml`, `visualci.yml`.
 
 ## Rented machines left running when nobody uses them
 

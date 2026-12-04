@@ -44,11 +44,13 @@ Most releases need only the installer or a node's own update. These need more, o
 ## Unreleased
 
 - **More of Fleetlayer on fleetlayer.ai/screenshots** (sc-9282): an AI Auth Hub tab (its login, its accounts and a
-  sign-in waiting for its code) and a Status page tab (the page `fleetlayer up` opens, a name nothing runs under, and
-  a service that isn't answering), kept current by CI like the dashboard's. `fleetlayer-ai-auth demo` and
-  `fleetlayer-gateway demo` serve those pages with made-up accounts and services on a pinned clock, for the
+  sign-in waiting for its code) a Status page tab (the page `fleetlayer up` opens, a name nothing runs under, and
+  a service that isn't answering) and an SSO Sign-in tab (signing in, an invite, signed in, your passkeys, a request
+  waiting for a passkey, a new device, and a service you may not use), kept current by CI like the dashboard's.
+  `fleetlayer-ai-auth demo`, `fleetlayer-gateway demo` and `fleetlayer-signin demo` serve those pages with made-up accounts and services on a pinned clock, for the
   screenshots and for trying the pages out. On a phone, the status page no longer breaks its addresses and times
-  mid-word: the address line under each service is left out there (its name links to it).
+  mid-word: the address line under each service is left out there (its name links to it). The passkeys page lists
+  each passkey as a row with Rename and Remove beside it, in place of a bulleted list of full-width buttons.
 
 - **The Mac approver on [fleetlayer.ai/screenshots](https://fleetlayer.ai/screenshots/)** (sc-9282): Fleetlayer
   Approve's windows (a secret asked for, a proposed change to the fleet's instructions, a new device, and setting the

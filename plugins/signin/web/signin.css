@@ -99,3 +99,14 @@ details > summary { cursor: pointer; color: var(--color-ink-2); font-weight: 550
 details[open] > summary { margin-bottom: var(--space-md); }
 details > .section + .section { margin-top: var(--space-lg); }
 .label input, .label select { font-weight: 400; }
+
+/* The passkeys page: one row per passkey, its name and dates beside Rename and Remove */
+.passkeys { list-style: none; margin: var(--space-sm) 0; padding: 0; border: 1px solid var(--color-rule); border-radius: var(--radius-md); }
+.passkey { display: flex; align-items: center; justify-content: space-between; gap: var(--space-xs); padding: var(--space-xs) var(--space-sm); }
+.passkey + .passkey { border-top: 1px solid var(--color-rule); }
+.passkey strong { font-weight: 600; }
+.login-card .passkey .actions { display: flex; gap: var(--space-3xs); flex-shrink: 0; }
+.login-card .passkey .actions .btn { width: auto; }
+.muted { color: var(--color-ink-3); font-size: var(--text-sm); }
+.passkey .muted { font-size: var(--text-xs); margin-top: 2px; }
+@media (max-width: 480px) { .passkey { flex-direction: column; align-items: flex-start; } }

@@ -575,3 +575,9 @@ Tokens are never written to its log.
   address end: people sign in again.
 - **On this machine only** (`localhost`, or a machine's name with no domain of yours), the invite page warns that
   passkeys made there stop working if sign-in moves. Use a domain you own to avoid that.
+- **Trying the pages out:** `fleetlayer-signin demo [--listen 127.0.0.1:7699]` serves them at
+  `http://localhost:7699` for a made-up person in a made-up fleet, with a stand-in control plane inside it and a clock
+  pinned to 1 December 2026: signing in, an invite (`/invite?code=demo-invite`), a request waiting for a passkey
+  (`/stepup?tenant=home&approval=ap_registry`), a new device (`approval=ap_phone`) and a service the person may not
+  use. A browser with the cookie `fleetlayer-signin=demo-session` is signed in; no passkey ceremony can finish there.
+  The screenshots on fleetlayer.ai/screenshots are taken from it.

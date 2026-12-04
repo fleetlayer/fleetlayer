@@ -18,11 +18,13 @@
 //!         secret_file: ~/.config/fleetlayer/signin-clients/hub
 //! ```
 //!
-//! `fleetlayer-signin serve <config.json>` runs the same service on its own (the plugin config as JSON).
+//! `fleetlayer-signin serve <config.json>` runs the same service on its own (the plugin config as JSON);
+//! `fleetlayer-signin demo` serves its pages for a made-up person (`demo.rs`).
 
 mod admins;
 mod approved;
 mod control;
+mod demo;
 mod domain;
 mod forward;
 mod google;
@@ -826,10 +828,16 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Some("demo") => {
+            if let Err(e) = demo::run(&args[1..]).await {
+                eprintln!("fleetlayer-signin demo: {e:#}");
+                std::process::exit(1);
+            }
+        }
         Some("--version") => println!("fleetlayer-signin {}", env!("CARGO_PKG_VERSION")),
         Some(other) => {
             eprintln!(
-                "fleetlayer-signin: unknown command {other:?} (run by a Fleetlayer node, or `serve <config.json>`)"
+                "fleetlayer-signin: unknown command {other:?} (run by a Fleetlayer node, or `serve <config.json>` or `demo`)"
             );
             std::process::exit(2);
         }

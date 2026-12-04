@@ -1,0 +1,98 @@
+[
+ {
+  "cred": {
+   "cred_id": "CRYoe1WqmITTwQwm4YEXGOaxFDdpyo9RtlGbyQn628U",
+   "cred": {
+    "type_": "ES256",
+    "key": {
+     "EC_EC2": {
+      "curve": "SECP256R1",
+      "x": "Ey5muIdYoPBqWN9eh3OTtmXH3UWtzV9i3MoN3zU0w_E",
+      "y": "LPpy30XqVkBztAjVNiVC6q317WFc6rvTYxFByYT8CUo"
+     }
+    }
+   },
+   "counter": 0,
+   "transports": null,
+   "user_verified": true,
+   "backup_eligible": false,
+   "backup_state": false,
+   "registration_policy": "required",
+   "extensions": {
+    "cred_protect": "Ignored",
+    "hmac_create_secret": "NotRequested",
+    "appid": "NotRequested",
+    "cred_props": "Ignored"
+   },
+   "attestation": {
+    "data": "Self_",
+    "metadata": "None"
+   },
+   "attestation_format": "packed"
+  }
+ },
+ {
+  "cred": {
+   "cred_id": "nHAO_wx6XNYrQpv9I2gz91JYkCpnxYpz994v0eaCLhU",
+   "cred": {
+    "type_": "ES256",
+    "key": {
+     "EC_EC2": {
+      "curve": "SECP256R1",
+      "x": "LjqtZSIFMzQ53LzsvCd899EUL9b47S7524ejOMJPkvY",
+      "y": "44yg_YvMW8ziiMpzhfEqtq3HU5XHxz3pDMNXJVYmF-w"
+     }
+    }
+   },
+   "counter": 0,
+   "transports": null,
+   "user_verified": true,
+   "backup_eligible": false,
+   "backup_state": false,
+   "registration_policy": "required",
+   "extensions": {
+    "cred_protect": "Ignored",
+    "hmac_create_secret": "NotRequested",
+    "appid": "NotRequested",
+    "cred_props": "Ignored"
+   },
+   "attestation": {
+    "data": "Self_",
+    "metadata": "None"
+   },
+   "attestation_format": "packed"
+  }
+ },
+ {
+  "cred": {
+   "cred_id": "kMAXYTQpr4_D617wp9080jWdJWxvYMoTidCfXcqjAlQ",
+   "cred": {
+    "type_": "ES256",
+    "key": {
+     "EC_EC2": {
+      "curve": "SECP256R1",
+      "x": "MS-uEEiIlHRDqUAMpgJQf29WwcQ_do8iPBwtfXA7Nw0",
+      "y": "_nPAAMDvDsAtHy8xxT531h_NYpILqytV7dsHjnC5ejc"
+     }
+    }
+   },
+   "counter": 0,
+   "transports": null,
+   "user_verified": true,
+   "backup_eligible": false,
+   "backup_state": false,
+   "registration_policy": "required",
+   "extensions": {
+    "cred_protect": "Ignored",
+    "hmac_create_secret": "NotRequested",
+    "appid": "NotRequested",
+    "cred_props": "Ignored"
+   },
+   "attestation": {
+    "data": "Self_",
+    "metadata": "None"
+   },
+   "attestation_format": "packed"
+  }
+ }
+]

@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://visualci.com/visualci.schema.json
 # The dashboard's main pages, from `fleetlayer-dashboard demo --frozen`, and the pages site's (pages-*), from
 # `fleetlayer-pages demo`, the AI auth hub's (hub-*), from `fleetlayer-ai-auth demo`,
-# and the status page's (status-*), from `fleetlayer-gateway demo`
+# the status page's (status-*), from `fleetlayer-gateway demo`, and sign-in's (signin-*), from `fleetlayer-signin demo`
 # (.github/workflows/screenshots.yml).
 project: docspring/fleetlayer
 threshold:
@@ -54,6 +54,9 @@ gallery:
     - name: AI Auth Hub
       title: The AI auth hub
       include: ["hub-*"]
+    - name: SSO Sign-in
+      title: Sign-in
+      include: ["signin-*"]
     - name: Status page
       title: The status page
       include: ["status-*"]

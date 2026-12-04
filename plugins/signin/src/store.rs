@@ -130,8 +130,15 @@ pub struct Store {
     pub logouts: Mutex<crate::logout::Outbox>,
 }
 
+/// A clock pinned by `demo`, so its pages show the same dates on every run (for screenshots).
+static FROZEN: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+pub fn freeze(ms: i64) {
+    let _ = FROZEN.set(ms);
+}
+
 pub fn now_ms() -> i64 {
-    jiff::Timestamp::now().as_millisecond()
+    FROZEN.get().copied().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }
 
 pub fn sha256_hex(s: &str) -> String {

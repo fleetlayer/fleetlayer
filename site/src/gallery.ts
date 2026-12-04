@@ -4,7 +4,7 @@
 //
 // A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the
 // top (the dashboard's, from scripts/screenshots/take.mjs, the pages site's, `pages-…`, from pages.mjs, the AI auth
-// hub's, `hub-…`, from hub.mjs, and the status page's, `status-…`, from status.mjs). Light and dark, desktop and phone, are separate shots.
+// hub's, `hub-…`, from hub.mjs, the status page's, `status-…`, from status.mjs, and sign-in's, `signin-…`, from signin.mjs). Light and dark, desktop and phone, are separate shots.
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
@@ -73,6 +73,14 @@ const KNOWN: Record<string, [string, string]> = {
   "status-page": ["What's running", "Every service on your laptop, whether it answers, and who hears when one stops."],
   "status-unknown": ["A name nothing runs under", "The status page says so, with what does run here."],
   "status-down": ["A service that isn't answering", "What its address shows while it's down or restarting."],
+  // The sign-in service's (signin-…), from scripts/screenshots/signin.mjs.
+  "signin-login": ["Signing in", "One passkey signs you in to every service your fleet runs."],
+  "signin-invite": ["An invite", "Someone joins your fleet: their name, then a passkey on their device."],
+  "signin-home": ["Signed in", "Who you're signed in as, your passkeys, and signing out everywhere."],
+  "signin-passkeys": ["Your passkeys", "Each passkey, when it was added and last used; adding or removing one asks for another."],
+  "signin-stepup": ["Confirming a request", "Something only you may allow waits for your passkey, even though you're signed in."],
+  "signin-device": ["A new device", "Another device asks to approve as you: compare its fingerprints before your passkey says yes."],
+  "signin-refused": ["No access", "The fleet's policy decides who may use each service, and says why not."],
   // The iPhone app's, under ios/.
   "ios/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
   "ios/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
