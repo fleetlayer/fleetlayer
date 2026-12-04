@@ -522,7 +522,7 @@ ln -s "$PWD/scripts/fleetlayer-dev-slot" ~/.local/bin/   # or for every checkout
 ```
 
 It takes a lease of the build host's slot name (the second word of its `.dev-host` line, which the scripts pass as
-`$FLEETLAYER_DEV_SLOT_RESOURCE`; `build-server` when the line has none, `$FLEETLAYER_DEV_SLOT_KIND` to choose another),
+`$FLEETLAYER_DEV_SLOT_RESOURCE`; `build` when the line has none (a kind, or a pool of build hosts whose light slots are the pool `build-light`), `$FLEETLAYER_DEV_SLOT_KIND` to choose another),
 or of that name with `-light` for the commands that don't link (fmt, check, clippy: on-dev sets
 `FLEETLAYER_DEV_SLOT_CLASS=light`). With two build hosts, `build-a` and `build-b`, the authority has four kinds:
 `build-a`, `build-a-light`, `build-b` and `build-b-light`. The lease is tied to the calling script's
