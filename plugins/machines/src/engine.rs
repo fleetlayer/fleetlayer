@@ -36,6 +36,8 @@ const POLL: Duration = Duration::from_secs(5);
 /// A box with no linked node this long after it was ready is orphaned; paused after as long again.
 const ORPHAN_AFTER: SignedDuration = SignedDuration::from_mins(15);
 const ORPHAN_PAUSE_AFTER: SignedDuration = SignedDuration::from_mins(45);
+/// A failed machine is put right (paused back or destroyed) this long after it failed, unless someone acts first.
+const FAILED_GRACE: SignedDuration = SignedDuration::from_hours(1);
 /// The caller is told this long before a machine's lifetime ends.
 const LIFETIME_WARNING: SignedDuration = SignedDuration::from_hours(1);
 
@@ -160,6 +162,7 @@ pub struct Authority {
     store: Store,
     machines: Mutex<BTreeMap<String, Machine>>,
     busy: std::sync::Mutex<HashSet<String>>,
+    admit: Mutex<()>,
     health: Mutex<Health>,
     /// Progress lines, by machine name, for callers waiting on one.
     progress: broadcast::Sender<(String, String)>,
@@ -197,6 +200,7 @@ impl Authority {
             store,
             machines: Mutex::new(machines),
             busy: Default::default(),
+            admit: Mutex::new(()),
             health: Default::default(),
             progress,
             seal,
@@ -278,19 +282,27 @@ impl Authority {
     // ------------------------------------------------------------------ limits and spend
 
     /// This month's spend so far, and what it comes to if every running machine runs to the end of its lifetime.
-    async fn spend(&self, account: &str, now: Timestamp) -> (f64, f64) {
+    /// This month's spend so far, and what it comes to if every running machine runs to the end of its lifetime: one
+    /// account's, or with `None` every account's (the limit covers them all). A machine being made or resumed counts
+    /// at its planned price until its server's run starts.
+    async fn spend(&self, account: Option<&str>, now: Timestamp) -> (f64, f64) {
         let (start, end) = store::month(now);
         let all = self.machines.lock().await;
         let mut ended = self.store.ended_since(start);
-        ended.retain(|m| m.account == account);
+        let ours = |m: &Machine| account.is_none_or(|a| m.account == a);
+        ended.retain(|m| ours(m));
         let mut spent = 0.0;
         let mut projected = 0.0;
-        for m in all.values().filter(|m| m.account == account).chain(ended.iter()) {
+        for m in all.values().filter(|m| ours(m)).chain(ended.iter()) {
             spent += m.cost_between(start, now);
             projected += m.cost_between(start, now);
+            let until = m.lifetime_ends_at.min(end).max(now);
             if m.runs.last().is_some_and(|r| r.to.is_none()) {
-                let until = m.lifetime_ends_at.min(end).max(now);
                 projected += m.hourly() * store::started_hours(until.duration_since(now));
+            } else if matches!(m.state, State::Reserving | State::Creating | State::Resuming)
+                && let Some(h) = m.planned_hourly
+            {
+                projected += h * store::started_hours(until.duration_since(now));
             }
             if let Some(k) = m.snapshots.last().filter(|k| k.to.is_none()) {
                 projected += (end.as_second() - now.as_second()) as f64 / (30.0 * 86_400.0) * k.gb * k.gb_month;
@@ -301,15 +313,9 @@ impl Authority {
 
     /// Whether one more machine at `hourly` for `lifetime` keeps the month under its limit; the refusal in words
     /// otherwise.
-    async fn check_spend(
-        &self,
-        s: &Settings,
-        account: &str,
-        hourly: f64,
-        lifetime: SignedDuration,
-    ) -> Result<(), String> {
+    async fn check_spend(&self, s: &Settings, hourly: f64, lifetime: SignedDuration) -> Result<(), String> {
         let now = Timestamp::now();
-        let (spent, projected) = self.spend(account, now).await;
+        let (spent, projected) = self.spend(None, now).await;
         let (_, end) = store::month(now);
         let hours = store::started_hours(lifetime.min(end.duration_since(now)));
         let would = projected + hourly * hours;
@@ -379,6 +385,9 @@ impl Authority {
         };
         let account = s.accounts.get(&p.account).ok_or("the profile's account is missing")?;
         let prov = self.world.provider(account)?;
+        // One create or resume at a time from here until its record is written, so each counts the ones before it
+        // against the profile's max and the month's limit.
+        let admit = self.admit.lock().await;
         let (name, id) = {
             let all = self.machines.lock().await;
             let of_profile = all.values().filter(|m| m.profile == p.name).count() as u32;
@@ -410,7 +419,7 @@ impl Authority {
             )
         })?;
         let hourly = info.hourly.get(&location).copied().unwrap_or(0.0) + if p.ipv4 { info.ipv4_hourly } else { 0.0 };
-        self.check_spend(&s, &p.account, hourly, lifetime).await?;
+        self.check_spend(&s, hourly, lifetime).await?;
         let now = Timestamp::now();
         let m = Machine {
             id,
@@ -438,6 +447,9 @@ impl Authority {
             runs: vec![],
             snapshots: vec![],
             snapshot_secs: None,
+            failed_from: None,
+            failed_at: None,
+            planned_hourly: Some(hourly),
             told: Default::default(),
             steps: vec![],
         };
@@ -448,6 +460,7 @@ impl Authority {
             self.store.save(&m).map_err(|e| format!("saving the record: {e}"))?;
             all.insert(name.clone(), m.clone());
         }
+        drop(admit);
         let reserved = self
             .node
             .provision(&NodeProvision {
@@ -539,10 +552,15 @@ impl Authority {
             State::Pausing | State::Destroying | State::Resuming | State::Creating => State::Failed,
             s => s,
         };
+        let from = m.state;
         let Some(m) = self
             .update(&m.name, |x| {
                 x.state = failed_state;
-                x.problem = Some(format!("{} at {at}: {why}", m.state.word()));
+                x.problem = Some(format!("{} at {at}: {why}", from.word()));
+                if failed_state == State::Failed {
+                    x.failed_from = Some(from);
+                    x.failed_at = Some(Timestamp::now());
+                }
                 x.note(format!("failed at {at}: {why}"));
             })
             .await
@@ -557,11 +575,105 @@ impl Authority {
             json!({"step": at, "why": why}),
         )
         .await;
+        let after = if m.state == State::Failed {
+            format!(
+                " Unless it's destroyed or paused first, in {} it's {}.",
+                settings::words(FAILED_GRACE),
+                if self.recovery(&m) == Recovery::Paused { "paused again from its snapshot" } else { "destroyed" }
+            )
+        } else {
+            String::new()
+        };
         self.tell(
             &m,
-            &format!("Machine {} failed at {at}: {why}. `fleetlayer machines show {}` has its steps.", m.name, m.name),
+            &format!(
+                "Machine {} failed at {at}: {why}. `fleetlayer machines show {}` has its steps.{after}",
+                m.name, m.name
+            ),
         )
         .await;
+    }
+
+    /// What putting a failed machine right does: back to paused when it still has its snapshot from before (a resume,
+    /// or a pause whose snapshot finished), otherwise destroyed, keeping any snapshot it has.
+    fn recovery(&self, m: &Machine) -> Recovery {
+        let snapshot_done = m.image_id.is_some() && m.pending_image.is_none();
+        match m.failed_from {
+            Some(State::Resuming | State::Pausing) if snapshot_done => Recovery::Paused,
+            Some(State::Destroying) if m.step == "keep" => Recovery::Destroy { keep: true },
+            Some(State::Destroying | State::Creating) => Recovery::Destroy { keep: false },
+            _ => Recovery::Destroy { keep: m.image_id.is_some() || m.pending_image.is_some() },
+        }
+    }
+
+    /// Put a failed machine right, so it never keeps a server running and billed with nothing watching it.
+    async fn recover(self: &Arc<Self>, m: &Machine, why: &str) {
+        match self.recovery(m) {
+            Recovery::Destroy { keep } => {
+                if let Some(m) = self.update(&m.name, |m| m.note(format!("destroying: {why}"))).await {
+                    self.publish(
+                        "machine.recovered",
+                        &m,
+                        format!("{} failed and wasn't put right: destroying it ({why})", m.name),
+                        json!({"action": "destroy", "keepSnapshot": keep}),
+                    )
+                    .await;
+                }
+                let _ = self.destroy(&m.name, keep, true).await;
+            }
+            Recovery::Paused => {
+                let Some(_claim) = self.claim(&m.name) else { return };
+                let Ok(s) = self.settings() else { return };
+                let Some(account) = s.accounts.get(&m.account) else { return };
+                let Ok(prov) = self.world.provider(account) else { return };
+                let labels = provider::machine_labels(&self.fleet_name(&s), &m.id, &m.profile);
+                let mut servers: Vec<String> = match prov.servers(&labels).await {
+                    Ok(v) => v.into_iter().map(|sv| sv.id).collect(),
+                    Err(e) => {
+                        tracing::warn!(machine = %m.name, "listing its servers to put it right: {e}");
+                        return;
+                    }
+                };
+                servers.extend(m.server_id.clone());
+                servers.sort();
+                servers.dedup();
+                for id in &servers {
+                    if let Err(e) = prov.delete(id).await {
+                        tracing::warn!(machine = %m.name, "deleting server {id} to put it right: {e}");
+                        return;
+                    }
+                }
+                let why = why.to_string();
+                if let Some(m) = self
+                    .update(&m.name, move |m| {
+                        let now = Timestamp::now();
+                        m.end_run(now);
+                        m.server_id = None;
+                        m.address = None;
+                        m.state = State::Paused;
+                        m.step = String::new();
+                        m.paused_at = Some(now);
+                        m.ready_at = None;
+                        m.failed_from = None;
+                        m.failed_at = None;
+                        m.note(format!("paused again from its snapshot: {why}"));
+                    })
+                    .await
+                {
+                    self.publish(
+                        "machine.recovered",
+                        &m,
+                        format!(
+                            "{} failed and was paused again from its snapshot ({})",
+                            m.name,
+                            m.problem.as_deref().unwrap_or("")
+                        ),
+                        json!({"action": "paused"}),
+                    )
+                    .await;
+                }
+            }
+        }
     }
 
     /// One step: what to change in the record when it's done.
@@ -620,10 +732,12 @@ impl Authority {
                     }
                 }
                 if resuming {
-                    // Its own host key came back with its snapshot, and is pinned already.
+                    // Its own host key came back with its snapshot (cloud-init told not to make new ones), and is
+                    // pinned already.
                     return Ok(next_step("keys", "reachable over SSH"));
                 }
                 // The box makes its own host key; the one in the provider's copy of the user data stops mattering.
+                // Both are pinned while it's swapped in, so a retry after a dropped connection gets through either way.
                 let o = tr.run(&to, boxes::NEW_HOST_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
                 if !o.ok() {
                     return Err(Fail::stop(format!("making the box's own host key: {}", o.why())));
@@ -634,7 +748,21 @@ impl Authority {
                         return Err(Fail::stop("the box's new host key wasn't readable"));
                     }
                     let host = m.address.clone().unwrap_or_default();
-                    store::write_atomic(&to.known_hosts, format!("{host} {key}\n").as_bytes())
+                    let old = std::fs::read_to_string(&to.known_hosts).unwrap_or_default();
+                    let mut both: Vec<String> =
+                        old.lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
+                    let line = format!("{host} {key}");
+                    if !both.contains(&line) {
+                        both.push(line.clone());
+                    }
+                    store::write_atomic(&to.known_hosts, format!("{}\n", both.join("\n")).as_bytes())
+                        .map_err(|e| Fail::stop(e.to_string()))?;
+                    let o =
+                        tr.run(&to, boxes::SWAP_HOST_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
+                    if !o.ok() {
+                        return Err(Fail::stop(format!("putting the box's own host key in place: {}", o.why())));
+                    }
+                    store::write_atomic(&to.known_hosts, format!("{line}\n").as_bytes())
                         .map_err(|e| Fail::stop(e.to_string()))?;
                 }
                 Ok(next_step("install", "reachable over SSH, with a host key of its own"))
@@ -720,19 +848,44 @@ impl Authority {
                     })
                     .await
                     .map_err(|e| Fail::stop(format!("the control plane refused a join token: {e}")))?;
+                // The call is spent now; the token is placed and the node started here, with retries of their own,
+                // since a retry of the whole step would need another call.
+                if resuming {
+                    self.call_used(&m.name);
+                }
                 let token = got.join_token.ok_or_else(|| Fail::stop("the control plane sent no join token"))?;
-                let o = tr
-                    .run(&to, &boxes::write_file(&token_rel), format!("{token}\n").as_bytes(), Duration::from_secs(60))
-                    .await
-                    .map_err(Fail::again)?;
+                let mut tries = 0;
+                loop {
+                    let placed = async {
+                        let o = tr
+                            .run(
+                                &to,
+                                &boxes::write_file(&token_rel),
+                                format!("{token}\n").as_bytes(),
+                                Duration::from_secs(60),
+                            )
+                            .await?;
+                        if !o.ok() {
+                            return Err(format!("placing the join token: {}", o.why()));
+                        }
+                        let o = tr.run(&to, boxes::START_NODE, b"", Duration::from_secs(120)).await?;
+                        if !o.ok() {
+                            return Err(format!("starting the node: {}", o.why()));
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    match placed {
+                        Ok(()) => break,
+                        Err(e) if tries < 4 => {
+                            tries += 1;
+                            self.say(&m.name, format!("join: {e} (trying again)"));
+                            tokio::time::sleep(POLL * tries).await;
+                        }
+                        Err(e) => return Err(Fail::stop(e)),
+                    }
+                }
                 drop(token);
-                if !o.ok() {
-                    return Err(Fail::stop(format!("placing the join token: {}", o.why())));
-                }
-                let o = tr.run(&to, boxes::START_NODE, b"", Duration::from_secs(120)).await.map_err(Fail::again)?;
-                if !o.ok() {
-                    return Err(Fail::stop(format!("starting the node: {}", o.why())));
-                }
                 Ok(next_step("linked", "join token placed, node started"))
             }
             (State::Creating | State::Resuming, "linked") => {
@@ -1024,12 +1177,14 @@ impl Authority {
 
     // ------------------------------------------------------------------ pause, resume, extend, destroy
 
-    /// The calls cited for resumes, by machine name, until the resume's join cites one.
+    /// The call cited for a machine's resume, kept until the control plane has taken it for the resume's join token.
     async fn pending_call(&self, name: &str) -> Option<String> {
-        let path = self.paths.state_dir.join("calls").join(name);
-        let c = std::fs::read_to_string(&path).ok();
-        let _ = std::fs::remove_file(&path);
+        let c = std::fs::read_to_string(self.paths.state_dir.join("calls").join(name)).ok();
         c.map(|c| c.trim().to_string())
+    }
+
+    fn call_used(&self, name: &str) {
+        let _ = std::fs::remove_file(self.paths.state_dir.join("calls").join(name));
     }
 
     pub async fn pause(self: &Arc<Self>, name: &str, force: bool, accept_leftovers: bool, why: &str) -> Answer {
@@ -1099,24 +1254,36 @@ impl Authority {
                 if !o.ok() {
                     return Err(Fail::stop(format!("stopping the node: {}", o.why())));
                 }
-                // The post-quantum key the node made on the box comes off too, sealed here; the classical one is kept
-                // sealed since the machine was made.
-                let o = tr
-                    .run(&to, &boxes::take_pq_key(&token_rel), b"", Duration::from_secs(300))
-                    .await
-                    .map_err(Fail::again)?;
+                // The post-quantum key the node made on the box is sealed here before it's wiped (the classical one
+                // is kept sealed since the machine was made). Read and wiped in steps of their own, so a retry never
+                // finds it wiped and unsealed.
+                let o = tr.run(&to, boxes::READ_PQ_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
                 if !o.ok() {
-                    return Err(Fail::stop(format!("taking the node's keys off: {}", o.why())));
+                    return Err(Fail::stop(format!("reading the node's post-quantum key: {}", o.why())));
                 }
                 let pq = o.stdout.lines().next().unwrap_or("").trim().to_string();
-                if !pq.is_empty() {
+                if pq.is_empty() {
+                    // None on the box: an older copy here mustn't be put back at the resume.
+                    let _ = std::fs::remove_file(self.sealed_path(&m.id, "pq"));
+                } else {
                     use base64::Engine as _;
                     let text = base64::engine::general_purpose::STANDARD
                         .decode(&pq)
                         .map_err(|_| Fail::stop("the post-quantum key came back unreadable"))?;
                     self.seal_to_disk(&m.id, "pq", &String::from_utf8_lossy(&text)).map_err(Fail::stop)?;
                 }
-                Ok(next_step("suspend", "node stopped, keys and token off the box, disk trimmed"))
+                Ok(next_step("wipe", "node stopped, its keys kept here"))
+            }
+            "wipe" => {
+                let to = self.addr(m, p)?;
+                let o = tr
+                    .run(&to, &boxes::wipe_keys(&token_rel), b"", Duration::from_secs(300))
+                    .await
+                    .map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("wiping the node's keys and token: {}", o.why())));
+                }
+                Ok(next_step("suspend", "keys and token off the box, disk trimmed"))
             }
             "suspend" => {
                 self.node.suspend(&m.name).await.map_err(|e| Fail::again(format!("suspending its node: {e}")))?;
@@ -1215,7 +1382,8 @@ impl Authority {
         let prov = self.world.provider(account)?;
         let info = prov.server_type(&m.server_type).await.map_err(|e| e.message)?;
         let hourly = info.hourly.get(&m.location).copied().unwrap_or(0.0) + if p.ipv4 { info.ipv4_hourly } else { 0.0 };
-        self.check_spend(&s, &m.account, hourly, lifetime).await?;
+        let admit = self.admit.lock().await;
+        self.check_spend(&s, hourly, lifetime).await?;
         let Some(claim) = self.claim(name) else { return Err(format!("{name} is busy")) };
         let calls = self.paths.state_dir.join("calls");
         std::fs::create_dir_all(&calls).map_err(|e| e.to_string())?;
@@ -1229,6 +1397,7 @@ impl Authority {
                 m.step = "server".into();
                 m.started_at = now;
                 m.lifetime_ends_at = now + lifetime;
+                m.planned_hourly = Some(hourly);
                 m.told.clear();
                 if caller.is_some() {
                     m.requested_by = caller;
@@ -1237,6 +1406,7 @@ impl Authority {
             })
             .await
             .ok_or("the record vanished")?;
+        drop(admit);
         self.publish("machine.resumed", &m, format!("{name} is resuming"), json!({})).await;
         let a = self.clone();
         tokio::spawn(async move { a.drive(claim).await });
@@ -1247,6 +1417,9 @@ impl Authority {
         let by = settings::parse_duration(by)?;
         let s = self.settings()?;
         let m = self.get(name).await.ok_or_else(|| format!("no machine called {name}"))?;
+        if m.state != State::Ready || self.is_busy(name) {
+            return Err(format!("{name} is {}: only a running machine is extended", m.state.word()));
+        }
         let p = s.profiles.get(&m.profile).ok_or("its profile is gone")?;
         let most = m.started_at + p.max_lifetime;
         let want = m.lifetime_ends_at.max(Timestamp::now()) + by;
@@ -1257,6 +1430,9 @@ impl Authority {
                 settings::words(p.max_lifetime)
             ));
         }
+        // The added hours count against the month's limit like a new machine's.
+        let admit = self.admit.lock().await;
+        self.check_spend(&s, m.hourly(), until.duration_since(m.lifetime_ends_at.max(Timestamp::now()))).await?;
         let m = self
             .update(name, |m| {
                 m.lifetime_ends_at = until;
@@ -1265,6 +1441,7 @@ impl Authority {
             })
             .await
             .ok_or("the record vanished")?;
+        drop(admit);
         Ok(json!({"name": name, "lifetimeEndsAt": m.lifetime_ends_at, "capped": want > most}))
     }
 
@@ -1298,11 +1475,32 @@ impl Authority {
         m: &Machine,
         prov: &dyn Provider,
     ) -> Result<Box<dyn FnOnce(&mut Machine) + Send>, Fail> {
-        if let Some(id) = &m.server_id {
+        // Everything carrying its machine label, recorded or not: a server made just before a failure or a crash may
+        // never have reached the record.
+        let s = self.settings().map_err(Fail::again)?;
+        let labels = provider::machine_labels(&self.fleet_name(&s), &m.id, &m.profile);
+        let mut servers: Vec<String> = prov.servers(&labels).await?.into_iter().map(|sv| sv.id).collect();
+        servers.extend(m.server_id.clone());
+        servers.sort();
+        servers.dedup();
+        for id in &servers {
             prov.delete(id).await?;
         }
+        if !servers.is_empty() || m.runs.last().is_some_and(|r| r.to.is_none()) {
+            // No server, no cost: the run ends now, even if a later step fails.
+            self.update(&m.name, |m| {
+                m.end_run(Timestamp::now());
+                m.server_id = None;
+                m.address = None;
+            })
+            .await;
+        }
         if m.step != "keep" {
-            for img in m.image_id.iter().chain(m.pending_image.iter()) {
+            let mut images: Vec<String> = prov.images(&labels).await?.into_iter().map(|i| i.id).collect();
+            images.extend(m.image_id.iter().chain(m.pending_image.iter()).cloned());
+            images.sort();
+            images.dedup();
+            for img in &images {
                 prov.delete_image(img).await?;
             }
         }
@@ -1363,7 +1561,7 @@ impl Authority {
         let now = Timestamp::now();
         let mut months = vec![];
         for a in s.accounts.keys() {
-            let (spent, projected) = self.spend(a, now).await;
+            let (spent, projected) = self.spend(Some(a), now).await;
             months.push(json!({"account": a, "spent": store::cents(spent), "projected": store::cents(projected)}));
         }
         let h = self.health.lock().await;
@@ -1447,6 +1645,13 @@ impl Authority {
     async fn lifetimes(self: &Arc<Self>, s: &Settings, now: Timestamp) {
         let all: Vec<Machine> = self.machines.lock().await.values().cloned().collect();
         for m in all.iter().filter(|m| m.state == State::Ready && !self.is_busy(&m.name)) {
+            // Past its max_lifetime (a lifetime pause kept refusing over leftover secrets): paused regardless.
+            if let Some(p) = s.profiles.get(&m.profile)
+                && now >= m.started_at + p.max_lifetime
+            {
+                let _ = self.pause(&m.name, true, true, "its max_lifetime ended").await;
+                continue;
+            }
             if now >= m.lifetime_ends_at {
                 // Once an hour at most: a pause refused for leftover secrets leaves it running, and its caller told.
                 if m.told.get("lifetime-pause").is_none_or(|t| now.duration_since(*t) >= SignedDuration::from_hours(1))
@@ -1498,6 +1703,13 @@ impl Authority {
                 .await;
             }
         }
+        // Failed machines, put right once their grace period is over (or their lifetime has ended).
+        for m in all.iter().filter(|m| m.state == State::Failed && !self.is_busy(&m.name)) {
+            let failed = m.failed_at.unwrap_or(m.started_at);
+            if now.duration_since(failed) >= FAILED_GRACE || now >= m.lifetime_ends_at {
+                self.recover(m, "it failed and nobody put it right").await;
+            }
+        }
         // Paused machines whose snapshots have been kept as long as the profile allows.
         for m in all.iter().filter(|m| m.state == State::Paused && !self.is_busy(&m.name)) {
             if let (Some(p), Some(at)) = (s.profiles.get(&m.profile), m.paused_at)
@@ -1511,37 +1723,40 @@ impl Authority {
 
     /// The month's limit reached: `pause` pauses every running machine; both modes refuse new ones (in `create`).
     async fn limit(self: &Arc<Self>, s: &Settings, now: Timestamp) {
-        for account in s.accounts.keys() {
-            let (spent, _) = self.spend(account, now).await;
-            if spent < s.limits.month.limit {
-                continue;
+        // One limit for every account together.
+        let (spent, _) = self.spend(None, now).await;
+        if spent < s.limits.month.limit {
+            return;
+        }
+        let running: Vec<Machine> = self
+            .machines
+            .lock()
+            .await
+            .values()
+            .filter(|m| m.state == State::Ready || (m.state == State::Failed && m.has_server()))
+            .cloned()
+            .collect();
+        for m in running {
+            if !m.told.contains_key("limit") {
+                self.publish(
+                    "machine.limit",
+                    &m,
+                    format!(
+                        "this month's machines reached their limit ({:.2} {})",
+                        s.limits.month.limit, s.limits.month.currency
+                    ),
+                    json!({"spent": store::cents(spent)}),
+                )
+                .await;
+                self.update(&m.name, |m| {
+                    m.told.insert("limit".into(), now);
+                })
+                .await;
             }
-            let running: Vec<Machine> = self
-                .machines
-                .lock()
-                .await
-                .values()
-                .filter(|m| &m.account == account && m.state == State::Ready)
-                .cloned()
-                .collect();
-            for m in running {
-                if !m.told.contains_key("limit") {
-                    self.publish(
-                        "machine.limit",
-                        &m,
-                        format!(
-                            "this month's machines reached their limit ({:.2} {})",
-                            s.limits.month.limit, s.limits.month.currency
-                        ),
-                        json!({"spent": store::cents(spent)}),
-                    )
-                    .await;
-                    self.update(&m.name, |m| {
-                        m.told.insert("limit".into(), now);
-                    })
-                    .await;
-                }
-                if s.limits.month.at_limit == AtLimit::Pause && !self.is_busy(&m.name) {
+            if s.limits.month.at_limit == AtLimit::Pause && !self.is_busy(&m.name) {
+                if m.state == State::Failed {
+                    self.recover(&m, "the month's limit was reached").await;
+                } else {
                     let _ = self.pause(&m.name, true, true, "the month's limit was reached").await;
                 }
             }
@@ -1597,8 +1812,13 @@ impl Authority {
                             .await;
                         }
                     }
-                    Some(m) if m.server_id.is_none() && !self.is_busy(&m.name) => {
-                        // Made just before a crash: the record says so by its ID.
+                    Some(m)
+                        if m.server_id.is_none()
+                            && matches!(m.state, State::Creating | State::Resuming | State::Failed)
+                            && !self.is_busy(&m.name) =>
+                    {
+                        // Made just before a crash or a failure: the record says so by its ID. Never into a paused
+                        // record, where no lifetime or run would follow it.
                         let id = sv.id.clone();
                         self.update(&m.name, |m| {
                             m.server_id = Some(id.clone());
@@ -1619,12 +1839,17 @@ impl Authority {
             for m in records.iter().filter(|m| m.state == State::Ready && !self.is_busy(&m.name)) {
                 if let Some(id) = &m.server_id
                     && !servers.iter().any(|sv| &sv.id == id)
+                    // Missing from a list filtered by labels isn't gone: someone may have changed its labels.
+                    && matches!(prov.get(id).await, Ok(None))
                 {
                     let id = id.clone();
                     self.update(&m.name, |m| {
-                        m.end_run(Timestamp::now());
+                        let now = Timestamp::now();
+                        m.end_run(now);
                         m.server_id = None;
                         m.state = State::Failed;
+                        m.failed_from = Some(State::Ready);
+                        m.failed_at = Some(now);
                         m.problem = Some(format!("its server {id} is gone (deleted outside Fleetlayer)"));
                     })
                     .await;
@@ -1751,7 +1976,7 @@ impl Authority {
             .collect();
         let (first, next) = store::month(now);
         for a in s.accounts.keys() {
-            let (spent, projected) = self.spend(a, now).await;
+            let (spent, projected) = self.spend(Some(a), now).await;
             readings.push(Reading {
                 kind: "spend.month".into(),
                 key: format!("machines/{a}"),
@@ -1801,6 +2026,12 @@ impl Authority {
             "lastReconcile": h.last_reconcile, "unknown": h.unknown.len(), "leftovers": h.leftovers.len()});
         self.node.status(problem, detail);
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Paused,
+    Destroy { keep: bool },
 }
 
 /// An operation's hold on one machine, given back when it ends.

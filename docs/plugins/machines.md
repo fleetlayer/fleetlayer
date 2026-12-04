@@ -146,6 +146,12 @@ steps: the server, its boot, SSH, Fleetlayer, the node's key, the join, the link
 checks. A step that fails in passing (a rate limit, the provider's hiccup) is tried again; one that fails for good
 leaves the machine `failed`, with its steps in `show` and the caller told.
 
+**A failed machine never keeps billing.** An hour after it failed (or at the end of its lifetime, if that's sooner),
+unless someone destroyed or paused it first, the round puts it right: a failed resume, or a pause whose snapshot
+finished, goes back to paused (its new server deleted, its snapshot kept); anything else is destroyed, keeping any
+snapshot it has. With `at_limit: pause` this happens at once when the month's limit is reached. Destroying deletes
+every server and snapshot carrying the machine's label, recorded or not.
+
 **Pause** refuses while sessions run on the machine (drain it first) and while delivered secrets are left in files
 there, since the snapshot would keep them (`pause-force` overrides either; the policy asks for it unless you own the
 machine). Then it stops the node, takes its keys and token off the box, trims the disk, suspends the node at the
@@ -155,10 +161,13 @@ control plane (its token stops working, its key stays), powers off, snapshots, a
 the call you allowed, runs your setup scripts again, and deletes the old snapshot once the machine is ready. A node you drained before its
 pause stays drained: `fleetlayer node drain build-1 --undo` opens it to sessions again.
 
-**Lifetimes.** A machine pauses itself when its lifetime ends; whoever asked for it hears an hour before. A paused
-machine is destroyed after `paused.destroy_after`, if you set one.
+**Lifetimes.** A machine pauses itself when its lifetime ends; whoever asked for it hears an hour before. If that
+pause is refused (delivered secrets left in files on it), it's tried again each hour, and at its `max_lifetime` it's
+paused regardless, leftover secrets and all. `extend` works only on a running machine, and its extra hours count
+against the month's limit. A paused machine is destroyed after `paused.destroy_after`, if you set one.
 
-**The month's limit.** Both modes refuse new machines and resumes that would pass it; `at_limit: pause` also pauses
+**The month's limit** covers every account together. Both modes refuse new machines, resumes and extensions that
+would pass it, counting machines still being made at their planned price; `at_limit: pause` also pauses
 every running machine once the month's spend reaches it. Spend is worked out from the provider's prices (each started
 hour, plus snapshots by the GB-month) and published as a `spend.month` reading, so the dashboard shows it beside your
 other spending.
@@ -167,7 +176,7 @@ other spending.
 
 - **Events** on the `machines` channel: `machine.created`, `machine.resumed`, `machine.failed`, `machine.destroyed`,
   `machine.orphaned` (its node isn't linked 15 minutes after it was ready: it's paused 30 minutes later),
-  `machine.limit`, `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
+  `machine.limit`, `machine.recovered` (a failed machine paused back or destroyed), `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
   fleet's with no record here: never touched).
 - **Readings**: `machine.status` per machine, `spend.month` per account.
 - **The plugin's status** shows a problem when the provider has failed for 10 minutes, the token is refused, the
@@ -191,8 +200,9 @@ tells the session that runs your machines when one has nothing to do.
 - The provider's token is root on every machine: whoever reads it can rent servers on the account, read any machine's
   disk or delete them all. Keep the provisioner on a Unix user of its own; its status warns when anything else runs
   there.
-- Each machine's node key is kept on the provisioner sealed to the provisioner's own key (`state_dir/keys`), so a paused
-  machine resumes as the same node; destroying it deletes that copy.
+- Each machine's node keys are kept on the provisioner (`state_dir/keys`), so a paused machine resumes as the same
+  node; destroying it deletes them. They're encrypted to a key in the same directory, so what protects them is the
+  provisioner's Unix user and its file permissions, as for the provider's token.
 - Snapshots carry the box's disk. Use `pause: { mode: destroy }` for profiles whose boxes handle secrets you don't want
   kept at the provider.
 - Agents on a machine are the profile's team's agents: they get what your policy gives `machine:machines/build`,

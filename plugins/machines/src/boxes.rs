@@ -37,7 +37,12 @@ write_files:
       KbdInteractiveAuthentication no
       AllowUsers {admin}
       AllowAgentForwarding no
-      AllowTcpForwarding remote
+      AllowTcpForwarding no
+  - path: /etc/cloud/cloud.cfg.d/99-fleetlayer.cfg
+    content: |
+      # A server made from this box's snapshot keeps its host key: the provisioner has it pinned.
+      ssh_deletekeys: false
+      ssh_genkeytypes: []
   - path: /etc/systemd/journald.conf.d/10-fleetlayer.conf
     content: |
       [Journal]
@@ -61,17 +66,33 @@ fi
 echo booted
 "#;
 
-/// Replace the SSH host key with one the box makes itself, and print its public half: the key that sat in the
-/// provider's copy of the user data stops mattering. sshd reloads after the key is read.
+/// Make the box's own SSH host key beside the one from the user data, and print its public half: the key that sat in
+/// the provider's copy of the user data stops mattering once [`SWAP_HOST_KEY`] puts this one in its place. Run again,
+/// it prints the same key, so a retry after a dropped connection pins the same thing. Also keeps cloud-init from
+/// making new host keys on a server made from this box's snapshot.
 pub const NEW_HOST_KEY: &str = r#"
 if [ -n "$FL_ROOT" ]; then
-  $FL_ROOT rm -f /etc/ssh/ssh_host_*
-  $FL_ROOT ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
-  cat /etc/ssh/ssh_host_ed25519_key.pub
-  ($FL_ROOT systemctl reload ssh || $FL_ROOT systemctl reload sshd) >/dev/null 2>&1 &
+  $FL_ROOT mkdir -p /etc/cloud/cloud.cfg.d
+  printf 'ssh_deletekeys: false\nssh_genkeytypes: []\n' | $FL_ROOT tee /etc/cloud/cloud.cfg.d/99-fleetlayer.cfg >/dev/null
+  if ! $FL_ROOT test -f /etc/ssh/fleetlayer_new_host_key; then
+    $FL_ROOT ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/fleetlayer_new_host_key
+  fi
+  $FL_ROOT cat /etc/ssh/fleetlayer_new_host_key.pub
 else
   echo "local"
 fi
+"#;
+
+/// Put the key [`NEW_HOST_KEY`] made in place of every host key, and reload sshd. The provisioner pins both keys
+/// before this runs, so it may be run again after a dropped connection.
+pub const SWAP_HOST_KEY: &str = r#"
+if [ -n "$FL_ROOT" ] && $FL_ROOT test -f /etc/ssh/fleetlayer_new_host_key; then
+  $FL_ROOT find /etc/ssh -maxdepth 1 -name 'ssh_host_*' -delete
+  $FL_ROOT mv /etc/ssh/fleetlayer_new_host_key /etc/ssh/ssh_host_ed25519_key
+  $FL_ROOT mv /etc/ssh/fleetlayer_new_host_key.pub /etc/ssh/ssh_host_ed25519_key.pub
+  ($FL_ROOT systemctl reload ssh || $FL_ROOT systemctl reload sshd) >/dev/null 2>&1 &
+fi
+echo swapped
 "#;
 
 /// Install Fleetlayer from a release tarball on standard input, as the agent user, the way install.sh lays it out
@@ -147,15 +168,22 @@ for d in /tmp /var/tmp; do [ -d "$d" ] && dirs="$dirs $d"; done
 $FL_AS "$FL_HOME/.local/bin/fleetlayer" secrets scrub --check $dirs
 "#;
 
-/// Take the node's keys off the box before its snapshot: print its post-quantum key (base64; an empty line when it
-/// has none), then wipe both keys and the node's token, and trim the disk so deleted blocks aren't in the snapshot.
-/// The classical key needs no copy: the provisioner has kept it sealed since the machine was made.
-pub fn take_pq_key(token_rel: &str) -> String {
+/// Print the node's post-quantum key (base64; an empty line when it has none), leaving it in place: the provisioner
+/// seals it before [`wipe_keys`] removes it, so a retry finds it still there.
+pub const READ_PQ_KEY: &str = r#"
+$FL_AS bash -c 'f="$HOME/.config/fleetlayer/node-pq-key"; if [ -f "$f" ]; then base64 -w0 "$f"; fi; echo'
+"#;
+
+/// Wipe the node's keys and token from the box before its snapshot, and trim the disk so deleted blocks aren't in it.
+/// The provisioner keeps the classical key sealed since the machine was made, and the post-quantum one from
+/// [`READ_PQ_KEY`].
+pub fn wipe_keys(token_rel: &str) -> String {
     let token_rel = token_rel.trim_start_matches("~/").replace('\'', "");
     format!(
         r#"
-$FL_AS bash -c 'set -eu; d="$HOME/.config/fleetlayer"; if [ -f "$d/node-pq-key" ]; then base64 -w0 "$d/node-pq-key"; fi; echo; for f in "$d/node-key" "$d/node-pq-key" "$HOME/{token_rel}"; do [ -f "$f" ] && (shred -u "$f" 2>/dev/null || rm -f "$f"); done; true'
+$FL_AS bash -c 'set -eu; d="$HOME/.config/fleetlayer"; for f in "$d/node-key" "$d/node-pq-key" "$HOME/{token_rel}"; do [ -f "$f" ] && (shred -u "$f" 2>/dev/null || rm -f "$f"); done; true'
 if [ -n "$FL_ROOT" ]; then $FL_ROOT fstrim -a >/dev/null 2>&1 || true; sync; fi
+echo wiped
 "#
     )
 }
@@ -181,26 +209,17 @@ pub fn node_yaml(template: &str, name: &str) -> Result<(String, String, String),
     Ok((out, url, token))
 }
 
-/// Make an ed25519 SSH key pair with ssh-keygen: (private, public).
+/// Make an ed25519 SSH key pair with ssh-keygen: (private, public). In a fresh private directory of its own.
 pub async fn ssh_keypair(comment: &str) -> anyhow::Result<(String, String)> {
-    let dir = std::env::temp_dir().join(format!(
-        "fl-machines-{}-{}",
-        std::process::id(),
-        jiff::Timestamp::now().as_nanosecond()
-    ));
-    std::fs::create_dir_all(&dir)?;
-    let key = dir.join("k");
+    let dir = tempfile::Builder::new().prefix("fl-machines-").tempdir()?;
+    let key = dir.path().join("k");
     let out = tokio::process::Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
         .arg(&key)
         .output()
         .await?;
-    let result = (|| {
-        anyhow::ensure!(out.status.success(), "ssh-keygen failed: {}", String::from_utf8_lossy(&out.stderr));
-        Ok((std::fs::read_to_string(&key)?, std::fs::read_to_string(key.with_extension("pub"))?.trim().to_string()))
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+    anyhow::ensure!(out.status.success(), "ssh-keygen failed: {}", String::from_utf8_lossy(&out.stderr));
+    Ok((std::fs::read_to_string(&key)?, std::fs::read_to_string(key.with_extension("pub"))?.trim().to_string()))
 }
 
 #[cfg(test)]
@@ -221,6 +240,8 @@ mod tests {
         assert!(v["users"][1].get("sudo").is_none(), "the agents' user has no sudo");
         assert!(v["ssh_keys"]["ed25519_private"].as_str().unwrap().contains("abc\n"));
         assert!(c.contains("AllowUsers fl-admin") && c.contains("PermitRootLogin no"));
+        assert!(c.contains("AllowTcpForwarding no"));
+        assert!(c.contains("ssh_deletekeys: false"), "a resumed server keeps its host key");
         assert!(!c.contains("flj_") && !c.contains("AGE-SECRET-KEY"));
         assert!(c.starts_with("#cloud-config\n"));
     }
@@ -241,6 +262,6 @@ mod tests {
     #[test]
     fn paths_in_scripts_cant_break_out_of_their_quotes() {
         assert!(!write_file("~/a'b").contains("a'b"));
-        assert!(!take_pq_key("~/x'y").contains("x'y"));
+        assert!(!wipe_keys("~/x'y").contains("x'y"));
     }
 }

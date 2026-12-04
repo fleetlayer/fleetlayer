@@ -61,7 +61,8 @@ impl Hetzner {
         self.call(reqwest::Method::GET, path, None).await
     }
 
-    /// Every page of a list (`key` is the list's field), up to 20 pages of 50.
+    /// Every page of a list (`key` is the list's field), up to 20 pages of 50. A longer list is an error, never a
+    /// partial answer: the reconcile reads a server missing from the list as gone.
     async fn list(&self, path: &str, key: &str) -> Result<Vec<Value>> {
         let mut out = vec![];
         let sep = if path.contains('?') { '&' } else { '?' };
@@ -69,10 +70,10 @@ impl Hetzner {
             let v = self.get_json(&format!("{path}{sep}per_page=50&page={page}")).await?;
             out.extend(v[key].as_array().cloned().unwrap_or_default());
             if v["meta"]["pagination"]["next_page"].is_null() {
-                break;
+                return Ok(out);
             }
         }
-        Ok(out)
+        Err(ProviderError::new(ErrorKind::Other, format!("more than 1000 {key} in the project: too many to list")))
     }
 }
 
@@ -323,8 +324,20 @@ impl Provider for Hetzner {
             return Ok(id_of(k));
         }
         let body = json!({"name": name, "public_key": public_key, "labels": labels});
-        let v = self.call(reqwest::Method::POST, "/ssh_keys", Some(body)).await?;
-        Ok(id_of(&v["ssh_key"]))
+        match self.call(reqwest::Method::POST, "/ssh_keys", Some(body)).await {
+            Ok(v) => Ok(id_of(&v["ssh_key"])),
+            // The same key is in the project already, added by hand without our labels: use it as it is.
+            Err(e) => {
+                let all = self.list("/ssh_keys", "ssh_keys").await?;
+                all.iter()
+                    .find(|k| {
+                        k["public_key"].as_str().map(|p| p.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+                            == Some(want.clone())
+                    })
+                    .map(id_of)
+                    .ok_or(e)
+            }
+        }
     }
 
     async fn ensure_firewall(&self, name: &str, labels: &Labels) -> Result<String> {

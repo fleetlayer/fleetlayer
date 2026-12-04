@@ -344,3 +344,123 @@ fn a_token_file_others_can_read_is_refused() {
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(engine::read_token(&f).unwrap(), "abc123");
 }
+
+/// A setup script that fails while `fail` exists beside it.
+fn flaky_setup(dir: &Path) -> (String, PathBuf) {
+    let script = dir.join("setup.sh");
+    let fail = dir.join("fail");
+    std::fs::write(&script, format!("#!/bin/sh\nif [ -e '{}' ]; then echo broken >&2; exit 3; fi\n", fail.display()))
+        .unwrap();
+    (format!("    setup: [{}]\n", script.display()), fail)
+}
+
+/// Wait until a machine is in `state` (failed included), never panicking on failed.
+async fn until_state(a: &Arc<Authority>, name: &str, state: &str) -> Value {
+    for _ in 0..600 {
+        if let Ok(v) = a.show(name).await
+            && v["state"] == state
+            && v["busy"] == false
+        {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{name} never became {state}: {:#?}", a.show(name).await)
+}
+
+#[tokio::test]
+async fn a_failed_create_is_destroyed_once_its_time_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (extra, fail) = flaky_setup(dir.path());
+    std::fs::write(&fail, "").unwrap();
+    let t = setup(&extra, 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", Some("1s")).await.unwrap();
+    let v = until_state(&t.a, "build-1", "failed").await;
+    assert!(v["problem"].as_str().unwrap().contains("setup"), "{v:#}");
+    assert_eq!(t.servers().len(), 1, "a failed machine still has its server");
+    // Once its lifetime is over, the round destroys it, server and node.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    t.a.round().await;
+    until(&t.a, "build-1", "destroyed").await;
+    assert!(t.servers().is_empty());
+    assert_eq!(*t.node.removed.lock().unwrap(), ["build-1"]);
+}
+
+#[tokio::test]
+async fn a_failed_resume_goes_back_to_paused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (extra, fail) = flaky_setup(dir.path());
+    let t = setup(&extra, 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    std::fs::write(&fail, "").unwrap();
+    t.a.resume("build-1", Some("ci@agents"), Some("gc2"), "again", Some("1s")).await.unwrap();
+    until_state(&t.a, "build-1", "failed").await;
+    assert_eq!(t.servers().len(), 1);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    t.a.round().await;
+    let v = until_state(&t.a, "build-1", "paused").await;
+    assert!(v["problem"].as_str().unwrap().contains("setup"), "{v:#}");
+    assert!(t.servers().is_empty(), "the resumed server is gone");
+    assert_eq!(t.images().len(), 1, "its snapshot is kept");
+    assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.recovered"));
+    // And it resumes once the problem is fixed.
+    std::fs::remove_file(&fail).unwrap();
+    t.a.resume("build-1", Some("ci@agents"), Some("gc3"), "again", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+}
+
+#[tokio::test]
+async fn destroy_finds_servers_by_label_and_gone_is_checked() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    let v = until(&t.a, "build-1", "ready").await;
+    let id = v["id"].as_str().unwrap().to_string();
+
+    // Its server's labels changed by hand: missing from the labelled list, but not gone.
+    let server = t.servers()[0].clone();
+    let meta_path = server.join("meta.json");
+    let mut meta: Value = serde_json::from_str(&read(meta_path.clone())).unwrap();
+    let labels = meta["labels"].clone();
+    meta["labels"] = json!({});
+    std::fs::write(&meta_path, meta.to_string()).unwrap();
+    let s = t.a.settings().unwrap();
+    t.a.reconcile(&s).await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+    meta["labels"] = labels;
+    std::fs::write(&meta_path, meta.to_string()).unwrap();
+
+    // A second server with its label that the record never heard of goes with it.
+    let p = crate::local::LocalProvider::new(t.root());
+    let spec = crate::provider::ServerSpec {
+        name: "build-1".into(),
+        server_type: "small".into(),
+        location: "here".into(),
+        image: "debian-13".into(),
+        labels: crate::provider::machine_labels("prov", &id, "build"),
+        user_data: None,
+        ssh_key: None,
+        firewall: None,
+        ipv4: true,
+        ipv6: false,
+    };
+    p.create(&spec).await.unwrap();
+    assert_eq!(t.servers().len(), 2);
+    t.a.destroy("build-1", false, false).await.unwrap();
+    until(&t.a, "build-1", "destroyed").await;
+    assert!(t.servers().is_empty());
+}
+
+#[tokio::test]
+async fn a_machine_being_made_counts_against_the_month() {
+    // One machine's 12 hours (0.12) fit under 0.20; a second one, asked at once, doesn't.
+    let t = setup("", 0.20);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    let e = t.a.create("build", Some("ci@agents"), Some("gc2"), "x", None).await.unwrap_err();
+    assert!(e.contains("limit"), "{e}");
+    until(&t.a, "build-1", "ready").await;
+    // Extending counts too: 12 more hours would pass the limit.
+    assert!(t.a.extend("build-1", "12h").await.unwrap_err().contains("limit"));
+}

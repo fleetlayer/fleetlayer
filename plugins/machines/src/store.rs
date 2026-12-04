@@ -121,6 +121,16 @@ pub struct Machine {
     /// How long its last snapshot took, for the next one's timeout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot_secs: Option<i64>,
+    /// What it was doing when it failed, and when: a failed machine is put right (paused back or destroyed) after a
+    /// grace period, by what it was doing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_from: Option<State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_at: Option<Timestamp>,
+    /// What a create or resume expects it to cost an hour, counted in the month's spend until its server's run
+    /// starts, so creates a few seconds apart can't each pass the limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_hourly: Option<f64>,
     /// Alerts already sent, by kind, so each is sent once (`lifetime-warning`, `orphaned`, `traffic`).
     #[serde(default)]
     pub told: BTreeMap<String, Timestamp>,

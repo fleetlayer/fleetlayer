@@ -314,7 +314,11 @@ fn start(authority: Arc<Authority>, listener: tokio::net::UnixListener, peer: Pe
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(200)).await;
         while !closed.is_closed() {
-            a.round().await;
+            // In a task of its own, so a panic in one round is logged and the next round still runs.
+            let r = a.clone();
+            if let Err(e) = tokio::spawn(async move { r.round().await }).await {
+                tracing::error!("a round failed: {e}");
+            }
             tokio::time::sleep(engine::ROUND).await;
         }
     });
