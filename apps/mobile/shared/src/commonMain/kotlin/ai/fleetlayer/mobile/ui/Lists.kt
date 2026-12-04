@@ -215,6 +215,7 @@ fun TopTitle(title: String) {
         modifier = Modifier
             .fillMaxWidth()
             .background(colours.background)
+            .tapsToTop()
             .padding(start = Measure.side + 2.7.dp, end = Measure.side, top = Measure.titleTop, bottom = Measure.titleBottom),
         maxLines = 1,
     )

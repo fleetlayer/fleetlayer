@@ -2,6 +2,11 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Scripted
+import ai.fleetlayer.mobile.core.HexColour
+import ai.fleetlayer.mobile.core.MarkColours
+import ai.fleetlayer.mobile.core.StatusMark
+import ai.fleetlayer.mobile.core.ViewSettings
+import ai.fleetlayer.mobile.core.WorkingStyle
 import ai.fleetlayer.mobile.core.body
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -94,6 +99,39 @@ class ShareInTests {
         share.refresh()
         assertEquals(listOf("docs@mac", "new@mac"), share.sessions.map { it.address })
         assertEquals("docs@mac", share.chosen)
+    }
+
+    @Test
+    fun theFilterListsSessionsByNameOrMachineAndChoosesOneItShows() {
+        val share = ShareIn(handoff(), tokens(home, work), { Scripted { 200 to "{}" } }, tiny)
+        share.filter("SITE")
+        assertEquals(listOf("site@vm"), share.listed.map { it.address })
+        assertEquals("site@vm", share.chosen)
+        share.filter("mac")
+        assertEquals(listOf("api@mac"), share.listed.filter { it.address == "api@mac" }.map { it.address })
+        assertEquals(2, share.listed.size)
+        share.filter("")
+        assertEquals(3, share.listed.size)
+    }
+
+    @Test
+    fun aSessionWithoutAWrittenMarkTakesOneFromItsStatus() {
+        assertEquals(StatusMark.NEEDS_YOU, HandoffSession("a@b", "a", "b", "blocked").shownMark)
+        assertEquals(StatusMark.WORKING, HandoffSession("a@b", "a", "b", "working").shownMark)
+        assertEquals(StatusMark.READ, HandoffSession("a@b", "a", "b", "idle").shownMark)
+        assertEquals(StatusMark.UNREAD, HandoffSession("a@b", "a", "b", "idle", StatusMark.UNREAD).shownMark)
+    }
+
+    @Test
+    fun theHandoffCarriesTheMarksAndHowThePersonDrawsThem() {
+        val look = ViewSettings(working = WorkingStyle.DOT, colours = MarkColours(unread = HexColour.parse("#FF8800")), still = true)
+        val written = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle", StatusMark.UNREAD)))), look)
+        val read = Handoff.fromJson(written.toJson())
+        assertEquals(StatusMark.UNREAD, read.fleets.single().sessions.single().mark)
+        assertEquals(WorkingStyle.DOT, read.look?.working)
+        assertEquals(look.colours, read.look?.colours)
+        assertEquals(true, read.look?.still)
+        assertEquals(look.colours, read.with(HandoffFleet(work, emptyList())).look?.colours)
     }
 
     @Test

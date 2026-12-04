@@ -205,8 +205,11 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   is published. How to write one: `site/README.md`.
 - **Share a screenshot straight to a session** (sc-9167): "Fleetlayer" in the share sheet sends up to four
   pictures, with words if you add some, to a session of your fleet; the one you opened last is picked to start with,
-  and the sessions you open show in the share sheet's top row (iOS's suggestions, Android's sharing shortcuts). iPhone
+  and the sessions you open show in the share sheet's top row (iOS's suggestions, Android's sharing shortcuts). Each
+  session carries its status mark, in your colours, and a Filter box narrows the list by name or machine. iPhone
   and Android, in the Kotlin Multiplatform app.
+- **A tap on a screen's title scrolls back to the top** in the new phone app, as a tap on the status bar does in other
+  iPhone apps: on every tab and pushed screen, and in a conversation to the oldest of what's loaded.
 - **Pictures in the new phone app open the way they do in Photos and WhatsApp** (sc-9169): a tap grows the picture from its
   place in the chat to the whole screen, a drag takes it away back into the chat (it springs back if let go early),
   and pinch or double tap zooms; there's no Done button. With Reduce Motion (or Android's animations off) it fades in

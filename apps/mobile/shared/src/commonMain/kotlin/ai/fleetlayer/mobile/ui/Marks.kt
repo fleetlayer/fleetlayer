@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.core.StatusMark
+import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.core.WorkingStyle
 import androidx.compose.animation.core.EaseInOut
 import androidx.compose.animation.core.RepeatMode
@@ -26,15 +27,21 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun MarkView(mark: StatusMark, size: Dp = 10.dp, modifier: Modifier = Modifier) {
     val model = LocalModel.current
-    val colour = Color(model.settings.colour(mark, dark = colours.dark))
+    // The pictures of the app (`-frozen`) catch every dot at the same point.
+    MarkView(mark, model.settings, still = model.settings.still || model.frozen, size, modifier)
+}
+
+/** A mark drawn as `look` has it, with no app around it (the share sheet). */
+@Composable
+fun MarkView(mark: StatusMark, look: ViewSettings, still: Boolean, size: Dp = 10.dp, modifier: Modifier = Modifier) {
+    val colour = Color(look.colour(mark, dark = colours.dark))
     when (mark) {
         StatusMark.NEEDS_YOU, StatusMark.STOPPED -> Canvas(modifier.size(size)) {
             drawRoundRect(colour, cornerRadius = CornerRadius(3.dp.toPx()))
         }
-        StatusMark.WORKING -> when (model.settings.working) {
+        StatusMark.WORKING -> when (look.working) {
             WorkingStyle.DOT -> Dot(colour, size, modifier)
-            // The pictures of the app (`-frozen`) catch every dot at the same point.
-            WorkingStyle.PULSE -> if (model.settings.still || model.frozen) Dot(colour, size, modifier) else Pulse(colour, size, modifier)
+            WorkingStyle.PULSE -> if (still) Dot(colour, size, modifier) else Pulse(colour, size, modifier)
         }
         // Nothing new here: a ring, so the filled dots are the ones that draw the eye.
         StatusMark.READ -> Canvas(modifier.size(size)) {

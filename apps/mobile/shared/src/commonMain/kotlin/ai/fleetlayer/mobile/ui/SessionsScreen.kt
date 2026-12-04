@@ -143,6 +143,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val list = rememberLazyListState()
+    ScrollsToTop(list)
     val lifting = remember { SessionDrag() }
     var origin by remember { mutableStateOf(Offset.Zero) }
 
@@ -296,6 +297,7 @@ private fun Top(
         Modifier
             .fillMaxWidth()
             .background(colours.background)
+            .tapsToTop()
             .statusBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = Measure.titleTop, bottom = Measure.titleBottom),
         verticalAlignment = Alignment.CenterVertically,

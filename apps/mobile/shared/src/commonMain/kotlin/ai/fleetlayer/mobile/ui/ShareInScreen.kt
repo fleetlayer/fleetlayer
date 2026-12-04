@@ -1,7 +1,10 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.HandoffSession
 import ai.fleetlayer.mobile.app.ShareIn
 import ai.fleetlayer.mobile.app.ShareState
+import ai.fleetlayer.mobile.core.StatusMark
+import ai.fleetlayer.mobile.core.ViewSettings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -34,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -88,14 +93,14 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                     }
                 }
                 val failed = state as? ShareState.Failed
-                FormSection(footer = failed?.why, footerColour = colours.red) {
-                    for (session in share.sessions) {
+                FormSection(gap = 16.dp) {
+                    row { place -> FieldRow(place, "Filter", share.filter, share::filter) }
+                }
+                FormSection(gap = 16.dp, footer = failed?.why, footerColour = colours.red) {
+                    for (session in share.listed) {
                         row { place ->
                             FormRow(place, onClick = { if (!sending) share.chosen = session.address }) {
-                                Column(Modifier.weight(1f)) {
-                                    Txt(session.name, Type.body, maxLines = 1)
-                                    Txt(session.node, Type.footnote, colours.secondary, maxLines = 1)
-                                }
+                                ShareRow(session, share.look, Modifier.weight(1f))
                                 if (share.chosen == session.address) {
                                     Spacer(Modifier.width(12.dp))
                                     Symbol(Symbols.checkmark, colours.accent, 17.dp)
@@ -105,6 +110,26 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * A session as the Sessions tab shows it, as far as the share sheet knows it: its mark at the name's baseline, the
+ * name in bold when it's waiting to be read or needs the person, and its machine under it.
+ */
+@Composable
+private fun ShareRow(session: HandoffSession, look: ViewSettings, modifier: Modifier = Modifier) {
+    val mark = session.shownMark
+    val bold = mark == StatusMark.UNREAD || mark == StatusMark.NEEDS_YOU || mark == StatusMark.JUST_FINISHED
+    val nameStyle = Measure.name(false)
+    val markSize = Measure.mark(false)
+    val baseline = with(LocalDensity.current) { (nameStyle.lineHeight.toDp() + nameStyle.fontSize.toDp() * 0.7f) / 2 }
+    Row(modifier.padding(vertical = Measure.rowPadding(false)), horizontalArrangement = Arrangement.spacedBy(Measure.rowGap(false))) {
+        MarkView(mark, look, still = look.still, size = markSize, modifier = Modifier.padding(top = baseline - markSize + 3.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false))) {
+            Txt(session.name, nameStyle.copy(fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1)
+            Txt(session.node, Type.caption, colours.tertiary, maxLines = 1)
         }
     }
 }

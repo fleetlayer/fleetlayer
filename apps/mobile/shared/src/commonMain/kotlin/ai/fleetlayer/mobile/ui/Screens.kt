@@ -42,6 +42,7 @@ fun MachinesScreen() {
         TopTitle("Machines")
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val list = rememberLazyListState()
+            ScrollsToTop(list)
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
                 machines.keys.sortedWith(::compareNames).forEachIndexed { index, machine ->
                     item("machine:$machine") { SectionHeader(machine, top = if (index == 0) 9.dp else 26.7.dp) }
@@ -98,7 +99,7 @@ fun Pushed(
     val inSheet = LocalInSheet.current
     Column(Modifier.fillMaxSize().background(background).then(if (inSheet) Modifier else Modifier.statusBarsPadding())) {
         // The bar's buttons sit a little above its middle, as the system's do under the status bar.
-        Box(Modifier.fillMaxWidth().height(if (inSheet) SHEET_BAR else 54.dp).padding(horizontal = 16.dp).padding(bottom = if (inSheet) 0.dp else 10.dp)) {
+        Box(Modifier.fillMaxWidth().tapsToTop().height(if (inSheet) SHEET_BAR else 54.dp).padding(horizontal = 16.dp).padding(bottom = if (inSheet) 0.dp else 10.dp)) {
             Box(
                 Modifier
                     .align(Alignment.CenterStart)

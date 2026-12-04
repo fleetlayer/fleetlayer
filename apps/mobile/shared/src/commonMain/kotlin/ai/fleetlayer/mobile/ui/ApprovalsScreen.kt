@@ -72,6 +72,7 @@ fun ApprovalsScreen(open: (String) -> Unit) {
         TopTitle("Approvals")
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val list = rememberLazyListState()
+            ScrollsToTop(list)
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
                 itemsIndexed(pending, key = { _, row -> row.id }) { i, row ->
                     CardRow(
@@ -144,6 +145,7 @@ fun ApprovalScreen(id: String, back: () -> Unit) {
     Pushed("", back, background = colours.screen) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val scroll = rememberScrollState()
+            ScrollsToTop(scroll)
             Column(Modifier.fillMaxSize().headerFade(colours.screen) { scroll.value.toFloat() }.verticalScroll(scroll).padding(bottom = 140.dp + LocalBottomClearance.current)) {
                 if (shown != null) {
                     approvals.enrolment?.fleet?.let { fleet ->

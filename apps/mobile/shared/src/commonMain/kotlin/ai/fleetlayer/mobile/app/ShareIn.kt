@@ -1,12 +1,19 @@
 package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.SendOutcome
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.StatusMark
+import ai.fleetlayer.mobile.core.ViewSettings
+import ai.fleetlayer.mobile.core.find
+import ai.fleetlayer.mobile.core.fold
+import ai.fleetlayer.mobile.core.lenient
+import ai.fleetlayer.mobile.core.statusMark
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.asObject
 import ai.fleetlayer.mobile.core.asString
@@ -18,24 +25,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.time.Clock
+import kotlin.time.Instant
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * What the share sheet needs from the app, kept where both can read it (an App Group's folder on iOS): each fleet the
  * phone is signed in to, its sessions as last heard, and the one opened last. The app writes it ([Handoff.keep]); the
  * share sheet reads it to show the list at once, before the fleet answers.
  */
-data class Handoff(val fleets: List<HandoffFleet> = emptyList()) {
-    fun toJson(): JsonElement = jsonObjectOf("fleets" to JsonArray(fleets.map { it.toJson() }))
+data class Handoff(
+    val fleets: List<HandoffFleet> = emptyList(),
+    /** How the person has the status marks drawn (their colours, pulse or dot), so the share sheet's look like the app's. */
+    val look: ViewSettings? = null,
+) {
+    fun toJson(): JsonElement = jsonObjectOf(
+        "fleets" to JsonArray(fleets.map { it.toJson() }),
+        "look" to look?.let { jsonObjectOf("working" to JsonPrimitive(it.working.raw), "colours" to it.colours.toJson(), "still" to JsonPrimitive(it.still)) },
+    )
 
     /** This one with a fleet's entry replaced (or added), the others kept as they were. */
     fun with(fleet: HandoffFleet): Handoff =
-        Handoff(fleets.filter { it.account.id != fleet.account.id || it.account.address != fleet.account.address } + fleet)
+        copy(fleets = fleets.filter { it.account.id != fleet.account.id || it.account.address != fleet.account.address } + fleet)
 
     /** Only the fleets still signed in to. */
-    fun keeping(accounts: List<Account>): Handoff = Handoff(fleets.filter { f -> accounts.any { it.id == f.account.id && it.address == f.account.address } })
+    fun keeping(accounts: List<Account>): Handoff = copy(fleets = fleets.filter { f -> accounts.any { it.id == f.account.id && it.address == f.account.address } })
 
     companion object {
         const val FILE = "share.json"
@@ -44,8 +60,14 @@ data class Handoff(val fleets: List<HandoffFleet> = emptyList()) {
             runCatching { fromJson(Json.parseToJsonElement(bytes.decodeToString())) }.getOrNull()
         } ?: Handoff()
 
-        fun fromJson(json: JsonElement): Handoff =
-            Handoff(json.asObject().optional("fleets") { (it as JsonArray).mapNotNull { f -> runCatching { HandoffFleet.fromJson(f) }.getOrNull() } } ?: emptyList())
+        fun fromJson(json: JsonElement): Handoff {
+            val o = json.asObject()
+            return Handoff(
+                fleets = o.optional("fleets") { (it as JsonArray).mapNotNull { f -> runCatching { HandoffFleet.fromJson(f) }.getOrNull() } } ?: emptyList(),
+                // Read as settings: the fields it doesn't carry keep their defaults.
+                look = lenient { o.optional("look") { ViewSettings.fromJson(it) } },
+            )
+        }
 
         /** Writes `handoff` to `folder`, nothing when it's what's there already. */
         fun keep(folder: Folder, handoff: Handoff) {
@@ -83,11 +105,29 @@ data class HandoffFleet(val account: Account, val sessions: List<HandoffSession>
 }
 
 /** A session as the share sheet lists it: where messages go, its name and machine, and whether it needs the person. */
-data class HandoffSession(val address: String, val name: String, val node: String, val status: String? = null) {
-    fun toJson(): JsonElement = jsonObjectOf("address" to address.json, "name" to name.json, "node" to node.json, "status" to status.json)
+data class HandoffSession(
+    val address: String,
+    val name: String,
+    val node: String,
+    val status: String? = null,
+    /** Its mark in the app's list (unread, read, muted…), as it was when written. */
+    val mark: StatusMark? = null,
+) {
+    fun toJson(): JsonElement =
+        jsonObjectOf("address" to address.json, "name" to name.json, "node" to node.json, "status" to status.json, "mark" to mark?.raw.json)
+
+    /** The mark to draw: the one written, or what the status alone says. */
+    val shownMark: StatusMark
+        get() = mark ?: when (status) {
+            Status.BLOCKED.raw -> StatusMark.NEEDS_YOU
+            Status.WORKING.raw -> StatusMark.WORKING
+            else -> StatusMark.READ
+        }
 
     companion object {
-        fun of(session: Session) = HandoffSession(session.address, session.name, session.node, session.status.raw)
+        /** Without "just finished": it would be out of date by the time the share sheet shows it. */
+        fun of(session: Session, now: Instant = DisplayClock.now) =
+            HandoffSession(session.address, session.name, session.node, session.status.raw, statusMark(session, now, justFinished = null))
 
         fun fromJson(json: JsonElement): HandoffSession {
             val o = json.asObject()
@@ -96,6 +136,7 @@ data class HandoffSession(val address: String, val name: String, val node: Strin
                 name = o.required("name") { it.asString() },
                 node = o.required("node") { it.asString() },
                 status = o.optional("status") { it.asString() },
+                mark = o.optional("mark") { m -> StatusMark.entries.firstOrNull { it.raw == m.asString() } },
             )
         }
     }
@@ -125,6 +166,29 @@ class ShareIn(
     var sessions: List<HandoffSession> by mutableStateOf(order(fleet?.sessions ?: emptyList(), fleet?.last))
         private set
 
+    /** How the marks are drawn: as the person has them in the app. */
+    val look: ViewSettings = handoff.look ?: ViewSettings()
+
+    /** The words in the Filter box: only sessions whose name or machine has them are listed. */
+    var filter: String by mutableStateOf("")
+        private set
+
+    /** The [sessions] the filter lets through. */
+    val listed: List<HandoffSession>
+        get() {
+            val wanted = filter.trim()
+            if (wanted.isEmpty()) return sessions
+            val term = fold(wanted).text
+            return sessions.filter { fold(it.name).find(term) != null || fold(it.node).find(term) != null }
+        }
+
+    /** Filters the list; when the chosen session is filtered out, the first one left is chosen, so Send sends to one shown. */
+    fun filter(words: String) {
+        filter = words
+        val left = listed
+        if (left.isNotEmpty() && left.none { it.address == chosen }) chosen = left.first().address
+    }
+
     var chosen: String? by mutableStateOf(suggested ?: fleet?.last?.takeIf { last -> sessions.any { it.address == last } } ?: sessions.firstOrNull()?.address)
 
     var state: ShareState by mutableStateOf(ShareState.Ready)
@@ -149,7 +213,8 @@ class ShareIn(
         if (fleet != shown) return
         val running = answer.sessions.filter { it.running }
         live = running.associateBy { it.address }
-        sessions = order(running.map(HandoffSession::of), shown.last)
+        val now = DisplayClock.now
+        sessions = order(running.map { HandoffSession.of(it, now) }, shown.last)
         if (chosen == null || sessions.none { it.address == chosen }) chosen = sessions.firstOrNull()?.address
     }
 

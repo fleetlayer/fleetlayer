@@ -219,8 +219,8 @@ private fun Tabs(model: AppModel, start: Start) {
                                 if (route is Route.Conversation) SessionScreen(route.session, back = { sessions.pop() })
                             },
                         )
-                        Tab.MACHINES -> MachinesScreen()
-                        Tab.USAGE -> UsageScreen()
+                        Tab.MACHINES -> TopTapScope { MachinesScreen() }
+                        Tab.USAGE -> TopTapScope { UsageScreen() }
                         Tab.APPROVALS -> NavigationStack(
                             approvals,
                             root = { ApprovalsScreen(open = { approvals.push(Route.Approval(it)) }) },

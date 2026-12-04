@@ -247,15 +247,17 @@ class AppModel(
     /** Tells the share sheet the shown fleet's sessions, a moment after they stop changing. */
     private fun handOff(at: Duration = 2.seconds) {
         val account = current ?: return
-        val sessions = fleet.sessions.filter { it.running }.map(HandoffSession::of)
+        val now = DisplayClock.now
+        val sessions = fleet.sessions.filter { it.running }.map { HandoffSession.of(it, now) }
         val last = lastOpened
+        val look = settings
         handingOff?.cancel()
         handingOff = scope.launch {
             delay(at)
             withContext(Dispatchers.IO) {
                 keepHandoff {
                     val before = fleets.firstOrNull { it.account.id == account.id && it.account.address == account.address }
-                    with(HandoffFleet(account, sessions, last ?: before?.last)).keeping(accounts)
+                    with(HandoffFleet(account, sessions, last ?: before?.last)).keeping(accounts).copy(look = look)
                 }
             }
         }

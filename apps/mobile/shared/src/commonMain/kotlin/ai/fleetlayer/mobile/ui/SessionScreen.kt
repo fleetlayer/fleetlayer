@@ -128,6 +128,7 @@ private fun Conversation(session: Session, back: () -> Unit) {
                 val conversation = chats.conversation(session, agent)
                 val entries = chats.entries(session, agent)
                 val state = rememberLazyListState()
+                ScrollsToOldest(state)
                 val follow = rememberFollowing(state, entries, jump, reveal, still = model.settings.still)
                 val lit = rememberGlow(reveal)
                 ChatList(entries, state, top, lit, Modifier.fillMaxSize()) { entry ->
@@ -314,7 +315,7 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
             .fillMaxWidth()
             .background(Brush.verticalGradient(0f to screen, 0.84f to screen, 1f to screen.copy(alpha = 0f))),
     ) {
-        Box(Modifier.windowInsetsPadding(WindowInsets.statusBars).fillMaxWidth().height(BAR + 16.dp).padding(start = 16.dp, end = 16.dp, bottom = 27.dp)) {
+        Box(Modifier.windowInsetsPadding(WindowInsets.statusBars).fillMaxWidth().tapsToTop().height(BAR + 16.dp).padding(start = 16.dp, end = 16.dp, bottom = 27.dp)) {
             RoundButton(Modifier.align(Alignment.CenterStart), back) {
                 Symbol(Symbols.back, colours.label, 18.7.dp, Modifier.padding(end = 2.dp))
             }
