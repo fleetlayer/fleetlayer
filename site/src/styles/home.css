@@ -1640,6 +1640,14 @@ main > section {
   display: flex;
   flex-direction: column;
 }
+/* The page behind an open lightbox doesn't scroll; the gutter keeps it from shifting sideways. */
+html:has(.g-box[open]) {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+.g-box__view {
+  overscroll-behavior: contain;
+}
 .g-box::backdrop {
   background: rgb(0 0 0 / 0.6);
 }
