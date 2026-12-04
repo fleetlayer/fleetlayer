@@ -428,46 +428,60 @@ pub async fn upgrade(State(app): State<Arc<App>>, parts: axum::http::request::Pa
         return (StatusCode::NOT_FOUND, "this plane can't be joined: it has no plane signer set up, or no card now\n")
             .into_response();
     }
-    // At most a few joins at once from anyone who dials in: nothing is authenticated until the second message.
-    let Some(slot) = JoinSlot::take(&crate::node_tokens::source(&parts)) else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "too many joins at once: try again in a minute\n").into_response();
+    // Nothing is authenticated until later messages: a connection takes a slot while it says what it's for (32 at once,
+    // 4 from one address), then one of that kind's (joins 8 and 2, links 16 and 4), so joins and links don't crowd each
+    // other out.
+    let source = crate::node_tokens::source(&parts);
+    let Some(door) = JoinSlot::take_in("door", &source, 32, 4) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "too many connections at once: try again in a minute\n")
+            .into_response();
     };
     let keys: Arc<dyn PlaneKeys> = Arc::new(crate::plane::Signer(app.clone()));
     ws.max_message_size(256 * 1024)
         .max_frame_size(256 * 1024)
-        .on_upgrade(move |socket| async move { accept_with(app, keys, socket, Some(slot)).await })
+        .on_upgrade(move |socket| async move { accept_with(app, keys, socket, Some((door, source))).await })
 }
 
 /// How many joins may be in progress at once at `/v1/peer`, in all and from one address (the nearest proxy's
 /// X-Forwarded-For entry, or `direct`).
 const MAX_JOINS: usize = 8;
 const MAX_JOINS_PER_SOURCE: usize = 2;
-static JOINS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
+#[allow(clippy::type_complexity)]
+static JOINS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(&'static str, String), usize>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// One of the slots for unauthenticated work at `/v1/peer` (a join, or a link's handshake), given back when dropped.
-pub struct JoinSlot(String);
+/// One of the slots for unauthenticated work at `/v1/peer`, in a pool (`door` while a connection says what it's for,
+/// `join`, `link`), given back when dropped.
+pub struct JoinSlot(&'static str, String);
 
 impl JoinSlot {
+    #[cfg(test)]
     fn take(source: &str) -> Option<JoinSlot> {
+        JoinSlot::take_in("join", source, MAX_JOINS, MAX_JOINS_PER_SOURCE)
+    }
+
+    /// A slot in `pool`, if fewer than `max` are taken there in all and fewer than `per_source` from `source`.
+    pub fn take_in(pool: &'static str, source: &str, max: usize, per_source: usize) -> Option<JoinSlot> {
         let mut j = JOINS.lock().unwrap_or_else(|e| e.into_inner());
-        let all: usize = j.values().sum();
-        let mine = j.get(source).copied().unwrap_or(0);
-        if all >= MAX_JOINS || mine >= MAX_JOINS_PER_SOURCE {
+        let all: usize = j.iter().filter(|((p, _), _)| *p == pool).map(|(_, n)| n).sum();
+        let key = (pool, source.to_string());
+        let mine = j.get(&key).copied().unwrap_or(0);
+        if all >= max || mine >= per_source {
             return None;
         }
-        j.insert(source.to_string(), mine + 1);
-        Some(JoinSlot(source.to_string()))
+        j.insert(key, mine + 1);
+        Some(JoinSlot(pool, source.to_string()))
     }
 }
 
 impl Drop for JoinSlot {
     fn drop(&mut self) {
         let mut j = JOINS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = j.get_mut(&self.0) {
+        let key = (self.0, self.1.clone());
+        if let Some(n) = j.get_mut(&key) {
             *n -= 1;
             if *n == 0 {
-                j.remove(&self.0);
+                j.remove(&key);
             }
         }
     }
@@ -479,9 +493,14 @@ pub async fn accept(app: Arc<App>, keys: Arc<dyn PlaneKeys>, socket: WebSocket) 
     accept_with(app, keys, socket, None).await
 }
 
-/// As [`accept`], holding `slot` until the work is authenticated (a link gives it back once the dialler has proved
-/// itself; a join keeps it to the end).
-pub async fn accept_with(app: Arc<App>, keys: Arc<dyn PlaneKeys>, mut socket: WebSocket, slot: Option<JoinSlot>) {
+/// As [`accept`], with the `door` slot taken for `source`: once the first message says what the connection is for, it
+/// trades it for a join slot (kept to the end) or a link slot (given back once the dialler has proved itself).
+pub async fn accept_with(
+    app: Arc<App>,
+    keys: Arc<dyn PlaneKeys>,
+    mut socket: WebSocket,
+    door: Option<(JoinSlot, String)>,
+) {
     let first = async {
         let text = tokio::time::timeout(Duration::from_secs(10), next_text(&mut socket))
             .await
@@ -499,6 +518,23 @@ pub async fn accept_with(app: Arc<App>, keys: Arc<dyn PlaneKeys>, mut socket: We
             tracing::info!("a connection at /v1/peer said nothing usable: {e}");
             let _ = socket.send(Message::Close(None)).await;
             return;
+        }
+    };
+    let source = door.as_ref().map(|(_, s)| s.clone());
+    drop(door);
+    let slot = match &source {
+        None => None,
+        Some(s) => {
+            let (pool, max, per) =
+                if rpc.method == "peer/hello" { ("link", 16, 4) } else { ("join", MAX_JOINS, MAX_JOINS_PER_SOURCE) };
+            match JoinSlot::take_in(pool, s, max, per) {
+                Some(slot) => Some(slot),
+                None => {
+                    tracing::info!("too many {pool}s at once at /v1/peer");
+                    let _ = socket.send(Message::Close(None)).await;
+                    return;
+                }
+            }
         }
     };
     if rpc.method == "peer/hello" {
@@ -970,6 +1006,10 @@ pub async fn run(app: Arc<App>) {
         }
         let Ok(after) = snapshot(&app.db).await else { continue };
         for (tenant, name, plane, from, to) in changes(&before, &after) {
+            // Suspended or removed here: its link closes now, not at the link's next look.
+            if to != "active" {
+                app.links.peers.close(&plane).await;
+            }
             let e = fleetlayer_protocol::ext::Event {
                 channel: "access".into(),
                 kind: "peer.changed".into(),
@@ -1375,10 +1415,25 @@ mod tests {
         // A hello in another suite is refused before anything is signed.
         let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
         let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "peer/hello", "params": {"protocol": fleetlayer_plane::link::PROTOCOL,
-            "suite": "x25519/hkdf-sha256/chacha20poly1305", "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""}});
+            "suite": "x25519/hkdf-sha256/chacha20poly1305", "plane": kb.id(), "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""}});
         ws.send(M::Text(hello.to_string().into())).await.unwrap();
         let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };
         assert!(r.contains("no classical fallback"), "{r}");
+        // A stranger's hello gets one generic refusal, saying nothing about which planes are peers.
+        let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
+        let stranger = TestKeys::new();
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "peer/hello", "params": {"protocol": fleetlayer_plane::link::PROTOCOL,
+            "suite": fleetlayer_plane::link::SUITE, "plane": stranger.id(), "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""}});
+        ws.send(M::Text(hello.to_string().into())).await.unwrap();
+        let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };
+        assert!(r.contains(crate::peer_link::REFUSED) && !r.contains("peer of this plane"), "{r}");
+
+        // An older genuine card of b's, replayed later, doesn't replace the newer one kept for it.
+        let kept = crate::peer_link::card_expires(&a.db, &kb.id()).await.unwrap();
+        let (old_signed, old_card) = kb.card(now() - 3600).unwrap();
+        let peer = crate::peer_link::active_peer(&a.db, &kb.id()).await.unwrap();
+        crate::peer_link::keep_card(&a.db, &peer, &old_signed, &old_card, now()).await.unwrap();
+        assert_eq!(crate::peer_link::card_expires(&a.db, &kb.id()).await.unwrap(), kept);
 
         // Suspended on the inviter's side: the link closes, and the joiner can't link again while it lasts.
         set_state(&a.db, t, "beta", "suspended", Some("testing"), "admin").await.unwrap();
@@ -1390,7 +1445,7 @@ mod tests {
         // Refused after its own proof while suspended, the joiner waits five minutes: the test doesn't.
         {
             let d = b.links.peers.dial_error(&ka.id()).await.unwrap_or_default();
-            assert!(d.contains("not an active peer"), "{d}");
+            assert!(d.contains(crate::peer_link::REFUSED), "refused before anything was signed: {d}");
         }
         b.links.peers.forget_backoff(&ka.id()).await;
         eventually("linked again", async || a.links.peers.up(&kb.id()).await).await;

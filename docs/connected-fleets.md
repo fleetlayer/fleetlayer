@@ -148,7 +148,10 @@ plane never dials, and accepts a link only from a peer that joined it. Messages 
   answers with its card, and each proves itself with a link proof from its own signer over everything said. The
   inviting plane's signer signs only once the joining plane's card and proof check out against the key history pinned
   for it, so a stranger who dials in never gets a signature. Each signer signs link proofs only for planes a person
-  confirmed on it, and at most 12 an hour for one peer.
+  confirmed on it, only for the side it took in the join (the joiner dials, the inviter accepts), at most 12 an hour
+  for one peer and 60 an hour in all. The joining plane names itself in its hello, so a plane that isn't an active
+  peer (or was suspended) is refused before either signer signs anything, with one generic refusal that says nothing
+  about which planes are peers.
 - **Encrypted, post-quantum.** The key exchange is hybrid, X25519 and ML-KEM-768 (FIPS 203) together
   (`fleetlayer-peer-link/2`), so a recorded link can't be read later by breaking X25519 alone; there's no classical
   fallback. Every frame after the handshake is sealed with ChaCha20-Poly1305, one key each way, and a frame that's
@@ -156,10 +159,13 @@ plane never dials, and accepts a link only from a peer that joined it. Messages 
   sealed frames.
 - **Kept up.** A ping every 30 seconds; 75 seconds without a word closes it. The joining plane links again on a new
   socket every hour, with new keys and new proofs, and reconnects after a failure with backoff (from a second, doubling
-  to five minutes, with some randomness; at least five minutes after a failure once its own signer had signed). More
-  than four links in ten minutes holds it off for fifteen and sends `peer.flapping` on `access`.
-- **Closed** when either side suspends or removes the peer, when the peer's card expires, or when a refreshed card
-  doesn't extend the key history pinned for it.
+  to five minutes, with some randomness; at least five minutes after a failure once its own signer had signed; an
+  hour, doubling to six, after the other plane refused the link or suspended it). More than four links in ten minutes,
+  counted on either side, holds that peer off for fifteen and sends `peer.flapping` on `access`. A peer that stops
+  reading is dropped after ten seconds, and a request it doesn't answer fails after a minute.
+- **Closed** at once when either side suspends or removes the peer, when the peer's card expires, when a refreshed
+  card doesn't extend the key history pinned for it, or when it no longer has the key the link was proven with live.
+  A card is kept only once the link's proof checks out, and never replaced by an older one.
 - **Health.** An active peer with no link for ten minutes, or whose card expires within a day, is a problem in the
   control plane's `/healthz`, on both sides.
 

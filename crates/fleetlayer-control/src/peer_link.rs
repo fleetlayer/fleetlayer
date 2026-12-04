@@ -64,6 +64,18 @@ const BACKOFF_MAX: Duration = Duration::from_secs(300);
 const AFTER_PROOF: Duration = Duration::from_secs(300);
 /// An active peer with no link this long is a problem in `/healthz`.
 const DOWN_PROBLEM: i64 = 600;
+/// After the other plane refused the link or suspended it: an hour, doubling to six, so a peer that dropped this plane
+/// doesn't drain its signer's link-proof limit (60 an hour in all).
+const REFUSED_MIN: Duration = Duration::from_secs(3600);
+const REFUSED_MAX: Duration = Duration::from_secs(6 * 3600);
+/// How long one frame may take to go out before the link is taken as dead.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// Requests and notices waiting to go out on one link; past this a request is refused at once.
+const QUEUE: usize = 64;
+/// A request with no answer this long is answered "timed out" here.
+const PENDING_TTL: Duration = Duration::from_secs(60);
+/// What an unauthenticated dialler is told for every refusal after the hello (the reason is only logged here).
+pub(crate) const REFUSED: &str = "refused by the connected fleet";
 
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
@@ -141,9 +153,8 @@ pub async fn active_peer(db: &Db, plane_id: &str) -> Option<Peer> {
     peer_of(&r)
 }
 
-/// Check a card a peer sent: valid now, this peer's, and extending the history pinned for it. A longer history is
-/// pinned from now on; the card is kept either way (its expiry is the link's).
-async fn take_card(db: &Db, peer: &Peer, signed: &Signed, at: i64) -> Result<plane::Card, String> {
+/// Check a card a peer sent, writing nothing: valid now, this peer's, and extending the history pinned for it.
+fn check_peer_card(peer: &Peer, signed: &Signed, at: i64) -> Result<plane::Card, String> {
     let card = plane::check_card(signed, at)?;
     if card.id != peer.plane {
         return Err(format!("the card is plane {}'s, not {}'s", card.id, peer.plane));
@@ -151,26 +162,41 @@ async fn take_card(db: &Db, peer: &Peer, signed: &Signed, at: i64) -> Result<pla
     if !plane::extends(&peer.history, &card.history) {
         return Err(format!("{}'s card doesn't extend the key history pinned for it", peer.name));
     }
+    Ok(card)
+}
+
+/// Keep a card that checked out, once the link's proof has too: a longer history is pinned from now on, and the card
+/// replaces the kept one only if it's at least as new (an older genuine card can't be replayed to shorten the expiry).
+pub(crate) async fn keep_card(
+    db: &Db,
+    peer: &Peer,
+    signed: &Signed,
+    card: &plane::Card,
+    at: i64,
+) -> Result<(), String> {
     let history = serde_json::to_string(&card.history).map_err(|e| e.to_string())?;
     let kept = serde_json::to_string(signed).map_err(|e| e.to_string())?;
     sqlx::query(
-        "UPDATE peers SET history = CASE WHEN ? > json_array_length(history) THEN ? ELSE history END, card = ?,
+        "UPDATE peers SET history = CASE WHEN ? > json_array_length(history) THEN ? ELSE history END,
+                          card = CASE WHEN json_extract(card, '$.payload.issued') IS NULL
+                                        OR json_extract(card, '$.payload.issued') <= ? THEN ? ELSE card END,
                           updated_at = ? WHERE plane_id = ? AND state = 'active'",
     )
     .bind(card.history.len() as i64)
     .bind(&history)
+    .bind(card.issued)
     .bind(&kept)
     .bind(at)
     .bind(&peer.plane)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(card)
+    Ok(())
 }
 
 /// The expiry of the card kept for a peer.
-async fn card_expires(db: &Db, plane_id: &str) -> Option<i64> {
-    let card: String = sqlx::query_scalar("SELECT card FROM peers WHERE plane_id = ?")
+pub(crate) async fn card_expires(db: &Db, plane_id: &str) -> Option<i64> {
+    let card: String = sqlx::query_scalar("SELECT card FROM peers WHERE plane_id = ? AND state = 'active'")
         .bind(plane_id)
         .fetch_optional(db)
         .await
@@ -190,7 +216,7 @@ enum Out {
 struct Handle {
     id: u64,
     since: i64,
-    tx: mpsc::UnboundedSender<Out>,
+    tx: mpsc::Sender<Out>,
 }
 
 #[derive(Default)]
@@ -232,11 +258,12 @@ impl Registry {
 
     /// Keep a new link: only the joiner dials, so a second link is a re-handshake (or a reconnect after a link this
     /// side hasn't noticed is dead yet), and the newer replaces the older, which is told to close. Counts toward the
-    /// flap hold.
-    async fn register(&self, them: &str, h: Handle) -> bool {
+    /// flap hold on both sides: more than four links in ten minutes holds the peer off for fifteen (dialling it, and
+    /// its handshakes here), and says why once.
+    async fn register(&self, them: &str, h: Handle) -> Option<String> {
         let mut links = self.links.lock().await;
         if let Some(old) = links.insert(them.to_string(), h) {
-            let _ = old.tx.send(Out::Close);
+            let _ = old.tx.try_send(Out::Close);
         }
         drop(links);
         let mut d = self.dial.lock().await;
@@ -247,7 +274,11 @@ impl Registry {
         let t = Instant::now();
         s.links.retain(|x| t.duration_since(*x) < FLAP_WINDOW);
         s.links.push_back(t);
-        true
+        if s.links.len() > FLAP_MAX && s.held_until.is_none_or(|h| t >= h) {
+            s.held_until = Some(t + FLAP_HOLD);
+            return Some(format!("{} links in ten minutes: held off for fifteen minutes", s.links.len()));
+        }
+        None
     }
 
     /// The link `id` has closed: forget it, unless another replaced it already.
@@ -262,8 +293,8 @@ impl Registry {
     /// Close the link to a peer, if there is one (it was suspended or removed here).
     pub async fn close(&self, them: &str) {
         if let Some(h) = self.links.lock().await.remove(them) {
-            let _ = h.tx.send(Out::Notify { method: "peer/suspended".into(), params: json!({}) });
-            let _ = h.tx.send(Out::Close);
+            let _ = h.tx.try_send(Out::Notify { method: "peer/suspended".into(), params: json!({}) });
+            let _ = h.tx.try_send(Out::Close);
         }
     }
 
@@ -273,7 +304,8 @@ impl Registry {
         {
             let links = self.links.lock().await;
             let h = links.get(them).ok_or("no link to that connected fleet now")?;
-            h.tx.send(Out::Request { method: method.into(), params, reply }).map_err(|_| "the link just closed")?;
+            h.tx.try_send(Out::Request { method: method.into(), params, reply })
+                .map_err(|_| "the link to that connected fleet is busy or just closed: try again")?;
         }
         tokio::time::timeout(within, rx)
             .await
@@ -300,28 +332,23 @@ impl Registry {
         true
     }
 
-    /// A dial ended: on failure, back off (doubling from a second to five minutes; five minutes at least once this
-    /// side's signer had signed); flapping holds dialling off.
-    async fn dialled(&self, them: &str, failed: Option<(String, bool)>) -> Option<String> {
+    /// A dial ended. On failure, back off: from a second doubling to five minutes; at least five minutes once this
+    /// side's signer had signed; an hour doubling to six when the other plane refused the link or suspended it. Up to
+    /// a fifth more at random, so planes that lost their links together don't all dial at once.
+    async fn dialled(&self, them: &str, failed: Option<Failed>) {
         let mut d = self.dial.lock().await;
         let s = d.entry(them.to_string()).or_default();
         s.dialling = false;
+        let Some(Failed(why, kind)) = failed else { return };
         let t = Instant::now();
-        let mut alert = None;
-        if let Some((why, after_proof)) = failed {
-            let b = s.backoff.map_or(BACKOFF_MIN, |b| (b * 2).min(BACKOFF_MAX));
-            s.backoff = Some(b);
-            // Up to a fifth more, at random, so planes that lost their links together don't all dial at once.
-            let jitter = b.mul_f64(rand::random::<f64>() / 5.0);
-            s.next = Some(t + if after_proof { b.max(AFTER_PROOF) } else { b } + jitter);
-            s.last_error = Some(why);
-        }
-        s.links.retain(|x| t.duration_since(*x) < FLAP_WINDOW);
-        if s.links.len() > FLAP_MAX && s.held_until.is_none_or(|h| t >= h) {
-            s.held_until = Some(t + FLAP_HOLD);
-            alert = Some(format!("{} links in ten minutes: dialling is held off for fifteen minutes", s.links.len()));
-        }
-        alert
+        let b = match kind {
+            Kind::Refused => s.backoff.filter(|b| *b >= REFUSED_MIN).map_or(REFUSED_MIN, |b| (b * 2).min(REFUSED_MAX)),
+            _ => s.backoff.map_or(BACKOFF_MIN, |b| (b * 2).min(BACKOFF_MAX)),
+        };
+        s.backoff = Some(b);
+        let jitter = b.mul_f64(rand::random::<f64>() / 5.0);
+        s.next = Some(t + if kind == Kind::AfterProof { b.max(AFTER_PROOF) } else { b } + jitter);
+        s.last_error = Some(why);
     }
 
     /// The last error dialling a peer.
@@ -480,6 +507,8 @@ impl Wire {
 pub struct Hello {
     pub protocol: String,
     pub suite: String,
+    /// The dialler's plane ID, so a plane that isn't an active peer is refused before anything is signed.
+    pub plane: String,
     pub nonce: String,
     pub eph: String,
     pub kem: String,
@@ -507,13 +536,36 @@ struct ProveAnswer {
     proof: Signed,
 }
 
-/// A handshake that failed, and whether this side's signer had already signed for it.
-struct Failed(String, bool);
+/// How a dial failed, for its backoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Before this side's signer signed anything.
+    Before,
+    /// After this side's signer signed for it.
+    AfterProof,
+    /// The other plane refused the link, or suspended it.
+    Refused,
+}
+
+/// A dial that failed, and how.
+struct Failed(String, Kind);
 
 impl<T: Into<String>> From<T> for Failed {
     fn from(e: T) -> Failed {
-        Failed(e.into(), false)
+        let e = e.into();
+        let kind = if e.contains(REFUSED) { Kind::Refused } else { Kind::Before };
+        Failed(e, kind)
     }
+}
+
+/// How a link ended.
+enum End {
+    /// This side closed it to link again (the hourly handshake): dial again at once.
+    Rehandshake,
+    /// The other plane suspended it.
+    Suspended,
+    /// Anything else: dial again after a backoff.
+    Other(String),
 }
 
 /// Dial `peer` and run the link until it closes.
@@ -532,13 +584,14 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     let hello = Hello {
         protocol: pl::PROTOCOL.into(),
         suite: pl::SUITE.into(),
+        plane: own.id.clone(),
         nonce: b64(&nonce),
         eph: b64(&eph.public()),
         kem: b64(&kem_key),
     };
     let a = wire.ask(1, "peer/hello", serde_json::to_value(&hello).map_err(|e| e.to_string())?).await?;
     let a: HelloAnswer = serde_json::from_value(a).map_err(|e| format!("the other plane's answer: {e}"))?;
-    let theirs = take_card(&app.db, peer, &a.card, at).await?;
+    let theirs = check_peer_card(peer, &a.card, at)?;
     let (nonce_a, eph_a, ct) = (unb64_32(&a.nonce, "nonce")?, unb64_32(&a.eph, "eph")?, unb64(&a.ct, "ct")?);
     let t = pl::transcript(
         &own.id,
@@ -560,13 +613,21 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     // The ephemeral and decapsulation keys go now: nothing after this needs them.
     drop((eph, kem));
     let proof = keys.link_proof(&theirs.id, Role::Dialler, &t).await?;
-    let after = |e: String| Failed(e, true);
+    let after = |e: String| {
+        let kind = if e.contains(REFUSED) { Kind::Refused } else { Kind::AfterProof };
+        Failed(e, kind)
+    };
     let b = wire.ask(2, "peer/prove", json!({"card": own_signed, "proof": proof})).await.map_err(after)?;
     let b: ProveAnswer = serde_json::from_value(b).map_err(|e| after(format!("the other plane's proof: {e}")))?;
-    pl::check_proof(&theirs, &b.proof, &own.id, Role::Acceptor, &t, now()).map_err(after)?;
+    let kid = pl::check_proof(&theirs, &b.proof, &own.id, Role::Acceptor, &t, now()).map_err(after)?;
+    keep_card(&app.db, peer, &a.card, &theirs, now()).await.map_err(after)?;
     let (sealer, opener) = (pl::Sealer::new(&d2a), pl::Opener::new(&a2d));
-    run(app.clone(), keys.clone(), peer.clone(), Role::Dialler, wire, sealer, opener).await;
-    Ok(())
+    match run(app.clone(), keys.clone(), peer.clone(), Role::Dialler, kid, wire, sealer, opener).await {
+        End::Rehandshake => Ok(()),
+        End::Suspended => Err(Failed(format!("{REFUSED}: it suspended the link"), Kind::Refused)),
+        // A link the other side closed counts as a failure, so a peer that closes at once can't make it dial at once.
+        End::Other(why) => Err(Failed(why, Kind::AfterProof)),
+    }
 }
 
 /// The acceptor's side, once the first frame was `peer/hello`. `slot` is the unauthenticated-handshake slot, given back
@@ -581,9 +642,9 @@ pub async fn accept(
 ) {
     let mut wire = Wire::Server(Box::new(socket));
     match tokio::time::timeout(STEP * 3, handshake_accept(&app, keys.as_ref(), &mut wire, id, params)).await {
-        Ok(Ok((peer, sealer, opener))) => {
+        Ok(Ok((peer, kid, sealer, opener))) => {
             drop(slot);
-            run(app, keys, peer, Role::Acceptor, wire, sealer, opener).await;
+            run(app, keys, peer, Role::Acceptor, kid, wire, sealer, opener).await;
         }
         Ok(Err(e)) => {
             tracing::info!("a link handshake at /v1/peer failed: {e}");
@@ -610,26 +671,44 @@ async fn handshake_accept(
     wire: &mut Wire,
     id: u64,
     params: Value,
-) -> Result<(Peer, pl::Sealer, pl::Opener), String> {
+) -> Result<(Peer, String, pl::Sealer, pl::Opener), String> {
+    // What the dialler is told: the protocol it got wrong, or one generic refusal (the reason is logged here, so an
+    // unauthenticated caller learns nothing about which planes are peers).
+    let tell = |detail: String, public: Option<String>| (detail, public.unwrap_or_else(|| REFUSED.to_string()));
     let first = async {
-        let h: Hello = serde_json::from_value(params).map_err(|e| format!("peer/hello: {e}"))?;
+        let h: Hello = serde_json::from_value(params).map_err(|e| tell(format!("peer/hello: {e}"), None))?;
         if h.protocol != pl::PROTOCOL || h.suite != pl::SUITE {
-            return Err(format!("only {} with {} is spoken here (no classical fallback)", pl::PROTOCOL, pl::SUITE));
+            let m = format!("only {} with {} is spoken here (no classical fallback)", pl::PROTOCOL, pl::SUITE);
+            return Err(tell(m.clone(), Some(m)));
         }
-        let (nonce_d, eph_d, kem_d) = (unb64_32(&h.nonce, "nonce")?, unb64_32(&h.eph, "eph")?, unb64(&h.kem, "kem")?);
+        // Before anything is signed or sent: an active peer that joined this plane, not held off.
+        let peer = active_peer(&app.db, &h.plane)
+            .await
+            .ok_or_else(|| tell(format!("{} isn't an active peer of this plane", h.plane), None))?;
+        if peer.dials() {
+            return Err(tell(format!("this plane joined {}, so it dials the link", peer.name), None));
+        }
+        if app.links.peers.held(&peer.plane).await {
+            return Err(tell(format!("{} is held off after too many links", peer.name), None));
+        }
+        let (nonce_d, eph_d, kem_d) = (
+            unb64_32(&h.nonce, "nonce").map_err(|e| tell(e, None))?,
+            unb64_32(&h.eph, "eph").map_err(|e| tell(e, None))?,
+            unb64(&h.kem, "kem").map_err(|e| tell(e, None))?,
+        );
         let at = now();
-        let (own_signed, own) = keys.card(at)?;
-        let (ct, k) = pl::encapsulate(&kem_d)?;
-        let eph_a = pl::Ephemeral::generate()?;
-        let nonce_a = random32()?;
-        Ok((nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a))
+        let (own_signed, own) = keys.card(at).map_err(|e| tell(e, None))?;
+        let (ct, k) = pl::encapsulate(&kem_d).map_err(|e| tell(e, None))?;
+        let eph_a = pl::Ephemeral::generate().map_err(|e| tell(e, None))?;
+        let nonce_a = random32().map_err(|e| tell(e, None))?;
+        Ok((peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a))
     }
     .await;
-    let (nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a) = match first {
+    let (peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a) = match first {
         Ok(v) => v,
-        Err(e) => {
-            let _ = wire.send_text(answer(id, Err(e.clone()))).await;
-            return Err(e);
+        Err((detail, public)) => {
+            let _ = wire.send_text(answer(id, Err(public))).await;
+            return Err(detail);
         }
     };
     let reply = json!({"nonce": b64(&nonce_a), "eph": b64(&eph_a.public()), "ct": b64(&ct), "card": own_signed});
@@ -648,17 +727,9 @@ async fn handshake_accept(
     let step = async {
         let p: Prove = serde_json::from_value(rpc["params"].clone()).map_err(|e| format!("peer/prove: {e}"))?;
         let at = now();
-        let claimed = plane::check_card(&p.card, at)?;
-        // Only an active peer, and only its own card extending the history pinned for it.
-        let peer = active_peer(&app.db, &claimed.id).await.ok_or("not an active peer of this plane")?;
-        // Only the plane that joined dials: this side accepts a link only from a peer that joined it.
-        if peer.dials() {
-            return Err("this plane joined yours, so it dials the link: yours doesn't".to_string());
-        }
-        if app.links.peers.held(&peer.plane).await {
-            return Err("held off for a few minutes after too many links: try again later".to_string());
-        }
-        let theirs = take_card(&app.db, &peer, &p.card, at).await?;
+        // The card must be the hello's plane's, extending the history pinned for it; nothing is written until the
+        // proof checks out too.
+        let theirs = check_peer_card(&peer, &p.card, at)?;
         let t = pl::transcript(
             &theirs.id,
             &own.id,
@@ -671,23 +742,24 @@ async fn handshake_accept(
             &p.card,
             &own_signed,
         );
-        pl::check_proof(&theirs, &p.proof, &own.id, Role::Dialler, &t, at)?;
+        let kid = pl::check_proof(&theirs, &p.proof, &own.id, Role::Dialler, &t, at)?;
+        keep_card(&app.db, &peer, &p.card, &theirs, at).await?;
         let (d2a, a2d) = {
             let x = eph_a.agree(&eph_d)?;
             pl::session_keys(&x, &k, &t)
         };
         // Only now does this plane's signer sign for the link.
         let proof = keys.link_proof(&theirs.id, Role::Acceptor, &t).await?;
-        Ok((peer, proof, d2a, a2d))
+        Ok((kid, proof, d2a, a2d))
     }
     .await;
     match step {
-        Ok((peer, proof, d2a, a2d)) => {
+        Ok((kid, proof, d2a, a2d)) => {
             wire.send_text(answer(id2, Ok(json!({"proof": proof})))).await?;
-            Ok((peer, pl::Sealer::new(&a2d), pl::Opener::new(&d2a)))
+            Ok((peer, kid, pl::Sealer::new(&a2d), pl::Opener::new(&d2a)))
         }
         Err(e) => {
-            let _ = wire.send_text(answer(id2, Err(e.clone()))).await;
+            let _ = wire.send_text(answer(id2, Err(REFUSED.to_string()))).await;
             Err(e)
         }
     }
@@ -705,88 +777,100 @@ async fn serve(_app: &App, _peer: &Peer, method: &str, _params: Value) -> Result
     }
 }
 
+/// Seal `v` and send it, within [`SEND_TIMEOUT`]: a peer that stops reading can't wedge the link.
+async fn send(wire: &mut Wire, sealer: &mut pl::Sealer, v: Value) -> Result<(), String> {
+    let f = sealer.seal(v.to_string().as_bytes())?;
+    tokio::time::timeout(SEND_TIMEOUT, wire.send_bin(f))
+        .await
+        .map_err(|_| "a frame couldn't go out in time".to_string())?
+}
+
+/// Run a link until it closes. `kid` is the key the peer's link proof was signed with: a refreshed card that no
+/// longer has it live closes the link.
 #[allow(clippy::too_many_arguments)]
 async fn run(
     app: Arc<App>,
     keys: Arc<dyn PlaneKeys>,
     peer: Peer,
     role: Role,
+    kid: String,
     mut wire: Wire,
     mut sealer: pl::Sealer,
     mut opener: pl::Opener,
-) {
-    let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
+) -> End {
+    let (tx, mut rx) = mpsc::channel::<Out>(QUEUE);
     let id = LINK_IDS.fetch_add(1, Ordering::Relaxed);
     let handle = Handle { id, since: now(), tx };
-    app.links.peers.register(&peer.plane, handle).await;
+    if let Some(why) = app.links.peers.register(&peer.plane, handle).await {
+        alert(&app, &peer, &why).await;
+    }
     tracing::info!(peer = %peer.name, role = role.as_str(), "linked to a connected fleet");
     let started = Instant::now();
     let max_age = if role == Role::Dialler { REHANDSHAKE } else { REHANDSHAKE + Duration::from_secs(300) };
     let mut last_heard = Instant::now();
-    let mut pending: HashMap<u64, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+    let mut pending: HashMap<u64, (oneshot::Sender<Result<Value, String>>, Instant)> = HashMap::new();
     let mut next_id: u64 = 1;
     let mut ping = tokio::time::interval(PING);
-    let mut check = tokio::time::interval(Duration::from_secs(10));
+    let mut check = tokio::time::interval(Duration::from_secs(2));
     let mut sent_card: Option<i64> = None;
-    let why: String = loop {
-        let send =
-            |v: Value, sealer: &mut pl::Sealer| -> Result<Vec<u8>, String> { sealer.seal(v.to_string().as_bytes()) };
+    let end: End = loop {
         tokio::select! {
             out = rx.recv() => {
-                let frame = match out {
+                let r = match out {
                     Some(Out::Request { method, params, reply }) => {
                         let n = next_id;
                         next_id += 1;
-                        pending.insert(n, reply);
-                        send(json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params}), &mut sealer)
+                        pending.insert(n, (reply, Instant::now()));
+                        send(&mut wire, &mut sealer, json!({"jsonrpc": "2.0", "id": n, "method": method, "params": params})).await
                     }
                     Some(Out::Notify { method, params }) => {
-                        send(json!({"jsonrpc": "2.0", "method": method, "params": params}), &mut sealer)
+                        send(&mut wire, &mut sealer, json!({"jsonrpc": "2.0", "method": method, "params": params})).await
                     }
-                    Some(Out::Close) | None => break "closed here".into(),
+                    Some(Out::Close) | None => break End::Other("closed here".into()),
                 };
-                match frame {
-                    Ok(f) => if let Err(e) = wire.send_bin(f).await { break e },
-                    Err(e) => break e,
-                }
+                if let Err(e) = r { break End::Other(e) }
             }
             f = wire.recv() => {
                 let plain = match f {
                     Ok(Frame::Bin(b)) => match opener.open(&b) {
                         Ok(p) => p,
-                        Err(e) => break e,
+                        Err(e) => break End::Other(e),
                     },
-                    Ok(Frame::Text(_)) => break "a text frame on an encrypted link".into(),
-                    Err(e) => break e,
+                    Ok(Frame::Text(_)) => break End::Other("a text frame on an encrypted link".into()),
+                    Err(e) => break End::Other(e),
                 };
                 last_heard = Instant::now();
-                let Ok(v) = serde_json::from_slice::<Value>(&plain) else { break "a frame that isn't JSON".into() };
+                let Ok(v) = serde_json::from_slice::<Value>(&plain) else { break End::Other("a frame that isn't JSON".into()) };
                 if let Some(method) = v["method"].as_str() {
                     match (method, v.get("id").and_then(Value::as_u64)) {
-                        ("peer/suspended", None) => break "the connected fleet suspended this link".into(),
+                        ("peer/suspended", None) => break End::Suspended,
                         ("peer/card", None) => {
+                            let at = now();
                             let card: Result<Signed, _> = serde_json::from_value(v["params"]["card"].clone());
                             let ok = match card {
-                                Ok(c) => take_card(&app.db, &peer, &c, now()).await.map(|_| ()),
+                                Ok(c) => match check_peer_card(&peer, &c, at) {
+                                    // The key this link was proven with must still be live in the new card.
+                                    Ok(checked) => match plane::join::live_key(&checked, &kid, at) {
+                                        Ok(_) => keep_card(&app.db, &peer, &c, &checked, at).await,
+                                        Err(e) => Err(format!("the key this link was proven with is no longer live: {e}")),
+                                    },
+                                    Err(e) => Err(e),
+                                },
                                 Err(e) => Err(e.to_string()),
                             };
-                            if let Err(e) = ok { break format!("a card that doesn't check out: {e}") }
+                            if let Err(e) = ok { break End::Other(format!("a card that doesn't check out: {e}")) }
                         }
                         ("ping" | "peer/send", Some(n)) => {
-                            let r = serve(&app, &peer, method, v["params"].clone()).await;
-                            let reply = match r {
+                            let reply = match serve(&app, &peer, method, v["params"].clone()).await {
                                 Ok(v) => json!({"jsonrpc": "2.0", "id": n, "result": v}),
                                 Err(m) => json!({"jsonrpc": "2.0", "id": n, "error": {"code": -32001, "message": m}}),
                             };
-                            match send(reply, &mut sealer) {
-                                Ok(f) => if let Err(e) = wire.send_bin(f).await { break e },
-                                Err(e) => break e,
-                            }
+                            if let Err(e) = send(&mut wire, &mut sealer, reply).await { break End::Other(e) }
                         }
-                        _ => break format!("{method} isn't taken on a link"),
+                        _ => break End::Other(format!("{method} isn't taken on a link")),
                     }
                 } else if let Some(n) = v["id"].as_u64() {
-                    if let Some(reply) = pending.remove(&n) {
+                    if let Some((reply, _)) = pending.remove(&n) {
                         let r = match v["error"]["message"].as_str() {
                             Some(m) => Err(m.to_string()),
                             None => Ok(v["result"].clone()),
@@ -794,54 +878,64 @@ async fn run(
                         let _ = reply.send(r);
                     }
                 } else {
-                    break "a frame that's neither a request nor an answer".into();
+                    break End::Other("a frame that's neither a request nor an answer".into());
                 }
             }
             _ = ping.tick() => {
                 if last_heard.elapsed() > SILENT {
-                    break "nothing heard for 75 seconds".into();
+                    break End::Other("nothing heard for 75 seconds".into());
+                }
+                // Requests nobody answered: answered here.
+                let t = Instant::now();
+                let late: Vec<u64> = pending.iter().filter(|(_, (_, at))| t.duration_since(*at) > PENDING_TTL).map(|(k, _)| *k).collect();
+                for k in late {
+                    if let Some((reply, _)) = pending.remove(&k) {
+                        let _ = reply.send(Err("the connected fleet didn't answer in time".into()));
+                    }
                 }
                 let n = next_id;
                 next_id += 1;
-                match send(json!({"jsonrpc": "2.0", "id": n, "method": "ping", "params": {}}), &mut sealer) {
-                    Ok(f) => if let Err(e) = wire.send_bin(f).await { break e },
-                    Err(e) => break e,
+                if let Err(e) = send(&mut wire, &mut sealer, json!({"jsonrpc": "2.0", "id": n, "method": "ping", "params": {}})).await {
+                    break End::Other(e);
                 }
             }
             _ = check.tick() => {
                 if started.elapsed() > max_age {
-                    break "an hour: linking again".into();
+                    break if role == Role::Dialler { End::Rehandshake } else { End::Other("over an hour old".into()) };
                 }
                 if active_peer(&app.db, &peer.plane).await.is_none() {
-                    if let Ok(f) = send(json!({"jsonrpc": "2.0", "method": "peer/suspended", "params": {}}), &mut sealer) {
-                        let _ = wire.send_bin(f).await;
-                    }
-                    break "no longer an active peer here".into();
+                    let _ = send(&mut wire, &mut sealer, json!({"jsonrpc": "2.0", "method": "peer/suspended", "params": {}})).await;
+                    break End::Other("no longer an active peer here".into());
                 }
                 if card_expires(&app.db, &peer.plane).await.is_none_or(|e| e <= now()) {
-                    break "its card expired".into();
+                    break End::Other("its card expired".into());
                 }
                 // This plane's card refreshed: send it.
                 if let Ok((signed, card)) = keys.card(now())
                     && sent_card != Some(card.issued)
                 {
-                    if sent_card.is_some() {
-                        match send(json!({"jsonrpc": "2.0", "method": "peer/card", "params": {"card": signed}}), &mut sealer) {
-                            Ok(f) => if let Err(e) = wire.send_bin(f).await { break e },
-                            Err(e) => break e,
-                        }
+                    if sent_card.is_some()
+                        && let Err(e) = send(&mut wire, &mut sealer, json!({"jsonrpc": "2.0", "method": "peer/card", "params": {"card": signed}})).await
+                    {
+                        break End::Other(e);
                     }
                     sent_card = Some(card.issued);
                 }
             }
         }
     };
+    let why = match &end {
+        End::Rehandshake => "an hour: linking again".to_string(),
+        End::Suspended => "the connected fleet suspended this link".to_string(),
+        End::Other(w) => w.clone(),
+    };
     tracing::info!(peer = %peer.name, "the link to a connected fleet closed: {why}");
-    for (_, reply) in pending {
+    for (_, (reply, _)) in pending {
         let _ = reply.send(Err("the link closed".into()));
     }
     app.links.peers.unregister(&peer.plane, id).await;
     wire.close().await;
+    end
 }
 
 /// Every five seconds: dial each active peer that has an address and no link, when it's this side's turn.
@@ -863,14 +957,11 @@ pub async fn dialler(app: Arc<App>, keys: Arc<dyn PlaneKeys>, every: Duration) {
             }
             let (app, keys) = (app.clone(), keys.clone());
             tokio::spawn(async move {
-                let r = dial_once(&app, &keys, &peer).await;
-                let failed = r.err().map(|Failed(e, after)| (e, after));
-                if let Some((e, _)) = &failed {
+                let failed = dial_once(&app, &keys, &peer).await.err();
+                if let Some(Failed(e, _)) = &failed {
                     tracing::info!(peer = %peer.name, "linking to a connected fleet failed: {e}");
                 }
-                if let Some(why) = app.links.peers.dialled(&peer.plane, failed).await {
-                    alert(&app, &peer, &why).await;
-                }
+                app.links.peers.dialled(&peer.plane, failed).await;
             });
         }
     }
@@ -914,20 +1005,25 @@ mod tests {
         let r = Registry::default();
         assert!(r.dial_due("b").await);
         assert!(!r.dial_due("b").await, "already dialling");
-        // A failure backs off; one after our proof waits at least five minutes.
-        assert!(r.dialled("b", Some(("refused".into(), true))).await.is_none());
+        // A failure after our proof waits at least five minutes.
+        r.dialled("b", Some(Failed("timed out".into(), Kind::AfterProof))).await;
         {
             let d = r.dial.lock().await;
-            let s = &d["b"];
-            assert!(s.next.unwrap() >= Instant::now() + AFTER_PROOF - Duration::from_secs(1));
-            assert_eq!(s.last_error.as_deref(), Some("refused"));
+            assert!(d["b"].next.unwrap() >= Instant::now() + AFTER_PROOF - Duration::from_secs(1));
+            assert_eq!(d["b"].last_error.as_deref(), Some("timed out"));
         }
         assert!(!r.dial_due("b").await, "backing off");
-        // More than four links in ten minutes holds dialling off, once.
-        r.dial.lock().await.get_mut("b").unwrap().links = (0..5).map(|_| Instant::now()).collect();
-        let alert = r.dialled("b", None).await.unwrap();
+        // Refused by the other plane (or suspended there): an hour, then two.
+        r.dialled("b", Some(Failed::from(format!("the other plane refused: {REFUSED}")))).await;
+        assert!(r.dial.lock().await["b"].next.unwrap() >= Instant::now() + REFUSED_MIN - Duration::from_secs(1));
+        r.dialled("b", Some(Failed("x".into(), Kind::Refused))).await;
+        assert!(r.dial.lock().await["b"].next.unwrap() >= Instant::now() + REFUSED_MIN * 2 - Duration::from_secs(1));
+        // More than four links in ten minutes holds the peer off, once, on whichever side counts them.
+        let (tx, _rx) = mpsc::channel(1);
+        r.dial.lock().await.get_mut("b").unwrap().links = (0..4).map(|_| Instant::now()).collect();
+        let alert = r.register("b", Handle { id: 1, since: now(), tx: tx.clone() }).await.unwrap();
         assert!(alert.contains("held off"), "{alert}");
         assert!(r.held("b").await);
-        assert!(r.dialled("b", None).await.is_none(), "one alert per hold");
+        assert!(r.register("b", Handle { id: 2, since: now(), tx }).await.is_none(), "one alert per hold");
     }
 }

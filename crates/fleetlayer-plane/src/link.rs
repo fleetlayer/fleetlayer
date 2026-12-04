@@ -62,9 +62,10 @@ impl KemSecret {
         use ml_kem::Decapsulate;
         let ct = ml_kem::Ciphertext::<Kem>::try_from(ct)
             .map_err(|_| format!("an ML-KEM ciphertext is {KEM_CT_LEN} bytes"))?;
-        let k = self.0.decapsulate(&ct);
+        let mut k = self.0.decapsulate(&ct);
         let mut out = SecretKey::new([0u8; 32]);
         out.copy_from_slice(&k);
+        zeroize::Zeroize::zeroize(k.as_mut_slice());
         Ok(out)
     }
 }
@@ -78,9 +79,10 @@ pub fn encapsulate(ek: &[u8]) -> Result<(Vec<u8>, SecretKey), String> {
         .map_err(|_| "the ML-KEM encapsulation key fails FIPS 203's check".to_string())?;
     let mut m = zeroize::Zeroizing::new([0u8; 32]);
     getrandom::fill(m.as_mut()).map_err(|e| format!("no randomness: {e}"))?;
-    let (ct, k) = ek.encapsulate_deterministic(&(*m).into());
+    let (ct, mut k) = ek.encapsulate_deterministic(&(*m).into());
     let mut out = SecretKey::new([0u8; 32]);
     out.copy_from_slice(&k);
+    zeroize::Zeroize::zeroize(k.as_mut_slice());
     Ok((ct.to_vec(), out))
 }
 
@@ -106,9 +108,10 @@ pub struct Ephemeral(x25519_dalek::StaticSecret);
 
 impl Ephemeral {
     pub fn generate() -> Result<Ephemeral, String> {
-        let mut b = [0u8; 32];
-        getrandom::fill(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-        Ok(Ephemeral(x25519_dalek::StaticSecret::from(b)))
+        let mut b = zeroize::Zeroizing::new([0u8; 32]);
+        getrandom::fill(b.as_mut()).map_err(|e| format!("no randomness: {e}"))?;
+        // StaticSecret wipes itself on drop (x25519-dalek's default `zeroize`); the seed copy is wiped here.
+        Ok(Ephemeral(x25519_dalek::StaticSecret::from(*b)))
     }
 
     pub fn public(&self) -> [u8; 32] {

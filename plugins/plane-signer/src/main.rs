@@ -512,10 +512,24 @@ fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> anyhow::Result<pl
         let _lock = lock(dir)?;
         load_peers(dir, at)?
     };
+    let entry = peers.peers.get(&ask.peer).filter(|e| e.state == PeerState::Confirmed);
     anyhow::ensure!(
-        peers.peers.get(&ask.peer).is_some_and(|e| e.state == PeerState::Confirmed),
+        entry.is_some(),
         "{} isn't a plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer confirm`",
         ask.peer
+    );
+    // The plane that joined dials the link and the inviter accepts it: a proof for the other role is refused.
+    let side_ok = matches!(
+        (ask.role, entry.map(|e| e.role)),
+        (plane::link::Role::Dialler, Some(plane::join::Role::Joiner))
+            | (plane::link::Role::Acceptor, Some(plane::join::Role::Inviter))
+    );
+    anyhow::ensure!(
+        side_ok,
+        "this plane {} {}: it can't be the link's {}",
+        if ask.role == plane::link::Role::Dialler { "invited" } else { "joined" },
+        ask.peer,
+        ask.role.as_str()
     );
     let key = signing_key(k, at)?;
     Ok(key.sign(plane::link::DOMAIN_PROOF, &plane::link::proof_payload(&k.id, &ask.peer, ask.role, &t)))
@@ -1077,6 +1091,12 @@ mod tests {
         assert!(link_proof(&dir, &k, &link, at).is_err());
         confirm(&dir, &id, &peer, &theirs.to_uppercase(), at).unwrap();
         let lp = link_proof(&dir, &k, &link, at).unwrap();
+        // This side joined, so it dials: a proof as the acceptor is refused.
+        let wrong = LinkAsk {
+            role: plane::link::Role::Acceptor,
+            ..LinkAsk { peer: peer.clone(), role: plane::link::Role::Dialler, transcript: b64(&[6u8; 32]) }
+        };
+        assert!(link_proof(&dir, &k, &wrong, at).unwrap_err().to_string().contains("can't be the link's acceptor"));
         let own = plane::check_card(&card(&k, at).unwrap(), at).unwrap();
         plane::link::check_proof(&own, &lp, &peer, plane::link::Role::Dialler, &[6u8; 32], at).unwrap();
         forget(&dir, &peer, at).unwrap();
