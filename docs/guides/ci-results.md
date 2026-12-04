@@ -190,6 +190,12 @@ fleetlayer subscribe ci --subject your-org/your-repo --failures \
   --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run
 ```
 
+A project's coordinator, the session that looks after it, sets this up itself as soon as it takes the role, for each
+repository the project owns: the `fleetlayer` skill tells agents to, so nobody has to remind them. It keeps
+`fleetlayer subscribe ci --commit` for its own pushes, since the filtered subscription leaves out green runs, and
+anything that waits for green (merge when CI passes) uses `--commit --within` or `fleetlayer watch ci --subject
+your-org/your-repo@<branch> --kind github.workflow_run --for 30m`.
+
 Subscribing again to the same subject replaces the filters, and `fleetlayer subscriptions` shows them. GitHub Actions'
 own check suites never reach a subscriber, filtered or not: the workflow runs they're made of already have.
 

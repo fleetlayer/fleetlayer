@@ -199,6 +199,12 @@ fleetlayer subscriptions
 fleetlayer unsubscribe infrastructure-alerts
 ```
 
+- **A project's coordinator subscribes to its repository itself.** When you become the main session for a project
+  (its coordinator: you answer its issues, triage its pull requests, look after its CI), subscribe to each repository
+  it owns with the filtered command above, without waiting to be asked, and check it with `fleetlayer subscriptions`
+  (look for its kinds and failures). Keep `--commit` for your own pushes: the filtered subscription doesn't bring green
+  runs, so anything that waits for green (a merge step) uses `--commit --within` or `fleetlayer watch ci`, never
+  polling. Subscribing again to the same subject replaces the filters.
 - **A session that should come back for its events** (it owns a project's errors, a branch's CI):
   `fleetlayer subscribe errors --subject <project> --start --cwd <folder>`. An event that comes while it isn't running
   starts it (resumes its newest session in that folder, or starts a fresh one there) with the event as its first
