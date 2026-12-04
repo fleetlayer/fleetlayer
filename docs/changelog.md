@@ -32,9 +32,7 @@ Most releases need only the installer or a node's own update. These need more, o
   more. Install afresh with the installer, which puts every binary at one fixed path (`~/.local/lib/fleetlayer/`).
 - **Every node, the control plane and the sign-in service upgrade together to the release after v0.4.27**, which
   removes the code that kept older versions working (below). A node still on an older version gets no secrets until
-  it's upgraded, and a machine that had the Claude Code plugin before 1 December 2026 should have no Fleetlayer
-  `PermissionRequest` hook left in `~/.claude/settings.json` (it switches off Claude Code's
-  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`).
+  it's upgraded.
 - **From v0.3.8 or earlier:** sync approvals held for 30 days whether used or not, and a refused version waited for
   the folder to change. Upgrade the source, the targets and the control plane together. Targets older than v0.3.9 write
   synced files without their executable bit, so scripts in a synced skill won't run there until the target is upgraded.
@@ -98,16 +96,14 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   - `fleetlayer-control` no longer uses `./fleetlayer-control.db` when it finds one: give `--db`, or it uses
     `~/.local/state/fleetlayer/control/control.db`.
   - The installer and the node no longer move an install from the folder-per-release layout of v0.3.12 and earlier.
-  - The sign-in service: a key folder without `keys/state.json` is an error; the step-up's separate "Do these match"
-    page is gone (the step-up page shows the fingerprints itself); a passkey report must name its sign-in session.
+  - The sign-in service: the step-up's separate "Do these match" page is gone (the step-up page shows the
+    fingerprints itself); a passkey report must name its sign-in session.
   - The dashboard no longer treats a missing approval permission as allowed, and shows the control plane's errors
     where it used to show empty lists; `/capacity?tag=` no longer redirects to Usage.
-  - Pages refuses a share record without its sharer's ID instead of dropping it, and no longer serves
-    `/_/assets/pages.css` or `/_/assets/icon.svg`.
+  - Pages no longer serves `/_/assets/pages.css` or `/_/assets/icon.svg`.
   - File sync no longer reads `.fleetlayer-files.json`, and a synced link no longer carries a copy of its file.
   - The mail and Slack plugins treat a mention without `routes` as the default route; the leases, cookies and egress
     plugins read access decisions from their fields, never their wording.
-  - The Claude Code plugin no longer takes out the `PermissionRequest` hook versions before 1 December 2026 installed.
   - Hello and `link/moved` messages must carry the node's keys and the move's proof.
 
 - **A group you set in herdr stays put** (sc-9141 fix): the herdr plugin only changes a pane's group when it set that

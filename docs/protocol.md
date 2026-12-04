@@ -412,7 +412,7 @@ file; `hooks: false` in its config takes them out): `PreToolUse` for every tool 
 `permission_prompt`, then `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `UserPromptSubmit`, `Stop` (with its
 `background_tasks`), `SubagentStop` (a subagent's calls and prompt end with it) and `SessionEnd` to clear. Never a `PermissionRequest` hook: Claude Code switches
 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off in any session where one is configured, and nothing Fleetlayer
-installs may switch off an option the person enabled. Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
+installs may switch off an option the person enabled (an upgrade takes out the hook older versions installed). Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
 0 with no output, so it never holds Claude up or changes what it does.
 
 **Permission prompts** are seen two ways, in every permission mode (default, auto, plan, and bypass where a dangerous

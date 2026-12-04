@@ -831,6 +831,54 @@ mod tests {
         assert_eq!(matched(&mut f, &path, &u, &agents), [m("toolu_2", false)]);
     }
 
+    /// Through the tracker into the follower: a subagent's earlier identical call finished long before, with more
+    /// calls than a short list holds finishing between (parallel subagents), is still never matched to the new prompt.
+    #[test]
+    fn a_call_finished_before_many_others_is_still_never_matched() {
+        use std::io::Write;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("s.jsonl");
+        std::fs::write(&path, "").unwrap();
+        let dir = d.path().join("s").join("subagents");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut sub = std::fs::File::create(dir.join("agent-a1.jsonl")).unwrap();
+        writeln!(sub, "{}", call_line("toolu_1", "cargo test")).unwrap();
+        sub.flush().unwrap();
+        let mut f = Follower::default();
+        let agents = std::collections::HashMap::from([("s".to_string(), "a1".to_string())]);
+        let none = std::collections::HashMap::new();
+        // toolu_1's call is read; its result is written but not read yet.
+        assert!(matched(&mut f, &path, &Unmatched::new(), &agents).is_empty());
+        writeln!(sub, "{}", result_line("toolu_1")).unwrap();
+        sub.flush().unwrap();
+        let mut t = crate::hooks::Tracker::default();
+        let post = |id: &str, agent: &str| {
+            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_use_id": id, "tool_input": {"command": "x"}, "agent_id": agent})
+        };
+        t.event(&post("toolu_1", "a1"), Timestamp::now());
+        for n in 0..500 {
+            t.event(&post(&format!("toolu_other_{n}"), "a2"), Timestamp::now());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.event(
+            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+            "tool_input": {"command": "cargo test"}, "agent_id": "a1"}),
+            Timestamp::now(),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let u = t.unmatched();
+        let running = vec![("s".to_string(), None)];
+        let p = path.clone();
+        let got = f.poll_watching(&running, |_| Some(p.clone()), &none, &u, &t.agents()).2;
+        assert!(got.is_empty(), "toolu_1 finished before the prompt, 500 calls ago");
+        writeln!(sub, "{}", call_line("toolu_2", "cargo test")).unwrap();
+        sub.flush().unwrap();
+        let got = f.poll_watching(&running, |_| Some(p.clone()), &none, &u, &t.agents()).2;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].call, "toolu_2");
+    }
+
     /// In a subagent's transcript already being followed: a line longer than a whole read is skipped (not stuck on),
     /// and a complete line that runs past the end of the read after it is read whole next time, not skipped too: here
     /// the result of the watched call, padded long.

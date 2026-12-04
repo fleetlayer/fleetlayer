@@ -716,7 +716,11 @@ impl Handler for FromNode {
                         h.protocol
                     )));
                 }
-                db::check_key(&app.db, tenant, &self.node, &h.public_key)
+                let x = &h.public_key;
+                if !crate::node_tokens::valid_public_key(x) || x.starts_with("age1pq1") {
+                    return Err(RpcError::invalid_params("publicKey isn't an age X25519 recipient"));
+                }
+                db::check_key(&app.db, tenant, &self.node, x)
                     .await
                     .map_err(RpcError::internal)?
                     .map_err(RpcError::refused)?;

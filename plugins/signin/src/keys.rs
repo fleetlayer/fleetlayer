@@ -117,6 +117,12 @@ impl Keys {
         };
         let state: State = match std::fs::read(&state_path) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", state_path.display()))?,
+            // The key was written and its state wasn't (a crash between the two): the key counts as made now.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let s = State { made_at: now, ..State::default() };
+                crate::store::write_private(&state_path, &serde_json::to_vec(&s)?)?;
+                s
+            }
             Err(e) => anyhow::bail!("{}: {e}", state_path.display()),
         };
         let previous = match state.previous_retired_at {
@@ -295,5 +301,16 @@ mod rotation_tests {
         assert_eq!(kids(&keys), vec![third]);
         assert!(verify(&keys.jwks(), &second_token).is_err());
         assert!(verify(&keys.jwks(), &old_token).is_err());
+    }
+
+    #[test]
+    fn a_key_without_its_state_keeps_its_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Keys::load_or_make(dir.path()).unwrap().kid();
+        std::fs::remove_file(dir.path().join("keys/state.json")).unwrap();
+        let keys = Keys::load_or_make(dir.path()).unwrap();
+        assert_eq!(keys.kid(), first);
+        keys.refresh(crate::store::now_ms() + DAY_MS).unwrap();
+        assert_eq!(keys.kid(), first, "counted from when it was first seen, not rotated at once");
     }
 }
