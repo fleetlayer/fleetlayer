@@ -8,14 +8,15 @@ Joining needs [plane identity](plane-identity.md) on both sides: each plane prov
 its signer, never by the control plane.
 
 > [!NOTE]
-> This release covers joining: invites, the codes each admin types, and the list of peers with their states. The
-> link between two active peers, and anything crossing it, come in the next releases. Until then a joined peer can't
-> reach anything on your plane.
+> Joining and the link between two active peers are here: invites, the codes each admin types, the list of peers,
+> and an encrypted link that stays up between them. Messages across the link come in the next release. Until then a
+> joined peer can't reach anything on your plane.
 
 ## Set it up
 
-Each plane needs a signer (`plane_signer` in `control.yaml`, see [Plane identity](plane-identity.md)) and an address
-other planes can dial, in `control.yaml`:
+Each plane needs a signer (`plane_signer` in `control.yaml`, see [Plane identity](plane-identity.md)). **Only the
+inviting plane needs an address** other planes can dial, in `control.yaml`; the joining plane always dials out and can
+stay completely private (no address, no open port, no tunnel):
 
 ```yaml
 peer_address: wss://fleet.example.com/v1/peer
@@ -137,3 +138,28 @@ disk (refusing everything if that file is damaged), and locks its state while it
 address is the connection's own, unless it comes from a proxy you list in `control.yaml` (`trusted_proxies:
 [10.42.0.0/16]`), whose last X-Forwarded-For entry is then believed. List only the proxies themselves where you can:
 anything in a listed range can claim any address.
+
+## The link
+
+Once both sides are active, the plane that joined dials the inviting plane's address and keeps a link up; the inviting
+plane never dials, and accepts a link only from a peer that joined it. Messages will go both ways over that one link.
+
+- **Authenticated by both signers.** The joining plane says hello with a nonce and ephemeral keys, the inviting plane
+  answers with its card, and each proves itself with a link proof from its own signer over everything said. The
+  inviting plane's signer signs only once the joining plane's card and proof check out against the key history pinned
+  for it, so a stranger who dials in never gets a signature. Each signer signs link proofs only for planes a person
+  confirmed on it, and at most 12 an hour for one peer.
+- **Encrypted, post-quantum.** The key exchange is hybrid, X25519 and ML-KEM-768 (FIPS 203) together
+  (`fleetlayer-peer-link/2`), so a recorded link can't be read later by breaking X25519 alone; there's no classical
+  fallback. Every frame after the handshake is sealed with ChaCha20-Poly1305, one key each way, and a frame that's
+  replayed, reordered or forged closes the link. This is on top of TLS, so a proxy or tunnel in between sees only
+  sealed frames.
+- **Kept up.** A ping every 30 seconds; 75 seconds without a word closes it. The joining plane links again on a new
+  socket every hour, with new keys and new proofs, and reconnects after a failure with backoff (from a second, doubling
+  to five minutes, with some randomness; at least five minutes after a failure once its own signer had signed). More
+  than four links in ten minutes holds it off for fifteen and sends `peer.flapping` on `access`.
+- **Closed** when either side suspends or removes the peer, when the peer's card expires, or when a refreshed card
+  doesn't extend the key history pinned for it.
+- **Health.** An active peer with no link for ten minutes, or whose card expires within a day, is a problem in the
+  control plane's `/healthz`, on both sides.
+

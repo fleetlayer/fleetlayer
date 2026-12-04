@@ -433,10 +433,9 @@ pub async fn upgrade(State(app): State<Arc<App>>, parts: axum::http::request::Pa
         return (StatusCode::SERVICE_UNAVAILABLE, "too many joins at once: try again in a minute\n").into_response();
     };
     let keys: Arc<dyn PlaneKeys> = Arc::new(crate::plane::Signer(app.clone()));
-    ws.max_message_size(256 * 1024).max_frame_size(256 * 1024).on_upgrade(move |socket| async move {
-        accept(app, keys, socket).await;
-        drop(slot);
-    })
+    ws.max_message_size(256 * 1024)
+        .max_frame_size(256 * 1024)
+        .on_upgrade(move |socket| async move { accept_with(app, keys, socket, Some(slot)).await })
 }
 
 /// How many joins may be in progress at once at `/v1/peer`, in all and from one address (the nearest proxy's
@@ -446,8 +445,8 @@ const MAX_JOINS_PER_SOURCE: usize = 2;
 static JOINS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// One of the join slots, given back when dropped.
-struct JoinSlot(String);
+/// One of the slots for unauthenticated work at `/v1/peer` (a join, or a link's handshake), given back when dropped.
+pub struct JoinSlot(String);
 
 impl JoinSlot {
     fn take(source: &str) -> Option<JoinSlot> {
@@ -474,10 +473,40 @@ impl Drop for JoinSlot {
     }
 }
 
-/// The inviting side of a join.
-pub async fn accept(app: Arc<App>, keys: Arc<dyn PlaneKeys>, mut socket: WebSocket) {
+/// Whatever dialled `/v1/peer`: a joining plane (`peer/join_commit`) or a joined one linking (`peer/hello`).
+#[cfg(test)]
+pub async fn accept(app: Arc<App>, keys: Arc<dyn PlaneKeys>, socket: WebSocket) {
+    accept_with(app, keys, socket, None).await
+}
+
+/// As [`accept`], holding `slot` until the work is authenticated (a link gives it back once the dialler has proved
+/// itself; a join keeps it to the end).
+pub async fn accept_with(app: Arc<App>, keys: Arc<dyn PlaneKeys>, mut socket: WebSocket, slot: Option<JoinSlot>) {
+    let first = async {
+        let text = tokio::time::timeout(Duration::from_secs(10), next_text(&mut socket))
+            .await
+            .map_err(|_| "nothing said in ten seconds".to_string())??;
+        let rpc: Rpc = serde_json::from_str(&text).map_err(|e| format!("not a peer request: {e}"))?;
+        if rpc.jsonrpc != "2.0" {
+            return Err("not JSON-RPC 2.0".to_string());
+        }
+        Ok(rpc)
+    }
+    .await;
+    let rpc = match first {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::info!("a connection at /v1/peer said nothing usable: {e}");
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    };
+    if rpc.method == "peer/hello" {
+        return crate::peer_link::accept(app, keys, socket, rpc.id, rpc.params, slot).await;
+    }
     let mut used: Option<(String, String)> = None;
-    let r = inviter(&app, keys.as_ref(), &mut socket, &mut used).await;
+    let r = inviter(&app, keys.as_ref(), &mut socket, &mut used, (rpc.method, rpc.id, rpc.params)).await;
+    drop(slot);
     if let Err(e) = r {
         // A join that fails after the invite was used is audited against it; one that never named a good invite
         // is only logged (strangers can dial in).
@@ -496,8 +525,12 @@ async fn inviter(
     keys: &dyn PlaneKeys,
     socket: &mut WebSocket,
     used: &mut Option<(String, String)>,
+    first: (String, u64, Value),
 ) -> Result<(), String> {
-    let (id, p) = next_rpc(socket, "peer/join_commit").await?;
+    let (method, id, p) = first;
+    if method != "peer/join_commit" {
+        return Err("expected peer/join_commit or peer/hello".into());
+    }
     let step = async {
         let c: CommitParams = serde_json::from_value(p).map_err(|e| format!("peer/join_commit: {e}"))?;
         if c.protocol != PROTOCOL {
@@ -739,6 +772,11 @@ fn private(ip: std::net::IpAddr) -> bool {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// [`dial`], for the link (`peer_link`): the private-address check runs on every dial, resolving once.
+pub async fn dial_peer(address: &str, allow_private: bool) -> Result<Ws, String> {
+    dial(address, allow_private).await
+}
+
 /// Dial another plane's `/v1/peer`: its host resolved once, every address checked (private ones only when
 /// `peer_private_addresses` allows them), then the connection made to that checked address, so a name that resolves
 /// differently a moment later can't redirect it. Frames are capped at 256 KiB.
@@ -954,6 +992,7 @@ pub async fn run(app: Arc<App>) {
 mod tests {
     use super::*;
     use fleetlayer_plane::Key;
+    use fleetlayer_plane::link as pl;
 
     /// A plane's keys held in the test, standing in for its signer.
     struct TestKeys {
@@ -963,6 +1002,8 @@ mod tests {
         joins: std::sync::Mutex<Vec<(String, Role, [u8; 32])>>,
         /// The signer's commit-reveal state, as the real signer keeps it.
         steps: std::sync::Mutex<join::Joins>,
+        /// Refuse link proofs, as a signer does for a plane nobody confirmed on it.
+        refuse_links: std::sync::atomic::AtomicBool,
     }
 
     impl TestKeys {
@@ -972,6 +1013,7 @@ mod tests {
                 r: Key::generate().unwrap(),
                 joins: Default::default(),
                 steps: Default::default(),
+                refuse_links: Default::default(),
             })
         }
 
@@ -1029,6 +1071,13 @@ mod tests {
 
         async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
             Ok(self.confirmed(""))
+        }
+
+        async fn link_proof(&self, peer: &str, role: pl::Role, transcript: &[u8; 32]) -> Result<Signed, String> {
+            if self.refuse_links.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(format!("{peer} isn't a plane confirmed on this signer"));
+            }
+            Ok(self.g.sign(pl::DOMAIN_PROOF, &pl::proof_payload(&self.id(), peer, role, transcript)))
         }
     }
 
@@ -1281,5 +1330,77 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!((c[0].1.as_str(), c[0].3.as_deref(), c[0].4.as_str()), ("a", Some("pending"), "active"));
         assert_eq!((c[1].1.as_str(), c[1].3.as_deref()), ("c", None));
+    }
+
+    async fn eventually(what: &str, mut f: impl AsyncFnMut() -> bool) {
+        for _ in 0..300 {
+            if f().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("never: {what}");
+    }
+
+    /// Two joined planes, both active: the joiner dials the inviter's address and keeps a link that carries requests
+    /// both ways; the inviter never dials. `peer/send` is refused until messages are switched on. A hello with another
+    /// suite is refused (no classical fallback); suspending the peer on either side closes the link; and a dialler
+    /// whose signer won't sign for the link never gets one.
+    #[tokio::test]
+    async fn the_joiner_dials_and_keeps_a_link_both_ways_until_a_side_suspends_it() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as M;
+        let (a, b) = (app().await, app().await);
+        let (ka, kb) = (TestKeys::new(), TestKeys::new());
+        let t = crate::db::DEFAULT_TENANT;
+        let address = listen(a.clone(), ka.clone()).await;
+        let text = invite(&a.db, t, &ka.id(), &address, "beta", 3600, "admin").await.unwrap();
+        join_plane(&b, kb.as_ref(), t, &text, "alpha", None, true, "admin").await.unwrap();
+        activate_confirmed(&a.db, &ka.confirmed(&kb.id()), now()).await.unwrap();
+        activate_confirmed(&b.db, &kb.confirmed(&ka.id()), now()).await.unwrap();
+        configure(None, true);
+        tokio::spawn(crate::peer_link::dialler(a.clone(), ka.clone(), Duration::from_millis(50)));
+        tokio::spawn(crate::peer_link::dialler(b.clone(), kb.clone(), Duration::from_millis(50)));
+        eventually("a link on both sides", async || {
+            a.links.peers.up(&kb.id()).await && b.links.peers.up(&ka.id()).await
+        })
+        .await;
+        let within = Duration::from_secs(5);
+        assert_eq!(a.links.peers.request(&kb.id(), "ping", json!({}), within).await.unwrap(), json!({}));
+        assert_eq!(b.links.peers.request(&ka.id(), "ping", json!({}), within).await.unwrap(), json!({}));
+        let e = a.links.peers.request(&kb.id(), "peer/send", json!({}), within).await.unwrap_err();
+        assert!(e.contains("switched on"), "{e}");
+        assert_eq!(a.links.peers.list().await.len(), 1, "one link");
+
+        // A hello in another suite is refused before anything is signed.
+        let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "peer/hello", "params": {"protocol": fleetlayer_plane::link::PROTOCOL,
+            "suite": "x25519/hkdf-sha256/chacha20poly1305", "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""}});
+        ws.send(M::Text(hello.to_string().into())).await.unwrap();
+        let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };
+        assert!(r.contains("no classical fallback"), "{r}");
+
+        // Suspended on the inviter's side: the link closes, and the joiner can't link again while it lasts.
+        set_state(&a.db, t, "beta", "suspended", Some("testing"), "admin").await.unwrap();
+        eventually("the link closed", async || !a.links.peers.up(&kb.id()).await && !b.links.peers.up(&ka.id()).await)
+            .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!a.links.peers.up(&kb.id()).await, "a suspended peer gets no new link");
+        set_state(&a.db, t, "beta", "active", None, "admin").await.unwrap();
+        // Refused after its own proof while suspended, the joiner waits five minutes: the test doesn't.
+        {
+            let d = b.links.peers.dial_error(&ka.id()).await.unwrap_or_default();
+            assert!(d.contains("not an active peer"), "{d}");
+        }
+        b.links.peers.forget_backoff(&ka.id()).await;
+        eventually("linked again", async || a.links.peers.up(&kb.id()).await).await;
+
+        // The joiner's signer refuses link proofs (nobody confirmed the plane there): no link.
+        set_state(&a.db, t, "beta", "suspended", Some("again"), "admin").await.unwrap();
+        eventually("closed again", async || !b.links.peers.up(&ka.id()).await).await;
+        kb.refuse_links.store(true, std::sync::atomic::Ordering::Relaxed);
+        set_state(&a.db, t, "beta", "active", None, "admin").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(!a.links.peers.up(&kb.id()).await && !b.links.peers.up(&ka.id()).await);
     }
 }

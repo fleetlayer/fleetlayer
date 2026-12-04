@@ -2278,3 +2278,9 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   that proxies other services restyles only its own answers, never its backends'. Where it lives:
   `crates/fleetlayer-web` (`HEAD`, `continue_page`, `style_errors`, `check_page` for tests); to write: a short guide
   on putting your own service behind Fleetlayer with pages that match.
+- **Joining two planes when only one can be reached.** A laptop or a home plane behind NAT can't take connections,
+  and opening a port or a tunnel on both sides is a chore people get wrong. Solved (stage 3 part A): the plane that
+  joins always dials out and keeps the link up (backoff with jitter, a heartbeat that notices a dead link, a fresh
+  handshake every hour), messages go both ways over it, and only the inviting plane needs `peer_address` (behind
+  a Cloudflare tunnel or any TLS proxy). Written: `docs/connected-fleets.md` ("Set it up", "The link"); to write: the
+  connected fleets guide with the inviting plane's tunnel setup (sc-9149).

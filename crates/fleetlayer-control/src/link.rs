@@ -38,6 +38,8 @@ pub struct NodeConn {
 #[derive(Default)]
 pub struct Links {
     pub nodes: Mutex<HashMap<(String, String), NodeConn>>,
+    /// The links to connected fleets (federation), by peer plane ID (`peer_link`).
+    pub peers: crate::peer_link::Registry,
     /// The reading kinds each linked node subscribed to.
     pub reading_kinds: Mutex<HashMap<(String, String), Vec<String>>>,
     /// Which node hosts each pages space, by (tenant, space), from `link/pages_spaces`. Kept when the node unlinks, so

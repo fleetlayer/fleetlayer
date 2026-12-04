@@ -43,6 +43,12 @@ Most releases need only the installer or a node's own update. These need more, o
   the gateway, the control plane's address) follows the system's light or dark mode from the first paint. Errors a
   browser opens (a 404, a refusal, a form's address opened by hand) are styled pages too; scripts and API clients get
   the same plain text and JSON as before.
+- **Connected fleets keep an encrypted link** (sc-8088, federation stage 3 part A; finishes stage 2). Once both sides
+  are active, the plane that joined dials the inviting plane and keeps a link up, so only the inviting plane needs an
+  address. Each side proves itself with its signer's link proof; the key exchange is hybrid X25519 and ML-KEM-768 with
+  no classical fallback; frames are sealed one key each way; it pings every 30 seconds, links again every hour, backs
+  off with jitter, holds off a flapping peer, and closes when either side suspends the peer. A peer with no link for
+  ten minutes is a problem in `/healthz`. Messages across it come next.
 - **The iPhone app is on the App Store** (free, [Fleetlayer](https://apps.apple.com/app/fleetlayer/id6841242922)), in place of the TestFlight beta; the homepage
   and the app's page link to it.
 - **Sessions grouped by project** (sc-9141). List your projects in a node's `projects:`, each with folder patterns

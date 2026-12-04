@@ -29,6 +29,7 @@ mod notifications;
 mod pages;
 mod parents;
 mod pausing;
+mod peer_link;
 mod peers;
 mod people;
 mod pin_check;
@@ -967,6 +968,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(peers::run(app.clone()));
+            tokio::spawn(peer_link::run_dialler(app.clone()));
             tokio::spawn(hooks::run_deadlines(app.clone()));
             if !policy_files.is_empty() {
                 // Applied before the server answers, so it never decides with an older policy than the file's.

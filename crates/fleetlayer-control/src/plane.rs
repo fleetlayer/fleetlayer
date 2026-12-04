@@ -106,6 +106,14 @@ pub trait PlaneKeys: Send + Sync {
     async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String>;
     /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending` or `confirmed`.
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String>;
+    /// A link proof for `peer` over `transcript`, as `role`: the signer gives one only for a plane confirmed on it, and
+    /// only so many an hour.
+    async fn link_proof(
+        &self,
+        peer: &str,
+        role: fleetlayer_plane::link::Role,
+        transcript: &[u8; 32],
+    ) -> Result<fleetlayer_plane::Signed, String>;
 }
 
 /// The plane's keys through its signer.
@@ -134,6 +142,32 @@ impl PlaneKeys for Signer {
         link.request_within(l::method::PLANE_JOIN, &req, Duration::from_secs(15))
             .await
             .map_err(|e| format!("the plane signer on {node}: {}", e.message))
+    }
+
+    async fn link_proof(
+        &self,
+        peer: &str,
+        role: fleetlayer_plane::link::Role,
+        transcript: &[u8; 32],
+    ) -> Result<fleetlayer_plane::Signed, String> {
+        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let link = self
+            .0
+            .links
+            .peer(crate::db::DEFAULT_TENANT, node)
+            .await
+            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        let req = l::PlaneLinkProof {
+            plugin: plugin.clone(),
+            peer: peer.to_string(),
+            role: role.as_str().to_string(),
+            transcript: base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, transcript),
+        };
+        let v: Value = link
+            .request_within(l::method::PLANE_LINK_PROOF, &req, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+        serde_json::from_value(v["proof"].clone()).map_err(|e| format!("the plane signer's link proof: {e}"))
     }
 
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String> {
