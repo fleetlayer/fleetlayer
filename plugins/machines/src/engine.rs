@@ -534,7 +534,8 @@ impl Authority {
     async fn failed(&self, m: &Machine, why: &str) {
         let at = m.step.clone();
         let failed_state = match m.state {
-            // A pause that failed leaves the machine as it is: running, or off and still billed.
+            // A pause that stopped before anything changed on the box (leftover secrets found) leaves it running.
+            State::Pausing if m.step == "scan" => State::Ready,
             State::Pausing | State::Destroying | State::Resuming | State::Creating => State::Failed,
             s => s,
         };
@@ -1447,7 +1448,15 @@ impl Authority {
         let all: Vec<Machine> = self.machines.lock().await.values().cloned().collect();
         for m in all.iter().filter(|m| m.state == State::Ready && !self.is_busy(&m.name)) {
             if now >= m.lifetime_ends_at {
-                let _ = self.pause(&m.name, true, false, "its lifetime ended").await;
+                // Once an hour at most: a pause refused for leftover secrets leaves it running, and its caller told.
+                if m.told.get("lifetime-pause").is_none_or(|t| now.duration_since(*t) >= SignedDuration::from_hours(1))
+                {
+                    self.update(&m.name, |m| {
+                        m.told.insert("lifetime-pause".into(), now);
+                    })
+                    .await;
+                    let _ = self.pause(&m.name, true, false, "its lifetime ended").await;
+                }
                 continue;
             }
             if m.lifetime_ends_at.duration_since(now) <= LIFETIME_WARNING && !m.told.contains_key("lifetime-warning") {
@@ -1975,11 +1984,14 @@ impl Authority {
                 }
                 self.wait_for(&n, rx, &progress, &[State::Ready, State::Failed]).await
             }
-            "pause" => {
+            // `pause-force` is a tool of its own so the policy can ask for it apart: only it, or the admin here,
+            // pauses over sessions or leftover secrets.
+            "pause" | "pause-force" => {
                 let n = name()?;
                 let rx = self.subscribe();
-                let force = a["force"].as_bool().unwrap_or(false);
-                let leftovers = a["acceptLeftoverSecrets"].as_bool().unwrap_or(false);
+                let forced = req.op == "pause-force" || req.caller.is_none();
+                let force = forced && (req.op == "pause-force" || a["force"].as_bool().unwrap_or(false));
+                let leftovers = forced && a["acceptLeftoverSecrets"].as_bool().unwrap_or(false);
                 let why = if reason.is_empty() {
                     format!("asked by {}", req.caller.as_deref().unwrap_or("its admin"))
                 } else {

@@ -103,6 +103,7 @@ export const pages = [
   { file: "plugins/matrix", group: "Plugins", label: "Matrix rooms", description: "Turn Matrix rooms (an alerts room, a team room) into channels agents hear, and let them answer as the room's bot." },
   { file: "plugins/slack", group: "Plugins", label: "Slack", description: "Add a bot to your Slack: agents hear the channels you choose and answer people who mention it, in the thread." },
   { file: "plugins/leases", group: "Plugins", label: "Leases", description: "Take turns on shared machines and claim things for a while (a build slot, an approved mail filter), with leases that end when their holder dies." },
+  { file: "plugins/machines", group: "Plugins", label: "Machines", description: "Let agents rent machines from your own cloud account when they need them, each a node of the fleet, paused to a snapshot when the work is done and kept under a monthly spending limit." },
   { file: "plugins/capacity", group: "Plugins", label: "Capacity", description: "Measure each machine's CPU, memory, swap, pressure and disks, and the VMs and containers inside it, so nothing runs out of room." },
   { file: "plugins/spend", group: "Plugins", label: "Spend", description: "Read each cloud and AI account's spend this month, tagged by purpose, from read-only billing keys on a node of its own." },
   { file: "plugins/mail", group: "Plugins", label: "Mail", description: "Email people when something happens to their sign-in or access (a new approving device, a new sign-in, a passkey added), through Gmail, any SMTP relay or Postmark." },

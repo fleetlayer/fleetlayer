@@ -14,6 +14,7 @@ mod browser_upload;
 mod chat;
 mod drain;
 mod lease;
+mod machines;
 mod mcp_bridge;
 #[cfg(test)]
 mod mcp_tools;
@@ -314,6 +315,12 @@ enum Command {
     /// Whether the person is at their desk, on their phone, away or asleep: check before background work nobody may
     /// read, and record it when they tell you they're going out (`set away --for 1h --note lunch`).
     Presence(presence::PresenceArgs),
+    /// Machines rented on demand for agents: `create build --reason "…" --wait` gives a box with a node on it, shared
+    /// with you; pause it when you're done.
+    Machines {
+        #[command(subcommand)]
+        command: machines::MachinesCommand,
+    },
     /// Messages between sessions.
     Msg {
         #[command(subcommand)]
@@ -2122,6 +2129,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let Command::Presence(args) = cli.command else { unreachable!() };
         return presence::run(&socket, args, cli.json).await;
     }
+    if let Command::Machines { .. } = &cli.command {
+        let Command::Machines { command } = cli.command else { unreachable!() };
+        return machines::run(&socket, command, cli.json).await;
+    }
     if let Command::Mcp { target, why, call_timeout } = &cli.command {
         if target == "serve" {
             return serve(&socket.with_extension("tools.sock")).await;
@@ -2839,6 +2850,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Mcp { .. }
         | Command::Lease { .. }
         | Command::Presence(_)
+        | Command::Machines { .. }
         | Command::Attach { .. }
         | Command::Pages { command: PagesCommand::Push { .. } } => {}
         Command::Pages { command: PagesCommand::Reply { page, text, why } } => {

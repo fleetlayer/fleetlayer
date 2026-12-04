@@ -30,6 +30,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Machines for agents, rented on demand** (sc-9206): the new machines plugin (`fleetlayer-machines`) rents servers
+  from your own Hetzner Cloud account and makes each a node of the fleet, owned by a profile's team and shared with
+  the agent that asked. `fleetlayer machines profiles|create|list|show|pause|resume|extend|destroy`, and the same as
+  MCP tools on the `machines` tool, with creates and resumes asked of you by default. Nothing secret goes into the
+  provider's user data: Fleetlayer, the node's key and a join token bound to that key each arrive over SSH. Pausing
+  refuses while sessions run (drain first with `fleetlayer node drain`) or delivered secrets are left in files, then
+  takes the node's keys off, snapshots and deletes the server; resuming brings the same node back. Lifetimes with an
+  hour's warning, a monthly spending limit (refuse or pause), spend readings, events on `machines`, a reconcile every
+  five minutes, and a `local` provider for trying it out. Docs: plugins/machines.
+
 - **A group you set in herdr stays put** (sc-9141 fix): the herdr plugin only changes a pane's group when it set that
   group itself or the pane has none, reading the pane's group fresh before each change, so a group set by hand
   (`herdr pane report-metadata --token group=…` or herdr's menu) is never replaced or cleared and counts as your

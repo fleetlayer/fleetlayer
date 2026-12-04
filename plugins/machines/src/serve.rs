@@ -3,8 +3,8 @@
 //! control plane recorded for the connection and the ID of the call it allowed (`_meta["fleetlayer.dev/call"]`, which
 //! the node's gate sets and strips from anything a caller sends), never anything the caller says about itself.
 //!
-//! Tools: `profiles`, `create {profile, reason, lifetime?, wait?}`, `list`, `show {name}`, `pause {name, force?,
-//! acceptLeftoverSecrets?, wait?}`, `resume {name, reason, lifetime?, wait?}`, `extend {name, for}` and `destroy
+//! Tools: `profiles`, `create {profile, reason, lifetime?, wait?}`, `list`, `show {name}`, `pause {name, wait?}`,
+//! `pause-force {name, acceptLeftoverSecrets?, wait?}`, `resume {name, reason, lifetime?, wait?}`, `extend {name, for}` and `destroy
 //! {name, keepSnapshot?, force?, wait?}`.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +17,8 @@ use tokio::sync::mpsc;
 /// Where the node's gate puts the allowed call's ID.
 pub const CALL_META: &str = "fleetlayer.dev/call";
 
-pub const TOOLS: [&str; 8] = ["profiles", "create", "list", "show", "pause", "resume", "extend", "destroy"];
+pub const TOOLS: [&str; 9] =
+    ["profiles", "create", "list", "show", "pause", "pause-force", "resume", "extend", "destroy"];
 
 /// Send one request to the provisioner's socket; `on_progress` gets each progress line.
 pub async fn ask(
@@ -67,10 +68,11 @@ fn tools() -> Value {
             "wait": wait}, "required": ["profile", "reason"]}},
         {"name": "list", "description": "Every machine, its state, and what it costs.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "show", "description": "One machine and its steps.", "inputSchema": {"type": "object", "properties": {"name": name}, "required": ["name"]}},
-        {"name": "pause", "description": "Snapshot a machine and delete its server: it then costs only its snapshot. Close its sessions first (fleetlayer node drain).",
-         "inputSchema": {"type": "object", "properties": {"name": name, "force": {"type": "boolean"},
-            "acceptLeftoverSecrets": {"type": "boolean", "description": "Snapshot even when delivered secrets are left in files."},
-            "reason": {"type": "string"}, "wait": wait}, "required": ["name"]}},
+        {"name": "pause", "description": "Snapshot a machine and delete its server: it then costs only its snapshot. Drain it first (fleetlayer node drain <name> --wait 30m): it refuses while sessions run on it, or while delivered secrets are left in files there.",
+         "inputSchema": {"type": "object", "properties": {"name": name, "reason": {"type": "string"}, "wait": wait}, "required": ["name"]}},
+        {"name": "pause-force", "description": "Pause a machine even with sessions on it, and with acceptLeftoverSecrets even when delivered secrets are left in files (its snapshot keeps them).",
+         "inputSchema": {"type": "object", "properties": {"name": name,
+            "acceptLeftoverSecrets": {"type": "boolean"}, "reason": {"type": "string"}, "wait": wait}, "required": ["name"]}},
         {"name": "resume", "description": "Bring a paused machine back from its snapshot, as the same node.",
          "inputSchema": {"type": "object", "properties": {"name": name, "reason": {"type": "string"},
             "lifetime": {"type": "string"}, "wait": wait}, "required": ["name", "reason"]}},

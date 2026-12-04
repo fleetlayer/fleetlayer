@@ -1,0 +1,199 @@
+# Machines
+
+The machines plugin rents servers for your agents when they need them and turns each into a Fleetlayer node. An agent
+asks for a machine of a profile you wrote (`fleetlayer machines create build --reason "full test run"`), and a few
+minutes later it has a box of its own: a node linked to your control plane, owned by the profile's team and shared with
+the agent that asked. When the work is done the machine pauses: it's snapshotted and its server is deleted, so a paused
+machine costs only its snapshot. Resuming it brings the same node back, with its files where they were.
+
+Hetzner Cloud is the first provider, on your own account and token. A `local` provider (folders on the provisioner's
+machine) is there for trying it out and for tests.
+
+It's for what one agent or a few need now: a bigger build box for an hour, a machine per batch of agents during the
+day, a clean box for something you don't want on your own servers. It isn't a cluster manager: no autoscaling groups,
+no load balancers, no containers.
+
+## How it fits together
+
+- **The provisioner** is a node on a Unix user of its own, with no agent sessions and no harness, running this plugin.
+  It holds the provider's token, which is root on every server it makes, so nothing else may run beside it. The
+  control plane refuses a provisioner whose node has ever had a session.
+- **Agents ask through a tool** the provisioner's node shares (`machines`). Every call goes through your access policy
+  and its audit log, and Fleetlayer's default rules ask you before each `create` and `resume` (they spend money).
+- **The control plane makes the node.** The plugin cites the call you allowed to reserve the machine's node
+  (`link/node_provision`), so a stolen provisioner token alone makes nothing. It owns the profile's names (`build-*`),
+  so nothing else can take `build-3`. [Provisioners](../access-control.md#provisioners-nodes-made-for-machines) has
+  the rules.
+- **Nothing secret is in the user data.** The server boots with cloud-init that makes two users (`fl-admin`, the
+  provisioner's SSH key and passwordless sudo, the only user SSH lets in; and the agents' user, with no sudo) and an
+  SSH host key the provisioner made, so the first connection is checked. The box then makes a host key of its own.
+  Fleetlayer, the node's key, its `node.yaml` and its join token each arrive over their own SSH command. The join
+  token is bound to the node's key, so a token read on the way is useless to anyone else.
+
+## Set it up
+
+1. **A Unix user for the provisioner** on an always-on machine (a home server, a small VPS), with a node of its own
+   (`fleetlayer-control node add machines`, then [install the node](../guides/node-services.md)). No harness, no sessions.
+2. **The provider's token.** In the Hetzner console, make a project for your agents' machines and an API token with
+   read and write access. Put it in a file only this user can read:
+
+   ```sh
+   install -m 600 /dev/null ~/.config/fleetlayer/hetzner-token
+   # paste the token as the file's only line (or HCLOUD_TOKEN=...)
+   ```
+
+   The plugin refuses a token file others can read, and never puts the token in readings, events or logs.
+3. **A node template**: the `node.yaml` each machine gets, with `{name}` for its name. No secrets in it: the join token
+   goes to the file `control.token_file` names, which must be under the box user's home.
+
+   ```yaml
+   # ~/.config/fleetlayer/build-node.yaml
+   name: "{name}"
+   control:
+     url: wss://control.example.com/v1/link
+     token_file: ~/.config/fleetlayer/node-token
+   capacity:
+     max_sessions: 6
+     idle_after: 30m
+   plugins:
+     - name: claude-code
+       command: fleetlayer-claude-code
+   ```
+
+4. **The settings**, `~/.config/fleetlayer/machines.yaml`:
+
+   ```yaml
+   accounts:
+     hetzner: { provider: hetzner, token_file: ~/.config/fleetlayer/hetzner-token }
+   profiles:
+     build:
+       description: A bigger box for builds and test runs
+       account: hetzner
+       type: cpx41                   # Hetzner's server type
+       location: [fsn1, nbg1, hel1]  # tried in order when one has no room
+       node: { name: "build-{n}", team: infra, template: ~/.config/fleetlayer/build-node.yaml }
+       setup: [~/.config/fleetlayer/build-setup.sh]   # run as the agents' user once it's linked
+       ready: [claude-code]          # plugins that must be running before it's ready
+       max: 3                        # running or paused at once
+       lifetime: 4h                  # pauses itself after this (an hour's warning first)
+       max_lifetime: 12h             # extend stops here
+       paused: { destroy_after: 14d }
+   limits:
+     month: { limit: 100, currency: EUR, at_limit: pause }
+     machines: 5
+   ```
+
+   `fleetlayer-machines check` reads it and names any mistake.
+
+5. **The plugin and its tool** in the provisioner's `node.yaml`:
+
+   ```yaml
+   plugins:
+     - name: machines
+       command: fleetlayer-machines
+       grants: [node.provision, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+   tools:
+     - name: machines
+       command: fleetlayer-machines
+       args: [serve, --caller, "{caller}"]
+       allow: ["*"]
+       check_calls: true
+       call_targets:
+         create: ["/profile"]
+         resume: ["/name"]
+         pause: ["/name"]
+         pause-force: ["/name"]
+         extend: ["/name"]
+         destroy: ["/name"]
+   ```
+
+6. **The policy**: name the provisioner and its profiles, with the same teams:
+
+   ```yaml
+   provisioners:
+     - node: machines
+       max: 5
+       profiles:
+         build: { names: build-*, team: infra }
+   ```
+
+Install Fleetlayer on the boxes either from the provisioner's own installation (`install: self`, the default, when the
+box runs the same platform as the provisioner) or from a release tarball you name with its checksum (`install:
+{tarball: ~/fleetlayer-linux-x86_64.tar.gz, sha256: …}`).
+
+## Use it
+
+```sh
+fleetlayer machines profiles                     # what you can rent, and what's in use
+fleetlayer machines create build --reason "full test run for the billing change" --wait
+fleetlayer machines list                         # every machine, its state, what it's cost
+fleetlayer machines show build-1                 # one machine and its steps
+fleetlayer machines extend build-1 --for 2h      # keep it longer (up to max_lifetime)
+fleetlayer node drain build-1 --wait 30m         # move or close its sessions first
+fleetlayer machines pause build-1 --wait         # snapshot it, delete its server
+fleetlayer machines resume build-1 --reason "more tests" --wait
+fleetlayer machines destroy build-1              # server, snapshot and node gone
+```
+
+Agents use the same calls as MCP tools on the `machines` tool. Once a machine is ready, start sessions on it like on
+any node (`fleetlayer session start --on build-1 --tab tests --cwd ~/work …`).
+
+## What happens
+
+**Create** checks the profile's `max`, `limits.machines`, where the type can be ordered now, and whether the month
+would stay under its limit if this machine ran out its whole lifetime. Then it reserves the node and works through its
+steps: the server, its boot, SSH, Fleetlayer, the node's key, the join, the link, your setup scripts and the ready
+checks. A step that fails in passing (a rate limit, the provider's hiccup) is tried again; one that fails for good
+leaves the machine `failed`, with its steps in `show` and the caller told.
+
+**Pause** refuses while sessions run on the machine (drain it first) and while delivered secrets are left in files
+there, since the snapshot would keep them (`pause-force` overrides either; the policy asks for it unless you own the
+machine). Then it stops the node, takes its keys and token off the box, trims the disk, suspends the node at the
+control plane (its token stops working, its key stays), powers off, snapshots, and deletes the server.
+
+**Resume** makes a server from that snapshot in the same location, puts the node's keys back, gets a join token citing
+the call you allowed, runs your setup scripts again, and deletes the old snapshot once the machine is ready. A node you drained before its
+pause stays drained: `fleetlayer node drain build-1 --undo` opens it to sessions again.
+
+**Lifetimes.** A machine pauses itself when its lifetime ends; whoever asked for it hears an hour before. A paused
+machine is destroyed after `paused.destroy_after`, if you set one.
+
+**The month's limit.** Both modes refuse new machines and resumes that would pass it; `at_limit: pause` also pauses
+every running machine once the month's spend reaches it. Spend is worked out from the provider's prices (each started
+hour, plus snapshots by the GB-month) and published as a `spend.month` reading, so the dashboard shows it beside your
+other spending.
+
+## Watching it
+
+- **Events** on the `machines` channel: `machine.created`, `machine.resumed`, `machine.failed`, `machine.destroyed`,
+  `machine.orphaned` (its node isn't linked 15 minutes after it was ready: it's paused 30 minutes later),
+  `machine.limit`, `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
+  fleet's with no record here: never touched).
+- **Readings**: `machine.status` per machine, `spend.month` per account.
+- **The plugin's status** shows a problem when the provider has failed for 10 minutes, the token is refused, the
+  settings don't load, no reconcile has completed in 15 minutes, or sessions run on the provisioner's node.
+- **Reconcile** every five minutes compares its records with the provider by label: a server made just before a crash
+  is adopted, one deleted outside Fleetlayer marks its machine `failed`, and snapshots, addresses, keys and firewalls no
+  machine uses are listed. `fleetlayer-machines cleanup` removes those (snapshots only when you name them with
+  `--snapshot <id>`).
+
+Admin commands on the provisioner's machine: `fleetlayer-machines list|show|pause|destroy|reconcile|cleanup|status|check`.
+
+## Not built yet
+
+These are refused in `machines.yaml` rather than quietly ignored: machines as lease kinds (`lease:`), pausing when idle
+(`idle:`), reaching a box through a tunnel when it can't reach the control plane itself (`reach: tunnel`), and a fresh
+node key at each resume (`pause.keep_key: false`). Until idle pauses come, the [node idle event](../guides/elastic-capacity.md)
+tells the session that runs your machines when one has nothing to do.
+
+## Security
+
+- The provider's token is root on every machine: whoever reads it can rent servers on the account, read any machine's
+  disk or delete them all. Keep the provisioner on a Unix user of its own; its status warns when anything else runs
+  there.
+- Each machine's node key is kept on the provisioner sealed to the provisioner's own key (`state_dir/keys`), so a paused
+  machine resumes as the same node; destroying it deletes that copy.
+- Snapshots carry the box's disk. Use `pause: { mode: destroy }` for profiles whose boxes handle secrets you don't want
+  kept at the provider.
+- Agents on a machine are the profile's team's agents: they get what your policy gives `machine:machines/build`,
+  never anything given to a node by its name.

@@ -1,0 +1,40 @@
+name: machines
+summary: Machines for agents rented on demand from your own cloud account (Hetzner first), each a node of the fleet, paused to a snapshot when the work is done.
+kind: plugin
+roles: []
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/machines
+install: bundled
+command: fleetlayer-machines
+platforms: [linux, macos]
+min_fleetlayer: 0.4.28
+protocol: 1
+grants: [node.provision, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+config: |
+  plugins:
+    - name: machines
+      command: fleetlayer-machines
+      grants: [node.provision, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+      # profiles, accounts and limits go in ~/.config/fleetlayer/machines.yaml
+  tools:
+    - name: machines
+      command: fleetlayer-machines
+      args: [serve, --caller, "{caller}"]
+      allow: ["*"]
+      check_calls: true
+      call_targets: { create: ["/profile"], resume: ["/name"], pause: ["/name"], pause-force: ["/name"], extend: ["/name"], destroy: ["/name"] }
+security: >-
+  Runs on a provisioner node, a Unix user of its own with no agent sessions: the provider's token in its 0600 file is
+  root on every machine it makes. Agents reach it only through the tool its node shares, so every call is checked by
+  the access policy (creates and resumes are asked by default) and audited, and each node it makes cites an allowed
+  call. Nothing secret goes into the provider's user data; each machine's join token is bound to its node key, and the
+  keys are kept sealed on the provisioner.
+docs: plugins/machines
+description: |
+  An agent asks for a machine of a profile you wrote and gets a box with a Fleetlayer node on it a few minutes later,
+  owned by the profile's team and shared with it. Machines pause themselves at the end of their lifetime: a snapshot,
+  the server deleted, so they cost only their storage until they're resumed as the same node. A monthly spending
+  limit refuses machines that would pass it, and spend shows beside your other spending.

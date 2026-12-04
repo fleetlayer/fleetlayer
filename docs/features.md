@@ -88,6 +88,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [Any piece moved to another machine with one command](guides/moving.md)
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
+- [Machines agents rent from your own Hetzner account when they need them, paused to a snapshot when they're done](plugins/machines.md)
 - [Signed releases that update every node themselves](releasing.md)
 - [Heartbeats and health checks for everything in the background](guides/monitoring.md)
 - [A production-grade server set up by an agent, from an example](guides/server-setup.md)

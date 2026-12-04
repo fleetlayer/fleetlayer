@@ -2347,8 +2347,18 @@ session or loads a harness), and each node it makes cites an allowed, recorded c
 `provisioners:` (name patterns per profile, a team that owns them, a cap). A server paused as a snapshot and resumed
 joins with the key it had and proves it by opening a challenge sealed to that key, so it keeps its enrolment (and
 anything sealed to it). Also: a join token sent over `ws://` goes only to a private address. Where it lives:
-`docs/access-control.md` ("Provisioners"), `crates/fleetlayer-control/src/provision.rs`. To write: the rent-machines
-guide, with the plugin (sc-9206 steps 2 to 6).
+`docs/access-control.md` ("Provisioners"), `crates/fleetlayer-control/src/provision.rs`. The plugin (step 2 on)
+and its setup: `docs/plugins/machines.md`. Footguns found building it, each handled there:
+- The provider keeps the user data and shows it in its console, so nothing secret goes in cloud-init: the SSH host
+  key in it is replaced by one the box makes, and the node's key and join token arrive over SSH, apart.
+- A snapshot keeps the disk: the node's keys and token are wiped and the disk trimmed (`fstrim`) before it, swap is
+  off and the journal in memory from the first boot, and a pause refuses while delivered secrets are left in files.
+- A snapshot carries the box's host key, so it's only ever restored as the machine it came from (checked by label).
+- `install: self` copies the provisioner's own release, so it works only when the box has the provisioner's
+  platform: an arm box from an x86 provisioner needs `install: {tarball, sha256}`.
+- The drain mark (`fleetlayer node drain`) stays on a paused machine's node: undo it after a resume
+  (`fleetlayer node drain <name> --undo`) until the plugin does it.
+To write: a short "rent a build machine" walkthrough for one person on Hetzner, from token to first session.
 
 ## Letting strangers' agents reach one of yours, without an invite each
 
@@ -2365,4 +2375,3 @@ guide, with the plugin (sc-9206 steps 2 to 6).
   the per-address and per-block allowances, the waiting list and an optional proof of work (`--pow`) bound the work,
   not who comes in; a removed guest stays out a day on the signer unless you `forget` it there.
 - **Where the knowledge lives:** `docs/connected-fleets.md` ("Guests: a public door"), `docs/plane-identity.md`.
-

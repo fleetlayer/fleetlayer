@@ -720,6 +720,18 @@ pub(crate) async fn call_tool(
     conn.call(name, args, false, |_| {}).await
 }
 
+/// [`call_tool`], with the tool's progress messages on stderr while it runs (`fleetlayer machines create --wait`).
+pub(crate) async fn call_tool_progress(
+    socket: &Path,
+    target: &(String, String),
+    client: &str,
+    name: &str,
+    args: Value,
+) -> anyhow::Result<Value> {
+    let mut conn = open_as(socket, target, client).await?;
+    conn.call(name, args, true, |_| {}).await
+}
+
 async fn call(
     socket: &Path,
     target: &(String, String),
