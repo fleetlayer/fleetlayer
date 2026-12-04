@@ -6,7 +6,7 @@
 //! after the control plane allowed the call (and asked the person where the policy says so), with the call's ID,
 //! which the plugin cites to get the machine's node (`link/node_provision`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,6 +57,9 @@ pub trait Node: Send + Sync {
     async fn lease_kind(&self, at: Option<&str>, kind: &str, down: Option<&str>) -> Result<(), String>;
     /// How many leases of a kind are held now.
     async fn lease_held(&self, at: Option<&str>, kind: &str) -> Result<usize, String>;
+    /// Start a machine for a lease kind's queue through this provisioner's own tool, as its node, so the control plane
+    /// checks and audits the call like anyone's: resume `name` if it's paused, else make machine `kind`'s.
+    async fn wake(&self, profile: &str, name: Option<&str>, kind: &str, reason: &str) -> Result<(), String>;
     /// The newest readings of `kinds`.
     async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String>;
     async fn publish(&self, event: Event) -> Result<(), String>;
@@ -199,6 +202,26 @@ pub struct Authority {
     pub last_round: Mutex<Option<Timestamp>>,
     /// Open tunnels (`reach: tunnel`), by machine ID.
     tunnels: std::sync::Mutex<std::collections::HashMap<String, Tunnel>>,
+    /// Lease kinds people are waiting for (`wake: { on: lease.queue }`), by kind.
+    wakes: std::sync::Mutex<HashMap<String, Waiting>>,
+}
+
+/// A lease kind whose queue has tripped: since when someone has waited, and the starts tried for it.
+#[derive(Debug, Clone)]
+struct Waiting {
+    since: Timestamp,
+    attempts: u32,
+    next_try: Option<Timestamp>,
+    last_error: Option<String>,
+}
+
+/// A start that failed is tried again after this, doubling each time, at most [`WAKE_BACKOFF_MAX`].
+const WAKE_BACKOFF: SignedDuration = SignedDuration::from_mins(10);
+const WAKE_BACKOFF_MAX: SignedDuration = SignedDuration::from_hours(4);
+
+fn wake_backoff(attempts: u32) -> SignedDuration {
+    let mins = WAKE_BACKOFF.as_mins().saturating_mul(1 << attempts.saturating_sub(1).min(8));
+    SignedDuration::from_mins(mins).min(WAKE_BACKOFF_MAX)
 }
 
 /// One machine's tunnel: the listener on this machine's loopback, and the task holding the box's end open.
@@ -270,6 +293,7 @@ impl Authority {
             ssh_public,
             last_round: Mutex::new(None),
             tunnels: Default::default(),
+            wakes: Default::default(),
         }))
     }
 
@@ -556,6 +580,20 @@ impl Authority {
         reason: &str,
         lifetime: Option<&str>,
     ) -> Answer {
+        self.create_as(profile, None, caller, call, reason, lifetime).await
+    }
+
+    /// [`create`](Self::create), as machine `number` of the profile when it's given (a wake for that machine's lease
+    /// kind), else the lowest free one.
+    async fn create_as(
+        self: &Arc<Self>,
+        profile: &str,
+        number: Option<u32>,
+        caller: Option<&str>,
+        call: Option<&str>,
+        reason: &str,
+        lifetime: Option<&str>,
+    ) -> Answer {
         let s = self.settings()?;
         let p = s.profiles.get(profile).ok_or_else(|| {
             format!(
@@ -597,7 +635,13 @@ impl Authority {
             if all.len() as u32 >= s.limits.machines {
                 return Err(format!("this provisioner has its most machines ({}, limits.machines)", s.limits.machines));
             }
-            let n = (1..).find(|n| !all.contains_key(&p.node_name(*n))).unwrap_or(1);
+            let n = match number {
+                Some(n) if all.contains_key(&p.node_name(n)) => {
+                    return Err(format!("{} exists already", p.node_name(n)));
+                }
+                Some(n) => n,
+                None => (1..).find(|n| !all.contains_key(&p.node_name(*n))).unwrap_or(1),
+            };
             (p.node_name(n), new_id())
         };
         let info = prov.server_type(&p.server_type).await.map_err(|e| e.message)?;
@@ -1756,7 +1800,9 @@ impl Authority {
         let calls = self.paths.state_dir.join("calls");
         std::fs::create_dir_all(&calls).map_err(|e| e.to_string())?;
         store::write_atomic(&calls.join(name), call.as_bytes()).map_err(|e| e.to_string())?;
-        let caller = caller.map(str::to_string);
+        // The provisioner's own resume (a wake) asks for no one: whoever asked before still hears.
+        let own = format!("-@{}", self.node_name);
+        let caller = caller.filter(|c| *c != own).map(str::to_string);
         let reason = reason.to_string();
         let m = self
             .update(name, move |m| {
@@ -2016,6 +2062,7 @@ impl Authority {
         }
         self.sync_tunnels(&s).await;
         self.lifetimes(&s, now).await;
+        self.wakes(&s, now).await;
         self.limit(&s, now).await;
         let due = self.health.lock().await.last_reconcile.is_none_or(|t| now.duration_since(t) >= RECONCILE_EVERY);
         if due {
@@ -2058,6 +2105,10 @@ impl Authority {
         if e.channel != "capacity" {
             return;
         }
+        if e.kind == "lease.queue" {
+            self.on_queue(e);
+            return;
+        }
         let (signal, idle) = match (e.kind.as_str(), e.body["state"].as_str()) {
             ("node.idle", Some("idle")) => (settings::IdleSignal::NodeIdle, true),
             ("node.idle", Some("busy")) => (settings::IdleSignal::NodeIdle, false),
@@ -2095,6 +2146,102 @@ impl Authority {
             return;
         }
         let _ = self.store.save(m);
+    }
+
+    /// A lease kind's `lease.queue`: noted while it's tripped (since when the oldest request has waited), forgotten
+    /// once it clears. Only kinds of a profile with `wake:` count.
+    fn on_queue(&self, e: &Event) {
+        let Some(kind) = e.body["kind"].as_str().or(e.subject.as_deref()) else { return };
+        let Ok(s) = self.settings() else { return };
+        if !s.profiles.values().any(|p| p.wake.is_some() && p.number_for_kind(kind).is_some()) {
+            return;
+        }
+        let mut wakes = self.wakes.lock().unwrap();
+        match e.body["state"].as_str() {
+            Some("tripped") => {
+                let waited = e.body["oldestWaitSecs"].as_i64().unwrap_or(0).max(0);
+                let since = e.at - SignedDuration::from_secs(waited);
+                let w = wakes.entry(kind.to_string()).or_insert(Waiting {
+                    since,
+                    attempts: 0,
+                    next_try: None,
+                    last_error: None,
+                });
+                w.since = w.since.min(since);
+            }
+            Some("cleared") => {
+                wakes.remove(kind);
+            }
+            _ => {}
+        }
+    }
+
+    /// Start a machine for each lease kind someone has waited for long enough (`wake.after`), within the profile's
+    /// caps (its max, the month's limit, which create and resume check), each start announced on the capacity channel
+    /// with why, and a start that fails tried again only after a back-off.
+    async fn wakes(self: &Arc<Self>, s: &Settings, now: Timestamp) {
+        let waiting: Vec<(String, Waiting)> =
+            self.wakes.lock().unwrap().iter().map(|(k, w)| (k.clone(), w.clone())).collect();
+        for (kind, w) in waiting {
+            let Some((p, n)) = s
+                .profiles
+                .values()
+                .find_map(|p| Some((p, p.number_for_kind(&kind)?)).filter(|(p, _)| p.wake.is_some()))
+            else {
+                continue;
+            };
+            let Some(wake) = &p.wake else { continue };
+            if now.duration_since(w.since) < wake.after || w.next_try.is_some_and(|t| now < t) {
+                continue;
+            }
+            let name = p.node_name(n);
+            let state = self.machines.lock().await.get(&name).map(|m| m.state);
+            // Only a paused machine or none: one on its way, running or failed needs no start (a failed one is put
+            // right by the round).
+            let resume = match state {
+                None => false,
+                Some(State::Paused) => true,
+                Some(_) => continue,
+            };
+            let waited = settings::words(now.duration_since(w.since));
+            let why = format!("leases of {kind} have waited {waited}");
+            let doing = if resume { format!("resuming {name}") } else { format!("making {name}") };
+            let attempts = w.attempts + 1;
+            let next = now + wake_backoff(attempts);
+            {
+                let mut wakes = self.wakes.lock().unwrap();
+                if let Some(x) = wakes.get_mut(&kind) {
+                    x.attempts = attempts;
+                    x.next_try = Some(next);
+                }
+            }
+            let result = self.node.wake(&p.name, resume.then_some(name.as_str()), &kind, &why).await;
+            let (summary, error) = match &result {
+                Ok(()) => (format!("{doing} (profile {}): {why}", p.name), None),
+                Err(e) => (
+                    format!("couldn't start {name} (profile {}): {e}; tried again after {next}", p.name),
+                    Some(e.clone()),
+                ),
+            };
+            tracing::info!(kind = %kind, "{summary}");
+            if let Some(x) = self.wakes.lock().unwrap().get_mut(&kind) {
+                x.last_error = error.clone();
+            }
+            let event = Event {
+                channel: "capacity".into(),
+                kind: "machine.wake".into(),
+                subject: Some(kind.clone()),
+                at: now,
+                dedupe_key: None,
+                summary,
+                body: json!({"kind": kind, "machine": name, "profile": p.name, "resume": resume,
+                    "waitedSecs": now.duration_since(w.since).as_secs(), "attempt": attempts,
+                    "ok": result.is_ok(), "error": error, "nextTry": result.is_err().then(|| next.to_string())}),
+            };
+            if let Err(e) = self.node.publish(event).await {
+                tracing::warn!("announcing a wake: {e}");
+            }
+        }
     }
 
     /// Machines whose lifetime ended are paused (their caller told an hour before); orphaned boxes are reported and
@@ -2556,6 +2703,17 @@ impl Authority {
                 )
             })
         });
+        let problem = problem.or_else(|| {
+            let failing: Vec<String> = self
+                .wakes
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|(k, w)| Some(format!("{k}: {}", w.last_error.as_ref()?)))
+                .collect();
+            (!failing.is_empty())
+                .then(|| format!("machines for waiting leases can't be started: {}", failing.join("; ")))
+        });
         // Only a problem when a profile pauses idle machines.
         let idle_used = self.settings().is_ok_and(|s| s.profiles.values().any(|p| p.idle.is_some()));
         let problem = problem.or_else(|| h.events_problem.clone().filter(|_| idle_used));
@@ -2742,6 +2900,26 @@ impl Authority {
                 }
                 let n = v["name"].as_str().unwrap_or("").to_string();
                 self.wait_for(&n, rx, &progress, &[State::Ready, State::Failed]).await
+            }
+            // The provisioner's own call (its `wake`), so the control plane checks and audits it as
+            // `tool:machines/wake/<profile>`: anyone else is refused.
+            "wake" => {
+                if req.caller.as_deref() != Some(format!("-@{}", self.node_name).as_str()) {
+                    return Err("wake is the provisioner's own call, made when leases wait for a machine".into());
+                }
+                let profile = s("profile").ok_or("give the profile")?;
+                let kind = s("kind").ok_or("give the lease kind")?;
+                let settings = self.settings()?;
+                let p = settings.profiles.get(&profile).ok_or_else(|| format!("no profile {profile}"))?;
+                if p.wake.is_none() {
+                    return Err(format!(
+                        "profile {profile} has no wake: machines are started for leases only where it asks"
+                    ));
+                }
+                let n = p
+                    .number_for_kind(&kind)
+                    .ok_or_else(|| format!("{kind} isn't one of profile {profile}'s lease kinds"))?;
+                self.create_as(&profile, Some(n), None, req.call.as_deref(), &reason, None).await
             }
             "resume" => {
                 let n = name()?;

@@ -122,6 +122,29 @@ pub struct Idle {
     pub pause_after: IdleSignal,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum WakeSignal {
+    #[serde(rename = "lease.queue")]
+    LeaseQueue,
+}
+
+/// `wake: { on: lease.queue, after: 5m }` as written.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WakeSpec {
+    #[allow(dead_code)]
+    pub on: WakeSignal,
+    #[serde(default)]
+    pub after: Option<String>,
+}
+
+/// Start a machine when builds have waited for its lease kind: off unless the profile asks.
+#[derive(Debug, Clone)]
+pub struct Wake {
+    /// How long someone must have waited before a machine is started for them (5 minutes by default).
+    pub after: SignedDuration,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum PauseMode {
@@ -201,6 +224,8 @@ struct RawProfile {
     #[serde(default)]
     idle: Option<Idle>,
     #[serde(default)]
+    wake: Option<WakeSpec>,
+    #[serde(default)]
     pause: Pause,
     #[serde(default)]
     paused: Option<Paused>,
@@ -245,6 +270,7 @@ pub struct Profile {
     pub lifetime: SignedDuration,
     pub max_lifetime: SignedDuration,
     pub idle: Option<Idle>,
+    pub wake: Option<Wake>,
     pub pause: Pause,
     pub destroy_after: Option<SignedDuration>,
     pub reach: Reach,
@@ -269,6 +295,12 @@ impl Profile {
     pub fn lease_kind(&self, name: &str) -> Option<&str> {
         let n = self.number_of(name)? as usize;
         self.lease.as_ref()?.kinds.get(n.checked_sub(1)?).map(String::as_str)
+    }
+
+    /// The number of the machine a lease kind belongs to (the first kind is machine 1), within the profile's max.
+    pub fn number_for_kind(&self, kind: &str) -> Option<u32> {
+        let i = self.lease.as_ref()?.kinds.iter().position(|k| k == kind)? as u32 + 1;
+        (i <= self.max).then_some(i)
     }
 }
 
@@ -483,6 +515,17 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
                     .into());
             }
         }
+        let wake = r.wake.as_ref().map(|w| {
+            if r.lease.is_none() {
+                bad("wake: { on: lease.queue } needs lease: { kinds: [...] }: the kinds whose queues start machines"
+                    .into());
+            }
+            let after = dur(&w.after, "5m", &mut bad);
+            if after < SignedDuration::from_mins(1) {
+                bad("wake.after is at least 1m: one short wait shouldn't start a machine".into());
+            }
+            Wake { after }
+        });
         let locations = r.location.list();
         if locations.is_empty() {
             bad("location names at least one".into());
@@ -522,6 +565,7 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
                 lifetime,
                 max_lifetime,
                 idle: r.idle,
+                wake,
                 pause: r.pause,
                 destroy_after,
                 reach: r.reach,
@@ -589,6 +633,9 @@ mod tests {
             (GOOD.replace("max: 2", "max: 2\n    lifetime: 30h"), "longer than max_lifetime"),
             (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a] }"), "one per machine"),
             (GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: lease.idle }"), "needs lease:"),
+            (GOOD.replace("max: 2", "max: 2\n    wake: { on: lease.queue }"), "needs lease:"),
+            (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a, b] }\n    wake: { on: lease.queue, after: 30s }"), "at least 1m"),
+            (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a, b] }\n    wake: { on: node.full }"), "unknown variant"),
             (GOOD.replace("token_file: ~/t", "token_file: ~/t, extra: 1"), "unknown field"),
             (GOOD.replace("max: 2", "max: 2\n    install: { tarball: x.tgz, sha256: abc }"), "64 hex"),
             (GOOD.replace("profiles:\n", "profiles:\n  b2:\n    account: h\n    type: cx22\n    location: fsn1\n    node: { name: \"build-x{n}\", team: infra, template: b }\n"), "overlap"),

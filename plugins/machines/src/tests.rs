@@ -34,6 +34,10 @@ struct FakeNode {
     kinds: Mutex<Vec<(String, Option<String>)>>,
     /// Leases held per kind.
     held: Mutex<HashMap<String, usize>>,
+    /// Wakes asked for: (profile, machine to resume, kind).
+    wakes: Mutex<Vec<(String, Option<String>, String)>>,
+    /// Why a wake fails, if it should.
+    wake_fails: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -94,6 +98,14 @@ impl engine::Node for FakeNode {
     async fn lease_kind(&self, _at: Option<&str>, kind: &str, down: Option<&str>) -> Result<(), String> {
         self.kinds.lock().unwrap().push((kind.into(), down.map(str::to_string)));
         Ok(())
+    }
+
+    async fn wake(&self, profile: &str, name: Option<&str>, kind: &str, _reason: &str) -> Result<(), String> {
+        self.wakes.lock().unwrap().push((profile.into(), name.map(str::to_string), kind.into()));
+        match self.wake_fails.lock().unwrap().clone() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     async fn lease_held(&self, _at: Option<&str>, kind: &str) -> Result<usize, String> {
@@ -746,4 +758,99 @@ async fn a_machine_that_doesnt_keep_its_key_comes_back_with_a_fresh_one() {
     assert_ne!(fresh, first);
     assert!(read(t.servers()[0].join("home/.config/fleetlayer/node-key")).contains(&fresh));
     assert_eq!(kept(), 1);
+}
+
+fn queue_event(kind: &str, state: &str, waited_secs: i64) -> fleetlayer_protocol::ext::Event {
+    fleetlayer_protocol::ext::Event {
+        channel: "capacity".into(),
+        kind: "lease.queue".into(),
+        subject: Some(kind.into()),
+        at: Timestamp::now(),
+        dedupe_key: None,
+        summary: format!("{kind} {state}"),
+        body: json!({"kind": kind, "state": state, "waiting": 1, "oldestWaitSecs": waited_secs}),
+    }
+}
+
+const WAKE: &str = "    lease: { kinds: [rented-build-1, rented-build-2, rented-build-3] }\n    wake: { on: lease.queue, after: 5m }\n";
+
+#[tokio::test]
+async fn no_machine_is_started_for_a_queue_unless_the_profile_asks() {
+    let t = setup("    lease: { kinds: [rented-build-1, rented-build-2] }\n", 50.0);
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 3600)).await;
+    t.a.round().await;
+    assert!(t.node.wakes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_machine_is_started_once_leases_have_waited_long_enough_and_only_within_its_max() {
+    let t = setup(WAKE, 50.0);
+    // A short wait starts nothing; a kind past the profile's max (2) never does.
+    t.a.on_event(&queue_event("rented-build-2", "tripped", 120)).await;
+    t.a.on_event(&queue_event("rented-build-3", "tripped", 3600)).await;
+    t.a.round().await;
+    assert!(t.node.wakes.lock().unwrap().is_empty());
+    // Cleared: forgotten, even once it would have been long enough.
+    t.a.on_event(&queue_event("rented-build-2", "cleared", 0)).await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 400)).await;
+    t.a.round().await;
+    assert_eq!(*t.node.wakes.lock().unwrap(), [("build".to_string(), None, "rented-build-1".to_string())]);
+    let ev = t.node.events.lock().unwrap().iter().find(|e| e.kind == "machine.wake").cloned().unwrap();
+    assert_eq!(
+        (ev.channel.as_str(), ev.body["machine"].as_str(), ev.body["ok"].as_bool()),
+        ("capacity", Some("build-1"), Some(true))
+    );
+    assert!(ev.summary.contains("waited"), "{}", ev.summary);
+    // Not again on the next round while it's on its way.
+    t.a.round().await;
+    assert_eq!(t.node.wakes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_start_that_fails_backs_off_and_shows_in_the_status() {
+    let t = setup(WAKE, 50.0);
+    *t.node.wake_fails.lock().unwrap() = Some("refused: the policy doesn't allow it".into());
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 600)).await;
+    t.a.round().await;
+    t.a.round().await;
+    assert_eq!(t.node.wakes.lock().unwrap().len(), 1, "tried once, then waits out its back-off");
+    let ev = t.node.events.lock().unwrap().iter().find(|e| e.kind == "machine.wake").cloned().unwrap();
+    assert_eq!(ev.body["ok"], false);
+    assert!(ev.body["nextTry"].is_string());
+    let status = t.node.status.lock().unwrap().clone().flatten().unwrap_or_default();
+    assert!(status.contains("rented-build-1") && status.contains("policy"), "{status}");
+}
+
+#[tokio::test]
+async fn a_paused_machine_is_resumed_for_its_queue_and_a_running_one_left_alone() {
+    let t = setup(WAKE, 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 600)).await;
+    t.a.round().await;
+    assert!(t.node.wakes.lock().unwrap().is_empty(), "running: nothing to start");
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    t.a.round().await;
+    assert_eq!(
+        *t.node.wakes.lock().unwrap(),
+        [("build".to_string(), Some("build-1".to_string()), "rented-build-1".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn only_the_provisioner_may_call_wake_and_it_makes_its_kinds_machine() {
+    let t = setup(WAKE, 50.0);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let ask = |caller: &str| {
+        json!({"op": "wake", "caller": caller, "call": "gc_wake",
+            "args": {"profile": "build", "kind": "rented-build-2", "reason": "leases waited"}})
+        .to_string()
+    };
+    let e = t.a.clone().handle(&ask("ci@agents"), tx.clone()).await.unwrap_err();
+    assert!(e.contains("provisioner's own"), "{e}");
+    let v = t.a.clone().handle(&ask("-@prov"), tx.clone()).await.unwrap();
+    assert_eq!(v["name"], "build-2", "the kind's own machine, not the lowest free number");
+    until(&t.a, "build-2", "ready").await;
+    assert_eq!(t.node.provisions.lock().unwrap()[0].call.as_deref(), Some("gc_wake"));
 }

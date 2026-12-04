@@ -107,6 +107,7 @@ no load balancers, no containers.
          pause-force: ["/name"]
          extend: ["/name"]
          destroy: ["/name"]
+         wake: ["/profile"]
    ```
 
 6. **The policy**: name the provisioner and its profiles, with the same teams, and let the plugin drain its machines
@@ -196,8 +197,38 @@ What it does:
   changed it) makes the machine idle and its `lease.idle` clearing makes it busy again, with the same billed-hour
   timing as `node.idle`.
 
-The plugin starting a machine when builds wait for a down kind (`lease.queue`) isn't built yet: resume it from a
-session that hears that event (`fleetlayer machines resume`).
+### Starting machines when builds wait
+
+With `wake: { on: lease.queue }` a profile's machines are also started for builds that wait. This spends money by
+itself, so it's off unless the profile asks:
+
+```yaml
+profiles:
+  build:
+    # ...
+    lease: { kinds: [rented-build-1, rented-build-2] }
+    wake: { on: lease.queue, after: 5m }   # someone has waited 5 minutes (the default; at least 1m)
+```
+
+- The kind's `lease.queue` (it needs `alert_wait_after` in the leases settings) says someone is waiting. Once the
+  oldest request has waited `after`, the plugin resumes the kind's machine if it's paused, or makes it if there's
+  none (`rented-build-2` is always `build-2`). A machine that's running, on its way or failed is left alone, and a
+  kind past the profile's `max` never starts anything. One short wait that clears before `after` starts nothing.
+- Every start goes through the plugin's own tool, as its node, so the control plane checks and audits it like anyone
+  else's call: a new machine is the `wake` tool (`tool:machines/wake/<profile>@<provisioner>`), a paused one the
+  `resume` tool on its name. `max`, `limits.machines` and the month's limit apply as to any create or resume. The
+  policy decides whether waking may spend without the person:
+
+  ```yaml
+  rules:
+    - { who: "-@machines", can: call, to: "tool:machines/wake/build@machines" }
+    - { who: "-@machines", can: call, to: "tool:machines/resume/build-*@machines" }
+  ```
+
+  and the tool's `call_targets` name the profile for `wake` (`wake: ["/profile"]`, beside `create`).
+- Each start is announced as `machine.wake` on the `capacity` channel, with the kind, the machine, how long leases
+  had waited and whether it worked. A start that fails is tried again after 10 minutes, then 20, 40 and so on (at
+  most every 4 hours) while the queue stays tripped, and the plugin's status shows the error meanwhile.
 
 ## Use it
 
@@ -296,7 +327,7 @@ guide for `drain_timeout` and lifetimes) and deletes everything it made, which c
 
 ## Not built yet
 
-A machine resumed by itself when builds wait for its lease kind (`lease.queue`).
+Nothing listed here now: what's described above is built.
 
 ## Security
 

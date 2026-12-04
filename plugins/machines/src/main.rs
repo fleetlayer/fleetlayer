@@ -147,7 +147,8 @@ pub fn default_state_dir(home: &Path) -> PathBuf {
     home.join(".local/state/fleetlayer/machines")
 }
 
-struct ToNode(Peer);
+/// The node, and its name (for calls to its own tool).
+struct ToNode(Peer, String);
 
 /// Run the `fleetlayer` CLI (beside this binary, else on PATH) as this node's plugin, for what only a shared tool does
 /// (the leases authority), with a minute to answer.
@@ -215,6 +216,17 @@ impl engine::Node for ToNode {
             None => args.extend(["up".into(), kind.into()]),
         }
         args.extend(at.into_iter().flat_map(|a| ["--at".to_string(), a.to_string()]));
+        fleetlayer_cli(&args).await.map(|_| ())
+    }
+
+    async fn wake(&self, profile: &str, name: Option<&str>, kind: &str, reason: &str) -> Result<(), String> {
+        let at = format!("machines@{}", self.1);
+        let args: Vec<String> = match name {
+            Some(n) => ["machines", "resume", n, "--reason", reason, "--at", &at].map(String::from).to_vec(),
+            None => ["machines", "wake", profile, "--kind", kind, "--reason", reason, "--at", &at]
+                .map(String::from)
+                .to_vec(),
+        };
         fleetlayer_cli(&args).await.map(|_| ())
     }
 
@@ -306,7 +318,7 @@ impl Handler for Shared {
                         paths,
                         me,
                         node.node.clone(),
-                        Arc::new(ToNode(peer.clone())),
+                        Arc::new(ToNode(peer.clone(), node.node.clone())),
                         world,
                         ssh_public,
                     )

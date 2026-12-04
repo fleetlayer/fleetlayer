@@ -122,7 +122,10 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   has gone idle, ten minutes before its next billed hour. `lease: { kinds: [...] }` makes each machine a lease kind,
   marked up when it's ready and down when it pauses or is destroyed, never paused while a lease of it is held, and
   `idle: { pause_after: lease.idle }` pauses it when its kind has had no lease for a while. `pause: { keep_key:
-  false }` keeps no copy of a paused machine's node keys and gives it a fresh key at the resume.
+  false }` keeps no copy of a paused machine's node keys and gives it a fresh key at the resume. `wake: { on:
+  lease.queue, after: 5m }` starts a kind's machine (resumes it, or makes it) once builds have waited that long,
+  through the plugin's own audited tool call, within the profile's caps, announced as `machine.wake` on `capacity`,
+  backing off after a failed start.
   Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you

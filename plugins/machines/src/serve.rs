@@ -17,8 +17,8 @@ use tokio::sync::mpsc;
 /// Where the node's gate puts the allowed call's ID.
 pub const CALL_META: &str = "fleetlayer.dev/call";
 
-pub const TOOLS: [&str; 9] =
-    ["profiles", "create", "list", "show", "pause", "pause-force", "resume", "extend", "destroy"];
+pub const TOOLS: [&str; 10] =
+    ["profiles", "create", "list", "show", "pause", "pause-force", "resume", "extend", "destroy", "wake"];
 
 /// Send one request to the provisioner's socket; `on_progress` gets each progress line.
 pub async fn ask(
@@ -80,7 +80,10 @@ fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"name": name, "for": {"type": "string", "description": "2h"}}, "required": ["name", "for"]}},
         {"name": "destroy", "description": "Delete a machine's server, its snapshot and its node.",
          "inputSchema": {"type": "object", "properties": {"name": name, "keepSnapshot": {"type": "boolean"},
-            "force": {"type": "boolean"}, "wait": wait}, "required": ["name"]}}
+            "force": {"type": "boolean"}, "wait": wait}, "required": ["name"]}},
+        {"name": "wake", "description": "The provisioner's own call, refused for anyone else: make the machine for a lease kind people have waited for (a profile with wake:).",
+         "inputSchema": {"type": "object", "properties": {"profile": {"type": "string"}, "kind": {"type": "string"},
+            "reason": {"type": "string"}}, "required": ["profile", "kind", "reason"]}}
     ]})
 }
 

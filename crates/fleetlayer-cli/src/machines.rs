@@ -87,6 +87,18 @@ pub enum MachinesCommand {
         #[command(flatten)]
         at: At,
     },
+    /// The provisioner's own call when leases wait for a machine (a profile with `wake:`): refused for anyone else.
+    #[command(hide = true)]
+    Wake {
+        profile: String,
+        /// The lease kind people are waiting for.
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        reason: String,
+        #[command(flatten)]
+        at: At,
+    },
     /// Delete a machine's server, its snapshot and its node.
     Destroy {
         name: String,
@@ -125,6 +137,9 @@ pub async fn run(socket: &Path, command: MachinesCommand, as_json: bool) -> anyh
             ("resume", json!({"name": name, "reason": reason, "lifetime": lifetime, "wait": wait}), at, wait)
         }
         C::Extend { name, by, at } => ("extend", json!({"name": name, "for": by}), at, false),
+        C::Wake { profile, kind, reason, at } => {
+            ("wake", json!({"profile": profile, "kind": kind, "reason": reason}), at, false)
+        }
         C::Destroy { name, keep_snapshot, force, wait, at } => {
             ("destroy", json!({"name": name, "keepSnapshot": keep_snapshot, "force": force, "wait": wait}), at, wait)
         }
