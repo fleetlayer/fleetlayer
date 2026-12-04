@@ -24,8 +24,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.IO
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -105,6 +109,11 @@ class AppModel(
     private val forgotten: () -> Unit = {},
     /** The crash reports' switch, in builds that can send them. */
     val crashReports: CrashReports? = null,
+    /**
+     * Changes what the share sheet reads ([Handoff]): the fleets, their sessions and the one opened last. Called off
+     * the main thread.
+     */
+    private val keepHandoff: (Handoff.() -> Handoff) -> Unit = {},
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -222,6 +231,33 @@ class AppModel(
      * Signs out of a fleet (the one shown when none is named) and forgets what the phone kept of it. When it was the
      * one shown, another fleet, if there is one, is shown in its place.
      */
+    /** The session opened last in the shown fleet, which the share sheet picks first. */
+    private var lastOpened: String? = null
+    private var handingOff: Job? = null
+
+    /** A session was opened: the share sheet offers it first from now on. */
+    fun opened(session: Session) {
+        lastOpened = session.address
+        handOff(at = 0.seconds)
+    }
+
+    /** Tells the share sheet the shown fleet's sessions, a moment after they stop changing. */
+    private fun handOff(at: Duration = 2.seconds) {
+        val account = current ?: return
+        val sessions = fleet.sessions.filter { it.running }.map(HandoffSession::of)
+        val last = lastOpened
+        handingOff?.cancel()
+        handingOff = scope.launch {
+            delay(at)
+            withContext(Dispatchers.IO) {
+                keepHandoff {
+                    val before = fleets.firstOrNull { it.account.id == account.id && it.account.address == account.address }
+                    with(HandoffFleet(account, sessions, last ?: before?.last)).keeping(accounts)
+                }
+            }
+        }
+    }
+
     fun disconnect(which: Account? = null) {
         val account = which ?: current ?: return
         val shown = account == current
@@ -233,6 +269,8 @@ class AppModel(
         if (shown) forgotten()
         accounts = accounts.filter { it.id != account.id }
         keepAccounts(accounts)
+        val left = accounts
+        scope.launch(Dispatchers.IO) { keepHandoff { keeping(left) } }
         if (!shown) {
             // Its follower stops with the rest, and starts again for the fleets still here.
             watchOthers()
@@ -272,6 +310,7 @@ class AppModel(
     private fun enter(account: Account) {
         val token = tokens.token(account.tokenName) ?: return
         current = account
+        lastOpened = null
         keepShown(account.id)
         val client = Client(transport(Endpoint(account.address, token)))
         this.client = client
@@ -364,6 +403,7 @@ class AppModel(
         if (next == fleet) return
         fleet = next
         rearrange()
+        handOff()
     }
 
     private fun rearrange() {

@@ -137,4 +137,9 @@ class Phone(
     val sheet: SignInSheet = NoSheet,
     /** The phone's own lock: Face ID, Touch ID or the passcode; a fingerprint, face or the screen lock. */
     val lock: DeviceLock = OpenLock(),
+    /**
+     * Where the share sheet reads what it needs ([Handoff]): the App Group's folder on iOS (the share extension can't
+     * read the app's own), the app's own on Android; null where there's no share sheet.
+     */
+    val handoff: Folder? = null,
 )

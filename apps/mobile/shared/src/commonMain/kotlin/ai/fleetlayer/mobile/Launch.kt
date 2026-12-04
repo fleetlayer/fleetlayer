@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.AppModel
 import ai.fleetlayer.mobile.app.ApprovalSigner
+import ai.fleetlayer.mobile.app.Handoff
 import ai.fleetlayer.mobile.app.ApproverHardware
 import ai.fleetlayer.mobile.app.CrashReports
 import ai.fleetlayer.mobile.app.DemoLock
@@ -100,6 +101,12 @@ fun launch(
             preferences.set(Preferences.FLEET, null)
         },
         crashReports = crashReports,
+        keepHandoff = { change ->
+            phone.handoff?.let { folder ->
+                val changed = Handoff.read(folder).change()
+                Handoff.keep(folder, Handoff(changed.fleets.filterNot { madeUp(it.account.tokenName) }))
+            }
+        },
     )
     return Launched(options, model, Lock(phone.lock))
 }

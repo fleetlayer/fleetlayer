@@ -143,6 +143,7 @@ private fun Conversation(session: Session, back: () -> Unit) {
                 }
                 LaunchedEffect(session.id, agent) {
                     if (session.mark.unread) model.mark(session, read = true)
+                    model.opened(session)
                     chats.follow(session.id, agent) { follow.away }
                 }
                 if (entries.isEmpty()) {
