@@ -131,6 +131,11 @@ pub trait PlaneKeys: Send + Sync {
         let _ = (peer, keep_out);
         Err("this plane's signer takes no guest joins".into())
     }
+    /// Ask the signer to demote a collaborator to a guest (narrowing: the control plane may; it never promotes).
+    async fn demote_collaborator(&self, peer: &str) -> Result<(), String> {
+        let _ = peer;
+        Err("this plane's signer takes no guest joins".into())
+    }
     /// The doors open on the signer (`fleetlayer-plane-signer door open`): it answers guest joins only through these.
     async fn open_doors(&self) -> Result<Vec<String>, String> {
         Err("this plane's signer takes no guest joins".into())
@@ -179,6 +184,10 @@ impl PlaneKeys for Signer {
 
     async fn guest(&self, step: fleetlayer_plane::guest::Step) -> Result<Value, String> {
         self.join_step(serde_json::to_value(step).map_err(|e| e.to_string())?).await
+    }
+
+    async fn demote_collaborator(&self, peer: &str) -> Result<(), String> {
+        self.join_step(serde_json::json!({"step": "collaborator_demote", "peer": peer})).await.map(|_| ())
     }
 
     async fn forget_guest(&self, peer: &str, keep_out: bool) -> Result<(), String> {

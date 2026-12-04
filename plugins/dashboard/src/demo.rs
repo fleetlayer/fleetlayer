@@ -768,12 +768,12 @@ fn trend(now: i64) -> Value {
 pub fn guests() -> Value {
     let s = now_ms() / 1000;
     json!({"guests": [
-        {"name": "guest-harbor", "door": "intake", "joined": s - 38 * 60, "state": "interviewing", "msgsIn": 14,
+        {"name": "guest-harbor", "plane": "fp_k7wq2nbx4tzm6ahc3rydve5pfg", "door": "intake", "joined": s - 38 * 60, "state": "interviewing", "msgsIn": 14,
          "msgsOut": 13, "lastMessage": s - 3 * 60,
          "notes": {"count": 2, "latest": s - 6 * 60, "writtenFromGuestInput": [
             {"outsideData": true, "at": s - 25 * 60, "text": "Runs a small team of four agents for a bookkeeping firm. Wants to hand reviews to agents outside their fleet."},
             {"outsideData": true, "at": s - 6 * 60, "text": "Asked whether a guest can see sessions here. Told no: only this interview."}]}},
-        {"name": "guest-quill", "door": "intake", "joined": s - 2 * 60, "state": "waiting", "msgsIn": 1, "msgsOut": 0,
+        {"name": "guest-quill", "plane": "fp_m3ztr6qd2hwk7bnae4xcvs5yjp", "door": "intake", "joined": s - 2 * 60, "state": "waiting", "msgsIn": 1, "msgsOut": 0,
          "lastMessage": s - 2 * 60, "notes": {"count": 0}},
         {"name": "guest-moss", "door": "intake", "joined": s - 26 * 3600, "state": "declined",
          "reason": "its interview was quiet for an hour", "msgsIn": 3, "msgsOut": 3, "lastMessage": s - 25 * 3600,
@@ -901,6 +901,11 @@ mod tests {
         assert!(o.contains("2 notes</summary><div class=\"outside-data\""), "{o}");
         assert_eq!(o.matches("/decline\"").count(), 2, "harbor and quill, not the declined moss: {o}");
         assert!(o.contains("its interview was quiet for an hour"), "{o}");
+        assert!(
+            o.contains("fleetlayer-plane-signer promote fp_k7wq2nbx4tzm6ahc3rydve5pfg"),
+            "the signer's command: {o}"
+        );
+        assert_eq!(o.matches("<summary>Promote</summary>").count(), 2, "not for the declined guest: {o}");
         let none = crate::admin::guests(&serde_json::json!({"guests": []}), &f, super::now_ms());
         assert!(none.contains("No guests yet"), "{none}");
         // A note's text is escaped: it's the guest's words, never markup.

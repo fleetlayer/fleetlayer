@@ -248,8 +248,8 @@ never go into the local message log.
 
 ### The front desk: an agent open to collaborators
 
-A peer an admin promoted to collaborator (promotion comes with guest interviews, next) can have any of its agents write to an agent
-you open to collaborators:
+A guest you [promoted](#promoting-a-guest) to collaborator can have any of its agents write to an agent you open to
+collaborators:
 
 ```sh
 fleetlayer-control peer open front@desk-box --to collaborators
@@ -324,7 +324,31 @@ joined, messages each way in the last day and the latest's time, how many notes 
 latest was, and its state (waiting, interviewing, declining, or declined, with why). Notes are written from the guest's
 input, so they're outside data: only counts are shown unless you add `--notes`, which prints their text framed as
 outside data, and `--json` gives them under `writtenFromGuestInput` as `{outsideData: true, text}`. The dashboard's
-**Guests** page shows the same, with each guest's notes folded away and marked as outside data, and a Decline button.
+**Guests** page shows the same, with each guest's notes folded away and marked as outside data, a Decline button, and
+the command that promotes it.
+
+### Promoting a guest
+
+A guest you want to keep becomes a **collaborator**: it no longer expires, and any of its agents may write to the agents
+you [open to collaborators](#the-front-desk-an-agent-open-to-collaborators). Only the plane signer promotes, by a
+command run as its own Unix user, as with confirming a join or opening a door:
+
+```sh
+fleetlayer-plane-signer promote fp_…        # on the signer's machine, as its user
+```
+
+`fleetlayer-control peer promote guest-amber` (and the Guests page) never promotes by itself: it prints that command,
+naming the guest by its plane's fingerprint, with the name it asked for labelled as its own words. Nothing a guest
+says, and nothing the control plane does, makes a collaborator. Within a few seconds of the signer's promotion the
+control plane takes it: the guest's interview ends (its transcript is kept, its node wiped) and its notes stay. The
+signer keeps at most 5 collaborators at once, refuses anything but a guest, and never counts a collaborator as a
+confirmed plane.
+
+The control plane checks the signer's list every few seconds while it has guests or collaborators (so on every start
+and after a restore of its database): a collaborator the signer has as a guest is narrowed back to one, and one the
+signer doesn't list at all is removed. `fleetlayer-control peer demote <collaborator>` narrows one to a guest at once
+and asks the signer to demote it too (`fleetlayer-plane-signer demote` does the same on the signer's side). A demoted
+guest reaches only its interview, which has ended, so it's declined once it's been quiet for an hour.
 
 **What keeps an interview in bounds.** A reply or note that looks like it holds a credential (a key or token in a
 well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the plane says

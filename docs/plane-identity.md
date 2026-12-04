@@ -101,10 +101,12 @@ Rotation is only ever a command on the signer's machine: the control plane can't
   their own limits (60 answered an hour; 5 joins an hour, counted only once a guest's proof checks out) and add `guest`
   or `joined` entries that end after 48 hours on the signer's own clock. A guest join is answered only through a door
 open on the signer (`fleetlayer-plane-signer door open <door>`, `doors.json`): the control plane can close a door
-there, never open one. Link proofs are signed only for confirmed
-  planes and those entries (a guest only accepted, a plane joined as one only dialled, within the guests' own limits:
-  4 an hour each, 100 in all), each counted only once the entry checks out, and the limits are kept on disk
-  (`limits.json`).
+there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plane-signer promote <plane>`, run as the
+  signer's user (at most 5 at once; never expiring; never counted as confirmed); the control plane may demote or forget
+  one, never promote it. Link proofs are signed only for confirmed planes and those entries (a guest or collaborator
+  only accepted, a plane joined as a guest only dialled; guests within their own limits, 4 an hour each and 100 in
+  all, collaborators 12 an hour each and 40 in all), each counted only once the entry checks out, and the limits are
+  kept on disk (`limits.json`).
 - **When the signer is unreachable**, the last card keeps being served until it expires. `/healthz` warns 12 hours
   before that and fails once it has, so whoever watches the plane hears in time.
 - **Moving.** The key moves with the signer's node (stop it, copy its state directory, start it elsewhere), and the

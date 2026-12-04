@@ -523,10 +523,12 @@ pub async fn problems(db: &Db) -> Vec<String> {
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub name: String,
+    /// Its plane's ID (fingerprint): what the plane signer's `promote` takes.
+    pub plane: String,
     pub door: String,
     /// When it joined, in seconds.
     pub joined: i64,
-    /// interviewing, waiting (its interview not started), declining, or declined.
+    /// interviewing, waiting (its interview not started), declining, declined, or promoted.
     pub state: String,
     /// Why it was declined.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -556,8 +558,10 @@ pub struct CandidateNotes {
 /// Note texts only `with_notes`.
 pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidate> {
     let rows = sqlx::query(
-        "SELECT name, plane_id, COALESCE(door, ''), created_at, state, COALESCE(interview_state, ''), decline_reason
-         FROM peers WHERE tenant = ? AND trust = 'guest' AND (state != 'removed' OR updated_at > ?)
+        "SELECT name, plane_id, COALESCE(door, ''), created_at, state, COALESCE(interview_state, ''), decline_reason,
+                trust
+         FROM peers WHERE tenant = ? AND (trust = 'guest' OR (trust = 'collaborator' AND door IS NOT NULL))
+           AND (state != 'removed' OR updated_at > ?)
          ORDER BY created_at DESC, id DESC",
     )
     .bind(tenant)
@@ -569,7 +573,9 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
     for r in rows {
         let (name, plane, door, joined): (String, String, String, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
         let (state, interview, reason): (String, String, Option<String>) = (r.get(4), r.get(5), r.get(6));
+        let trust: String = r.get(7);
         let state = match (state.as_str(), interview.as_str()) {
+            ("active", _) if trust == "collaborator" => "promoted",
             ("active", "running") => "interviewing",
             ("active", _) => "waiting",
             ("declining", _) => "declining",
@@ -606,6 +612,7 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
             texts = notes.into_iter().map(|(at, text)| json!({"outsideData": true, "at": at, "text": text})).collect();
         }
         out.push(Candidate {
+            plane: plane.clone(),
             name,
             door,
             joined,

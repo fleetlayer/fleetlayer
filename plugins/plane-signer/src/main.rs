@@ -17,6 +17,9 @@
 //! - `door open <door>`, `door close <door>`, `doors`: the public doors this plane takes guests through (sc-9183). The
 //!   signer answers a guest join only for a door on this list, so no door opens without this command, run as this
 //!   user: not from the control plane, not after a restore of its database. The control plane may close a door here.
+//! - `promote <plane>`: a guest here becomes a collaborator (sc-9183): no expiry, the collaborators' link limits,
+//!   never confirmed. Only this command, run as this user, promotes: the control plane can't, whatever a guest says.
+//!   At most [`MAX_COLLABORATORS`] at once. `demote <plane>` makes one a guest again (the control plane may too).
 //! - no command: the plugin, under a node with the `plane.sign` grant.
 
 use std::path::{Path, PathBuf};
@@ -52,6 +55,11 @@ const GUEST_LINKS_PER_HOUR: usize = 100;
 const GUEST_LINKS_PER_PEER_HOUR: usize = 4;
 /// How long a guest, or a plane joined as one, lasts on this signer's own clock unless promoted.
 const GUEST_SECS: i64 = 48 * 3600;
+/// The most collaborators at once (promoted guests).
+const MAX_COLLABORATORS: usize = 5;
+/// Link proofs for collaborators: in all, and for one, an hour.
+const COLLABORATOR_LINKS_PER_HOUR: usize = 40;
+const COLLABORATOR_LINKS_PER_PEER_HOUR: usize = 12;
 /// How long a joined plane waits for its code to be typed here.
 const PENDING_SECS: i64 = 3600;
 
@@ -94,6 +102,10 @@ enum Command {
     },
     /// Drop a plane from this signer's list: it signs nothing more for it.
     Forget { peer: String },
+    /// Make a guest here a collaborator: it stops expiring and links with the collaborators' limits.
+    Promote { peer: String },
+    /// Make a collaborator a guest again, with 48 hours from now.
+    Demote { peer: String },
     /// Open or close a public door: guest joins are answered only through a door open here.
     Door {
         #[command(subcommand)]
@@ -406,6 +418,9 @@ enum PeerState {
     Guest,
     /// A plane this one joined through its public door, as a guest: links dialled only, gone after 48 hours.
     Joined,
+    /// A guest promoted here with `promote`, run as this user: links accepted only, no expiry, the collaborators' link
+    /// limits. Never confirmed: nothing that checks for a confirmed plane takes it.
+    Collaborator,
     /// A join that ended (a wrong code, or nobody confirmed it within the hour): kept for a day, or until `forget`, so
     /// the plane can't be joined again at once.
     Ended,
@@ -425,6 +440,9 @@ struct PeerEntry {
     confirmed_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ended_at: Option<i64>,
+    /// When it was promoted, while it's a collaborator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    collaborator_since: Option<i64>,
     /// Wrong codes typed for this plane, counted across its joins while the entry lasts.
     #[serde(default)]
     wrong_codes: u32,
@@ -497,6 +515,7 @@ fn may_join(dir: &Path, us: &str, peer: &str, at: i64) -> anyhow::Result<()> {
             PeerState::Confirmed => "joined and confirmed already",
             PeerState::Pending => "in a pending join already",
             PeerState::Guest | PeerState::Joined => "joined as a guest already",
+            PeerState::Collaborator => "a collaborator already",
             PeerState::Ended => "in a join that ended in the last day",
         };
         anyhow::bail!("{peer} is {what}: `fleetlayer-plane-signer forget {peer}` first");
@@ -535,7 +554,16 @@ fn record(
     anyhow::ensure!(!peers.peers.values().any(|e| e.transcript == transcript), "another join holds that transcript");
     peers.peers.insert(
         peer.to_string(),
-        PeerEntry { state, role, transcript, joined_at: at, confirmed_at: None, ended_at: None, wrong_codes: 0 },
+        PeerEntry {
+            state,
+            role,
+            transcript,
+            joined_at: at,
+            confirmed_at: None,
+            ended_at: None,
+            collaborator_since: None,
+            wrong_codes: 0,
+        },
     );
     save_peers(dir, &peers)
 }
@@ -582,6 +610,44 @@ fn forget(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `promote`: a guest here (a plane that joined through a door) becomes a collaborator, past no other entry and not
+/// past [`MAX_COLLABORATORS`]. Only this command does it, run as this user.
+fn promote(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
+    let _lock = lock(dir)?;
+    let mut peers = load_peers(dir, at)?;
+    let held = peers.peers.values().filter(|e| e.state == PeerState::Collaborator).count();
+    let e = peers.peers.get_mut(peer).ok_or_else(|| anyhow::anyhow!("{peer} isn't on this signer's list"))?;
+    anyhow::ensure!(
+        e.state == PeerState::Guest,
+        "{peer} isn't a guest here ({:?}): only a plane that joined through one of this plane's doors is promoted",
+        e.state
+    );
+    anyhow::ensure!(
+        held < MAX_COLLABORATORS,
+        "{MAX_COLLABORATORS} collaborators is the most at once: `fleetlayer-plane-signer demote` one first"
+    );
+    e.state = PeerState::Collaborator;
+    e.collaborator_since = Some(at);
+    save_peers(dir, &peers)?;
+    log(dir, json!({"event": "promoted", "peer": peer}));
+    Ok(())
+}
+
+/// `demote` here, or the control plane's request (narrowing, so allowed): a collaborator is a guest again, with 48
+/// hours from now on this signer's clock.
+fn demote(dir: &Path, peer: &str, by: &str, at: i64) -> anyhow::Result<()> {
+    let _lock = lock(dir)?;
+    let mut peers = load_peers(dir, at)?;
+    let e = peers.peers.get_mut(peer).ok_or_else(|| anyhow::anyhow!("{peer} isn't on this signer's list"))?;
+    anyhow::ensure!(e.state == PeerState::Collaborator, "{peer} isn't a collaborator here ({:?})", e.state);
+    e.state = PeerState::Guest;
+    e.collaborator_since = None;
+    e.joined_at = at;
+    save_peers(dir, &peers)?;
+    log(dir, json!({"event": "demoted", "peer": peer, "by": by}));
+    Ok(())
+}
+
 /// The control plane forgets a guest, or a plane joined as one (a decline, a removal, silence): the entry ends here and
 /// its tombstone keeps the plane out for a day. With `keep_out` false (the control plane couldn't keep a guest it had
 /// just joined, its own failure), an entry recorded in the last five minutes goes with no tombstone. Never a confirmed
@@ -591,7 +657,7 @@ fn forget_guest(dir: &Path, peer: &str, keep_out: bool, at: i64) -> anyhow::Resu
     let mut peers = load_peers(dir, at)?;
     let e = peers.peers.get_mut(peer).ok_or_else(|| anyhow::anyhow!("{peer} isn't on this signer's list"))?;
     anyhow::ensure!(
-        matches!(e.state, PeerState::Guest | PeerState::Joined),
+        matches!(e.state, PeerState::Guest | PeerState::Joined | PeerState::Collaborator),
         "{peer} isn't a guest here: a person forgets it with `fleetlayer-plane-signer forget`"
     );
     if !keep_out && at - e.joined_at < plane::guest::STEP_SECS {
@@ -627,10 +693,9 @@ fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Sig
         let _lock = lock(dir).map_err(|e| RpcError::internal(e.to_string()))?;
         load_peers(dir, at).map_err(|e| RpcError::internal(e.to_string()))?
     };
-    let entry = peers
-        .peers
-        .get(&ask.peer)
-        .filter(|e| matches!(e.state, PeerState::Confirmed | PeerState::Guest | PeerState::Joined));
+    let entry = peers.peers.get(&ask.peer).filter(|e| {
+        matches!(e.state, PeerState::Confirmed | PeerState::Guest | PeerState::Joined | PeerState::Collaborator)
+    });
     let Some(entry) = entry else {
         return Err(refused(format!(
             "{} isn't a plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer confirm`",
@@ -651,14 +716,16 @@ fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Sig
             ask.role.as_str()
         )));
     }
-    let guest = matches!(entry.state, PeerState::Guest | PeerState::Joined);
-    let (all, per_peer) = if guest {
-        (
+    let (all, per_peer) = match entry.state {
+        PeerState::Guest | PeerState::Joined => (
             ("link:guest".to_string(), GUEST_LINKS_PER_HOUR),
             (format!("link:guest:{}", ask.peer), GUEST_LINKS_PER_PEER_HOUR),
-        )
-    } else {
-        (("link".to_string(), LINKS_PER_HOUR), (format!("link:{}", ask.peer), LINKS_PER_PEER_HOUR))
+        ),
+        PeerState::Collaborator => (
+            ("link:collaborator".to_string(), COLLABORATOR_LINKS_PER_HOUR),
+            (format!("link:collaborator:{}", ask.peer), COLLABORATOR_LINKS_PER_PEER_HOUR),
+        ),
+        _ => (("link".to_string(), LINKS_PER_HOUR), (format!("link:{}", ask.peer), LINKS_PER_PEER_HOUR)),
     };
     let kinds = [(all.0.as_str(), all.1), (per_peer.0.as_str(), per_peer.1)];
     if !allow(dir, &kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
@@ -946,6 +1013,12 @@ impl Handler for SignerHandler {
                         let d = load_doors(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
                         Ok(json!({"doors": d.doors.keys().collect::<Vec<_>>()}))
                     }
+                    // The control plane may demote a collaborator (narrowing), never promote one.
+                    "collaborator_demote" => {
+                        let peer = p["peer"].as_str().unwrap_or_default();
+                        demote(&dir, peer, "the control plane", at).map_err(|e| RpcError::refused(e.to_string()))?;
+                        Ok(json!({}))
+                    }
                     "guest_forget" => {
                         let peer = p["peer"].as_str().unwrap_or_default();
                         let keep_out = p["keep_out"].as_bool().unwrap_or(true);
@@ -1069,6 +1142,14 @@ async fn main() -> anyhow::Result<()> {
             for (id, e) in &peers.peers {
                 match e.state {
                     PeerState::Confirmed => println!("{id}  confirmed"),
+                    PeerState::Collaborator => {
+                        let since = e
+                            .collaborator_since
+                            .and_then(|t| jiff::Timestamp::from_second(t).ok())
+                            .map(|t| t.to_string())
+                            .unwrap_or_default();
+                        println!("{id}  a collaborator here (since {since})");
+                    }
                     PeerState::Guest | PeerState::Joined => {
                         let left = (GUEST_SECS - (at - e.joined_at)) / 3600;
                         let what = if e.state == PeerState::Guest { "a guest here" } else { "joined as a guest" };
@@ -1098,6 +1179,19 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Forget { peer }) => {
             forget(&dir, &peer, now())?;
             println!("{peer} is off this signer's list: it signs nothing more for it.");
+            Ok(())
+        }
+        Some(Command::Promote { peer }) => {
+            promote(&dir, &peer, now())?;
+            println!(
+                "{peer} is a collaborator on this signer: it no longer expires. Its control plane sees it within a few \
+                 seconds and lets it reach the agents opened to collaborators (`fleetlayer-control peer open`)."
+            );
+            Ok(())
+        }
+        Some(Command::Demote { peer }) => {
+            demote(&dir, &peer, "the signer's command", now())?;
+            println!("{peer} is a guest again on this signer, with 48 hours from now.");
             Ok(())
         }
         Some(Command::Door { action }) => {
@@ -1582,5 +1676,78 @@ mod tests {
         // A limits file that can't be read refuses (fails closed) rather than starting over.
         std::fs::write(d.path().join("limits.json"), "not json").unwrap();
         assert!(allow(d.path(), &[("card", CARDS_PER_HOUR)], at).is_err());
+    }
+
+    /// Only `promote` makes a collaborator, of a guest alone and at most five; a collaborator never expires, links as
+    /// the acceptor under its own limits, passes no confirmed check, and the control plane may demote or forget it but
+    /// has no step that promotes.
+    #[tokio::test]
+    async fn only_the_signers_command_promotes_a_guest() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        init(&dir, &d.path().join("r.json")).unwrap();
+        let k = load(&dir).unwrap();
+        let at = now();
+        let add = |state: PeerState, role, n: u8| {
+            let o = Other::new();
+            record(&dir, &k.id, &o.id(), role, &[n; 32], state, at).unwrap();
+            o.id()
+        };
+        use plane::join::Role::{Inviter, Joiner};
+        for (state, role, n) in
+            [(PeerState::Pending, Inviter, 1), (PeerState::Confirmed, Inviter, 2), (PeerState::Joined, Joiner, 3)]
+        {
+            let id = add(state.clone(), role, n);
+            assert!(promote(&dir, &id, at).unwrap_err().to_string().contains("isn't a guest here"), "{state:?}");
+        }
+        assert!(promote(&dir, &Other::new().id(), at).is_err(), "not on the list");
+        let guest = add(PeerState::Guest, Inviter, 10);
+        promote(&dir, &guest, at).unwrap();
+        let e = &load_peers(&dir, at).unwrap().peers[&guest];
+        assert_eq!((e.state.clone(), e.collaborator_since), (PeerState::Collaborator, Some(at)));
+        assert!(e.confirmed_at.is_none(), "never confirmed");
+        assert!(promote(&dir, &guest, at).is_err(), "once");
+        // Past its 48 hours it's still there.
+        let later = at + GUEST_SECS + 3600;
+        assert_eq!(load_peers(&dir, later).unwrap().peers[&guest].state, PeerState::Collaborator);
+        // Links: accepted only, under the collaborators' own limit.
+        let ask = |role| LinkAsk { peer: guest.clone(), role, transcript: b64(&[6u8; 32]) };
+        assert!(link_proof(&dir, &k, &ask(plane::link::Role::Dialler), later).is_err());
+        for _ in 0..COLLABORATOR_LINKS_PER_PEER_HOUR {
+            link_proof(&dir, &k, &ask(plane::link::Role::Acceptor), later).unwrap();
+        }
+        let e = link_proof(&dir, &k, &ask(plane::link::Role::Acceptor), later).unwrap_err();
+        assert_eq!(e.code, fleetlayer_protocol::rpc::code::BUSY);
+        // Five at once.
+        for n in 0..(MAX_COLLABORATORS as u8 - 1) {
+            let g = add(PeerState::Guest, Inviter, 20 + n);
+            promote(&dir, &g, at).unwrap();
+        }
+        let sixth = add(PeerState::Guest, Inviter, 40);
+        assert!(promote(&dir, &sixth, at).unwrap_err().to_string().contains("most at once"));
+        // Demoted: a guest again, its 48 hours from now; then one more fits.
+        demote(&dir, &guest, "test", at + 100).unwrap();
+        let e = &load_peers(&dir, at + 100).unwrap().peers[&guest];
+        assert_eq!((e.state.clone(), e.joined_at, e.collaborator_since), (PeerState::Guest, at + 100, None));
+        assert!(demote(&dir, &guest, "test", at + 100).is_err(), "not a collaborator now");
+        promote(&dir, &sixth, at + 100).unwrap();
+        // The control plane may forget a collaborator.
+        forget_guest(&dir, &sixth, true, at + 200).unwrap();
+        assert_eq!(load_peers(&dir, at + 200).unwrap().peers[&sixth].state, PeerState::Ended);
+        // And the plugin has no step that promotes: an unknown step is read as a coded join step and refused.
+        let signer = Arc::new(Signer::default());
+        *signer.dir.lock().await = Some(dir.clone());
+        let s = Arc::new(SignerHandler(signer));
+        let (a_end, _b_end) = tokio::io::duplex(1024);
+        let (r, w) = tokio::io::split(a_end);
+        let (peer, _task) = fleetlayer_plugin::connect(r, w, s.clone());
+        let g = add(PeerState::Guest, Inviter, 50);
+        for step in ["collaborator_promote", "promote"] {
+            let r = s.request(&peer, ext::method::PLANE_JOIN, json!({"step": step, "peer": g})).await;
+            assert!(r.is_err(), "{step}");
+        }
+        assert_eq!(load_peers(&dir, at).unwrap().peers[&g].state, PeerState::Guest);
+        let r = s.request(&peer, ext::method::PLANE_JOIN, json!({"step": "collaborator_demote", "peer": g})).await;
+        assert!(r.unwrap_err().message.contains("isn't a collaborator"), "demote takes only a collaborator");
     }
 }

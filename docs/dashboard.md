@@ -83,7 +83,8 @@ Teams, Rules, Guests).
   week: each one's door, when it joined, messages each way, its state (waiting, interviewing, declining or declined,
   with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once
   opened, shown in a box marked as outside data. **Decline** (with an optional message the guest is told) ends a
-  guest's interview; it needs no fresh passkey, since it only takes access away. Only the fleet's admins see the page.
+  guest's interview; it needs no fresh passkey, since it only takes access away. **Promote** shows the plane signer's
+  command, since only the signer promotes. Only the fleet's admins see the page.
 
 People, Teams and Rules show to the fleet's admins, and to anyone the policy allows `admin` on `service:dashboard`
 (which is for using the dashboard); only the fleet's admins change people. The control plane checks that on every

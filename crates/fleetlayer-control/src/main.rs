@@ -362,6 +362,15 @@ enum PeerCommand {
         #[arg(long, requires = "guests")]
         json: bool,
     },
+    /// Promote a guest to collaborator. Only the plane signer promotes, run as its Unix user: this says whether it has,
+    /// or prints the signer's command to run.
+    Promote {
+        name: String,
+    },
+    /// Make a collaborator a guest again, here at once and on the plane signer within a few seconds.
+    Demote {
+        name: String,
+    },
     /// Stop a peer's link without forgetting it.
     Suspend {
         name: String,
@@ -2323,10 +2332,48 @@ async fn main() -> anyhow::Result<()> {
                             ("suspended", _) => format!("  ({})", p.suspended.unwrap_or_default()),
                             ("active", "guest") => format!("  (guest, door {})", p.door.unwrap_or_default()),
                             ("active", "joined") => "  (joined as a guest)".to_string(),
+                            ("active", "collaborator") => match p.door.as_deref() {
+                                Some(d) => format!("  (collaborator, came in by door {d})"),
+                                None => "  (collaborator)".to_string(),
+                            },
                             _ => String::new(),
                         };
                         println!("{:<20} {:<10} {}{extra}", p.name, p.state, p.plane);
                     }
+                }
+                PeerCommand::Promote { name } => {
+                    let row: Option<(String, String, String)> = sqlx::query_as(
+                        "SELECT plane_id, trust, state FROM peers WHERE tenant = ? AND name = ? ORDER BY id DESC LIMIT 1",
+                    )
+                    .bind(&t)
+                    .bind(&name)
+                    .fetch_optional(&db)
+                    .await?;
+                    let Some((plane, trust, state)) = row else { anyhow::bail!("no peer {name} here (peer list)") };
+                    match (state.as_str(), trust.as_str()) {
+                        ("active", "collaborator") => println!("{name} is a collaborator already."),
+                        ("active", "guest") => {
+                            let asked = name.strip_prefix("guest-").unwrap_or(&name);
+                            println!(
+                                "Only the plane signer promotes. On its machine, as its Unix user, run:\n\n  \
+                                 fleetlayer-plane-signer promote {plane}\n\nThat's the guest {name}, by its plane's \
+                                 fingerprint. \"{}\" is the name it asked for: its own words, not checked. Within a few \
+                                 seconds of the promotion this plane makes it a collaborator and ends its interview.",
+                                guests::clean(asked, 64)
+                            );
+                        }
+                        _ => anyhow::bail!("{name} isn't an active guest ({state}, {trust}): only a guest is promoted"),
+                    }
+                }
+                PeerCommand::Demote { name } => {
+                    if !guests::demote(&db, &t, &name, &cli.actor).await {
+                        anyhow::bail!("{name} isn't an active collaborator here (peer list)");
+                    }
+                    println!(
+                        "{name} is a guest again: it reaches only its interview, which has ended, so it's declined once it's \
+                         been quiet for an hour (or decline it now: peer guests decline {name}). The plane signer is told \
+                         within a few seconds."
+                    );
                 }
                 PeerCommand::Suspend { name, reason } => {
                     peers::set_state(&db, &t, &name, "suspended", reason.as_deref(), &cli.actor).await?

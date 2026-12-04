@@ -118,7 +118,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
             let _ = write!(sub, " · {}", esc(r));
         }
         let tone = match state {
-            "interviewing" => "accent",
+            "interviewing" | "promoted" => "accent",
             "declining" | "declined" => "",
             _ => "warn",
         };
@@ -137,6 +137,15 @@ pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
                 esc(f.csrf),
                 icon("x"),
                 n = esc(name),
+            )
+        } else {
+            String::new()
+        };
+        // Only the plane signer promotes, run as its Unix user: the page shows the command, by the plane's fingerprint.
+        let promote = if matches!(state, "waiting" | "interviewing") && !s(g, "plane").is_empty() {
+            format!(
+                r#"<details class="guest-notes"><summary>Promote</summary><p class="row-sub">Only the plane signer promotes. On its machine, as its Unix user, run:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
+                esc(s(g, "plane"))
             )
         } else {
             String::new()
@@ -167,7 +176,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
         };
         let _ = write!(
             o,
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {tag}</p><p class="row-sub">{sub}</p>{notes_html}</div><div class="row-end row-end-inline">{actions}</div></div>"#,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {tag}</p><p class="row-sub">{sub}</p>{notes_html}{promote}</div><div class="row-end row-end-inline">{actions}</div></div>"#,
             tile("message-question", tone),
             esc(name),
         );

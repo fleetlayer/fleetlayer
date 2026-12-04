@@ -1612,9 +1612,142 @@ pub async fn decline_silent(db: &Db, at: i64) -> anyhow::Result<Vec<String>> {
 
 /// Removed guests and planes joined as guests (declined, removed by an admin, expired) are forgotten on the signer,
 /// once each, keeping its day-long tombstone. Best effort: one the signer has no entry for any more is done too.
+/// The signer's word on collaborators, taken here (sc-9183, step 3b). Only the signer's `promote`, run as its Unix
+/// user, makes a collaborator: the control plane never does, and nothing a guest says changes this. A guest the signer
+/// lists as a collaborator becomes one here (its interview ends, its notes stay, it stops expiring); a collaborator the
+/// signer doesn't list as one (or as confirmed) is narrowed back to a guest, or removed when the signer has no entry
+/// for it. A collaborator demoted here and not yet on the signer isn't promoted again. Runs each round of the peers
+/// loop (so on every start and after a restore). What changed, as `(name, what)`.
+pub async fn reconcile_collaborators(db: &Db, signer: &[(String, String, String)], at: i64) -> Vec<(String, String)> {
+    let on_signer: std::collections::HashMap<&str, &str> =
+        signer.iter().map(|(p, s, _)| (p.as_str(), s.as_str())).collect();
+    let rows = sqlx::query(
+        "SELECT tenant, name, plane_id, trust, signer_demote FROM peers
+         WHERE state = 'active' AND trust IN ('guest', 'collaborator')",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut changed = vec![];
+    for r in rows {
+        let (tenant, name, plane, trust): (String, String, String, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
+        let demoting: i64 = r.get(4);
+        let there = on_signer.get(plane.as_str()).copied();
+        let what = match (trust.as_str(), there) {
+            ("guest", Some("collaborator")) if demoting == 0 => {
+                let _ = sqlx::query(
+                    "UPDATE peers SET trust = 'collaborator', expires_at = NULL, updated_at = ?,
+                        interview_state = CASE interview_state WHEN 'running' THEN 'closing'
+                                          WHEN 'starting' THEN 'closed' ELSE interview_state END
+                     WHERE tenant = ? AND name = ? AND state = 'active' AND trust = 'guest'",
+                )
+                .bind(at)
+                .bind(&tenant)
+                .bind(&name)
+                .execute(db)
+                .await;
+                log(
+                    db,
+                    &tenant,
+                    "plane signer",
+                    "changed",
+                    "peer.promoted",
+                    &format!("peer:{name}"),
+                    "promoted on the plane signer",
+                )
+                .await;
+                "promoted"
+            }
+            ("collaborator", Some("collaborator" | "confirmed")) => continue,
+            ("collaborator", Some("guest")) => {
+                let _ = sqlx::query(
+                    "UPDATE peers SET trust = 'guest', expires_at = ?, updated_at = ? WHERE tenant = ? AND name = ?
+                       AND state = 'active' AND trust = 'collaborator'",
+                )
+                .bind(at + 48 * 3600)
+                .bind(at)
+                .bind(&tenant)
+                .bind(&name)
+                .execute(db)
+                .await;
+                log(
+                    db,
+                    &tenant,
+                    "plane signer",
+                    "changed",
+                    "peer.demoted",
+                    &format!("peer:{name}"),
+                    "a guest on the plane signer",
+                )
+                .await;
+                "narrowed to a guest"
+            }
+            ("collaborator", _) => {
+                let _ = sqlx::query(
+                    "UPDATE peers SET state = 'removed', updated_at = ? WHERE tenant = ? AND name = ? AND state = 'active'",
+                )
+                .bind(at)
+                .bind(&tenant)
+                .bind(&name)
+                .execute(db)
+                .await;
+                let why = "the plane signer has it as no collaborator, guest or confirmed plane";
+                log(db, &tenant, "plane signer", "changed", "peer.removed", &format!("peer:{name}"), why).await;
+                "removed"
+            }
+            _ => continue,
+        };
+        changed.push((name, what.to_string()));
+    }
+    if !changed.is_empty() {
+        crate::peer_msgs::reconcile(db).await;
+    }
+    changed
+}
+
+/// `peer demote`: a collaborator is a guest again here at once (narrowing never waits on the signer), and the signer is
+/// asked to demote it too ([`demote_on_signer`]). Whether one was demoted.
+pub async fn demote(db: &Db, tenant: &str, name: &str, by: &str) -> bool {
+    let done = sqlx::query(
+        "UPDATE peers SET trust = 'guest', signer_demote = 1, expires_at = ?, updated_at = ? WHERE tenant = ? AND name = ?
+           AND state = 'active' AND trust = 'collaborator'",
+    )
+    .bind(now() + 48 * 3600)
+    .bind(now())
+    .bind(tenant)
+    .bind(name)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected() == 1)
+    .unwrap_or(false);
+    if done {
+        log(db, tenant, by, "changed", "peer.demoted", &format!("peer:{name}"), &format!("demoted by {by}")).await;
+        crate::peer_msgs::reconcile(db).await;
+    }
+    done
+}
+
+/// Collaborators demoted here, demoted on the signer too; done once the signer has it as no collaborator.
+pub async fn demote_on_signer(db: &Db, keys: &dyn PlaneKeys) {
+    let planes: Vec<String> = sqlx::query_scalar("SELECT plane_id FROM peers WHERE signer_demote = 1")
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+    for plane in planes {
+        let done = match keys.demote_collaborator(&plane).await {
+            Ok(()) => true,
+            Err(e) => e.contains("isn't a collaborator") || e.contains("isn't on this signer's list"),
+        };
+        if done {
+            let _ = sqlx::query("UPDATE peers SET signer_demote = 0 WHERE plane_id = ?").bind(&plane).execute(db).await;
+        }
+    }
+}
+
 pub async fn forget_removed(db: &Db, keys: &dyn PlaneKeys) {
     let planes: Vec<String> = sqlx::query_scalar(
-        "SELECT plane_id FROM peers WHERE state = 'removed' AND trust IN ('guest', 'joined') AND signer_forgotten IS NULL",
+        "SELECT plane_id FROM peers WHERE state = 'removed' AND trust IN ('guest', 'joined', 'collaborator')
+           AND signer_forgotten IS NULL",
     )
     .fetch_all(db)
     .await
@@ -2204,5 +2337,77 @@ mod tests {
         assert_eq!((t1.position(), t2.position()), (1, 2));
         drop(t1);
         assert_eq!(t2.position(), 1);
+    }
+
+    /// Only the signer's word makes a collaborator: a guest it lists as one is promoted (its interview ends, it stops
+    /// expiring); a collaborator it lists as a guest is narrowed, and one it doesn't list is removed. A collaborator
+    /// demoted here isn't promoted again before the signer has demoted it too.
+    #[tokio::test]
+    async fn collaborators_follow_the_signer_alone() {
+        let a = app().await;
+        let t = crate::db::DEFAULT_TENANT;
+        for (name, plane, trust) in [
+            ("guest-amber", "fp_a", "guest"),
+            ("guest-birch", "fp_b", "guest"),
+            ("guest-cedar", "fp_c", "collaborator"),
+        ] {
+            sqlx::query(
+                "INSERT INTO peers (tenant, name, plane_id, role, state, history, card, transcript, created_by,
+                                    created_at, updated_at, trust, door, interview_state, expires_at)
+                 VALUES ('default', ?, ?, 'inviter', 'active', '[]', '{}', '', 'guest', 0, 0, ?, 'cigen', 'running', 99)",
+            )
+            .bind(name)
+            .bind(plane)
+            .bind(trust)
+            .execute(&a.db)
+            .await
+            .unwrap();
+        }
+        let row = |name: &'static str| {
+            let db = a.db.clone();
+            async move {
+                sqlx::query_as::<_, (String, String, Option<i64>, String)>(
+                    "SELECT state, trust, expires_at, COALESCE(interview_state, '') FROM peers WHERE name = ?",
+                )
+                .bind(name)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+            }
+        };
+        let list = |v: &[(&str, &str)]| -> Vec<(String, String, String)> {
+            v.iter().map(|(p, s)| (p.to_string(), s.to_string(), String::new())).collect()
+        };
+        // amber promoted on the signer; birch still a guest there; cedar a collaborator there.
+        let got = reconcile_collaborators(
+            &a.db,
+            &list(&[("fp_a", "collaborator"), ("fp_b", "guest"), ("fp_c", "collaborator")]),
+            1000,
+        )
+        .await;
+        assert_eq!(got, [("guest-amber".to_string(), "promoted".to_string())]);
+        assert_eq!(row("guest-amber").await, ("active".into(), "collaborator".into(), None, "closing".into()));
+        assert_eq!(row("guest-birch").await.1, "guest", "the control plane alone never promotes");
+        // The signer's list changes: cedar a guest there, amber gone from it.
+        let got = reconcile_collaborators(&a.db, &list(&[("fp_b", "guest"), ("fp_c", "guest")]), 2000).await;
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(row("guest-cedar").await.1, "guest");
+        assert_eq!(row("guest-cedar").await.2, Some(2000 + 48 * 3600));
+        assert_eq!(row("guest-amber").await.0, "removed");
+        // Demoted here: a guest at once, kept a guest while the signer still says collaborator, then told.
+        sqlx::query("UPDATE peers SET trust = 'collaborator' WHERE name = 'guest-birch'").execute(&a.db).await.unwrap();
+        assert!(demote(&a.db, t, "guest-birch", "admin").await);
+        assert!(!demote(&a.db, t, "guest-birch", "admin").await, "once");
+        assert_eq!(row("guest-birch").await.1, "guest");
+        assert!(reconcile_collaborators(&a.db, &list(&[("fp_b", "collaborator")]), 3000).await.is_empty());
+        assert_eq!(row("guest-birch").await.1, "guest", "not promoted again while the signer hasn't demoted it");
+        let keys = TestKeys::new();
+        demote_on_signer(&a.db, keys.as_ref()).await;
+        assert_eq!(*keys.demoted.lock().unwrap(), ["fp_b"]);
+        let pending: i64 = sqlx::query_scalar("SELECT signer_demote FROM peers WHERE name = 'guest-birch'")
+            .fetch_one(&a.db)
+            .await
+            .unwrap();
+        assert_eq!(pending, 0);
     }
 }

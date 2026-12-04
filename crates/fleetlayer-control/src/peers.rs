@@ -1026,6 +1026,24 @@ pub async fn run(app: Arc<App>) {
             crate::guests::forget_removed(&app.db, &signer).await;
             // Which doors the signer holds open, and doors closed here closed there too.
             crate::guests::refresh_doors(&app.db, &signer).await;
+            // Collaborators: the signer's promotions taken, its demotions and removals narrowed here.
+            crate::guests::demote_on_signer(&app.db, &signer).await;
+            let any: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM peers WHERE state = 'active' AND trust IN ('guest', 'collaborator')",
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap_or(0);
+            if any > 0 {
+                match signer.signer_peers().await {
+                    Ok(list) => {
+                        for (name, what) in crate::guests::reconcile_collaborators(&app.db, &list, now()).await {
+                            tracing::info!(peer = %name, "a collaborator {what}, as the plane signer says");
+                        }
+                    }
+                    Err(e) => tracing::warn!("reading the plane signer's peers for collaborators: {e}"),
+                }
+            }
         }
         // Guests' interviews: due ones started, those of guests gone closed.
         crate::interviews::reconcile(&app).await;
@@ -1090,6 +1108,8 @@ pub(crate) mod tests {
         pub(crate) guests: std::sync::Mutex<Vec<(String, Role)>>,
         /// The doors open on the stand-in signer: it answers guest joins only through these, as the real one does.
         pub(crate) doors: std::sync::Mutex<std::collections::BTreeSet<String>>,
+        /// The collaborators the control plane asked it to demote.
+        pub(crate) demoted: std::sync::Mutex<Vec<String>>,
     }
 
     impl TestKeys {
@@ -1103,6 +1123,7 @@ pub(crate) mod tests {
                 guest_steps: Default::default(),
                 guests: Default::default(),
                 doors: Default::default(),
+                demoted: Default::default(),
             })
         }
 
@@ -1179,6 +1200,11 @@ pub(crate) mod tests {
 
         async fn forget_guest(&self, peer: &str, _keep_out: bool) -> Result<(), String> {
             self.guests.lock().unwrap().retain(|(p, _)| p != peer);
+            Ok(())
+        }
+
+        async fn demote_collaborator(&self, peer: &str) -> Result<(), String> {
+            self.demoted.lock().unwrap().push(peer.to_string());
             Ok(())
         }
 
