@@ -1157,8 +1157,21 @@ pub const DELIVERY_MISSES_PROBLEM: i64 = 2;
 pub async fn delivery_problems(db: &crate::db::Db) -> Vec<String> {
     let since = db::now_ms() - 3 * 24 * 3600 * 1000;
     let Ok(gaps) = db::delivery_gaps(db, since).await else { return vec![] };
-    gaps.into_iter()
-        .filter(|g| g.2 >= DELIVERY_MISSES_PROBLEM)
+    let mut starved = vec![];
+    for g in gaps.into_iter().filter(|g| g.2 >= DELIVERY_MISSES_PROBLEM) {
+        // Only a repository whose CI results come here can be starved of them: one recorded before that rule (a
+        // CircleCI repository) stops counting at once, without waiting for its next delivery.
+        let tenants = db::delivery_gap_tenants(db, &g.0, &g.1).await.unwrap_or_default();
+        let mut seen = false;
+        for t in &tenants {
+            seen |= db::had_ci_result(db, t, &g.0, &g.1, db::now_ms() - CI_RESULTS_SEEN_MS).await.unwrap_or(true);
+        }
+        if seen {
+            starved.push(g);
+        }
+    }
+    starved
+        .into_iter()
         .map(|(channel, repo, misses, sha, at)| {
             let ago = ((db::now_ms() - at) / 60_000).max(0);
             format!(
@@ -2540,6 +2553,11 @@ mod tests {
                     .await
                     .unwrap();
                 expire_commit_subscriptions(&app, late()).await.unwrap();
+            }
+            assert!(delivery_problems(&app.db).await.is_empty(), "{:?}", delivery_problems(&app.db).await);
+            // Misses recorded for it before this rule stop counting at once.
+            for sha in ["d".repeat(40), "e".repeat(40)] {
+                db::note_delivery_miss(&app.db, "default", "ci", repo, &sha).await.unwrap();
             }
             assert!(delivery_problems(&app.db).await.is_empty(), "{:?}", delivery_problems(&app.db).await);
 

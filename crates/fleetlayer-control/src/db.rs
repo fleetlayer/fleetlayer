@@ -1722,6 +1722,15 @@ pub async fn clear_delivery_misses(db: &Db, tenant: &str, channel: &str, repo: &
     Ok(())
 }
 
+/// The tenants with a delivery gap recorded for `repo` on `channel`.
+pub async fn delivery_gap_tenants(db: &Db, channel: &str, repo: &str) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT tenant FROM ci_delivery_gaps WHERE channel = ? AND repo = ?")
+        .bind(channel)
+        .bind(repo)
+        .fetch_all(db)
+        .await?)
+}
+
 /// Repositories with misses since `since` (ms): (channel, repo, misses, last sha, last miss at).
 pub async fn delivery_gaps(db: &Db, since: i64) -> anyhow::Result<Vec<(String, String, i64, String, i64)>> {
     let rows = sqlx::query(
