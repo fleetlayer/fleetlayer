@@ -2586,3 +2586,16 @@ fleetlayer skill.
   image and take the backup before stopping the old process, keep the restart under two minutes, and calls made
   meanwhile just wait. A call already in flight through a shared tool still fails with "try again", since it may have
   done its work.
+
+## A tmux server started by a service dies with it (sc-9353)
+
+A program a systemd service starts, daemon or not, stays in
+the service's cgroup, and systemd's default `KillMode=control-group` ends the whole cgroup when the service stops. So
+the tmux server that Fleetlayer's tmux plugin started (its first `new-session`) died at every restart of
+`fleetlayer-node.service`: each deploy ended every agent session on the box. `KillMode=process` looks like the fix
+but orphans the node's plugins on every stop. Solved (sc-9353): the plugin starts the server with `systemd-run --user
+--scope` when it runs in a user service, and its status names the problem when the server shares the node's cgroup;
+the agent boxes also run the server from a user unit of its own (`fleetlayer-tmux.service`, socket `fleetlayer`).
+Anything else a node or a plugin starts to outlive it needs the same. macOS's launchd doesn't do this to a
+daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_command`, `shared_cgroup_problem`),
+`docs/plugins/tmux.md` ("Sessions outlive the node").

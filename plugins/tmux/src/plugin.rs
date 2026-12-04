@@ -542,10 +542,12 @@ impl Handler for Shared {
 }
 
 /// Read tmux every second for as long as the plugin runs, sending what changed, and say at least once a minute
-/// whether it can (`_fleetlayer.dev/plugin/status`): a tmux that can't be run is a problem, no server running isn't.
+/// whether it can (`_fleetlayer.dev/plugin/status`): a tmux that can't be run is a problem, no server running isn't, and
+/// a server inside the node's own service is (a node restart would end every session).
 async fn events(plugin: Arc<Plugin>, peer: Peer) {
     let mut last_report: Option<(Option<String>, tokio::time::Instant)> = None;
     let mut last_ok: Option<Timestamp> = None;
+    let (mut shared, mut cgroup_checked): (Option<String>, Option<tokio::time::Instant>) = (None, None);
     while !peer.is_closed() {
         let (problem, sessions) = match plugin.refresh(&peer, false).await {
             Ok(agents) => {
@@ -554,11 +556,24 @@ async fn events(plugin: Arc<Plugin>, peer: Peer) {
             }
             Err(e) => (Some(format!("can't read tmux: {}", e.message())), 0),
         };
-        let due = match &last_report {
+        // A server that would end with the node's service is worth fixing (sc-9353): looked at about once a minute.
+        if problem.is_none()
+            && cgroup_checked.is_none_or(|at: tokio::time::Instant| at.elapsed() > Duration::from_secs(50))
+        {
+            let own = crate::tmux::own_cgroup();
+            let server = match (&own, plugin.settings().await) {
+                (Some(_), Ok(s)) => s.tmux.server_cgroup().await,
+                _ => None,
+            };
+            shared = crate::tmux::shared_cgroup_problem(server.as_deref(), own.as_deref());
+            cgroup_checked = Some(tokio::time::Instant::now());
+        }
+        let problem = problem.or_else(|| shared.clone());
+        let due = |problem: &Option<String>| match &last_report {
             None => true,
-            Some((p, at)) => *p != problem || at.elapsed() > Duration::from_secs(50),
+            Some((p, at)) => p != problem || at.elapsed() > Duration::from_secs(50),
         };
-        if due {
+        if due(&problem) {
             let detail = json!({"sessions": sessions, "lastReadAt": last_ok.map(|t| t.to_string())});
             peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem: problem.clone(), detail });
             last_report = Some((problem, tokio::time::Instant::now()));

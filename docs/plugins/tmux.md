@@ -66,6 +66,16 @@ plugin types a message in only for agents with no channel of their own (Codex, f
   login shell, so it finds what's on your PATH, with its arguments passed as they are, never spliced into shell text.
   The plugin waits until the agent is ready (up to a minute), then types the first prompt. Closing a session closes
   its pane, and its window when that was the last pane. Interrupting presses Esc.
+- **Sessions outlive the node.** A restarted node finds the panes still running and lists them again. When the plugin
+  has to start tmux's server itself and the node runs as a systemd user service, it starts it in a transient scope of
+  its own (`systemd-run --user --scope --unit fleetlayer-tmux-<socket>-<pid>`), since systemd ends everything in a
+  service's cgroup when the service stops, and a server started from the node would end every session at the node's
+  next restart. If that can't be done (no `systemd-run`, a node run as a system service), the server starts as before
+  and the plugin's status shows a problem naming the node's service until the server runs outside it: start it from
+  a user unit of your own (`ExecStart=/usr/bin/tmux -L <socket> new-session -d -s keep`, `Type=forking`) and give the
+  plugin the same `socket`. Don't set `KillMode=process` on the node's service to keep tmux alive: it leaves the
+  node's plugins running after a stop, and the next start runs a second copy of each. On macOS, launchd doesn't end
+  tmux's server with the node (it runs in a session of its own), so nothing is needed there.
 - **Terminals.** `fleetlayer attach` reads the pane with `capture-pane -e` a few times a second and sends the screen
   when it changed, with the cursor where the pane has it. `--observe` only watches (and reads scrollback); typing goes
   in with `send-keys`. The pane keeps its size in your layout in every mode: a resize from the attaching terminal is

@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **tmux sessions outlive a node restart** (sc-9353). The tmux plugin starts tmux's server, when it has to, in a
+  systemd user scope of its own (`systemd-run --user --scope`) when the node runs as a user service, so restarting the
+  node no longer ends every session (systemd ends a service's whole cgroup). Where it can't, the plugin's status says
+  the server runs inside the node's service.
 - **A node that joins with a new key gets its new post-quantum key pinned** (sc-9362): a join token's trade dropped
   the old classical key but kept the post-quantum one, so a machine resumed with fresh keys failed every link with
   "presented a different post-quantum key". A join with a new key now clears that pin and the next link pins the new

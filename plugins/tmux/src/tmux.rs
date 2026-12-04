@@ -297,9 +297,15 @@ impl Tmux {
 
     /// A new window running the agent, in `session` (made when there's none, detached). Nothing takes focus: `-d`
     /// leaves every client on the window it shows. Answers the new pane's ID.
+    ///
+    /// With no server running, the `new-session` that starts one runs in a systemd scope of its own when the plugin
+    /// runs in a user service (the node's `fleetlayer-node.service`): started from here, tmux's server would be in the
+    /// node's cgroup, and systemd ends a service's whole cgroup when it stops, so every restart of the node would end
+    /// every session (sc-9353). Where that can't be done, it starts as before.
     pub async fn open(&self, session: &str, label: &str, cwd: &str, command: &[String]) -> Result<String, Failure> {
         let target = format!("={session}:");
         let has = self.run(&["has-session", "-t", &format!("={session}")]).await;
+        let no_server = matches!(has, Err(Failure::NoServer));
         let mut args: Vec<&str> = match has {
             Ok(_) => vec!["new-window", "-d", "-t", &target],
             Err(Failure::NoServer | Failure::NotHere(_)) => {
@@ -309,13 +315,118 @@ impl Tmux {
         };
         args.extend(["-n", label, "-c", cwd, "-P", "-F", "#{pane_id}", "--"]);
         args.extend(command.iter().map(String::as_str));
-        let out = self.run(&args).await?;
+        let scoped = match no_server.then(|| own_cgroup().filter(|c| user_service(c).is_some())).flatten() {
+            Some(_) => self.run_scoped(&args).await,
+            None => None,
+        };
+        let out = match scoped {
+            Some(out) => out,
+            None => self.run(&args).await?,
+        };
         let pane = out.trim().to_string();
         if !pane.starts_with('%') {
             return Err(Failure::Other(format!("tmux named no pane for the new window (it printed {pane:?})")));
         }
         Ok(pane)
     }
+}
+
+impl Tmux {
+    /// Run tmux with `args` in a systemd user scope of its own ([`scope_command`]), so the server it starts outlives
+    /// the node's service. None when systemd-run couldn't do it: the caller runs tmux as before.
+    async fn run_scoped(&self, args: &[&str]) -> Option<String> {
+        let argv = scope_command(&self.program, &self.socket_args(), args, &scope_unit(self.socket.as_ref()));
+        let out = tokio::process::Command::new(&argv[0]).args(&argv[1..]).stdin(std::process::Stdio::null()).output();
+        match tokio::time::timeout(Duration::from_secs(20), out).await {
+            Ok(Ok(o)) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
+            Ok(Ok(o)) => {
+                tracing::warn!(
+                    "starting tmux's server in a scope of its own failed ({}); it starts in the node's service and \
+                     ends when the node restarts",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                );
+                None
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    "systemd-run: {e}; tmux's server starts in the node's service and ends when it restarts"
+                );
+                None
+            }
+            Err(_) => {
+                tracing::warn!(
+                    "systemd-run didn't answer within 20 seconds; tmux's server starts in the node's service"
+                );
+                None
+            }
+        }
+    }
+
+    /// The tmux server's own cgroup (Linux), to tell whether it would end with the node's service.
+    pub async fn server_cgroup(&self) -> Option<String> {
+        let pid = self.run(&["display-message", "-p", "#{pid}"]).await.ok()?;
+        std::fs::read_to_string(format!("/proc/{}/cgroup", pid.trim())).ok().map(|c| cgroup_path(&c))
+    }
+}
+
+/// The cgroup this process runs in (cgroup v2's one line, `0::<path>`); None off Linux or under cgroup v1.
+pub fn own_cgroup() -> Option<String> {
+    let s = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    s.lines().any(|l| l.starts_with("0::")).then(|| cgroup_path(&s))
+}
+
+fn cgroup_path(s: &str) -> String {
+    s.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or_default().trim().to_string()
+}
+
+/// The user service a cgroup path is in (`fleetlayer-node.service` in
+/// `/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-node.service`): a unit that systemd ends whole,
+/// children and all, when it stops. None for a login session's scope, a scope of its own, or a system service (where
+/// starting a scope needs root).
+pub fn user_service(cgroup: &str) -> Option<&str> {
+    let mut parts = cgroup.split('/').filter(|p| !p.is_empty());
+    parts.by_ref().find(|p| p.starts_with("user@") && p.ends_with(".service"))?;
+    let last = parts.next_back()?;
+    last.ends_with(".service").then_some(last)
+}
+
+/// The systemd-run command that runs tmux in a transient user scope named `unit`: the scope holds the server it
+/// starts, outside the node's service, and goes when the server exits (`--collect`, even after a failure).
+pub fn scope_command(program: &str, socket: &[String], args: &[&str], unit: &str) -> Vec<String> {
+    let mut c: Vec<String> =
+        ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit", unit, "--", program]
+            .map(String::from)
+            .into();
+    c.extend(socket.iter().cloned());
+    c.extend(args.iter().map(|a| a.to_string()));
+    c
+}
+
+/// The scope's name: `fleetlayer-tmux-<socket>` (`default` for tmux's default server), only letters, digits, `-` and
+/// `_`, and the process's ID, so a scope left from an earlier server never blocks a new one.
+pub fn scope_unit(socket: Option<&Socket>) -> String {
+    let name = match socket {
+        Some(Socket::Name(n)) => n.as_str(),
+        Some(Socket::Path(p)) => p.rsplit('/').next().unwrap_or(p),
+        None => "default",
+    };
+    let clean: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    format!("fleetlayer-tmux-{clean}-{}", std::process::id())
+}
+
+/// What to say when tmux's server shares the node's service (its cgroup is the plugin's own): every session ends
+/// when the node restarts.
+pub fn shared_cgroup_problem(server: Option<&str>, own: Option<&str>) -> Option<String> {
+    let (server, own) = (server?, own?);
+    let unit = user_service(own).or_else(|| own.rsplit('/').next().filter(|u| u.ends_with(".service")))?;
+    (server == own).then(|| {
+        format!(
+            "tmux's server runs inside the node's service ({unit}), so restarting the node ends every session: start \
+             the server outside it (a user unit of its own, or close every session and let the plugin start it again \
+             in a scope)"
+        )
+    })
 }
 
 fn next_buffer() -> u64 {
@@ -719,6 +830,42 @@ mod tests {
 
     fn proc_(pid: u32, ppid: u32, comm: &str, argv0: &str) -> Proc {
         Proc { pid, ppid, comm: comm.into(), argv0: argv0.into() }
+    }
+
+    #[test]
+    fn the_server_starts_in_a_scope_of_its_own_under_a_user_service() {
+        let node = "/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-node.service";
+        assert_eq!(user_service(node), Some("fleetlayer-node.service"));
+        assert_eq!(user_service("/user.slice/user-1000.slice/session-3.scope"), None, "a login shell");
+        assert_eq!(
+            user_service("/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-tmux.service"),
+            Some("fleetlayer-tmux.service")
+        );
+        assert_eq!(user_service("/system.slice/fleetlayer-node.service"), None, "a system service: no user scope");
+        assert_eq!(user_service("/user.slice/user-1000.slice/user@1000.service/init.scope"), None);
+        assert_eq!(cgroup_path("0::/user.slice/x.service\n"), "/user.slice/x.service");
+        let socket = Some(Socket::Name("fleet.layer".into()));
+        let unit = scope_unit(socket.as_ref());
+        assert_eq!(unit, format!("fleetlayer-tmux-fleet_layer-{}", std::process::id()));
+        assert!(scope_unit(None).starts_with("fleetlayer-tmux-default-"));
+        assert!(scope_unit(Some(&Socket::Path("/tmp/my sock".into()))).starts_with("fleetlayer-tmux-my_sock-"));
+        let argv = scope_command(
+            "/usr/bin/tmux",
+            &["-L".into(), "fleet.layer".into()],
+            &["new-session", "-d", "-s", "fleetlayer"],
+            &unit,
+        );
+        assert_eq!(
+            argv[..8],
+            ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit", unit.as_str(), "--"]
+        );
+        assert_eq!(argv[8..], ["/usr/bin/tmux", "-L", "fleet.layer", "new-session", "-d", "-s", "fleetlayer"]);
+        let p = shared_cgroup_problem(Some(node), Some(node)).unwrap();
+        assert!(p.contains("inside the node's service (fleetlayer-node.service)"), "{p}");
+        let own_scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-tmux-x-1.scope";
+        assert_eq!(shared_cgroup_problem(Some(own_scope), Some(node)), None);
+        assert_eq!(shared_cgroup_problem(None, Some(node)), None, "no server");
+        assert_eq!(shared_cgroup_problem(Some("/a"), Some("/a")), None, "not a service at all");
     }
 
     // Claude Code's registry on 5 December 2026: the pane's session had parked its conversation as a background job,
