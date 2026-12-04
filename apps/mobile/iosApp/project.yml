@@ -77,6 +77,12 @@ targets:
         # The iPhone app's words: the lock and the approving key both use Face ID.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer, and approve what your agents ask for.
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: To reach your fleet when it runs on your own network.
+        # Only the system's own encryption (HTTPS, and signatures made by the Secure Enclave).
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        # iPhone only, as the App Store listing is (an iPad build would need iPad screenshots).
+        TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"
@@ -125,6 +131,7 @@ targets:
         SENTRY_DSN: ""
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
+        TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "0.2.0"
         CURRENT_PROJECT_VERSION: "1"
         SWIFT_VERSION: "6.0"

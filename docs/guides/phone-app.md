@@ -239,8 +239,13 @@ Dock icon), and the Mac's sign-in window returning to the app.
 ## Publishing from the command line
 
 Everything up to App Review works from a terminal: `xcodebuild archive`, then `xcodebuild -exportArchive` with an
-export options file whose `destination` is `upload`. `apps/mobile/ios/scripts/publish <build number>` does both, with
-`DEVELOPMENT_TEAM` set to the publishing team.
+export options file whose `destination` is `upload`. `apps/mobile/iosApp/scripts/publish <build number>` does both for
+the shared Kotlin app, the App Store's from 0.2.0, with `DEVELOPMENT_TEAM` set to the publishing team; it builds under
+the App Store's identity (`ai.fleetlayer.app`, named Fleetlayer) in place of the project's side-by-side one.
+`apps/mobile/ios/scripts/publish` did the same for the SwiftUI app. The shared app's project carries what App Review
+looks for: a privacy manifest (`PrivacyInfo.xcprivacy`, crash data and the reasons for reading file times and
+`UserDefaults`), `ITSAppUsesNonExemptEncryption` set to NO, and iPhone only, since a build that runs on iPad needs
+iPad screenshots in the listing.
 
 **Crash reports** go to Sentry ([sentry-cocoa](https://github.com/getsentry/sentry-cocoa), `CrashReports.swift`) only
 from a build given a DSN: `SENTRY_DSN=… scripts/publish`. The repository holds none, so nobody else's build reports to

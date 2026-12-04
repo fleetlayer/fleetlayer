@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Archive the shared (Kotlin Multiplatform) iPhone app as the App Store's Fleetlayer and upload it to App Store Connect
+# (docs/guides/phone-app.md, "Publishing from the command line"). Uses Xcode's signed-in account for the upload.
+#
+#   DEVELOPMENT_TEAM=<team ID> apps/mobile/iosApp/scripts/publish <build number>
+#
+# It builds under the App Store's identity, ai.fleetlayer.app named "Fleetlayer", in place of the project's own
+# side-by-side one. Optional:
+#   SENTRY_DSN          where the build's crash reports go (CrashReports.kt). Unset: the build sends none.
+#   SENTRY_AUTH_TOKEN   with SENTRY_ORG and SENTRY_PROJECT, uploads the archive's debug symbols to Sentry.
+#   JAVA_HOME           a JDK 17 or later, for the shared Kotlin's build.
+set -euo pipefail
+
+build=${1:?usage: publish <build number>}
+: "${DEVELOPMENT_TEAM:?set DEVELOPMENT_TEAM to the team that publishes the app}"
+here=$(cd "$(dirname "$0")/.." && pwd)
+out=$(mktemp -d "${TMPDIR:-/tmp}/fleetlayer-publish.XXXXXX")
+archive="$out/Fleetlayer.xcarchive"
+
+cd "$here"
+xcodegen generate
+xcodebuild archive -project FleetlayerNext.xcodeproj -scheme Fleetlayer -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$out/build" \
+  -allowProvisioningUpdates DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CODE_SIGN_STYLE=Automatic \
+  APP_ID=ai.fleetlayer.app INFOPLIST_KEY_CFBundleDisplayName=Fleetlayer \
+  CURRENT_PROJECT_VERSION="$build" SENTRY_DSN="${SENTRY_DSN:-}"
+
+if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
+  sentry-cli debug-files upload --include-sources "$archive/dSYMs"
+fi
+
+cat >"$out/export.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key><string>app-store-connect</string>
+	<key>destination</key><string>upload</string>
+	<key>teamID</key><string>$DEVELOPMENT_TEAM</string>
+	<key>signingStyle</key><string>automatic</string>
+	<key>manageAppVersionAndBuildNumber</key><false/>
+</dict>
+</plist>
+PLIST
+# Homebrew's rsync, first on PATH, makes the export fail with "Copy failed".
+PATH=/usr/bin:/bin:/usr/sbin:/sbin xcodebuild -exportArchive -archivePath "$archive" \
+  -exportOptionsPlist "$out/export.plist" -exportPath "$out/export" -allowProvisioningUpdates
+echo "Uploaded build $build. The archive is in $archive."
