@@ -308,6 +308,47 @@ pub async fn refresh_doors(db: &Db, keys: &dyn PlaneKeys) {
     }
 }
 
+/// A door's interview settings (`peer guests open --interviewer-model, --interviewer-effort, --interviewer-prompt-file`):
+/// each given one replaces the last, the others stay.
+pub async fn set_interview(
+    db: &Db,
+    tenant: &str,
+    door: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    prompt: Option<&str>,
+    by: &str,
+) -> Result<(), String> {
+    let word =
+        |w: &str| !w.is_empty() && w.len() <= 64 && w.chars().all(|c| c.is_ascii_alphanumeric() || "-._[]".contains(c));
+    if model.is_some_and(|m| !word(m)) || effort.is_some_and(|e| !word(e)) {
+        return Err("a model or effort is one word, like sonnet or medium".into());
+    }
+    if prompt.is_some_and(|p| p.len() > crate::interviews::MAX_PROMPT) {
+        return Err(format!("the interviewer's prompt is at most {} KiB", crate::interviews::MAX_PROMPT / 1024));
+    }
+    let r = sqlx::query(
+        "UPDATE peer_doors SET interviewer_model = COALESCE(?, interviewer_model),
+                interviewer_effort = COALESCE(?, interviewer_effort), interviewer_prompt = COALESCE(?, interviewer_prompt),
+                updated_at = ?
+         WHERE tenant = ? AND door = ?",
+    )
+    .bind(model)
+    .bind(effort)
+    .bind(prompt)
+    .bind(now())
+    .bind(tenant)
+    .bind(door)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if r.rows_affected() == 0 {
+        return Err(format!("no door called {door}"));
+    }
+    log(db, tenant, by, "changed", "peer.door", &format!("door:{door}"), "changed its interview settings").await;
+    Ok(())
+}
+
 /// Name a door's interviewer nodes (`peer guests open --interviewers`): each is served only an interviewer's methods
 /// from now on, whatever it says about itself, and its link is refused while it doesn't say `role: interviewer`.
 pub async fn set_interviewers(db: &Db, tenant: &str, door: &str, nodes: &[String], by: &str) -> Result<(), String> {
@@ -319,6 +360,34 @@ pub async fn set_interviewers(db: &Db, tenant: &str, door: &str, nodes: &[String
     }
     if crate::plane::signer_node().is_some_and(|s| nodes.contains(&s)) {
         return Err("the plane signer's node can't be an interviewer node".into());
+    }
+    if nodes.len() > crate::interviews::POOL_MAX {
+        return Err(format!("a door has at most {} interviewer nodes", crate::interviews::POOL_MAX));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for n in nodes {
+        if !seen.insert(n.as_str()) {
+            return Err(format!("{n} is named twice"));
+        }
+    }
+    // Each interviewer is a Unix user of its own: two nodes sharing a machine and user would share their files.
+    let mut hosts = std::collections::BTreeMap::new();
+    for n in nodes {
+        let h: Option<Option<String>> =
+            sqlx::query_scalar("SELECT host_user FROM node_tools WHERE tenant = ? AND node = ?")
+                .bind(tenant)
+                .bind(n)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        if let Some(h) = h.flatten()
+            && let Some(other) = hosts.insert(h, n.clone())
+        {
+            return Err(format!(
+                "{other} and {n} run as the same Unix user on the same machine: give each interviewer node a Unix user \
+                 of its own"
+            ));
+        }
     }
     let r = sqlx::query("UPDATE peer_doors SET interviewers = ?, updated_at = ? WHERE tenant = ? AND door = ?")
         .bind(nodes.join(","))
@@ -400,11 +469,6 @@ async fn door(db: &Db, door: &str) -> Option<(String, bool, Option<String>, u32)
         .ok()
         .flatten()
         .map(|r| (r.get(0), r.get(1), r.get(2), r.get::<i64, _>(3) as u32))
-}
-
-/// Whether `door` is one of the tenant's doors (for `peer open --to guests:<door>`).
-pub async fn door_exists(db: &Db, tenant: &str, name: &str) -> bool {
-    door(db, name).await.is_some_and(|(t, _, _, _)| t == tenant)
 }
 
 /// The public origin a door's link starts with, from `peer_address` (`wss://<host>/v1/peer` → `https://<host>`).
@@ -521,20 +585,25 @@ pub fn source_keys(source: &str) -> (String, String) {
 static ADMIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Joins admitted and not yet finished, by id: (source, block).
-static IN_PROGRESS: std::sync::Mutex<Option<HashMap<u64, (String, String)>>> = std::sync::Mutex::new(None);
+/// Held while a kept guest is given its interviewer node.
+static ASSIGN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Joins in progress: their source (address, block) and door.
+type JoinsInProgress = HashMap<u64, ((String, String), String)>;
+static IN_PROGRESS: std::sync::Mutex<Option<JoinsInProgress>> = std::sync::Mutex::new(None);
 static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// An admitted join, counted as a guest until it ends.
 struct Admitted(u64);
 
 impl Admitted {
-    fn new(source: &(String, String)) -> Admitted {
+    fn new(source: &(String, String), door: &str) -> Admitted {
         let id = IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         IN_PROGRESS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashMap::new)
-            .insert(id, source.clone());
+            .insert(id, (source.clone(), door.to_string()));
         Admitted(id)
     }
 }
@@ -552,8 +621,8 @@ fn in_progress(source: &(String, String)) -> (i64, i64, i64) {
     let g = IN_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
     let m = g.as_ref();
     let all = m.map_or(0, |m| m.len()) as i64;
-    let mine = m.map_or(0, |m| m.values().filter(|(s, _)| *s == source.0).count()) as i64;
-    let block = m.map_or(0, |m| m.values().filter(|(_, b)| *b == source.1).count()) as i64;
+    let mine = m.map_or(0, |m| m.values().filter(|((s, _), _)| *s == source.0).count()) as i64;
+    let block = m.map_or(0, |m| m.values().filter(|((_, b), _)| *b == source.1).count()) as i64;
     (all, mine, block)
 }
 
@@ -564,9 +633,18 @@ async fn guests_now(db: &Db) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// A place for the join if there's room (guests and joins in progress under [`MAX_GUESTS`]). Call holding [`ADMIT`].
-async fn room(db: &Db, source: &(String, String)) -> Option<Admitted> {
-    (guests_now(db).await + in_progress(source).0 < MAX_GUESTS).then(|| Admitted::new(source))
+/// Joins in progress through `door`.
+fn in_progress_at(door: &str) -> usize {
+    let g = IN_PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+    g.as_ref().map_or(0, |m| m.values().filter(|(_, d)| d == door).count())
+}
+
+/// A place for the join if there's room: guests and joins in progress under [`MAX_GUESTS`], and a node of the door's
+/// pool free for each join in progress through it and this one. Call holding [`ADMIT`].
+async fn room(db: &Db, source: &(String, String), tenant: &str, door: &str) -> Option<Admitted> {
+    let free = crate::interviews::free_nodes(db, tenant, door).await.len();
+    (guests_now(db).await + in_progress(source).0 < MAX_GUESTS && free > in_progress_at(door))
+        .then(|| Admitted::new(source, door))
 }
 
 /// The source's allowances, checked and its join recorded, holding [`ADMIT`]: its joins today, its active guests and
@@ -687,6 +765,7 @@ async fn wait_turn(
     slot: &mut Option<JoinSlot>,
     source: &(String, String),
     pool_source: &str,
+    (tenant, door): (&str, &str),
 ) -> Result<Admitted, Refusal> {
     let ticket = Ticket::take(&source.0)?;
     let had_slot = slot.take().is_some();
@@ -697,7 +776,7 @@ async fn wait_turn(
             let _held = ADMIT.lock().await;
             let back = if had_slot { JoinSlot::take_in("guest", pool_source, 8, 2) } else { None };
             if (!had_slot || back.is_some())
-                && let Some(a) = room(db, source).await
+                && let Some(a) = room(db, source, tenant, door).await
             {
                 *slot = back;
                 return Ok(a);
@@ -939,6 +1018,10 @@ async fn inviter(
     if !open {
         return Err(fail(refuse("closed", "the door is closed")));
     }
+    // A guest talks only to its interviewer: a door with none takes nobody.
+    if crate::interviews::pool(db, &tenant, &j.door).await.is_empty() {
+        return Err(fail(refuse("closed", "the door names no interviewer nodes")));
+    }
     if !pow_ok(db, &j.door, &j.plane, bits, j.pow.as_ref()).await {
         return Err(fail(refuse("pow", "no proof of work, or not enough")));
     }
@@ -958,12 +1041,12 @@ async fn inviter(
     let (charge, admitted) = {
         let _held = ADMIT.lock().await;
         let charge = take_allowance(db, &sources).await.map_err(fail)?;
-        (charge, room(db, &sources).await)
+        (charge, room(db, &sources, &tenant, &j.door).await)
     };
     let _admitted = match admitted {
         Some(a) => a,
         None => {
-            match wait_turn(db, socket, slot, &sources, &sources.0).await {
+            match wait_turn(db, socket, slot, &sources, &sources.0, (&tenant, &j.door)).await {
                 Ok(a) => a,
                 // A full waiting list is the plane's capacity, so the join is handed back. A wait the guest left
                 // or outlasted is its own, and stays counted: otherwise waiting would cost nothing and a few blocks
@@ -1038,12 +1121,23 @@ async fn inviter(
         &j.card,
         &j.name,
     );
-    let kept = match guest_name(db, &tenant, &j.name, &theirs.id).await {
-        Ok(name) => {
-            let row = Row_ { tenant: &tenant, name: &name, trust: "guest", door: &j.door, source: Some(&sources) };
-            keep(db, &row, Role::Inviter, &j.card, &theirs, &t, None, "guest").await
+    // The guest's interviewer node, chosen as it's kept, so two joins never take the same one.
+    let kept = {
+        let _held = ASSIGN.lock().await;
+        match (
+            guest_name(db, &tenant, &j.name, &theirs.id).await,
+            crate::interviews::free_nodes(db, &tenant, &j.door).await.first(),
+        ) {
+            (Ok(name), Some(node)) => {
+                let row = Row_ { tenant: &tenant, name: &name, trust: "guest", door: &j.door, source: Some(&sources) };
+                match keep(db, &row, Role::Inviter, &j.card, &theirs, &t, None, "guest").await {
+                    Ok(()) => crate::interviews::assign(db, &tenant, &name, node).await,
+                    Err(e) => Err(e),
+                }
+            }
+            (Err(e), _) => Err(e),
+            (_, None) => Err("every interviewer node of the door is taken".into()),
         }
-        Err(e) => Err(e),
     };
     if let Err(e) = kept {
         // Our own failure: the signer's entry goes with no tombstone, so the guest can try again.
@@ -1609,6 +1703,10 @@ mod tests {
         assert!(e.contains("isn't taking guests now"), "{e}");
         ka.doors.lock().unwrap().insert("cigen".into());
         refresh_doors(&a.db, ka.as_ref()).await;
+        // Open on the signer too, but with no interviewer nodes: nobody to talk to, so nobody gets in.
+        let e = connect(&b.db, kb.as_ref(), t, &link, None, "amber", true, "admin").await.unwrap_err();
+        assert!(e.contains("closed to guests now"), "{e}");
+        set_interviewers(&a.db, t, "cigen", &["intake-1".into(), "intake-2".into()], "admin").await.unwrap();
         let wrong = format!("{base}/join/cigen#{}", TestKeys::new().id());
         let e = connect(&b.db, kb.as_ref(), t, &wrong, None, "amber", true, "admin").await.unwrap_err();
         assert!(e.contains("refused"), "{e}");
@@ -1623,6 +1721,11 @@ mod tests {
             ("guest-amber", "guest", Some("cigen"), "active")
         );
         assert!(la[0].expires.unwrap() > now() + GUEST_SECS - 60);
+        // Its interview starts on the first free node of the door's pool.
+        let iv: (String, String) =
+            sqlx::query_as("SELECT interview_node, interview_state FROM peers").fetch_one(&a.db).await.unwrap();
+        assert_eq!(iv, ("intake-1".to_string(), "starting".to_string()));
+        assert_eq!(crate::interviews::free_nodes(&a.db, t, "cigen").await, ["intake-2"]);
         assert_eq!((lb[0].trust.as_str(), lb[0].role.as_str()), ("joined", "joiner"));
         let addr: Option<String> = sqlx::query_scalar("SELECT address FROM peers").fetch_one(&b.db).await.unwrap();
         assert_eq!(addr.as_deref(), Some(format!("{}/v1/peer", base.replace("http", "ws")).as_str()));
@@ -1682,8 +1785,14 @@ mod tests {
         assert!(ka.guests.lock().unwrap().is_empty());
         assert_eq!(count(&a.db, "SELECT COUNT(*) FROM peers WHERE signer_forgotten > 0").await, 1);
 
-        // Its place is free: a second plane joins from the address, then a third is past the day's two.
+        // Its place is free: a second plane joins from the address (on the other node: amber's interview isn't
+        // closed yet), then a third is past the day's two.
         connect(&c.db, kc.as_ref(), t, &link, None, "", true, "admin").await.unwrap();
+        let on: String = sqlx::query_scalar("SELECT interview_node FROM peers WHERE state = 'active'")
+            .fetch_one(&a.db)
+            .await
+            .unwrap();
+        assert_eq!(on, "intake-2");
         sqlx::query("UPDATE peers SET state = 'removed' WHERE trust = 'guest'").execute(&a.db).await.unwrap();
         let (d, kd) = (app().await, TestKeys::new());
         let e = connect(&d.db, kd.as_ref(), t, &link, None, "", true, "admin").await.unwrap_err();
@@ -1699,12 +1808,14 @@ mod tests {
         assert!(crate::peers::list(&c.db, t, false).await.unwrap().is_empty());
     }
 
-    /// Messages with a guest over a real link: it reaches only the agent opened to its own door (not another door's,
-    /// not one opened to collaborators), as outside data labelled with its door; that agent answers within its window;
-    /// on the joining side, an agent hears back only from agents it wrote to.
+    /// Messages with a guest over a real link: it writes only to `interview@<door>`, which reaches its own interviewer
+    /// session (never an agent paired with it), as outside data labelled with its door; only that session, by its
+    /// recorded ID, answers it and writes notes about it; on the joining side, an agent hears back only from agents it
+    /// wrote to.
     #[tokio::test]
-    async fn a_guest_reaches_only_its_doors_agents() {
+    async fn a_guest_talks_only_to_its_interviewer() {
         use crate::peers::tests::{eventually, machine, message};
+        use fleetlayer_protocol::link::InterviewSay;
         let (a, b) = (app().await, app().await);
         let (ka, kb) = (TestKeys::new(), TestKeys::new());
         let t = crate::db::DEFAULT_TENANT;
@@ -1714,15 +1825,12 @@ mod tests {
             crate::sensitive::store(db, t, node, &[]).await.unwrap();
         }
         open_door(&a.db, t, "cigen", None, Some(0), Some("signer"), "admin").await.unwrap();
-        open_door(&a.db, t, "other", None, Some(0), Some("signer"), "admin").await.unwrap();
-        ka.doors.lock().unwrap().extend(["cigen".to_string(), "other".to_string()]);
+        set_interviewers(&a.db, t, "cigen", &["home".into()], "admin").await.unwrap();
+        ka.doors.lock().unwrap().insert("cigen".to_string());
         refresh_doors(&a.db, ka.as_ref()).await;
         let by = crate::peer_msgs::By { actor: "admin", signer_node: None, privileged_ok: None, shared_ok: None };
-        let ok = crate::peer_msgs::By { shared_ok: Some("one machine in the test"), ..by };
-        crate::peer_msgs::open(&a, t, "desk@home", "guests:cigen", &ok).await.unwrap();
-        crate::peer_msgs::open(&a, t, "inter@home", "guests:other", &ok).await.unwrap();
-        crate::peer_msgs::open(&a, t, "front@home", "collaborators", &ok).await.unwrap();
-        assert!(crate::peer_msgs::open(&a, t, "x@home", "guests:nope", &ok).await.is_err(), "no such door");
+        let e = crate::peer_msgs::open(&a, t, "desk@home", "guests:cigen", &by).await.unwrap_err();
+        assert!(e.contains("only to its interviewers"), "{e}");
         let link = format!("{base}/join/cigen#{}", ka.id());
         connect(&b.db, kb.as_ref(), t, &link, None, "amber", true, "admin").await.unwrap();
         crate::peers::configure(None, true);
@@ -1730,15 +1838,32 @@ mod tests {
         tokio::spawn(crate::peer_link::dialler(b.clone(), kb.clone(), Duration::from_millis(50)));
         eventually("a link", async || a.links.peers.up(&kb.id()).await && b.links.peers.up(&ka.id()).await).await;
 
-        // The joining side pairs its agent with each of the inviter's three; only its own door's agent takes it.
-        for remote in ["desk@home", "inter@home", "front@home"] {
-            crate::peer_msgs::add_pair(&b, t, "cigen", "pitch@laptop", remote, "start", true, &by).await.unwrap();
-        }
-        crate::route::send(&b, t, "laptop", message("pitch", "desk@home@cigen", "hello desk")).await.unwrap();
-        for remote in ["inter@home@cigen", "front@home@cigen"] {
-            let e = crate::route::send(&b, t, "laptop", message("pitch", remote, "hello")).await.unwrap_err();
-            assert!(e.message.contains("wasn't delivered"), "{remote}: {e:?}");
-        }
+        // Until its interview runs, nothing takes the guest's messages.
+        crate::peer_msgs::add_pair(&b, t, "cigen", "pitch@laptop", "interview@cigen", "start", true, &by)
+            .await
+            .unwrap();
+        let e = crate::route::send(&b, t, "laptop", message("pitch", "interview@cigen@cigen", "hi")).await.unwrap_err();
+        assert!(e.message.contains("wasn't delivered"), "{e:?}");
+        // The node reports the session in the guest's tab: recorded as its interviewer.
+        sqlx::query("UPDATE peers SET interview_state = 'running'").execute(&a.db).await.unwrap();
+        let s = json!({"sessionId": "s-amber", "meta": {"tab": "guest-amber"}});
+        crate::interviews::note_session(&a.db, t, "home", &s).await;
+        // A later session in the same tab inherits nothing.
+        crate::interviews::note_session(
+            &a.db,
+            t,
+            "home",
+            &json!({"sessionId": "s-other", "meta": {"tab": "guest-amber"}}),
+        )
+        .await;
+
+        crate::route::send(&b, t, "laptop", message("pitch", "interview@cigen@cigen", "hello interviewer"))
+            .await
+            .unwrap();
+        // Any other name on the inviting side takes nothing from a guest, paired or not.
+        crate::peer_msgs::add_pair(&b, t, "cigen", "pitch@laptop", "desk@home", "start", true, &by).await.unwrap();
+        let e = crate::route::send(&b, t, "laptop", message("pitch", "desk@home@cigen", "hello")).await.unwrap_err();
+        assert!(e.message.contains("wasn't delivered"), "{e:?}");
         let got = home.got.lock().await.clone();
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0]["outsideData"], true, "{got:?}");
@@ -1746,17 +1871,57 @@ mod tests {
         assert!(label.contains("\"guest-amber\" (guest, door cigen)"), "{label}");
         // Over a guest's size limit: refused by the inviter, though the joiner's own limit allows it.
         let big = "x".repeat(crate::peer_msgs::GUEST_TEXT + 1);
-        assert!(crate::route::send(&b, t, "laptop", message("pitch", "desk@home@cigen", &big)).await.is_err());
+        assert!(crate::route::send(&b, t, "laptop", message("pitch", "interview@cigen@cigen", &big)).await.is_err());
 
-        // The door's agent answers within its window, and the joining side takes it: its agent wrote first.
-        crate::route::send(&a, t, "home", message("desk", "pitch@laptop@guest-amber", "hello pitch")).await.unwrap();
-        assert_eq!(laptop.got.lock().await.len(), 1);
+        // Only its own session answers it, to the agent that wrote, labelled interview@cigen.
+        let say = |id: &str, text: &str| InterviewSay { session_id: id.into(), text: text.into(), to: None };
+        let e = crate::interviews::reply(&a, t, "home", say("s-other", "hi")).await.unwrap_err();
+        assert!(e.message.contains("isn't a running interview"), "{e:?}");
+        let e = crate::interviews::reply(&a, t, "intake-9", say("s-amber", "hi")).await.unwrap_err();
+        assert!(e.message.contains("isn't a running interview"), "{e:?}");
+        crate::interviews::reply(&a, t, "home", say("s-amber", "hello pitch")).await.unwrap();
+        let back = laptop.got.lock().await.clone();
+        assert_eq!(back.len(), 1, "{back:?}");
+        assert!(back[0]["from"]["name"].as_str().unwrap_or_default().starts_with("interview@cigen@"), "{back:?}");
+        let mut to = say("s-amber", "hi");
+        to.to = Some("quiet@laptop".into());
+        let e = crate::interviews::reply(&a, t, "home", to).await.unwrap_err();
+        assert!(e.message.contains("hasn't written"), "{e:?}");
+
+        // Notes: only from its session, kept as written, at most 50.
+        let e = crate::interviews::note(&a.db, t, "home", say("s-other", "a note")).await.unwrap_err();
+        assert!(e.message.contains("isn't a running interview"), "{e:?}");
+        assert!(crate::interviews::note(&a.db, t, "home", say("s-amber", " ")).await.is_err());
+        for n in 0..50 {
+            crate::interviews::note(&a.db, t, "home", say("s-amber", &format!("note {n}"))).await.unwrap();
+        }
+        let e = crate::interviews::note(&a.db, t, "home", say("s-amber", "one more")).await.unwrap_err();
+        assert!(e.message.contains("50 notes"), "{e:?}");
+        let (ins, outs): (i64, i64) = sqlx::query_as("SELECT msgs_in, msgs_out FROM peer_notes ORDER BY id LIMIT 1")
+            .fetch_one(&a.db)
+            .await
+            .unwrap();
+        assert_eq!((ins, outs), (1, 1));
+
         // Another of the joiner's agents, paired but never having written, doesn't hear from the inviter.
-        crate::peer_msgs::add_pair(&b, t, "cigen", "quiet@laptop", "desk@home", "start", true, &by).await.unwrap();
+        crate::peer_msgs::add_pair(&b, t, "cigen", "quiet@laptop", "interview@cigen", "start", true, &by)
+            .await
+            .unwrap();
         let alpha = crate::peer_link::active_peer(&b.db, &ka.id()).await.unwrap();
-        let params = json!({"fx": "fx_00000000000000aa", "from": "desk@home", "to": "quiet@laptop", "text": "hi"});
+        let params =
+            json!({"fx": "fx_00000000000000aa", "from": "interview@cigen", "to": "quiet@laptop", "text": "hi"});
         let r = crate::peer_msgs::receive(&b, &alpha, params).await.unwrap();
         assert_eq!(r["result"], "not delivered");
+
+        // Declined: its interview is closed (here its node can't be reached, so it waits), and its node stays taken
+        // until it is.
+        sqlx::query("UPDATE peers SET state = 'removed' WHERE trust = 'guest'").execute(&a.db).await.unwrap();
+        crate::interviews::reconcile(&a).await;
+        let st: String = sqlx::query_scalar("SELECT interview_state FROM peers").fetch_one(&a.db).await.unwrap();
+        assert!(st == "closing" || st == "closed", "{st}");
+        if st == "closing" {
+            assert!(crate::interviews::free_nodes(&a.db, t, "cigen").await.is_empty());
+        }
     }
 
     /// A door takes guests only while the signer holds it open: the control plane can close one there, and nothing

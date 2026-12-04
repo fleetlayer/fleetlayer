@@ -740,6 +740,32 @@ impl Local {
                 let caller = c.as_ref().and_then(|s| s.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
                 crate::pages::share(node, p, caller).await
             }
+            // An interviewer's answer or note (sc-9183): only from a session this node runs, on an interviewer node,
+            // named to the control plane by its session ID, which checks it's that guest's interviewer.
+            "node/interview_reply" | "node/interview_note" => {
+                if node.role.is_none() {
+                    return Err(RpcError::refused("only a guest door's interviewer node has interviews"));
+                }
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let s = c.ok_or_else(|| RpcError::refused("only an interview's own session can do that"))?;
+                let text = p["text"].as_str().ok_or_else(|| RpcError::invalid_params("text is required"))?;
+                let say = l::InterviewSay {
+                    session_id: s.session_id.clone(),
+                    text: text.to_string(),
+                    to: p["to"].as_str().map(str::to_string),
+                };
+                let m = if method == "node/interview_reply" {
+                    l::method::INTERVIEW_REPLY
+                } else {
+                    l::method::INTERVIEW_NOTE
+                };
+                let peer =
+                    node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
+                    })?;
+                peer.request_within(m, &say, std::time::Duration::from_secs(30)).await
+            }
             "node/pages_chat" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;

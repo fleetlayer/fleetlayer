@@ -19,6 +19,27 @@ pub fn tools() -> Value {
     serde_json::from_str(TOOLS_JSON).expect("mcp-tools.json is JSON")
 }
 
+/// The tools an interviewer's session gets in place of every other (sc-9183), served only on a node with
+/// `role: interviewer`: its answer to its guest and its note about it.
+pub fn interviewer_tools() -> Value {
+    json!([
+        {"name": "reply",
+         "description": "Answer the guest you're interviewing. It reaches only that guest's agents: the one that wrote \
+                         last, or `to` (one that wrote in the last day, as its messages name it).",
+         "inputSchema": {"type": "object", "properties": {
+             "text": {"type": "string", "description": "Your answer, at most 8 KiB."},
+             "to": {"type": "string", "description": "Which of the guest's agents, as its messages name it."}},
+           "required": ["text"]}},
+        {"name": "note",
+         "description": "Write down what you've learned about the guest, for the people who run this fleet: who they \
+                         are, what they want, whether it fits. Each note is kept as written; a new one supersedes the \
+                         last. At most 50.",
+         "inputSchema": {"type": "object", "properties": {
+             "text": {"type": "string", "description": "The note, at most 4 KiB."}},
+           "required": ["text"]}}
+    ])
+}
+
 /// The MCP protocol versions the server answers in, newest first. A client asking for another gets the newest.
 pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 

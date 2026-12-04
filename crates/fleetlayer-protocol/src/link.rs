@@ -118,6 +118,11 @@ pub mod method {
     /// (`fleetlayer pages share`, `fleetlayer session share`). `ShareRequest` → `{share}`, `{pending, reason}`,
     /// `{ended}` or `{shares}`.
     pub const SHARE: &str = "link/share";
+    /// A guest door's interviewer answers its guest ([`InterviewSay`] with `text`, `to` optional), node → control
+    /// plane (sc-9183). Only from the session the control plane recorded for that guest.
+    pub const INTERVIEW_REPLY: &str = "link/interview_reply";
+    /// A guest door's interviewer writes a note about its guest ([`InterviewSay`]), node → control plane.
+    pub const INTERVIEW_NOTE: &str = "link/interview_note";
     /// Control plane → node: pass a chat reply or history read to the pages plugin that hosts the space.
     /// `PagesChatServe` → the plugin's answer.
     pub const PAGES_CHAT_SERVE: &str = "link/pages_chat_serve";
@@ -984,6 +989,18 @@ pub struct PagesOpen {
     pub date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+}
+
+/// `link/interview_reply` and `link/interview_note`: what an interviewer's session says, named by its session ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterviewSay {
+    pub session_id: String,
+    pub text: String,
+    /// A reply's recipient, one of the guest's agents (`<tab>@<node>@<peer>` as its messages name it); the one that
+    /// wrote last when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
 }
 
 /// `link/pages_chat`: a session replies in a page's chat (`text`), or reads its history (no `text`).

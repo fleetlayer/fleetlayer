@@ -410,18 +410,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
 /// One tool call, as the CLI command it comes from would make it.
 /// The tools this node's sessions get: on an interviewer node, only an interviewer's (`start::INTERVIEWER_TOOLS`).
 fn offered(node: &Node) -> Value {
-    let all = mcp::tools();
-    if node.role.is_none() {
-        return all;
-    }
-    let only: Vec<Value> = all
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|t| t["name"].as_str().is_some_and(|n| crate::start::INTERVIEWER_TOOLS.contains(&n)))
-        .cloned()
-        .collect();
-    Value::Array(only)
+    if node.role.is_none() { mcp::tools() } else { mcp::interviewer_tools() }
 }
 
 async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Result<Answer, String> {
@@ -431,6 +420,14 @@ async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Re
             "{name} isn't offered on an interviewer node: only {}",
             crate::start::INTERVIEWER_TOOLS.join(" and ")
         ));
+    }
+    if node.role.is_some() {
+        let a = Args::new(args);
+        let method = if name == "reply" { "node/interview_reply" } else { "node/interview_note" };
+        let params = json!({"text": a.need("text")?, "to": a.s("to"), "caller": caller.fields});
+        let v = crate::local::call(node.clone(), method, params).await.map_err(|e| e.message)?;
+        let text = if name == "reply" { "Sent to the guest." } else { "Note kept." };
+        return Ok(Answer { text: text.into(), data: v });
     }
     match plan(name, &Args::new(args), &caller.fields)? {
         Plan::Local { method, params, shape } => {
@@ -837,8 +834,11 @@ mod tests {
         Arc::get_mut(&mut node).unwrap().role = Some(crate::config::NodeRole::Interviewer);
         let names: Vec<String> =
             offered(&node).as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        assert!(names.iter().all(|n| crate::start::INTERVIEWER_TOOLS.contains(&n.as_str())), "{names:?}");
+        assert_eq!(names, crate::start::INTERVIEWER_TOOLS, "exactly the interviewer's two");
         let caller = Caller { fields: json!({"sessionId": "s1"}), leases: None };
+        // Its own tools answer only for a session this node runs, and need a control plane to say it's an interview.
+        let e = call(&node, &caller, "note", &json!({"text": "hi"})).await.err().unwrap();
+        assert!(e.contains("only an interview's own session"), "{e}");
         for tool in ["sessions", "transcript", "message", "fleet", "me", "watch"] {
             let e = call(&node, &caller, tool, &json!({"to": "x@n"})).await.err().unwrap();
             assert!(e.contains("isn't offered on an interviewer node"), "{tool}: {e}");

@@ -21,6 +21,7 @@ mod guests;
 mod handoffs;
 mod hooks;
 mod instructions;
+mod interviews;
 mod link;
 mod me;
 mod memory;
@@ -275,6 +276,16 @@ enum GuestsCommand {
         /// it says about itself. Kept when not given.
         #[arg(long, value_delimiter = ',')]
         interviewers: Option<Vec<String>>,
+        /// The model each interview runs on (`sonnet`). Kept when not given.
+        #[arg(long)]
+        interviewer_model: Option<String>,
+        /// The effort each interview runs at (`medium`). Kept when not given.
+        #[arg(long)]
+        interviewer_effort: Option<String>,
+        /// A file with the door's own words for its interviewer (what to find out, what to say), at most 16 KiB:
+        /// they come before Fleetlayer's own frame in each interview's first prompt. Kept when not given.
+        #[arg(long)]
+        interviewer_prompt_file: Option<std::path::PathBuf>,
     },
     /// A node that once said `role: interviewer` stays an interviewer node until this clears it (refused while a
     /// door still names it).
@@ -2148,7 +2159,22 @@ async fn main() -> anyhow::Result<()> {
                     );
                 }
                 PeerCommand::Guests { command } => match command {
-                    GuestsCommand::Open { door, message, pow, interviewers } => {
+                    GuestsCommand::Open {
+                        door,
+                        message,
+                        pow,
+                        interviewers,
+                        interviewer_model,
+                        interviewer_effort,
+                        interviewer_prompt_file,
+                    } => {
+                        let prompt = match &interviewer_prompt_file {
+                            Some(f) => Some(
+                                std::fs::read_to_string(f)
+                                    .map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?,
+                            ),
+                            None => None,
+                        };
                         let signer = settings.plane_signer.as_ref().map(|(node, _, _)| node.as_str());
                         guests::open_door(&db, &t, &door, message.as_deref(), pow, signer, &cli.actor)
                             .await
@@ -2157,6 +2183,23 @@ async fn main() -> anyhow::Result<()> {
                             guests::set_interviewers(&db, &t, &door, nodes, &cli.actor)
                                 .await
                                 .map_err(anyhow::Error::msg)?;
+                        }
+                        guests::set_interview(
+                            &db,
+                            &t,
+                            &door,
+                            interviewer_model.as_deref(),
+                            interviewer_effort.as_deref(),
+                            prompt.as_deref(),
+                            &cli.actor,
+                        )
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                        if interviews::pool(&db, &t, &door).await.is_empty() {
+                            println!(
+                                "The door {door} names no interviewer nodes, so it takes no guests: add them with \
+                                 --interviewers <node>,..."
+                            );
                         }
                         if settings.trusted_proxies.is_empty() {
                             println!(

@@ -85,6 +85,9 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::PAGES_OPEN, Some("write")),
     // `write` on `page:<space>/<folder>` for a reply, `read` for the history (`pages::chat`).
     (m::PAGES_CHAT, Some("write")),
+    // Only from a guest door's interviewer session, checked by its node and session ID (`interviews`), never by policy.
+    (m::INTERVIEW_REPLY, None),
+    (m::INTERVIEW_NOTE, None),
     // `share` on `page:<space>/<folder>`, or on the session shared (`shares::from_session`).
     (m::SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
@@ -2561,6 +2564,8 @@ mod tests {
             m::PAGES_SPACES,
             m::PAGES_OPEN,
             m::PAGES_CHAT,
+            m::INTERVIEW_REPLY,
+            m::INTERVIEW_NOTE,
             m::SHARE,
             m::SESSION_START,
             m::ROOM_CHECK,

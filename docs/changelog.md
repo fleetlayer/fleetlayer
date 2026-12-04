@@ -43,6 +43,18 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **No door opens yet:** `fleetlayer-plane-signer door open` refuses ("interviews aren't finished yet") until guest
+  interviews have all their guards: the credential check on replies and notes, the reply and context caps, and the
+  API-key check (sc-9183, part 3).
+- **Guest interviews** (sc-9183, step 3): each guest that joins by a door gets an interviewer session of its own, on a
+  free node of the door's pool (`peer guests open --interviewers`, 1 to 8 nodes, one guest each; a join waits while
+  they're all taken, and a door with none takes nobody), started fresh with the interviewer profile on the door's
+  model and effort, with the door's own words first (`--interviewer-model`, `--interviewer-effort`,
+  `--interviewer-prompt-file`). A guest writes to `interview@<door>` and nothing else: no other agent here takes its
+  messages, and `peer open --to guests:<door>` is gone (agents opened that way are closed). Only the interviewer's own
+  session, by the session ID its node reported, answers the guest (`reply`) and writes notes about it (`note`, at most
+  50, kept as written). A start that fails for five minutes declines the guest, hands its join back and says so on
+  `access` (`peer.interviewer_failed`); a guest that goes has its session closed, freeing the node.
 - **A session's input line, and no close over a draft** (sc-9337): each Claude Code session's `meta.input` says what
   its input line holds, `empty`, `draft` (typed and not sent), `suggestion` (only Claude Code's grey suggestion) or
   `unknown`, read off the screen with its styles about every 15 seconds; `fleetlayer sessions --json`, `fleet --json`

@@ -404,6 +404,26 @@ async fn serve_start(
     server.request_within(l::method::SESSION_SERVE, &serve, START_TIMEOUT).await
 }
 
+/// Start a guest's interview on one of its door's interviewer nodes (`interviews`), as `plugin:guests@<node>`: the
+/// admin who named the node in the door's interviewers is what allows it, so no policy is asked. The node builds the
+/// session's arguments itself (the `interviewer` profile).
+pub async fn serve_interview(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    spec: l::StartSpec,
+) -> Result<l::SessionStarted, RpcError> {
+    let caller = format!("plugin:guests@{node}");
+    let t = l::SessionStart { node: node.into(), spec, caller: "plugin:guests".into(), justification: None };
+    serve_start(app, tenant, &caller, t).await
+}
+
+/// Close a guest's interview session (`interviews`), as `plugin:guests@<node>`.
+pub async fn close_interview(app: &App, tenant: &str, node: &str, tab: &str) -> Result<l::SessionActed, RpcError> {
+    serve_act(app, tenant, &format!("plugin:guests@{node}"), tab, node, l::SessionAction::Close { discard_draft: true })
+        .await
+}
+
 /// Close, answer or type a command into a session on another node for a caller on `from_node`, after `close`,
 /// `answer` or `command` on `<session>@<node>`. An answer or a command, once typed in, is written to the audit log
 /// with what was typed.

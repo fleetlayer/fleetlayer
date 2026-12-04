@@ -131,6 +131,19 @@ fn load_doors(dir: &Path) -> anyhow::Result<Doors> {
 }
 
 /// Open or close a door. Opening is only ever this command's, as this user; closing is also the control plane's.
+/// Until a guest's interview has all its guards (the credential check on replies and notes, the reply and context
+/// caps, the API-key check: sc-9183 part 3), no door opens: a release cut before then must not let strangers in.
+const INTERVIEWS_READY: bool = false;
+
+/// `door open|close <door>`, as the signer's command runs it.
+fn door_command(dir: &Path, door: &str, open: bool, at: i64) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        !open || INTERVIEWS_READY,
+        "interviews aren't finished yet (sc-9183 part 3): no door opens until they are"
+    );
+    set_door(dir, door, open, "the signer's command", at)
+}
+
 fn set_door(dir: &Path, door: &str, open: bool, by: &str, at: i64) -> anyhow::Result<bool> {
     anyhow::ensure!(
         plane::guest::door_ok(door),
@@ -1105,7 +1118,7 @@ async fn main() -> anyhow::Result<()> {
                 DoorAction::Open { door } => (door, true),
                 DoorAction::Close { door } => (door, false),
             };
-            let changed = set_door(&dir, door, open, "the signer's command", now())?;
+            let changed = door_command(&dir, door, open, now())?;
             match (open, changed) {
                 (true, true) => println!(
                     "The door {door} is open on this signer: guest joins through it are answered, with the settings \
@@ -1582,5 +1595,15 @@ mod tests {
         // A limits file that can't be read refuses (fails closed) rather than starting over.
         std::fs::write(d.path().join("limits.json"), "not json").unwrap();
         assert!(allow(d.path(), &[("card", CARDS_PER_HOUR)], at).is_err());
+    }
+
+    /// No door opens by the signer's command until interviews are finished (sc-9183 part 3); closing still works.
+    #[test]
+    fn no_door_opens_until_interviews_are_finished() {
+        let d = tempfile::tempdir().unwrap();
+        let e = door_command(d.path(), "cigen", true, 1).unwrap_err().to_string();
+        assert!(e.contains("interviews aren't finished yet (sc-9183 part 3)"), "{e}");
+        assert!(load_doors(d.path()).unwrap().doors.is_empty());
+        assert!(!door_command(d.path(), "cigen", false, 1).unwrap());
     }
 }

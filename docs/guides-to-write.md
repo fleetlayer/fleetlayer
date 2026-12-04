@@ -2518,3 +2518,6 @@ fleetlayer skill.
   refuses the node everything else.
 - **Where the knowledge lives:** `docs/protocol.md` (starting a session), `docs/connected-fleets.md`, and
   `crates/fleetlayer-node/src/start.rs` (`interviewer_args`).
+- **Footgun:** bare mode reads only `ANTHROPIC_API_KEY` (or an `apiKeyHelper` in the settings it's given), so the
+  interviewer node's Unix user needs that key in the environment its session manager starts agents with; without it
+  the session starts and sits at "Not logged in". Give it a key with a spending limit, never one of the fleet's.

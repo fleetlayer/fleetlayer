@@ -1027,6 +1027,8 @@ pub async fn run(app: Arc<App>) {
             // Which doors the signer holds open, and doors closed here closed there too.
             crate::guests::refresh_doors(&app.db, &signer).await;
         }
+        // Guests' interviews: due ones started, those of guests gone closed.
+        crate::interviews::reconcile(&app).await;
         // Pending peers the signer has confirmed become active (a look at its list every ten seconds while any
         // peer is pending).
         let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peers WHERE state = 'pending'")

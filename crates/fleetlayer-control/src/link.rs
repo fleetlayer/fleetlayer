@@ -1260,6 +1260,11 @@ impl Handler for FromNode {
             }
             l::method::PAGES_OPEN => answer(&crate::pages::open(app, tenant, &self.node, params(p)?).await?),
             l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
+            // Only from a guest's own interviewer session, by its node and recorded session ID.
+            l::method::INTERVIEW_REPLY => answer(&crate::interviews::reply(app, tenant, &self.node, params(p)?).await?),
+            l::method::INTERVIEW_NOTE => {
+                answer(&crate::interviews::note(&app.db, tenant, &self.node, params(p)?).await?)
+            }
             l::method::SHARE => answer(&crate::shares::from_session(app, tenant, &self.node, params(p)?).await?),
             l::method::ROLE_ACTIVATE => {
                 let req: l::RoleActivate = params(p)?;
@@ -1334,6 +1339,9 @@ impl Handler for FromNode {
             l::method::SESSIONS => match serde_json::from_value::<SessionsPush>(p) {
                 Ok(mut s) => {
                     s.sessions.retain_mut(|x| unreserve(&self.app, tenant, node, x));
+                    for x in &s.sessions {
+                        crate::interviews::note_session(db, tenant, node, x).await;
+                    }
                     let old = db::node_sessions(db, tenant, node).await.unwrap_or_default();
                     let r = db::replace_sessions(db, tenant, node, &s.sessions).await;
                     if r.is_ok() {
@@ -1349,6 +1357,7 @@ impl Handler for FromNode {
                     if !unreserve(&self.app, tenant, node, &mut s.session) {
                         return;
                     }
+                    crate::interviews::note_session(db, tenant, node, &s.session).await;
                     let id = s.session["sessionId"].as_str().unwrap_or_default();
                     let old = db::session_data(db, tenant, node, id).await.ok().flatten();
                     let r = db::upsert_session(db, tenant, node, &s.session).await;

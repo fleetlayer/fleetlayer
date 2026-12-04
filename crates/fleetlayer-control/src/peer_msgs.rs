@@ -83,7 +83,8 @@ pub const LINK_METHODS_CONTAINED: &[&str] = &[
 
 /// The link methods an interviewer node is served (`role: interviewer`, sc-9183): its hello. An interviewer's reply
 /// and note are its only other methods, each checked against the guest it interviews.
-pub const LINK_METHODS_INTERVIEWER: &[&str] = &[fleetlayer_protocol::ext::method::PING, l::method::HELLO];
+pub const LINK_METHODS_INTERVIEWER: &[&str] =
+    &[fleetlayer_protocol::ext::method::PING, l::method::HELLO, l::method::INTERVIEW_REPLY, l::method::INTERVIEW_NOTE];
 
 const DELIVERED: &str = "delivered";
 const NOT: &str = "not delivered";
@@ -667,14 +668,18 @@ pub async fn pairs(db: &Db, tenant: &str, peer: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
-/// `peer open`: a local agent opened to a trust level (`collaborators`; `guests:<door>` with the guest doors).
+/// `peer open`: a local agent opened to a trust level (`collaborators`). A door's guests reach only their own
+/// interviewer (`peer guests open --interviewers`), never an opened agent.
 pub async fn open(app: &App, tenant: &str, local: &str, level: &str, by: &By<'_>) -> Result<(), String> {
-    let door_ok = match level.strip_prefix("guests:") {
-        Some(door) => crate::guests::door_exists(&app.db, tenant, door).await,
-        None => level == "collaborators",
-    };
-    if !door_ok {
-        return Err("--to collaborators, or guests:<door> for one of this plane's doors (peer guests list)".into());
+    if level.starts_with("guests:") {
+        return Err(
+            "a door's guests talk only to its interviewers, one session each: name its interviewer nodes with \
+                    peer guests open <door> --interviewers <node>,..."
+                .into(),
+        );
+    }
+    if level != "collaborators" {
+        return Err("--to collaborators".into());
     }
     if !valid_agent(local) {
         return Err("the agent is <tab>@<node>".into());
@@ -1131,9 +1136,13 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
     .ok()
     .flatten();
     let (trust, door) = trust_of(db, &peer.plane).await;
+    // A guest writes to its interview alone (`interview@<door>`), which is its own interviewer session: nothing else
+    // here takes a guest's messages.
+    if trust == "guest" {
+        return to_interview(app, peer, fx, from, to, text, door.as_deref()).await;
+    }
     let level = match (trust.as_str(), &door) {
         ("collaborator", _) => Some("collaborators".to_string()),
-        ("guest", Some(d)) => Some(format!("guests:{d}")),
         _ => None,
     };
     let opened: Option<Option<String>> = match level {
@@ -1228,6 +1237,153 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
             audit(app, tenant, "denied", &subject, to, reason(&format!("not delivered: {}", cut(&e.message)))).await;
             NOT
         }
+    }
+}
+
+/// A guest's message, to `interview@<door>` only: delivered to its interviewer session (recorded for this guest, on one
+/// of the door's interviewer nodes) as outside data, under the guest's limits.
+async fn to_interview(
+    app: &App,
+    peer: &Peer,
+    fx: &str,
+    from: &str,
+    to: &str,
+    text: &str,
+    door: Option<&str>,
+) -> &'static str {
+    let (db, tenant) = (&app.db, peer.tenant.as_str());
+    let reason = |why: &str| format!("{fx}, from plane {}, {} bytes: {why}", peer.plane, text.len());
+    let Some(door) = door else { return NOT };
+    let interview = format!("interview@{door}");
+    if to != interview {
+        let subject = format!("{}@{}", recorded(db, from, false).await, peer.name);
+        let target = recorded(db, to, false).await;
+        audit(app, tenant, "denied", &subject, &target, reason(&format!("a guest writes only to {interview}"))).await;
+        return NOT;
+    }
+    let subject = format!("{from}@{}", peer.name);
+    let Some(session) = crate::interviews::session_of(db, tenant, &peer.plane).await else {
+        audit(app, tenant, "denied", &subject, &interview, reason("its interview isn't running")).await;
+        return NOT;
+    };
+    if text.is_empty() || text.len() > GUEST_TEXT {
+        audit(app, tenant, "denied", &subject, &interview, reason("empty, or over the size limit")).await;
+        return NOT;
+    }
+    if let Err(limit) =
+        take_pair(db, tenant, &peer.plane, &format!("{interview}|{from}"), "in", Limits::Guest(door)).await
+    {
+        audit(app, tenant, "denied", &subject, &interview, reason(&format!("over {limit}"))).await;
+        return NOT;
+    }
+    let sender = From {
+        label: label(&peer.name, &trust_label("guest", Some(door)), from),
+        name: Some(format!("{from}@{}", peer.name)),
+        node: None,
+        session_id: None,
+    };
+    let d = DeliverRequest {
+        name: String::new(),
+        delivery_id: format!("peer:{}:{fx}", peer.plane),
+        kind: DeliveryKind::Message,
+        subkind: Some("peer".into()),
+        untrusted: true,
+        from: sender,
+        text: text.to_string(),
+        outside_data: true,
+        untrusted_sender: false,
+        queue: false,
+        repeat_key: None,
+        outside_token: None,
+    };
+    match crate::route::deliver(app, tenant, &session, d).await {
+        Ok(_) => {
+            let _ = sqlx::query(
+                "INSERT INTO peer_replies (tenant, plane, remote, local, at) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT (tenant, plane, remote, local) DO UPDATE SET at = excluded.at",
+            )
+            .bind(tenant)
+            .bind(&peer.plane)
+            .bind(from)
+            .bind(&interview)
+            .bind(now())
+            .execute(db)
+            .await;
+            let h = hmac16(db, text.as_bytes()).await;
+            audit(app, tenant, "allowed", &subject, &session, reason(&format!("delivered, hmac {h}"))).await;
+            DELIVERED
+        }
+        Err(e) => {
+            audit(app, tenant, "denied", &subject, &session, reason(&format!("not delivered: {}", cut(&e.message))))
+                .await;
+            NOT
+        }
+    }
+}
+
+/// An interviewer's answer to its guest, from `interview@<door>` to one of the guest's agents that wrote within the
+/// reply window (`to`, or the one that wrote last), under the door's caps.
+pub async fn interview_reply(
+    app: &App,
+    tenant: &str,
+    peer: &Peer,
+    door: &str,
+    to: Option<&str>,
+    text: &str,
+) -> Result<Delivered, RpcError> {
+    let db = &app.db;
+    let interview = format!("interview@{door}");
+    let writers: Vec<String> = sqlx::query_scalar(
+        "SELECT remote FROM peer_replies WHERE tenant = ? AND plane = ? AND local = ? AND at > ? ORDER BY at DESC",
+    )
+    .bind(tenant)
+    .bind(&peer.plane)
+    .bind(&interview)
+    .bind(now() - REPLY_SECS)
+    .fetch_all(db)
+    .await
+    .map_err(|e| RpcError::internal(e.to_string()))?;
+    // Named as its messages name it (`<tab>@<node>@<peer>`) or as the guest's own name for it.
+    let suffix = format!("@{}", peer.name);
+    let remote = match to {
+        Some(t) => {
+            let t = t.strip_suffix(&suffix).unwrap_or(t);
+            writers.iter().find(|w| w.as_str() == t).cloned().ok_or_else(|| {
+                RpcError::refused(format!("{t} hasn't written to this interview in the last day: answer one that has"))
+            })?
+        }
+        None => writers.first().cloned().ok_or_else(|| RpcError::refused("nobody from the guest has written yet"))?,
+    };
+    if text.is_empty() || text.len() > GUEST_TEXT {
+        return Err(RpcError::invalid_params(format!("an answer to a guest is 1 byte to {} KiB", GUEST_TEXT / 1024)));
+    }
+    let pair_key = format!("{interview}|{remote}");
+    if let Err(limit) = take_pair(db, tenant, &peer.plane, &pair_key, "out", Limits::Guest(door)).await {
+        return Err(RpcError::refused(format!("the interview may send at most {limit}: try later")));
+    }
+    let h = hmac16(db, text.as_bytes()).await;
+    let window = now() / RETRY_WINDOW;
+    let seed = format!("{}\u{1f}{interview}\u{1f}{remote}\u{1f}{h}\u{1f}{window}", peer.plane);
+    let fx = format!("fx_{}", hmac16(db, seed.as_bytes()).await);
+    let target = format!("{remote}@{}", peer.name);
+    let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, text.len());
+    let params = json!({"fx": fx, "from": interview, "to": remote, "text": text});
+    let answer = app.links.peers.request(&peer.plane, "peer/send", params, ANSWER).await;
+    let (decision, outcome) = match &answer {
+        Ok(v) if v["result"] == DELIVERED => ("allowed", DELIVERED.to_string()),
+        Ok(v) if v["result"] == NOT => ("denied", NOT.to_string()),
+        Ok(_) => ("denied", "an answer that isn't delivered or not delivered".to_string()),
+        Err(e) => ("denied", format!("no answer: {}", cut(e))),
+    };
+    audit(app, tenant, decision, &interview, &target, format!("{reason}: {outcome}")).await;
+    match answer {
+        Ok(v) if v["result"] == DELIVERED => Ok(Delivered { via: Via::HarnessChannel }),
+        Ok(_) => Err(RpcError::refused(format!("{target} wasn't delivered"))),
+        Err(_) => Err(RpcError::not_here(format!(
+            "{target}: no answer from the guest's fleet within {} seconds. It may still arrive; sending the same text \
+             again within ten minutes won't deliver it twice",
+            ANSWER.as_secs()
+        ))),
     }
 }
 

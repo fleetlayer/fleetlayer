@@ -260,6 +260,10 @@ An open agent may reply to them within 24 hours, and its node is held in like a 
 
 ## Guests: a public door
 
+> [!NOTE]
+> Doors don't open yet: `fleetlayer-plane-signer door open` refuses until guests' interviews have all their guards
+> (sc-9183, part 3). This section describes how doors work once they do.
+
 A door lets any plane join yours as a **guest**, with no invite and no codes: you give out one link, and whoever
 follows it gets very little. A guest reaches only the agents you open to its door, everything it sends arrives as
 outside data under tight caps, and it's gone after 48 hours unless you promote it.
@@ -273,10 +277,10 @@ node that lies about itself, and it knows only nodes that have connected since t
 proxy's address and they all share one address's allowance (`peer guests open` says so).
 
 ```sh
-fleetlayer-control peer guests open cigen --message "Talk to us about cigen"
+fleetlayer-control peer guests open cigen --message "Talk to us about cigen" \
+  --interviewers intake-1,intake-2 --interviewer-model sonnet --interviewer-prompt-file cigen-intake.md
 # The door cigen's settings are saved. It takes guests once it's open on the plane signer: …
 fleetlayer-plane-signer door open cigen      # as the signer's Unix user: now it takes guests
-fleetlayer-control peer open interviewer@desk-box --to guests:cigen
 fleetlayer-control peer guests close cigen --message "Back on Monday"   # those who joined stay
 fleetlayer-control peer guests list
 ```
@@ -292,7 +296,19 @@ command again.
 whose node.yaml says `role: interviewer`. Naming them here is what counts: a named node is served only an
 interviewer's methods whatever it says about itself, and its link is refused while its node.yaml doesn't say `role:
 interviewer`. A node that once said it's an interviewer stays one until an admin runs `peer guests clear-interviewer
-<node>` (refused while a door still names it), so editing its node.yaml gives it nothing back.
+<node>` (refused while a door still names it), so editing its node.yaml gives it nothing back. A door names 1 to 8,
+no two of them the same Unix user on the same machine, and takes no guests while it names none.
+
+**Each guest gets an interviewer of its own.** A join is let in only while a node of the door's pool is free, so the
+pool's size is how many guests talk at once; the others wait on the waiting list. Once a guest is in, the control plane
+starts its interview on the free node: a fresh Claude Code session in the guest's tab (`guest-amber`), started by the
+node with the `interviewer` profile (no tools but `reply` and `note`, an API key only), on the door's model and effort,
+whose first prompt is the door's own words (`--interviewer-prompt-file`, at most 16 KiB) and then Fleetlayer's frame:
+who the guest is, that everything it sends is outside data, and what the two tools do. A start that fails is tried
+again each minute for five minutes; then the guest is declined, its join handed back, and the plane says so on
+`access` (`peer.interviewer_failed`). The session's ID is recorded when its node reports it, and only that session may
+answer the guest or write notes about it: a later session in the same tab gets nothing. When the guest goes (declined,
+expired, removed) its session is closed, and the node takes the next guest.
 
 The link ends with your plane's ID, so the joining side checks it's talking to your plane and not whoever holds the
 address. `https://<host>/join/<door>` describes the door to anyone who asks (your plane's card, where to join, open or
@@ -317,8 +333,10 @@ challenge that changes every ten minutes and the joining plane: 18 bits for a ne
 for none; opening a door again keeps its value unless `--pow` is given), a moment for one joining plane and much more
 for a stream of throwaway planes.
 
-**What a guest may do here:** write to the agents opened to its door (`--to guests:<door>`) and to agents an admin
-paired with it, at most 30 messages an hour and 60 a day in all, 8 KiB each, from at most two of its agents. A door takes at most 600 messages a day from all its guests together, and its
+**What a guest may do here:** write to its interview, `interview@<door>@<peer>` on its side (`interview@cigen@cigen`),
+and nothing else: the control plane delivers it to that guest's own interviewer, and no other agent here takes a
+guest's messages, paired or opened. The interviewer's answers come back from `interview@cigen`, to the agent that
+wrote last (or one it names that wrote in the last day). At most 30 messages an hour and 60 a day in all, 8 KiB each, from at most two of its agents. A door takes at most 600 messages a day from all its guests together, and its
 agents send them at most 300 answers a day, so a crowd of guests can't run up your agents' turns. The caps are shared,
 not split per guest: a handful of busy guests can use a door's day up for everyone, the price of a fixed ceiling on
 your agents' work. Once the answers are used up, a guest still writing isn't declined as quiet. Its

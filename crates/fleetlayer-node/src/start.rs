@@ -539,7 +539,14 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     let (tab, cwd, harness) = match &spec.resume {
         None => {
             let tab = spec.tab.clone().ok_or_else(|| RpcError::invalid_params("name the tab with --tab"))?;
-            let cwd = spec.cwd.clone().ok_or_else(|| RpcError::invalid_params("say where with --cwd"))?;
+            let cwd = if interview {
+                // An interview's folder is the node's own, never the caller's: `~/interview`, made when missing.
+                let d = node.home.join("interview");
+                std::fs::create_dir_all(&d).map_err(|e| RpcError::refused(format!("{}: {e}", d.display())))?;
+                d.to_string_lossy().into_owned()
+            } else {
+                spec.cwd.clone().ok_or_else(|| RpcError::invalid_params("say where with --cwd"))?
+            };
             (tab, cwd, spec.harness.clone().unwrap_or_else(|| "claude".into()))
         }
         Some(id) => {
@@ -1278,8 +1285,11 @@ mod tests {
         }
         let e = super::plan(&node, &spec(None)).await.err().unwrap();
         assert!(e.message.contains("starts only a guest door's interviews"), "{e:?}");
-        let p = super::plan(&node, &spec(Some("interviewer"))).await.unwrap();
+        let mut elsewhere = spec(Some("interviewer"));
+        elsewhere.cwd = Some("/srv/somewhere-else".into());
+        let p = super::plan(&node, &elsewhere).await.unwrap();
         assert!(p.interview);
+        assert!(p.cwd.ends_with("/interview"), "the node's own folder, never the caller's: {}", p.cwd);
         let a = &p.args;
         assert!(!a.iter().any(|x| x.contains("dangerously")), "node.yaml's arguments never reach an interview: {a:?}");
         for flag in ["--bare", "--strict-mcp-config", "--disable-slash-commands"] {
