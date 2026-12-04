@@ -176,7 +176,9 @@ destroy a machine.
 
 Each join token a provisioner gets is bound to the node key it placed on the machine: only a node that proves it holds
 that key can trade it, so a token read on its way to the machine is useless to anyone else, and is spent when someone
-tries.
+tries. That holds only while the key and the token never travel together: the machines plugin places each over its
+own SSH command once the box is up, never in the provider's user data (which the provider keeps and shows in its
+console). A key is never bound for two nodes.
 
 ## Agents cleaning up after themselves
 

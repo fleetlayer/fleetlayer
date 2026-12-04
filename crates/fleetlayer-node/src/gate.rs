@@ -262,18 +262,24 @@ async fn ask(node: &Node, call: &ToolCall) -> Result<ToolCallDecision, String> {
 /// The `_meta` key of a checked `tools/call` that carries the control plane's ID for the allowed call.
 pub const CALL_META: &str = "fleetlayer.dev/call";
 
-/// The message the server gets for an allowed call: the caller's own `_meta` value under [`CALL_META`] removed, and
-/// the control plane's call ID put there when it gave one. Anything that isn't a `tools/call` passes as it is.
+/// The message the server gets: the caller's own `_meta` value under [`CALL_META`] removed from any message, and, on
+/// an allowed `tools/call`, the control plane's call ID put there when it gave one. A message with no such value and
+/// no ID to add passes as it is.
 pub fn with_call_id(line: &str, call_id: Option<&str>) -> String {
-    let Ok(mut v) = serde_json::from_str::<Value>(line.trim_end()) else { return line.to_string() };
-    if v["method"] != "tools/call" || !v["params"].is_object() {
+    if call_id.is_none() && !line.contains(CALL_META) {
         return line.to_string();
     }
-    let params = &mut v["params"];
-    if let Some(meta) = params.get_mut("_meta").and_then(Value::as_object_mut) {
-        meta.remove(CALL_META);
+    let Ok(mut v) = serde_json::from_str::<Value>(line.trim_end()) else { return line.to_string() };
+    for part in ["params", "result"] {
+        if let Some(meta) = v.get_mut(part).and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
+            meta.remove(CALL_META);
+        }
     }
-    if let Some(id) = call_id {
+    if let Some(id) = call_id
+        && v["method"] == "tools/call"
+        && v["params"].is_object()
+    {
+        let params = &mut v["params"];
         if !params["_meta"].is_object() {
             params["_meta"] = serde_json::json!({});
         }
@@ -366,6 +372,12 @@ mod tests {
         let v: Value = serde_json::from_str(&with_call_id(plain, Some("gc_x"))).unwrap();
         assert_eq!(v["params"]["_meta"][CALL_META], "gc_x");
         assert!(with_call_id(&format!("{plain}\n"), None).ends_with('\n'));
+        // Stripped from every other message too.
+        let note = r#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"_meta":{"fleetlayer.dev/call":"gc_fake"}}}"#;
+        assert!(!with_call_id(note, None).contains("gc_fake"));
+        let init =
+            r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"_meta":{"fleetlayer.dev/call":"gc_fake"}}}"#;
+        assert!(!with_call_id(init, Some("gc_real")).contains("gc_"), "only a tools/call gets the ID");
     }
 
     #[test]

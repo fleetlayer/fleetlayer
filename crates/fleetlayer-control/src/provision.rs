@@ -96,6 +96,26 @@ async fn provisioner_of(
 /// A cited call, checked and spent: allowed on this provisioner's tool, recent, unused, and for one of `targets`.
 /// Answers its caller.
 async fn spend_call(db: &Db, tenant: &str, p: &Provisioner, id: &str, targets: &[String]) -> Result<String, RpcError> {
+    let caller = check_call(db, tenant, p, id, targets).await?;
+    let spent = sqlx::query("UPDATE gated_calls SET used_at = ? WHERE tenant = ? AND id = ? AND used_at IS NULL")
+        .bind(now_ms())
+        .bind(tenant)
+        .bind(id)
+        .execute(db)
+        .await
+        .map_err(RpcError::internal)?;
+    if spent.rows_affected() != 1 {
+        return Err(cant_cite());
+    }
+    Ok(caller)
+}
+
+fn cant_cite() -> RpcError {
+    RpcError::refused("that call can't be cited: it's unknown, used, too old, or for something else")
+}
+
+/// [`spend_call`]'s checks without spending it: its caller.
+async fn check_call(db: &Db, tenant: &str, p: &Provisioner, id: &str, targets: &[String]) -> Result<String, RpcError> {
     let row = sqlx::query(
         "SELECT caller, targets FROM gated_calls
          WHERE tenant = ? AND id = ? AND server_node = ? AND tool = ? AND used_at IS NULL AND created_at > ?",
@@ -108,22 +128,11 @@ async fn spend_call(db: &Db, tenant: &str, p: &Provisioner, id: &str, targets: &
     .fetch_optional(db)
     .await
     .map_err(RpcError::internal)?;
-    let refused = || RpcError::refused("that call can't be cited: it's unknown, used, too old, or for something else");
-    let Some(row) = row else { return Err(refused()) };
+    let Some(row) = row else { return Err(cant_cite()) };
     let (caller, called): (String, String) = (row.get(0), row.get(1));
     let called: Vec<String> = serde_json::from_str(&called).unwrap_or_default();
     if !called.iter().any(|c| targets.contains(c)) {
-        return Err(refused());
-    }
-    let spent = sqlx::query("UPDATE gated_calls SET used_at = ? WHERE tenant = ? AND id = ? AND used_at IS NULL")
-        .bind(now_ms())
-        .bind(tenant)
-        .bind(id)
-        .execute(db)
-        .await
-        .map_err(RpcError::internal)?;
-    if spent.rows_affected() != 1 {
-        return Err(refused());
+        return Err(cant_cite());
     }
     Ok(caller)
 }
@@ -253,6 +262,9 @@ async fn reserve(
     let owner = crate::people::resolve_owner(&app.db, tenant, &format!("team:{}", profile.team))
         .await
         .map_err(|e| RpcError::refused(format!("profile {profile_name}'s team: {e}")))?;
+    // A citation that can't be used refuses before a slot is held, so it can't turn away a valid create racing it.
+    let targets = vec![format!("create/{profile_name}"), format!("wake/{profile_name}")];
+    check_call(&app.db, tenant, p, call, &targets).await?;
     let reserved = sqlx::query(
         "INSERT INTO provisioned_nodes (tenant, node, provisioner, profile, team, requested_by, created_at)
          SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
@@ -287,7 +299,6 @@ async fn reserve(
         }));
     }
     let made = async {
-        let targets = vec![format!("create/{profile_name}"), format!("wake/{profile_name}")];
         let caller = spend_call(&app.db, tenant, p, call, &targets).await?;
         let requested_by = (!is_self(&caller, p)).then_some(caller);
         sqlx::query("UPDATE provisioned_nodes SET requested_by = ? WHERE tenant = ? AND node = ?")
@@ -765,6 +776,31 @@ mod tests {
         let e = provision(&app, &other.id, "machines", reserve("build-5", "build", c.clone())).await.unwrap_err();
         assert!(e.message.contains("can't be cited"), "{}", e.message);
         assert!(unused(db, &c.unwrap()).await);
+    }
+
+    /// A join token is never bound to another node's key; a destroyed machine's sessions stop owning the machines
+    /// they asked for, so a session of the same name on a later machine of that name doesn't inherit them.
+    #[tokio::test]
+    #[allow(deprecated)]
+    async fn keys_and_requesters_belong_to_one_node() {
+        let app = fleet().await;
+        let db = &app.db;
+        let laptop_key = age::x25519::Identity::generate().to_public().to_string();
+        sqlx::query("UPDATE nodes SET public_key = ? WHERE name = 'laptop'")
+            .bind(&laptop_key)
+            .execute(db)
+            .await
+            .unwrap();
+        let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
+        provision(&app, "default", "machines", reserve("build-1", "build", c)).await.unwrap();
+        let e = provision(&app, "default", "machines", token_for("build-1", None, &laptop_key)).await.unwrap_err();
+        assert!(e.message.contains("another node's"), "{}", e.message);
+        // An agent on build-1 asks for build-2; build-1 is destroyed.
+        let c = call(&app, "machines", "machines", "x@build-1", "create/build").await;
+        provision(&app, "default", "machines", reserve("build-2", "build", c)).await.unwrap();
+        deprovision(&app, "default", "machines", "build-1").await.unwrap();
+        let fleet = crate::directory::Fleet::load(db).await.unwrap();
+        assert_eq!(fleet.machine("default", "build-2").unwrap().requested_by, None);
     }
 
     /// Suspending a machine ends a token rotation under way, which would hand it a working token again.

@@ -1454,7 +1454,8 @@ async fn mcp_pipe<R, W, S>(
             let text = crate::gate::scrub(&node, &text, &up_ctx).into_owned();
             // What the server gets is what the checks read: the message as parsed, so a duplicate key can't mean one
             // thing to the gate (which keeps the last) and another to the server.
-            let line = format!("{}\n", crate::gate::reencode(&text));
+            // The control plane's call ID is put on an allowed call (below); a caller's own value never passes.
+            let line = crate::gate::with_call_id(&format!("{}\n", crate::gate::reencode(&text)), None);
             let mut gated = if config.check_calls { crate::gate::gated(&text, &config.call_targets) } else { None };
             let inb = inbound(filter.as_ref(), &text, &node_name, &tool);
             if matches!(inb, Inbound::Forward(Some(_))) {

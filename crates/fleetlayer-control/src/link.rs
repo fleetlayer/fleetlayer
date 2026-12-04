@@ -35,8 +35,8 @@ pub struct NodeConn {
     pub conn: u64,
 }
 
-/// A live link's connection number, and what closes it.
-type Kick = (u64, Arc<tokio::sync::Notify>);
+/// Each live link's connection number, and what closes it.
+type Kick = Vec<(u64, Arc<tokio::sync::Notify>)>;
 
 #[derive(Default)]
 pub struct Links {
@@ -125,17 +125,13 @@ impl Links {
         self.fleet_changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    /// Close `node`'s live link, if it has one: its token no longer works, so it doesn't link again. Whether one was
-    /// closed.
-    pub fn kick(&self, tenant: &str, node: &str) -> bool {
+    /// Close every live link of `node` (a replaced one still running included): its token no longer works, so it
+    /// doesn't link again. How many were closed.
+    pub fn kick(&self, tenant: &str, node: &str) -> usize {
         let kicks = self.kicks.lock().unwrap_or_else(|e| e.into_inner());
-        match kicks.get(&(tenant.to_string(), node.to_string())) {
-            Some((_, n)) => {
-                n.notify_one();
-                true
-            }
-            None => false,
-        }
+        let live = kicks.get(&(tenant.to_string(), node.to_string()));
+        live.iter().flat_map(|v| v.iter()).for_each(|(_, n)| n.notify_one());
+        live.map_or(0, Vec::len)
     }
 
     pub async fn online(&self, tenant: &str) -> Vec<String> {
@@ -159,10 +155,11 @@ pub async fn upgrade(State(app): State<Arc<App>>, headers: HeaderMap, ws: WebSoc
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
-    ws.on_upgrade(move |socket| run(app, node, socket))
+    let token_hash = db::hash(token);
+    ws.on_upgrade(move |socket| run(app, node, token_hash, socket))
 }
 
-async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket) {
+async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String, socket: WebSocket) {
     let conn = app.links.next.fetch_add(1, Ordering::Relaxed);
     let (mut sink, mut stream) = socket.split();
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
@@ -216,11 +213,28 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
         drop(old);
     }
     let kicked = Arc::new(tokio::sync::Notify::new());
-    app.links
-        .kicks
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((tenant.clone(), name.clone()), (conn, kicked.clone()));
+    {
+        let mut kicks = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner());
+        let live = kicks.entry((tenant.clone(), name.clone())).or_default();
+        // A link this one replaces closes now, rather than running on until its socket does.
+        live.iter().for_each(|(_, n)| n.notify_one());
+        live.push((conn, kicked.clone()));
+    }
+    // The token may have been withdrawn (a suspension) between its check and the line above, which a kick then
+    // missed: check it once more now that a kick reaches this link.
+    let still: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM nodes WHERE tenant = ? AND name = ? AND (token_hash = ? OR pending_token_hash = ?))",
+    )
+    .bind(&tenant)
+    .bind(&name)
+    .bind(&token_hash)
+    .bind(&token_hash)
+    .fetch_one(&app.db)
+    .await
+    .unwrap_or(false);
+    if !still {
+        kicked.notify_one();
+    }
     app.links.fleet_touched();
     tracing::info!(node = %name, tenant = %tenant, "node linked");
     crate::plane::linked(&tenant, &name);
@@ -277,8 +291,12 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
     };
     {
         let mut kicks = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner());
-        if kicks.get(&(tenant.clone(), name.clone())).is_some_and(|(c, _)| *c == conn) {
-            kicks.remove(&(tenant.clone(), name.clone()));
+        let key = (tenant.clone(), name.clone());
+        if let Some(live) = kicks.get_mut(&key) {
+            live.retain(|(c, _)| *c != conn);
+            if live.is_empty() {
+                kicks.remove(&key);
+            }
         }
     }
     reader.abort();

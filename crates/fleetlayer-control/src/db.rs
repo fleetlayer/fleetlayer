@@ -311,6 +311,16 @@ pub async fn remove_node(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bo
         .bind(name)
         .execute(db)
         .await?;
+    // And the machines its sessions asked for are no longer theirs: a session of the same name on a later node of
+    // this name is someone else's.
+    sqlx::query(
+        "UPDATE provisioned_nodes SET requested_by = NULL
+         WHERE tenant = ?1 AND substr(requested_by, -length(?2) - 1) = '@' || ?2",
+    )
+    .bind(tenant)
+    .bind(name)
+    .execute(db)
+    .await?;
     Ok(n.rows_affected() > 0)
 }
 

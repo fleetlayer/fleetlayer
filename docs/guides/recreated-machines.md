@@ -101,4 +101,7 @@ confirmation as part of bringing it up.
   `http://`, and both send a token in the clear, so the node allows them only when the host resolves to loopback or
   private addresses alone (RFC 1918, RFC 4193, link-local, and the 100.64.0.0/10 range Tailscale uses), connects to the
   address it checked, and refuses anywhere else, saying why.
+- A join token can be bound to the node key the machine will have (a provisioner's always are), and then only a node
+  that proves it holds that key can trade it. Don't put the key and the token in the same place (one cloud-init user
+  data, one file you copy over): whoever reads one would read both.
 - Join tokens start `flj_` and node tokens `fln_`. Neither appears in logs, errors or events.

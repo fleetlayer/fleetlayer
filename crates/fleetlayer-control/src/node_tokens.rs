@@ -76,6 +76,15 @@ pub async fn join_token_for(
 ) -> anyhow::Result<String> {
     if let Some(k) = key {
         anyhow::ensure!(valid_public_key(k), "that isn't a node key (age1...)");
+        // Two nodes never share a key: they'd share what's sealed to it, and the machine: grants with it.
+        let elsewhere: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM nodes WHERE tenant = ? AND public_key = ? AND name != ?)")
+                .bind(tenant)
+                .bind(k)
+                .bind(node)
+                .fetch_one(db)
+                .await?;
+        anyhow::ensure!(!elsewhere, "that key is another node's");
     }
     anyhow::ensure!(
         (JOIN_MIN_MS..=JOIN_MAX_MS).contains(&for_ms),
