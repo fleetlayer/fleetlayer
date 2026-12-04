@@ -242,14 +242,19 @@ fleetlayer-control endpoint add --label sentry --channel errors --reader sentry 
 ```
 
 In Sentry, create an internal integration (Settings, Developer Settings) with the endpoint's URL as its Webhook URL,
-turn on **Alert Rule Action**, and copy its Client Secret into `sentry-client-secret` first, so every delivery is
-checked against `Sentry-Hook-Signature`. Then add the integration as an action to the project's issue alert rules.
-Each alert becomes `Sentry error in api: ZeroDivisionError: division by zero https://…/issues/4521/`, with the
-project, issue ID, level, culprit, environment, release and rule in its body (never the stack trace or the request,
-which carry user input). The same issue firing again reaches its owner once a day: change that with `fleetlayer
-endpoint config sentry --repeat-key '…'`. The integration's **issue** webhooks (created, resolved, assigned) arrive
-as `sentry.issue` events too. Sentry's older Webhooks integration (a URL per project, unsigned) is read as well; leave
-`--secret-file` off for it.
+give it **Issue & Event: Read**, tick the **issue.created** and **issue.unresolved** webhooks, and copy its Client
+Secret into `sentry-client-secret` at once (Sentry shows it only briefly after creating the integration), so every
+delivery is checked against `Sentry-Hook-Signature`. Those webhooks cover every project in the organisation, new ones
+included, with no alert rules to keep: each new issue, and each one that comes back (a regression), arrives as
+`Sentry issue created in api (error): ZeroDivisionError: division by zero https://…/issues/4521/`, its subject the
+project's slug. To send a test, post an error to a project through its DSN; a fresh fingerprint makes a new issue.
+
+For finer control (only some environments, only high-priority issues), turn on **Alert Rule Action** as well and add
+the integration to a project's issue alert rules: each alert becomes `Sentry error in api: …`, with the project,
+issue ID, level, culprit, environment, release and rule in its body (never the stack trace or the request, which
+carry user input). The same issue firing again reaches its owner once a day: change that with `fleetlayer endpoint
+config sentry --repeat-key '…'`. Sentry's older Webhooks integration (a URL per project, unsigned) is read as well;
+leave `--secret-file` off for it.
 
 ```sh
 fleetlayer subscribe errors --subject api            # in the session that owns the api project

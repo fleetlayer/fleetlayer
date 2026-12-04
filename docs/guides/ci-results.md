@@ -208,7 +208,9 @@ A project's coordinator, the session that looks after it, sets this up itself as
 repository the project owns: the `fleetlayer` skill tells agents to, so nobody has to remind them. It keeps
 `fleetlayer subscribe ci --commit` for its own pushes, since the filtered subscription leaves out green runs, and
 anything that waits for green (merge when CI passes) uses `--commit --within` or `fleetlayer watch ci --subject
-your-org/your-repo@<branch> --kind github.workflow_run --for 30m`.
+your-org/your-repo@<branch> --kind github.workflow_run --for 30m`. The same goes for the project's other feeds: its
+error tracker's projects on the errors channel ([monitoring](monitoring.md)), and its uptime, deploy and alert
+channels, each checked with a test event when it's set up.
 
 Subscribing again to the same subject replaces all its filters (one left out is cleared), and `fleetlayer
 subscriptions` shows them. GitHub Actions'

@@ -210,6 +210,11 @@ fleetlayer unsubscribe infrastructure-alerts
   your own pushes: the filtered subscription doesn't bring green runs, so anything that waits for green (a merge step)
   uses `--commit --within` or `fleetlayer watch ci`, never polling. Subscribing again to the same subject replaces all
   its filters.
+- **A coordinator sets up every feed its project has, on day one, not only its repositories.** Its error tracker's
+  projects (`fleetlayer subscribe errors --subject <project slug>`), and its uptime checks, deploys and alerts wherever
+  they have a channel (`fleetlayer endpoints` lists them), filtered to the project's own subjects. Check that each one
+  really arrives: send a test event (a test error to the project) and see it come. If it doesn't, the sender isn't
+  connected to the fleet yet: tell whoever runs the fleet's endpoints rather than going without.
 - **A session that should come back for its events** (it owns a project's errors, a branch's CI):
   `fleetlayer subscribe errors --subject <project> --start --cwd <folder>`. An event that comes while it isn't running
   starts it (resumes its newest session in that folder, or starts a fresh one there) with the event as its first
