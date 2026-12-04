@@ -52,7 +52,9 @@ Teams, Rules).
   https.
 - **Sessions**: every running session, grouped by whether it's waiting on you, working, idle or done, with who
   started it and its latest one-line summary, its usage tier and whether it's paused for usage
-  ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. Each session has a **page of its own**: its
+  ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
+  sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
+  **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). Each session has a **page of its own**: its
   summary, folder and session ID, the handoffs into and out of it, and its conversation a page at a time (what people
   and other sessions said, the agent's answers, each tool call as one line with its result and the agent's reasoning
   folded away), with Earlier and Newest to move through it.

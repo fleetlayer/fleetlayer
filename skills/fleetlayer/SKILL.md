@@ -63,11 +63,16 @@ shared with your person (when they shared them with their agents too); a team's 
 session may message its members' sessions but not read them. A session you can't see doesn't exist for you: don't
 guess its name or ask around for it.
 
+A node with `projects:` in its node.yaml groups its sessions under project headings, worked out from their folders.
+When the person asks to move a session to another project, run `fleetlayer session project <tab> <project>` on that
+session's node (`--clear` puts it back under its folder's project); their latest choice wins, from there or from herdr's
+group menu.
+
 Search the summaries before asking the person "who worked on X" or "what happened to Y". To reopen a session whose ID
 you don't have, `fleetlayer find` it, never the RAG or a guess.
 
 `--json` on `sessions`, `fleet` and `find` gives one flat record per session (`sessionId`, `node`, `tab`, `cwd`,
-`status`, `lastActiveAt`, `running`); `--format '{tab}\t{status}'` one line each; `--raw` the node's or control
+`status`, `lastActiveAt`, `running`, and `project` on a node that groups its sessions by project); `--format '{tab}\t{status}'` one line each; `--raw` the node's or control
 plane's own view, with everything in `meta` (a blocked prompt, queued messages). The MCP `fleet` tool takes the same
 filters and `find`.
 

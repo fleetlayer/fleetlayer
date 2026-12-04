@@ -39,6 +39,9 @@ struct Config {
     program: Option<String>,
     machine: Option<String>,
     server_stopped: Option<String>,
+    /// Show sessions under their project's heading (the pane's `group` token): on wherever herdr takes pane tokens,
+    /// unless this says `false`.
+    groups: Option<bool>,
 }
 
 struct Settings {
@@ -71,6 +74,34 @@ struct Plugin {
     herdr_up: Mutex<Option<bool>>,
     /// Wakes the status reporter when `herdr_up` changes.
     herdr_changed: tokio::sync::Notify,
+    /// Whether it sets panes' groups (herdr takes pane tokens, and the config doesn't say no).
+    groups: Mutex<bool>,
+    /// Per pane, the group herdr shows and the one the node last asked for, to tell a person's pick from ours.
+    group_of: Mutex<HashMap<String, Group>>,
+}
+
+/// A pane's group: what herdr shows (its `group` token) and what the node last sent (`None` until it has said).
+#[derive(Debug, Default, Clone)]
+struct Group {
+    shown: Option<String>,
+    sent: Option<Option<String>>,
+}
+
+impl Group {
+    /// A group the person picked in herdr: one it shows that isn't what the node sent. A pane the node hasn't spoken
+    /// for yet, or with no group (removed, or a herdr server that lost its tokens), has no pick: the node's project
+    /// goes back on it.
+    fn picked(&self) -> Option<String> {
+        let sent = self.sent.as_ref()?;
+        let shown = self.shown.as_deref()?;
+        let same = sent.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(shown));
+        (!same).then(|| shown.to_string())
+    }
+}
+
+/// The group a project shows under in herdr: none for `Other`, which herdr's own "other" heading holds.
+fn group_for(project: Option<&str>) -> Option<String> {
+    project.filter(|p| !p.eq_ignore_ascii_case(ext::OTHER_PROJECT)).map(str::to_string)
 }
 
 /// What the plugin's status says while the events loop can't reach herdr.
@@ -80,7 +111,7 @@ fn session_id(s: &herdr::Session) -> String {
     s.session_id.clone().unwrap_or_else(|| unnamed_session_id(&s.pane))
 }
 
-fn session_info(s: &herdr::Session, machine: &str) -> SessionInfo {
+fn session_info(s: &herdr::Session, machine: &str, picked: Option<String>) -> SessionInfo {
     let meta = SessionMeta {
         harness: Some(s.harness.clone()),
         address: Some(s.pane.clone()),
@@ -93,6 +124,7 @@ fn session_info(s: &herdr::Session, machine: &str) -> SessionInfo {
         running: Some(true),
         open_url: s.tab.as_deref().map(|tab| herdr::open_url(machine, tab)),
         opens_in: Some("herdr".into()),
+        chosen_project: picked.map(Some),
         ..Default::default()
     };
     SessionInfo {
@@ -134,6 +166,54 @@ impl Plugin {
         }
         self.snapshot().await?;
         find(&*self.panes.lock().await).ok_or_else(|| not_running(session_id))
+    }
+
+    /// Note the groups herdr shows in a fresh snapshot, and answer each session's pick (`chosenProject`), in order.
+    async fn note_groups(&self, sessions: &[herdr::Session]) -> Vec<Option<String>> {
+        if !*self.groups.lock().await {
+            return vec![None; sessions.len()];
+        }
+        let mut of = self.group_of.lock().await;
+        of.retain(|pane, _| sessions.iter().any(|s| &s.pane == pane));
+        sessions
+            .iter()
+            .map(|s| {
+                let g = of.entry(s.pane.clone()).or_default();
+                g.shown = s.group.clone();
+                g.picked()
+            })
+            .collect()
+    }
+
+    /// Show a session under `project`'s group, as the node asks: set the pane's token unless it already shows it.
+    async fn show_group(&self, session_id: &str, project: Option<&str>) {
+        if !*self.groups.lock().await {
+            return;
+        }
+        let (Ok(s), Ok(pane)) = (self.settings().await, self.pane_of(session_id).await) else { return };
+        let want = group_for(project);
+        let shown = {
+            let mut of = self.group_of.lock().await;
+            let g = of.entry(pane.clone()).or_default();
+            g.sent = Some(want.clone());
+            g.shown.clone()
+        };
+        let same = match (&want, &shown) {
+            (Some(w), Some(sh)) => w.eq_ignore_ascii_case(sh),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        match herdr::set_group(&s.program, &pane, want.as_deref()).await {
+            Ok(()) => {
+                if let Some(g) = self.group_of.lock().await.get_mut(&pane) {
+                    g.shown = want;
+                }
+            }
+            Err(e) => tracing::warn!("showing {session_id} under its project in herdr: {e:#}"),
+        }
     }
 
     async fn ensure_events(self: &Arc<Self>, peer: &Peer) {
@@ -201,6 +281,10 @@ impl Handler for Shared {
                     stopped_is_fine: stopped_is_fine(config.server_stopped.as_deref()),
                     claude_sessions: herdr::claude_dir(&PathBuf::from(&node.home)).join("sessions"),
                 };
+                // Groups are only pane tokens, which any herdr with `report-metadata --token` keeps (builds that
+                // draw them show headings; others just hold the token). One without it never gets one set.
+                let groups = config.groups != Some(false) && herdr::takes_tokens(&settings.program).await;
+                *plugin.groups.lock().await = groups;
                 *plugin.settings.lock().await = Some(Arc::new(settings));
                 let role = SessionManagerRole {
                     open: true,
@@ -211,6 +295,7 @@ impl Handler for Shared {
                     terminal: true,
                     keys: true,
                     own_messages: herdr::auto_continue_message(&PathBuf::from(&node.home)).into_iter().collect(),
+                    groups,
                 };
                 let meta = PluginMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,
@@ -251,8 +336,9 @@ impl Handler for Shared {
                     r => r?,
                 };
                 let machine = plugin.settings().await?.machine.clone();
+                let picks = plugin.note_groups(&sessions).await;
                 answer(&ListSessionsResponse {
-                    sessions: sessions.iter().map(|s| session_info(s, &machine)).collect(),
+                    sessions: sessions.iter().zip(picks).map(|(s, p)| session_info(s, &machine, p)).collect(),
                     next_cursor: None,
                 })
             }
@@ -320,6 +406,11 @@ impl Handler for Shared {
     }
 
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
+        if method == ext::method::SESSION_GROUP {
+            let Ok(g) = serde_json::from_value::<ext::SessionGroup>(p) else { return };
+            self.0.show_group(&g.session_id, g.project.as_deref()).await;
+            return;
+        }
         if method == acp::method::SESSION_CANCEL {
             let Ok(r) = serde_json::from_value::<SessionRef>(p) else { return };
             let plugin = &self.0;
@@ -484,7 +575,7 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 None => changed(peer),
             }
         }
-        Event::Updated { pane, session, tab, cwd, status } => {
+        Event::Updated { pane, session, tab, cwd, status, group } => {
             let status = match status {
                 Some(s) => (plugin.statuses.lock().await.insert(pane.clone(), s) != Some(s)).then_some(s),
                 None => None,
@@ -509,11 +600,22 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 }
             };
             drop(panes);
+            // A group picked from herdr's menu: the node keeps it as the person's choice.
+            let mut picked = None;
+            if let Some(shown) = group
+                && *plugin.groups.lock().await
+            {
+                let mut of = plugin.group_of.lock().await;
+                let g = of.entry(pane.clone()).or_default();
+                g.shown = shown;
+                picked = g.picked();
+            }
             let meta = SessionMeta {
                 tab: tab.clone(),
                 named: Some(!sid.starts_with('@')),
                 status,
                 status_changed_at: status.map(|_| Timestamp::now()),
+                chosen_project: picked.map(Some),
                 ..Default::default()
             };
             update(peer, &sid, meta, tab);
@@ -539,6 +641,24 @@ async fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::{Group, group_for};
+
+    #[test]
+    fn a_group_the_node_didn_t_send_is_the_person_s_pick() {
+        let g = |shown: Option<&str>, sent: Option<Option<&str>>| Group {
+            shown: shown.map(str::to_string),
+            sent: sent.map(|s| s.map(str::to_string)),
+        };
+        assert_eq!(g(Some("VisualCI"), None).picked(), None, "the node hasn't spoken for it yet");
+        assert_eq!(g(Some("VisualCI"), Some(Some("VisualCI"))).picked(), None, "what the node sent");
+        assert_eq!(g(Some("visualci"), Some(Some("VisualCI"))).picked(), None, "herdr ignores case");
+        assert_eq!(g(Some("DocSpring"), Some(Some("VisualCI"))).picked().as_deref(), Some("DocSpring"));
+        assert_eq!(g(Some("DocSpring"), Some(None)).picked().as_deref(), Some("DocSpring"), "moved out of Other");
+        assert_eq!(g(None, Some(Some("VisualCI"))).picked(), None, "no group: the project goes back on");
+        assert_eq!(group_for(Some("Other")), None, "Other is herdr's own ungrouped heading");
+        assert_eq!(group_for(Some("VisualCI")).as_deref(), Some("VisualCI"));
+    }
+
     #[test]
     fn a_stopped_herdr_is_a_note_on_a_mac_and_a_problem_on_a_server_by_default() {
         assert!(super::stopped_is_fine(Some("note")));

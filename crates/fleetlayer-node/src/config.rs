@@ -10,6 +10,8 @@
 //!   claude: { args: [--permission-mode, acceptEdits] }
 //! session_commands: [/compact, /clear]   # what `fleetlayer session command` may type (the default)
 //! blocked_messages: refuse               # a message to a session waiting on its person: refuse (default) or queue
+//! projects:              # group sessions by their folder, first match wins; the rest are "Other"
+//!   - { name: VisualCI, folders: ["~/code/visualci*"] }
 //! plugins:
 //!   - name: herdr
 //!     command: fleetlayer-herdr
@@ -106,6 +108,10 @@ pub struct NodeConfig {
     /// the person lists one here. Needs `identity` (where their approver devices are pinned).
     #[serde(default)]
     pub own_instructions: Vec<OwnInstructionsConfig>,
+    /// Projects to group this node's sessions under, in order (`crate::projects`): each session goes under the first
+    /// whose folders hold its folder, or `Other`; a project the person chose for it wins. None: no grouping.
+    #[serde(default)]
+    pub projects: Vec<crate::projects::ProjectConfig>,
 }
 
 /// One of the person's own instruction files, granted on this node (`own_instructions:`).

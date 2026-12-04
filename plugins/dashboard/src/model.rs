@@ -57,6 +57,8 @@ pub struct NodeStatus {
     pub version: Option<String>,
     pub os: Option<String>,
     pub plugins: Vec<PluginState>,
+    /// The projects its sessions are grouped under, in its order (`projects:` in its node.yaml); empty: none.
+    pub projects: Vec<String>,
     #[serde(skip)]
     pub at: String,
 }
@@ -123,6 +125,8 @@ pub struct SessionMeta {
     pub running: Option<bool>,
     pub human_attached: Option<bool>,
     pub prompt: Option<Value>,
+    /// The project its node groups it under (sc-9141), when the node has `projects:`.
+    pub project: Option<String>,
 }
 
 impl Session {
@@ -392,6 +396,33 @@ impl Snapshot {
             m.entry(n.machine().to_string()).or_default().push(n);
         }
         m.into_iter().collect()
+    }
+
+    /// The project headings for these sessions, in order: each node's own order (`node.status`), merged; then any
+    /// other project a session is under (one a person chose), by name; then `Other` last.
+    pub fn project_order(&self, sessions: &[&Session]) -> Vec<String> {
+        const OTHER: &str = "Other";
+        let mut order: Vec<String> = vec![];
+        for n in &self.nodes {
+            for p in n.status.iter().flat_map(|s| s.projects.iter()) {
+                if p != OTHER && !order.contains(p) {
+                    order.push(p.clone());
+                }
+            }
+        }
+        let mut extra: Vec<String> = sessions
+            .iter()
+            .filter_map(|x| x.meta.project.clone())
+            .filter(|p| p != OTHER && !order.contains(p))
+            .collect();
+        extra.sort();
+        extra.dedup();
+        order.extend(extra);
+        order.retain(|p| sessions.iter().any(|x| x.meta.project.as_deref() == Some(p)));
+        if sessions.iter().any(|x| x.meta.project.as_deref().is_none_or(|p| p == OTHER)) {
+            order.push(OTHER.to_string());
+        }
+        order
     }
 
     pub fn live_sessions(&self) -> impl Iterator<Item = &Session> {

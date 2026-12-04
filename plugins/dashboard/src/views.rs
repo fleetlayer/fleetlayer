@@ -830,7 +830,65 @@ fn held_by(x: &Session, manager: &str) -> bool {
     }
 }
 
-pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>, manager: Option<&str>) -> String {
+/// The Sessions page's filters: one node, one session manager (`none`: no manager), and the grouping (`status` to group
+/// by state when sessions have projects).
+#[derive(Default, Clone, Copy)]
+pub struct SessionsFilter<'a> {
+    pub node: Option<&'a str>,
+    pub manager: Option<&'a str>,
+    pub by: Option<&'a str>,
+}
+
+impl SessionsFilter<'_> {
+    /// The Sessions page's address with these filters, `node` and `manager` as given.
+    fn href(&self, node: Option<&str>, manager: Option<&str>) -> String {
+        let mut q = vec![];
+        if let Some(m) = manager {
+            q.push(format!("manager={}", enc(m)));
+        }
+        if let Some(n) = node {
+            q.push(format!("node={}", enc(n)));
+        }
+        if let Some(b) = self.by {
+            q.push(format!("by={}", enc(b)));
+        }
+        if q.is_empty() { "/sessions".into() } else { format!("/sessions?{}", q.join("&")) }
+    }
+}
+
+fn manager_word(m: &str) -> &str {
+    match m {
+        "none" => "No manager",
+        "rex" => "Rex",
+        m => m,
+    }
+}
+
+/// One session's line in a list.
+fn session_row(x: &Session, now: i64) -> String {
+    format!(
+        r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a> <span class="tag">{}</span>{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+        session_dot(x),
+        esc(&enc(&x.node)),
+        esc(&enc(&x.session_id)),
+        addr(&x.address()),
+        esc(x.harness()),
+        x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
+            + &usage_tag(x),
+        esc(&[x.share_line(), x.parent_line(), x.sentence().map(str::to_string)]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")),
+        esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)),
+    )
+}
+
+const STATES: [(&str, &str); 5] =
+    [("blocked", "Waiting on you"), ("working", "Working"), ("idle", "Idle"), ("done", "Done"), ("unknown", "Other")];
+
+pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
+    let (node, manager) = (f.node, f.manager);
     let mut o = errors(s);
     let live: Vec<&Session> = s
         .live_sessions()
@@ -839,8 +897,7 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>, manager: Option<&str>
     let where_ = node.map(|n| format!(" on {n}")).unwrap_or_else(|| " across the fleet".into());
     let in_ = match manager {
         Some("none") => " in a plain terminal".to_string(),
-        Some("rex") => " in Rex".to_string(),
-        Some(m) => format!(" in {m}"),
+        Some(m) => format!(" in {}", manager_word(m)),
         None => String::new(),
     };
     o.push_str(&page_head(
@@ -849,26 +906,20 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>, manager: Option<&str>
     ));
     o.push_str(&search_form(c.csrf, ""));
     // The node filter keeps the manager filter, and the manager filter is one chip to take off.
-    let m_q = manager.map(|m| format!("manager={}&", enc(m))).unwrap_or_default();
     o.push_str(r#"<nav class="filters" aria-label="Filter by node">"#);
     if let Some(m) = manager {
-        let all_managers = node.map(|n| format!("/sessions?node={}", enc(n))).unwrap_or_else(|| "/sessions".into());
         let _ = write!(
             o,
             r#"<a href="{}" class="filter-on" title="Show every manager's sessions">{} {}</a>"#,
-            esc(&all_managers),
-            esc(match m {
-                "none" => "No manager",
-                "rex" => "Rex",
-                m => m,
-            }),
+            esc(&f.href(node, None)),
+            esc(manager_word(m)),
             icon("x")
         );
     }
     let _ = write!(
         o,
-        r#"<a href="/sessions{}"{}>All</a>"#,
-        esc(&manager.map(|m| format!("?manager={}", enc(m))).unwrap_or_default()),
+        r#"<a href="{}"{}>All</a>"#,
+        esc(&f.href(None, manager)),
         if node.is_none() { r#" aria-current="page""# } else { "" }
     );
     for n in &s.nodes {
@@ -878,52 +929,67 @@ pub fn sessions(s: &Snapshot, c: &Ctx, node: Option<&str>, manager: Option<&str>
         }
         let _ = write!(
             o,
-            r#"<a href="/sessions?{}node={}"{}>{} <span class="count">{count}</span></a>"#,
-            esc(&m_q),
-            esc(&enc(&n.name)),
+            r#"<a href="{}"{}>{} <span class="count">{count}</span></a>"#,
+            esc(&f.href(Some(&n.name), manager)),
             if node == Some(n.name.as_str()) { r#" aria-current="page""# } else { "" },
             esc(&n.name)
         );
     }
     o.push_str("</nav>");
-    for (st, title) in [
-        ("blocked", "Waiting on you"),
-        ("working", "Working"),
-        ("idle", "Idle"),
-        ("done", "Done"),
-        ("unknown", "Other"),
-    ] {
-        let mut group: Vec<&&Session> = live.iter().filter(|x| x.status() == st).collect();
+    // Grouped by project when any session has one (its node has `projects:`), unless asked to group by state.
+    let has_projects = live.iter().any(|x| x.meta.project.is_some());
+    let by_project = has_projects && f.by != Some("status");
+    if has_projects {
+        let by = |b: Option<&'static str>| SessionsFilter { by: b, ..f }.href(node, manager);
+        let _ = write!(
+            o,
+            r#"<nav class="filters filters-group" aria-label="Group by"><a href="{}"{}>By project</a><a href="{}"{}>By state</a></nav>"#,
+            esc(&by(None)),
+            if by_project { r#" aria-current="page""# } else { "" },
+            esc(&by(Some("status"))),
+            if by_project { "" } else { r#" aria-current="page""# },
+        );
+    }
+    let rank = |x: &Session| STATES.iter().position(|(st, _)| *st == x.status()).unwrap_or(STATES.len());
+    let groups: Vec<(String, String, Vec<&Session>)> = if by_project {
+        s.project_order(&live)
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut g: Vec<&Session> = live
+                    .iter()
+                    .copied()
+                    .filter(|x| match x.meta.project.as_deref() {
+                        Some(xp) => xp == p,
+                        None => p == "Other",
+                    })
+                    .collect();
+                // Waiting first, then working, idle and done; the newest change first within each.
+                g.sort_by_key(|x| (rank(x), std::cmp::Reverse(x.meta.status_changed_at.clone())));
+                (format!("p-{i}"), p, g)
+            })
+            .collect()
+    } else {
+        STATES
+            .iter()
+            .map(|(st, title)| {
+                let mut g: Vec<&Session> = live.iter().copied().filter(|x| x.status() == *st).collect();
+                g.sort_by_key(|x| std::cmp::Reverse(x.meta.status_changed_at.clone()));
+                (format!("s-{st}"), title.to_string(), g)
+            })
+            .collect()
+    };
+    for (id, title, group) in groups {
         if group.is_empty() {
             continue;
         }
-        group.sort_by_key(|x| std::cmp::Reverse(x.meta.status_changed_at.clone()));
-        let id = format!("s-{st}");
         let _ = write!(
             o,
             r#"<section aria-labelledby="{id}">{}<div class="list">"#,
-            sec_head(&id, title, Some(group.len()), None)
+            sec_head(&id, &title, Some(group.len()), None)
         );
         for x in group {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a> <span class="tag">{}</span>{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-                session_dot(x),
-                esc(&enc(&x.node)),
-                esc(&enc(&x.session_id)),
-                addr(&x.address()),
-                esc(x.harness()),
-                x.prompt_line()
-                    .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
-                    .unwrap_or_default()
-                    + &usage_tag(x),
-                esc(&[x.share_line(), x.parent_line(), x.sentence().map(str::to_string)]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ")),
-                esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), c.now)),
-            );
+            o.push_str(&session_row(x, c.now));
         }
         o.push_str("</div></section>");
     }
@@ -1481,8 +1547,8 @@ mod tests {
         assert!(o.contains("old-mini") && o.contains("is offline"));
         for page in [
             machines(&s, &c),
-            sessions(&s, &c, None, None),
-            sessions(&s, &c, Some("build"), None),
+            sessions(&s, &c, Default::default()),
+            sessions(&s, &c, SessionsFilter { node: Some("build"), ..Default::default() }),
             events(&s, &c),
             access(&s, &c),
             readings(&s, &c),
@@ -1495,19 +1561,38 @@ mod tests {
         let mut evil = s.clone();
         evil.sessions[0].meta.tab = Some("<img src=x onerror=alert(1)>".into());
         assert!(!overview(&evil, &c).contains("<img src=x"));
-        assert!(!sessions(&evil, &c, None, None).contains("<img src=x"));
+        assert!(!sessions(&evil, &c, Default::default()).contains("<img src=x"));
+    }
+
+    #[test]
+    fn the_sessions_page_groups_by_project_in_the_nodes_order() {
+        let s = crate::demo::Demo::new().snapshot();
+        let c = ctx();
+        let o = sessions(&s, &c, Default::default());
+        let at = |h: &str| o.find(&format!(">{h} <span")).unwrap_or_else(|| panic!("{h}: {o}"));
+        assert!(at("Launch") < at("Web app") && at("Web app") < at("Docs") && at("Docs") < at("Infrastructure"));
+        assert!(at("Infrastructure") < at("Other"), "Other last");
+        // In a project, the session waiting on you comes first.
+        let web = &o[at("Web app")..at("Docs")];
+        assert!(web.find("billing-bugfix").unwrap() < web.find("pr-review").unwrap(), "{web}");
+        assert!(o.contains(r#"<a href="/sessions?by=status">By state</a>"#), "{o}");
+        // By state, as before, and the node filter keeps it.
+        let by_state = sessions(&s, &c, SessionsFilter { by: Some("status"), ..Default::default() });
+        assert!(by_state.contains(">Waiting on you <span") && !by_state.contains(">Launch <span"));
+        assert!(by_state.contains(r#"href="/sessions?node=build&amp;by=status""#), "{by_state}");
     }
 
     #[test]
     fn the_sessions_page_filters_by_manager() {
         let s = crate::demo::Demo::new().snapshot();
         let c = ctx();
-        let rex = sessions(&s, &c, None, Some("rex"));
+        let rex = sessions(&s, &c, SessionsFilter { manager: Some("rex"), ..Default::default() });
         assert!(rex.contains("2 sessions running in Rex across the fleet."), "{rex}");
         assert!(rex.contains("design-review@laptop") && !rex.contains("api-refactor@workers"), "{rex}");
         assert!(rex.contains(r#"href="/sessions?manager=rex&amp;node=studio""#), "the node filter keeps it: {rex}");
         assert!(rex.contains(r#"<a href="/sessions" class="filter-on""#), "one chip takes it off: {rex}");
-        let plain = sessions(&s, &c, Some("laptop"), Some("none"));
+        let plain =
+            sessions(&s, &c, SessionsFilter { node: Some("laptop"), manager: Some("none"), ..Default::default() });
         assert!(plain.contains("1 session running in a plain terminal on laptop.") && plain.contains("notes@laptop"));
         assert!(plain.contains(r#"<a href="/sessions?node=laptop" class="filter-on""#), "{plain}");
     }
@@ -1539,7 +1624,7 @@ mod tests {
         let s = Snapshot::default();
         let c = ctx();
         assert!(overview(&s, &c).contains("No machines yet"));
-        assert!(sessions(&s, &c, None, None).contains("No sessions running"));
+        assert!(sessions(&s, &c, Default::default()).contains("No sessions running"));
         assert!(events(&s, &c).contains("No events yet"));
     }
 

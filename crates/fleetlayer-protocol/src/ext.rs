@@ -138,6 +138,9 @@ pub mod method {
     /// escape sequences when `ansi` is true and the manager can (it then answers `ansi: true`; one that can't sends
     /// plain text). `{sessionId, lines, ansi?}` → `{text, ansi?}`.
     pub const SESSION_SCREEN: &str = "_fleetlayer.dev/session/screen";
+    /// Node → session manager, a notification: show a session under this project in the manager's own list
+    /// (`SessionGroup`). Sent only to a manager whose role says `groups`, whenever a session's project changes.
+    pub const SESSION_GROUP: &str = "_fleetlayer.dev/session/group";
     pub const READING_SUBSCRIBE: &str = "_fleetlayer.dev/reading/subscribe";
     pub const READING_UPDATE: &str = "_fleetlayer.dev/reading/update";
     /// Plugin → node: may this person or agent do this? `link::AccessCheck` → `link::AccessDecision`, decided by the
@@ -250,6 +253,11 @@ pub struct SessionManagerRole {
     /// It answers `SESSION_KEYS` (press keys and type text in a session) and `SESSION_SCREEN` (read its screen).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys: bool,
+    /// It shows sessions under project headings: it takes `SESSION_GROUP`, and reports a project the person picked
+    /// there as `chosenProject`. A manager that can't show groups (an older herdr) leaves it false, and grouping then
+    /// shows only in Fleetlayer's own views.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub groups: bool,
 }
 
 /// Watching a terminal, typing into it beside whoever has it open, or driving it.
@@ -711,6 +719,29 @@ pub struct SessionMeta {
     /// node that holds it, cleared when it's no longer blocked: others are waiting on this prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused_while_blocked: Option<RefusedWhileBlocked>,
+    /// The project it belongs to, for grouping sessions in lists: the person's choice (`chosenProject`, or one made
+    /// with `fleetlayer session project`), else the first of the node's `projects:` whose folders hold its folder, else
+    /// `Other`. Absent on a node with no `projects:`. Set by the node alone: whatever a plugin puts here is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// A project the person picked for it in their session manager (herdr's group menu): a manager whose role says
+    /// `groups` reports the group it shows while that isn't the one the node last sent (`SESSION_GROUP`). The node keeps
+    /// it as the person's latest choice, which wins over the folder, and sends it back. In an update, `null` clears it
+    /// and absent leaves it as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
+    pub chosen_project: Option<Option<String>>,
+}
+
+/// The project of a session no project's folders hold (`SessionMeta::project`).
+pub const OTHER_PROJECT: &str = "Other";
+
+/// `_fleetlayer.dev/session/group`: the project to show a session under. `project: null` takes it out of any group
+/// (the node has no `projects:` any more).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionGroup {
+    pub session_id: String,
+    pub project: Option<String>,
 }
 
 /// Messages refused while a session waits on its person.
@@ -968,6 +999,10 @@ impl SessionMeta {
         // A prompt cleared (`null`) is gone, not unknown.
         if let Some(p) = &update.prompt {
             self.prompt = p.clone().map(Some);
+        }
+        // So is a chosen project; `project` is the node's own and never taken from an update.
+        if let Some(c) = &update.chosen_project {
+            self.chosen_project = Some(c.clone());
         }
     }
 

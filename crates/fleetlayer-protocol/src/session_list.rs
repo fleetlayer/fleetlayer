@@ -31,10 +31,15 @@ pub fn flat(s: &Value, node: &str) -> Value {
     let running = s["ended"].is_null() && m["running"].as_bool() != Some(false);
     let status = if running { m["status"].as_str().unwrap_or("unknown") } else { "ended" };
     let last = m["statusChangedAt"].as_str().or(s["ended"]["at"].as_str()).or(s["updatedAt"].as_str());
-    json!({
+    let mut r = json!({
         "sessionId": s["sessionId"], "node": s["node"].as_str().unwrap_or(node), "tab": m["tab"], "cwd": s["cwd"],
         "status": status, "lastActiveAt": last, "running": running,
-    })
+    });
+    // Its project, only on a node that groups sessions (`projects:`).
+    if let Some(p) = m["project"].as_str() {
+        r["project"] = json!(p);
+    }
+    r
 }
 
 /// Whether a flat record passes `f`.

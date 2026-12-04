@@ -291,6 +291,20 @@ impl Demo {
         );
         shared["sharedBy"] = json!("dana");
         sessions.push(shared);
+        // Projects (sc-9141): each node groups its sessions by folder; the shared session's node is someone else's.
+        for x in sessions.iter_mut() {
+            let project = match x["meta"]["tab"].as_str().unwrap_or_default() {
+                "api-refactor" | "billing-bugfix" | "onboarding-flow" | "pr-review" | "flaky-tests" | "perf-bench" => {
+                    "Web app"
+                }
+                "docs-site" | "release-notes" => "Docs",
+                "design-review" | "video-captions" => "Launch",
+                "deploy" => "Infrastructure",
+                _ if x["sharedBy"].is_string() => continue,
+                _ => "Other",
+            };
+            x["meta"]["project"] = json!(project);
+        }
         let fleet = json!({"nodes": nodes, "sessions": sessions});
 
         let ev = |id: i64,
@@ -569,6 +583,14 @@ impl Demo {
                             {"name": "grafana", "address": "https://grafana.fleet.example.com"}]}},
         ]});
         if let Some(list) = readings["readings"].as_array_mut() {
+            for r in list.iter_mut().filter(|r| r["kind"] == "node.status") {
+                let projects: &[&str] = match r["key"].as_str().unwrap_or_default() {
+                    "laptop" | "studio" => &["Launch", "Web app", "Docs"],
+                    "edge" => &["Infrastructure"],
+                    _ => &["Web app", "Docs", "Infrastructure"],
+                };
+                r["data"]["projects"] = json!(projects);
+            }
             list.extend(extra);
         }
         let tools = json!({"tools": [
@@ -740,7 +762,7 @@ mod tests {
             let c = crate::views::Ctx { can_act: true, csrf: "tok", now: at, stepup: &|_: &str| None, here: "/" };
             [
                 crate::views::overview(&s, &c),
-                crate::views::sessions(&s, &c, None, None),
+                crate::views::sessions(&s, &c, Default::default()),
                 crate::views::machines(&s, &c),
                 crate::views::events(&s, &c),
                 crate::views::access(&s, &c),
@@ -761,7 +783,7 @@ mod tests {
         let s = super::Demo::new().snapshot();
         let c =
             crate::views::Ctx { can_act: true, csrf: "t", now: super::now_ms(), stepup: &|_: &str| None, here: "/" };
-        let o = crate::views::sessions(&s, &c, None, None);
+        let o = crate::views::sessions(&s, &c, Default::default());
         assert!(
             o.contains(
                 r#"title="Claude usage is low: 13% of the week left across 3 accounts">paused for usage, tier 1</span>"#
@@ -780,7 +802,7 @@ mod tests {
         let o = crate::views::overview(&s, &c);
         assert!(o.contains(">Shared with you <span") && o.contains("shared by dana"), "{o}");
         assert!(o.contains(r#"href="/sessions/dana-mac/6d2b""#), "{o}");
-        assert!(crate::views::sessions(&s, &c, None, None).contains("shared by dana"));
+        assert!(crate::views::sessions(&s, &c, Default::default()).contains("shared by dana"));
         assert!(!crate::views::machines(&s, &c).contains("dana-mac"), "not a machine");
     }
 

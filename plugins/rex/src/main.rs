@@ -278,6 +278,7 @@ impl Handler for Shared {
                     terminal: true,
                     keys: false,
                     own_messages: vec![],
+                    groups: false,
                 };
                 let meta = PluginMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,

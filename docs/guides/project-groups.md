@@ -1,0 +1,69 @@
+# Group sessions by project
+
+With a few dozen agents running, one long list gets hard to scan. Tell each machine which folders belong to which
+project, and every session lands under its project's heading: on the dashboard's Sessions page, and in herdr's sidebar
+on builds that draw group headings. Sessions in no project's folders go under **Other**. It works whatever session
+manager a session runs in (herdr, Rex, tmux) or none (a plain terminal).
+
+## List your projects
+
+In each machine's `node.yaml`, list the projects in the order you want their headings, each with the folders its
+sessions work in:
+
+```yaml
+projects:
+  - name: VisualCI
+    folders: ["~/code/visualci*"]
+  - name: Fleetlayer + Quietdeck
+    folders: ["~/code/fleetlayer*", "~/code/quietdeck"]
+  - name: DocSpring
+    folders: ["~/code/docspring", "~/code/docspring-*"]
+```
+
+- A folder pattern holds a session when it matches the session's folder or any folder above it, so `~/code/docspring`
+  takes `~/code/docspring/app` too. `*` matches anything, and `~` is the node's home.
+- A session goes under the **first** project that holds its folder. The rest are under **Other**, always last.
+- Spell each project the same way on every machine: lists that merge machines (the dashboard) put sessions with the
+  same name under one heading, in the first machine's order.
+
+Restart the node to pick up the change (`fleetlayer-node install` again, or restart its service). With no `projects:`,
+nothing is grouped and every list looks as it did before.
+
+## Move a session to another project
+
+A session in the wrong place goes where you put it, and stays there through restarts:
+
+- **In herdr**, right-click the session and choose **Move to group…** (on builds with group headings). The node keeps
+  that as your choice, and every other view follows.
+- **Anywhere else**: `fleetlayer session project <tab> <project>`, on the session's own machine. `--clear` puts it
+  back under its folder's project.
+
+Your latest choice wins, from either place. A folder rule never moves a session you placed yourself.
+
+Removing a session from its group in herdr (**Remove from group**) isn't kept: the node puts it back under its
+project the next time it checks. To keep a session out of every project, move it to **Other**.
+
+## In herdr
+
+The herdr plugin shows each session's project as the pane's `group` token (`herdr pane report-metadata <pane> --token
+group=<project>`), and **Other** as no group, which herdr shows under its own "other" heading. Builds that draw group
+headings show them in the sidebar's grouped sort; any other herdr keeps the token without showing it, so nothing changes
+there. A herdr without pane tokens at all never gets one set. To keep the plugin from setting groups at all, give it
+`config: { groups: false }`.
+
+A stock herdr server forgets tokens when it restarts. The node sends every session's project again every five minutes,
+so headings come back on their own.
+
+## On the dashboard
+
+The **Sessions** page groups sessions under project headings in your order, with what's waiting on you first in each.
+**By state** switches back to grouping by waiting, working, idle and done.
+
+## Under the hood
+
+- Each session's project is `meta.project` in `fleetlayer sessions --json` and the fleet listing, set by its node
+  alone. Each node's project order is in its `node.status` reading (`projects`).
+- A session manager that can show groups says so in its role (`groups: true`) and gets `_fleetlayer.dev/session/group`
+  whenever a session's project changes; a group the person picks there comes back as `chosenProject`
+  ([protocol](../protocol.md#sessions-the-session-manager-role)).
+- Choices are kept per session ID in the node's state folder (`~/.local/state/fleetlayer/projects.json`).

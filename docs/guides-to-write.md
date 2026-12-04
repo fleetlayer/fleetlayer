@@ -2249,3 +2249,12 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   upgrading". Fixed at the source in sc-9118 (after v0.4.27): a bundle sealed X25519-only is sent again with both
   layers within a minute of the target listing its post-quantum key, and the heartbeat clears, so from the next
   release the restart order no longer matters.
+- **Grouping ~50 sessions by project, in herdr and everywhere else.** One flat list of agent tabs stops being
+  scannable. Solved (sc-9141): each node's `projects:` maps folder patterns to projects; the node sets every session's
+  `meta.project` (first match, else `Other`), sends it to session managers whose role says `groups`, and keeps a
+  person's pick (herdr's group menu, or `fleetlayer session project`) as their latest choice. Footguns: herdr tokens are
+  one flat map per pane, so a folder rule re-applied on every change would overwrite the person's menu choice; the plugin
+  tells a pick from its own write by comparing with what the node last sent. A stock herdr server forgets tokens when it
+  restarts, so the node re-sends every five minutes. "Remove from group" can't be told from a server that lost its
+  tokens, so it isn't kept; moving a session to Other is. Spell projects the same on every node. Where it lives:
+  `docs/guides/project-groups.md`, `docs/protocol.md` (Project groups).

@@ -100,6 +100,10 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "services": s.services.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
         }));
     }
+    let projects = {
+        let p = node.registry.projects();
+        if p.enabled() { p.names() } else { vec![] }
+    };
     serde_json::json!({
         "kind": "node.status",
         "key": node.name,
@@ -112,6 +116,8 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "os": std::env::consts::OS,
             "plugins": plugins,
             "transcriptIndex": node.transcript_index.detail(),
+            // The projects its sessions are grouped under, in order, so lists show their headings in that order.
+            "projects": projects,
         },
     })
 }

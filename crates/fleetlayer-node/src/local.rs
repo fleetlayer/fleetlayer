@@ -627,6 +627,38 @@ impl Local {
                 };
                 answer(&crate::act::act(node, &a.to, action, a.why, name).await?)
             }
+            // Put a session under a project (`fleetlayer session project`): this node's sessions only, kept here.
+            "node/session_project" => {
+                let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("say which session"))?;
+                let to = match to.rsplit_once('@') {
+                    Some((name, on)) if on == node.name => name,
+                    Some((_, on)) if !to.starts_with('@') => {
+                        return Err(RpcError::refused(format!(
+                            "{to} is on {on}: choose its project there (a session's project is its node's to keep)"
+                        )));
+                    }
+                    _ => to,
+                };
+                let project = p["project"].as_str().map(str::trim).filter(|x| !x.is_empty());
+                let projects = node.registry.projects();
+                if !projects.enabled() {
+                    return Err(RpcError::refused(format!(
+                        "{} groups no sessions: list its projects under projects: in node.yaml first",
+                        node.name
+                    )));
+                }
+                let found = node.registry.find(to).await;
+                let s = match found.as_slice() {
+                    [s] => s.clone(),
+                    [] => return Err(RpcError::no_such(&format!("session {to} on {}", node.name), vec![])),
+                    _ => {
+                        return Err(RpcError::refused(format!("{to} names more than one session: use its session ID")));
+                    }
+                };
+                node.registry.choose_project(&s.session_id, project).await.map_err(RpcError::internal)?;
+                let now = node.registry.get(&s.session_id).await.and_then(|s| s.meta.project);
+                answer(&json!({"sessionId": s.session_id, "project": now, "projects": projects.names()}))
+            }
             "node/session_tier" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;

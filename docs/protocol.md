@@ -258,6 +258,22 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
 - `openUrl` / `opensIn`: a link that brings the session forward in its manager, and the manager's name for
   "Open in …".
 - `capabilities`: what Fleetlayer can do with the session now, below.
+- `project`: the project the session is grouped under (sc-9141), set by the node alone from its `projects:` setting:
+  the person's latest choice, else the first project whose folder patterns hold the session's folder, else `Other`.
+  Absent on a node with no `projects:`; a plugin's value is replaced ([Group sessions by project](guides/project-groups.md)).
+- `chosenProject`: a project the person picked in the session manager, from a manager whose role says `groups: true`.
+  It reports the group it shows for a session while that isn't the one the node last sent; the node keeps it as the
+  person's choice and sends it back. In an update `null` clears it.
+
+### Project groups: `groups`
+
+A session manager that can show sessions under headings sets `groups: true` in its role. The node then sends it
+`_fleetlayer.dev/session/group` `{sessionId, project}` (a notification) whenever a session's project changes, and every
+session's again every five minutes and after a reset, so a manager that restarted, or lost what it showed, gets them
+back. `project: null` means no group (the node has no `projects:` any more). The manager shows the project and skips a
+value it already shows; a group the person picks there comes back as `chosenProject`. The herdr plugin sets the pane's
+`group` token, and shows `Other` as no group, herdr's own "other" heading. It sets `groups` only when herdr takes pane
+tokens (`pane report-metadata --token`) and its config doesn't say `groups: false`.
 
 ### What a session can do: `capabilities`
 

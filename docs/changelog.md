@@ -30,6 +30,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sessions grouped by project** (sc-9141). List your projects in a node's `projects:`, each with folder patterns
+  (`~/code/visualci*`), and every session gets a `project`: the first whose folders hold its folder, else `Other`. The
+  dashboard's Sessions page groups by project in that order (**By state** for the old grouping); the herdr plugin shows
+  it as the pane's `group` token, which herdr builds with group headings draw in their sidebar, and any other herdr
+  keeps without showing. A group picked from herdr's menu, or set with the new `fleetlayer session project <tab>
+  <project>`, is kept as the person's choice and wins over the folder. Works with Rex, tmux and plain terminals too;
+  `project` is in `--json` records and the fleet listing ([Group sessions by project](guides/project-groups.md)).
+
 - **Fix: a browser server kept through a node restart raised a false "without Fleetlayer's browser bridge" alert**
   (sc-9157). When the node stopped while a connection was using the browser, the connection removed its bridge's
   `.ready` marker even though the tool keeper kept the server running. The bridge writes that marker only once, when the
@@ -37,6 +45,7 @@ Most releases need only the installer or a node's own update. These need more, o
   the bridge. The marker now stays with a server the keeper keeps, and is removed when that server stops. At its start
   the node also removes bridge markers a previous run left behind, keeping those of the servers the keeper still runs.
   A connection that really goes around the bridge is still reported.
+
 - **Fix: a Claude Code background session took over the herdr tab it was started from** (sc-9125). Started from a
   herdr pane, it inherits the pane's `HERDR_PANE_ID`, so herdr names it as the tab's agent: the tab's name and messages
   went to the background session, and the session you see in the tab was left with no name. The herdr plugin now

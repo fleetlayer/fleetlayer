@@ -494,6 +494,9 @@ struct PageQuery {
     /// The Sessions page, for one session manager only (`none`: the sessions no manager holds).
     #[serde(default)]
     manager: Option<String>,
+    /// The Sessions page's grouping: `status` groups by state when sessions have projects (by project otherwise).
+    #[serde(default)]
+    by: Option<String>,
 }
 
 fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
@@ -672,6 +675,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     if let Some(n) = &q.node {
         filters.push(format!("node={}", form_urlencoded::byte_serialize(n.as_bytes()).collect::<String>()));
     }
+    if let Some(b) = q.by.as_deref().filter(|_| which == Page::Sessions) {
+        filters.push(format!("by={}", form_urlencoded::byte_serialize(b.as_bytes()).collect::<String>()));
+    }
     if !filters.is_empty() {
         here = format!("{path}?{}", filters.join("&"));
         refresh = format!("{path}?fragment=1&{}", filters.join("&"));
@@ -717,7 +723,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             let mine = app.services_for(&v, snap.services()).await;
             crate::services::page(&snap, &mine, &crate::services::Ctx { can_manage: powers.act, csrf: &v.csrf })
         }
-        Page::Sessions => views::sessions(&snap, &c, q.node.as_deref(), q.manager.as_deref()),
+        Page::Sessions => views::sessions(
+            &snap,
+            &c,
+            views::SessionsFilter { node: q.node.as_deref(), manager: q.manager.as_deref(), by: q.by.as_deref() },
+        ),
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
         Page::Access => views::access(&snap, &c),

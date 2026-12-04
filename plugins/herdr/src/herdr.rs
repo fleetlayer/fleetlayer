@@ -35,6 +35,9 @@ pub struct Agent {
     state_changed_at_unix_ms: Option<i64>,
     /// Newer herdr puts the tab's label on the agent record.
     tab_label: Option<String>,
+    /// The pane's metadata tokens: `group` is the project heading it's shown under ([`GROUP_TOKEN`]).
+    #[serde(default)]
+    tokens: std::collections::HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,6 +102,38 @@ pub fn name_taken(tabs: &TabList, label: &str) -> Option<(String, Value)> {
     Some((text, data))
 }
 
+/// The pane metadata token herdr shows a session's group under (a heading in its sidebar, in builds that draw them;
+/// any herdr keeps it). Free text, one spelling per group.
+pub const GROUP_TOKEN: &str = "group";
+
+/// Whether this herdr takes pane metadata tokens (`pane report-metadata --token`), so a group can be set at all.
+pub async fn takes_tokens(herdr: &str) -> bool {
+    match tokio::process::Command::new(herdr).args(["pane", "report-metadata", "--help"]).output().await {
+        Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).contains("--token"),
+        Err(_) => false,
+    }
+}
+
+/// Show `pane` under `group` (None: under no group, herdr's "other"), as Fleetlayer. herdr's CLI wants the pane before
+/// the options; an unchanged value is a no-op there (no event).
+pub async fn set_group(herdr: &str, pane: &str, group: Option<&str>) -> anyhow::Result<()> {
+    let mut args =
+        vec!["pane".to_string(), "report-metadata".into(), pane.into(), "--source".into(), "fleetlayer".into()];
+    match group {
+        Some(g) => args.extend(["--token".into(), format!("{GROUP_TOKEN}={g}")]),
+        None => args.extend(["--clear-token".into(), GROUP_TOKEN.into()]),
+    }
+    let out = tokio::process::Command::new(herdr)
+        .args(&args)
+        .output()
+        .await
+        .map_err(|e| anyhow::anyhow!(spawn_error(herdr, &e)))?;
+    if !out.status.success() {
+        anyhow::bail!("herdr {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
 /// herdr's tabs.
 pub async fn tabs(herdr: &str) -> anyhow::Result<TabList> {
     run_json(herdr, &["tab", "list"]).await
@@ -119,6 +154,8 @@ pub struct Session {
     pub cwd: Option<String>,
     pub status: Status,
     pub status_changed_at: Timestamp,
+    /// The group (project heading) its pane shows under: the `group` token, set by Fleetlayer or from herdr's menu.
+    pub group: Option<String>,
 }
 
 /// Why herdr couldn't be run, as a sentence: a missing program says how to point the plugin at it.
@@ -276,6 +313,13 @@ pub fn join(agents: AgentList, tabs: TabList) -> Vec<Session> {
                     .state_changed_at_unix_ms
                     .and_then(|ms| Timestamp::from_millisecond(ms).ok())
                     .unwrap_or_else(Timestamp::now),
+                group: a
+                    .tokens
+                    .get(GROUP_TOKEN)
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+                    .map(str::to_string),
             })
         })
         .collect();
@@ -367,6 +411,8 @@ pub enum Event {
         cwd: Option<String>,
         /// The pane's agent status, when the event carries it (stock herdr reports status changes this way).
         status: Option<Status>,
+        /// The pane's group, when the event carries its tokens: `Some(None)` for none.
+        group: Option<Option<String>>,
     },
     /// Something `agent list` shows differently now.
     Changed,
@@ -435,6 +481,13 @@ pub fn parse_event(line: &str) -> Event {
                     tab: str_field(&pane, "tab_label"),
                     cwd: str_field(&pane, "cwd"),
                     status: pane.get("agent_status").and_then(Value::as_str).map(|s| parse_status(Some(s))),
+                    group: pane.get("tokens").filter(|t| t.is_object()).map(|t| {
+                        t.get(GROUP_TOKEN)
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|g| !g.is_empty())
+                            .map(str::to_string)
+                    }),
                 },
                 None => Event::Changed,
             }
@@ -1159,8 +1212,14 @@ mod tests {
                 tab: Some("qd probe".into()),
                 cwd: Some("/Users/x/code/q".into()),
                 status: Some(Status::Idle),
+                group: None,
             }
         );
+        // A pane's tokens carry its group; tokens without one mean none.
+        let grouped = r#"{"event":"pane.updated","data":{"pane":{"pane_id":"w1:p3","tokens":{"group":" VisualCI "}}}}"#;
+        assert!(matches!(parse_event(grouped), Event::Updated { group: Some(Some(g)), .. } if g == "VisualCI"));
+        let none = r#"{"event":"pane.updated","data":{"pane":{"pane_id":"w1:p3","tokens":{}}}}"#;
+        assert!(matches!(parse_event(none), Event::Updated { group: Some(None), .. }));
         // An agent with no session ID yet ends as its pane's unnamed session.
         let unnamed =
             r#"{"data":{"agents":[{"agent":"opencode","pane_id":"w5:p7H"}],"tab_id":"w5:t9"},"event":"tab_closed"}"#;

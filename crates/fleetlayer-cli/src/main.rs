@@ -461,6 +461,19 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Put a session under a project in grouped lists (the dashboard, herdr's headings), whatever its folder says:
+    /// `fleetlayer session project review VisualCI`. `--clear` puts it back under its folder's project. A session on
+    /// this node only, on a node with `projects:` in its node.yaml; a project picked later in the session manager wins.
+    Project {
+        /// A tab on this node, or a session ID.
+        to: String,
+        /// The project's name, as the node's `projects:` writes it (or any other heading).
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        project: Option<String>,
+        /// Back to the project its folder puts it in.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Carry a session paused for usage on now, with what was held for it: it stays running until usage next drops
     /// below its tier's threshold.
     Unpause {
@@ -3083,6 +3096,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let v: Value = peer.request_within("node/session_tier", &req, std::time::Duration::from_secs(60)).await?;
             print_tiered(&v, cli.json);
         }
+        Command::Session { command: SessionCommand::Project { to, project, clear } } => {
+            let req = json!({"to": to, "project": if clear { None } else { project }});
+            let v: Value =
+                peer.request_within("node/session_project", &req, std::time::Duration::from_secs(30)).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                println!(
+                    "{} is under {} now.",
+                    to,
+                    v["project"].as_str().unwrap_or(fleetlayer_protocol::ext::OTHER_PROJECT)
+                );
+            }
+        }
         Command::Session { command: SessionCommand::Unpause { to, why } } => {
             let req = json!({"to": to, "unpause": true, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_tier", &req, std::time::Duration::from_secs(60)).await?;
@@ -3137,7 +3164,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Session { command } => {
             let req = match command {
-                SessionCommand::Tier { .. } | SessionCommand::Unpause { .. } => unreachable!("handled above"),
+                SessionCommand::Tier { .. } | SessionCommand::Unpause { .. } | SessionCommand::Project { .. } => {
+                    unreachable!("handled above")
+                }
                 SessionCommand::Answer { .. }
                 | SessionCommand::Close { .. }
                 | SessionCommand::Interrupt { .. }

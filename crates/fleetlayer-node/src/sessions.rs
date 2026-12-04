@@ -121,6 +121,8 @@ pub struct Registry {
     /// Per session manager, the sessions its last list showed more than once (one agent session resumed in two
     /// panes): each one's ID and the addresses it showed at. Reported as a problem until they're down to one.
     duplicates: std::sync::Mutex<BTreeMap<String, Vec<Duplicate>>>,
+    /// The node's projects, for each session's `meta.project` (`crate::projects`).
+    projects: std::sync::RwLock<std::sync::Arc<crate::projects::Projects>>,
 }
 
 /// A session a manager listed more than once: its ID and each address it showed at.
@@ -160,6 +162,7 @@ impl Default for Registry {
             done_prompts: Default::default(),
             answered: Default::default(),
             duplicates: Default::default(),
+            projects: Default::default(),
         }
     }
 }
@@ -362,6 +365,40 @@ impl Registry {
         out
     }
 
+    /// The node's projects (`projects:`), which every session's `meta.project` is worked out from.
+    pub fn set_projects(&self, p: crate::projects::Projects) {
+        *self.projects.write().expect("projects") = std::sync::Arc::new(p);
+        self.emit(Change::Reset);
+    }
+
+    pub fn projects(&self) -> std::sync::Arc<crate::projects::Projects> {
+        self.projects.read().expect("projects").clone()
+    }
+
+    /// Whether session manager `plugin` shows sessions under project headings (its role says `groups`).
+    pub fn manager_groups(&self, plugin: &str) -> bool {
+        self.caps
+            .lock()
+            .expect("caps")
+            .roles
+            .get(plugin)
+            .and_then(|r| r.session_manager.as_ref())
+            .is_some_and(|m| m.groups)
+    }
+
+    /// Put a session under `project` (`None`: back to its folder's), as the person chose with `fleetlayer session
+    /// project`. It replaces a choice made in its session manager, which hears the new one (`crate::projects::push`).
+    pub async fn choose_project(&self, session_id: &str, project: Option<&str>) -> std::io::Result<bool> {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return Ok(false) };
+        self.projects().choose(session_id, project)?;
+        s.meta.chosen_project = None;
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+        Ok(true)
+    }
+
     pub fn set_roles(&self, plugin: &str, roles: ext::Roles) {
         let old = self.caps.lock().expect("caps").roles.insert(plugin.to_string(), roles.clone());
         if old.is_some_and(|old| old != roles) {
@@ -382,7 +419,15 @@ impl Registry {
         }
         let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
         s.meta.capabilities = Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands, c.mcp));
+        // A project the person picked in the manager counts only from a manager that shows groups.
+        let in_manager = s.meta.chosen_project.clone().flatten().filter(|_| manager.is_some_and(|m| m.groups));
         drop(c);
+        let projects = self.projects();
+        // A pick in the manager becomes the person's latest choice, which a folder rule never overrides.
+        if let Some(p) = in_manager.as_deref() {
+            projects.picked(&s.session_id, p);
+        }
+        s.meta.project = projects.of(&s.session_id, s.cwd.as_deref());
         if let Some(Some(p)) = s.meta.prompt.as_mut()
             && let Some(t) = p.tool.as_mut()
         {
@@ -1252,6 +1297,47 @@ mod tests {
         )
         .await;
         assert!(!r.get("s1").await.unwrap().capabilities().commands);
+    }
+
+    #[tokio::test]
+    async fn a_session_s_project_comes_from_its_folder_then_the_person_s_latest_choice() {
+        crate::test_watchdog::watch();
+        let r = Registry::default();
+        let cfg = vec![
+            crate::projects::ProjectConfig { name: "VisualCI".into(), folders: vec!["/code/visualci*".into()] },
+            crate::projects::ProjectConfig { name: "DocSpring".into(), folders: vec!["/code/docspring".into()] },
+        ];
+        r.set_projects(crate::projects::Projects::new(&cfg, std::path::Path::new("/home/sam"), None));
+        let groups = |on| ext::Roles {
+            session_manager: Some(ext::SessionManagerRole { groups: on, ..Default::default() }),
+            ..Default::default()
+        };
+        r.set_roles("herdr", groups(true));
+        let at = |cwd: &str, extra| {
+            let mut i = info("s1", "t", extra);
+            i.cwd = Some(cwd.into());
+            i
+        };
+        r.replace("herdr", Role::Manager, vec![at("/code/visualci-site", json!({}))]).await;
+        assert_eq!(r.get("s1").await.unwrap().meta.project.as_deref(), Some("VisualCI"));
+        r.replace("herdr", Role::Manager, vec![at("/tmp", json!({}))]).await;
+        assert_eq!(r.get("s1").await.unwrap().meta.project.as_deref(), Some("Other"));
+        // Picked in herdr: kept as the person's choice, even once herdr shows what the node sent back.
+        r.replace("herdr", Role::Manager, vec![at("/code/visualci", json!({"chosenProject": "DocSpring"}))]).await;
+        assert_eq!(r.get("s1").await.unwrap().meta.project.as_deref(), Some("DocSpring"));
+        r.replace("herdr", Role::Manager, vec![at("/code/visualci", json!({}))]).await;
+        assert_eq!(r.get("s1").await.unwrap().meta.project.as_deref(), Some("DocSpring"));
+        // `fleetlayer session project` is a later choice, and --clear goes back to the folder.
+        assert!(r.choose_project("s1", Some("Launch")).await.unwrap());
+        assert_eq!(r.get("s1").await.unwrap().meta.project.as_deref(), Some("Launch"));
+        assert!(r.choose_project("s1", None).await.unwrap());
+        assert_eq!(r.get("s1").await.unwrap().meta.project.as_deref(), Some("VisualCI"));
+        // A manager that can't show groups doesn't pick: whatever it says is ignored.
+        r.set_roles("tmux", groups(false));
+        let mut t = info("s2", "t", json!({"chosenProject": "DocSpring"}));
+        t.cwd = Some("/code/visualci".into());
+        r.replace("tmux", Role::Manager, vec![t]).await;
+        assert_eq!(r.get("s2").await.unwrap().meta.project.as_deref(), Some("VisualCI"));
     }
 
     #[tokio::test]
