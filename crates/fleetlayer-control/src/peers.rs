@@ -45,16 +45,16 @@ const STEP: Duration = Duration::from_secs(30);
 /// The join protocol's version.
 const PROTOCOL: u32 = 1;
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
 
-fn b64(bytes: &[u8]) -> String {
+pub(crate) fn b64(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn unb64_32(s: &str, what: &str) -> Result<[u8; 32], String> {
+pub(crate) fn unb64_32(s: &str, what: &str) -> Result<[u8; 32], String> {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(s)
@@ -71,7 +71,7 @@ pub fn valid_name(name: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(format!("{name:?}: a peer's name is lower-case letters, digits and hyphens")) }
 }
 
-async fn log(db: &Db, tenant: &str, by: &str, decision: &str, verb: &str, target: &str, reason: &str) {
+pub(crate) async fn log(db: &Db, tenant: &str, by: &str, decision: &str, verb: &str, target: &str, reason: &str) {
     let r = sqlx::query(
         "INSERT INTO audit_outbox (tenant, at, decision, subject, verb, target, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -129,7 +129,7 @@ pub async fn invite(
 
 /// A name is taken by a peer not removed, or by one of the tenant's nodes: `<tab>@<node>@<peer>` must never be
 /// mistaken for a local `<tab>@<node>` (a tab's name may hold `@`).
-async fn name_taken(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
+pub(crate) async fn name_taken(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
     let n: i64 = sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) FROM peers WHERE tenant = ?1 AND name = ?2 AND state != 'removed')
               + (SELECT COUNT(*) FROM nodes WHERE tenant = ?1 AND name = ?2)",
@@ -164,6 +164,10 @@ pub struct PeerRow {
     pub plane: String,
     pub state: String,
     pub role: String,
+    /// `peer` (joined with codes), `guest` (came in by a door), `joined` (this plane joined it by its door).
+    pub trust: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,6 +190,7 @@ pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
         log(db, &tenant, "fleetlayer", "changed", "peer.expired", &format!("peer:{name}"), "its codes weren't typed")
             .await;
     }
+    crate::guests::expire(db, at).await?;
     crate::peer_msgs::reconcile(db).await;
     Ok(())
 }
@@ -193,7 +198,7 @@ pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
 pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRow>> {
     expire(db, now()).await?;
     let rows = sqlx::query(
-        "SELECT name, plane_id, state, role, '', expires_at, confirmed_by, suspended_reason FROM peers
+        "SELECT name, plane_id, state, role, trust, expires_at, confirmed_by, suspended_reason, door FROM peers
          WHERE tenant = ? AND (? OR state != 'removed') ORDER BY name, id",
     )
     .bind(tenant)
@@ -205,12 +210,16 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRo
         .map(|r| {
             let state: String = r.get(2);
             let role: String = r.get(3);
+            let trust: String = r.get(4);
+            let expires = state == "pending" || matches!(trust.as_str(), "guest" | "joined");
             PeerRow {
                 name: r.get(0),
                 plane: r.get(1),
-                expires: if state == "pending" { r.get(5) } else { None },
+                expires: if expires { r.get(5) } else { None },
                 state,
                 role,
+                trust,
+                door: r.get(8),
                 confirmed_by: r.get(6),
                 suspended: r.get(7),
             }
@@ -351,7 +360,7 @@ async fn keep_pending(
     Ok(())
 }
 
-async fn already_peer(db: &Db, plane_id: &str) -> Result<bool, String> {
+pub(crate) async fn already_peer(db: &Db, plane_id: &str) -> Result<bool, String> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peers WHERE plane_id = ? AND state != 'removed'")
         .bind(plane_id)
         .fetch_one(db)
@@ -410,9 +419,11 @@ fn answer(id: u64, r: Result<Value, String>) -> String {
     .to_string()
 }
 
+/// The next text frame within one step's deadline: pings and other frames don't extend it.
 async fn next_text(socket: &mut WebSocket) -> Result<String, String> {
+    let deadline = tokio::time::Instant::now() + STEP;
     loop {
-        match tokio::time::timeout(STEP, socket.recv()).await {
+        match tokio::time::timeout_at(deadline, socket.recv()).await {
             Err(_) => return Err("the other side took too long".into()),
             Ok(None) => return Err("the other side closed the connection".into()),
             Ok(Some(Err(e))) => return Err(e.to_string()),
@@ -739,12 +750,12 @@ async fn joiner(
                 }
                 continue;
             };
-            let v: Value = serde_json::from_str(&t).map_err(|e| format!("not an answer: {e}"))?;
+            let v: Value = serde_json::from_str(&t).map_err(|_| "the other plane's answer isn't JSON".to_string())?;
             if v["id"] != id {
                 return Err("an answer to another request".into());
             }
             if let Some(m) = v["error"]["message"].as_str() {
-                return Err(format!("the other plane refused: {m}"));
+                return Err(format!("the other plane refused: {}", crate::guests::clean(m, 200)));
             }
             return Ok(v["result"].clone());
         }
@@ -757,7 +768,7 @@ async fn joiner(
     let a =
         call(&mut ws, 1, "peer/join_commit", json!({"protocol": PROTOCOL, "secret": b64(secret), "commit": commit}))
             .await?;
-    let a: CommitAnswer = serde_json::from_value(a).map_err(|e| format!("the other plane's answer: {e}"))?;
+    let a: CommitAnswer = serde_json::from_value(a).map_err(|_| "the other plane's answer isn't one".to_string())?;
     let at = now();
     let theirs = plane::check_card(&a.card, at)?;
     if theirs.id != inv.plane {
@@ -780,14 +791,14 @@ async fn joiner(
     )
     .await?;
     let _ = ws.close(None).await;
-    let b: RevealAnswer = serde_json::from_value(b).map_err(|e| format!("the other plane's answer: {e}"))?;
+    let b: RevealAnswer = serde_json::from_value(b).map_err(|_| "the other plane's answer isn't one".to_string())?;
     join::check_join_proof(&theirs, &b.proof, &own_card.id, Role::Inviter, &t, at)?;
     keep_pending(&app.db, tenant, name, Role::Joiner, &a.card, &theirs, &t, Some(&inv.address), by).await?;
     Ok(())
 }
 
 /// An address is private when it's loopback, on a private or link-local network, unique-local, or unspecified.
-fn private(ip: std::net::IpAddr) -> bool {
+pub(crate) fn private(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v) => {
             let o = v.octets();
@@ -900,17 +911,23 @@ pub async fn cli_join(
     name: &str,
     by: &str,
 ) -> anyhow::Result<Value> {
+    let _ = by;
+    cli_post(settings, "/v1/peers/join", json!({"invite": invite, "name": name, "tenant": tenant})).await
+}
+
+/// POST `body` to the running server's `path` (on its `listen` address, with the admin token): for what only it can
+/// do, since only it reaches the plane's signer.
+pub async fn cli_post(settings: &crate::settings::Settings, path: &str, body: Value) -> anyhow::Result<Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let addr = settings.listen.unwrap_or_else(|| "127.0.0.1:7600".parse().expect("an address"));
     let token_file = settings
         .admin_token_file
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("peer join asks the running server: set admin_token_file in control.yaml"))?;
+        .ok_or_else(|| anyhow::anyhow!("this asks the running server: set admin_token_file in control.yaml"))?;
     let token = std::fs::read_to_string(token_file)?.trim().to_string();
-    let _ = by;
-    let body = json!({"invite": invite, "name": name, "tenant": tenant}).to_string();
+    let body = body.to_string();
     let req = format!(
-        "POST /v1/peers/join HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
@@ -919,13 +936,15 @@ pub async fn cli_join(
         .map_err(|e| anyhow::anyhow!("the control plane isn't answering on {addr}: {e}"))?;
     s.write_all(req.as_bytes()).await?;
     let mut out = Vec::new();
-    tokio::time::timeout(Duration::from_secs(90), s.read_to_end(&mut out)).await??;
+    // A guest join may wait four minutes on a door's waiting list.
+    tokio::time::timeout(Duration::from_secs(300), s.read_to_end(&mut out)).await??;
     let text = String::from_utf8_lossy(&out);
     let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let ok = head.starts_with("HTTP/1.1 200");
     let rest =
         if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { unchunk(rest) } else { rest.to_string() };
-    anyhow::ensure!(ok, "{}", rest.trim());
+    // The server's words may carry another plane's: printed only cleaned, control characters escaped.
+    anyhow::ensure!(ok, "{}", crate::guests::clean(rest.trim(), 2000));
     Ok(serde_json::from_str(&rest)?)
 }
 
@@ -998,6 +1017,13 @@ pub async fn run(app: Arc<App>) {
         if let Err(e) = expire(&app.db, now()).await {
             tracing::warn!("expiring pending peers: {e}");
         }
+        // Silent guests are declined; removed guests and joined peers are forgotten on the signer.
+        if let Err(e) = crate::guests::decline_silent(&app.db, now()).await {
+            tracing::warn!("declining silent guests: {e}");
+        }
+        if crate::plane::has_signer() {
+            crate::guests::forget_removed(&app.db, &crate::plane::Signer(app.clone())).await;
+        }
         // Pending peers the signer has confirmed become active (a look at its list every ten seconds while any
         // peer is pending).
         let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM peers WHERE state = 'pending'")
@@ -1039,13 +1065,13 @@ pub async fn run(app: Arc<App>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use fleetlayer_plane::Key;
     use fleetlayer_plane::link as pl;
 
     /// A plane's keys held in the test, standing in for its signer.
-    struct TestKeys {
+    pub(crate) struct TestKeys {
         g: Key,
         r: Key,
         /// What its signer's list would hold: (plane, role, transcript) for each join proof it signed.
@@ -1054,16 +1080,21 @@ mod tests {
         steps: std::sync::Mutex<join::Joins>,
         /// Refuse link proofs, as a signer does for a plane nobody confirmed on it.
         refuse_links: std::sync::atomic::AtomicBool,
+        /// Guest joins between their steps, and the guests and planes joined as one it recorded.
+        guest_steps: std::sync::Mutex<plane::guest::Guests>,
+        pub(crate) guests: std::sync::Mutex<Vec<(String, Role)>>,
     }
 
     impl TestKeys {
-        fn new() -> Arc<TestKeys> {
+        pub(crate) fn new() -> Arc<TestKeys> {
             Arc::new(TestKeys {
                 g: Key::generate().unwrap(),
                 r: Key::generate().unwrap(),
                 joins: Default::default(),
                 steps: Default::default(),
                 refuse_links: Default::default(),
+                guest_steps: Default::default(),
+                guests: Default::default(),
             })
         }
 
@@ -1085,7 +1116,7 @@ mod tests {
             join::code(of, inviter, joiner, t)
         }
 
-        fn id(&self) -> String {
+        pub(crate) fn id(&self) -> String {
             plane::plane_id(&self.g.public(), &self.r.public())
         }
     }
@@ -1123,6 +1154,20 @@ mod tests {
             Ok(self.confirmed(""))
         }
 
+        async fn guest(&self, step: plane::guest::Step) -> Result<Value, String> {
+            let (own, _) = self.card(now())?;
+            let done = self.guest_steps.lock().unwrap().step(&self.id(), &own, &self.g, step, now())?;
+            if let Some((peer, role, _)) = done.record {
+                self.guests.lock().unwrap().push((peer, role));
+            }
+            Ok(done.answer)
+        }
+
+        async fn forget_guest(&self, peer: &str, _keep_out: bool) -> Result<(), String> {
+            self.guests.lock().unwrap().retain(|(p, _)| p != peer);
+            Ok(())
+        }
+
         async fn link_proof(&self, peer: &str, role: pl::Role, transcript: &[u8; 32]) -> Result<Signed, String> {
             if self.refuse_links.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(format!("{peer} isn't a plane confirmed on this signer"));
@@ -1131,7 +1176,7 @@ mod tests {
         }
     }
 
-    async fn app() -> Arc<App> {
+    pub(crate) async fn app() -> Arc<App> {
         Arc::new(App {
             db: crate::db::open_memory().await.unwrap(),
             links: Default::default(),

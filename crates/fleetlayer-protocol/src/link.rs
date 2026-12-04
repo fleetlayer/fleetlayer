@@ -1467,6 +1467,10 @@ pub struct Tools {
     /// The harnesses its plugins can start sessions with (`session start --harness <name>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<HarnessInfo>,
+    /// A hash of its machine and Unix user (`fleetlayer-host-user/1`), so the control plane can tell two nodes running
+    /// as the same user on one machine (a plane signer beside agents) without learning either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_user: Option<String>,
 }
 
 /// A harness a node can start sessions with.

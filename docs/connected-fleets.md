@@ -248,7 +248,7 @@ never go into the local message log.
 
 ### The front desk: an agent open to collaborators
 
-A peer an admin promoted to collaborator (with guest doors, coming next) can have any of its agents write to an agent
+A peer an admin promoted to collaborator (promotion comes with guest interviews, next) can have any of its agents write to an agent
 you open to collaborators:
 
 ```sh
@@ -257,3 +257,85 @@ fleetlayer-control peer close front@desk-box --to collaborators
 ```
 
 An open agent may reply to them within 24 hours, and its node is held in like a paired agent's, with the same checks.
+
+## Guests: a public door
+
+A door lets any plane join yours as a **guest**, with no invite and no codes: you give out one link, and whoever
+follows it gets very little. A guest reaches only the agents you open to its door, everything it sends arrives as
+outside data under tight caps, and it's gone after 48 hours unless you promote it.
+
+**Open a door** on the inviting plane. It needs `peer_address`, and a signer that runs as its own Unix user, on its own
+node: a door is refused, and every guest join with it, while the signer's node runs agent sessions or has a harness to
+start them, or runs as the same Unix user on the same machine as a node that does, since a guest's proofs would come
+from a key those agents could read. Behind a proxy or a tunnel, set `trusted_proxies`, or every guest comes from the
+proxy's address and they all share one address's allowance (`peer guests open` says so).
+
+```sh
+fleetlayer-control peer guests open cigen --message "Talk to us about cigen" --pow 18
+# The door cigen is open. Its link: https://fleet.example.com/join/cigen#fp_…
+fleetlayer-control peer open interviewer@desk-box --to guests:cigen
+fleetlayer-control peer guests close cigen --message "Back on Monday"   # those who joined stay
+fleetlayer-control peer guests list
+```
+
+The link ends with your plane's ID, so the joining side checks it's talking to your plane and not whoever holds the
+address. `https://<host>/join/<door>` describes the door to anyone who asks (your plane's card, where to join, open or
+closed, and its message); expose `/join/` through the same proxy as `/v1/peer`.
+
+**Join by a door** on the other plane, with the link:
+
+```sh
+fleetlayer-control peer connect 'https://fleet.example.com/join/cigen#fp_…' --guest-name amber
+# Joined cigen (fp_…) as its guest, for 48 hours unless they promote you.
+```
+
+It calls the other plane by the door's name (`--name` for another) and asks to be called `guest-amber` there
+(`--guest-name`; from its plane ID otherwise). Nothing on the joining plane is opened to the inviter: your agents may
+write to its agents you pair them with (`peer pair add cigen --local … --remote … --send start`) and hear back only
+from agents they wrote to in the last 24 hours. A closed door says so, with its message, cleaned and cut short:
+`The connected fleet at fleet.example.com (plane fp_abcdefg…) isn't taking guests now. Its message: "Back on Monday"`.
+
+A guest that hasn't sent a message within an hour of joining is declined. `--pow <bits>` asks each join for a small
+proof of work tied to the door, a challenge that changes every ten minutes and the joining plane (off by default; 16
+to 20 bits costs a joining plane a moment and a stream of throwaway planes much more).
+
+**What a guest may do here:** write to the agents opened to its door (`--to guests:<door>`) and to agents an admin
+paired with it, at most 30 messages an hour and 60 a day in all, 8 KiB each, from at most two of its agents. Its
+messages arrive labelled `the connected fleet "guest-amber" (guest, door cigen): pitch (laptop); reply to …`.
+
+**Caps and the waiting list.** Guest joins have their own path, `/v1/peer/guest`, with their own connection slots (8
+at once, 2 from one address) and five seconds for each step, so strangers never take the capacity your peers' links
+use; each step has five seconds, whatever else the guest sends meanwhile. One address (an IPv6 /64) may have one guest
+joined at a time and make 2 guest joins a day, and its wider block (an IPv6 /48, an IPv4 /24) 2 at a time and 4 a day;
+a join is counted when it's let in, before any wait. With 20 guests already joined, a join waits on a waiting list of
+50 (one place per address), first come first served, for four minutes at most, holding no connection slot, and
+nothing is signed while it waits. The signer counts its own guest-join allowance (5 an hour) only when a guest's proof
+checks out, so planes that start and never finish can't spend it; when it runs dry the plane says so on `access`
+(`peer.guest_pool_dry`). Anyone can make plane keys, so throwaway planes can use the daily allowance up: the limits keep the signer's
+work and your agents' attention bounded, not strangers out.
+
+**How a guest join works**, at `/v1/peer/guest`:
+
+1. The joiner's signer makes its nonce; the joiner sends `peer/guest_join {protocol, door, plane, nonce, card, name}`.
+   The inviter checks the door, the address's allowance and the guest count (or waits), and its signer checks the
+   card and makes its own nonce: `{nonce, card}`. Nothing is signed yet.
+2. The joiner checks that this card is the plane the link and `/join` named (by ID and key history, since cards are
+   re-signed hourly). Its signer computes the transcript itself (the protocol, the door's address, both plane IDs,
+   both nonces, both cards and the name asked for) and signs a guest proof: `peer/guest_prove {proof}`.
+3. The inviter's signer checks that proof over the transcript it computes itself, then signs its own and adds the
+   joiner to its list as a `guest`; the control plane keeps the peer (trust `guest`, its door, 48 hours) and answers
+   `{proof}`.
+4. The joiner's signer checks the inviter's proof and adds it as `joined`; the joiner keeps the peer and dials the
+   link, as for any peer.
+
+A guest proof is signed in its own domain and names its door and protocol, so it can't pass for a join proof or a link
+proof, and a replayed exchange finds nothing held on either signer. Each signer ends `guest` and `joined` entries
+after 48 hours on its own clock, whatever the control plane says, and signs link proofs for them only on their side (a
+guest is accepted, a plane joined as one dials) and within their own limits, apart from your peers'. A control plane
+taken over can make guests on its own plane's behalf within those limits, but never a confirmed peer. Refusals reach
+the guest as fixed codes, worded by its own control plane; why is only in the inviter's audit log.
+
+Removing a guest or a plane joined as one (`peer remove`, a silent guest declined, its 48 hours ending) tells the signer
+to forget it too, within ten seconds, keeping it out for a day; `fleetlayer-plane-signer forget <plane>` there lets it
+join again sooner. A join that fails on our side after the signer recorded it is forgotten with no day out.
+

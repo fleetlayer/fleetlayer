@@ -116,7 +116,7 @@ fn is_loopback_ws(a: &str) -> bool {
     host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
-fn h(domain: &str, parts: &[&[u8]]) -> [u8; 32] {
+pub(crate) fn h(domain: &str, parts: &[&[u8]]) -> [u8; 32] {
     let mut d = Sha256::new();
     d.update(domain.as_bytes());
     d.update([0u8]);
@@ -133,7 +133,7 @@ pub fn invite_id(secret: &[u8; 32]) -> String {
     b64(&h(DOMAIN_INVITE_ID, &[secret]))
 }
 
-fn card_bytes(card: &Signed) -> Vec<u8> {
+pub(crate) fn card_bytes(card: &Signed) -> Vec<u8> {
     canonical(&serde_json::to_value(card).unwrap_or_default()).into_bytes()
 }
 
@@ -176,11 +176,11 @@ pub fn transcript_from_hash(
     )
 }
 
-fn b32(s: &str, what: &str) -> Result<[u8; 32], String> {
+pub(crate) fn b32(s: &str, what: &str) -> Result<[u8; 32], String> {
     unb64(s)?.try_into().map_err(|_| format!("{what} is 32 bytes"))
 }
 
-fn random32() -> Result<[u8; 32], String> {
+pub(crate) fn random32() -> Result<[u8; 32], String> {
     let mut b = [0u8; 32];
     getrandom::fill(&mut b).map_err(|e| format!("no randomness: {e}"))?;
     Ok(b)
@@ -420,6 +420,24 @@ pub fn check_join_proof(
         return Err("the join proof is for another join".into());
     }
     Ok(())
+}
+
+/// A plane's first card from its genesis and recovery keys, for tests.
+#[cfg(test)]
+pub(crate) fn tests_card(g: &crate::Key, r: &crate::Key, now: i64) -> Signed {
+    let rh = crate::recovery_hash_b64(&r.public());
+    let rh_raw = unb64(&rh).unwrap();
+    let c = Card {
+        v: 1,
+        id: crate::plane_id(&g.public(), &r.public()),
+        genesis: crate::public_b64(&g.public()),
+        recovery_hash: rh,
+        history: vec![],
+        keys: crate::replay(&g.public(), &rh_raw, &[], now).unwrap(),
+        issued: now,
+        expires: now + crate::CARD_LIFE_SECS,
+    };
+    g.sign(crate::DOMAIN_CARD, &serde_json::to_value(c).unwrap())
 }
 
 #[cfg(test)]

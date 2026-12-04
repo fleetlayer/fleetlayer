@@ -109,7 +109,8 @@ pub trait PlaneKeys: Send + Sync {
     fn card(&self, now: i64) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String>;
     /// One step of a join, run by the signer (which makes its own nonces): its answer.
     async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String>;
-    /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending` or `confirmed`.
+    /// The signer's own list of joined planes: `(plane, state, transcript)`, state `pending`, `confirmed`, `guest`,
+    /// `joined` or `ended`.
     async fn signer_peers(&self) -> Result<Vec<(String, String, String)>, String>;
     /// A link proof for `peer` over `transcript`, as `role`: the signer gives one only for a plane confirmed on it, and
     /// only so many an hour.
@@ -119,10 +120,38 @@ pub trait PlaneKeys: Send + Sync {
         role: fleetlayer_plane::link::Role,
         transcript: &[u8; 32],
     ) -> Result<fleetlayer_plane::Signed, String>;
+    /// One step of a guest join (`fleetlayer_plane::guest`), run by the signer: its answer.
+    async fn guest(&self, step: fleetlayer_plane::guest::Step) -> Result<Value, String> {
+        let _ = step;
+        Err("this plane's signer takes no guest joins".into())
+    }
+    /// Ask the signer to forget a guest, or a plane joined as one (never a confirmed plane): with `keep_out`, its
+    /// tombstone keeps the plane out a day; without, an entry made in the last five minutes just goes (our own failure).
+    async fn forget_guest(&self, peer: &str, keep_out: bool) -> Result<(), String> {
+        let _ = (peer, keep_out);
+        Err("this plane's signer takes no guest joins".into())
+    }
 }
 
 /// The plane's keys through its signer.
 pub struct Signer(pub Arc<App>);
+
+impl Signer {
+    /// A join step, coded or guest (the signer tells them apart by the step's tag).
+    async fn join_step(&self, step: Value) -> Result<Value, String> {
+        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
+        let link = self
+            .0
+            .links
+            .peer(crate::db::DEFAULT_TENANT, node)
+            .await
+            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+        let req = l::PlaneJoin { plugin: plugin.clone(), step };
+        link.request_within(l::method::PLANE_JOIN, &req, Duration::from_secs(15))
+            .await
+            .map_err(|e| format!("the plane signer on {node}: {}", e.message))
+    }
+}
 
 #[async_trait::async_trait]
 impl PlaneKeys for Signer {
@@ -136,17 +165,17 @@ impl PlaneKeys for Signer {
     }
 
     async fn join(&self, step: fleetlayer_plane::join::Step) -> Result<Value, String> {
-        let (node, plugin, _) = signer().ok_or("this plane has no plane signer set up")?;
-        let link = self
-            .0
-            .links
-            .peer(crate::db::DEFAULT_TENANT, node)
+        self.join_step(serde_json::to_value(step).map_err(|e| e.to_string())?).await
+    }
+
+    async fn guest(&self, step: fleetlayer_plane::guest::Step) -> Result<Value, String> {
+        self.join_step(serde_json::to_value(step).map_err(|e| e.to_string())?).await
+    }
+
+    async fn forget_guest(&self, peer: &str, keep_out: bool) -> Result<(), String> {
+        self.join_step(serde_json::json!({"step": "guest_forget", "peer": peer, "keep_out": keep_out}))
             .await
-            .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
-        let req = l::PlaneJoin { plugin: plugin.clone(), step: serde_json::to_value(step).map_err(|e| e.to_string())? };
-        link.request_within(l::method::PLANE_JOIN, &req, Duration::from_secs(15))
-            .await
-            .map_err(|e| format!("the plane signer on {node}: {}", e.message))
+            .map(|_| ())
     }
 
     async fn link_proof(

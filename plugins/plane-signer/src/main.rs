@@ -38,6 +38,17 @@ const ANSWERS_PER_HOUR: usize = 2;
 /// The most link proofs signed in an hour, for one peer and in all.
 const LINKS_PER_PEER_HOUR: usize = 12;
 const LINKS_PER_HOUR: usize = 60;
+/// Guest joins this signer finishes (as the inviter) or begins (as the joiner) in an hour, apart from coded joins.
+/// Counted when the guest's proof checks out, so planes that answer and never prove can't spend it.
+const GUEST_JOINS_PER_HOUR: usize = 5;
+/// Guest joins this signer answers in an hour (each holds a nonce until it's finished or five minutes pass).
+const GUEST_ANSWERS_PER_HOUR: usize = 60;
+/// Link proofs for guests and planes joined as a guest: in all (enough for every guest's own allowance, so one
+/// flapping guest can't starve the rest), and for one plane, an hour.
+const GUEST_LINKS_PER_HOUR: usize = 100;
+const GUEST_LINKS_PER_PEER_HOUR: usize = 4;
+/// How long a guest, or a plane joined as one, lasts on this signer's own clock unless promoted.
+const GUEST_SECS: i64 = 48 * 3600;
 /// How long a joined plane waits for its code to be typed here.
 const PENDING_SECS: i64 = 3600;
 
@@ -330,6 +341,11 @@ struct Peers {
 enum PeerState {
     Pending,
     Confirmed,
+    /// A plane that joined this one through a public door, with no codes (sc-9183): links accepted only, its own link
+    /// limits, gone after 48 hours unless promoted.
+    Guest,
+    /// A plane this one joined through its public door, as a guest: links dialled only, gone after 48 hours.
+    Joined,
     /// A join that ended (a wrong code, or nobody confirmed it within the hour): kept for a day, or until `forget`, so
     /// the plane can't be joined again at once.
     Ended,
@@ -369,6 +385,11 @@ fn load_peers(dir: &Path, at: i64) -> anyhow::Result<Peers> {
         if e.state == PeerState::Pending && at - e.joined_at >= PENDING_SECS {
             e.state = PeerState::Ended;
             e.ended_at = Some(e.joined_at + PENDING_SECS);
+        }
+        // A guest's 48 hours, on this signer's clock whatever the control plane says; the tombstone keeps it out a day.
+        if matches!(e.state, PeerState::Guest | PeerState::Joined) && at - e.joined_at >= GUEST_SECS {
+            e.state = PeerState::Ended;
+            e.ended_at = Some(e.joined_at + GUEST_SECS);
         }
     }
     p.peers.retain(|_, e| e.state != PeerState::Ended || e.ended_at.is_some_and(|t| at - t < ENDED_SECS));
@@ -415,6 +436,7 @@ fn may_join(dir: &Path, us: &str, peer: &str, at: i64) -> anyhow::Result<()> {
         let what = match e.state {
             PeerState::Confirmed => "joined and confirmed already",
             PeerState::Pending => "in a pending join already",
+            PeerState::Guest | PeerState::Joined => "joined as a guest already",
             PeerState::Ended => "in a join that ended in the last day",
         };
         anyhow::bail!("{peer} is {what}: `fleetlayer-plane-signer forget {peer}` first");
@@ -432,6 +454,19 @@ fn record_pending(
     t: &[u8; 32],
     at: i64,
 ) -> anyhow::Result<()> {
+    record(dir, us, peer, role, t, PeerState::Pending, at)
+}
+
+/// Record a plane on the list in `state`: refused if it's on the list already or another entry holds the transcript.
+fn record(
+    dir: &Path,
+    us: &str,
+    peer: &str,
+    role: plane::join::Role,
+    t: &[u8; 32],
+    state: PeerState,
+    at: i64,
+) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
     anyhow::ensure!(plane_id_ok(peer) && peer != us, "the peer isn't another plane's ID");
@@ -440,15 +475,7 @@ fn record_pending(
     anyhow::ensure!(!peers.peers.values().any(|e| e.transcript == transcript), "another join holds that transcript");
     peers.peers.insert(
         peer.to_string(),
-        PeerEntry {
-            state: PeerState::Pending,
-            role,
-            transcript,
-            joined_at: at,
-            confirmed_at: None,
-            ended_at: None,
-            wrong_codes: 0,
-        },
+        PeerEntry { state, role, transcript, joined_at: at, confirmed_at: None, ended_at: None, wrong_codes: 0 },
     );
     save_peers(dir, &peers)
 }
@@ -495,6 +522,29 @@ fn forget(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The control plane forgets a guest, or a plane joined as one (a decline, a removal, silence): the entry ends here and
+/// its tombstone keeps the plane out for a day. With `keep_out` false (the control plane couldn't keep a guest it had
+/// just joined, its own failure), an entry recorded in the last five minutes goes with no tombstone. Never a confirmed
+/// or pending entry: a person forgets those.
+fn forget_guest(dir: &Path, peer: &str, keep_out: bool, at: i64) -> anyhow::Result<()> {
+    let _lock = lock(dir)?;
+    let mut peers = load_peers(dir, at)?;
+    let e = peers.peers.get_mut(peer).ok_or_else(|| anyhow::anyhow!("{peer} isn't on this signer's list"))?;
+    anyhow::ensure!(
+        matches!(e.state, PeerState::Guest | PeerState::Joined),
+        "{peer} isn't a guest here: a person forgets it with `fleetlayer-plane-signer forget`"
+    );
+    if !keep_out && at - e.joined_at < plane::guest::STEP_SECS {
+        peers.peers.remove(peer);
+    } else {
+        e.state = PeerState::Ended;
+        e.ended_at = Some(at);
+    }
+    save_peers(dir, &peers)?;
+    log(dir, json!({"event": "forgot", "kind": "guest", "peer": peer, "keep_out": keep_out}));
+    Ok(())
+}
+
 /// What the control plane asks a link proof for.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -504,35 +554,112 @@ struct LinkAsk {
     transcript: String,
 }
 
-/// Sign a link proof, only for a plane confirmed here.
-fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> anyhow::Result<plane::Signed> {
-    anyhow::ensure!(plane_id_ok(&ask.peer), "the peer isn't a plane ID");
-    let t = transcript_of(&ask.transcript)?;
+/// Sign a link proof, only for a plane confirmed here or a guest entry, counted against its kind's limits only once
+/// the entry checks out: `confirmed` as its join side says; a `guest` accepted only; a plane `joined` as a guest dialled
+/// only, the last two under the guests' own limits.
+fn link_proof(dir: &Path, k: &Keys, ask: &LinkAsk, at: i64) -> Result<plane::Signed, RpcError> {
+    let refused = |e: String| RpcError::refused(e);
+    if !plane_id_ok(&ask.peer) {
+        return Err(refused("the peer isn't a plane ID".into()));
+    }
+    let t = transcript_of(&ask.transcript).map_err(|e| refused(e.to_string()))?;
     let peers = {
-        let _lock = lock(dir)?;
-        load_peers(dir, at)?
+        let _lock = lock(dir).map_err(|e| RpcError::internal(e.to_string()))?;
+        load_peers(dir, at).map_err(|e| RpcError::internal(e.to_string()))?
     };
-    let entry = peers.peers.get(&ask.peer).filter(|e| e.state == PeerState::Confirmed);
-    anyhow::ensure!(
-        entry.is_some(),
-        "{} isn't a plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer confirm`",
-        ask.peer
-    );
+    let entry = peers
+        .peers
+        .get(&ask.peer)
+        .filter(|e| matches!(e.state, PeerState::Confirmed | PeerState::Guest | PeerState::Joined));
+    let Some(entry) = entry else {
+        return Err(refused(format!(
+            "{} isn't a plane confirmed on this signer: a person confirms a join with `fleetlayer-plane-signer confirm`",
+            ask.peer
+        )));
+    };
     // The plane that joined dials the link and the inviter accepts it: a proof for the other role is refused.
     let side_ok = matches!(
-        (ask.role, entry.map(|e| e.role)),
-        (plane::link::Role::Dialler, Some(plane::join::Role::Joiner))
-            | (plane::link::Role::Acceptor, Some(plane::join::Role::Inviter))
+        (ask.role, entry.role),
+        (plane::link::Role::Dialler, plane::join::Role::Joiner)
+            | (plane::link::Role::Acceptor, plane::join::Role::Inviter)
     );
-    anyhow::ensure!(
-        side_ok,
-        "this plane {} {}: it can't be the link's {}",
-        if ask.role == plane::link::Role::Dialler { "invited" } else { "joined" },
-        ask.peer,
-        ask.role.as_str()
-    );
-    let key = signing_key(k, at)?;
+    if !side_ok {
+        return Err(refused(format!(
+            "this plane {} {}: it can't be the link's {}",
+            if ask.role == plane::link::Role::Dialler { "invited" } else { "joined" },
+            ask.peer,
+            ask.role.as_str()
+        )));
+    }
+    let guest = matches!(entry.state, PeerState::Guest | PeerState::Joined);
+    let (all, per_peer) = if guest {
+        (
+            ("link:guest".to_string(), GUEST_LINKS_PER_HOUR),
+            (format!("link:guest:{}", ask.peer), GUEST_LINKS_PER_PEER_HOUR),
+        )
+    } else {
+        (("link".to_string(), LINKS_PER_HOUR), (format!("link:{}", ask.peer), LINKS_PER_PEER_HOUR))
+    };
+    let kinds = [(all.0.as_str(), all.1), (per_peer.0.as_str(), per_peer.1)];
+    if !allow(dir, &kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
+        return Err(RpcError::new(fleetlayer_protocol::rpc::code::BUSY, "too many link proofs asked for in an hour"));
+    }
+    let key = signing_key(k, at).map_err(|e| refused(e.to_string()))?;
     Ok(key.sign(plane::link::DOMAIN_PROOF, &plane::link::proof_payload(&k.id, &ask.peer, ask.role, &t)))
+}
+
+/// One step of a guest join (`plane::guest::Step`). Its first step on either side counts toward the guest joins' own
+/// limit, after the plane is checked against the list (a plane on it in any state is refused). `finish` records a
+/// guest and `done` a plane joined as one, before the answer goes out.
+async fn guest_step(
+    dir: &Path,
+    k: &Keys,
+    guests: &Mutex<plane::guest::Guests>,
+    step: plane::guest::Step,
+    at: i64,
+) -> Result<Value, RpcError> {
+    use plane::guest::Step;
+    let peer = match &step {
+        Step::Begin { peer, .. }
+        | Step::Answer { peer, .. }
+        | Step::Prove { peer, .. }
+        | Step::Finish { peer, .. }
+        | Step::Done { peer, .. } => peer.clone(),
+    };
+    let refused = |e: String| {
+        log(dir, json!({"event": "refused", "kind": "guest", "peer": peer, "why": e}));
+        RpcError::refused(e)
+    };
+    may_join(dir, &k.id, &peer, at).map_err(|e| refused(e.to_string()))?;
+    let busy = |what: String| {
+        log(dir, json!({"event": "refused", "kind": "guest", "peer": peer, "why": "rate limit", "pool": what}));
+        RpcError::new(fleetlayer_protocol::rpc::code::BUSY, what)
+    };
+    let kinds: &[(&str, usize)] = match step {
+        Step::Begin { .. } => &[("guest_begin", GUEST_JOINS_PER_HOUR)],
+        Step::Answer { .. } => &[("guest_answer", GUEST_ANSWERS_PER_HOUR)],
+        _ => &[],
+    };
+    if !kinds.is_empty() && !allow(dir, kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
+        return Err(busy(format!("{} guest joins answered or begun in an hour", kinds[0].1)));
+    }
+    let own = card(k, at).map_err(|e| RpcError::refused(e.to_string()))?;
+    let key = signing_key(k, at).map_err(|e| RpcError::refused(e.to_string()))?;
+    let finish = matches!(step, Step::Finish { .. });
+    let done = guests.lock().await.step(&k.id, &own, &key, step, at).map_err(refused)?;
+    // The guest-join pool is spent only once a guest's proof has checked out: planes that answer and never prove, or
+    // prove wrongly, can't use it up. Past it, the proof just signed is dropped and nothing is recorded.
+    if finish
+        && !allow(dir, &[("guest_join", GUEST_JOINS_PER_HOUR)], at).map_err(|e| RpcError::internal(e.to_string()))?
+    {
+        return Err(busy(format!("{GUEST_JOINS_PER_HOUR} guest joins in an hour: the guest pool is dry")));
+    }
+    if let Some((peer, role, t)) = &done.record {
+        let state = if *role == plane::join::Role::Inviter { PeerState::Guest } else { PeerState::Joined };
+        record(dir, &k.id, peer, *role, t, state.clone(), at).map_err(|e| refused(e.to_string()))?;
+        log(dir, json!({"event": "signed", "kind": "guest", "peer": peer, "state": state}));
+    }
+    Ok(done.answer)
 }
 
 /// One step of a join (`plane::join::Step`). A join's first step on either side (`begin`, `answer`) counts toward the
@@ -654,6 +781,8 @@ struct Signer {
     dir: Mutex<Option<PathBuf>>,
     /// Joins between their steps (the commit-reveal the signer runs itself).
     joins: Mutex<plane::join::Joins>,
+    /// Guest joins between their steps.
+    guests: Mutex<plane::guest::Guests>,
 }
 
 struct SignerHandler(Arc<Signer>);
@@ -738,10 +867,25 @@ impl Handler for SignerHandler {
                 let Some(dir) = self.0.dir.lock().await.clone() else {
                     return Err(RpcError::refused("the signer isn't set up"));
                 };
-                let step: plane::join::Step = params(p)?;
                 let at = now();
                 let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
-                join_step(&dir, &k, &self.0.joins, step, at).await
+                // Guest joins and their forgetting travel as join steps with their own tags.
+                match p["step"].as_str().unwrap_or_default() {
+                    "guest_forget" => {
+                        let peer = p["peer"].as_str().unwrap_or_default();
+                        let keep_out = p["keep_out"].as_bool().unwrap_or(true);
+                        forget_guest(&dir, peer, keep_out, at).map_err(|e| RpcError::refused(e.to_string()))?;
+                        Ok(json!({}))
+                    }
+                    s if s.starts_with("guest_") => {
+                        let step: plane::guest::Step = params(p)?;
+                        guest_step(&dir, &k, &self.0.guests, step, at).await
+                    }
+                    _ => {
+                        let step: plane::join::Step = params(p)?;
+                        join_step(&dir, &k, &self.0.joins, step, at).await
+                    }
+                }
             }
             ext::method::PLANE_LINK_PROOF => {
                 let Some(dir) = self.0.dir.lock().await.clone() else {
@@ -753,19 +897,9 @@ impl Handler for SignerHandler {
                 }
                 let at = now();
                 let _held = self.0.dir.lock().await;
-                let per_peer = format!("link:{}", ask.peer);
-                let kinds = [("link", LINKS_PER_HOUR), (per_peer.as_str(), LINKS_PER_PEER_HOUR)];
-                if !allow(&dir, &kinds, at).map_err(|e| RpcError::internal(e.to_string()))? {
-                    log(&dir, json!({"event": "refused", "kind": "link", "peer": ask.peer, "why": "rate limit"}));
-                    return Err(RpcError::new(
-                        fleetlayer_protocol::rpc::code::BUSY,
-                        "too many link proofs asked for in an hour",
-                    ));
-                }
                 let k = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
-                let proof = link_proof(&dir, &k, &ask, at).map_err(|e| {
-                    log(&dir, json!({"event": "refused", "kind": "link", "peer": ask.peer, "why": e.to_string()}));
-                    RpcError::refused(e.to_string())
+                let proof = link_proof(&dir, &k, &ask, at).inspect_err(|e| {
+                    log(&dir, json!({"event": "refused", "kind": "link", "peer": ask.peer, "why": e.message}));
                 })?;
                 log(&dir, json!({"event": "signed", "kind": "link", "peer": ask.peer, "role": ask.role}));
                 Ok(json!({"proof": proof}))
@@ -860,6 +994,11 @@ async fn main() -> anyhow::Result<()> {
             for (id, e) in &peers.peers {
                 match e.state {
                     PeerState::Confirmed => println!("{id}  confirmed"),
+                    PeerState::Guest | PeerState::Joined => {
+                        let left = (GUEST_SECS - (at - e.joined_at)) / 3600;
+                        let what = if e.state == PeerState::Guest { "a guest here" } else { "joined as a guest" };
+                        println!("{id}  {what} ({left} h left)");
+                    }
                     PeerState::Ended => {
                         let left = (ENDED_SECS - (at - e.ended_at.unwrap_or(at))) / 3600;
                         println!("{id}  ended (can join again in {left} h, or after `forget`)");
@@ -1157,6 +1296,109 @@ mod tests {
     }
 
     /// The lock: a stale copy can't bring back a peer forgotten meanwhile, because every read-modify-write holds it.
+    /// A guest join through `guest_step` (this signer the inviter): the guest gets accept-side link proofs only, under the
+    /// guests' own limits, can't start a coded join, and ends after 48 hours or when the control plane forgets it.
+    #[tokio::test]
+    async fn a_guest_gets_accepted_links_only_and_ends_after_two_days() {
+        use plane::guest::Step;
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        init(&dir, &d.path().join("r.json")).unwrap();
+        let k = load(&dir).unwrap();
+        let guests = Mutex::new(plane::guest::Guests::default());
+        let at = now();
+        let o = Other::new();
+        let ocard = o.card(at);
+        let mut og = plane::guest::Guests::default();
+        let door = plane::guest::door_address("wss://fleet.example.com/v1/peer/guest", "cigen");
+        // Planes that are answered and never prove don't spend the guest-join pool (5 an hour).
+        for _ in 0..GUEST_JOINS_PER_HOUR + 1 {
+            let x = Other::new();
+            let ask = Step::Answer {
+                peer: x.id(),
+                door: door.clone(),
+                name: String::new(),
+                peer_card: x.card(at),
+                peer_nonce: b64(&[9u8; 32]),
+            };
+            guest_step(&dir, &k, &guests, ask, at).await.unwrap();
+        }
+        let b = og
+            .step(
+                &o.id(),
+                &ocard,
+                &o.g,
+                Step::Begin { peer: k.id.clone(), door: door.clone(), name: "amber".into() },
+                at,
+            )
+            .unwrap();
+        let ask = Step::Answer {
+            peer: o.id(),
+            door: door.clone(),
+            name: "amber".into(),
+            peer_card: serde_json::from_value(b.answer["card"].clone()).unwrap(),
+            peer_nonce: b.answer["nonce"].as_str().unwrap().into(),
+        };
+        let a = guest_step(&dir, &k, &guests, ask, at).await.unwrap();
+        let p = og
+            .step(
+                &o.id(),
+                &ocard,
+                &o.g,
+                Step::Prove {
+                    peer: k.id.clone(),
+                    peer_card: serde_json::from_value(a["card"].clone()).unwrap(),
+                    peer_nonce: a["nonce"].as_str().unwrap().into(),
+                },
+                at,
+            )
+            .unwrap();
+        let proof = serde_json::from_value(p.answer["proof"].clone()).unwrap();
+        guest_step(&dir, &k, &guests, Step::Finish { peer: o.id(), proof }, at).await.unwrap();
+        assert_eq!(load_peers(&dir, at).unwrap().peers[&o.id()].state, PeerState::Guest);
+
+        // Accepted only, four an hour for this plane, counted only once the entry checks out.
+        let ask = |role| LinkAsk { peer: o.id(), role, transcript: b64(&[6u8; 32]) };
+        let e = link_proof(&dir, &k, &ask(plane::link::Role::Dialler), at).unwrap_err();
+        assert!(e.message.contains("can't be the link's dialler"), "{}", e.message);
+        for _ in 0..GUEST_LINKS_PER_PEER_HOUR {
+            link_proof(&dir, &k, &ask(plane::link::Role::Acceptor), at).unwrap();
+        }
+        let e = link_proof(&dir, &k, &ask(plane::link::Role::Acceptor), at).unwrap_err();
+        assert_eq!(e.code, fleetlayer_protocol::rpc::code::BUSY);
+        // A plane nobody knows is refused without using up anyone's limits.
+        let stranger =
+            LinkAsk { peer: Other::new().id(), role: plane::link::Role::Acceptor, transcript: b64(&[6u8; 32]) };
+        assert!(link_proof(&dir, &k, &stranger, at).unwrap_err().message.contains("isn't a plane confirmed"));
+
+        // A guest can't start a coded join (or another guest join) while it's on the list.
+        let joins = Mutex::new(plane::join::Joins::default());
+        let again = join_with(&dir, &k, &joins, &o, &mut Default::default(), plane::join::Role::Inviter, at).await;
+        assert!(again.unwrap_err().contains("joined as a guest already"));
+
+        // Two days on, it's ended on this signer's own clock.
+        let later = at + GUEST_SECS;
+        assert_eq!(load_peers(&dir, later).unwrap().peers[&o.id()].state, PeerState::Ended);
+        assert!(link_proof(&dir, &k, &ask(plane::link::Role::Acceptor), later).is_err());
+
+        // The control plane forgets a guest, never a confirmed plane.
+        let q = Other::new();
+        record(&dir, &k.id, &q.id(), plane::join::Role::Inviter, &[1u8; 32], PeerState::Guest, at).unwrap();
+        forget_guest(&dir, &q.id(), true, at).unwrap();
+        assert_eq!(load_peers(&dir, at).unwrap().peers[&q.id()].state, PeerState::Ended);
+        // Our own failure right after a join leaves no tombstone; later, or keeping it out, it does.
+        let u = Other::new();
+        record(&dir, &k.id, &u.id(), plane::join::Role::Inviter, &[3u8; 32], PeerState::Guest, at).unwrap();
+        forget_guest(&dir, &u.id(), false, at + 10).unwrap();
+        assert!(!load_peers(&dir, at).unwrap().peers.contains_key(&u.id()));
+        record(&dir, &k.id, &u.id(), plane::join::Role::Inviter, &[3u8; 32], PeerState::Guest, at).unwrap();
+        forget_guest(&dir, &u.id(), false, at + plane::guest::STEP_SECS).unwrap();
+        assert_eq!(load_peers(&dir, at + plane::guest::STEP_SECS).unwrap().peers[&u.id()].state, PeerState::Ended);
+        let r = Other::new();
+        record(&dir, &k.id, &r.id(), plane::join::Role::Inviter, &[2u8; 32], PeerState::Confirmed, at).unwrap();
+        assert!(forget_guest(&dir, &r.id(), true, at).unwrap_err().to_string().contains("isn't a guest"));
+    }
+
     #[test]
     fn the_state_lock_is_exclusive() {
         let d = tempfile::tempdir().unwrap();

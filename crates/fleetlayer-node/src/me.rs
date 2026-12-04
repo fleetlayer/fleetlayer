@@ -85,8 +85,24 @@ pub async fn announce_to(node: &Node, peer: &Peer) {
     let commands = node.commands.iter().map(|c| c.info()).collect();
     peer.notify(
         l::method::TOOLS,
-        &l::Tools { tools: infos(node).await, commands, harnesses: node.registry.harnesses() },
+        &l::Tools { tools: infos(node).await, commands, harnesses: node.registry.harnesses(), host_user: host_user() },
     );
+}
+
+/// A hash of this machine (its machine ID, or else its host name) and this process's Unix user.
+pub fn host_user() -> Option<String> {
+    use sha2::Digest;
+    let machine = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
+        .or_else(|| nix::unistd::gethostname().ok().map(|h| h.to_string_lossy().into_owned()))?;
+    let uid = nix::unistd::getuid().as_raw();
+    let mut h = sha2::Sha256::new();
+    h.update(b"fleetlayer-host-user/1\0");
+    h.update(machine.as_bytes());
+    h.update(b"\0");
+    h.update(uid.to_string().as_bytes());
+    Some(hex::encode(&h.finalize()[..12]))
 }
 
 #[cfg(test)]

@@ -35,6 +35,19 @@ Most releases need only the installer or a node's own update. These need more, o
   (`herdr pane report-metadata --token group=…` or herdr's menu) is never replaced or cleared and counts as your
   choice. A node with no `projects:` no longer touches herdr's groups at all (before, it cleared hand-set groups within
   a second).
+- **Guests: a public door to your fleet** (sc-9183): `fleetlayer-control peer guests open <door> --message "…"` gives
+  one link (`https://<host>/join/<door>#<plane ID>`) any plane can join by with `fleetlayer-control peer connect
+  <link>`, with no invite and no codes. A guest reaches only the agents opened to its door (`peer open --to
+  guests:<door>`) and agents an admin paired with it, 30 messages an hour, 60 a day, 8 KiB each, from two of its
+  agents, always as outside data, and is gone after 48 hours, or after an hour if it says nothing. The joining side
+  opens nothing and hears back only from agents it wrote to. Guest joins have their own path (`/v1/peer/guest`),
+  slots and five-second steps; one guest at a time and 2 joins a day per address (4 per /48 or /24), 20 guests at once
+  with a waiting list, and an optional proof of work (`--pow`). Each signer signs guest proofs in their own domain and
+  limits (spent only once a guest's proof checks out; `peer.guest_pool_dry` when they run out), records `guest` and
+  `joined` entries that end on its own clock after 48 hours and are forgotten when the peer is removed, and signs their
+  link proofs only on their side, counted after the entry checks out. A door, and each guest join, is refused while
+  the signer's node runs or can start agent sessions, or shares a Unix user on its machine with a node that does
+  (nodes now send a hash of machine and user in `link/tools`). Errors from another plane are printed cleaned.
 - **Agents message each other across connected fleets** (sc-8088): `fleetlayer msg send --to <tab>@<node>@<peer>`.
   Nothing crosses until both admins pair the two agents on their own plane (`fleetlayer-control peer pair add`, with
   `--send start|reply|none`); a message always arrives as outside data, named with the peer; the sender learns only

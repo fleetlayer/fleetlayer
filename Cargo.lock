@@ -1798,6 +1798,7 @@ dependencies = [
  "jiff 1.0.3",
  "rand 0.9.5",
  "regex",
+ "reqwest",
  "ring",
  "serde",
  "serde_json",

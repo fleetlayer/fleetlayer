@@ -97,7 +97,12 @@ Rotation is only ever a command on the signer's machine: the control plane can't
   log (`signer.log` in its state directory): cards (30 an hour) and the join proofs of [connected
   fleets](connected-fleets.md) (5 an hour). A join proof names the other plane, which the signer adds to its own list
   of peers (`peers.json`), pending until a person confirms it with `fleetlayer-plane-signer confirm` as the signer's
-  user. Link proofs are signed only for confirmed planes, and the limits are kept on disk (`limits.json`).
+  user. Guest proofs (a plane joining by a [public door](connected-fleets.md#guests-a-public-door), no codes) have
+  their own limits (60 answered an hour; 5 joins an hour, counted only once a guest's proof checks out) and add `guest`
+  or `joined` entries that end after 48 hours on the signer's own clock. Link proofs are signed only for confirmed
+  planes and those entries (a guest only accepted, a plane joined as one only dialled, within the guests' own limits:
+  4 an hour each, 100 in all), each counted only once the entry checks out, and the limits are kept on disk
+  (`limits.json`).
 - **When the signer is unreachable**, the last card keeps being served until it expires. `/healthz` warns 12 hours
   before that and fails once it has, so whoever watches the plane hears in time.
 - **Moving.** The key moves with the signer's node (stop it, copy its state directory, start it elsewhere), and the

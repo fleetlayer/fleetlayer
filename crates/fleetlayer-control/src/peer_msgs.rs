@@ -47,6 +47,11 @@ pub const PEER_HOUR: i64 = 120;
 /// Messages one pair may carry each way in an hour, and in a day.
 pub const PAIR_HOUR: i64 = 30;
 pub const PAIR_DAY: i64 = 300;
+/// What a guest may send here: messages an hour and a day in all, bytes each, and distinct agents of its that may write.
+pub const GUEST_HOUR: i64 = 30;
+pub const GUEST_DAY: i64 = 60;
+pub const GUEST_TEXT: usize = 8 * 1024;
+pub const GUEST_AGENTS: i64 = 2;
 /// How long a delivered message lets the local agent reply.
 pub const REPLY_SECS: i64 = 24 * 3600;
 /// How long federation IDs are kept against replays.
@@ -96,7 +101,13 @@ fn plain_tab(s: &str) -> bool {
 /// An agent's name across planes, `<tab>@<node>`: the tab one line of at most 128 characters, the node plain.
 pub fn valid_agent(s: &str) -> bool {
     match s.rsplit_once('@') {
-        Some((tab, node)) => !tab.is_empty() && fleetlayer_protocol::ext::check_name("tab", tab).is_ok() && plain(node),
+        // No '|': it separates the two agents in a pair's key.
+        Some((tab, node)) => {
+            !tab.is_empty()
+                && !tab.contains('|')
+                && fleetlayer_protocol::ext::check_name("tab", tab).is_ok()
+                && plain(node)
+        }
         None => false,
     }
 }
@@ -122,6 +133,15 @@ fn shown(agent: &str) -> String {
 
 /// The sender's label for a message from a peer's agent: Fleetlayer's words first, so a long name can't push them out
 /// of the 128 characters a label keeps, then the reply address when it fits whole.
+/// How a trust level shows in a sender's label: a guest with its door, a plane joined as one in words.
+fn trust_label(trust: &str, door: Option<&str>) -> String {
+    match (trust, door) {
+        ("guest", Some(d)) => format!("guest, door {d}"),
+        ("joined", _) => "joined as its guest".into(),
+        (t, _) => t.into(),
+    }
+}
+
 fn label(peer: &str, trust: &str, from: &str) -> String {
     let head = format!("the connected fleet \"{peer}\" ({trust}): {}", shown(from));
     let tab = from.rsplit_once('@').map_or("", |(t, _)| t);
@@ -169,14 +189,16 @@ async fn plane_of(db: &Db, tenant: &str, name: &str) -> Option<String> {
         .flatten()
 }
 
-async fn trust_of(db: &Db, plane: &str) -> String {
-    sqlx::query_scalar("SELECT trust FROM peers WHERE plane_id = ? AND state = 'active'")
+/// A peer's trust level and the door it came in by.
+async fn trust_of(db: &Db, plane: &str) -> (String, Option<String>) {
+    sqlx::query("SELECT trust, door FROM peers WHERE plane_id = ? AND state = 'active'")
         .bind(plane)
         .fetch_optional(db)
         .await
         .ok()
         .flatten()
-        .unwrap_or_else(|| "peer".into())
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap_or_else(|| ("peer".into(), None))
 }
 
 // ---------------------------------------------------------------- the per-plane key
@@ -193,7 +215,7 @@ async fn plane_key(db: &Db) -> Vec<u8> {
 }
 
 /// 16 hex digits of an HMAC of `data` with the plane's key: matchable in the records, unreadable from them.
-async fn hmac16(db: &Db, data: &[u8]) -> String {
+pub(crate) async fn hmac16(db: &Db, data: &[u8]) -> String {
     let key = plane_key(db).await;
     let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(&key).expect("HMAC takes any key length");
     m.update(data);
@@ -609,8 +631,12 @@ pub async fn pairs(db: &Db, tenant: &str, peer: Option<&str>) -> Vec<Value> {
 
 /// `peer open`: a local agent opened to a trust level (`collaborators`; `guests:<door>` with the guest doors).
 pub async fn open(app: &App, tenant: &str, local: &str, level: &str, by: &By<'_>) -> Result<(), String> {
-    if level != "collaborators" {
-        return Err("--to collaborators (guest doors come in a later release)".into());
+    let door_ok = match level.strip_prefix("guests:") {
+        Some(door) => crate::guests::door_exists(&app.db, tenant, door).await,
+        None => level == "collaborators",
+    };
+    if !door_ok {
+        return Err("--to collaborators, or guests:<door> for one of this plane's doors (peer guests list)".into());
     }
     if !valid_agent(local) {
         return Err("the agent is <tab>@<node>".into());
@@ -716,10 +742,40 @@ async fn counted(db: &Db, plane: &str, pair: Option<&str>, dir: &str, since: i64
     .unwrap_or(0)
 }
 
-/// Take one place in a pair's limits this way, or say which limit is reached. Outbound, the peer's hourly limit too.
-async fn take_pair(db: &Db, tenant: &str, plane: &str, pair: &str, dir: &str) -> Result<(), String> {
+/// Which limits a message counts against: a pair's, or a guest's too.
+#[derive(Clone, Copy, PartialEq)]
+enum Limits {
+    Peer,
+    Guest,
+}
+
+/// Take one place in a pair's limits this way, or say which limit is reached. Outbound, the peer's hourly limit too;
+/// from a guest, its own (30 an hour, 60 a day, two of its agents).
+async fn take_pair(db: &Db, tenant: &str, plane: &str, pair: &str, dir: &str, kind: Limits) -> Result<(), String> {
     let _held = PAIR_LOCK.lock().await;
     let at = now();
+    if kind == Limits::Guest {
+        if counted(db, plane, None, dir, at - 3600).await >= GUEST_HOUR {
+            return Err(format!("{GUEST_HOUR} messages an hour from a guest"));
+        }
+        if counted(db, plane, None, dir, at - 86_400).await >= GUEST_DAY {
+            return Err(format!("{GUEST_DAY} messages a day from a guest"));
+        }
+        let remote = pair.split_once('|').map_or("", |(_, r)| r);
+        let others: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT substr(pair, instr(pair, '|') + 1)) FROM peer_counts
+             WHERE plane = ? AND dir = ? AND substr(pair, instr(pair, '|') + 1) != ?",
+        )
+        .bind(plane)
+        .bind(dir)
+        .bind(remote)
+        .fetch_one(db)
+        .await
+        .unwrap_or(i64::MAX);
+        if others >= GUEST_AGENTS {
+            return Err(format!("{GUEST_AGENTS} of a guest's agents writing"));
+        }
+    }
     if dir == "out" && counted(db, plane, None, dir, at - 3600).await >= PEER_HOUR {
         return Err(format!("{PEER_HOUR} messages an hour to this connected fleet"));
     }
@@ -892,7 +948,7 @@ pub async fn send(
         )));
     }
     let pair_key = format!("{local}|{remote}");
-    if let Err(limit) = take_pair(db, tenant, &peer.plane, &pair_key, "out").await {
+    if let Err(limit) = take_pair(db, tenant, &peer.plane, &pair_key, "out", Limits::Peer).await {
         return Err(RpcError::refused(format!("{local} may send at most {limit}: try later")));
     }
     let h = hmac16(db, s.text.as_bytes()).await;
@@ -1003,18 +1059,24 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
     .await
     .ok()
     .flatten();
-    let trust = trust_of(db, &peer.plane).await;
-    let opened: Option<Option<String>> = match trust.as_str() {
-        "collaborator" => sqlx::query_scalar(
-            "SELECT privileged FROM peer_opened WHERE tenant = ? AND local = ? AND level = 'collaborators'",
-        )
-        .bind(tenant)
-        .bind(to)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten(),
+    let (trust, door) = trust_of(db, &peer.plane).await;
+    let level = match (trust.as_str(), &door) {
+        ("collaborator", _) => Some("collaborators".to_string()),
+        ("guest", Some(d)) => Some(format!("guests:{d}")),
         _ => None,
+    };
+    let opened: Option<Option<String>> = match level {
+        Some(level) => {
+            sqlx::query_scalar("SELECT privileged FROM peer_opened WHERE tenant = ? AND local = ? AND level = ?")
+                .bind(tenant)
+                .bind(to)
+                .bind(level)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
     };
     let matched = pair.is_some() || opened.is_some();
     let subject = format!("{}@{}", recorded(db, from, matched).await, peer.name);
@@ -1032,17 +1094,26 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
             return NOT;
         }
     }
-    if text.is_empty() || text.len() > MAX_TEXT {
+    let max = if trust == "guest" { GUEST_TEXT } else { MAX_TEXT };
+    if text.is_empty() || text.len() > max {
         audit(app, tenant, "denied", &subject, to, reason("empty, or over the size limit")).await;
         return NOT;
     }
-    if let Err(limit) = take_pair(db, tenant, &peer.plane, &format!("{to}|{from}"), "in").await {
+    // A plane this one joined by its door hears back only from agents this side's agent wrote to in the last day.
+    if trust == "joined"
+        && counted(db, &peer.plane, Some(&format!("{to}|{from}")), "out", now() - REPLY_SECS).await == 0
+    {
+        audit(app, tenant, "denied", &subject, to, reason("joined as a guest: only replies to what we wrote")).await;
+        return NOT;
+    }
+    let kind = if trust == "guest" { Limits::Guest } else { Limits::Peer };
+    if let Err(limit) = take_pair(db, tenant, &peer.plane, &format!("{to}|{from}"), "in", kind).await {
         audit(app, tenant, "denied", &subject, to, reason(&format!("over {limit}"))).await;
         return NOT;
     }
     // The reply address names the peer, so a reply can never land on a local session of the same name.
     let sender = From {
-        label: label(&peer.name, &trust, from),
+        label: label(&peer.name, &trust_label(&trust, door.as_deref()), from),
         name: Some(format!("{from}@{}", peer.name)),
         node: None,
         session_id: None,

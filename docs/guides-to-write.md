@@ -2349,3 +2349,20 @@ joins with the key it had and proves it by opening a challenge sealed to that ke
 anything sealed to it). Also: a join token sent over `ws://` goes only to a private address. Where it lives:
 `docs/access-control.md` ("Provisioners"), `crates/fleetlayer-control/src/provision.rs`. To write: the rent-machines
 guide, with the plugin (sc-9206 steps 2 to 6).
+
+## Letting strangers' agents reach one of yours, without an invite each
+
+- **What it is:** you want anyone (a prospect, another team, an open-source contributor's fleet) to be able to reach an
+  agent of yours from their own fleet, without exchanging invites and reading codes aloud with each of them, and
+  without that agent becoming a way into the rest of your fleet.
+- **How it was solved (sc-9183):** a public door (`fleetlayer-control peer guests open <door>`) and one link with the
+  plane's ID in it. The other side runs `fleetlayer-control peer connect <link>`; both signers sign guest proofs in
+  their own domain and record a short-lived guest entry, so a guest never counts as a confirmed peer. A guest reaches
+  only the agents opened to its door, under tight caps, as outside data, for 48 hours (an hour if silent). Footguns:
+  expose `/join/` and `/v1/peer/guest` through the proxy as well as `/v1/peer`; set `trusted_proxies` behind a proxy
+  or cloudflared, or every guest shares the proxy's address and its allowance; the signer must run as its own Unix
+  user on its own node, with no sessions or harnesses, or the door is refused; throwaway planes are free to make, so
+  the per-address and per-block allowances, the waiting list and an optional proof of work (`--pow`) bound the work,
+  not who comes in; a removed guest stays out a day on the signer unless you `forget` it there.
+- **Where the knowledge lives:** `docs/connected-fleets.md` ("Guests: a public door"), `docs/plane-identity.md`.
+

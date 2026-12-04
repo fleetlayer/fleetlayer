@@ -17,6 +17,7 @@ mod devices;
 mod directory;
 mod endpoint_config;
 mod find;
+mod guests;
 mod handoffs;
 mod hooks;
 mod instructions;
@@ -259,6 +260,29 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum GuestsCommand {
+    /// Open a door (or change its message): any plane with its link can join as a guest.
+    Open {
+        door: String,
+        /// One line anyone who asks at the door sees.
+        #[arg(long)]
+        message: Option<String>,
+        /// Ask each guest join for a small proof of work, in leading zero bits (0, none, by default; 16 to 20 slows
+        /// throwaway planes; 24 at most).
+        #[arg(long, default_value_t = 0)]
+        pow: u32,
+    },
+    /// Stop new guests coming in by a door; those who joined stay.
+    Close {
+        door: String,
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// The doors, open or closed, and their links.
+    List,
+}
+
+#[derive(Subcommand)]
 enum PeerCommand {
     /// An invite for another plane to join this one as <name>: pass it to that plane's admin, who runs `peer join`.
     Invite {
@@ -272,6 +296,22 @@ enum PeerCommand {
     Join {
         invite: String,
         name: String,
+    },
+    /// Join the plane behind a public door as its guest, from the link its admin gave
+    /// (`https://<host>/join/<door>#<plane ID>`): no codes, gone after 48 hours unless they promote you.
+    Connect {
+        link: String,
+        /// What to call that plane here (the door's name by default).
+        #[arg(long)]
+        name: Option<String>,
+        /// The name to ask that plane to call this one (it shows as guest-<name>).
+        #[arg(long)]
+        guest_name: Option<String>,
+    },
+    /// This plane's public doors, which other planes join through as guests with no codes.
+    Guests {
+        #[command(subcommand)]
+        command: GuestsCommand,
     },
     /// The peers and their states.
     List {
@@ -2223,11 +2263,65 @@ async fn main() -> anyhow::Result<()> {
                          fleetlayer-plane-signer confirm {plane} <their code>"
                     );
                 }
+                PeerCommand::Connect { link, name, guest_name } => {
+                    let body =
+                        serde_json::json!({"link": link, "name": name, "guest_name": guest_name, "tenant": cli.tenant});
+                    let v = peers::cli_post(&settings, "/v1/peers/connect", body).await?;
+                    let (name, plane) = (v["name"].as_str().unwrap_or("?"), v["plane"].as_str().unwrap_or("?"));
+                    println!(
+                        "Joined {name} ({plane}) as its guest, for 48 hours unless they promote you. Nothing here is \
+                         opened to it: your agents may write to its agents you pair them with\n  \
+                         fleetlayer-control peer pair add {name} --local <tab>@<node> --remote <their agent> --send start\n\
+                         and hear back only from agents they wrote to in the last 24 hours."
+                    );
+                }
+                PeerCommand::Guests { command } => match command {
+                    GuestsCommand::Open { door, message, pow } => {
+                        let signer = settings.plane_signer.as_ref().map(|(node, _, _)| node.as_str());
+                        guests::open_door(&db, &t, &door, message.as_deref(), pow, signer, &cli.actor)
+                            .await
+                            .map_err(anyhow::Error::msg)?;
+                        if settings.trusted_proxies.is_empty() {
+                            println!(
+                                "Note: trusted_proxies isn't set in control.yaml. Behind a proxy or a tunnel (cloudflared), \
+                                 every guest then comes from the proxy's address, so they all share one address's \
+                                 allowance: set trusted_proxies to the proxy's address."
+                            );
+                        }
+                        let plane = settings.plane_signer.as_ref().map(|(_, _, id)| id.as_str()).unwrap_or("?");
+                        match settings.peer_address.as_deref().and_then(guests::door_link_base) {
+                            Some(base) => println!("The door {door} is open. Its link: {base}/join/{door}#{plane}"),
+                            None => {
+                                println!("The door {door} is open (set peer_address in control.yaml for its link).")
+                            }
+                        }
+                    }
+                    GuestsCommand::Close { door, message } => {
+                        guests::close_door(&db, &t, &door, message.as_deref(), &cli.actor)
+                            .await
+                            .map_err(anyhow::Error::msg)?;
+                        println!("The door {door} is closed to new guests; those who joined stay.");
+                    }
+                    GuestsCommand::List => {
+                        let base = settings.peer_address.as_deref().and_then(guests::door_link_base);
+                        let plane = settings.plane_signer.as_ref().map(|(_, _, id)| id.as_str()).unwrap_or("?");
+                        for d in guests::doors(&db, &t).await {
+                            let link =
+                                base.as_ref().map(|b| format!("{b}/join/{}#{plane}", d.door)).unwrap_or_default();
+                            let state = if d.open { "open" } else { "closed" };
+                            println!("{:<20} {state:<7} {link}", d.door);
+                        }
+                    }
+                },
                 PeerCommand::List { all } => {
                     for p in peers::list(&db, &t, all).await? {
-                        let extra = match p.state.as_str() {
-                            "pending" => "  (confirm on the plane signer: fleetlayer-plane-signer peers)".to_string(),
-                            "suspended" => format!("  ({})", p.suspended.unwrap_or_default()),
+                        let extra = match (p.state.as_str(), p.trust.as_str()) {
+                            ("pending", _) => {
+                                "  (confirm on the plane signer: fleetlayer-plane-signer peers)".to_string()
+                            }
+                            ("suspended", _) => format!("  ({})", p.suspended.unwrap_or_default()),
+                            ("active", "guest") => format!("  (guest, door {})", p.door.unwrap_or_default()),
+                            ("active", "joined") => "  (joined as a guest)".to_string(),
                             _ => String::new(),
                         };
                         println!("{:<20} {:<10} {}{extra}", p.name, p.state, p.plane);
@@ -2522,6 +2616,9 @@ async fn serve(
         .route("/.well-known/fleetlayer-plane", get(plane::well_known))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))
+        .route("/v1/peer/guest", get(guests::upgrade))
+        .route("/v1/peers/connect", axum::routing::post(guests::post_connect))
+        .route("/join/{door}", get(guests::get_join))
         .route("/livez", get(api::livez))
         .route("/v1/move-proof", get(move_proof))
         .route("/v1/link", get(link::upgrade))
@@ -2728,7 +2825,9 @@ fn reads_only(c: &Command) -> bool {
             | Command::Agent { command: AgentCommand::List }
             | Command::Invite { command: InviteCommand::List }
             | Command::Peer {
-                command: PeerCommand::List { .. } | PeerCommand::Pair { command: PairCommand::List { .. } }
+                command: PeerCommand::List { .. }
+                    | PeerCommand::Pair { command: PairCommand::List { .. } }
+                    | PeerCommand::Guests { command: GuestsCommand::List }
             }
     )
 }
