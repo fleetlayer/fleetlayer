@@ -35,16 +35,17 @@ pub(crate) const MARKED: &[Mark] = &[
     Mark {
         skip: &["format"],
         about: Some(
-            "Every session on this node, one flat record each: sessionId, node, tab, cwd, status, lastActiveAt, \
-             running. raw: the node's own view.",
+            "Every session on this node, one flat record each: sessionId, node, tab, cwd, status, input (empty, \
+             draft, suggestion or unknown: draft is text typed and not sent), lastActiveAt, running. raw: the \
+             node's own view.",
         ),
         ..mark("sessions", &["sessions"])
     },
     Mark {
         skip: &["tree", "format"],
         about: Some(
-            "Sessions across the fleet, one flat record each (sessionId, node, tab, cwd, status, lastActiveAt, \
-             running). find: sessions anywhere, ended ones too (kept a year), by words in their tab, folder or \
+            "Sessions across the fleet, one flat record each (sessionId, node, tab, cwd, status, input, \
+             lastActiveAt, running). find: sessions anywhere, ended ones too (kept a year), by words in their tab, folder or \
              summaries. raw: the control plane's view.",
         ),
         ..mark("fleet", &["fleet"])

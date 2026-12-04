@@ -1,7 +1,7 @@
 //! Sessions as the CLI's `sessions`, `fleet` and `find` list them, and the MCP tools of the same names (sc-8854): one
 //! flat, documented record each, filtered the same way everywhere.
 //!
-//! A record: `{sessionId, node, tab, cwd, status, lastActiveAt, running}` (and `summary` from `find`). `status` is the
+//! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}` (and `summary` from `find`). `status` is the
 //! session's own (`idle`, `working`, `blocked`...) or `ended`. `--raw` keeps the node's or control plane's own view.
 
 use serde_json::{Value, json};
@@ -35,6 +35,9 @@ pub fn flat(s: &Value, node: &str) -> Value {
         "sessionId": s["sessionId"], "node": s["node"].as_str().unwrap_or(node), "tab": m["tab"], "cwd": s["cwd"],
         "status": status, "lastActiveAt": last, "running": running,
     });
+    // Its input line: `empty`, `draft` (typed and not sent), `suggestion` (only the agent's grey suggestion) or
+    // `unknown` (not read: another agent, a menu over it, or an ended session).
+    r["input"] = json!(if running { m["input"].as_str().unwrap_or("unknown") } else { "unknown" });
     // Its project, only on a node that groups sessions (`projects:`).
     if let Some(p) = m["project"].as_str() {
         r["project"] = json!(p);
@@ -140,6 +143,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_record_says_what_its_input_line_holds() {
+        let v = json!({"node": "agents", "sessions": [
+            {"sessionId": "a", "meta": {"tab": "a", "status": "idle", "input": "draft"}},
+            {"sessionId": "b", "meta": {"tab": "b", "status": "idle", "input": "suggestion"}},
+            {"sessionId": "c", "meta": {"tab": "c", "status": "idle", "harness": "codex"}},
+            {"sessionId": "d", "ended": {"at": "2026-11-30T10:00:00Z"}, "meta": {"tab": "d", "input": "draft"}},
+        ]});
+        let all = list(&v, &Filter { all: true, ..Default::default() });
+        let inputs: Vec<&str> = all.iter().map(|r| r["input"].as_str().unwrap()).collect();
+        assert_eq!(inputs, ["draft", "suggestion", "unknown", "unknown"]);
+    }
+
+    #[test]
     fn sessions_are_flat_filtered_and_formatted_the_same_everywhere() {
         let v = json!({"node": "agents", "sessions": [
             {"sessionId": "a", "cwd": "/x", "meta": {"tab": "fleetlayer features", "status": "working", "statusChangedAt": "2026-12-02T10:00:00Z"}},
@@ -151,7 +167,7 @@ mod tests {
         assert_eq!(
             all[0],
             json!({"sessionId": "a", "node": "agents", "tab": "fleetlayer features", "cwd": "/x",
-            "status": "working", "lastActiveAt": "2026-12-02T10:00:00Z", "running": true})
+            "status": "working", "input": "unknown", "lastActiveAt": "2026-12-02T10:00:00Z", "running": true})
         );
         let f = |tab: Option<&str>, status: Option<&str>| Filter {
             tab: tab.map(Into::into),

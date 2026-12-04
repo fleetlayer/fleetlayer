@@ -2388,6 +2388,19 @@ endpoint on its own channel never reached `subscribe ci --commit`; a subscriptio
 quietly; listing an organisation's webhooks needs the `admin:org_hook` scope, which an agent's `gh` sign-in usually
 lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-results.md`, the fleetlayer skill.
 
+## Telling a draft from Claude Code's grey suggestion before closing a session
+
+An agent tidying up checked each tab for unsent text with a plain `herdr agent read` and kept two finished sessions
+open (4 Dec 2026): plain text drops the styling, and Claude Code draws a suggestion on an empty prompt in dim text
+(SGR 2), so it read exactly like something the person had typed. Solved (sc-9337): the node reads each Claude Code
+session's screen with its styles (herdr's `--format ansi`, tmux's `capture-pane -e`) and keeps the result on the
+session as `meta.input` (`empty`, `draft`, `suggestion`, `unknown`); `fleetlayer session close` refuses over a real
+draft and names it, with `--discard-draft` to override. Footguns: Claude Code's hint while messages are queued is dim
+too (a suggestion, not a draft); a dialog drawn over the box hides what's typed under it, so the last reading stands;
+typed text can be coloured, and a `2` inside a colour code (`38;5;2`) isn't dim. Where it lives:
+`crates/fleetlayer-node/src/input.rs` and `act.rs` (`input_state`, `no_draft`), `docs/guides/day-to-day.md`, the
+fleetlayer skill.
+
 ## Screenshots of a Mac app's windows in CI, without a display or Touch ID
 
 - **What it is:** a menu-bar-less Mac app (an approval prompt behind Touch ID) has no simulator to drive like an iPhone

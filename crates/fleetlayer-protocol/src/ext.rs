@@ -737,6 +737,38 @@ pub struct SessionMeta {
     /// and absent leaves it as it was.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "double_option")]
     pub chosen_project: Option<Option<String>>,
+    /// What its input line holds, as the node last read it off the screen with its styles: `empty`, `draft` (text
+    /// someone typed and hasn't sent), `suggestion` (only the grey suggestion the agent draws on an empty prompt) or
+    /// `unknown` (no input line shows: a menu, another screen). Absent: its input line isn't read (an agent the node
+    /// can't read, or a session manager that can't show its screen). Set by the node alone, about every
+    /// 15 seconds: whatever a plugin puts here is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<InputState>,
+}
+
+/// What a session's input line holds (`SessionMeta::input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputState {
+    /// Nothing typed.
+    Empty,
+    /// Text someone typed and hasn't sent.
+    Draft,
+    /// Nothing typed, with the agent's grey suggestion showing (Claude Code's, in SGR 2): not someone's text.
+    Suggestion,
+    /// No input line shows now (a menu, a dialog, another screen).
+    Unknown,
+}
+
+impl InputState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InputState::Empty => "empty",
+            InputState::Draft => "draft",
+            InputState::Suggestion => "suggestion",
+            InputState::Unknown => "unknown",
+        }
+    }
 }
 
 /// The project of a session no project's folders hold (`SessionMeta::project`).

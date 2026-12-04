@@ -43,6 +43,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A session's input line, and no close over a draft** (sc-9337): each Claude Code session's `meta.input` says what
+  its input line holds, `empty`, `draft` (typed and not sent), `suggestion` (only Claude Code's grey suggestion) or
+  `unknown`, read off the screen with its styles about every 15 seconds; `fleetlayer sessions --json`, `fleet --json`
+  and the MCP `sessions` tool give it as `input` on every record. `fleetlayer session close` reads the line fresh and
+  refuses over a draft, quoting it (`data.reason: draft`), unless `--discard-draft` (`discardDraft` for plugins,
+  services and closes from another node); a switch's close does too, a role window's end doesn't. The node's health
+  says when it stops reading input lines.
 - **Guest doors open on the plane signer** (sc-9183, step 3): the signer keeps the list of open doors
   (`fleetlayer-plane-signer door open|close <door>`, `doors`) and answers a guest join only through one on it, so no
   door opens without that command, run as the signer's user: not from the control plane, an agent or a restored

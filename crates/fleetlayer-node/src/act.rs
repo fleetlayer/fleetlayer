@@ -48,7 +48,7 @@ pub async fn act(
                 ))
             })?;
             let method = match action {
-                SessionAction::Close => l::method::SESSION_CLOSE,
+                SessionAction::Close { .. } => l::method::SESSION_CLOSE,
                 SessionAction::Answer { .. } => l::method::SESSION_ANSWER,
                 SessionAction::Command { .. } => l::method::SESSION_COMMAND,
                 SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
@@ -81,7 +81,7 @@ pub(crate) async fn here(
     // Whatever presses keys holds the session's lock, and then reads the session again: another act may have changed
     // it (an interrupt that stopped it) while this one waited.
     let _keys = match action {
-        SessionAction::Close => None,
+        SessionAction::Close { .. } => None,
         _ => Some(hold_keys(node, &session.session_id, name).await?),
     };
     let session = node.registry.get(&session.session_id).await.unwrap_or(session);
@@ -89,7 +89,7 @@ pub(crate) async fn here(
     // back out of its queue go to the plugin.
     if let Some((peer, role)) = harness_of(node, &session).await.filter(|(_, r)| r.hosts) {
         match &action {
-            SessionAction::Close => {
+            SessionAction::Close { .. } => {
                 let r = json!({"sessionId": session.session_id});
                 peer.request_within::<_, Value>(
                     fleetlayer_protocol::acp::method::SESSION_CLOSE,
@@ -136,9 +136,10 @@ pub(crate) async fn here(
     // What's typed in starts the session's next turn, for whoever asked: noted first, so the harness seeing it as
     // typed doesn't make it a person's.
     let detail = match &action {
-        SessionAction::Close | SessionAction::Interrupt | SessionAction::SendNow | SessionAction::Withdraw { .. } => {
-            None
-        }
+        SessionAction::Close { .. }
+        | SessionAction::Interrupt
+        | SessionAction::SendNow
+        | SessionAction::Withdraw { .. } => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
         SessionAction::Say { .. } => Some("typed"),
@@ -147,7 +148,12 @@ pub(crate) async fn here(
         node.registry.note_turn(&session.session_id, turn_for(caller, detail, jiff::Timestamp::now())).await;
     }
     let done = match action {
-        SessionAction::Close => {
+        SessionAction::Close { discard_draft } => {
+            // Text someone typed and hasn't sent would go with the tab.
+            if !discard_draft {
+                let keys = plugin.roles().await.session_manager.is_some_and(|r| r.keys);
+                no_draft(&peer, &session, name, keys).await?;
+            }
             let r = json!({"sessionId": session.manager_session_id()});
             peer.request_within::<_, Value>(
                 fleetlayer_protocol::acp::method::SESSION_CLOSE,
@@ -1884,6 +1890,29 @@ fn pasted_placeholder(s: &str) -> bool {
 /// is left out. That's the grey suggestion Claude Code shows on an empty prompt (`❯ ` then the suggestion in SGR 2),
 /// which reads as typed text in plain text. A plain-text screen is read as it is.
 pub fn input_line(screen: &str) -> Option<String> {
+    let rows = input_rows(screen)?;
+    // The prompt mark itself counts however it's drawn; after it, only text that isn't dim.
+    let typed = |l: &[Cell]| l.iter().filter(|c| !c.dim).map(|c| c.ch).collect::<String>().trim().to_string();
+    Some(rows.iter().map(|l| typed(l)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
+}
+
+/// What the input box of a Claude Code screen holds (`meta.input`), with the typed text when it's a draft (`""`
+/// otherwise), or None when no box shows. Read from a screen with its styles: dim text alone after the mark is the
+/// suggestion Claude Code draws on an empty prompt (or its hint while messages are queued), not someone's typing. A
+/// plain-text screen can't tell the two apart, and reads a suggestion as a draft.
+pub fn input_state(screen: &str) -> Option<(ext::InputState, String)> {
+    let rows = input_rows(screen)?;
+    let typed = input_line(screen)?;
+    if !typed.is_empty() {
+        return Some((ext::InputState::Draft, typed));
+    }
+    let hinted = rows.iter().flatten().any(|c| c.dim && !c.ch.is_whitespace());
+    Some((if hinted { ext::InputState::Suggestion } else { ext::InputState::Empty }, String::new()))
+}
+
+/// The rows inside the input box at the bottom of a Claude Code screen (between the last two rules), the first from
+/// just after its `❯` mark, or None when no such box shows.
+fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     let lines = styled_lines(screen);
     let plain = |l: &[Cell]| l.iter().map(|c| c.ch).collect::<String>();
     // A named session shows its name in the top rule (`──── review ─`).
@@ -1891,16 +1920,53 @@ pub fn input_line(screen: &str) -> Option<String> {
     let bottom = lines.iter().rposition(|l| rule(l))?;
     let top = lines[..bottom].iter().rposition(|l| rule(l))?;
     let inside = &lines[top + 1..bottom];
-    // The prompt mark itself counts however it's drawn; after it, only text that isn't dim.
     let first = inside.first()?;
     let mark = first.iter().position(|c| !c.ch.is_whitespace())?;
     if first[mark].ch != '❯' {
         return None;
     }
-    let typed = |l: &[Cell]| l.iter().filter(|c| !c.dim).map(|c| c.ch).collect::<String>().trim().to_string();
-    let mut text = vec![typed(&first[mark + 1..])];
-    text.extend(inside[1..].iter().map(|l| typed(l)));
-    Some(text.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n"))
+    let mut rows = vec![first[mark + 1..].to_vec()];
+    rows.extend(inside[1..].iter().cloned());
+    Some(rows)
+}
+
+/// Whether the node reads this session's input line: Claude Code's, through a session manager that shows its screen
+/// (`keys`).
+pub(crate) fn reads_input(session: &Session, keys: bool) -> bool {
+    keys && session.meta.harness.as_deref() == Some("claude")
+}
+
+/// Refuse a close while the session's input line holds a draft, naming it. Read fresh off the screen; when no box
+/// shows now (a prompt or a menu drawn over it), the node's last reading (`meta.input`) decides.
+async fn no_draft(peer: &fleetlayer_plugin::Peer, session: &Session, name: &str, keys: bool) -> Result<(), RpcError> {
+    if !reads_input(session, keys) {
+        return Ok(());
+    }
+    let now = screen(peer, session.manager_session_id(), true).await.ok().and_then(|s| input_state(&s));
+    let draft = match now {
+        Some((ext::InputState::Draft, text)) => Some(format!(": \"{}\"", draft_excerpt(&text))),
+        Some(_) => None,
+        None => (session.meta.input == Some(ext::InputState::Draft)).then(|| " when last read".to_string()),
+    };
+    match draft {
+        Some(what) => Err(why(
+            "draft",
+            RpcError::refused(format!(
+                "{name} has unsent text in its input line{what}. Send or clear it in its terminal, or close it \
+                 with --discard-draft to lose that text"
+            )),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// A draft as a refusal quotes it: on one line, at most 120 characters.
+fn draft_excerpt(text: &str) -> String {
+    let one = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ⏎ ");
+    match one.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", &one[..i]),
+        None => one,
+    }
 }
 
 /// One character of a screen, and whether it's drawn dim (SGR 2).
@@ -3045,6 +3111,32 @@ mod tests {
         assert_eq!(input_line(&screen("\u{1b}[1m! ls\u{1b}[0m")), None);
     }
 
+    /// `meta.input` from captured ANSI screens: the grey suggestion isn't a draft (sc-9337).
+    #[test]
+    fn the_input_line_reads_as_empty_draft_or_suggestion() {
+        use ext::InputState::*;
+        let rule = "\u{1b}[2m\u{1b}[38;5;244m────────────────────────────────────────\u{1b}[0m";
+        let screen = |input: &str| format!("● Done.\n{rule}\n{input}\n{rule}\n  ⏵⏵ bypass permissions on\n");
+        let state = |input: &str| input_state(&screen(input));
+        assert_eq!(state("❯\u{a0}"), Some((Empty, String::new())));
+        // Claude Code's suggestion, as herdr's `--format ansi` drew it: plain text would read it as typed.
+        let suggested = "❯\u{a0}\u{1b}[0m\u{1b}[2madd the go ahead rule to CLAUDE.md\u{1b}[0m";
+        assert_eq!(state(suggested), Some((Suggestion, String::new())));
+        assert_eq!(input_state(&screen(suggested).replace("\u{1b}[2m", "")).unwrap().0, Draft, "plain text can't tell");
+        // Its hint while messages are queued is a suggestion too.
+        assert_eq!(state("❯\u{a0}\u{1b}[0m\u{1b}[2mPress up to edit queued messages\u{1b}[0m").unwrap().0, Suggestion);
+        // Typed text, with or without the rest of a suggestion after it, over several lines.
+        assert_eq!(state("❯ yes\u{1b}[2m, and push it\u{1b}[0m"), Some((Draft, "yes".into())));
+        assert_eq!(state("❯ \u{1b}[38;5;2mfix the\u{1b}[0m\n  footer"), Some((Draft, "fix the\nfooter".into())));
+        // No box: a menu, bash mode.
+        assert_eq!(state("! ls"), None);
+        assert_eq!(input_state(DIALOG_SCREEN), None);
+        assert_eq!(draft_excerpt("one\n\n two "), "one ⏎ two");
+        assert_eq!(draft_excerpt(&"x".repeat(130)).chars().count(), 121);
+    }
+
+    const DIALOG_SCREEN: &str = " Bash command\n rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+
     #[test]
     fn typed_text_reads_back_however_it_wrapped_or_as_the_paste_placeholder() {
         assert!(reads_as("From the Work tab: a long\nanswer", "From the Work tab: a long answer"));
@@ -3570,6 +3662,57 @@ pub(crate) mod live_tests {
             }),
             ..Default::default()
         }
+    }
+
+    /// A close is refused over a draft, naming it; never over a suggestion or an empty line. With a dialog over the
+    /// box, the last reading decides (sc-9337).
+    #[tokio::test]
+    async fn a_close_is_refused_over_a_draft_in_the_input_line() {
+        crate::test_watchdog::watch();
+        let idle = |input: &str| screen_with(input, "");
+        let (_, _, peer, s) = setup(Status::Idle, None, &[idle("❯ fix the footer\n  and the header")]).await;
+        let e = no_draft(&peer, &s, "review", true).await.unwrap_err();
+        assert!(e.message.contains("\"fix the footer ⏎ and the header\""), "{}", e.message);
+        assert!(e.message.contains("--discard-draft"));
+        assert_eq!(e.data.unwrap()["reason"], "draft");
+        // Not read for a manager that can't show the screen.
+        assert!(no_draft(&peer, &s, "review", false).await.is_ok());
+        for input in ["❯ ", "❯\u{a0}\u{1b}[0m\u{1b}[2mrun the tests\u{1b}[0m"] {
+            let (_, _, peer, s) = setup(Status::Idle, None, &[idle(input)]).await;
+            assert!(no_draft(&peer, &s, "review", true).await.is_ok(), "{input}");
+        }
+        // Another agent's screen isn't read.
+        let (_, _, peer, s) = setup_as("codex", None, Status::Idle, None, &[idle("❯ fix it")]).await;
+        assert!(no_draft(&peer, &s, "review", true).await.is_ok());
+        // A dialog over the box: the node's last reading.
+        let (node, _, peer, _) = setup(Status::Idle, None, &[DIALOG.to_string()]).await;
+        let s = node.registry.get("s1").await.unwrap();
+        assert!(no_draft(&peer, &s, "review", true).await.is_ok());
+        node.registry.set_input("s1", ext::InputState::Draft).await;
+        let s = node.registry.get("s1").await.unwrap();
+        assert!(no_draft(&peer, &s, "review", true).await.unwrap_err().message.contains("when last read"));
+    }
+
+    /// `meta.input` is the node's own: set only when it changes, and kept when the manager's list comes again.
+    #[tokio::test]
+    async fn the_input_reading_is_kept_across_the_managers_list() {
+        crate::test_watchdog::watch();
+        let (node, _, _, _) = setup(Status::Idle, None, &[]).await;
+        let mut changes = node.registry.subscribe();
+        node.registry.set_input("s1", ext::InputState::Suggestion).await;
+        assert!(matches!(changes.try_recv(), Ok(Change::Updated { .. })));
+        node.registry.set_input("s1", ext::InputState::Suggestion).await;
+        assert!(changes.try_recv().is_err(), "the same reading sends nothing");
+        let meta = SessionMeta { harness: Some("claude".into()), tab: Some("review".into()), ..Default::default() };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        assert_eq!(node.registry.get("s1").await.unwrap().meta.input, Some(ext::InputState::Suggestion));
     }
 
     #[tokio::test]

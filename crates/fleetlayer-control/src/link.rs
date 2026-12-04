@@ -1474,7 +1474,7 @@ fn carries(method: &str, action: &l::SessionAction) -> bool {
     use l::SessionAction as A;
     matches!(
         (method, action),
-        (l::method::SESSION_CLOSE, A::Close)
+        (l::method::SESSION_CLOSE, A::Close { .. })
             | (l::method::SESSION_ANSWER, A::Answer { .. })
             | (l::method::SESSION_COMMAND, A::Command { .. })
             | (l::method::SESSION_INTERRUPT, A::Interrupt)
@@ -1584,10 +1584,10 @@ mod act_tests {
         use l::SessionAction as A;
         assert!(carries(l::method::SESSION_INTERRUPT, &A::Interrupt));
         assert!(carries(l::method::SESSION_SEND_NOW, &A::SendNow));
-        assert!(carries(l::method::SESSION_CLOSE, &A::Close));
+        assert!(carries(l::method::SESSION_CLOSE, &A::Close { discard_draft: false }));
         assert!(!carries(l::method::SESSION_CLOSE, &A::Interrupt));
         assert!(!carries(l::method::SESSION_INTERRUPT, &A::SendNow));
         assert!(!carries(l::method::SESSION_COMMAND, &A::Say { text: "yes".into(), id: None, images: vec![] }));
-        assert!(!carries(l::method::SESSION_ANSWER, &A::Close));
+        assert!(!carries(l::method::SESSION_ANSWER, &A::Close { discard_draft: false }));
     }
 }

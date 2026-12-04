@@ -349,7 +349,7 @@ round it. Pick one of the nodes the refusal names (`--on <node>` for a start or 
 or close a finished session on the full node first: note its session ID (`fleetlayer sessions --json`), then
 `fleetlayer session close <tab>@<node>`; `fleetlayer session resume <session-id>` brings it back later, on any node.
 Close only sessions that are done (yours, or ones the person said may go), never one that's working or waiting on the
-person. When no node has room, tell the person. If a message from "Fleetlayer's capacity check" later names nodes
+person, or one with text in its input line (below). When no node has room, tell the person. If a message from "Fleetlayer's capacity check" later names nodes
 with room, start or hand off there only if you still need to.
 
 **"<node> is being drained".** A message asking you to leave a drained node (one being emptied before it pauses or
@@ -398,6 +398,13 @@ fleetlayer session command review@server /compact
 
 It's refused while the session is working, waits on a prompt, or someone is typing in it: try again once it's idle,
 don't loop. `/clear` throws the session's context away, so use it only when the person asked.
+
+**Unsent text in a session's input line.** To tell whether someone left a draft in a session, read its `input` in
+`fleetlayer sessions --json` or `fleetlayer fleet --json`: `draft` is text someone typed and hasn't sent, `suggestion`
+only Claude Code's grey suggestion (nobody's text), `empty`, or `unknown` (not read: another agent, or a menu over it).
+Never judge it from a plain `herdr agent read`: plain text drops the styling, so the grey suggestion looks typed
+(`--ansi` shows it as `ESC[2m`). `fleetlayer session close` refuses over a draft and quotes it; leave that session
+open, or tell the person. Pass `--discard-draft` only when the person said that text may go.
 
 Stopping a session's turn (its Esc) or making it read its queued messages now (Claude Code's send-now key) cuts into
 someone else's work: do it only when the person asked you to, never on your own, and never to your own session.

@@ -95,6 +95,9 @@ struct SessionAct {
     answers: Vec<ext::PromptAnswer>,
     #[serde(default)]
     command: Option<String>,
+    /// A close that goes ahead over a draft in the session's input line (`--discard-draft`).
+    #[serde(default, rename = "discardDraft")]
+    discard_draft: bool,
     why: Option<String>,
     caller: Option<Caller>,
 }
@@ -604,7 +607,7 @@ impl Local {
                 let caller = self.caller(a.caller.as_ref()).await;
                 let name = caller.as_ref().and_then(|c| c.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
                 let action = match method {
-                    "node/session_close" => l::SessionAction::Close,
+                    "node/session_close" => l::SessionAction::Close { discard_draft: a.discard_draft },
                     "node/session_interrupt" => l::SessionAction::Interrupt,
                     "node/session_send_now" => l::SessionAction::SendNow,
                     "node/session_command" => l::SessionAction::Command {

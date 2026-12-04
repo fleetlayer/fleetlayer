@@ -96,8 +96,8 @@ enum Command {
         #[command(subcommand)]
         command: IdentityCommand,
     },
-    /// Every session on this node. --json gives one flat record each (sessionId, node, tab, cwd, status,
-    /// lastActiveAt, running); --raw the node's own view.
+    /// Every session on this node. --json gives one flat record each (sessionId, node, tab, cwd, status, input,
+    /// lastActiveAt, running; input is empty, draft, suggestion or unknown); --raw the node's own view.
     Sessions {
         /// Include sessions that ended.
         #[arg(long)]
@@ -106,7 +106,7 @@ enum Command {
         list: ListArgs,
     },
     /// Every node and session in the fleet, from the control plane, each with the session that started it (its
-    /// parent). --json gives one flat record each (sessionId, node, tab, cwd, status, lastActiveAt, running); --raw
+    /// parent). --json gives one flat record each (sessionId, node, tab, cwd, status, input, lastActiveAt, running); --raw
     /// the control plane's own view.
     Fleet {
         /// Each session under the session that started it, instead of under its node.
@@ -543,9 +543,13 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
-    /// Close a session's tab (asked by default from another node).
+    /// Close a session's tab (asked by default from another node). Refused while its input line holds text someone
+    /// typed and hasn't sent (a draft, `input: draft` in `fleetlayer sessions --json`), naming it.
     Close {
         to: String,
+        /// Close it even over a draft in its input line, losing that text.
+        #[arg(long)]
+        discard_draft: bool,
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
@@ -2331,7 +2335,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     format!("{name}@{node}"),
                     m["harness"].as_str().unwrap_or("?"),
                     m["status"].as_str().unwrap_or("unknown"),
-                    if s["ended"].is_null() { "" } else { "ended" },
+                    if !s["ended"].is_null() {
+                        "ended"
+                    } else if m["input"].as_str() == Some("draft") {
+                        "draft"
+                    } else {
+                        ""
+                    },
                     s["sessionId"].as_str().unwrap_or(""),
                     started_by(s)
                 );
@@ -3201,8 +3211,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             print_acted(&v, cli.json);
         }
         Command::Node { command: NodeCommand::Drain(a) } => drain::run(&peer, a, caller(), cli.json).await?,
-        Command::Session { command: SessionCommand::Close { to, why } } => {
-            let req = json!({"to": to, "why": why, "caller": caller()});
+        Command::Session { command: SessionCommand::Close { to, discard_draft, why } } => {
+            let req = json!({"to": to, "discardDraft": discard_draft, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_close", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
             // A subscription that starts it brings it back with the next event: say so, with how to stop that.

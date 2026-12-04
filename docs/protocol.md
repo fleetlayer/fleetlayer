@@ -264,6 +264,12 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
 - `chosenProject`: a project the person picked in the session manager, from a manager whose role says `groups: true`.
   It reports the group it shows for a session while that isn't the one the node last sent; the node keeps it as the
   person's choice and sends it back. In an update `null` clears it.
+- `input`: what the session's input line holds (sc-9337), set by the node alone from its own reading of the screen with
+  its styles, about every 15 seconds: `empty`, `draft` (text someone typed and hasn't sent), `suggestion` (only the
+  grey suggestion Claude Code draws on an empty prompt, in SGR 2, which a plain-text screen shows as if typed) or
+  `unknown` (no input line shows: a menu or a dialog is over it). A session waiting on a prompt keeps its last reading.
+  Absent when the node doesn't read the session's input line: only Claude Code's, through a manager with `keys: true`.
+  A plugin's value is replaced.
 
 ### Project groups: `groups`
 
@@ -465,9 +471,13 @@ the screen with its styles as escape sequences and answers `ansi: true` (herdr's
 (toggles one in a multiple choice, then Tab), free text is the "Type something" option, the text and Enter, and a form
 with several questions or a multiple choice ends on a review the node submits once it shows.
 
-**Closing.** `fleetlayer session close <session>` (`node/session_close` `{to}`; a plugin: `_fleetlayer.dev/session/close`,
-grant `session.close`; across nodes `link/session_close`, verb `close`, asked by default) asks its session manager for
-`session/close`.
+**Closing.** `fleetlayer session close <session>` (`node/session_close` `{to, discardDraft?}`; a plugin:
+`_fleetlayer.dev/session/close` `{to, discardDraft?, why?}`, grant `session.close`; across nodes `link/session_close`
+with `{action: "close", discardDraft?}`, verb `close`, asked by default; a service: `POST /v1/sessions/act`) asks its
+session manager for `session/close`. Before that, the node reads the session's input line fresh, with its styles: over
+a draft (text someone typed and hasn't sent, `meta.input: draft`) the close is refused, naming the text, with `data:
+{reason: "draft"}`, unless `discardDraft: true` (`--discard-draft`). Claude Code's grey suggestion isn't a draft. With
+a dialog drawn over the box, the node's last reading decides. A role window's end closes its sessions over drafts.
 
 **Slash commands.** `fleetlayer session command <session> /compact` (`node/session_command` `{to, command, why?}`; a
 plugin: `_fleetlayer.dev/session/command`, grant `session.command`; across nodes `link/session_command`, verb `command`,
@@ -1463,7 +1473,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/pages/spaces` `{spaces}` | A notification: the pages spaces this plugin hosts, so `fleetlayer pages push` from other machines reaches them. The node runs the plugin's command as `<command> receive …` for each push ([`plugins/pages.md`](plugins/pages.md)) |
 | `_fleetlayer.dev/plugin/status` `{problem, detail}` | A notification: whether this plugin does its job (below) |
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
-| `_fleetlayer.dev/session/close` `{to, why?}` | Close a session, here or on another node (grant `session.close`) |
+| `_fleetlayer.dev/session/close` `{to, discardDraft?, why?}` | Close a session, here or on another node (grant `session.close`) |
 | `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |
 

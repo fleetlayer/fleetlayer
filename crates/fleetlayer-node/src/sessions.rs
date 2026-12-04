@@ -545,8 +545,11 @@ impl Registry {
                         (entry.meta.prompt.take(), entry.meta.background.take(), entry.meta.queued.take());
                     let mut turn = entry.meta.turn.take();
                     take_turn(&mut turn, meta.turn.clone());
+                    // The input line is the node's own reading (`crate::input`), never the manager's.
+                    let input = entry.meta.input.take();
                     entry.meta = meta;
                     entry.meta.turn = turn;
+                    entry.meta.input = input;
                     if entry.meta.named == Some(false) && !entry.session_id.starts_with('@') {
                         entry.meta.named = Some(true); // a harness named it (`take_names`)
                     }
@@ -806,6 +809,20 @@ impl Registry {
         let count = s.meta.refused_while_blocked.as_ref().map_or(0, |r| r.count) + 1;
         s.meta.refused_while_blocked =
             Some(ext::RefusedWhileBlocked { count, last_from: from.to_string(), last_at: Timestamp::now() });
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+    }
+
+    /// What session `session_id`'s input line holds, as the node just read it (`crate::input`). Changes it only when it
+    /// changed, so a reading that's the same as the last sends nothing.
+    pub async fn set_input(&self, session_id: &str, input: ext::InputState) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        if s.meta.input == Some(input) {
+            return;
+        }
+        s.meta.input = Some(input);
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });

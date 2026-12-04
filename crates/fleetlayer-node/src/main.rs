@@ -19,6 +19,7 @@ mod heartbeat;
 mod hold;
 mod inbox;
 mod index;
+mod input;
 mod instructions;
 mod join;
 mod keeper;
@@ -470,6 +471,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     tokio::spawn(gate::watch(node.clone()));
     tokio::spawn(act::fill_menus(node.clone()));
     tokio::spawn(act::screen_prompts(node.clone()));
+    tokio::spawn(input::run(node.clone()));
     tokio::spawn(index::run(node.clone()));
     let update = cfg.update.clone().unwrap_or(update::UpdateConfig { mode: None, every_hours: 6 });
     tokio::spawn(update::run(node.clone(), update));

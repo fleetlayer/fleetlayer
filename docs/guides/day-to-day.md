@@ -72,6 +72,25 @@ one-line summary of its latest activity, written by the summaries plugin (step 4
 Both commands take `--json` for the whole record. That's what agents read: tell an agent to find "the session working
 on billing" and it looks there.
 
+### Unsent text in a session's input line
+
+Each record's `input` says what the session's input line holds: `draft` when someone typed text there and hasn't sent
+it, `suggestion` when only Claude Code's grey suggestion shows, `empty`, or `unknown` (another agent, whose line isn't
+read, or a menu drawn over it). In the plain list, a session with a draft says `draft` where `ended` would go. The node
+reads each Claude Code session's screen with its styles about every 15 seconds; a plain-text read (`herdr agent read`
+without `--ansi`) can't tell the grey suggestion from typing, so agents read `input` instead.
+
+`fleetlayer session close` refuses to close a session over a draft, and quotes the text, so neither you nor an agent
+tidying up loses something half-written:
+
+```text
+planning has unsent text in its input line: "also fix the footer". Send or clear it in its terminal, or close it
+with --discard-draft to lose that text
+```
+
+Send or clear it, or pass `--discard-draft` when the text may go. Every way of closing a session through Fleetlayer
+does the same (a plugin, another node, a service), except a role window's end, which closes its sessions regardless.
+
 `fleetlayer fleet` shows only what this node may read. The access policy's `read` verb covers the fleet view: a node
 that may read nothing of another node doesn't see it at all. See [access control](../access-control.md).
 

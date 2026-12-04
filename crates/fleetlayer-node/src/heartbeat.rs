@@ -48,6 +48,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.registry.duplicate_problems());
     // A clean-up of the pictures people sent that failed (`inbox.rs`).
     problems.extend(crate::inbox::problems());
+    // The reader of sessions' input lines (`input.rs`) no longer finishing its rounds.
+    problems.extend(crate::input::problem());
     problems.extend(crate::keeper::problem());
     // The transcript index failing, stuck behind the transcripts, or grown past its size (`index.rs`).
     problems.extend(node.transcript_index.problems());

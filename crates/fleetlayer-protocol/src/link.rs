@@ -1731,8 +1731,12 @@ pub struct MeCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum SessionAction {
-    /// Close its tab or pane.
-    Close,
+    /// Close its tab or pane. Refused while its input line holds a draft (text someone typed and hasn't sent),
+    /// unless `discardDraft`.
+    Close {
+        #[serde(default, rename = "discardDraft", skip_serializing_if = "std::ops::Not::not")]
+        discard_draft: bool,
+    },
     /// Answer its blocked prompt `prompt` (the `id` of the session's `meta.prompt`), one answer per question.
     Answer { prompt: String, answers: Vec<crate::ext::PromptAnswer> },
     /// Type a slash command (`/compact`, `/clear`) into it as the person would, only while it's idle at an empty
@@ -1838,7 +1842,7 @@ impl SessionAction {
     /// The access policy's verb for it.
     pub fn verb(&self) -> &'static str {
         match self {
-            SessionAction::Close => "close",
+            SessionAction::Close { .. } => "close",
             SessionAction::Answer { .. } => "answer",
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",

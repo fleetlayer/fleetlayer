@@ -813,7 +813,7 @@ async fn act_as_with(
         }
     }
     let typed = match &action {
-        l::SessionAction::Close => None,
+        l::SessionAction::Close { .. } => None,
         l::SessionAction::Answer { prompt, answers } => {
             Some(format!("answer prompt {prompt} with {}", serde_json::to_string(answers).unwrap_or_default()))
         }
@@ -847,7 +847,7 @@ async fn act_as_with(
         })?;
     }
     let press = matches!(action, l::SessionAction::Interrupt | l::SessionAction::SendNow);
-    let closing = matches!(action, l::SessionAction::Close);
+    let closing = matches!(action, l::SessionAction::Close { .. });
     // Moved, not copied: a say's pictures are megabytes.
     let mut result = serve_act(app, tenant, caller, shared_id.as_deref().unwrap_or(session), node, action).await;
     // Closing a session doesn't end the subscriptions that start it: whoever closed it is told, with how to stop them.
@@ -2474,7 +2474,14 @@ mod tests {
             let (app, home) = fleet().await;
             let e = act_session(&app, "default", "laptop", act("planning", answer_two())).await.unwrap_err();
             assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
-            let e = act_session(&app, "default", "laptop", act("planning", l::SessionAction::Close)).await.unwrap_err();
+            let e = act_session(
+                &app,
+                "default",
+                "laptop",
+                act("planning", l::SessionAction::Close { discard_draft: false }),
+            )
+            .await
+            .unwrap_err();
             assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
             assert!(home.served.lock().await.is_empty());
 
@@ -2487,7 +2494,10 @@ mod tests {
             let served = home.served.lock().await.clone();
             assert_eq!((served[0]["action"].as_str(), served[0]["prompt"].as_str()), (Some("answer"), Some("toolu_1")));
             assert_eq!(served[0]["caller"], "plugin:runner@laptop");
-            let closed = act_session(&app, "default", "laptop", act("triage", l::SessionAction::Close)).await.unwrap();
+            let closed =
+                act_session(&app, "default", "laptop", act("triage", l::SessionAction::Close { discard_draft: false }))
+                    .await
+                    .unwrap();
             assert_eq!(closed.done, "closed");
             let log: Vec<String> =
                 sqlx::query_scalar("SELECT reason FROM audit_log").fetch_all(&app.db).await.unwrap_or_default();
