@@ -1561,8 +1561,10 @@ managers, machines that sleep.
 - **Prompts dismissed with Esc** (found 1 Dec 2026, Claude Code 2.1.332): no hook reports the dismissal; the
   transcript gets a `tool_result` for the prompt's call ("The user doesn't want to proceed with this tool use",
   `is_error`). `PreToolUse` carries `tool_use_id`, `PermissionRequest` doesn't (its keys: `session_id`,
-  `transcript_path`, `tool_name`, `tool_input`, `permission_suggestions`, `prompt_id`...), so a permission prompt is
-  tied to its call through the transcript's `tool_use` block with the same tool and input. A subagent's tool calls fire
+  `transcript_path`, `tool_name`, `tool_input`, `permission_suggestions`, `prompt_id`...). Fleetlayer installs no
+  PermissionRequest hook any more (it switches bypass off), so a permission prompt comes from the `permission_prompt`
+  notification and is tied to the one unfinished `PreToolUse` call of its tool; the matching by tool and input against
+  the transcript went with the hook (sc-9268). A subagent's tool calls fire
   the session's hooks with `agent_id` and `agent_type` added, and the call and result are in
   `<session>/subagents/agent-<agent_id>.jsonl`. To get a real permission prompt in a session that bypasses
   permissions, an `ask` rule in the folder's `.claude/settings.local.json` (`"permissions": {"ask": ["Bash(touch:*)"]}`)

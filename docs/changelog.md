@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The Claude Code plugin no longer matches permission prompts by tool and input** (sc-9268): that path served the
+  PermissionRequest hook, which Fleetlayer stopped installing because it switches bypass off. Prompts come from the
+  `permission_prompt` notification and the screen, as before; the dead matching, its finished-calls list and its
+  tests are gone.
 - **tmux sessions outlive a node restart** (sc-9353). The tmux plugin starts tmux's server, when it has to, in a
   systemd user scope of its own (`systemd-run --user --scope`) when the node runs as a user service, so restarting the
   node no longer ends every session (systemd ends a service's whole cgroup). Where it can't, the plugin's status says

@@ -156,9 +156,6 @@ pub struct Waiting {
     /// The tool call the prompt is about (`toolu_…`), when the hook named one: its result in the transcript means the
     /// prompt is gone, however it went (answered, or dismissed with Esc, which no hook reports).
     pub tool_use: Option<String>,
-    /// A permission prompt's tool and input, while its call isn't known: the hook doesn't name it (Claude Code 2.1.332
-    /// sends PermissionRequest without `tool_use_id`), so the transcript follower finds the call by them.
-    pub call: Option<(String, Value)>,
     /// The subagent whose tool call the prompt is about (`agent_id`), when a subagent asked: its call and result are in
     /// its own transcript, which the follower then reads too.
     pub agent: Option<String>,
@@ -182,15 +179,7 @@ pub struct Tracker {
     sessions: HashMap<String, Waiting>,
     /// Per session, the tool calls started and not finished, oldest first.
     pending: HashMap<String, std::collections::VecDeque<Pending>>,
-    /// Per session, the tool calls a hook said finished in the last hour (`PostToolUse`, `PostToolUseFailure`,
-    /// `PermissionDenied` carry `tool_use_id`), and when: a permission prompt raised after one is never about it.
-    finished: HashMap<String, std::collections::VecDeque<(String, Timestamp)>>,
 }
-
-/// How long, and how many of, the finished tool calls are kept per session: long enough for any prompt that could
-/// follow (parallel subagents finish many calls between one subagent's two prompts), bounded all the same.
-const FINISHED_FOR: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
-const FINISHED_MOST: usize = 4096;
 
 impl Tracker {
     pub fn get(&self, session: &str) -> Option<&Waiting> {
@@ -224,35 +213,6 @@ impl Tracker {
             .filter(|(_, w)| w.prompt.is_some())
             .filter_map(|(s, w)| Some((s.clone(), w.agent.clone()?)))
             .collect()
-    }
-
-    /// Each session's permission prompt whose tool call isn't known yet: its tool and input, its id and when it was
-    /// raised.
-    pub fn unmatched(&self) -> crate::queue::Unmatched {
-        self.sessions
-            .iter()
-            .filter(|(_, w)| w.tool_use.is_none())
-            .filter_map(|(s, w)| {
-                let p = w.prompt.as_ref()?;
-                let (name, input) = w.call.clone()?;
-                let before = self.finished.get(s).into_iter().flatten().filter(|(_, at)| *at < p.at);
-                let finished = before.map(|(id, _)| id.clone()).collect();
-                Some((s.clone(), (name, input, p.id.clone(), p.at, finished)))
-            })
-            .collect()
-    }
-
-    /// The transcript follower found the tool call session `session`'s permission prompt `prompt` is about: from now
-    /// on its result clears the prompt, as for a question. Taken only while that same prompt shows (another may have
-    /// replaced it during the poll). True when it was taken.
-    pub fn matched(&mut self, session: &str, tool_use: &str, prompt: &str) -> bool {
-        let Some(w) = self.sessions.get_mut(session) else { return false };
-        if w.prompt.as_ref().is_none_or(|p| p.id != prompt) || w.tool_use.is_some() || w.call.is_none() {
-            return false;
-        }
-        w.tool_use = Some(tool_use.to_string());
-        w.call = None;
-        true
     }
 
     /// The tool call `tool_use` of session `session` has its result in the transcript: its prompt is gone. True when
@@ -338,35 +298,6 @@ impl Tracker {
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
-            // Sessions started before this plugin stopped installing PermissionRequest still have that hook until they
-            // restart: their prompts arrive as before, matched to their call by tool and input.
-            "PermissionRequest" => {
-                // A question or a plan already showing is that same dialog.
-                let same = w.prompt.as_ref().is_some_and(|p| p.kind != PromptKind::Permission)
-                    && matches!(tool, "AskUserQuestion" | "ExitPlanMode");
-                if !same {
-                    w.prompt = Some(BlockedPrompt {
-                        id: made_up_id(&session, v, now),
-                        kind: PromptKind::Permission,
-                        at: now,
-                        source: "hook".into(),
-                        questions: vec![],
-                        tool: Some(PromptTool {
-                            name: tool.to_string(),
-                            input: capped(&v["tool_input"]),
-                            ..Default::default()
-                        }),
-                        plan: None,
-                        options: vec![],
-                        options_from: None,
-                        asked_by: None,
-                        warning: None,
-                        tool_use_id: None,
-                    });
-                    w.tool_use = tool_use.map(str::to_string);
-                    w.call = tool_use.is_none().then(|| (tool.to_string(), v["tool_input"].clone()));
-                }
-            }
             // "Claude needs your permission" (2.1.333; "… to use Bash" names the tool): a permission dialog has shown for
             // 6 seconds. It's about one of the calls started and not finished (of that tool, when named); with one, the
             // prompt knows its call, so its result clears it. With several (parallel calls of one tool) it can't tell which: the node's screen reading says
@@ -404,7 +335,6 @@ impl Tracker {
                         tool_use_id: one.as_ref().map(|c| c.id.clone()),
                     });
                     w.tool_use = one.as_ref().map(|c| c.id.clone());
-                    w.call = None;
                     agent = one.and_then(|c| c.agent);
                 }
             }
@@ -414,29 +344,11 @@ impl Tracker {
                 {
                     p.retain(|c| c.id != id);
                 }
-                if let Some(id) = tool_use {
-                    let f = self.finished.entry(session.clone()).or_default();
-                    f.push_back((id.to_string(), now));
-                    while f.front().is_some_and(|(_, at)| now.duration_since(*at) > FINISHED_FOR)
-                        || f.len() > FINISHED_MOST
-                    {
-                        f.pop_front();
-                    }
-                }
-                // Only that prompt's own call: by its id when known, else (a permission prompt not matched yet) the
-                // same agent, tool and input. Another call of the same tool (a subagent's, allowed without asking)
-                // never clears it.
-                let agent = v["agent_id"].as_str();
+                // Only that prompt's own call, by its id. Another call of the same tool (a subagent's, allowed without
+                // asking) never clears it, and a permission prompt whose call couldn't be told is left to the screen.
                 let done = w.prompt.as_ref().is_some_and(|p| {
                     let known = w.tool_use.as_deref().or((p.kind != PromptKind::Permission).then_some(p.id.as_str()));
-                    match (known, tool_use) {
-                        (Some(k), Some(t)) => k == t,
-                        _ => {
-                            p.kind == PromptKind::Permission
-                                && w.agent.as_deref() == agent
-                                && w.call.as_ref().is_some_and(|(n, i)| n == tool && *i == v["tool_input"])
-                        }
-                    }
+                    matches!((known, tool_use), (Some(k), Some(t)) if k == t)
                 });
                 if done {
                     w.prompt = None;
@@ -471,7 +383,6 @@ impl Tracker {
             }
             "SessionEnd" => {
                 self.sessions.remove(&session);
-                self.finished.remove(&session);
                 self.pending.remove(&session);
                 return (before != Waiting::default()).then_some(session);
             }
@@ -483,9 +394,6 @@ impl Tracker {
         if w.prompt.is_none() {
             w.tool_use = None;
             w.agent = None;
-        }
-        if w.prompt.as_ref().is_none_or(|p| p.kind != PromptKind::Permission) {
-            w.call = None;
         }
         if w == before {
             return None;
@@ -499,10 +407,7 @@ impl Tracker {
 /// question, a plan, or a permission prompt whose call the main agent made. A permission prompt whose call couldn't
 /// be told (the notification named none, or several calls were running) may be a subagent's: the screen clears it.
 fn main_agents(w: &Waiting) -> bool {
-    w.agent.is_none()
-        && w.prompt
-            .as_ref()
-            .is_some_and(|p| p.kind != PromptKind::Permission || w.tool_use.is_some() || w.call.is_some())
+    w.agent.is_none() && w.prompt.as_ref().is_some_and(|p| p.kind != PromptKind::Permission || w.tool_use.is_some())
 }
 
 /// How much of a transcript's end `last_turn` reads.
@@ -718,8 +623,7 @@ mod tests {
         assert_eq!((p.id.as_str(), p.kind, p.source.as_str()), ("toolu_1", PromptKind::Question, "hook"));
         assert_eq!(p.questions[0].options[1], PromptOption { n: 2, label: "Blue".into(), description: None });
         assert_eq!((p.questions[0].other, p.questions[1].multi_select), (Some(3), true));
-        // Its own permission request is the same dialog; another tool's PostToolUse doesn't clear it.
-        assert_eq!(t.event(&ev("PermissionRequest", json!({"tool_name": "AskUserQuestion"})), now), None);
+        // Another tool's PostToolUse doesn't clear it.
         assert_eq!(t.event(&ev("PostToolUse", json!({"tool_name": "Read", "tool_use_id": "toolu_0"})), now), None);
         assert!(
             t.event(&ev("PostToolUse", json!({"tool_name": "AskUserQuestion", "tool_use_id": "toolu_1"})), now)
@@ -729,33 +633,9 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_prompt_and_a_plan_clear_when_answered() {
+    fn a_plan_clears_when_its_turn_ends() {
         let mut t = Tracker::default();
         let now = Timestamp::now();
-        let ask = ev("PermissionRequest", json!({"tool_name": "Bash", "tool_input": {"command": "touch x"}}));
-        t.event(&ask, now);
-        let p = t.get("s1").unwrap().prompt.clone().unwrap();
-        assert_eq!(p.kind, PromptKind::Permission);
-        assert!(p.id.starts_with("p-"));
-        assert_eq!(p.tool.unwrap().input["command"], "touch x");
-        // The hook carries the call's input, as Claude Code's does: the same tool and input clear it.
-        t.event(
-            &ev(
-                "PostToolUse",
-                json!({"tool_name": "Bash", "tool_use_id": "toolu_9", "tool_input": {"command": "touch x"}}),
-            ),
-            now,
-        );
-        assert_eq!(t.get("s1").unwrap().prompt, None);
-        // A second request for the same command is a new prompt with a new ID.
-        t.event(&ask, now);
-        let first = t.get("s1").unwrap().prompt.clone().unwrap().id;
-        t.event(&ev("PermissionDenied", json!({"tool_name": "Bash", "tool_input": {"command": "touch x"}})), now);
-        t.event(&ask, now + jiff::SignedDuration::from_secs(1));
-        assert_ne!(t.get("s1").unwrap().prompt.clone().unwrap().id, first);
-        t.event(&ev("UserPromptSubmit", json!({"prompt": "no"})), now);
-        assert_eq!(t.get("s1").unwrap().prompt, None);
-
         let plan = ev(
             "PreToolUse",
             json!({"tool_name": "ExitPlanMode", "tool_use_id": "toolu_p", "tool_input": {"plan": "1. Do it"}}),
@@ -1098,129 +978,5 @@ mod tests {
         assert_eq!(c["truncated"], true);
         assert!(c.to_string().len() <= TOOL_INPUT_MAX);
         assert_eq!(capped(&json!({"command": "ls"})), json!({"command": "ls"}));
-    }
-
-    /// A permission prompt's hook names no tool call (Claude Code 2.1.332): it keeps the tool and input for the
-    /// follower to match, then is watched by that call, and its result (dismissed with Esc) clears it. A subagent's
-    /// prompt keeps its `agent_id`.
-    #[test]
-    fn a_permission_prompt_without_its_call_is_matched_then_cleared_by_the_result() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let input = json!({"command": "touch sub.txt", "description": "d"});
-        let ask = json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": input, "agent_id": "a1", "agent_type": "general-purpose"});
-        assert_eq!(t.event(&ask, now).as_deref(), Some("s"));
-        assert!(t.watched().is_empty(), "no call to watch yet");
-        let (name, got, prompt, at, _) = t.unmatched()["s"].clone();
-        assert_eq!((name.as_str(), &got, at), ("Bash", &input, now));
-        assert_eq!(t.agents().get("s").map(String::as_str), Some("a1"));
-        assert!(!t.matched("s", "toolu_9", "p-other"), "only for the prompt the match was made for");
-        assert!(t.matched("s", "toolu_9", &prompt));
-        assert!(!t.matched("s", "toolu_8", &prompt), "once");
-        assert!(t.unmatched().is_empty());
-        assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_9"));
-        assert!(t.answered("s", "toolu_9"));
-        assert!(t.get("s").unwrap().prompt.is_none());
-        assert!(t.agents().is_empty());
-    }
-
-    /// A newer prompt replaced the one a poll matched: the match isn't taken for it.
-    #[test]
-    fn a_match_made_for_a_replaced_prompt_is_not_taken() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let ask = |cmd: &str| {
-            json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": {"command": cmd}})
-        };
-        t.event(&ask("touch a"), now);
-        let (_, _, first, _, _) = t.unmatched()["s"].clone();
-        t.event(&ask("touch b"), now + jiff::SignedDuration::from_secs(1));
-        assert!(!t.matched("s", "toolu_a", &first));
-        assert!(t.get("s").unwrap().prompt.is_some() && t.watched().is_empty());
-    }
-
-    /// Only the prompt's own call clears it: another subagent's call of the same tool (allowed without asking), or
-    /// the same tool with other input, never does.
-    #[test]
-    fn a_permission_prompt_is_cleared_only_by_its_own_call() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let input = json!({"command": "touch sub.txt"});
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": input, "agent_id": "a1"}),
-            now,
-        );
-        let post = |agent: &str, tool_use: Option<&str>, cmd: &str| {
-            let mut v = json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-                "tool_input": {"command": cmd}, "agent_id": agent});
-            if let Some(id) = tool_use {
-                v["tool_use_id"] = json!(id);
-            }
-            v
-        };
-        t.event(&post("a2", Some("toolu_other"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_some(), "another subagent's call");
-        t.event(&post("a1", None, "ls"), now);
-        assert!(t.get("s").unwrap().prompt.is_some(), "other input");
-        // Matched to its call: only that call's id clears it.
-        let (_, _, prompt, _, _) = t.unmatched()["s"].clone();
-        assert!(t.matched("s", "toolu_9", &prompt));
-        t.event(&post("a1", Some("toolu_8"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_some(), "an identical call, but not this one");
-        t.event(&post("a1", Some("toolu_9"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_none());
-        // Not matched yet: the same agent, tool and input clear it.
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": input, "agent_id": "a1"}),
-            now,
-        );
-        t.event(&post("a1", Some("toolu_10"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_none());
-    }
-
-    /// A permission prompt carries the calls a hook said finished before it was raised: never its own call.
-    #[test]
-    fn a_permission_prompt_carries_the_calls_that_finished_before_it() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let post = |id: &str| {
-            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_use_id": id, "tool_input": {"command": "cargo test"}, "agent_id": "a1"})
-        };
-        t.event(&post("toolu_1"), now);
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": {"command": "cargo test"}, "agent_id": "a1"}),
-            now + jiff::SignedDuration::from_secs(1),
-        );
-        assert_eq!(t.unmatched()["s"].4, ["toolu_1"]);
-    }
-
-    /// Finished calls are kept for an hour (however many), then let go.
-    #[test]
-    fn finished_calls_are_kept_for_an_hour() {
-        let t0 = Timestamp::now();
-        let mut t = Tracker::default();
-        let post = |id: &str| {
-            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_use_id": id, "tool_input": {"command": "x"}})
-        };
-        t.event(&post("toolu_old"), t0);
-        for n in 0..200 {
-            t.event(&post(&format!("toolu_{n}")), t0 + jiff::SignedDuration::from_mins(30));
-        }
-        t.event(&post("toolu_new"), t0 + jiff::SignedDuration::from_mins(61));
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": {"command": "y"}}),
-            t0 + jiff::SignedDuration::from_mins(62),
-        );
-        let finished = &t.unmatched()["s"].4;
-        assert_eq!(finished.len(), 201, "the 200 from half an hour in, and the newest");
-        assert!(!finished.contains(&"toolu_old".to_string()));
     }
 }
