@@ -319,6 +319,12 @@ the node also closes any other guest's session still running there (a start that
 else running there stops the wipe: the node is then **stalled**, takes no guest, and says so in `/healthz` and in
 `peer guests list`, naming the node and what still runs, until that session is closed.
 
+**Your candidates.** `fleetlayer-control peer list --guests` shows each guest of the last week: its door, when it
+joined, messages each way in the last day and the latest's time, how many notes its interviewer wrote and when the
+latest was, and its state (waiting, interviewing, declining, or declined, with why). Notes are written from the guest's
+input, so they're outside data: only counts are shown unless you add `--notes`, which prints their text framed as
+outside data, and `--json` gives them under `writtenFromGuestInput` as `{outsideData: true, text}`.
+
 **What keeps an interview in bounds.** A reply or note that looks like it holds a credential (a key or token in a
 well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the plane says
 so on `access` (`peer.interview_withheld`, naming the kind, never the text). An interview ends after 60 answers, or once

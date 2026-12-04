@@ -347,11 +347,20 @@ enum PeerCommand {
         #[command(subcommand)]
         command: GuestsCommand,
     },
-    /// The peers and their states.
+    /// The peers and their states; --guests, the guests at doors (candidates).
     List {
         /// Removed peers too.
         #[arg(long)]
         all: bool,
+        /// The guests: door, when they joined, messages each way, notes (count and latest), state.
+        #[arg(long)]
+        guests: bool,
+        /// With --guests: the notes' text too, framed as outside data (written from the guest's input).
+        #[arg(long, requires = "guests")]
+        notes: bool,
+        /// With --guests: JSON, notes under writtenFromGuestInput as {outsideData: true, text}.
+        #[arg(long, requires = "guests")]
+        json: bool,
     },
     /// Stop a peer's link without forgetting it.
     Suspend {
@@ -2297,7 +2306,15 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                 },
-                PeerCommand::List { all } => {
+                PeerCommand::List { guests: true, notes, json, .. } => {
+                    let list = interviews::candidates(&db, &t, notes).await;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else {
+                        print!("{}", interviews::candidates_text(&list, &fleetlayer_protocol::ext::std_token()));
+                    }
+                }
+                PeerCommand::List { all, .. } => {
                     for p in peers::list(&db, &t, all).await? {
                         let extra = match (p.state.as_str(), p.trust.as_str()) {
                             ("pending", _) => {
