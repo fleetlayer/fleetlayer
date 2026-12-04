@@ -13,12 +13,13 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
 
 <Marketing
   title="Screenshots | Fleetlayer"
-  description="Every screen of Fleetlayer's dashboard and iPhone app, light and dark, from their demo fleets."
+  description="Every screen of Fleetlayer's dashboard, phone apps, Mac approver, pages, AI auth hub, sign-in and status page, light and dark, from their demos."
   path="/screenshots/">
   <section class="p-hero">
     <h1>Screenshots</h1>
     <p class="lede">
-      Every screen of the dashboard and the iPhone app, light and dark.
+      Every screen of the dashboard, the phone apps, the Mac approver, pages, the AI auth hub, sign-in and the status
+      page, light and dark.
     </p>
   </section>
 
@@ -30,10 +31,6 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
             aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>{g.name}</button>
         ))}
       </div>
-    )}
-
-    {groups.length === 0 && (
-      <p class="g-empty">The gallery is updating. Check back in a few minutes.</p>
     )}
 
     {groups.map((g, i) => (

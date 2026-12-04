@@ -10,6 +10,7 @@
 //! `/healthz` when node.yaml names it.
 
 mod config;
+mod demo;
 mod emit;
 mod monitor;
 mod node;
@@ -53,6 +54,11 @@ enum Command {
     Serve,
     /// Every service: its address, backend and where it came from.
     Services,
+    /// The status page for a made-up laptop, on a pinned clock: for screenshots and trying it out.
+    Demo {
+        #[arg(long, default_value = "127.0.0.1:7698")]
+        listen: SocketAddr,
+    },
     /// Config for a server's proxy or monitor, from the same registry.
     Emit {
         #[command(subcommand)]
@@ -329,11 +335,20 @@ async fn main() {
         .init();
     let cli = Cli::parse();
     let path = cli.config.unwrap_or_else(config::default_path);
+    if let Some(Command::Demo { listen }) = cli.command {
+        if let Err(e) = demo::run(listen).await {
+            eprintln!("fleetlayer-gateway demo: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let res = async {
         let cfg = Config::load(&path)?;
         match cli.command.unwrap_or(Command::Serve) {
             Command::Serve => serve(cfg, path).await,
             Command::Emit { what } => emit(cfg, what).await,
+            // Taken before the settings are read.
+            Command::Demo { .. } => Ok(()),
             Command::Services => {
                 let reg = Registry::new(cfg);
                 if reg.cfg.node {

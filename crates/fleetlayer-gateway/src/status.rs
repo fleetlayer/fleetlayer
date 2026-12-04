@@ -76,11 +76,19 @@ fn state_cell(c: Option<&Check>) -> String {
     }
 }
 
+/// A clock pinned by `demo`, so its page says the same "N s ago" on every run (for screenshots).
+static FROZEN: std::sync::OnceLock<jiff::Timestamp> = std::sync::OnceLock::new();
+
+pub fn freeze(at: jiff::Timestamp) {
+    let _ = FROZEN.set(at);
+}
+
 fn ago(t: Option<jiff::Timestamp>) -> String {
     match t {
         None => "never".into(),
         Some(t) => {
-            let s = jiff::Timestamp::now().duration_since(t).as_secs().max(0);
+            let now = FROZEN.get().copied().unwrap_or_else(jiff::Timestamp::now);
+            let s = now.duration_since(t).as_secs().max(0);
             match s {
                 0..60 => format!("{s} s ago"),
                 60..3600 => format!("{} min ago", s / 60),
@@ -102,7 +110,7 @@ pub async fn page(app: &App, unknown: Option<&str>) -> Response {
         let addr = cfg.address(&r.name);
         let state = if r.health.is_some() { state_cell(c) } else { "<small>no health check</small>".into() };
         rows.push_str(&format!(
-            "<tr><td><a href=\"{a}/\">{n}</a><br><small>{a}</small></td><td>{state}</td><td>{last}</td></tr>",
+            "<tr><td><a href=\"{a}/\">{n}</a><br><small class=addr>{a}</small></td><td>{state}</td><td>{last}</td></tr>",
             a = esc(&addr),
             n = esc(&r.name),
             last = ago(c.and_then(|c| c.last_ok)),
@@ -230,4 +238,6 @@ const CSS: &str = r#".status main{max-width:52rem;margin:0 auto;padding:var(--sp
 .status code{font-family:var(--font-mono);font-size:var(--text-xs)}
 .status .up{color:var(--color-ok);font-weight:600}.status .down{color:var(--color-bad);font-weight:600}.status .wait{color:var(--color-ink-3)}
 .status .note{padding:var(--space-xs);border-radius:var(--radius-md);background:var(--color-warn-soft);color:var(--color-warn-ink)}
-.status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}"#;
+.status details{margin-top:var(--space-lg)}.status summary{cursor:pointer;color:var(--color-ink-3);font-size:var(--text-sm)}
+.status th,.status td:last-child{white-space:nowrap}
+@media (max-width:600px){.status .addr{display:none}.status td{overflow-wrap:break-word}}"#;

@@ -56,7 +56,7 @@ pub struct State {
     pub delivery_error: Option<String>,
 }
 
-fn key(kind: &Kind, name: &str) -> String {
+pub(crate) fn key(kind: &Kind, name: &str) -> String {
     format!("{kind:?}:{name}").to_lowercase()
 }
 

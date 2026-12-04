@@ -3,8 +3,8 @@
 // page itself needs nothing from VisualCI but the images. https://visualci.com/docs/gallery/
 //
 // A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the
-// top (the dashboard's, from scripts/screenshots/take.mjs, the pages site's, `pages-…`, from pages.mjs, and the AI auth
-// hub's, `hub-…`, from hub.mjs). Light and dark, desktop and phone, are separate shots.
+// top (the dashboard's, from scripts/screenshots/take.mjs, the pages site's, `pages-…`, from pages.mjs, the AI auth
+// hub's, `hub-…`, from hub.mjs, and the status page's, `status-…`, from status.mjs). Light and dark, desktop and phone, are separate shots.
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
@@ -69,6 +69,10 @@ const KNOWN: Record<string, [string, string]> = {
   "hub-login": ["Signing in", "Sign in with Fleetlayer, or with the hub's own login key."],
   "hub-accounts": ["Accounts", "Each Claude account's sign-in, setup token and usage, and the Codex accounts beside them."],
   "hub-signin": ["Signing an account in", "Open Claude's sign-in page, paste the code back: the hub does the rest."],
+  // The status page `fleetlayer up` opens (status-…), from scripts/screenshots/status.mjs.
+  "status-page": ["What's running", "Every service on your laptop, whether it answers, and who hears when one stops."],
+  "status-unknown": ["A name nothing runs under", "The status page says so, with what does run here."],
+  "status-down": ["A service that isn't answering", "What its address shows while it's down or restarting."],
   // The iPhone app's, under ios/.
   "ios/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
   "ios/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
@@ -144,8 +148,8 @@ function groupRank(name: string): number {
   return GROUPS.includes(name) ? GROUPS.indexOf(name) : GROUPS.length;
 }
 
-/** The gallery's groups, or none when VisualCI can't be read at build time (down, or its gallery being rebuilt): the
- * site still builds, and /screenshots says the gallery is updating. */
+/** The gallery's groups. When VisualCI can't be read at build time (down, or its gallery being rebuilt), the site's
+ * build fails rather than publish a page without its screenshots. */
 export async function load(): Promise<Group[]> {
   let last: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -160,6 +164,5 @@ export async function load(): Promise<Group[]> {
       await new Promise((r) => setTimeout(r, attempt * 2000));
     }
   }
-  console.warn(`The screenshots page reads ${MANIFEST} at build time, and couldn't (${last}): it says the gallery is updating.`);
-  return [];
+  throw new Error(`The screenshots page reads ${MANIFEST} at build time, and couldn't: ${last}`);
 }

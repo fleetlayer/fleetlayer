@@ -199,6 +199,10 @@ node: true                     # follow the services the node's plugins announce
   fleetlayer status; fleetlayer down                     # the same variables pick this copy
   ```
 
+- **The status page with nothing running:** `fleetlayer-gateway demo` serves it for a made-up laptop (one service
+  down, the node, a heartbeat) at `http://fleetlayer.localhost:7698`, on a clock pinned to 1 December 2026. It asks
+  no node and sends no alert. The screenshots on fleetlayer.ai/screenshots are taken from it.
+
 </details>
 
 ## Not in this guide

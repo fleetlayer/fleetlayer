@@ -1,6 +1,6 @@
 name: Screenshots
 
-# The dashboard's main pages, the pages site's (a page, its history, the editor) and the AI auth hub's, light and dark, wide and
+# The dashboard's main pages, the pages site's (a page, its history, the editor), the AI auth hub's and the status page's, light and dark, wide and
 # phone-sized, sent to VisualCI (visualci.yml). A changed screen
 # never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change. Runs only
 # when something the dashboard shows can have changed.
@@ -11,6 +11,7 @@ on:
       - "plugins/dashboard/**"
       - "plugins/pages/**"
       - "plugins/ai-auth/**"
+      - "crates/fleetlayer-gateway/**"
       - "web/**"
       - "crates/fleetlayer-web/**"
       - "scripts/screenshots/**"
@@ -21,6 +22,7 @@ on:
       - "plugins/dashboard/**"
       - "plugins/pages/**"
       - "plugins/ai-auth/**"
+      - "crates/fleetlayer-gateway/**"
       - "web/**"
       - "crates/fleetlayer-web/**"
       - "scripts/screenshots/**"
@@ -54,7 +56,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: screenshots
-      - run: cargo build --locked -p fleetlayer-dashboard -p fleetlayer-pages -p fleetlayer-ai-auth
+      - run: cargo build --locked -p fleetlayer-dashboard -p fleetlayer-pages -p fleetlayer-ai-auth -p fleetlayer-gateway
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -82,6 +84,9 @@ jobs:
           target/debug/fleetlayer-ai-auth demo --listen 127.0.0.1:7697 &
           for i in $(seq 1 50); do curl -sf http://127.0.0.1:7697/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/hub.mjs http://127.0.0.1:7697 screenshots
+          target/debug/fleetlayer-gateway demo --listen 127.0.0.1:7698 &
+          for i in $(seq 1 50); do curl -sf -H 'Host: fleetlayer.localhost' http://127.0.0.1:7698/healthz >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/status.mjs 7698 screenshots
       - name: Send them to VisualCI
         if: always() && env.VISUALCI_TOKEN != ''
         run: |
