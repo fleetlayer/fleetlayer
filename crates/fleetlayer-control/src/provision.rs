@@ -129,6 +129,8 @@ async fn spend_call(db: &Db, tenant: &str, p: &Provisioner, id: &str, targets: &
 }
 
 /// Whether `caller` is the provisioner itself (a `wake_on` call it made to its own tool): no person to share with.
+/// Any caller on the provisioner's node counts, which holds because that node has no sessions ([`provisioner_of`]
+/// refuses one that has).
 fn is_self(caller: &str, p: &Provisioner) -> bool {
     caller == format!("-@{}", p.node) || caller.ends_with(&format!("@{}", p.node))
 }
@@ -144,7 +146,25 @@ pub async fn provision(
     if !db::valid_name(&req.name) {
         return Err(RpcError::invalid_params("a node name is letters, digits, - and _"));
     }
-    let existing = sqlx::query(
+    if req.join_token {
+        join_token(app, tenant, node, &p, req).await
+    } else {
+        reserve(app, tenant, node, &p, req).await
+    }
+}
+
+/// A join token for a node this provisioner reserved, bound to the key it placed on the machine.
+async fn join_token(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    p: &Provisioner,
+    req: l::NodeProvision,
+) -> Result<l::NodeProvisioned, RpcError> {
+    let key = req.public_key.as_deref().ok_or_else(|| {
+        RpcError::invalid_params("a machine's join token is bound to the node key placed on it: publicKey is required")
+    })?;
+    let row = sqlx::query(
         "SELECT provisioner, profile, team, requested_by, created_at FROM provisioned_nodes WHERE tenant = ? AND node = ?",
     )
     .bind(tenant)
@@ -152,55 +172,70 @@ pub async fn provision(
     .fetch_optional(&app.db)
     .await
     .map_err(RpcError::internal)?;
-    if req.join_token {
-        let Some(row) = existing else {
-            return Err(RpcError::refused(format!("{node} didn't provision {}: reserve it first", req.name)));
-        };
-        let (prov, profile, team, requested_by, created_at): (String, String, String, Option<String>, i64) =
-            (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
-        if prov != node {
-            return Err(RpcError::refused(format!("{} isn't {node}'s", req.name)));
-        }
-        let joined: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM join_tokens WHERE tenant = ? AND node = ? AND used_at IS NOT NULL)",
-        )
-        .bind(tenant)
-        .bind(&req.name)
-        .fetch_one(&app.db)
-        .await
-        .map_err(RpcError::internal)?;
-        // A node that never joined, reserved within the hour, gets its first join token on the call that reserved it;
-        // anything else (a resume) cites a call of its own.
-        if joined || now_ms() - created_at > FIRST_JOIN_MS {
-            let call = req.call.as_deref().ok_or_else(|| {
-                RpcError::refused(format!("a join token for {} cites an allowed resume or wake call", req.name))
-            })?;
-            let targets = vec![format!("resume/{}", req.name), format!("wake/{profile}")];
-            spend_call(&app.db, tenant, &p, call, &targets).await?;
-        }
-        let token = crate::node_tokens::join_token(&app.db, tenant, &req.name, JOIN_MS, &format!("-@{node}"))
-            .await
-            .map_err(RpcError::internal)?;
-        crate::node_tokens::announce(
-            app,
-            tenant,
-            "node.join_token",
-            &req.name,
-            format!(
-                "provisioner {node} made a join token for machine {} (profile {profile}), for 10 minutes",
-                req.name
-            ),
-        )
-        .await;
-        return Ok(l::NodeProvisioned {
-            node: req.name,
-            owner: format!("team:{team}"),
-            requested_by,
-            join_token: Some(token),
-            expires_at: Some(now_ms() + JOIN_MS),
-        });
+    let Some(row) = row else {
+        return Err(RpcError::refused(format!("{node} didn't provision {}: reserve it first", req.name)));
+    };
+    let (prov, profile, team, requested_by, created_at): (String, String, String, Option<String>, i64) =
+        (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
+    if prov != node {
+        return Err(RpcError::refused(format!("{node} didn't provision {}", req.name)));
     }
-    // Reserve a new node.
+    let joined: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM join_tokens WHERE tenant = ? AND node = ? AND used_at IS NOT NULL)",
+    )
+    .bind(tenant)
+    .bind(&req.name)
+    .fetch_one(&app.db)
+    .await
+    .map_err(RpcError::internal)?;
+    // A node that never joined, reserved within the hour, gets its first join token on the call that reserved it.
+    // Anything else cites a call of its own: a machine that has joined before (a resume) only `resume/<name>`, so a
+    // wake of the profile can't bring back someone else's paused machine.
+    if joined || now_ms() - created_at > FIRST_JOIN_MS {
+        let call = req
+            .call
+            .as_deref()
+            .ok_or_else(|| RpcError::refused(format!("a join token for {} cites an allowed resume call", req.name)))?;
+        let mut targets = vec![format!("resume/{}", req.name)];
+        if !joined {
+            targets.push(format!("wake/{profile}"));
+        }
+        spend_call(&app.db, tenant, p, call, &targets).await?;
+    }
+    let token =
+        crate::node_tokens::join_token_for(&app.db, tenant, &req.name, JOIN_MS, &format!("-@{node}"), Some(key))
+            .await
+            .map_err(|e| RpcError::refused(e.to_string()))?;
+    crate::node_tokens::announce(
+        app,
+        tenant,
+        "node.join_token",
+        &req.name,
+        format!(
+            "provisioner {node} made a join token for machine {} (profile {profile}), for 10 minutes, bound to its key",
+            req.name
+        ),
+    )
+    .await;
+    Ok(l::NodeProvisioned {
+        node: req.name,
+        owner: format!("team:{team}"),
+        requested_by,
+        join_token: Some(token),
+        expires_at: Some(now_ms() + JOIN_MS),
+    })
+}
+
+/// Reserve a new node for a machine. The reservation is one statement that checks the name is free and the
+/// provisioner under its `max`, so two creates at once can't both pass; the citation is spent only after it, and
+/// anything that fails later undoes it.
+async fn reserve(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    p: &Provisioner,
+    req: l::NodeProvision,
+) -> Result<l::NodeProvisioned, RpcError> {
     let profile_name = req.profile.as_deref().ok_or_else(|| RpcError::invalid_params("profile is required"))?;
     let profile = p.profiles.get(profile_name).cloned().ok_or_else(|| {
         RpcError::refused(format!("the policy doesn't let {node} make machines of profile {profile_name}"))
@@ -212,55 +247,78 @@ pub async fn provision(
             profile.names, req.name
         )));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM nodes WHERE tenant = ? AND name = ?)")
-        .bind(tenant)
-        .bind(&req.name)
-        .fetch_one(&app.db)
-        .await
-        .map_err(RpcError::internal)?;
-    if existing.is_some() || exists {
-        return Err(RpcError::refused(format!("a node called {} exists already", req.name)));
-    }
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provisioned_nodes WHERE tenant = ? AND provisioner = ?")
-        .bind(tenant)
-        .bind(node)
-        .fetch_one(&app.db)
-        .await
-        .map_err(RpcError::internal)?;
-    if count >= p.max as i64 {
-        return Err(RpcError::refused(format!(
-            "{node} has {count} machines' nodes, its most (the policy's max: {})",
-            p.max
-        )));
-    }
     let call =
         req.call.as_deref().ok_or_else(|| RpcError::refused("a new machine's node cites an allowed create call"))?;
-    let targets = vec![format!("create/{profile_name}"), format!("wake/{profile_name}")];
-    let caller = spend_call(&app.db, tenant, &p, call, &targets).await?;
-    let requested_by = (!is_self(&caller, &p)).then_some(caller);
+    // The team first: a profile whose team is missing refuses before the citation is spent.
     let owner = crate::people::resolve_owner(&app.db, tenant, &format!("team:{}", profile.team))
         .await
         .map_err(|e| RpcError::refused(format!("profile {profile_name}'s team: {e}")))?;
-    // Enrolled with a token nobody holds: it gets its own at its join.
-    db::enrol(&app.db, tenant, &req.name).await.map_err(RpcError::internal)?;
-    crate::people::node_enrolled(&app.db, tenant, &req.name, &format!("-@{node}")).await.map_err(RpcError::internal)?;
-    crate::people::node_owner(&app.db, tenant, &req.name, Some(&owner), &format!("-@{node}"), tenant)
-        .await
-        .map_err(RpcError::internal)?;
-    sqlx::query(
+    let reserved = sqlx::query(
         "INSERT INTO provisioned_nodes (tenant, node, provisioner, profile, team, requested_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+         SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6
+         WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE tenant = ?1 AND name = ?2)
+           AND NOT EXISTS (SELECT 1 FROM provisioned_nodes WHERE tenant = ?1 AND node = ?2)
+           AND (SELECT COUNT(*) FROM provisioned_nodes WHERE tenant = ?1 AND provisioner = ?3) < ?7",
     )
     .bind(tenant)
     .bind(&req.name)
     .bind(node)
     .bind(profile_name)
     .bind(&profile.team)
-    .bind(&requested_by)
     .bind(now_ms())
+    .bind(p.max as i64)
     .execute(&app.db)
     .await
     .map_err(RpcError::internal)?;
+    if reserved.rows_affected() != 1 {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM nodes WHERE tenant = ?1 AND name = ?2)
+                 OR EXISTS (SELECT 1 FROM provisioned_nodes WHERE tenant = ?1 AND node = ?2)",
+        )
+        .bind(tenant)
+        .bind(&req.name)
+        .fetch_one(&app.db)
+        .await
+        .map_err(RpcError::internal)?;
+        return Err(RpcError::refused(if taken {
+            format!("a node called {} exists already", req.name)
+        } else {
+            format!("{node} has as many machines' nodes as the policy allows it (max: {})", p.max)
+        }));
+    }
+    let made = async {
+        let targets = vec![format!("create/{profile_name}"), format!("wake/{profile_name}")];
+        let caller = spend_call(&app.db, tenant, p, call, &targets).await?;
+        let requested_by = (!is_self(&caller, p)).then_some(caller);
+        sqlx::query("UPDATE provisioned_nodes SET requested_by = ? WHERE tenant = ? AND node = ?")
+            .bind(&requested_by)
+            .bind(tenant)
+            .bind(&req.name)
+            .execute(&app.db)
+            .await
+            .map_err(RpcError::internal)?;
+        // Enrolled with a token nobody holds: it gets its own at its join.
+        db::enrol(&app.db, tenant, &req.name).await.map_err(RpcError::internal)?;
+        crate::people::node_enrolled(&app.db, tenant, &req.name, &format!("-@{node}"))
+            .await
+            .map_err(RpcError::internal)?;
+        crate::people::node_owner(&app.db, tenant, &req.name, Some(&owner), &format!("-@{node}"), tenant)
+            .await
+            .map_err(RpcError::internal)?;
+        Ok::<_, RpcError>(requested_by)
+    }
+    .await;
+    let requested_by = match made {
+        Ok(r) => r,
+        Err(e) => {
+            // Undo the reservation (and a node enrolled for it), so the name isn't left refused everywhere and
+            // counted against max with nothing behind it.
+            if let Err(u) = db::remove_node(&app.db, tenant, &req.name).await {
+                tracing::warn!(node = %req.name, "undoing a reservation that failed: {u}");
+            }
+            return Err(e);
+        }
+    };
     crate::node_tokens::announce(
         app,
         tenant,
@@ -323,12 +381,21 @@ pub async fn suspend(app: &App, tenant: &str, node: &str, name: &str) -> Result<
         .execute(&app.db)
         .await
         .map_err(RpcError::internal)?;
+    // A token rotation under way would hand it a working token again.
+    let mut conn = app.db.acquire().await.map_err(RpcError::internal)?;
+    crate::node_tokens::end_rotations(&mut conn, tenant, name, "failed", Some("the node was suspended"))
+        .await
+        .map_err(RpcError::internal)?;
+    drop(conn);
+    app.links.kick(tenant, name);
     crate::node_tokens::announce(
         app,
         tenant,
         "node.suspended",
         name,
-        format!("provisioner {node} suspended {name} (its machine is paused): its token stopped working, and a node still linked with it drops at its next reconnect"),
+        format!(
+            "provisioner {node} suspended {name} (its machine is paused): its token stopped working and its link closed"
+        ),
     )
     .await;
     Ok(())
@@ -338,13 +405,9 @@ pub async fn suspend(app: &App, tenant: &str, node: &str, name: &str) -> Result<
 pub async fn deprovision(app: &App, tenant: &str, node: &str, name: &str) -> Result<(), RpcError> {
     provisioner_of(app, tenant, node).await?;
     own_machine(app, tenant, node, name).await?;
+    // Its row, join tokens and rotations go with it (`db::remove_node`).
     db::remove_node(&app.db, tenant, name).await.map_err(RpcError::internal)?;
-    for q in [
-        "DELETE FROM provisioned_nodes WHERE tenant = ? AND node = ?",
-        "DELETE FROM join_tokens WHERE tenant = ? AND node = ?",
-    ] {
-        sqlx::query(q).bind(tenant).bind(name).execute(&app.db).await.map_err(RpcError::internal)?;
-    }
+    app.links.kick(tenant, name);
     crate::node_tokens::announce(
         app,
         tenant,
@@ -360,7 +423,12 @@ pub async fn deprovision(app: &App, tenant: &str, node: &str, name: &str) -> Res
 /// provisioner's names. None when it doesn't.
 pub async fn reserved_refusal(db: &Db, tenant: &str, name: &str) -> anyhow::Result<Option<String>> {
     let Some((text, _)) = crate::authz::effective(db, tenant).await? else { return Ok(None) };
-    let Ok(policy) = Compiled::parse(&text) else { return Ok(None) };
+    // A policy that doesn't load can't say which names are reserved: refuse rather than hand one out.
+    let Ok(policy) = Compiled::parse(&text) else {
+        return Ok(Some(format!(
+            "the policy doesn't load, so it can't be checked whether {name} is a provisioner's: fix the policy first"
+        )));
+    };
     Ok(policy.reserved_by(name).map(|(p, profile)| {
         format!(
             "{name} falls under provisioner {}'s names for profile {profile}: only it makes those nodes (fleetlayer \
@@ -430,7 +498,31 @@ mod tests {
     }
 
     fn reserve(name: &str, profile: &str, call: Option<String>) -> l::NodeProvision {
-        l::NodeProvision { name: name.into(), profile: Some(profile.into()), call, join_token: false }
+        l::NodeProvision { name: name.into(), profile: Some(profile.into()), call, join_token: false, public_key: None }
+    }
+
+    /// A join token for `name`, bound to `key`.
+    fn token_for(name: &str, call: Option<String>, key: &str) -> l::NodeProvision {
+        l::NodeProvision { name: name.into(), profile: None, call, join_token: true, public_key: Some(key.into()) }
+    }
+
+    /// Join with `token` as the node holding `id`: it proves the key, as a node does.
+    async fn join(db: &Db, token: &str, id: &age::x25519::Identity) -> Redeemed {
+        let key = id.to_public().to_string();
+        match redeem_proven(db, token, &key, None, "1.2.3.4").await.unwrap() {
+            Redeemed::Challenge(sealed) => {
+                redeem_proven(db, token, &key, Some(&open(id, &sealed)), "1.2.3.4").await.unwrap()
+            }
+            other => other,
+        }
+    }
+
+    async fn unused(db: &Db, call: &str) -> bool {
+        sqlx::query_scalar("SELECT used_at IS NULL FROM gated_calls WHERE id = ?")
+            .bind(call)
+            .fetch_one(db)
+            .await
+            .unwrap()
     }
 
     fn open(id: &age::x25519::Identity, sealed: &str) -> String {
@@ -477,7 +569,7 @@ mod tests {
         // Its max.
         let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
         let e = provision(&app, "default", "machines", reserve("build-3", "build", c)).await.unwrap_err();
-        assert!(e.message.contains("its most"), "{}", e.message);
+        assert!(e.message.contains("as the policy allows"), "{}", e.message);
         // Names under its patterns are its alone.
         assert!(reserved_refusal(&app.db, "default", "build-9").await.unwrap().is_some());
         assert!(reserved_refusal(&app.db, "default", "laptop").await.unwrap().is_none());
@@ -502,9 +594,10 @@ mod tests {
         assert!(e.message.contains("Unix user of its own"), "{}", e.message);
     }
 
-    /// The first join token comes with the reservation; a resumed machine's cites a resume call. A join with the key
-    /// already pinned must prove it holds it, and then keeps its enrolment; a wrong proof spends the token; a new key
-    /// resets the enrolment. Suspending stops its token; deprovisioning removes the node.
+    /// The first join token comes with the reservation; a resumed machine's cites a resume call. Every join token is
+    /// bound to the key the provisioner placed: the joining node proves it holds it, and a token presented with another
+    /// key is spent. A machine joining again with its pinned key keeps its enrolment; a new key resets it. Suspending
+    /// stops its token; deprovisioning removes the node.
     #[tokio::test]
     #[allow(deprecated)] // the node's classical key, as nodes have
     async fn resumed_machines_keep_their_enrolment_once_they_prove_their_key() {
@@ -512,28 +605,41 @@ mod tests {
         let db = &app.db;
         let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
         provision(&app, "default", "machines", reserve("build-1", "build", c)).await.unwrap();
-        let jt =
-            |call: Option<String>| l::NodeProvision { name: "build-1".into(), profile: None, call, join_token: true };
-        let first = provision(&app, "default", "machines", jt(None)).await.unwrap().join_token.unwrap();
         let id = age::x25519::Identity::generate();
         let key = id.to_public().to_string();
-        let Redeemed::Joined(j) = redeem_proven(db, &first, &key, None, "1.2.3.4").await.unwrap() else {
-            panic!("a first join with a new key just joins")
-        };
+        let e = provision(
+            &app,
+            "default",
+            "machines",
+            l::NodeProvision { public_key: None, ..token_for("build-1", None, &key) },
+        )
+        .await
+        .unwrap_err();
+        assert!(e.message.contains("publicKey"), "{}", e.message);
+        let first = provision(&app, "default", "machines", token_for("build-1", None, &key)).await.unwrap();
+        let first = first.join_token.unwrap();
+        // Bound: presented with the key but no proof, it's a challenge, not a join.
+        assert!(matches!(redeem_proven(db, &first, &key, None, "x").await.unwrap(), Redeemed::Challenge(_)));
+        let Redeemed::Joined(j) = join(db, &first, &id).await else { panic!("the machine's own key joins") };
         let enrolment = crate::node_tokens::enrolment(db, "default", "build-1").await.unwrap().unwrap();
         assert_eq!(crate::db::node_for_token(db, &j.token).await.unwrap().map(|n| n.1).as_deref(), Some("build-1"));
         // Paused: its token stops working.
         suspend(&app, "default", "machines", "build-1").await.unwrap();
         assert!(crate::db::node_for_token(db, &j.token).await.unwrap().is_none());
         // Resumed: a join token needs a resume call now.
-        let e = provision(&app, "default", "machines", jt(None)).await.unwrap_err();
-        assert!(e.message.contains("resume or wake"), "{}", e.message);
+        let e = provision(&app, "default", "machines", token_for("build-1", None, &key)).await.unwrap_err();
+        assert!(e.message.contains("resume call"), "{}", e.message);
         let r = call(&app, "machines", "machines", "recipes@laptop", "resume/build-1").await;
-        let again = provision(&app, "default", "machines", jt(r)).await.unwrap().join_token.unwrap();
-        // The pinned key, no proof: a challenge, and the token isn't spent.
+        let again = provision(&app, "default", "machines", token_for("build-1", r, &key)).await.unwrap();
+        let again = again.join_token.unwrap();
+        // The pinned key, no proof: a challenge, the same one while it holds, and the token isn't spent.
         let Redeemed::Challenge(sealed) = redeem_proven(db, &again, &key, None, "1.2.3.4").await.unwrap() else {
             panic!("the pinned key must prove itself")
         };
+        let Redeemed::Challenge(same) = redeem_proven(db, &again, &key, None, "5.6.7.8").await.unwrap() else {
+            panic!("asking again gets a challenge")
+        };
+        assert_eq!(sealed, same, "asking again can't replace the nonce the machine is opening");
         let nonce = open(&id, &sealed);
         let Redeemed::Joined(_) = redeem_proven(db, &again, &key, Some(&nonce), "1.2.3.4").await.unwrap() else {
             panic!("the proof works")
@@ -541,16 +647,39 @@ mod tests {
         assert_eq!(crate::node_tokens::enrolment(db, "default", "build-1").await.unwrap().unwrap(), enrolment);
         // A wrong proof spends the token.
         let r = call(&app, "machines", "machines", "recipes@laptop", "resume/build-1").await;
-        let third = provision(&app, "default", "machines", jt(r)).await.unwrap().join_token.unwrap();
+        let third = provision(&app, "default", "machines", token_for("build-1", r, &key)).await.unwrap();
+        let third = third.join_token.unwrap();
         assert!(matches!(redeem_proven(db, &third, &key, None, "x").await.unwrap(), Redeemed::Challenge(_)));
         assert!(matches!(redeem_proven(db, &third, &key, Some("00ff"), "x").await.unwrap(), Redeemed::Refused));
         assert!(matches!(redeem_proven(db, &third, &key, Some(&nonce), "x").await.unwrap(), Redeemed::Refused));
-        // Another key resets the enrolment, as any join does.
+        // An expired challenge is no use.
         let r = call(&app, "machines", "machines", "recipes@laptop", "resume/build-1").await;
-        let fourth = provision(&app, "default", "machines", jt(r)).await.unwrap().join_token.unwrap();
-        let other = age::x25519::Identity::generate().to_public().to_string();
-        assert!(matches!(redeem_proven(db, &fourth, &other, None, "x").await.unwrap(), Redeemed::Joined(_)));
+        let late = provision(&app, "default", "machines", token_for("build-1", r, &key)).await.unwrap();
+        let late = late.join_token.unwrap();
+        let Redeemed::Challenge(sealed) = redeem_proven(db, &late, &key, None, "x").await.unwrap() else { panic!() };
+        sqlx::query("UPDATE join_challenges SET expires_at = 0").execute(db).await.unwrap();
+        assert!(matches!(
+            redeem_proven(db, &late, &key, Some(&open(&id, &sealed)), "x").await.unwrap(),
+            Redeemed::Refused
+        ));
+        // A token presented with a key it isn't bound to is spent: someone else has it.
+        let r = call(&app, "machines", "machines", "recipes@laptop", "resume/build-1").await;
+        let stolen = provision(&app, "default", "machines", token_for("build-1", r, &key)).await.unwrap();
+        let stolen = stolen.join_token.unwrap();
+        let thief = age::x25519::Identity::generate();
+        assert!(matches!(join(db, &stolen, &thief).await, Redeemed::Refused));
+        assert!(matches!(join(db, &stolen, &id).await, Redeemed::Refused), "spent");
+        // A new key (a fresh machine for the name) resets the enrolment, as any join does.
+        let other = age::x25519::Identity::generate();
+        let r = call(&app, "machines", "machines", "recipes@laptop", "resume/build-1").await;
+        let fourth = provision(&app, "default", "machines", token_for("build-1", r, &other.to_public().to_string()));
+        let fourth = fourth.await.unwrap().join_token.unwrap();
+        assert!(matches!(join(db, &fourth, &other).await, Redeemed::Joined(_)));
         assert_ne!(crate::node_tokens::enrolment(db, "default", "build-1").await.unwrap().unwrap(), enrolment);
+        // A wake of the profile can't bring back a machine that has joined: only a resume of it by name.
+        let w = call(&app, "machines", "machines", "-@machines", "wake/build").await;
+        let e = provision(&app, "default", "machines", token_for("build-1", w, &key)).await.unwrap_err();
+        assert!(e.message.contains("can't be cited"), "{}", e.message);
         // Only its provisioner ends it.
         assert!(deprovision(&app, "default", "laptop", "build-1").await.is_err());
         deprovision(&app, "default", "machines", "build-1").await.unwrap();
@@ -560,6 +689,97 @@ mod tests {
             .await
             .unwrap();
         assert!(!gone);
+    }
+
+    /// Two creates at once can't both pass max; a profile whose team is missing refuses without spending the call;
+    /// a node removed by hand takes its machine record with it.
+    #[tokio::test]
+    async fn the_max_holds_under_concurrent_creates_and_failures_undo_themselves() {
+        let app = fleet().await;
+        let mut calls = vec![];
+        for _ in 0..5 {
+            calls.push(call(&app, "machines", "machines", "recipes@laptop", "create/build").await);
+        }
+        let tries = calls.into_iter().enumerate().map(|(i, c)| {
+            let app = &app;
+            async move { provision(app, "default", "machines", reserve(&format!("build-{i}"), "build", c)).await }
+        });
+        let made = futures::future::join_all(tries).await;
+        assert_eq!(made.iter().filter(|r| r.is_ok()).count(), 2, "max is 2");
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM provisioned_nodes").fetch_one(&app.db).await.unwrap();
+        assert_eq!(n, 2);
+        // A node removed by hand: its record goes, so it no longer counts against max.
+        let first = made.iter().flatten().next().unwrap().node.clone();
+        crate::db::remove_node(&app.db, "default", &first).await.unwrap();
+        assert!(crate::directory::Fleet::load(&app.db).await.unwrap().machine("default", &first).is_none());
+        let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
+        provision(&app, "default", "machines", reserve("build-9", "build", c)).await.unwrap();
+        // A team that doesn't exist: refused, and the call can still be cited.
+        crate::authz::store(
+            &app.db,
+            "default",
+            &POLICY
+                .replace("max: 2\n", "max: 9\n")
+                .replace("team: infra }", "team: infra }\n      gpu: { names: gpu-*, team: ghosts }"),
+        )
+        .await
+        .unwrap();
+        let c = call(&app, "machines", "machines", "recipes@laptop", "create/gpu").await.unwrap();
+        let e = provision(&app, "default", "machines", reserve("gpu-1", "gpu", Some(c.clone()))).await.unwrap_err();
+        assert!(e.message.contains("team"), "{}", e.message);
+        assert!(unused(&app.db, &c).await);
+        let left: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM provisioned_nodes WHERE node = 'gpu-1')")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert!(!left);
+    }
+
+    /// A provisioner reaches only its own machines and calls: not another provisioner's machine, not a call recorded
+    /// in another tenant.
+    #[tokio::test]
+    async fn a_provisioner_reaches_only_its_own_machines_and_its_tenants_calls() {
+        let app = fleet().await;
+        let db = &app.db;
+        crate::db::enrol(db, "default", "rent").await.unwrap();
+        people::agent_admit(db, "default", "*@rent", "admin").await.unwrap();
+        crate::authz::store(
+            db,
+            "default",
+            &format!("{POLICY}  - node: rent\n    tool: rent\n    max: 1\n    profiles:\n      gpu: {{ names: gpu-*, team: infra }}\n"),
+        )
+        .await
+        .unwrap();
+        let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
+        provision(&app, "default", "machines", reserve("build-1", "build", c)).await.unwrap();
+        let key = "age1zvkyg2lqzraa2lnjvqej32nkuu0ues2s82hzrye869xeexvn73equnujwj";
+        let e = provision(&app, "default", "rent", token_for("build-1", None, key)).await.unwrap_err();
+        assert!(e.message.contains("didn't provision"), "{}", e.message);
+        assert!(suspend(&app, "default", "rent", "build-1").await.is_err());
+        // A call recorded in one tenant can't be cited in another.
+        let other = people::tenant_add(db, "other", "Other", "admin").await.unwrap();
+        crate::db::enrol(db, &other.id, "machines").await.unwrap();
+        people::team_add(db, &other.id, "infra", None, "admin").await.unwrap();
+        crate::authz::store(db, &other.id, POLICY).await.unwrap();
+        let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
+        let e = provision(&app, &other.id, "machines", reserve("build-5", "build", c.clone())).await.unwrap_err();
+        assert!(e.message.contains("can't be cited"), "{}", e.message);
+        assert!(unused(db, &c.unwrap()).await);
+    }
+
+    /// Suspending a machine ends a token rotation under way, which would hand it a working token again.
+    #[tokio::test]
+    async fn suspending_ends_a_pending_rotation() {
+        let app = fleet().await;
+        let c = call(&app, "machines", "machines", "recipes@laptop", "create/build").await;
+        provision(&app, "default", "machines", reserve("build-1", "build", c)).await.unwrap();
+        crate::node_tokens::request_rotation(&app.db, "default", "build-1", "admin").await.unwrap();
+        suspend(&app, "default", "machines", "build-1").await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM token_rotations WHERE node = 'build-1'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(state, "failed");
     }
 
     /// In rules: `machine:<provisioner>/<profile>` matches a provisioned machine's things (what sync rules name), and
@@ -599,6 +819,26 @@ mod tests {
         assert!(ask("recipes@laptop", "tool:machines/pause/build-1@machines").is_none());
         assert!(ask("x@web", "tool:machines/pause/build-1@machines").is_some());
         assert!(ask("x@web", "tool:machines/list@machines").is_none());
+        // An agent on another of the team's machines isn't an owner, though the team owns both nodes: it can't
+        // destroy or extend its neighbours unasked. A person in the team is.
+        let w = call(&app, "machines", "machines", "-@machines", "wake/build").await;
+        provision(&app, "default", "machines", reserve("build-2", "build", w)).await.unwrap();
+        people::team_member(db, "default", "infra", "a", true, false, "admin").await.unwrap();
+        let fleet = crate::directory::Fleet::load(db).await.unwrap();
+        let scope = Some(Scope::new(&fleet, fleet.tenant("default").unwrap()));
+        assert!(!defaults.machine_owner(scope, "w@build-2", destroy));
+        assert!(defaults.ask_for_in(scope, "w@build-2", "call", "tool:machines/extend/build-2@machines").is_some());
+        assert!(defaults.machine_owner(scope, "person:a", "tool:machines/destroy/build-2@machines"));
+        // A provisioner the policy no longer names makes no machines.
+        let gone = Compiled::parse(
+            "version: 2\ndefault: deny\nallow:\n  - { who: \"-@hub\", can: sync, to: \"machine:machines/build\" }\n",
+        )
+        .unwrap();
+        assert!(!gone.decide_in(scope, "-@hub", "sync", "sync:claude/accounts@build-1", false).unwrap().allowed);
+        // A provisioner with its own tool name gets the default asks under it.
+        let custom =
+            Compiled::parse(&POLICY.replace("ask: []\n", "").replace("max: 2", "tool: rent\n    max: 2")).unwrap();
+        assert!(custom.ask_for_in(scope, "x@web", "call", "tool:rent/create/build@machines").is_some());
     }
 
     #[test]

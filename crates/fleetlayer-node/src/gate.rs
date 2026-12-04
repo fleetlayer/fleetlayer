@@ -197,7 +197,9 @@ pub fn paths_named(code: &str) -> Vec<String> {
 /// The control plane's answer on one call, after waiting up to `wait` for the person when it asks them.
 #[derive(Debug, PartialEq)]
 pub enum Verdict {
-    Allowed,
+    /// Allowed, with the ID the control plane recorded the call under when it keeps one (a provisioner's tool: the
+    /// tool cites it to make a node).
+    Allowed(Option<String>),
     /// The text to answer the agent with.
     Refused(String),
 }
@@ -219,7 +221,7 @@ pub async fn decide(node: &Node, stream_id: &str, call: &ToolCall, wait: Duratio
     };
     loop {
         match d.decision.as_str() {
-            "allowed" => return Verdict::Allowed,
+            "allowed" => return Verdict::Allowed(d.call_id),
             "pending" if started.elapsed() + POLL < wait => {
                 tracing::info!(stream = %&stream_id[..stream_id.len().min(8)], approval = ?d.approval, "a tool call waits for approval");
                 tokio::time::sleep(POLL).await;
@@ -255,6 +257,29 @@ pub async fn decide(node: &Node, stream_id: &str, call: &ToolCall, wait: Duratio
 async fn ask(node: &Node, call: &ToolCall) -> Result<ToolCallDecision, String> {
     let peer = node.link.peer().await.ok_or_else(|| "not linked to it now".to_string())?;
     peer.request_within(l::method::TOOL_CALL, call, Duration::from_secs(20)).await.map_err(|e| e.message)
+}
+
+/// The `_meta` key of a checked `tools/call` that carries the control plane's ID for the allowed call.
+pub const CALL_META: &str = "fleetlayer.dev/call";
+
+/// The message the server gets for an allowed call: the caller's own `_meta` value under [`CALL_META`] removed, and
+/// the control plane's call ID put there when it gave one. Anything that isn't a `tools/call` passes as it is.
+pub fn with_call_id(line: &str, call_id: Option<&str>) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(line.trim_end()) else { return line.to_string() };
+    if v["method"] != "tools/call" || !v["params"].is_object() {
+        return line.to_string();
+    }
+    let params = &mut v["params"];
+    if let Some(meta) = params.get_mut("_meta").and_then(Value::as_object_mut) {
+        meta.remove(CALL_META);
+    }
+    if let Some(id) = call_id {
+        if !params["_meta"].is_object() {
+            params["_meta"] = serde_json::json!({});
+        }
+        params["_meta"][CALL_META] = Value::String(id.to_string());
+    }
+    format!("{v}\n")
 }
 
 /// Redact the secrets delivered to this node from one line passing through the gate, in either direction. `context`
@@ -327,6 +352,20 @@ mod tests {
 
     fn executor() -> BTreeMap<String, Vec<String>> {
         BTreeMap::from([("call".to_string(), vec!["/calls/*/path".to_string()])])
+    }
+
+    #[test]
+    fn the_server_gets_the_planes_call_id_never_the_callers() {
+        let spoofed = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create","arguments":{},"_meta":{"fleetlayer.dev/call":"gc_fake","progressToken":7}}}"#;
+        let v: Value = serde_json::from_str(&with_call_id(spoofed, Some("gc_real"))).unwrap();
+        assert_eq!(v["params"]["_meta"][CALL_META], "gc_real");
+        assert_eq!(v["params"]["_meta"]["progressToken"], 7);
+        let v: Value = serde_json::from_str(&with_call_id(spoofed, None)).unwrap();
+        assert!(v["params"]["_meta"].get(CALL_META).is_none());
+        let plain = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list"}}"#;
+        let v: Value = serde_json::from_str(&with_call_id(plain, Some("gc_x"))).unwrap();
+        assert_eq!(v["params"]["_meta"][CALL_META], "gc_x");
+        assert!(with_call_id(&format!("{plain}\n"), None).ends_with('\n'));
     }
 
     #[test]

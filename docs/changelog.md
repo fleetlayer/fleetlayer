@@ -47,9 +47,13 @@ Most releases need only the installer or a node's own update. These need more, o
   each citing a call on its tool that the policy allowed, owned by the profile's team and shared with the caller. Rules
   name those machines with `machine:<provisioner>/<profile>` and their owners with `machine-owner`. A machine resumed
   from its snapshot joins with the key it had and keeps its enrolment once it proves it holds the key. Names under a
-  provisioner's patterns are refused to `node add`. [Access control](access-control.md#provisioners-nodes-made-for-machines).
-- **A join over `ws://` goes only to a private address.** The node sends a join token over `http://` only when the
-  control plane's host resolves to loopback or private addresses alone, and refuses anywhere else, saying why.
+  provisioner's patterns are refused to `node add`. A provisioner's join tokens are bound to the node key it placed
+  on the machine, which the joining node proves it holds; a bound token presented with another key is spent. A
+  suspended machine's node loses its link at once. An allowed call on a gated tool reaches the server with the control
+  plane's ID for it (`_meta["fleetlayer.dev/call"]`). [Access control](access-control.md#provisioners-nodes-made-for-machines).
+- **Tokens go in the clear only to private addresses.** A node links over `ws://` and sends a join token over
+  `http://` only when the control plane's host resolves to loopback or private addresses alone, connects to the address
+  it checked, never follows a redirect with a join token, and refuses anywhere else, saying why.
 - **A node can say when it's full** (sc-9199). `capacity:` in node.yaml takes `max_sessions`, `max_swap` (`8G`) and
   `memory_pressure` (`warn` or `critical`, read from the capacity plugin's reading), all off unless set. A start,
   resume or handoff onto a full node, from anywhere, the node's own shell included, is refused before anything is

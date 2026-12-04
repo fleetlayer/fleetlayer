@@ -165,11 +165,18 @@ In rules, `machine:<provisioner>/<profile>` matches anything on a machine's node
 never by name: give the Claude hub's setup tokens to build machines with `{who: "plugin:claude-accounts@hub", can:
 sync, to: "machine:machines/build"}`, and a node someone enrolled as `build-7` by hand gets nothing. `machine-owner`
 matches the owners of the machine a call names (`tool:machines/destroy/build-1@machines`): the caller that asked for
-it, other agents of the same person, and the owning team's agents and people.
+it, other agents of the same person, and the people in the owning team (and their agents). The team owns each
+machine's node, but that makes nobody on it an owner: an agent on one of the team's machines owns only the machines it
+asked for, so it can't keep extending its own machine or pause and destroy its neighbours unasked.
 
-Fleetlayer's default `ask:` rules for the `machines` tool: each `create`, `resume` and `wake` is asked (they spend
-money); `extend`, `pause`, `pause-force` and `destroy` are asked unless the caller is a `machine-owner`; `list`,
-`show` and `profiles` aren't asked. Subjects in `untrusted:` can never pause, extend or destroy a machine.
+Fleetlayer's default `ask:` rules for each provisioner's tool (`machines`, or its `tool:`): each `create`, `resume`
+and `wake` is asked (they spend money); `extend`, `pause`, `pause-force` and `destroy` are asked unless the caller is
+a `machine-owner`; `list`, `show` and `profiles` aren't asked. Subjects in `untrusted:` can never pause, extend or
+destroy a machine.
+
+Each join token a provisioner gets is bound to the node key it placed on the machine: only a node that proves it holds
+that key can trade it, so a token read on its way to the machine is useless to anyone else, and is spent when someone
+tries.
 
 ## Agents cleaning up after themselves
 
@@ -823,7 +830,9 @@ tools:
 With `check_calls: true`, the node asks the control plane about each request before the server sees it
 (`link/tool_call`). Only `initialize`, `ping`, `tools/list` and notifications pass unasked; any other method is
 checked as `tool:<tool>/rpc/<method>@<node>` (`rpc/resources/read`, `rpc/prompts/get`), and each `tools/call` by what
-it calls. A call is
+it calls. An allowed `tools/call` reaches the server with the ID the control plane recorded the call under, when it
+keeps one (a provisioner's tool cites it to make a node), in `_meta["fleetlayer.dev/call"]`; the caller's own value
+there is removed. A call is
 named `tool:<tool>/<target>@<node>`: the MCP tool's name, and with `call_targets`, one more part for each value a JSON
 pointer picks out of the arguments (`*` for each item of a list, or the value itself when it isn't one). Executor's
 `call` with two calls in it is two targets, `tool:executor/call/tools.google.gmail.search@gate` and

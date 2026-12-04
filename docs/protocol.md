@@ -1562,8 +1562,12 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
   `refused` or `exit` (`docs/guides/shared-commands.md`, `crates/fleetlayer-node/src/commands.rs`).
 - **A fresh machine** may hold a one-time join token (`flj_`) in its token file. Before linking, the node sends it as
   the bearer of `POST /v1/nodes/join` (`JoinRequest`: its public key) to the link's own host (`https://` for
-  `wss://`). The answer (`JoinAnswer`) is its node's token, which it writes over the join token, and the key is pinned
-  in the same call. Every refusal is the same 401.
+  `wss://`; `http://` only to a host that resolves to private addresses, never redirected). The answer
+  (`JoinAnswer`) is its node's token, which it writes over the join token, and the key is pinned in the same call.
+  Every refusal is the same 401. A join token a provisioner minted is bound to the key it placed on the machine, and a
+  provisioned machine joining again presents the key already pinned for it: either way the control plane answers 409
+  with a `JoinChallenge` (a nonce sealed to that key, armored age, the same one for five minutes), and the node posts
+  again with `proof`, the opened nonce. A bound token presented with another key, or a wrong proof, is spent.
 - **Down: `link/token_rotate`** (`TokenRotate`): a new token for the node, which writes it whole over its token file
   and answers `{}`, or refuses and keeps the old one. The control plane drops the old token only after that answer, or
   when the node next links with the new one ([Machines you delete and recreate](guides/recreated-machines.md)).

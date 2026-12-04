@@ -98,7 +98,7 @@ confirmation as part of bringing it up.
 - Only the operator makes join tokens (`fleetlayer-control` on the control plane's machine). Nothing that reads the
   fleet over the API can make one.
 - The join goes to the same address as the link: `https://` when the link is `wss://`. A link over `ws://` joins over
-  `http://`, which sends the join token in the clear, so the node allows it only when the host resolves to loopback or
-  private addresses alone (RFC 1918, RFC 4193, link-local, and the 100.64.0.0/10 range Tailscale uses) and refuses it
-  anywhere else, saying why.
+  `http://`, and both send a token in the clear, so the node allows them only when the host resolves to loopback or
+  private addresses alone (RFC 1918, RFC 4193, link-local, and the 100.64.0.0/10 range Tailscale uses), connects to the
+  address it checked, and refuses anywhere else, saying why.
 - Join tokens start `flj_` and node tokens `fln_`. Neither appears in logs, errors or events.

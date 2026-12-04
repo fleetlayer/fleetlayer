@@ -1527,9 +1527,10 @@ async fn mcp_pipe<R, W, S>(
                             }
                         };
                         match verdict {
-                            crate::gate::Verdict::Allowed => {
+                            crate::gate::Verdict::Allowed(call_id) => {
                                 tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call (checked)");
                                 used.set(true);
+                                let line = crate::gate::with_call_id(&line, call_id.as_deref());
                                 if let Some(f) = shows {
                                     let reply = f.answer(&stdin, &line, &node.name, &tool, &caller).await;
                                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;

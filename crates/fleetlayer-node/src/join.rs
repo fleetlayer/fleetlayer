@@ -50,29 +50,31 @@ pub fn private_address(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// A join over `http://` sends the join token in the clear, so it may only go to a host that resolves to private
-/// addresses alone (`private_address`). Refused with the reason otherwise; `https://` joins need no check.
-async fn check_clear_join(url: &str) -> anyhow::Result<()> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("the join address {url:?}: {e}"))?;
-    if parsed.scheme() != "http" {
-        return Ok(());
+/// A link over `ws://` or a join over `http://` sends a token in the clear, so it may only go to a host that resolves
+/// to private addresses alone (`private_address`). Refused with the reason otherwise. Answers the address checked,
+/// for the connection to use, so a second lookup can't land somewhere else (DNS rebinding); None for `wss://` and
+/// `https://`, which need no check.
+pub async fn clear_target(url: &str) -> anyhow::Result<Option<(String, std::net::SocketAddr)>> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("the control plane's address {url:?}: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "ws") {
+        return Ok(None);
     }
     let port = parsed.port_or_known_default().unwrap_or(80);
-    let Some(host) = parsed.host_str() else { anyhow::bail!("the join address {url:?} names no host") };
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addrs: Vec<std::net::IpAddr> = tokio::net::lookup_host((host, port))
+    let Some(host) = parsed.host_str() else { anyhow::bail!("the address {url:?} names no host") };
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
         .await
-        .map_err(|e| anyhow::anyhow!("couldn't resolve {host} for the join: {e}"))?
-        .map(|a| a.ip())
+        .map_err(|e| anyhow::anyhow!("couldn't resolve {host}: {e}"))?
         .collect();
-    anyhow::ensure!(!addrs.is_empty(), "{host} resolves to no address");
-    if let Some(public) = addrs.iter().find(|a| !private_address(**a)) {
+    let Some(first) = addrs.first().copied() else { anyhow::bail!("{host} resolves to no address") };
+    if let Some(public) = addrs.iter().find(|a| !private_address(a.ip())) {
         anyhow::bail!(
-            "refusing to send the join token in the clear to {host} ({public} isn't a private address): use a wss:// \
-             link, or ws:// only on loopback or a private network"
+            "refusing to send this node's token in the clear to {host} ({} isn't a private address): use a wss:// \
+             link, or ws:// only on loopback or a private network",
+            public.ip()
         );
     }
-    Ok(())
+    Ok(Some((host, first)))
 }
 
 /// If the token file holds a join token, trade it for the node's own token and write that in its place. Nothing to do
@@ -90,8 +92,14 @@ pub async fn exchange_if_joining(
         return Ok(());
     }
     let url = join_url(link_url)?;
-    check_clear_join(&url).await?;
-    let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build()?;
+    // Never redirected (a redirect could carry the token somewhere else), and in the clear only to the address checked.
+    let mut http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some((host, addr)) = clear_target(&url).await? {
+        http = http.resolve(&host, addr);
+    }
+    let http = http.build()?;
     let post = |proof: Option<String>| {
         http.post(&url).bearer_auth(join).json(&l::JoinRequest { public_key: public_key.to_string(), proof }).send()
     };
@@ -198,11 +206,17 @@ mod tests {
     #[tokio::test]
     async fn a_clear_join_to_a_public_host_is_refused() {
         crate::test_watchdog::watch();
-        check_clear_join("http://127.0.0.1:7600/v1/nodes/join").await.unwrap();
-        check_clear_join("http://[::1]:7600/v1/nodes/join").await.unwrap();
-        check_clear_join("https://8.8.8.8/v1/nodes/join").await.unwrap();
-        let e = check_clear_join("http://8.8.8.8:7600/v1/nodes/join").await.unwrap_err().to_string();
+        clear_target("http://127.0.0.1:7600/v1/nodes/join").await.unwrap();
+        clear_target("http://[::1]:7600/v1/nodes/join").await.unwrap();
+        clear_target("https://8.8.8.8/v1/nodes/join").await.unwrap();
+        let e = clear_target("http://8.8.8.8:7600/v1/nodes/join").await.unwrap_err().to_string();
         assert!(e.contains("in the clear"), "{e}");
+        // The link itself too: its node token goes in the clear over ws://.
+        let e = clear_target("ws://8.8.8.8:7600/v1/link").await.unwrap_err().to_string();
+        assert!(e.contains("in the clear"), "{e}");
+        let (_, addr) = clear_target("ws://127.0.0.1:7600/v1/link").await.unwrap().unwrap();
+        assert_eq!(addr.to_string(), "127.0.0.1:7600", "the address checked is the one to connect to");
+        assert!(clear_target("wss://8.8.8.8/v1/link").await.unwrap().is_none());
     }
 
     #[test]

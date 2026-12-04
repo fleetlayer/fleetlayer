@@ -35,6 +35,9 @@ pub struct NodeConn {
     pub conn: u64,
 }
 
+/// A live link's connection number, and what closes it.
+type Kick = (u64, Arc<tokio::sync::Notify>);
+
 #[derive(Default)]
 pub struct Links {
     pub nodes: Mutex<HashMap<(String, String), NodeConn>>,
@@ -70,6 +73,9 @@ pub struct Links {
     pub gone_confirm_ms: AtomicU64,
     /// Starts that subscriptions asked for, made one at a time by `starts::run`.
     pub starts: crate::starts::Queue,
+    /// Each live link's way to be closed from outside (a provisioned machine's node suspended or removed), by
+    /// (tenant, node), with its connection number.
+    kicks: std::sync::Mutex<HashMap<(String, String), Kick>>,
 }
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
@@ -117,6 +123,19 @@ impl Links {
     /// What the fleet shows may have changed: wake the devices waiting on it.
     pub fn fleet_touched(&self) {
         self.fleet_changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Close `node`'s live link, if it has one: its token no longer works, so it doesn't link again. Whether one was
+    /// closed.
+    pub fn kick(&self, tenant: &str, node: &str) -> bool {
+        let kicks = self.kicks.lock().unwrap_or_else(|e| e.into_inner());
+        match kicks.get(&(tenant.to_string(), node.to_string())) {
+            Some((_, n)) => {
+                n.notify_one();
+                true
+            }
+            None => false,
+        }
     }
 
     pub async fn online(&self, tenant: &str) -> Vec<String> {
@@ -196,6 +215,12 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
         tracing::info!(node = %name, "a new link replaces the old one");
         drop(old);
     }
+    let kicked = Arc::new(tokio::sync::Notify::new());
+    app.links
+        .kicks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((tenant.clone(), name.clone()), (conn, kicked.clone()));
     app.links.fleet_touched();
     tracing::info!(node = %name, tenant = %tenant, "node linked");
     crate::plane::linked(&tenant, &name);
@@ -245,7 +270,17 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), socket: WebSocket)
             false
         }
         _ = app.links.closed() => true,
+        _ = kicked.notified() => {
+            tracing::info!(node = %name, "closing the link of a node whose token was withdrawn");
+            false
+        }
     };
+    {
+        let mut kicks = app.links.kicks.lock().unwrap_or_else(|e| e.into_inner());
+        if kicks.get(&(tenant.clone(), name.clone())).is_some_and(|(c, _)| *c == conn) {
+            kicks.remove(&(tenant.clone(), name.clone()));
+        }
+    }
     reader.abort();
     if shutting_down {
         // Let the close frame out, so the node knows to reconnect.

@@ -249,26 +249,38 @@ pub fn default_ask() -> Vec<AskRule> {
         // Each read of a person's signed-in browser for cookies is its own approval (the cookies plugin asks before
         // it reads; the shortest hold of the rules that match wins).
         AskRule { to: Some(OneOrMany::One("sync:cookies-from-browser/*".into())), ..rule(&["sync"], "once") },
-        // Machines (sc-9206): each create, resume or wake spends money, so each is asked; extending, pausing without
-        // waiting and destroying someone else's machine are asked too, but not its owners'. Pausing is free to owners
-        // and asked of anyone else.
-        AskRule {
-            to: Some(OneOrMany::Many(
-                ["create", "resume", "wake"].iter().map(|m| format!("tool:machines/{m}/*@*")).collect(),
-            )),
-            ..rule(&["call"], "once")
-        },
-        AskRule {
-            to: Some(OneOrMany::Many(
-                ["extend", "pause", "pause-force", "destroy"]
-                    .iter()
-                    .map(|m| format!("tool:machines/{m}/*@*"))
-                    .collect(),
-            )),
-            except: Some(OneOrMany::One("machine-owner".into())),
-            ..rule(&["call"], "once")
-        },
     ]
+}
+
+/// Fleetlayer's default `ask:` rules for machines (sc-9206), one pair per provisioner's tool (`machines` unless its
+/// `tool:` says otherwise): each create, resume or wake spends money, so each is asked; extending, pausing (with or
+/// without waiting) and destroying are asked too, but not of the machine's owners.
+pub fn default_machine_asks(provisioners: &[Provisioner]) -> Vec<AskRule> {
+    let mut tools: Vec<&str> = provisioners.iter().map(Provisioner::tool).collect();
+    tools.sort_unstable();
+    tools.dedup();
+    let to = |tool: &str, methods: &[&str]| -> Option<OneOrMany> {
+        Some(OneOrMany::Many(methods.iter().map(|m| format!("tool:{tool}/{m}/*@*")).collect()))
+    };
+    let rule = |to: Option<OneOrMany>, except: Option<OneOrMany>| AskRule {
+        who: OneOrMany::One("*".into()),
+        can: OneOrMany::One("call".into()),
+        to,
+        except,
+        hold: "once".into(),
+    };
+    tools
+        .into_iter()
+        .flat_map(|t| {
+            [
+                rule(to(t, &["create", "resume", "wake"]), None),
+                rule(
+                    to(t, &["extend", "pause", "pause-force", "destroy"]),
+                    Some(OneOrMany::One("machine-owner".into())),
+                ),
+            ]
+        })
+        .collect()
 }
 
 /// The policy of a tenant with neither a version 2 policy nor version 1 rules: agents allowed, people their own
@@ -1000,10 +1012,6 @@ impl Compiled {
         }
     }
 
-    /// Who owns `name`, in the scope's tenant: `person:<handle>`, `team:<name>`, `tenant` (a tenant's own node), or ""
-    /// when nobody does. `owners:` first (the most specific pattern), then a person themselves, then the path of a
-    /// service that names owners there (`service:<name>/<owner>/…`, `owner_paths:`), then a page or app space named
-    /// after one of the tenant's people (`page:<handle>/…`), then a node's owner for what's on it.
     /// The provisioner entry for `node`, when the policy names it.
     pub fn provisioner(&self, node: &str) -> Option<&Provisioner> {
         self.file.provisioners.iter().find(|p| p.node == node)
@@ -1019,16 +1027,18 @@ impl Compiled {
         })
     }
 
-    /// The machine the node of `name` is, if a provisioner made it.
-    fn machine_of<'s>(scope: Option<Scope<'s>>, name: &str) -> Option<&'s crate::directory::Machine> {
+    /// The machine the node of `name` is, if a provisioner the policy still names made it.
+    fn machine_of<'s>(&self, scope: Option<Scope<'s>>, name: &str) -> Option<&'s crate::directory::Machine> {
         let s = scope?;
         let node = crate::directory::node_of(name)?;
-        s.fleet.machine(&s.tenant.id, node)
+        s.fleet.machine(&s.tenant.id, node).filter(|m| self.provisioner(&m.provisioner).is_some())
     }
 
     /// Whether `who` owns the machine `target` (a call on a provisioner's tool naming one of its machines) names: the
-    /// caller that asked for it, an agent of the same owner as that caller, or the owning team (its own agents, or an
-    /// agent of a person in it). Decided from what the plane recorded, never from the machine's tab names (sc-9206).
+    /// caller that asked for it, another agent of the same person as that caller, or a person in the owning team (or
+    /// an agent of one). Decided from what the plane recorded, never from tab names (sc-9206). A machine's node is
+    /// owned by its team, but that makes nobody on it an owner: an agent on one of the team's machines owns only the
+    /// machines it asked for, so it can't extend its own machine or pause and destroy its neighbours unasked.
     pub fn machine_owner(&self, scope: Option<Scope>, who: &str, target: &str) -> bool {
         let Some(s) = scope else { return false };
         let Some((tool, _, machine, prov)) = machine_target(target) else { return false };
@@ -1042,17 +1052,19 @@ impl Compiled {
         if m.requested_by.as_deref() == Some(who) {
             return true;
         }
-        let who_owner = self.owner_of(scope, who);
-        if who_owner.is_empty() {
+        if self.machine_of(scope, who).is_some() {
             return false;
         }
-        if m.requested_by.as_deref().is_some_and(|r| self.owner_of(scope, r) == who_owner) {
-            return true;
-        }
-        who_owner == format!("team:{}", m.team)
-            || who_owner.strip_prefix("person:").is_some_and(|h| s.tenant.teams_of(h).contains(&m.team))
+        let who_owner = self.owner_of(scope, who);
+        let Some(handle) = who_owner.strip_prefix("person:") else { return false };
+        m.requested_by.as_deref().is_some_and(|r| self.owner_of(scope, r) == who_owner)
+            || s.tenant.teams_of(handle).contains(&m.team)
     }
 
+    /// Who owns `name`, in the scope's tenant: `person:<handle>`, `team:<name>`, `tenant` (a tenant's own node), or ""
+    /// when nobody does. `owners:` first (the most specific pattern), then a person themselves, then the path of a
+    /// service that names owners there (`service:<name>/<owner>/…`, `owner_paths:`), then a page or app space named
+    /// after one of the tenant's people (`page:<handle>/…`), then a node's owner for what's on it.
     pub fn owner_of(&self, scope: Option<Scope>, name: &str) -> String {
         let mut candidates = vec![name.to_string()];
         if crate::directory::is_agent_side(name)
@@ -1227,7 +1239,8 @@ impl Compiled {
         }
         if let Some(m) = t.strip_prefix("machine:") {
             let (prov, profile) = m.split_once('/').unwrap_or((m, "*"));
-            return Compiled::machine_of(scope, name)
+            return self
+                .machine_of(scope, name)
                 .is_some_and(|x| x.provisioner == prov && (profile == "*" || x.profile == profile));
         }
         match t {
@@ -1278,7 +1291,7 @@ impl Compiled {
         let rules = match &self.file.ask {
             Some(r) => r,
             None => {
-                defaults = default_ask();
+                defaults = [default_ask(), default_machine_asks(&self.file.provisioners)].concat();
                 &defaults
             }
         };
@@ -1474,7 +1487,7 @@ impl Compiled {
             if let Some((_, p)) = Compiled::person(scope, n) {
                 out.insert(uid("Role", &p.role));
             }
-            if let Some(m) = Compiled::machine_of(scope, n) {
+            if let Some(m) = self.machine_of(scope, n) {
                 out.insert(uid("Machine", &format!("{}/{}", m.provisioner, m.profile)));
                 out.insert(uid("Machine", &format!("{}/*", m.provisioner)));
             }

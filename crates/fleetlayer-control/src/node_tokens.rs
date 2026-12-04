@@ -62,6 +62,21 @@ pub fn new_enrolment() -> String {
 
 /// Make a join token for `node` (which must exist), lasting `for_ms`: shown once. It replaces any unused one.
 pub async fn join_token(db: &Db, tenant: &str, node: &str, for_ms: i64, by: &str) -> anyhow::Result<String> {
+    join_token_for(db, tenant, node, for_ms, by, None).await
+}
+
+/// [`join_token`], bound to `key` when given: only a node that proves it holds that key can trade it (sc-9206).
+pub async fn join_token_for(
+    db: &Db,
+    tenant: &str,
+    node: &str,
+    for_ms: i64,
+    by: &str,
+    key: Option<&str>,
+) -> anyhow::Result<String> {
+    if let Some(k) = key {
+        anyhow::ensure!(valid_public_key(k), "that isn't a node key (age1...)");
+    }
     anyhow::ensure!(
         (JOIN_MIN_MS..=JOIN_MAX_MS).contains(&for_ms),
         "a join token lasts from a minute to a day (--for 1m to 24h)"
@@ -82,7 +97,8 @@ pub async fn join_token(db: &Db, tenant: &str, node: &str, for_ms: i64, by: &str
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO join_tokens (tenant, node, token_hash, created_at, expires_at, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO join_tokens (tenant, node, token_hash, created_at, expires_at, created_by, public_key)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(node)
@@ -90,6 +106,7 @@ pub async fn join_token(db: &Db, tenant: &str, node: &str, for_ms: i64, by: &str
     .bind(now)
     .bind(now + for_ms)
     .bind(by)
+    .bind(key)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -150,7 +167,8 @@ pub async fn redeem_proven(
     let now = now_ms();
     let mut tx = db.begin().await?;
     let row = sqlx::query(
-        "SELECT tenant, node, created_by FROM join_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+        "SELECT tenant, node, created_by, public_key FROM join_tokens
+         WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
     )
     .bind(hash(join))
     .bind(now)
@@ -158,6 +176,14 @@ pub async fn redeem_proven(
     .await?;
     let Some(row) = row else { return Ok(Redeemed::Refused) };
     let (tenant, node, made_by): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+    let bound: Option<String> = row.get(3);
+    // A token bound to a key, presented with another: someone else has it. It's spent, so the machine's own join
+    // fails too and its provisioner hears of it.
+    if bound.as_deref().is_some_and(|k| k != public_key) {
+        spend_join(&mut tx, join, now, from).await?;
+        tx.commit().await?;
+        return Ok(Redeemed::Refused);
+    }
     let pinned_machine: bool = sqlx::query(
         "SELECT 1 FROM provisioned_nodes p JOIN nodes n ON n.tenant = p.tenant AND n.name = p.node
          WHERE p.tenant = ? AND p.node = ? AND n.public_key = ?",
@@ -169,18 +195,36 @@ pub async fn redeem_proven(
     .await?
     .is_some();
     let mut keep_enrolment = false;
-    if pinned_machine {
+    // A key presented is only a claim: the node proves it holds it before a pinned machine keeps its enrolment, or a
+    // bound token is traded.
+    if pinned_machine || bound.is_some() {
         match proof {
             None => {
+                sqlx::query("DELETE FROM join_challenges WHERE expires_at <= ?").bind(now).execute(&mut *tx).await?;
+                // One challenge per token while it holds: asking again gets the same one, so whoever else holds the
+                // token can't keep replacing the nonce the machine is opening.
+                let held: Option<String> = sqlx::query_scalar(
+                    "SELECT sealed FROM join_challenges WHERE token_hash = ? AND expires_at > ? AND sealed IS NOT NULL",
+                )
+                .bind(hash(join))
+                .bind(now)
+                .fetch_optional(&mut *tx)
+                .await?;
+                if let Some(sealed) = held {
+                    tx.commit().await?;
+                    return Ok(Redeemed::Challenge(sealed));
+                }
                 let nonce = new_secret();
                 let sealed = seal_to(public_key, nonce.as_bytes())?;
                 sqlx::query(
-                    "INSERT INTO join_challenges (token_hash, nonce_hash, expires_at) VALUES (?, ?, ?)
-                     ON CONFLICT (token_hash) DO UPDATE SET nonce_hash = excluded.nonce_hash, expires_at = excluded.expires_at",
+                    "INSERT INTO join_challenges (token_hash, nonce_hash, expires_at, sealed) VALUES (?, ?, ?, ?)
+                     ON CONFLICT (token_hash) DO UPDATE SET nonce_hash = excluded.nonce_hash,
+                       expires_at = excluded.expires_at, sealed = excluded.sealed",
                 )
                 .bind(hash(join))
                 .bind(hash(&nonce))
                 .bind(now + CHALLENGE_MS)
+                .bind(&sealed)
                 .execute(&mut *tx)
                 .await?;
                 tx.commit().await?;
@@ -197,16 +241,11 @@ pub async fn redeem_proven(
                 .await?
                 .is_some();
                 if !ok {
-                    sqlx::query("UPDATE join_tokens SET used_at = ?, used_from = ? WHERE token_hash = ?")
-                        .bind(now)
-                        .bind(from)
-                        .bind(hash(join))
-                        .execute(&mut *tx)
-                        .await?;
+                    spend_join(&mut tx, join, now, from).await?;
                     tx.commit().await?;
                     return Ok(Redeemed::Refused);
                 }
-                keep_enrolment = true;
+                keep_enrolment = pinned_machine;
             }
         }
     }
@@ -251,6 +290,17 @@ pub async fn redeem_proven(
     Ok(Redeemed::Joined(Joined { tenant, node, token, made_by }))
 }
 
+/// Mark join token `join` used, whatever comes of the join.
+async fn spend_join(tx: &mut sqlx::SqliteConnection, join: &str, now: i64, from: &str) -> anyhow::Result<()> {
+    sqlx::query("UPDATE join_tokens SET used_at = ?, used_from = ? WHERE token_hash = ?")
+        .bind(now)
+        .bind(from)
+        .bind(hash(join))
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
 /// Seal `plain` to a node's age key, armored.
 fn seal_to(public_key: &str, plain: &[u8]) -> anyhow::Result<String> {
     use std::io::Write;
@@ -267,7 +317,7 @@ fn seal_to(public_key: &str, plain: &[u8]) -> anyhow::Result<String> {
     Ok(String::from_utf8(out)?)
 }
 
-async fn end_rotations(
+pub(crate) async fn end_rotations(
     tx: &mut sqlx::SqliteConnection,
     tenant: &str,
     node: &str,
@@ -509,6 +559,21 @@ async fn send(app: &App, peer: &fleetlayer_plugin::Peer, tenant: &str, node: &st
     let new_hash = hash(&token);
     {
         let mut tx = app.db.begin().await?;
+        // A suspended machine's node (its machine paused) gets no new token: it's linked only until the suspension
+        // closes its link, and a token sent now would let it link again.
+        let suspended: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM provisioned_nodes WHERE tenant = ? AND node = ? AND suspended_at IS NOT NULL)",
+        )
+        .bind(tenant)
+        .bind(node)
+        .fetch_one(&mut *tx)
+        .await?;
+        if suspended {
+            end_rotations(&mut tx, tenant, node, "failed", Some("the node is suspended (its machine is paused)"))
+                .await?;
+            tx.commit().await?;
+            return Ok(());
+        }
         freeze_enrolment(&mut tx, tenant, node).await?;
         sqlx::query("UPDATE nodes SET pending_token_hash = ? WHERE tenant = ? AND name = ?")
             .bind(&new_hash)

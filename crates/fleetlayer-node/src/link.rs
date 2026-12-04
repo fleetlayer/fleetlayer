@@ -254,7 +254,20 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         .map_err(|e| anyhow::anyhow!("reading the node token {}: {e}", cfg.token_file.display()))?;
     let mut req = cfg.url.as_str().into_client_request()?;
     req.headers_mut().insert("authorization", format!("Bearer {}", token.trim()).parse()?);
-    let (ws, _) = tokio::time::timeout(Duration::from_secs(15), tokio_tungstenite::connect_async(req))
+    // The node's token goes in the clear over ws://: only to a private address, and to the one that was checked.
+    let pinned = crate::join::clear_target(&cfg.url).await?;
+    let connect = async {
+        match pinned {
+            Some((_, addr)) => {
+                let tcp = tokio::net::TcpStream::connect(addr).await?;
+                tokio_tungstenite::client_async(req, tokio_tungstenite::MaybeTlsStream::Plain(tcp))
+                    .await
+                    .map_err(anyhow::Error::from)
+            }
+            None => tokio_tungstenite::connect_async(req).await.map_err(anyhow::Error::from),
+        }
+    };
+    let (ws, _) = tokio::time::timeout(Duration::from_secs(15), connect)
         .await
         .map_err(|_| anyhow::anyhow!("no answer from {} within 15s", cfg.url))??;
     let local = match ws.get_ref() {

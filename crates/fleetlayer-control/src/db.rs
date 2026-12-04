@@ -305,6 +305,12 @@ pub async fn remove_node(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bo
         .execute(db)
         .await?;
     sqlx::query("DELETE FROM sessions WHERE tenant = ? AND node = ?").bind(tenant).bind(name).execute(db).await?;
+    // A provisioned machine's record too: a node made by hand under the name later is nobody's machine.
+    sqlx::query("DELETE FROM provisioned_nodes WHERE tenant = ? AND node = ?")
+        .bind(tenant)
+        .bind(name)
+        .execute(db)
+        .await?;
     Ok(n.rows_affected() > 0)
 }
 

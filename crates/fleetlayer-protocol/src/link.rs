@@ -406,14 +406,24 @@ impl std::fmt::Debug for TokenRotate {
 }
 
 /// `POST /v1/nodes/join` with a join token as the bearer: the node's public key, pinned in the same call (sc-8724).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JoinRequest {
     pub public_key: String,
-    /// The answer to a [`JoinChallenge`]: the nonce the control plane sealed to the key already pinned for the node,
-    /// decrypted, which proves the node holds that key, so the join keeps its enrolment (a resumed machine, sc-9206).
+    /// The answer to a [`JoinChallenge`]: the nonce the control plane sealed to the node's key (the one pinned for a
+    /// resumed machine, or the one its join token is bound to), decrypted, which proves the node holds that key
+    /// (sc-9206).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<String>,
+}
+
+impl std::fmt::Debug for JoinRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JoinRequest")
+            .field("public_key", &self.public_key)
+            .field("proof", &self.proof.as_ref().map(|_| "<hidden>"))
+            .finish()
+    }
 }
 
 /// The answer to a join (HTTP 409) that presents the key already pinned for a provisioned node without a proof: a
@@ -438,6 +448,10 @@ pub struct NodeProvision {
     pub call: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub join_token: bool,
+    /// With `join_token`, required: the node key (`age1...`) the provisioner placed on the machine. The token is bound
+    /// to it: only a node that proves it holds that key can trade it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_key: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
