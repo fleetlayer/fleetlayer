@@ -276,6 +276,10 @@ What stops the first upload:
 
 App Store Connect asks for iPhone screenshots at 1206 × 2622 (6.3"), not the 6.9" size; take them on that simulator.
 
+Each new version's Version Release is set to "Automatically release this version", so it reaches the App Store as soon
+as Apple approves it, as Google Play does with managed publishing off. Releasing a version held for a manual release
+needs the Admin or App Manager role: an API key with the Developer role can't.
+
 ### The first review asks for information
 
 A new app's first App Store review came back "Information Needed" (Guideline 2.1) two hours after submitting, demo
