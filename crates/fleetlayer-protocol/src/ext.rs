@@ -146,6 +146,11 @@ pub mod method {
     /// Plugin → node: may this person or agent do this? `link::AccessCheck` → `link::AccessDecision`, decided by the
     /// control plane. Needs the `access.check` grant.
     pub const ACCESS_CHECK: &str = "_fleetlayer.dev/access/check";
+    /// Plugin → node, grant `node.provision` (the machines plugin, sc-9206): passed to the control plane as
+    /// `link/node_provision`, `link/node_suspend` and `link/node_deprovision`, which the policy's `provisioners:` decides.
+    pub const NODE_PROVISION: &str = "_fleetlayer.dev/node/provision";
+    pub const NODE_SUSPEND: &str = "_fleetlayer.dev/node/suspend";
+    pub const NODE_DEPROVISION: &str = "_fleetlayer.dev/node/deprovision";
     /// Plugin → node (notification): this plugin serves HTTP here (`ServiceListening`), sent after it has bound.
     /// Idempotent: resending replaces the entry of that name; the node drops a plugin's entries when it exits.
     pub const SERVICE_LISTENING: &str = "_fleetlayer.dev/service/listening";

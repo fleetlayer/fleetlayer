@@ -70,6 +70,11 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SECRET_ASK, None),
     (m::SECRET_ASK_STATUS, None),
     (m::SYNC_PUBLISH, Some("sync")),
+    // Decided in `provision`: only a node the policy's `provisioners:` names, with no sessions or harness, citing an
+    // allowed call on its own tool for each node or join token, and only for nodes it provisioned.
+    (m::NODE_PROVISION, None),
+    (m::NODE_SUSPEND, None),
+    (m::NODE_DEPROVISION, None),
     // Only drops what the node itself owes: nothing to authorise beyond its own link.
     (m::SYNC_DROPPED, None),
     (m::READINGS, None),

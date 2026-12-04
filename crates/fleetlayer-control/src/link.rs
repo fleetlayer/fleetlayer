@@ -385,7 +385,12 @@ pub(crate) async fn tool_call(
         if let Some(e) = out.refusal {
             // The first refusal decides; a wait for approval names the request.
             let decision = if out.pending.is_some() { "pending" } else { "denied" };
-            return Ok(l::ToolCallDecision { decision: decision.into(), approval: out.pending, reason: e.message });
+            return Ok(l::ToolCallDecision {
+                decision: decision.into(),
+                approval: out.pending,
+                reason: e.message,
+                call_id: None,
+            });
         }
         reasons.push(format!("{target}: {}", out.because.join(", ")));
         approval = approval.or(out.pending);
@@ -406,9 +411,18 @@ pub(crate) async fn tool_call(
             };
             app.audit.record(&app.db, tenant, e).await.map_err(RpcError::internal)?;
         }
-        return Ok(l::ToolCallDecision { decision: "denied".into(), approval: None, reason: reason.into() });
+        return Ok(l::ToolCallDecision {
+            decision: "denied".into(),
+            approval: None,
+            reason: reason.into(),
+            call_id: None,
+        });
     }
-    Ok(l::ToolCallDecision { decision: "allowed".into(), approval, reason: reasons.join("; ") })
+    // A call on a provisioner's tool is recorded, so the provisioner can cite it for the node it makes (sc-9206).
+    let call_id = crate::provision::record_call(app, tenant, node, &tool, &caller, &c.targets)
+        .await
+        .map_err(RpcError::internal)?;
+    Ok(l::ToolCallDecision { decision: "allowed".into(), approval, reason: reasons.join("; "), call_id })
 }
 
 /// A shared command's name: what node.yaml may call one (the node checks the same).
@@ -473,7 +487,12 @@ pub(crate) async fn command_call(
     let out = crate::authz::check_call(app, tenant, &caller, "run", &target, call, c.justification.as_deref()).await?;
     if let Some(e) = out.refusal {
         let decision = if out.pending.is_some() { "pending" } else { "denied" };
-        return Ok(l::ToolCallDecision { decision: decision.into(), approval: out.pending, reason: e.message });
+        return Ok(l::ToolCallDecision {
+            decision: decision.into(),
+            approval: out.pending,
+            reason: e.message,
+            call_id: None,
+        });
     }
     let mut to_spend = out.to_spend;
     to_spend.sort();
@@ -488,12 +507,18 @@ pub(crate) async fn command_call(
             reason: reason.into(),
         };
         app.audit.record(&app.db, tenant, e).await.map_err(RpcError::internal)?;
-        return Ok(l::ToolCallDecision { decision: "denied".into(), approval: None, reason: reason.into() });
+        return Ok(l::ToolCallDecision {
+            decision: "denied".into(),
+            approval: None,
+            reason: reason.into(),
+            call_id: None,
+        });
     }
     Ok(l::ToolCallDecision {
         decision: "allowed".into(),
         approval: None,
         reason: format!("{target}: {}", out.because.join(", ")),
+        call_id: None,
     })
 }
 
@@ -516,7 +541,7 @@ async fn peek_approval(app: &App, tenant: &str, caller: &str, id: &str) -> Resul
         "denied" => ("denied", format!("the person refused request {id}")),
         _ => ("denied", format!("request {id} has lapsed: make the call again to ask again")),
     };
-    Ok(l::ToolCallDecision { decision: decision.into(), approval: Some(id.to_string()), reason })
+    Ok(l::ToolCallDecision { decision: decision.into(), approval: Some(id.to_string()), reason, call_id: None })
 }
 
 /// When the person approves a `sync` request (from the hub, the API or `fleetlayer-control approvals approve`, which
@@ -918,6 +943,20 @@ impl Handler for FromNode {
             l::method::TOOL_CALL => {
                 let c: l::ToolCall = params(p)?;
                 answer(&tool_call(app, tenant, &self.node, c).await?)
+            }
+            l::method::NODE_PROVISION => {
+                let r: l::NodeProvision = params(p)?;
+                answer(&crate::provision::provision(app, tenant, &self.node, r).await?)
+            }
+            l::method::NODE_SUSPEND => {
+                let r: l::NodeProvisionEnd = params(p)?;
+                crate::provision::suspend(app, tenant, &self.node, &r.name).await?;
+                answer(&json!({}))
+            }
+            l::method::NODE_DEPROVISION => {
+                let r: l::NodeProvisionEnd = params(p)?;
+                crate::provision::deprovision(app, tenant, &self.node, &r.name).await?;
+                answer(&json!({}))
             }
             l::method::COMMAND_OPEN => {
                 let c: l::CommandOpen = params(p)?;

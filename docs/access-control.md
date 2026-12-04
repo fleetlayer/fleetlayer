@@ -47,6 +47,7 @@ agents they limit can't change.
 | An internet host a role may connect to | `host:<name>[:<port>]` | `host:api.github.com`, `host:*.pastebin.com` |
 | A page, or an app, in a space | `page:<space>/<path>`, `app:<space>/<name>` | `page:handbook/*` |
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
+| A machine a provisioner made, and its owners ([below](#provisioners-nodes-made-for-machines)) | `machine:<provisioner>/<profile>` (or `/*`); `machine-owner` | `machine:machines/build` |
 | The sessions the asker started | `children` in `to` | `to: [children]` |
 | An agent from outside this tenant | `outside` | |
 | A peer's agent, as a message's target ([connected fleets](connected-fleets.md#messages-across)) | `<tab>@<node>@<peer>` | `desk@home@acme` |
@@ -131,6 +132,44 @@ and `write` are for services and pages, and `admin` and `write` ask first by def
 person's name: a session whose tab is named like a person, a team or a role (`person:…`, `team:…`, `role:…`,
 `group:…`, `service:…`, `owned-by:…`) is listed as `tab-<name>` (an `access.reserved_name` event says so, once), so
 it's decided as the agent it is, and a node's request naming such a caller is refused.
+
+## Provisioners: nodes made for machines
+
+A provisioner (the machines plugin, being built) rents servers and turns each into a node. It asks the control plane for
+those nodes, and the policy says what it may make:
+
+```yaml
+provisioners:
+  - node: machines                 # the provisioner's node: a Unix user of its own
+    max: 10                        # nodes it made that may exist at once
+    profiles:
+      build: { names: build-*, team: infra }
+      agents: { names: agents-*, team: agents }
+```
+
+- **Only a node with no agents.** The control plane refuses a provisioner whose node has ever had a session or loads
+  a harness plugin: any agent of that Unix user could read its token. It runs as a user of its own.
+- **Only for a call the policy allowed.** Each node it makes, and each join token for a machine it resumes, cites an
+  allowed call on its own tool (`machines` unless `tool:` says otherwise): `create/<profile>`, `resume/<name>`, or
+  `wake/<profile>` for one it starts by itself. The control plane recorded that call when it allowed it, checks it,
+  and marks it used. So a stolen provisioner token alone makes nothing: it takes a fresh call that your rules allowed
+  (and the person approved, where they ask), in the audit log.
+- **Owned by the profile's team,** with the caller of that call shared in. A machine the plugin wakes by itself is the
+  team's alone.
+- **Its names are its own.** `fleetlayer-control node add` and `node join-token` refuse a name under a provisioner's
+  patterns, so nothing else can take `build-9`.
+- Every node it makes, suspends (a paused machine: its token stops working, its key stays) or removes is published on
+  `access` (`node.provisioned`, `node.suspended`, `node.deprovisioned`, `node.join_token`) and audited.
+
+In rules, `machine:<provisioner>/<profile>` matches anything on a machine's node, as the control plane recorded it,
+never by name: give the Claude hub's setup tokens to build machines with `{who: "plugin:claude-accounts@hub", can:
+sync, to: "machine:machines/build"}`, and a node someone enrolled as `build-7` by hand gets nothing. `machine-owner`
+matches the owners of the machine a call names (`tool:machines/destroy/build-1@machines`): the caller that asked for
+it, other agents of the same person, and the owning team's agents and people.
+
+Fleetlayer's default `ask:` rules for the `machines` tool: each `create`, `resume` and `wake` is asked (they spend
+money); `extend`, `pause`, `pause-force` and `destroy` are asked unless the caller is a `machine-owner`; `list`,
+`show` and `profiles` aren't asked. Subjects in `untrusted:` can never pause, extend or destroy a machine.
 
 ## Agents cleaning up after themselves
 

@@ -249,7 +249,7 @@ async fn confirmed(node: &Node, url: &str) {
 
 async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<()> {
     // A join token in the token file: traded for the node's own token first (a fresh or recreated machine).
-    crate::join::exchange_if_joining(&cfg.token_file, &cfg.url, &node.public_key).await?;
+    crate::join::exchange_if_joining(&cfg.token_file, &cfg.url, &node.public_key, &node.identity).await?;
     let token = std::fs::read_to_string(&cfg.token_file)
         .map_err(|e| anyhow::anyhow!("reading the node token {}: {e}", cfg.token_file.display()))?;
     let mut req = cfg.url.as_str().into_client_request()?;

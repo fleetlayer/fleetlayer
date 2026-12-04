@@ -196,6 +196,14 @@ pub mod method {
     /// Control plane → node: keep this new node token (`TokenRotate`) in place of the one it links with, written whole
     /// to its token file, then answer `{}`. A refusal says it couldn't, and it keeps the old one (sc-8724).
     pub const TOKEN_ROTATE: &str = "link/token_rotate";
+    /// Node → control plane, from a provisioner (the machines plugin, grant `node.provision`, sc-9206): reserve a node
+    /// for a machine, or a join token for one it reserved. Decided by the policy's `provisioners:`. `NodeProvision` →
+    /// `NodeProvisioned`.
+    pub const NODE_PROVISION: &str = "link/node_provision";
+    /// Node → control plane, from a provisioner: a node it provisioned is suspended (its token stops working, its key
+    /// stays pinned: a paused machine) or removed. `NodeProvisionEnd` → `{}`.
+    pub const NODE_SUSPEND: &str = "link/node_suspend";
+    pub const NODE_DEPROVISION: &str = "link/node_deprovision";
     /// Control plane → node: search its transcripts for a caller. `TranscriptSearchServe` → `TranscriptHits`.
     pub const TRANSCRIPT_SEARCH_SERVE: &str = "link/transcript_search_serve";
     /// Node → control plane: search every node's transcripts at once for a caller, counted as one search: the nodes
@@ -402,6 +410,68 @@ impl std::fmt::Debug for TokenRotate {
 #[serde(rename_all = "camelCase")]
 pub struct JoinRequest {
     pub public_key: String,
+    /// The answer to a [`JoinChallenge`]: the nonce the control plane sealed to the key already pinned for the node,
+    /// decrypted, which proves the node holds that key, so the join keeps its enrolment (a resumed machine, sc-9206).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+}
+
+/// The answer to a join (HTTP 409) that presents the key already pinned for a provisioned node without a proof: a
+/// nonce sealed to that key (ASCII-armored age), bound to this join token. Decrypt it and join again with `proof`, or
+/// the join resets the node's enrolment like any other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinChallenge {
+    pub challenge: String,
+}
+
+/// `link/node_provision`: reserve node `name` for a machine of `profile`, citing `call` (the ID of an allowed
+/// `link/tool_call` on this provisioner's tool for `create/<profile>`, `resume/<name>` or `wake/<profile>`), or with
+/// `joinToken` a join token for a node this provisioner reserved or provisioned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeProvision {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub join_token: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeProvisioned {
+    pub node: String,
+    /// The owner it was given (`team:<name>`) and who it's shared with (the cited call's caller).
+    pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<String>,
+    /// Shown once, only with `joinToken`. Never logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+}
+
+impl std::fmt::Debug for NodeProvisioned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "NodeProvisioned {{ node: {:?}, owner: {:?}, requested_by: {:?}, join_token: {} }}",
+            self.node,
+            self.owner,
+            self.requested_by,
+            if self.join_token.is_some() { "<hidden>" } else { "None" }
+        )
+    }
+}
+
+/// `link/node_suspend`, `link/node_deprovision`: one node this provisioner provisioned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeProvisionEnd {
+    pub name: String,
 }
 
 /// The answer to a join: the node's name and its own token, shown this once. Never logged.
@@ -733,6 +803,10 @@ pub struct ToolCallDecision {
     pub approval: Option<String>,
     /// One line for the agent and the log.
     pub reason: String,
+    /// For an allowed call on a provisioner's tool: the ID the control plane recorded it under, which the provisioner
+    /// cites when it asks for a node (`link/node_provision`), so a node exists only for a call the policy allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
 }
 
 /// One bundle, sealed to each target node's key by the publishing node. The control plane relays each copy and keeps

@@ -31,9 +31,58 @@ pub fn join_url(link: &str) -> anyhow::Result<String> {
     Ok(format!("{scheme}://{host}{base}/v1/nodes/join"))
 }
 
+/// Whether an address is one a join may go to in the clear (`http://`, from a `ws://` link): loopback, private
+/// (RFC 1918, RFC 4193), link-local, or the shared space Tailscale and other overlays use (100.64.0.0/10).
+pub fn private_address(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return private_address(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            v6.is_loopback() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// A join over `http://` sends the join token in the clear, so it may only go to a host that resolves to private
+/// addresses alone (`private_address`). Refused with the reason otherwise; `https://` joins need no check.
+async fn check_clear_join(url: &str) -> anyhow::Result<()> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("the join address {url:?}: {e}"))?;
+    if parsed.scheme() != "http" {
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let Some(host) = parsed.host_str() else { anyhow::bail!("the join address {url:?} names no host") };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let addrs: Vec<std::net::IpAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| anyhow::anyhow!("couldn't resolve {host} for the join: {e}"))?
+        .map(|a| a.ip())
+        .collect();
+    anyhow::ensure!(!addrs.is_empty(), "{host} resolves to no address");
+    if let Some(public) = addrs.iter().find(|a| !private_address(**a)) {
+        anyhow::bail!(
+            "refusing to send the join token in the clear to {host} ({public} isn't a private address): use a wss:// \
+             link, or ws:// only on loopback or a private network"
+        );
+    }
+    Ok(())
+}
+
 /// If the token file holds a join token, trade it for the node's own token and write that in its place. Nothing to do
 /// when it holds a node token already.
-pub async fn exchange_if_joining(token_file: &Path, link_url: &str, public_key: &str) -> anyhow::Result<()> {
+pub async fn exchange_if_joining(
+    token_file: &Path,
+    link_url: &str,
+    public_key: &str,
+    identity: &age::x25519::Identity,
+) -> anyhow::Result<()> {
     let text = std::fs::read_to_string(token_file)
         .map_err(|e| anyhow::anyhow!("reading the node token {}: {e}", token_file.display()))?;
     let join = text.trim();
@@ -41,14 +90,22 @@ pub async fn exchange_if_joining(token_file: &Path, link_url: &str, public_key: 
         return Ok(());
     }
     let url = join_url(link_url)?;
+    check_clear_join(&url).await?;
     let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build()?;
-    let resp = http
-        .post(&url)
-        .bearer_auth(join)
-        .json(&l::JoinRequest { public_key: public_key.to_string() })
-        .send()
-        .await
-        .map_err(|e| anyhow::anyhow!("the control plane at {url} didn't answer the join: {}", e.without_url()))?;
+    let post = |proof: Option<String>| {
+        http.post(&url).bearer_auth(join).json(&l::JoinRequest { public_key: public_key.to_string(), proof }).send()
+    };
+    let didnt =
+        |e: reqwest::Error| anyhow::anyhow!("the control plane at {url} didn't answer the join: {}", e.without_url());
+    let mut resp = post(None).await.map_err(didnt)?;
+    // The control plane already holds this key for the node (a machine resumed from its snapshot, sc-9206): it sealed
+    // a nonce to the key, and opening it proves this node holds it, so the node keeps its enrolment.
+    if resp.status() == reqwest::StatusCode::CONFLICT {
+        let c: l::JoinChallenge =
+            resp.json().await.map_err(|_| anyhow::anyhow!("the control plane's join challenge wasn't readable"))?;
+        let nonce = open_challenge(identity, &c.challenge)?;
+        resp = post(Some(nonce)).await.map_err(didnt)?;
+    }
     let status = resp.status();
     if !status.is_success() {
         // The control plane's own words, which never name the token; short, in case something else answered.
@@ -69,6 +126,23 @@ pub async fn exchange_if_joining(token_file: &Path, link_url: &str, public_key: 
     })?;
     tracing::info!(node = %answer.node, "joined the control plane with a join token: the node's own token is in its token file now");
     Ok(())
+}
+
+/// Open a join challenge: an armored age file sealed to this node's key, holding a nonce.
+fn open_challenge(identity: &age::x25519::Identity, sealed: &str) -> anyhow::Result<String> {
+    use std::io::Read;
+    let dec = age::Decryptor::new(age::armor::ArmoredReader::new(sealed.as_bytes()))
+        .map_err(|_| anyhow::anyhow!("the control plane's join challenge isn't sealed to anything this node reads"))?;
+    let mut r = dec
+        .decrypt(std::iter::once(identity as &dyn age::Identity))
+        .map_err(|_| anyhow::anyhow!("the join challenge isn't sealed to this node's key: the node's key changed"))?;
+    let mut nonce = String::new();
+    r.read_to_string(&mut nonce)?;
+    anyhow::ensure!(
+        nonce.len() <= 200 && nonce.chars().all(|c| c.is_ascii_hexdigit()),
+        "a join challenge that isn't a nonce"
+    );
+    Ok(nonce)
 }
 
 /// Write `token` whole in place of the token file (mode 0600, renamed into place).
@@ -98,6 +172,37 @@ mod tests {
         assert_eq!(join_url("wss://c.example.com/fleet/v1/link").unwrap(), "https://c.example.com/fleet/v1/nodes/join");
         assert!(join_url("https://c.example.com/v1/link").is_err());
         assert_eq!(join_url("wss://c.example.com/v1/link?x=1").unwrap(), "https://c.example.com/v1/nodes/join");
+    }
+
+    #[test]
+    fn clear_joins_go_only_to_private_addresses() {
+        for ok in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "100.100.1.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(private_address(ok.parse().unwrap()), "{ok}");
+        }
+        for no in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2001:4860::1", "::ffff:8.8.8.8"] {
+            assert!(!private_address(no.parse().unwrap()), "{no}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clear_join_to_a_public_host_is_refused() {
+        crate::test_watchdog::watch();
+        check_clear_join("http://127.0.0.1:7600/v1/nodes/join").await.unwrap();
+        check_clear_join("http://[::1]:7600/v1/nodes/join").await.unwrap();
+        check_clear_join("https://8.8.8.8/v1/nodes/join").await.unwrap();
+        let e = check_clear_join("http://8.8.8.8:7600/v1/nodes/join").await.unwrap_err().to_string();
+        assert!(e.contains("in the clear"), "{e}");
     }
 
     #[test]

@@ -249,6 +249,25 @@ pub fn default_ask() -> Vec<AskRule> {
         // Each read of a person's signed-in browser for cookies is its own approval (the cookies plugin asks before
         // it reads; the shortest hold of the rules that match wins).
         AskRule { to: Some(OneOrMany::One("sync:cookies-from-browser/*".into())), ..rule(&["sync"], "once") },
+        // Machines (sc-9206): each create, resume or wake spends money, so each is asked; extending, pausing without
+        // waiting and destroying someone else's machine are asked too, but not its owners'. Pausing is free to owners
+        // and asked of anyone else.
+        AskRule {
+            to: Some(OneOrMany::Many(
+                ["create", "resume", "wake"].iter().map(|m| format!("tool:machines/{m}/*@*")).collect(),
+            )),
+            ..rule(&["call"], "once")
+        },
+        AskRule {
+            to: Some(OneOrMany::Many(
+                ["extend", "pause", "pause-force", "destroy"]
+                    .iter()
+                    .map(|m| format!("tool:machines/{m}/*@*"))
+                    .collect(),
+            )),
+            except: Some(OneOrMany::One("machine-owner".into())),
+            ..rule(&["call"], "once")
+        },
     ]
 }
 
@@ -348,6 +367,48 @@ pub struct PolicyFile {
     /// Named roles, and how each is activated (`activation: window` for the admin window).
     #[serde(default)]
     pub roles: BTreeMap<String, RoleDef>,
+    /// Nodes that may make nodes for machines (the machines plugin, sc-9206), and within what.
+    #[serde(default)]
+    pub provisioners: Vec<Provisioner>,
+}
+
+/// One provisioner: its node (a Unix user of its own, with no sessions and no harness), the tool agents call it
+/// through, and per profile the node names it may make and the team that owns them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Provisioner {
+    pub node: String,
+    /// The shared tool whose allowed calls it cites (`machines` unless said).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    pub profiles: BTreeMap<String, ProvisionProfile>,
+    /// How many of its nodes may exist at once.
+    pub max: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProvisionProfile {
+    /// The node names it may make: a prefix and `*` (`build-*`).
+    pub names: String,
+    /// The team that owns them (`team:<this>`).
+    pub team: String,
+}
+
+impl Provisioner {
+    pub fn tool(&self) -> &str {
+        self.tool.as_deref().unwrap_or("machines")
+    }
+}
+
+/// `tool:<tool>/<method>/<machine>[/…]@<provisioner>`: a call on a provisioner's tool that names a machine, as
+/// (tool, method, machine, provisioner).
+pub fn machine_target(target: &str) -> Option<(&str, &str, &str, &str)> {
+    let rest = target.strip_prefix("tool:")?;
+    let (path, prov) = rest.rsplit_once('@')?;
+    let mut parts = path.split('/');
+    let (tool, method, machine) = (parts.next()?, parts.next()?, parts.next()?);
+    (!tool.is_empty() && !method.is_empty() && !machine.is_empty()).then_some((tool, method, machine, prov))
 }
 
 /// Check a justification: one line of plain text, 16 to 1000 characters, nothing hidden (after Rack Gateway's).
@@ -500,6 +561,18 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
     if t == "children" {
         anyhow::ensure!(!subject, "`children` names targets: use it in `to`, not `who`");
         return Ok("context.child".into());
+    }
+    if t == "machine-owner" {
+        // Who owns the machine a provisioner call names (sc-9206), on either side of a rule.
+        return Ok("context.machine_owner".into());
+    }
+    if let Some(m) = t.strip_prefix("machine:") {
+        let (prov, profile) = m.split_once('/').unwrap_or((m, "*"));
+        anyhow::ensure!(
+            crate::link::valid_command_name(prov) && (profile == "*" || valid_slug(profile)),
+            "{t:?} isn't machine:<provisioner>/<profile> (or /*)"
+        );
+        return Ok(format!("{var} in Machine::{}", quote(&format!("{prov}/{profile}"))));
     }
     if t == "outside" {
         return Ok(format!("{var}.outside"));
@@ -672,10 +745,71 @@ impl Compiled {
                 "owners: {pattern}'s owner {owner:?} isn't person:<handle> or team:<name>"
             );
         }
+        let mut patterns: Vec<(&str, &str)> = vec![];
+        for p in &file.provisioners {
+            anyhow::ensure!(crate::link::valid_command_name(&p.node), "provisioners: {:?} isn't a node's name", p.node);
+            anyhow::ensure!(
+                crate::link::valid_command_name(p.tool()),
+                "provisioners: {}'s tool {:?} isn't a tool's name",
+                p.node,
+                p.tool()
+            );
+            anyhow::ensure!(!p.profiles.is_empty(), "provisioners: {} names no profiles", p.node);
+            anyhow::ensure!(p.max > 0, "provisioners: {}'s max is at least 1", p.node);
+            for (name, prof) in &p.profiles {
+                anyhow::ensure!(valid_slug(name), "provisioners: {}: {name:?} isn't a profile's name", p.node);
+                anyhow::ensure!(
+                    valid_slug(&prof.team),
+                    "provisioners: {}/{name}: {:?} isn't a team's name",
+                    p.node,
+                    prof.team
+                );
+                let prefix = prof.names.strip_suffix('*').unwrap_or_default();
+                anyhow::ensure!(
+                    prefix.len() >= 2
+                        && crate::link::valid_command_name(prefix.trim_end_matches('-'))
+                        && !prefix.contains('*'),
+                    "provisioners: {}/{name}: names is a prefix of two characters or more and *, like build-* (got {:?})",
+                    p.node,
+                    prof.names
+                );
+                for (other, by) in &patterns {
+                    anyhow::ensure!(
+                        !(prefix.starts_with(other) || other.starts_with(prefix)),
+                        "provisioners: {}/{name}'s names {:?} overlap {by}'s",
+                        p.node,
+                        prof.names
+                    );
+                }
+                patterns.push((prefix, &p.node));
+            }
+        }
         let g = &file.groups;
         let mut enforced = PolicySet::new();
         let mut notes = HashMap::new();
         forbids(&mut enforced, &mut notes, "", &file.deny, &file.only, g)?;
+        // A session that reads untrusted input never pauses, extends or destroys a machine (sc-9206): a crafted email
+        // mustn't be able to take a box away from the agent using it, or keep one running past its lifetime.
+        if !file.untrusted.is_empty() && !file.provisioners.is_empty() {
+            let who = any("principal", &file.untrusted, g)?;
+            let mut to = vec![];
+            for p in &file.provisioners {
+                for m in ["pause", "pause-force", "extend", "destroy"] {
+                    to.push(format!("resource.name like {}", quote(&format!("tool:{}/{m}/*@{}", p.tool(), p.node))));
+                }
+            }
+            let src = format!(
+                "forbid(principal, action in [Action::\"call\"], resource) when {{ ({who}) && ({}) }};",
+                to.join(" || ")
+            );
+            add(
+                &mut enforced,
+                &mut notes,
+                "deny[machines]".into(),
+                Some("sessions that read untrusted input can't pause, extend or destroy machines"),
+                src,
+            )?;
+        }
         for (i, r) in file.allow.iter().enumerate() {
             let who = subject(r, g)?;
             let to = match &r.to {
@@ -870,6 +1004,55 @@ impl Compiled {
     /// when nobody does. `owners:` first (the most specific pattern), then a person themselves, then the path of a
     /// service that names owners there (`service:<name>/<owner>/…`, `owner_paths:`), then a page or app space named
     /// after one of the tenant's people (`page:<handle>/…`), then a node's owner for what's on it.
+    /// The provisioner entry for `node`, when the policy names it.
+    pub fn provisioner(&self, node: &str) -> Option<&Provisioner> {
+        self.file.provisioners.iter().find(|p| p.node == node)
+    }
+
+    /// The provisioner and profile whose names a node called `name` falls under: only that provisioner may make it.
+    pub fn reserved_by(&self, name: &str) -> Option<(&Provisioner, &str)> {
+        self.file.provisioners.iter().find_map(|p| {
+            p.profiles
+                .iter()
+                .find(|(_, prof)| prof.names.strip_suffix('*').is_some_and(|pre| name.starts_with(pre)))
+                .map(|(profile, _)| (p, profile.as_str()))
+        })
+    }
+
+    /// The machine the node of `name` is, if a provisioner made it.
+    fn machine_of<'s>(scope: Option<Scope<'s>>, name: &str) -> Option<&'s crate::directory::Machine> {
+        let s = scope?;
+        let node = crate::directory::node_of(name)?;
+        s.fleet.machine(&s.tenant.id, node)
+    }
+
+    /// Whether `who` owns the machine `target` (a call on a provisioner's tool naming one of its machines) names: the
+    /// caller that asked for it, an agent of the same owner as that caller, or the owning team (its own agents, or an
+    /// agent of a person in it). Decided from what the plane recorded, never from the machine's tab names (sc-9206).
+    pub fn machine_owner(&self, scope: Option<Scope>, who: &str, target: &str) -> bool {
+        let Some(s) = scope else { return false };
+        let Some((tool, _, machine, prov)) = machine_target(target) else { return false };
+        if self.provisioner(prov).is_none_or(|p| p.tool() != tool) {
+            return false;
+        }
+        let Some(m) = s.fleet.machine(&s.tenant.id, machine) else { return false };
+        if m.provisioner != prov {
+            return false;
+        }
+        if m.requested_by.as_deref() == Some(who) {
+            return true;
+        }
+        let who_owner = self.owner_of(scope, who);
+        if who_owner.is_empty() {
+            return false;
+        }
+        if m.requested_by.as_deref().is_some_and(|r| self.owner_of(scope, r) == who_owner) {
+            return true;
+        }
+        who_owner == format!("team:{}", m.team)
+            || who_owner.strip_prefix("person:").is_some_and(|h| s.tenant.teams_of(h).contains(&m.team))
+    }
+
     pub fn owner_of(&self, scope: Option<Scope>, name: &str) -> String {
         let mut candidates = vec![name.to_string()];
         if crate::directory::is_agent_side(name)
@@ -1042,7 +1225,16 @@ impl Compiled {
         if t.starts_with("team:") || t.starts_with("role:") {
             return Compiled::group_member(scope, t, name);
         }
+        if let Some(m) = t.strip_prefix("machine:") {
+            let (prov, profile) = m.split_once('/').unwrap_or((m, "*"));
+            return Compiled::machine_of(scope, name)
+                .is_some_and(|x| x.provisioner == prov && (profile == "*" || x.profile == profile));
+        }
         match t {
+            "machine-owner" => match side {
+                Side::Who => self.machine_owner(scope, name, other),
+                Side::To => self.machine_owner(scope, other, name),
+            },
             "outside" => Compiled::outside(scope, name),
             "owner" => {
                 let mine = self.owner_of(scope, other);
@@ -1282,6 +1474,10 @@ impl Compiled {
             if let Some((_, p)) = Compiled::person(scope, n) {
                 out.insert(uid("Role", &p.role));
             }
+            if let Some(m) = Compiled::machine_of(scope, n) {
+                out.insert(uid("Machine", &format!("{}/{}", m.provisioner, m.profile)));
+                out.insert(uid("Machine", &format!("{}/*", m.provisioner)));
+            }
             out
         };
         let (who_parents, target_parents) = (parents(who), parents(target));
@@ -1308,6 +1504,7 @@ impl Compiled {
         let context = Context::from_pairs([
             ("reply".to_string(), RestrictedExpression::new_bool(reply)),
             ("same_owner".to_string(), RestrictedExpression::new_bool(same_owner)),
+            ("machine_owner".to_string(), RestrictedExpression::new_bool(self.machine_owner(scope, who, target))),
             ("child".to_string(), RestrictedExpression::new_bool(child)),
             ("team_owns".to_string(), RestrictedExpression::new_bool(team_owns)),
             ("reach".to_string(), RestrictedExpression::new_bool(reach)),

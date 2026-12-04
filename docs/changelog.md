@@ -42,6 +42,14 @@ Most releases need only the installer or a node's own update. These need more, o
   before every message. A peer can no longer take a node's name. [Connected fleets](connected-fleets.md#messages-across).
 - **The browser's file upload reports what it attached** even when the page clears its file input after reading it
   (GitHub's logo upload does): it said "Attached 0 file(s)" though the files had gone in.
+- **Provisioners: nodes made for machines** (sc-9206, the groundwork for machines on demand). The policy's
+  `provisioners:` lets one node, on a Unix user of its own with no agents, make nodes under name patterns per profile,
+  each citing a call on its tool that the policy allowed, owned by the profile's team and shared with the caller. Rules
+  name those machines with `machine:<provisioner>/<profile>` and their owners with `machine-owner`. A machine resumed
+  from its snapshot joins with the key it had and keeps its enrolment once it proves it holds the key. Names under a
+  provisioner's patterns are refused to `node add`. [Access control](access-control.md#provisioners-nodes-made-for-machines).
+- **A join over `ws://` goes only to a private address.** The node sends a join token over `http://` only when the
+  control plane's host resolves to loopback or private addresses alone, and refuses anywhere else, saying why.
 - **A node can say when it's full** (sc-9199). `capacity:` in node.yaml takes `max_sessions`, `max_swap` (`8G`) and
   `memory_pressure` (`warn` or `critical`, read from the capacity plugin's reading), all off unless set. A start,
   resume or handoff onto a full node, from anywhere, the node's own shell included, is refused before anything is

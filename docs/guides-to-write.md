@@ -2322,3 +2322,16 @@ Written: `docs/guides/day-to-day.md`.
   added later wins); a reply address must name the peer, or the agent's reply lands on a local session of the same
   name. Where it lives: `docs/connected-fleets.md` (Messages across); to write: the front-desk guide (a separate
   user, its node, its pairs, what it may do) in the connected fleets guide (sc-9149).
+
+## Renting machines from a cloud without giving agents the cloud's token
+
+A cloud token (Hetzner's, for one) is root on every server of the project: an agent that can read it can make,
+read or delete anything. And a node made for a rented server needs a token of its own, so whatever makes the server
+must be able to enrol nodes, which a stolen token would turn into a way to add nodes at will. Solved (sc-9206, step
+1): the provisioner runs as a Unix user of its own with no agents (the control plane refuses one that has ever had a
+session or loads a harness), and each node it makes cites an allowed, recorded call on its tool, under the policy's
+`provisioners:` (name patterns per profile, a team that owns them, a cap). A server paused as a snapshot and resumed
+joins with the key it had and proves it by opening a challenge sealed to that key, so it keeps its enrolment (and
+anything sealed to it). Also: a join token sent over `ws://` goes only to a private address. Where it lives:
+`docs/access-control.md` ("Provisioners"), `crates/fleetlayer-control/src/provision.rs`. To write: the rent-machines
+guide, with the plugin (sc-9206 steps 2 to 6).

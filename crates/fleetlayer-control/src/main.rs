@@ -38,6 +38,7 @@ mod plane;
 mod policy;
 mod policy_files;
 mod proposals;
+mod provision;
 mod readers;
 mod readings;
 mod room;
@@ -1064,6 +1065,9 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit, join_token, for_ } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
+            if let Some(why) = provision::reserved_refusal(&db, t, &name).await? {
+                anyhow::bail!(why);
+            }
             let owner = match &owner {
                 Some(o) => Some(people::resolve_owner(&db, &tenant.id, o).await?),
                 None if no_owner => None,
@@ -1108,6 +1112,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Node { command: NodeCommand::JoinToken { name, for_ } } => {
+            if let Some(why) = provision::reserved_refusal(&db, t, &name).await? {
+                anyhow::bail!(why);
+            }
             let ms = policy::parse_duration_ms(&for_)?;
             let join = node_tokens::join_token(&db, t, &name, ms, &cli.actor).await?;
             node_tokens::record(

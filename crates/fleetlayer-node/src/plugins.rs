@@ -779,6 +779,20 @@ impl Handler for FromPlugin {
                 peer.request_within(fleetlayer_protocol::link::method::ACCESS_CHECK, &req, Duration::from_secs(10))
                     .await
             }
+            ext::method::NODE_PROVISION | ext::method::NODE_SUSPEND | ext::method::NODE_DEPROVISION => {
+                // Making nodes for machines: the control plane decides it by the policy's provisioners: (and refuses
+                // a node with agent sessions or a harness), so only a provisioner on a Unix user of its own gets far.
+                self.grant("node.provision")?;
+                let to = match method {
+                    ext::method::NODE_PROVISION => fleetlayer_protocol::link::method::NODE_PROVISION,
+                    ext::method::NODE_SUSPEND => fleetlayer_protocol::link::method::NODE_SUSPEND,
+                    _ => fleetlayer_protocol::link::method::NODE_DEPROVISION,
+                };
+                let peer = self.node.link.peer().await.ok_or_else(|| {
+                    RpcError::not_here(format!("{} isn't linked to a control plane now", self.node.name))
+                })?;
+                peer.request_within::<_, Value>(to, &p, Duration::from_secs(20)).await
+            }
             ext::method::EVENT_PUBLISH => {
                 self.grant("event.publish")?;
                 answer(&publish_event(&self.node, self.plugin.name(), p).await?)

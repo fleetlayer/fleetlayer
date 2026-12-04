@@ -1780,6 +1780,7 @@ dependencies = [
 name = "fleetlayer-control"
 version = "0.4.27"
 dependencies = [
+ "age",
  "anyhow",
  "async-trait",
  "axum",

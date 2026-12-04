@@ -113,9 +113,39 @@ pub fn valid_public_key(key: &str) -> bool {
 
 /// Trade join token `join` for the node's own token, pinning `public_key`, from address `from`. None for any token
 /// that doesn't work (unknown, used, expired, or its node removed): the join token is spent either way.
+#[cfg(test)]
 pub async fn redeem(db: &Db, join: &str, public_key: &str, from: &str) -> anyhow::Result<Option<Joined>> {
+    Ok(match redeem_proven(db, join, public_key, None, from).await? {
+        Redeemed::Joined(j) => Some(j),
+        _ => None,
+    })
+}
+
+/// What a join came to.
+pub enum Redeemed {
+    Joined(Joined),
+    /// The node is a provisioned machine presenting the key already pinned for it, without a proof: a nonce sealed to
+    /// that key (armored age), bound to this join token for five minutes. The token isn't spent.
+    Challenge(String),
+    Refused,
+}
+
+/// How long a join challenge holds.
+const CHALLENGE_MS: i64 = 5 * 60_000;
+
+/// [`redeem`], with the provisioned machines' proof (sc-9206): a node a provisioner made that joins with the key the
+/// control plane already pinned for it (a machine resumed from its snapshot, its keys put back) keeps its enrolment
+/// once it proves it holds that key, by opening a nonce sealed to it ([`Redeemed::Challenge`], then `proof`). A join
+/// with another key resets the enrolment, as every other join does. A wrong proof spends the token.
+pub async fn redeem_proven(
+    db: &Db,
+    join: &str,
+    public_key: &str,
+    proof: Option<&str>,
+    from: &str,
+) -> anyhow::Result<Redeemed> {
     if !join.starts_with(JOIN_PREFIX) || !valid_public_key(public_key) {
-        return Ok(None);
+        return Ok(Redeemed::Refused);
     }
     let now = now_ms();
     let mut tx = db.begin().await?;
@@ -126,8 +156,60 @@ pub async fn redeem(db: &Db, join: &str, public_key: &str, from: &str) -> anyhow
     .bind(now)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(row) = row else { return Ok(None) };
+    let Some(row) = row else { return Ok(Redeemed::Refused) };
     let (tenant, node, made_by): (String, String, String) = (row.get(0), row.get(1), row.get(2));
+    let pinned_machine: bool = sqlx::query(
+        "SELECT 1 FROM provisioned_nodes p JOIN nodes n ON n.tenant = p.tenant AND n.name = p.node
+         WHERE p.tenant = ? AND p.node = ? AND n.public_key = ?",
+    )
+    .bind(&tenant)
+    .bind(&node)
+    .bind(public_key)
+    .fetch_optional(&mut *tx)
+    .await?
+    .is_some();
+    let mut keep_enrolment = false;
+    if pinned_machine {
+        match proof {
+            None => {
+                let nonce = new_secret();
+                let sealed = seal_to(public_key, nonce.as_bytes())?;
+                sqlx::query(
+                    "INSERT INTO join_challenges (token_hash, nonce_hash, expires_at) VALUES (?, ?, ?)
+                     ON CONFLICT (token_hash) DO UPDATE SET nonce_hash = excluded.nonce_hash, expires_at = excluded.expires_at",
+                )
+                .bind(hash(join))
+                .bind(hash(&nonce))
+                .bind(now + CHALLENGE_MS)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(Redeemed::Challenge(sealed));
+            }
+            Some(p) => {
+                let ok = sqlx::query(
+                    "DELETE FROM join_challenges WHERE token_hash = ? AND nonce_hash = ? AND expires_at > ? RETURNING 1",
+                )
+                .bind(hash(join))
+                .bind(hash(p.trim()))
+                .bind(now)
+                .fetch_optional(&mut *tx)
+                .await?
+                .is_some();
+                if !ok {
+                    sqlx::query("UPDATE join_tokens SET used_at = ?, used_from = ? WHERE token_hash = ?")
+                        .bind(now)
+                        .bind(from)
+                        .bind(hash(join))
+                        .execute(&mut *tx)
+                        .await?;
+                    tx.commit().await?;
+                    return Ok(Redeemed::Refused);
+                }
+                keep_enrolment = true;
+            }
+        }
+    }
     let spent =
         sqlx::query("UPDATE join_tokens SET used_at = ?, used_from = ? WHERE token_hash = ? AND used_at IS NULL")
             .bind(now)
@@ -136,16 +218,19 @@ pub async fn redeem(db: &Db, join: &str, public_key: &str, from: &str) -> anyhow
             .execute(&mut *tx)
             .await?;
     if spent.rows_affected() != 1 {
-        return Ok(None);
+        return Ok(Redeemed::Refused);
+    }
+    if keep_enrolment {
+        freeze_enrolment(&mut tx, &tenant, &node).await?;
     }
     let token = format!("fln_{}", new_secret());
     let replaced = sqlx::query(
-        "UPDATE nodes SET token_hash = ?, public_key = ?, enrolment = ?, pending_token_hash = NULL
+        "UPDATE nodes SET token_hash = ?, public_key = ?, enrolment = COALESCE(?, enrolment), pending_token_hash = NULL
          WHERE tenant = ? AND name = ?",
     )
     .bind(hash(&token))
     .bind(public_key)
-    .bind(new_enrolment())
+    .bind((!keep_enrolment).then(new_enrolment))
     .bind(&tenant)
     .bind(&node)
     .execute(&mut *tx)
@@ -153,11 +238,33 @@ pub async fn redeem(db: &Db, join: &str, public_key: &str, from: &str) -> anyhow
     if replaced.rows_affected() != 1 {
         // The node was removed since: the join token stays spent.
         tx.commit().await?;
-        return Ok(None);
+        return Ok(Redeemed::Refused);
     }
+    // A paused machine that joins again is running: its suspension ends.
+    sqlx::query("UPDATE provisioned_nodes SET suspended_at = NULL WHERE tenant = ? AND node = ?")
+        .bind(&tenant)
+        .bind(&node)
+        .execute(&mut *tx)
+        .await?;
     end_rotations(&mut tx, &tenant, &node, "failed", Some("the node joined again with a join token")).await?;
     tx.commit().await?;
-    Ok(Some(Joined { tenant, node, token, made_by }))
+    Ok(Redeemed::Joined(Joined { tenant, node, token, made_by }))
+}
+
+/// Seal `plain` to a node's age key, armored.
+fn seal_to(public_key: &str, plain: &[u8]) -> anyhow::Result<String> {
+    use std::io::Write;
+    use std::str::FromStr;
+    #[allow(deprecated)] // the node's classical key is what the control plane pins; this is a five-minute nonce
+    let to = age::x25519::Recipient::from_str(public_key).map_err(|e| anyhow::anyhow!("bad key: {e}"))?;
+    let enc = age::Encryptor::with_recipients(std::iter::once(&to as &dyn age::Recipient))
+        .map_err(|e| anyhow::anyhow!("sealing: {e}"))?;
+    let mut out = vec![];
+    let armor = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)?;
+    let mut w = enc.wrap_output(armor)?;
+    w.write_all(plain)?;
+    w.finish()?.finish()?;
+    Ok(String::from_utf8(out)?)
 }
 
 async fn end_rotations(
@@ -510,8 +617,11 @@ pub async fn post_join(
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
     let Some(axum::Json(body)) = body else { return refused() };
-    match redeem(&app.db, token.trim(), &body.public_key, &source).await {
-        Ok(Some(j)) => {
+    match redeem_proven(&app.db, token.trim(), &body.public_key, body.proof.as_deref(), &source).await {
+        Ok(Redeemed::Challenge(c)) => {
+            (StatusCode::CONFLICT, axum::Json(l::JoinChallenge { challenge: c })).into_response()
+        }
+        Ok(Redeemed::Joined(j)) => {
             let summary = format!(
                 "{} joined with a join token made by {}, from {source}: its old token stopped working, and its key is \
                  pinned",
@@ -521,7 +631,7 @@ pub async fn post_join(
             tracing::info!(node = %j.node, %source, "a node joined with a join token");
             axum::Json(l::JoinAnswer { node: j.node, token: j.token }).into_response()
         }
-        Ok(None) => {
+        Ok(Redeemed::Refused) => {
             tracing::info!(%source, "a join token was refused");
             refused()
         }
@@ -735,7 +845,7 @@ mod tests {
                 let r = post_join(
                     axum::extract::State(app),
                     req.into_parts().0,
-                    Some(axum::Json(l::JoinRequest { public_key: KEY.into() })),
+                    Some(axum::Json(l::JoinRequest { public_key: KEY.into(), proof: None })),
                 )
                 .await;
                 let status = r.status();

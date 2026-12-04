@@ -53,6 +53,20 @@ pub struct Fleet {
     /// Every node, keyed by the tenant it's enrolled in and its name (a node's name is unique only within its tenant,
     /// the nodes table's key), with its owner when it has one. [`Tenant::owner_of_node`] picks the one a tenant means.
     pub node_owners: HashMap<(String, String), Option<Owner>>,
+    /// Nodes a provisioner made for its machines (sc-9206), keyed like `node_owners`: what `machine:<provisioner>/<profile>`
+    /// and `machine-owner` in rules decide by. Only the plane writes these, from a `link/node_provision` it accepted.
+    pub machines: HashMap<(String, String), Machine>,
+}
+
+/// A provisioned machine's node, as the plane recorded it (`provisioned_nodes`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Machine {
+    pub provisioner: String,
+    pub profile: String,
+    /// Its owner's team (`nodes.owner` is `team:<this>`).
+    pub team: String,
+    /// The caller of the gated call that made it, shared in; None for a machine `wake_on` started.
+    pub requested_by: Option<String>,
 }
 
 /// The node a subject or target is on: the part after the last `@` (`tool:browser@laptop` is on `laptop`).
@@ -201,6 +215,11 @@ impl Fleet {
         self.node_owners.insert((tenant.to_string(), name.to_string()), owner);
     }
 
+    /// The machine node `node` of `tenant` is, if a provisioner made it.
+    pub fn machine(&self, tenant: &str, node: &str) -> Option<&Machine> {
+        self.machines.get(&(tenant.to_string(), node.to_string()))
+    }
+
     pub async fn load(db: &Db) -> anyhow::Result<Fleet> {
         let mut tenants: BTreeMap<String, Tenant> = BTreeMap::new();
         for r in sqlx::query("SELECT id, slug FROM tenants ORDER BY created_at, id").fetch_all(db).await? {
@@ -249,6 +268,14 @@ impl Fleet {
             let owner = r.get::<Option<String>, _>(2).and_then(|o| Owner::parse(&o));
             node_owners.insert((r.get(0), r.get(1)), owner);
         }
+        let mut machines = HashMap::new();
+        for r in sqlx::query("SELECT tenant, node, provisioner, profile, team, requested_by FROM provisioned_nodes")
+            .fetch_all(db)
+            .await?
+        {
+            let m = Machine { provisioner: r.get(2), profile: r.get(3), team: r.get(4), requested_by: r.get(5) };
+            machines.insert((r.get(0), r.get(1)), m);
+        }
         // The deployment's first tenant first, as `tenant_or_first` picks it.
         let mut list: Vec<Tenant> = tenants.into_values().collect();
         let first = sqlx::query("SELECT id FROM tenants ORDER BY created_at, id LIMIT 1")
@@ -256,7 +283,7 @@ impl Fleet {
             .await?
             .map(|r| r.get::<String, _>(0));
         list.sort_by_key(|t| Some(&t.id) != first.as_ref());
-        Ok(Fleet { tenants: list, node_owners })
+        Ok(Fleet { tenants: list, node_owners, machines })
     }
 
     /// A change marker: it moves whenever a table the snapshot reads changes (they all queue an audit entry).
@@ -274,7 +301,13 @@ impl Fleet {
         .fetch_one(db)
         .await?
         .get(0);
-        Ok(seq * 1_000_000 + nodes + sends * 7)
+        // Provisioned machines decide `machine:` and `machine-owner`; each change to them is audited too, but count them
+        // so a snapshot never lags one.
+        let machines: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) + COALESCE(SUM(created_at % 1000003), 0) FROM provisioned_nodes")
+                .fetch_one(db)
+                .await?;
+        Ok(seq * 1_000_000 + nodes + sends * 7 + machines * 13)
     }
 
     pub fn tenant(&self, id_or_slug: &str) -> Option<&Tenant> {
@@ -346,7 +379,7 @@ pub mod tests {
         for t in [&mut acme, &mut home] {
             t.handles = t.people.iter().map(|(h, p)| (p.id.clone(), h.clone())).collect();
         }
-        let mut f = Fleet { tenants: vec![home, acme], node_owners: HashMap::new() };
+        let mut f = Fleet { tenants: vec![home, acme], node_owners: HashMap::new(), machines: HashMap::new() };
         // Enrolled in the deployment's first tenant, as `fleetlayer-control node add` does, whoever owns them.
         f.set_node_owner("default", "laptop", Some(Owner::Person("p_a".into())));
         f.set_node_owner("default", "c-vm", Some(Owner::Person("p_c".into())));
