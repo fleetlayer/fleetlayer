@@ -89,6 +89,10 @@ session ID, and `fleetlayer session resume <session-id> --on <node>` brings it b
 - With `--json` (`drained` is false with `--only`): `{node, drained, sessions: [{sessionId, tab, to, outcome, error}]}`, `outcome` being `moved to
   <tab>@<node>`, `closed` or `still there`.
 
+A plugin that runs your machines drains one itself before pausing it, with `_fleetlayer.dev/node/drain` (the grant
+`node.drain` in its node.yaml entry, and a rule giving `plugin:<name>@<its node>` `close` on the machines' sessions):
+the same loop and report, in one call ([protocol](../protocol.md)).
+
 Who may drain: any session or shell on the node itself; anyone else needs `close` on that node's sessions
 (`-@<node>`) in the [access policy](../access-control.md). A drain stays across restarts of the node and the control
 plane, until it's undone.

@@ -151,6 +151,9 @@ pub mod method {
     pub const NODE_PROVISION: &str = "_fleetlayer.dev/node/provision";
     pub const NODE_SUSPEND: &str = "_fleetlayer.dev/node/suspend";
     pub const NODE_DEPROVISION: &str = "_fleetlayer.dev/node/deprovision";
+    /// Drain a node and wait for its sessions to move or close (grant `node.drain`): `{node?, undo?, to?, only?, why?,
+    /// waitSecs?}`.
+    pub const NODE_DRAIN: &str = "_fleetlayer.dev/node/drain";
     /// Plugin → node (notification): this plugin serves HTTP here (`ServiceListening`), sent after it has bound.
     /// Idempotent: resending replaces the entry of that name; the node drops a plugin's entries when it exits.
     pub const SERVICE_LISTENING: &str = "_fleetlayer.dev/service/listening";

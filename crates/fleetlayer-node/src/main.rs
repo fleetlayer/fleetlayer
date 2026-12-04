@@ -11,6 +11,7 @@ mod ci_check;
 mod commands;
 mod config;
 mod deliver;
+mod drain;
 mod fds;
 mod gate;
 mod handoffs;

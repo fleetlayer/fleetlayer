@@ -82,6 +82,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Tokens go in the clear only to private addresses.** A node links over `ws://` and sends a join token over
   `http://` only when the control plane's host resolves to loopback or private addresses alone, connects to the address
   it checked, never follows a redirect with a join token, and refuses anywhere else, saying why.
+- **Plugins can drain a node** (sc-9255). `_fleetlayer.dev/node/drain` (grant `node.drain`) runs the whole drain in the
+  node, asking each session and waiting up to `waitSecs`, and answers the report, so a provisioner drains a machine
+  before pausing it. `fleetlayer node drain` uses the same loop. [Protocol](protocol.md).
 - **Machines offline for a day fold away** (sc-9244). On the dashboard's Capacity page, a machine whose figures are
   over a day old goes under "Offline for over a day" below the rest, folded until you open it, and the page's summary
   counts it apart; one silent for less stays in place, shown as offline.

@@ -793,6 +793,19 @@ impl Handler for FromPlugin {
                 })?;
                 peer.request_within::<_, Value>(to, &p, Duration::from_secs(20)).await
             }
+            ext::method::NODE_DRAIN => {
+                // Asks other sessions to leave a node, as this plugin: its own grant, and decided as
+                // plugin:<name>@<node> (`close` on the drained node's sessions) at the control plane.
+                self.grant("node.drain")?;
+                let ask: crate::drain::Ask = params(p)?;
+                let from = ext::From {
+                    label: format!("plugin {} ({})", self.plugin.name(), self.node.name),
+                    name: Some(format!("plugin:{}", self.plugin.name())),
+                    node: Some(self.node.name.clone()),
+                    session_id: None,
+                };
+                crate::drain::run(&self.node, &format!("plugin:{}", self.plugin.name()), from, ask).await
+            }
             ext::method::EVENT_PUBLISH => {
                 self.grant("event.publish")?;
                 answer(&publish_event(&self.node, self.plugin.name(), p).await?)
