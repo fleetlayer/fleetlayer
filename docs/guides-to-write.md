@@ -2403,3 +2403,17 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
   sets `TZ=UTC`; macOS draws differently between major versions, so the version goes in VisualCI's platform.
 - **Where the knowledge lives:** `apps/approve/mac/Approve/Snapshots.swift`, `.github/workflows/approve.yml`.
 
+## A rented server that can't reach a control plane on a laptop
+
+- **What it is:** a cloud server's node has to link to the control plane, but a plane on a laptop or a home network
+  has no address the internet can reach, and publishing it (a port forward, a public tunnel) exposes all of it.
+- **How it was solved:** the machines plugin's `reach: tunnel`. The provisioner keeps `ssh -N -R` to each box,
+  forwarding a fixed port on the box's loopback to a listener on its own loopback that passes on only `/v1/link` and
+  `/v1/nodes/join` and drops forwarded-for headers. The box's sshd allows remote forwarding only to that port
+  (`AllowTcpForwarding remote` with `PermitListen 127.0.0.1:47100`), set in its cloud-init. Footguns: `ssh -o
+  ClearAllForwardings=yes`, sensible for every other command, silently cancels `-R` too, so the tunnel's command needs
+  its own options; without `ExitOnForwardFailure=yes`, ssh stays connected with no forward when the box's port is still
+  held by the last connection, and the tunnel looks up while carrying nothing; a box made before `reach` was set
+  doesn't allow the forward, since its sshd settings came from its first boot.
+- **Where the knowledge lives:** `docs/plugins/machines.md` ("When the box can't reach your control plane"),
+  `plugins/machines/src/tunnel.rs`.

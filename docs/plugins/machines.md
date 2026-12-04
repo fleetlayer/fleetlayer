@@ -125,6 +125,30 @@ Install Fleetlayer on the boxes either from the provisioner's own installation (
 box runs the same platform as the provisioner) or from a release tarball you name with its checksum (`install:
 {tarball: ~/fleetlayer-linux-x86_64.tar.gz, sha256: …}`).
 
+## When the box can't reach your control plane
+
+A rented box links to the control plane at the address in its node template, so that address must be reachable from
+the internet (a VPS, a home server behind a tunnel or with a public port). When it isn't (the control plane runs on
+your laptop, or on a home network with no way in), the provisioner carries the box's link to it over SSH:
+
+```yaml
+profiles:
+  build:
+    reach: tunnel   # or auto (the default): a tunnel when the template's address is loopback, private or a LAN name
+```
+
+The provisioner keeps one SSH connection to each such box, with its own key and the box's pinned host key, forwarding
+one port on the box's loopback to a small listener on the provisioner's. The box's node links to
+`ws://127.0.0.1:47100/v1/link`, and the listener passes on only the link and the join to the control plane, so nothing
+else of it (its API, webhooks, the dashboard) is reachable from the box, and it drops any forwarded-for headers a box
+sends. The box's SSH server allows that one forward and no other. The connection is made again when it drops, and the
+plugin's status shows a problem when a box's tunnel has been down for five minutes. The provisioner must be able to
+reach the control plane itself, and the box is only useful while the provisioner's machine is awake, so tunnelled
+profiles default to a 4-hour lifetime (8 hours at most).
+
+Choose `reach` before you create machines from a profile: a box made without a tunnel doesn't allow the forward, and a
+tunnelled box's node keeps linking to its loopback.
+
 ## Use it
 
 ```sh
@@ -206,8 +230,7 @@ guide for `drain_timeout` and lifetimes) and deletes everything it made, which c
 ## Not built yet
 
 These are refused in `machines.yaml` rather than quietly ignored: machines as lease kinds (`lease:`), pausing when idle
-(`idle:`), reaching a box through a tunnel when it can't reach the control plane itself (`reach: tunnel`), and a fresh
-node key at each resume (`pause.keep_key: false`). Until idle pauses come, the [node idle event](../guides/elastic-capacity.md)
+(`idle:`), and a fresh node key at each resume (`pause.keep_key: false`). Until idle pauses come, the [node idle event](../guides/elastic-capacity.md)
 tells the session that runs your machines when one has nothing to do.
 
 ## Security

@@ -2024,13 +2024,16 @@ dependencies = [
  "hex",
  "jiff 1.0.3",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.2",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "webpki-roots 0.26.11",
  "yaml_serde",
 ]
 

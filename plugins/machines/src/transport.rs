@@ -62,6 +62,23 @@ pub const ADMIN: &str = "fl-admin";
 
 impl Ssh {
     fn args(&self, to: &BoxAddr) -> Vec<String> {
+        let mut a = self.options(to);
+        a.extend(["-o".to_string(), "ClearAllForwardings=yes".to_string()]);
+        a.push(format!("{}@{}", self.admin, to.host));
+        a
+    }
+
+    /// `reach: tunnel`'s connection: no command, one remote forward from the box's loopback to the listener on this
+    /// machine's, and it exits if the forward can't be made (so it's made again).
+    pub fn tunnel_args(&self, to: &BoxAddr, box_port: u16, local: u16) -> Vec<String> {
+        let mut a = self.options(to);
+        a.extend(["-o", "ExitOnForwardFailure=yes", "-N", "-R"].map(String::from));
+        a.push(format!("127.0.0.1:{box_port}:127.0.0.1:{local}"));
+        a.push(format!("{}@{}", self.admin, to.host));
+        a
+    }
+
+    fn options(&self, to: &BoxAddr) -> Vec<String> {
         let o = |s: &str| ["-o".to_string(), s.to_string()];
         let mut a = vec!["-i".to_string(), self.key.display().to_string()];
         for opt in [
@@ -73,7 +90,6 @@ impl Ssh {
             "IdentityAgent=none".into(),
             "ForwardAgent=no".into(),
             "ForwardX11=no".into(),
-            "ClearAllForwardings=yes".into(),
             "ConnectTimeout=10".into(),
             "ServerAliveInterval=15".into(),
             "ServerAliveCountMax=4".into(),
@@ -81,7 +97,6 @@ impl Ssh {
         ] {
             a.extend(o(&opt));
         }
-        a.push(format!("{}@{}", self.admin, to.host));
         a
     }
 }

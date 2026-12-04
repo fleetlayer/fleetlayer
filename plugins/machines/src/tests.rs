@@ -113,6 +113,10 @@ impl World for LocalWorld {
     fn transport(&self, _a: &settings::Account) -> Arc<dyn Transport> {
         Arc::new(crate::transport::Local)
     }
+
+    fn hold(&self, _a: &settings::Account) -> Arc<dyn crate::tunnel::Hold> {
+        Arc::new(crate::tunnel::LocalHold)
+    }
 }
 
 struct Setup {
@@ -238,7 +242,9 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     let key = read(home.join(".config/fleetlayer/node-key"));
     assert!(key.contains(&public) && key.contains("AGE-SECRET-KEY-"));
     assert_eq!(read(home.join(".config/fleetlayer/node-token")).trim(), "flj_test");
-    assert!(read(home.join(".config/fleetlayer/node.yaml")).contains("name: build-1"));
+    let yaml = read(home.join(".config/fleetlayer/node.yaml"));
+    assert!(yaml.contains("name: build-1") && yaml.contains("wss://control.example/v1/link"), "{yaml}");
+    assert!(!read(servers[0].join("user-data")).contains("AllowTcpForwarding remote"), "no tunnel: no forwarding");
     assert!(!read(servers[0].join("user-data")).contains("flj_"), "no credential in the user data");
     assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.created"));
 
@@ -515,4 +521,35 @@ async fn a_pause_that_fails_part_way_is_tried_again_never_destroyed() {
     assert!(t.servers().is_empty());
     assert_eq!(t.images().len(), 1);
     assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.recovered"));
+}
+
+#[tokio::test]
+async fn a_tunnelled_machine_links_through_the_listener_until_it_pauses() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let t = setup("    reach: tunnel\n", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc_create"), "the test suite", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let server = t.servers().remove(0);
+    let yaml = read(server.join("home/.config/fleetlayer/node.yaml"));
+    let url = yaml.lines().find_map(|l| l.trim().strip_prefix("url: ")).unwrap().trim_matches('"').to_string();
+    let port: u16 = url
+        .strip_prefix("ws://127.0.0.1:")
+        .and_then(|r| r.strip_suffix("/v1/link"))
+        .unwrap_or_else(|| panic!("the node links through the tunnel: {yaml}"))
+        .parse()
+        .unwrap();
+    assert!(read(server.join("user-data")).contains("AllowTcpForwarding remote"), "the box allows the forward");
+
+    // The listener answers, and passes on nothing but the link and the join.
+    let mut c = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("the listener is up");
+    c.write_all(b"GET /v1/admin HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+    let mut out = String::new();
+    c.read_to_string(&mut out).await.unwrap();
+    assert!(out.starts_with("HTTP/1.1 404"), "{out}");
+
+    // Paused: the tunnel closes once the node stops.
+    t.a.pause("build-1", false, false, "the test").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    t.a.round().await;
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "the listener is gone");
 }

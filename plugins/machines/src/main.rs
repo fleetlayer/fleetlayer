@@ -26,6 +26,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod tunnel;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

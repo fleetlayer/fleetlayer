@@ -69,6 +69,8 @@ pub struct Paths {
 pub trait World: Send + Sync {
     fn provider(&self, account: &settings::Account) -> Result<Arc<dyn Provider>, String>;
     fn transport(&self, account: &settings::Account) -> Arc<dyn Transport>;
+    /// What holds a box's end of a tunnel (`reach: tunnel`).
+    fn hold(&self, account: &settings::Account) -> Arc<dyn crate::tunnel::Hold>;
 }
 
 /// The real world: Hetzner over HTTPS with the account's token, local folders, SSH.
@@ -93,6 +95,16 @@ impl World for RealWorld {
         match a.provider {
             settings::ProviderKind::Local => Arc::new(crate::transport::Local),
             _ => Arc::new(crate::transport::Ssh { key: self.ssh_key.clone(), admin: crate::transport::ADMIN.into() }),
+        }
+    }
+
+    fn hold(&self, a: &settings::Account) -> Arc<dyn crate::tunnel::Hold> {
+        match a.provider {
+            settings::ProviderKind::Local => Arc::new(crate::tunnel::LocalHold),
+            _ => Arc::new(crate::tunnel::SshHold(crate::transport::Ssh {
+                key: self.ssh_key.clone(),
+                admin: crate::transport::ADMIN.into(),
+            })),
         }
     }
 }
@@ -175,7 +187,30 @@ pub struct Authority {
     seal: age::x25519::Identity,
     ssh_public: String,
     pub last_round: Mutex<Option<Timestamp>>,
+    /// Open tunnels (`reach: tunnel`), by machine ID.
+    tunnels: std::sync::Mutex<std::collections::HashMap<String, Tunnel>>,
 }
+
+/// One machine's tunnel: the listener on this machine's loopback, and the task holding the box's end open.
+struct Tunnel {
+    local: u16,
+    box_port: u16,
+    listener: tokio::task::JoinHandle<()>,
+    holder: tokio::task::JoinHandle<()>,
+    /// Since when it's been down (none while it's up).
+    down_since: Arc<std::sync::Mutex<Option<Timestamp>>>,
+    last_error: Arc<std::sync::Mutex<String>>,
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        self.listener.abort();
+        self.holder.abort();
+    }
+}
+
+/// How long a tunnel may be down while its box runs before the plugin's status shows a problem.
+const TUNNEL_DOWN: SignedDuration = SignedDuration::from_mins(5);
 
 /// One answer to a request on the socket.
 pub type Answer = Result<Value, String>;
@@ -212,6 +247,7 @@ impl Authority {
             seal,
             ssh_public,
             last_round: Mutex::new(None),
+            tunnels: Default::default(),
         }))
     }
 
@@ -219,6 +255,118 @@ impl Authority {
         let text = std::fs::read_to_string(&self.paths.settings)
             .map_err(|e| format!("the settings file {}: {e}", self.paths.settings.display()))?;
         settings::parse(&text, &self.paths.home).map_err(|e| format!("{}:\n{e}", self.paths.settings.display()))
+    }
+
+    /// Whether a profile's boxes are reached through a tunnel: `reach: tunnel`, or `auto` with a control plane at an
+    /// address a rented box can't reach (loopback, private, a LAN name).
+    fn tunnelled(p: &Profile) -> Result<bool, String> {
+        match p.reach {
+            settings::Reach::Tunnel => Ok(true),
+            settings::Reach::Direct => Ok(false),
+            settings::Reach::Auto => Ok(Self::upstream(p)?.private()),
+        }
+    }
+
+    /// The control plane, from the profile's node template.
+    fn upstream(p: &Profile) -> Result<crate::tunnel::Upstream, String> {
+        let template = std::fs::read_to_string(&p.node.template)
+            .map_err(|e| format!("the node template {}: {e}", p.node.template.display()))?;
+        let (_, url, _) = boxes::node_yaml(&template, "machine", None)?;
+        crate::tunnel::Upstream::parse(&url)
+    }
+
+    /// Whether a machine's tunnel should be open: from the box being reachable over SSH until its node stops for a
+    /// pause.
+    fn wants_tunnel(m: &Machine) -> bool {
+        m.server_id.is_some()
+            && m.address.is_some()
+            && match m.state {
+                State::Creating | State::Resuming => {
+                    matches!(m.step.as_str(), "install" | "keys" | "join" | "linked" | "setup" | "ready")
+                }
+                State::Ready => true,
+                State::Pausing => matches!(m.step.as_str(), "drain" | "scan" | "clean"),
+                _ => false,
+            }
+    }
+
+    /// Open a machine's tunnel if it should have one and hasn't, or close it if it shouldn't: the port its node links
+    /// to on the box, when it has one.
+    async fn sync_tunnel(&self, m: &Machine, p: &Profile, account: &settings::Account) -> Result<Option<u16>, String> {
+        if !(Self::wants_tunnel(m) && Self::tunnelled(p)?) {
+            self.tunnels.lock().unwrap_or_else(|e| e.into_inner()).remove(&m.id);
+            return Ok(None);
+        }
+        if let Some(t) = self.tunnels.lock().unwrap_or_else(|e| e.into_inner()).get(&m.id) {
+            return Ok(Some(t.box_port));
+        }
+        let up = Self::upstream(p)?;
+        let (local, listener) = crate::tunnel::listen(m.tunnel_port.unwrap_or(0), up)
+            .await
+            .map_err(|e| format!("the tunnel's listener: {e}"))?;
+        if m.tunnel_port != Some(local) {
+            self.update(&m.name, |m| m.tunnel_port = Some(local)).await;
+        }
+        let hold = self.world.hold(account);
+        let box_port = hold.box_port(local);
+        let to = self.addr(m, p).map_err(|e| e.why)?;
+        let down_since = Arc::new(std::sync::Mutex::new(Some(Timestamp::now())));
+        let last_error = Arc::new(std::sync::Mutex::new(String::new()));
+        let (down, last, name) = (down_since.clone(), last_error.clone(), m.name.clone());
+        let holder = tokio::spawn(async move {
+            let mut wait = Duration::from_secs(1);
+            loop {
+                let held = hold.hold(&to, local);
+                tokio::pin!(held);
+                // Up once it has held for 10 seconds: ssh exits at once when the forward can't be made.
+                let (why, was_up) = tokio::select! {
+                    why = &mut held => (why, false),
+                    _ = tokio::time::sleep(Duration::from_secs(10)) => {
+                        *down.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        (held.await, true)
+                    }
+                };
+                if was_up {
+                    wait = Duration::from_secs(1);
+                }
+                down.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Timestamp::now);
+                tracing::info!(machine = %name, "tunnel down: {why}");
+                *last.lock().unwrap_or_else(|e| e.into_inner()) = why;
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+        });
+        let t = Tunnel { local, box_port, listener, holder, down_since, last_error };
+        // Two steps racing to open it: the first one stays.
+        let mut all = self.tunnels.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Some(all.entry(m.id.clone()).or_insert(t).box_port))
+    }
+
+    /// Open and close tunnels to match the machines: after a restart, a pause, a destroy.
+    async fn sync_tunnels(&self, s: &Settings) {
+        let all: Vec<Machine> = self.machines.lock().await.values().cloned().collect();
+        let ids: HashSet<String> = all.iter().map(|m| m.id.clone()).collect();
+        self.tunnels.lock().unwrap_or_else(|e| e.into_inner()).retain(|id, _| ids.contains(id));
+        for m in &all {
+            let (Some(p), Some(a)) = (s.profiles.get(&m.profile), s.accounts.get(&m.account)) else { continue };
+            if let Err(e) = self.sync_tunnel(m, p, a).await {
+                tracing::warn!(machine = %m.name, "its tunnel: {e}");
+            }
+        }
+    }
+
+    /// Tunnels down for over five minutes while their boxes run.
+    fn tunnels_down(&self, now: Timestamp) -> Vec<(String, String)> {
+        let all = self.tunnels.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for (id, t) in all.iter() {
+            let since = *t.down_since.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(since) = since.filter(|s| now.duration_since(*s) >= TUNNEL_DOWN) {
+                let why = t.last_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                out.push((id.clone(), format!("down since {since} (listener port {}): {why}", t.local)));
+            }
+        }
+        out
     }
 
     fn fleet_name(&self, s: &Settings) -> String {
@@ -456,6 +604,7 @@ impl Authority {
             failed_from: None,
             failed_at: None,
             planned_hourly: Some(hourly),
+            tunnel_port: None,
             told: Default::default(),
             steps: vec![],
         };
@@ -741,6 +890,7 @@ impl Authority {
         let fleet = self.fleet_name(&s);
         let resuming = m.state == State::Resuming;
         self.say(&m.name, format!("{}: {}", m.state.word(), m.step));
+        let tunnel_port = self.sync_tunnel(m, &p, account).await.map_err(Fail::again)?;
         match (m.state, m.step.as_str()) {
             (State::Creating | State::Resuming, "server") => {
                 self.make_server(m, &p, &fleet, prov.as_ref(), resuming).await
@@ -830,7 +980,8 @@ impl Authority {
                 let version = o.stdout.lines().last().unwrap_or("").trim().to_string();
                 let template = std::fs::read_to_string(&p.node.template)
                     .map_err(|e| Fail::stop(format!("the node template {}: {e}", p.node.template.display())))?;
-                let (yaml, _, _) = boxes::node_yaml(&template, &m.name).map_err(Fail::stop)?;
+                let link = tunnel_port.map(crate::tunnel::box_url);
+                let (yaml, _, _) = boxes::node_yaml(&template, &m.name, link.as_deref()).map_err(Fail::stop)?;
                 let o = tr
                     .run(
                         &to,
@@ -885,7 +1036,7 @@ impl Authority {
                 let public = m.public_key.clone().ok_or_else(|| Fail::stop("no node key"))?;
                 let template = std::fs::read_to_string(&p.node.template)
                     .map_err(|e| Fail::stop(format!("the node template {}: {e}", p.node.template.display())))?;
-                let (_, _, token_rel) = boxes::node_yaml(&template, &m.name).map_err(Fail::stop)?;
+                let (_, _, token_rel) = boxes::node_yaml(&template, &m.name, None).map_err(Fail::stop)?;
                 // A resume cites the call that asked for it; a first join needs none.
                 let call = if resuming { self.pending_call(&m.name).await } else { None };
                 let got = self
@@ -1059,7 +1210,8 @@ impl Authority {
         } else {
             let (host_private, host_public) =
                 boxes::ssh_keypair(&m.name).await.map_err(|e| Fail::stop(e.to_string()))?;
-            let ud = boxes::cloud_init(&p.user, &self.ssh_public, &host_private, &host_public);
+            let tunnel = Self::tunnelled(p).map_err(Fail::stop)?;
+            let ud = boxes::cloud_init(&p.user, &self.ssh_public, &host_private, &host_public, tunnel);
             (p.image.clone(), Some((ud, host_public)))
         };
         let info = prov.server_type(&m.server_type).await?;
@@ -1287,8 +1439,9 @@ impl Authority {
         tr: &dyn Transport,
     ) -> Result<Box<dyn FnOnce(&mut Machine) + Send>, Fail> {
         let template = std::fs::read_to_string(&p.node.template).unwrap_or_default();
-        let token_rel =
-            boxes::node_yaml(&template, &m.name).map(|(_, _, t)| t).unwrap_or("~/.config/fleetlayer/node-token".into());
+        let token_rel = boxes::node_yaml(&template, &m.name, None)
+            .map(|(_, _, t)| t)
+            .unwrap_or("~/.config/fleetlayer/node-token".into());
         match m.step.as_str() {
             "drain" => {
                 let force = m.told.contains_key("pause-force");
@@ -1736,6 +1889,7 @@ impl Authority {
                 }
             }
         }
+        self.sync_tunnels(&s).await;
         self.lifetimes(&s, now).await;
         self.limit(&s, now).await;
         let due = self.health.lock().await.last_reconcile.is_none_or(|t| now.duration_since(t) >= RECONCILE_EVERY);
@@ -2142,6 +2296,17 @@ impl Authority {
                     stuck.join(", ")
                 )
             })
+        });
+        let problem = problem.or_else(|| {
+            let down: Vec<String> = self
+                .tunnels_down(now)
+                .into_iter()
+                .map(|(id, why)| {
+                    let name = all.values().find(|m| m.id == id).map_or(id.clone(), |m| m.name.clone());
+                    format!("{name}'s tunnel is {why}")
+                })
+                .collect();
+            (!down.is_empty()).then(|| down.join("; "))
         });
         let count = |st: State| all.values().filter(|m| m.state == st).count();
         let detail = json!({"ready": count(State::Ready), "paused": count(State::Paused), "failed": count(State::Failed),

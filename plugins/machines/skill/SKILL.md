@@ -62,4 +62,7 @@ The provisioner runs on a Unix user of its own (never beside agents: the provide
 Its settings are `~/.config/fleetlayer/machines.yaml` (accounts, profiles, limits) and a node template per profile;
 `fleetlayer-machines check` reads them. The full setup, with the tool's `call_targets` and the policy's
 `provisioners:` entry, is in Fleetlayer's docs: plugins/machines. The person creates the Hetzner token in their
-console and pastes it into a 0600 file; you never handle it.
+console and pastes it into a 0600 file; you never handle it. If the control plane's address isn't reachable from the internet (it runs on
+a laptop or a home network with no way in), set the profile's `reach: tunnel` (`auto`, the default, picks it for a
+loopback, private or LAN address): the provisioner then carries each box's link over SSH. Pick it before the first
+machine of that profile is made.

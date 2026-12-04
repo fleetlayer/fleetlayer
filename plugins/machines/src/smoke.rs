@@ -128,7 +128,7 @@ async fn round(
     // Create, as a create does.
     let t = Instant::now();
     let (host_private, host_public) = boxes::ssh_keypair(&name).await?;
-    let ud = boxes::cloud_init(USER, public, &host_private, &host_public);
+    let ud = boxes::cloud_init(USER, public, &host_private, &host_public, false);
     let sv = prov.create(&spec(o.image.clone(), Some(ud))).await?;
     let addr = running(prov, &sv.id).await?;
     std::fs::write(&known_hosts, format!("{addr} {host_public}\n"))?;

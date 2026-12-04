@@ -97,7 +97,7 @@ pub struct NodeSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Read once lease kinds, idle pauses and tunnels are built: refused until then.
+#[allow(dead_code)] // Read once lease kinds and idle pauses are built: refused until then.
 pub struct LeaseSpec {
     pub pool: Option<String>,
     /// One lease kind per machine (`rented-build-1`...): a machine marks its kind up when ready, down when it pauses.
@@ -114,7 +114,7 @@ pub enum IdleSignal {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Read once lease kinds, idle pauses and tunnels are built: refused until then.
+#[allow(dead_code)] // Read once lease kinds and idle pauses are built: refused until then.
 pub struct Idle {
     pub pause_after: IdleSignal,
 }
@@ -246,7 +246,6 @@ pub struct Profile {
     pub idle: Option<Idle>,
     pub pause: Pause,
     pub destroy_after: Option<SignedDuration>,
-    #[allow(dead_code)]
     pub reach: Reach,
     pub install: Install,
     pub drain_timeout: SignedDuration,
@@ -468,9 +467,6 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
         if r.idle.is_some() {
             bad("idle: isn't built yet: a machine pauses at the end of its lifetime, or when asked".into());
         }
-        if tunnel {
-            bad("reach: tunnel isn't built yet: the box must reach the control plane's address itself".into());
-        }
         if !r.pause.keep_key {
             bad("pause.keep_key: false isn't built yet: a resumed machine keeps its node key".into());
         }
@@ -567,7 +563,6 @@ mod tests {
             (GOOD.replace("max: 2", "max: 2\n    lifetime: 30h"), "longer than max_lifetime"),
             (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a] }"), "one per machine"),
             (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a, b] }"), "isn't built yet"),
-            (GOOD.replace("max: 2", "max: 2\n    reach: tunnel"), "isn't built yet"),
             (GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: node.idle }"), "isn't built yet"),
             (GOOD.replace("token_file: ~/t", "token_file: ~/t, extra: 1"), "unknown field"),
             (GOOD.replace("max: 2", "max: 2\n    install: { tarball: x.tgz, sha256: abc }"), "64 hex"),

@@ -8,8 +8,14 @@
 
 use serde_json::Value;
 
-/// cloud-init for a new box.
-pub fn cloud_init(user: &str, admin_key: &str, host_private: &str, host_public: &str) -> String {
+/// cloud-init for a new box. A box reached through a tunnel (`reach: tunnel`) lets SSH make the one remote forward
+/// the tunnel needs, to its own loopback; any other box allows no forwarding at all.
+pub fn cloud_init(user: &str, admin_key: &str, host_private: &str, host_public: &str, tunnel: bool) -> String {
+    let forwarding = if tunnel {
+        format!("AllowTcpForwarding remote\n      PermitListen 127.0.0.1:{}", crate::tunnel::BOX_PORT)
+    } else {
+        "AllowTcpForwarding no".to_string()
+    };
     let host_private: String = host_private.trim_end().lines().map(|l| format!("    {l}\n")).collect();
     format!(
         r#"#cloud-config
@@ -37,7 +43,7 @@ write_files:
       KbdInteractiveAuthentication no
       AllowUsers {admin}
       AllowAgentForwarding no
-      AllowTcpForwarding no
+      {forwarding}
   - path: /etc/cloud/cloud.cfg.d/99-fleetlayer.cfg
     content: |
       # A server made from this box's snapshot keeps its host key: the provisioner has it pinned.
@@ -190,7 +196,7 @@ echo wiped
 
 /// The node.yaml a box gets: the profile's template with `{name}` filled in, and the node's name set. Answers the
 /// text, the control plane's link URL and the token file (relative to the user's home), which the template must set.
-pub fn node_yaml(template: &str, name: &str) -> Result<(String, String, String), String> {
+pub fn node_yaml(template: &str, name: &str, link: Option<&str>) -> Result<(String, String, String), String> {
     let text = template.replace("{name}", name);
     let mut v: Value = yaml_serde::from_str(&text).map_err(|e| format!("the node template: {e}"))?;
     let url = v["control"]["url"].as_str().ok_or("the node template sets no control.url")?.to_string();
@@ -205,6 +211,9 @@ pub fn node_yaml(template: &str, name: &str) -> Result<(String, String, String),
         ));
     }
     v["name"] = Value::String(name.to_string());
+    if let Some(link) = link {
+        v["control"]["url"] = Value::String(link.to_string());
+    }
     let out = yaml_serde::to_string(&v).map_err(|e| e.to_string())?;
     Ok((out, url, token))
 }
@@ -233,6 +242,7 @@ mod tests {
             "ssh-ed25519 AAAAadmin prov",
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
             "ssh-ed25519 AAAAhost",
+            false,
         );
         let v: Value = yaml_serde::from_str(&c).unwrap();
         assert_eq!(v["users"][0]["name"], "fl-admin");
@@ -244,19 +254,25 @@ mod tests {
         assert!(c.contains("ssh_deletekeys: false"), "a resumed server keeps its host key");
         assert!(!c.contains("flj_") && !c.contains("AGE-SECRET-KEY"));
         assert!(c.starts_with("#cloud-config\n"));
+        let t = cloud_init("agent", "ssh-ed25519 AAAAadmin prov", "k\n", "ssh-ed25519 AAAAhost", true);
+        assert!(t.contains("AllowTcpForwarding remote\n      PermitListen 127.0.0.1:47100\n"), "{t}");
+        let v: Value = yaml_serde::from_str(&t).unwrap();
+        assert!(v["write_files"][0]["content"].as_str().unwrap().contains("PermitListen 127.0.0.1:47100"));
     }
 
     #[test]
     fn the_node_template_is_filled_and_checked() {
         let t =
             "control:\n  url: wss://c.example/v1/link\n  token_file: ~/.config/fleetlayer/node-token\nplugins: []\n";
-        let (y, url, tok) = node_yaml(t, "build-1").unwrap();
+        let (y, url, tok) = node_yaml(t, "build-1", None).unwrap();
         assert!(y.contains("name: build-1"), "{y}");
         assert_eq!((url.as_str(), tok.as_str()), ("wss://c.example/v1/link", "~/.config/fleetlayer/node-token"));
-        assert!(node_yaml("plugins: []\n", "b").is_err());
-        assert!(node_yaml(&t.replace("~/.config", "/etc"), "b").unwrap_err().contains("home"));
-        assert!(node_yaml(&format!("name: other\n{t}"), "b").unwrap_err().contains("{name}"));
-        assert!(node_yaml(&format!("name: \"{{name}}\"\n{t}"), "b").is_ok());
+        assert!(node_yaml("plugins: []\n", "b", None).is_err());
+        assert!(node_yaml(&t.replace("~/.config", "/etc"), "b", None).unwrap_err().contains("home"));
+        assert!(node_yaml(&format!("name: other\n{t}"), "b", None).unwrap_err().contains("{name}"));
+        assert!(node_yaml(&format!("name: \"{{name}}\"\n{t}"), "b", None).is_ok());
+        let (y, url, _) = node_yaml(t, "b", Some("ws://127.0.0.1:47100/v1/link")).unwrap();
+        assert!(y.contains("ws://127.0.0.1:47100/v1/link") && url == "wss://c.example/v1/link", "{y}");
     }
 
     #[test]

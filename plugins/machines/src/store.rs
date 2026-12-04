@@ -131,6 +131,9 @@ pub struct Machine {
     /// starts, so creates a few seconds apart can't each pass the limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned_hourly: Option<f64>,
+    /// The port its tunnel's listener had on the provisioner (`reach: tunnel`), taken again after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_port: Option<u16>,
     /// Alerts already sent, by kind, so each is sent once (`lifetime-warning`, `orphaned`, `traffic`).
     #[serde(default)]
     pub told: BTreeMap<String, Timestamp>,
