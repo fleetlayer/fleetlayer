@@ -8,7 +8,7 @@ import android.content.pm.PackageManager
  * The Android app's places: its files and cache folders, its preferences as a file among its files, and the DSN its
  * build put in the manifest (`ai.fleetlayer.sentry-dsn`, from `SENTRY_DSN`); the device tokens in a file sealed by a
  * key in the Android Keystore, the approver keys in its StrongBox or TEE, Custom Tabs for signing in and the phone's
- * own lock. The host calls [Foreground.attach] with its activity, which the prompts and the sheet need.
+ * own lock, and the share activity's [Handoff] and suggestions (sharing shortcuts). The host calls [Foreground.attach] with its activity, which the prompts and the sheet need.
  */
 fun androidPhone(context: Context): Phone {
     val files = Folder(context.filesDir.path)
@@ -36,5 +36,7 @@ fun androidPhone(context: Context): Phone {
         approverKeys = KeystoreKeys(context),
         sheet = CustomTabSheet(),
         lock = PhoneLock(context),
+        handoff = files.folder("share"),
+        suggestions = ShortcutSuggestions(context),
     )
 }

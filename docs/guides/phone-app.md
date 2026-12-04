@@ -185,6 +185,13 @@ Traps on the way:
   `$(MARKETING_VERSION)` and `$(CURRENT_PROJECT_VERSION)` in both targets' `info:`, or the App Store refuses an
   extension whose version isn't the app's.
 
+On Android it's simpler: the share activity is the app's own process, so it reads the app's files and token store
+directly. Opened sessions become long-lived sharing shortcuts in the category a `<share-target>` in
+`res/xml/shortcuts.xml` names (with `android.app.shortcuts` meta-data on the launcher activity); the share sheet
+starts the activity with `Intent.EXTRA_SHORTCUT_ID`, which picks the session. Give the share activity
+`taskAffinity=""` and `excludeFromRecents`, or sharing brings the app's own task forward and replaces what it showed.
+Code: `androidApp/.../ShareActivity.kt`, `ShareSuggestions.android.kt`.
+
 The screen is shared Compose (`ShareInScreen`), hosted by `apps/mobile/iosApp/iosShare/ShareViewController.swift`,
 which loads the pictures (a screenshot from the markup screen comes as an image, not a file). Code:
 `apps/mobile/shared/.../app/ShareIn.kt`, `Keychain.ios.kt` (`KeychainTokens`), `ShareSuggestions.ios.kt`.

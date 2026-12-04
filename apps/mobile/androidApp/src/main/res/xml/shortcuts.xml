@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The share target the sharing shortcuts point at (ShortcutSuggestions): sessions opened in the app, offered in
+     Android's share sheet for pictures. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="ai.fleetlayer.mobile.android.ShareActivity">
+        <data android:mimeType="image/*" />
+        <category android:name="ai.fleetlayer.mobile.category.SHARE_TARGET" />
+    </share-target>
+</shortcuts>

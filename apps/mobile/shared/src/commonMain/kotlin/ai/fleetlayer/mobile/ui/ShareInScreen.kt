@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -53,7 +56,9 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                 done(true)
             }
         }
-        Column(Modifier.fillMaxSize().background(colours.background)) {
+        // Clear of the status bar and the keyboard on Android, where the activity is edge to edge; iOS's share sheet
+        // is already a sheet below them.
+        Column(Modifier.fillMaxSize().background(colours.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
             SheetBar(
                 when (state) {
                     ShareState.Sending -> "Sending…"

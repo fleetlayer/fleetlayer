@@ -33,6 +33,24 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="ai.fleetlayer.mobile" />
             </intent-filter>
+            <!-- The share target the sharing shortcuts name (sessions opened in the app). -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity>
+        <!-- "Fleetlayer" in the share sheet: pictures from another app sent to a session. Its own task, left out of
+             Recents, so sharing never brings up or replaces the app. -->
+        <activity
+            android:name=".ShareActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:label="Fleetlayer"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
