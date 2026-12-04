@@ -31,10 +31,10 @@ managers, machines that sleep.
   token is single-use (`refresh_token_reused` on the other machines). `codex login --with-api-key` and
   `--with-access-token` read the secret from stdin into Codex's own storage, but a running daemon doesn't notice (its
   `account/read` doesn't change) until it restarts; an idle TUI reconnects to a restarted daemon by itself
-  ("Reconnecting to server…"). Solved by the Claude hub's Codex section, opt-in per machine (`codex: true`). Where it
-  lives: `plugins/claude-auth-manager/src/codex.rs`, `docs/plugins/claude-auth-manager.md` (Codex sign-ins), the
+  ("Reconnecting to server…"). Solved by the AI auth hub's Codex section, opt-in per machine (`codex: true`). Where it
+  lives: `plugins/ai-auth/src/codex.rs`, `docs/plugins/ai-auth.md` (Codex sign-ins), the
   harness plugin's `watch_codex_signin`.
-  Written: `docs/plugins/claude-auth-manager.md`.
+  Written: `docs/plugins/ai-auth.md`.
 - **Codex keeps a thread's MCP servers only while its daemon runs.** A thread made with `thread/start` and
   `config.mcp_servers` loses the server once the daemon restarts (the config isn't in the rollout), and `codex
   resume <id>` can't add one (any `-c` other than `features.*` takes the TUI off the daemon). `thread/resume` with
@@ -111,7 +111,7 @@ managers, machines that sleep.
 - **Agents don't know what Fleetlayer gives them.** Without being told, an agent doesn't know it can message other
   sessions, start or resume them, use a shared browser or a laptop's folders, or what an outside-data line or a held
   call means. Solved with skills (`skills/fleetlayer/`, `skills/fleetlayer-browser/`, `plugins/shared-folders/skill/`,
-  `plugins/claude-auth-manager/skill/`, `plugins/cookies/skill/`, the pages and apps skills) and a short block for the person's global
+  `plugins/ai-auth/skill/`, `plugins/cookies/skill/`, the pages and apps skills) and a short block for the person's global
   instructions. Claude Code reads skills from `~/.claude/skills/<name>/`, Codex from `~/.agents/skills/<name>/`, and
   Codex's global instructions are `~/.codex/AGENTS.md` (`$CODEX_HOME`). `fleetlayer me` (v0.3.9) lists what a
   session may use, so neither the skills nor the instructions keep a list that goes stale. Written:
@@ -165,8 +165,8 @@ managers, machines that sleep.
   Written: `docs/guides/agents-building-software.md`.
 - **On macOS the node must run as a per-user LaunchAgent.** Writing Claude Code's keychain item needs the login
   keychain unlocked: a LaunchDaemon, or an SSH session on a Mac whose keychain is locked, fails with "User
-  interaction is not allowed". Where it lives: `docs/plugins/claude-auth-manager.md`.
-  Written: `docs/guides/node-services.md`, `docs/guides/claude-accounts.md`.
+  interaction is not allowed". Where it lives: `docs/plugins/ai-auth.md`.
+  Written: `docs/guides/node-services.md`, `docs/guides/ai-accounts.md`.
 - **Driving your own signed-in browser from an agent on another machine.** Written: `docs/guides/browser.md`. Playwright
   MCP's extension mode, with its server on the laptop (the extension only talks to loopback). Interim transport: the laptop dials out over SSH with
   a reverse stream-local forward, a socket-activated launchd agent starts one `@playwright/mcp --extension
@@ -300,7 +300,7 @@ managers, machines that sleep.
   fleetlayer-browser skill.
 - **A LaunchAgent can't find `claude`.** launchd gives agents a PATH without `~/.local/bin`, where Claude Code's
   installer puts it, so anything a node runs that calls `claude` fails with "No such file or directory". The
-  claude-auth-manager plugin looks on PATH and then in the installers' places (`~/.local/bin`, `~/.claude/local`,
+  ai-auth plugin looks on PATH and then in the installers' places (`~/.local/bin`, `~/.claude/local`,
   Homebrew), and takes `claude:` in its config. Other plugins that run `claude` need the same. Found writing the
   token checks, 26 Nov 2026. Written: `docs/guides/unattended-agents.md`.
 - **Running `claude -p` from a token slot without touching the person's setup.** Set
@@ -308,26 +308,26 @@ managers, machines that sleep.
   `CLAUDE_CONFIG_DIR` to a scratch directory, so Claude Code leaves its config files there and not in the slot; add
   `--setting-sources project` from an empty working directory (no user settings, so no plugins or hooks),
   `--strict-mcp-config` and `--no-session-persistence`; remove `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and the
-  other overriding variables. Tested with Claude Code 2.1.332, 26 Nov 2026; it lives in claude-auth-manager's
-  `health.rs`. Written: `docs/guides/claude-accounts.md`.
+  other overriding variables. Tested with Claude Code 2.1.332, 26 Nov 2026; it lives in ai-auth's
+  `health.rs`. Written: `docs/guides/ai-accounts.md`.
 - **One coordinator per user for the Claude account rotator.** `coordinator.sock` in `~/.claude/account-rotator` is
-  served by whichever process holds `coordinator.lock`: the rotator's own coordinator or claude-auth-manager. A
+  served by whichever process holds `coordinator.lock`: the rotator's own coordinator or ai-auth. A
   rotator's own coordinator is asked to step down (the `claude.coordinator` reading says who holds the lock). Quietdeck
   used to take it too; it now ignores `usage.claude` and never takes the lock. Sessions need rotator
-  0.7.6 or later to leave the plugin's coordinator alone. 26 Nov 2026. Written: `docs/guides/claude-accounts.md`.
+  0.7.6 or later to leave the plugin's coordinator alone. 26 Nov 2026. Written: `docs/guides/ai-accounts.md`.
 - **Syncing a checkout to a build server with `rsync -a` can make cargo skip a changed file.** It copies the local
   modification time, which can be older than the server's last build, so the build uses stale code and reports
   errors about things that exist. `scripts/on-dev` now syncs by content (`--checksum`) with fresh times on changed
   files. Found 26 Nov 2026. Written: `docs/guides/agents-building-software.md`.
 - **Signing Claude Code in on a machine with no browser.** `claude auth login --claudeai` prints a URL and reads a
   pasted code from stdin (a pipe is enough); `claude setup-token` needs a pseudo-terminal and prints the token on
-  screen. Tested with 2.1.332, 26 Nov 2026; details in docs/plugins/claude-auth-manager.md.
-  Written: `docs/guides/claude-accounts.md`.
-- **Running the Claude sign-in hub.** An always-on machine (never the laptop), its own Unix user as a hardened system
+  screen. Tested with 2.1.332, 26 Nov 2026; details in docs/plugins/ai-auth.md.
+  Written: `docs/guides/ai-accounts.md`.
+- **Running the AI auth hub.** An always-on machine (never the laptop), its own Unix user as a hardened system
   service, its page behind a private HTTPS proxy with `trusted_proxies` set (else one person's typos lock everyone out),
   a firewall rule so only the proxy reaches its port, an uptime check on `/healthz` plus its heartbeat, its folder left
-  out of backups on purpose. How it went is in docs/plugins/claude-auth-manager.md ("The hub").
-  Written: `docs/guides/claude-accounts.md`.
+  out of backups on purpose. How it went is in docs/plugins/ai-auth.md ("The hub").
+  Written: `docs/guides/ai-accounts.md`.
 - **Watching and driving any session's terminal from anywhere.** `fleetlayer attach <tab>@<node>` (Ctrl-] leaves,
   `--observe` only watches). herdr's `terminal session observe|control` is the stream; the access policy's `read` and
   `attach` decide who. A shell inside a herdr pane carries `HERDR_SOCKET_PATH`, which beats `HERDR_SESSION`: unset it
@@ -370,17 +370,17 @@ managers, machines that sleep.
   Written: `docs/guides/unattended-agents.md`.
 - **Setup tokens can't use claude.ai features.** A `claude setup-token` token has only the inference scope: claude.ai
   connectors disappear, and very likely artifacts, Remote Control and cloud sessions. Fine for a fleet with its own
-  replacements; say so before people switch. Where it lives: docs/plugins/claude-auth-manager.md ("What a setup token
-  can't do"). Written: `docs/guides/claude-accounts.md`.
+  replacements; say so before people switch. Where it lives: docs/plugins/ai-auth.md ("What a setup token
+  can't do"). Written: `docs/guides/ai-accounts.md`.
 - **Reading a token off a terminal UI.** Read the screen through a terminal emulator (`vt100`), take the token from
   one line only, and test it with one request before keeping it: joining lines once glued the next line of text onto
-  every token, and all of them failed. Where it lives: plugins/claude-auth-manager/src/hub.rs (`find_token`).
-  Written: `docs/guides/claude-accounts.md`.
+  every token, and all of them failed. Where it lives: plugins/ai-auth/src/hub.rs (`find_token`).
+  Written: `docs/guides/ai-accounts.md`.
 - **Claude Code's keychain items on macOS.** `Claude Code-credentials` for the default sign-in, and
   `Claude Code-credentials-<first 8 hex of sha256(NFC config dir)>` for others, account `$USER`, written with
   `security -i` and `add-generic-password -U`. Overwrite in place: deleting first leaves a moment where sessions see
-  no sign-in. Where it lives: docs/plugins/claude-auth-manager.md ("The tokens bundle").
-  Written: `docs/guides/claude-accounts.md`.
+  no sign-in. Where it lives: docs/plugins/ai-auth.md ("The tokens bundle").
+  Written: `docs/guides/ai-accounts.md`.
 - **Why claude.ai connectors (and other account-bound features) break down with several accounts and several
   machines**, and what replaces them.
   - **Several Claude accounts.** Connectors belong to a claude.ai account: each account has its own set, set up by
@@ -395,12 +395,12 @@ managers, machines that sleep.
     #24317, #88583, #108871). So every machine needs its own sign-in for every account, redone monthly: accounts ×
     machines sign-ins. The same race signs remote OAuth MCP servers out daily when 40+ sessions share one token entry.
   - **What works instead:** `claude setup-token` per account (a year, no refresh, no race), shared to every machine
-    sealed (claude-auth-manager); the price is no connectors, artifacts or Remote Control. Replace them: one process
+    sealed (ai-auth); the price is no connectors, artifacts or Remote Control. Replace them: one process
     that holds the MCP sign-ins for every session (an MCP gateway), a shared signed-in browser over Fleetlayer's
     tools (Playwright MCP) instead of Claude in Chrome, a phone relay for remote control, and your own page or
     document tooling for artifacts.
-  - Where it lives now: docs/plugins/claude-auth-manager.md ("What a setup token can't do", "Token facts"), the
-    author's research notes on Claude OAuth tokens and account rotation. Written: `docs/guides/claude-accounts.md`.
+  - Where it lives now: docs/plugins/ai-auth.md ("What a setup token can't do", "Token facts"), the
+    author's research notes on Claude OAuth tokens and account rotation. Written: `docs/guides/ai-accounts.md`.
 - **Recommended tools, with "X vs Y and why we chose X".** A series of short comparisons, each fair to the tool not
   chosen: what it does well, and why the pick fits a fleet that agents run from config in git.
   - **Gatus vs Uptime Kuma for uptime checks and heartbeats.** Gatus keeps every check in config files: they live in
@@ -417,15 +417,15 @@ managers, machines that sleep.
   rejects the whole list over one malformed `resetsAt` (so normalise times, drop bad ones); the list needs
   `activeAccountNumber` present (null) and `supportsAccountSwitching: false` when the program can't switch, or
   CodexBar offers a switch that can't work; a GUI app on macOS has no `XDG_RUNTIME_DIR`, so the program must find the
-  node's socket the same way the node does. Where it lives now: docs/plugins/claude-auth-manager.md ("Every account
-  in a menu bar"). Written: `docs/guides/claude-accounts.md`.
+  node's socket the same way the node does. Where it lives now: docs/plugins/ai-auth.md ("Every account
+  in a menu bar"). Written: `docs/guides/ai-accounts.md`.
 - **A new binary in a release isn't on PATH after a self-update.** The updating node links only the binaries the
   *old* version knew, so a binary added in the new release stayed unlinked. Fixed: on start, a node running from the
   installer's release folder links any of its release's binaries that have no link in `~/.local/bin` yet, and never
   touches an existing file or link there. A node installed some other way (a package, Ansible, `/opt`) does nothing:
   whatever installed it puts its binaries on PATH, and lists each binary by name, so a new binary has to be added
   there too. Where it lives now: crates/fleetlayer-node/src/update.rs (`link_missing`).
-  - **claude-swap vs the original Claude account rotator vs our fork (and claude-auth-manager).** Four ways to run
+  - **claude-swap vs the original Claude account rotator vs our fork (and ai-auth).** Four ways to run
     several Claude subscriptions:
     - claude-swap (realiti4/claude-swap, MIT, ~5k stars): a command line that keeps several accounts and switches the
       active one (`--switch-to`), with a JSON account list that CodexBar reads. It reads usage for setup-token
@@ -437,11 +437,11 @@ managers, machines that sleep.
     - The fork (ndbroadbent/claude-account-rotator): one coordinator per machine polls every account for all sessions
       (no polling storm at 40-60 sessions), handles Claude in Chrome's one-account limit, and had a menu bar app, now
       retired in favour of CodexBar.
-    - Fleetlayer's claude-auth-manager: the sign-ins live on one always-on hub; every machine gets year-long setup
+    - Fleetlayer's ai-auth: the sign-ins live on one always-on hub; every machine gets year-long setup
       tokens sealed; usage is shared fleet-wide as readings; the fork's coordinator runs on each node in borrow mode;
       CodexBar shows every account through `fleetlayer-claude-accounts`, which speaks claude-swap's list format.
     The pick depends on scale: one machine and a few sessions, claude-swap or the original; many sessions on one
-    machine, the fork; many machines, claude-auth-manager. Where it lives now: docs/plugins/claude-auth-manager.md,
+    machine, the fork; many machines, ai-auth. Where it lives now: docs/plugins/ai-auth.md,
     the fork's README, the codexbar brief. Written: `docs/guides/node-services.md`.
 - **A web page for secrets that ships inside a Rust binary.** The hub's page (sign-in links and codes pass through
   it) embeds its HTML, CSS and JS with `include_str!` and serves them from its own routes, so the CSP can be
@@ -449,12 +449,12 @@ managers, machines that sleep.
   too (set CSS custom properties from JS through `el.style.setProperty`, which CSP allows); a link to an outside
   sign-in page leaks the page's address unless `Referrer-Policy: no-referrer`; a native `<dialog>` closed with Escape
   fires `cancel`, which must also stop the server-side flow or the program keeps running until its timeout. Where it
-  lives: `plugins/claude-auth-manager/src/hub.rs` (`security_headers`, `ASSETS`) and `web/`.
+  lives: `plugins/ai-auth/src/hub.rs` (`security_headers`, `ASSETS`) and `web/`.
   Written: `docs/guides/agents-building-software.md`.
 - **Claude's sign-in codes have a `#` in the middle, and copying from the browser can cut them short.** `claude auth
   login` says so and waits for the code again; `claude setup-token` fails outright and needs a new link. The hub's
   page refuses a code without a `#` before sending it, so a setup token isn't lost to a short copy. Where it lives:
-  `plugins/claude-auth-manager/web/app.js` (`sendCode`). Written: `docs/guides/claude-accounts.md`.
+  `plugins/ai-auth/web/app.js` (`sendCode`). Written: `docs/guides/ai-accounts.md`.
 - **Screenshots of a web UI from a small headless VM.** Use a Playwright browser already on the machine
   (`playwright-core` + `chromium_headless_shell`, pointing `executablePath` at it when versions differ) on
   localhost, with a small mock of the API that serves the real page files, so every state (failures, a code cut
@@ -464,7 +464,7 @@ managers, machines that sleep.
   account 2 while claude.ai is signed in as account 1 gives account 1's token, and every "does it work" check
   passes. Compare organizations: the profile's at sign-in, and the `anthropic-organization-id` header on one tiny
   `/v1/messages` request made with the token (`anthropic-beta: oauth-2025-04-20`). Where it lives:
-  `plugins/claude-auth-manager/src/hub.rs` (`token_org`, `wrong_account`). Written: `docs/guides/claude-accounts.md`.
+  `plugins/ai-auth/src/hub.rs` (`token_org`, `wrong_account`). Written: `docs/guides/ai-accounts.md`.
 - **Filesystem events miss writes made on the other side of a share.** inotify sees only changes made through the
   local kernel: a vault shared into a VM over virtiofs (often re-exported through FUSE), an SMB or NFS mount, or a
   folder another machine writes over a network share never fires an event for writes made elsewhere. A service that
@@ -1021,10 +1021,10 @@ managers, machines that sleep.
   `mount --rbind` then `mount -o remount,bind,ro`, then `unshare --user --map-user=<uid>` to drop back to your own
   uid), and check afterwards that nothing in the real home links into the sandbox. A plugin that runs Claude Code
   with a home of its own (the auth hub) drops the XDG_* variables, for the same reason. Where it lives:
-  `plugins/rex/e2e/run`, `plugins/claude-auth-manager/src/coordinator/deps.rs` (`with_home`, `clean_env`). Still to
+  `plugins/rex/e2e/run`, `plugins/ai-auth/src/coordinator/deps.rs` (`with_home`, `clean_env`). Still to
   write: the guide, and a note in the Claude accounts guide that a missing `claude` now shows as one local problem in
   `fleetlayer status` instead of every account failing.
-  Written: `docs/guides/agents-building-software.md`, and `docs/guides/claude-accounts.md` ("claude not found").
+  Written: `docs/guides/agents-building-software.md`, and `docs/guides/ai-accounts.md` ("claude not found").
 - **Watch what a background plugin does, not only that it runs: `plugin.status`.** The summaries plugin waited
   forever after a usage limit (nothing retried it, and status stayed healthy), so an idle session's last stretch was
   never summarised. A plugin now reports whether it does its job (`_fleetlayer.dev/plugin/status`): its problem turns
@@ -1775,7 +1775,7 @@ managers, machines that sleep.
   (federation). First done for a two-person company on a k3s VM it already ran, Dec 2026.
 - **How it's being solved:** the control plane as a k3s app (the release binary fetched and checksum-checked by an
   init container, so no private registry is needed), and the plugins that must run under their own Unix users
-  (sign-in, pages, dashboard, Claude hub) plus the shared sessions on a separate small VM beside it, so no agent sits on
+  (sign-in, pages, dashboard, AI auth hub) plus the shared sessions on a separate small VM beside it, so no agent sits on
   the machine holding the cluster's secrets. Everything tailnet only except two filtered tunnels (webhooks, pages shared
   by link). Footguns so far: a phone's system Tailscale holds one tailnet at a time, so a person on two companies'
   tailnets needs the app to connect to both itself; the tenant needs its slug before Google sign-in is configured
@@ -2049,13 +2049,13 @@ managers, machines that sleep.
   disk; per-file opt-in in node.yaml, backups before every write, and the per-machine file never touched. Lives in
   docs/guides/agent-instructions.md ("Your own file").
   Written: `docs/guides/agent-instructions.md`.
-- **Trust on first use isn't enough when the network chooses who's first.** The Claude hub's machines pinned its bundle
+- **Trust on first use isn't enough when the network chooses who's first.** The AI auth hub's machines pinned its bundle
   signing key on first sight; a control plane that's been taken over (it names each bundle's sender) or any node that
   reached a fresh machine first could pin its own key for good. Now a machine trusts only the key its own config names,
   printed by the hub; a routine key change is a statement signed by the old key, which machines follow for 30 days,
   and a stolen key is replaced by config, since a thief could sign a statement too. Lives in
-  docs/plugins/claude-auth-manager.md and docs/guides/claude-accounts.md.
-  Written: `docs/guides/claude-accounts.md`.
+  docs/plugins/ai-auth.md and docs/guides/ai-accounts.md.
+  Written: `docs/guides/ai-accounts.md`.
 - **A browser code editor under a strict content security policy.** CodeMirror 6 adds its styles as a `<style>`
   element in a document, which `style-src 'self'` refuses, so the editor shows unstyled (line numbers stacked above the
   text). Mounted in a shadow root, it uses constructed style sheets instead, which the policy allows, and the page's

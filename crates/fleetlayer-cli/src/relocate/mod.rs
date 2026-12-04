@@ -44,7 +44,7 @@ pub fn settings_moved_to() -> &'static str {
 
 #[derive(clap::Args, Debug)]
 pub struct MoveArgs {
-    /// What to move: control, node, gateway, hub (the Claude accounts hub), pages (with its apps), sign-in, or any
+    /// What to move: control, node, gateway, hub (the AI auth hub), pages (with its apps), sign-in, or any
     /// plugin's name in node.yaml.
     pub component: String,
     /// Where to: an SSH destination (`server`, `me@10.0.0.5`, a Host in ~/.ssh/config) with Fleetlayer installed,
@@ -510,7 +510,7 @@ fn restart_here(kind: &Kind, here: &Here, j: &Journal) -> anyhow::Result<()> {
     services::start(kind)
 }
 
-/// Whether a file is a key that signs for a component (the Claude hub's `signing-key`, or `<tokens>.signing-key`
+/// Whether a file is a key that signs for a component (the AI auth hub's `signing-key`, or `<tokens>.signing-key`
 /// beside its tokens file): a copy left behind could still sign as it, from this machine, so it's never kept.
 fn is_signing_key(p: &Path) -> bool {
     p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "signing-key" || n.ends_with(".signing-key"))
@@ -1128,13 +1128,13 @@ mod tests {
     #[test]
     fn a_kept_old_copy_never_holds_a_signing_key() {
         let d = tempfile::tempdir().unwrap();
-        let hub = d.path().join("claude-hub");
+        let hub = d.path().join("ai-auth-hub");
         std::fs::create_dir_all(&hub).unwrap();
         std::fs::write(hub.join("signing-key"), "k").unwrap();
         std::fs::write(hub.join("hub.json"), "{}").unwrap();
         let said = retire_path(&hub, Some("20261128")).unwrap();
         assert!(said.ends_with("without its signing key"), "{said}");
-        let kept = d.path().join("claude-hub.moved-20261128");
+        let kept = d.path().join("ai-auth-hub.moved-20261128");
         assert!(kept.join("hub.json").is_file() && !kept.join("signing-key").exists());
         let beside = d.path().join("tokens.json.signing-key");
         std::fs::write(&beside, "k").unwrap();

@@ -1,11 +1,11 @@
 ---
-name: fleetlayer-claude-accounts
+name: fleetlayer-ai-accounts
 description: What Fleetlayer's Claude account setup means for a Claude Code session: year-long setup tokens sent to every machine by a hub, each account's usage visible across the fleet, and an account rotator that can move sessions between accounts; and the same hub's Codex sign-ins (API keys and access tokens). Use when you're asked to log in or see "signed in to a different account", when claude.ai connectors, Claude in Chrome or artifacts are missing, when the person asks how much Claude usage is left on each account, when a Claude credential, account slot or token check fails, or when Codex asks to log in or its sign-in check fails.
 ---
 
-# Claude accounts on a Fleetlayer machine
+# Claude and Codex accounts on a Fleetlayer machine
 
-On a machine whose node runs claude-auth-manager, Claude Code's sign-ins aren't made by hand. A hub on one always-on
+On a machine whose node runs ai-auth, Claude Code's sign-ins aren't made by hand. A hub on one always-on
 machine holds each account's sign-in, makes a year-long setup token per account, and sends the tokens, encrypted, to
 every machine. The node writes them into Claude Code's account slots and checks each one works. An account rotator,
 if installed, moves sessions to another account before one runs out.

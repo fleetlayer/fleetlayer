@@ -55,7 +55,7 @@ with the default paths on the machine that runs each piece:
 - **Your policy files**, if they live outside a git repository.
 
 The node key, tokens and signing keys are secrets: they belong only in an encrypted backup (restic encrypts), never in
-a plain copy on a share. The Claude sign-in hub's folder is a choice (see below). [Moving a piece](moving.md#the-pieces)
+a plain copy on a share. The AI auth hub's folder is a choice (see below). [Moving a piece](moving.md#the-pieces)
 lists the same state per piece.
 
 ## What not to back up
@@ -67,7 +67,7 @@ Leave out what's rebuilt from code or downloaded again, and say so in writing so
 - search indexes and embeddings that can be rebuilt from their sources;
 - build output and dependencies: `node_modules`, `.next`, `.turbo`, `.cache`, `target`, `.venv`, `__pycache__`. Exclude
   them from every synced share and every backup, not only one;
-- some state is safer left out on purpose: the Claude sign-in hub's sign-ins cost ten minutes to redo and a copy in a
+- some state is safer left out on purpose: the AI auth hub's sign-ins cost ten minutes to redo and a copy in a
   backup is one more place they could leak. Write that decision down next to the service.
 
 ## Watch it

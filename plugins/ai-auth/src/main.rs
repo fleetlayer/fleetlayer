@@ -1,7 +1,7 @@
-//! fleetlayer-claude-auth-manager: one person's Claude setup tokens (`claude setup-token`: a year long, inference
+//! fleetlayer-ai-auth: one person's Claude setup tokens (`claude setup-token`: a year long, inference
 //! only) on every machine they run agents on, so every parallel agent uses the person's own accounts. The tokens
 //! travel sealed to each node's key; the control plane relays them and can't read them (`docs/protocol.md` section 8).
-//! Design notes: `docs/plugins/claude-auth-manager.md`.
+//! Design notes: `docs/plugins/ai-auth.md`.
 //!
 //! Two roles, set by `role:` in its config (`hub`, `node`, or `both` on the hub's own machine):
 //! - **hub** (one per person, on a machine they control): publishes the tokens bundle from `tokens_file` (a 0600
@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-pub const BUNDLE: &str = "claude-auth-manager/tokens";
+pub const BUNDLE: &str = "ai-auth/tokens";
 
 /// Why the hub's web page isn't running, when it couldn't start: part of every status this plugin reports.
 static HUB_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -98,7 +98,7 @@ struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HubSection {
-    /// Its private folder (0700): sign-ins, setup tokens, state. Default `~/.local/state/fleetlayer/claude-hub`.
+    /// Its private folder (0700): sign-ins, setup tokens, state. Default `~/.local/state/fleetlayer/ai-auth-hub`.
     dir: Option<String>,
     /// Where the web page listens, e.g. `192.168.1.20:7660`. Put it behind a private HTTPS proxy, never on the internet.
     listen: std::net::SocketAddr,
@@ -116,7 +116,7 @@ struct HubSection {
     heartbeat: Option<hub::Heartbeat>,
     /// Shown under the login box: where this deployment keeps the login key ("1Password: vault/item"). Never the key.
     login_hint: Option<String>,
-    /// The name it announces to the node's gateway (`claude-hub.localhost`). Default `claude-hub`.
+    /// The name it announces to the node's gateway (`ai-auth-hub.localhost`). Default `ai-auth-hub`.
     service: Option<String>,
 }
 
@@ -190,7 +190,7 @@ fn subscribed(applies: bool, hub: bool) -> Vec<String> {
     kinds
 }
 
-const CODEX_SOURCE: &str = "claude-auth-manager-codex";
+const CODEX_SOURCE: &str = "ai-auth-codex";
 
 /// Keep redacting only the Codex credential the hub still claims a sign-in with here (by its digest): none once it's
 /// signed out or found to be someone else's; the live one while a sign-out failed or whose it is can't be told; and
@@ -232,7 +232,7 @@ fn yes() -> bool {
 /// The store key the last applied bundle is kept under: a directory of the plugin's own beside its state (on macOS
 /// the keychain item named from it, on Linux `.credentials.json` in it, 0600), never a slot Claude Code reads.
 fn kept_key(home: &Path) -> String {
-    home.join(".local/state/fleetlayer/claude-auth-manager/last-bundle").display().to_string()
+    home.join(".local/state/fleetlayer/ai-auth/last-bundle").display().to_string()
 }
 
 /// List the setup tokens in the node's secrets registry as `claude://account/<slot>`, so the node redacts them from
@@ -245,7 +245,7 @@ fn register(home: &Path, accounts: &[slots::Account]) {
             value: a.token.clone(),
         })
         .collect();
-    if let Err(e) = fleetlayer_secrets::registry::register(home, "claude-auth-manager", &secrets) {
+    if let Err(e) = fleetlayer_secrets::registry::register(home, "ai-auth", &secrets) {
         tracing::warn!("listing the tokens in the secrets registry: {e}");
     }
 }
@@ -294,7 +294,7 @@ impl Handler for Shared {
                 let req: InitializeRequest = params(p)?;
                 let node: NodeMeta = ext::get_meta(req.client_capabilities.meta.as_ref(), meta_key::NODE)
                     .map_err(RpcError::invalid_params)?
-                    .ok_or_else(|| RpcError::refused("fleetlayer-claude-auth-manager runs under a Fleetlayer node"))?;
+                    .ok_or_else(|| RpcError::refused("fleetlayer-ai-auth runs under a Fleetlayer node"))?;
                 let home = PathBuf::from(&node.home);
                 let config: Config = serde_json::from_value(node.config.clone()).map_err(RpcError::invalid_params)?;
                 let applies = matches!(config.role, Role::Node | Role::Both);
@@ -365,7 +365,7 @@ impl Handler for Shared {
                         enabled: config.codex,
                         account: config.codex_account.unwrap_or(1),
                         bin: codex::find_codex(&home, config.codex_bin.as_deref()),
-                        state: home.join(".local/state/fleetlayer/claude-auth-manager"),
+                        state: home.join(".local/state/fleetlayer/ai-auth"),
                         signal: codex::signal_file(&home),
                         codex_home: std::env::var_os("CODEX_HOME")
                             .filter(|v| !v.is_empty())
@@ -387,7 +387,7 @@ impl Handler for Shared {
                 let mut codex_hub: Option<Arc<hub::Hub>> = None;
                 let mut signing_key: Option<PathBuf> = None;
                 if let Some(h) = &config.hub {
-                    let dir = expand(&home, h.dir.as_deref().unwrap_or("~/.local/state/fleetlayer/claude-hub"));
+                    let dir = expand(&home, h.dir.as_deref().unwrap_or("~/.local/state/fleetlayer/ai-auth-hub"));
                     // In the hub's own folder, so it moves with the hub and its targets keep trusting it.
                     signing_key = Some(PathBuf::from(&dir).join("signing-key"));
                     let hub = hub::Hub::open(hub::HubConfig {
@@ -420,7 +420,7 @@ impl Handler for Shared {
                     tokio::spawn(hub_subscribe(peer.clone(), hub.clone(), subscribed(applies, true)));
                     {
                         let hub = hub.clone();
-                        let (peer, name) = (peer.clone(), h.service.clone().unwrap_or_else(|| "claude-hub".into()));
+                        let (peer, name) = (peer.clone(), h.service.clone().unwrap_or_else(|| "ai-auth-hub".into()));
                         let status_peer = peer.clone();
                         tokio::spawn(async move {
                             let announce = move |bound: std::net::SocketAddr| {
@@ -509,7 +509,7 @@ impl Handler for Shared {
                         ..Default::default()
                     },
                     agent_info: Some(Implementation {
-                        name: "fleetlayer-claude-auth-manager".into(),
+                        name: "fleetlayer-ai-auth".into(),
                         title: Some("Claude auth manager".into()),
                         version: env!("CARGO_PKG_VERSION").into(),
                     }),
@@ -648,7 +648,7 @@ impl Shared {
             unregister_codex_if_released(&home, &cfg);
             return Ok(json!({"applied": true, "codex": "not opted in (codex: true): nothing applied"}));
         }
-        let pins = home.join(".local/state/fleetlayer/claude-auth-manager/sources.json");
+        let pins = home.join(".local/state/fleetlayer/ai-auth/sources.json");
         let from = self.0.from.lock().await.clone();
         let key = self.0.key.lock().await.clone();
         let pin_change = match check_codex_source(&pins, a, from.as_deref(), key.as_deref()) {
@@ -709,7 +709,7 @@ impl Shared {
 /// Where this machine's bundle pins are kept. Never applied unchecked: without its home, the plugin can't read them,
 /// so a bundle is refused.
 fn pins_file(home: Option<PathBuf>) -> Result<PathBuf, String> {
-    home.map(|h| h.join(".local/state/fleetlayer/claude-auth-manager/sources.json"))
+    home.map(|h| h.join(".local/state/fleetlayer/ai-auth/sources.json"))
         .ok_or_else(|| "this plugin isn't set up yet (no home): refused".to_string())
 }
 
@@ -1228,7 +1228,7 @@ mod signing_tests {
             from: Some(from.into()),
         };
         let pins = d.path().join("sources.json");
-        for (from, version) in [("laptop", 1), ("server-claudehub", 2)] {
+        for (from, version) in [("laptop", 1), ("server-aiauthhub", 2)] {
             let a = apply(from, version);
             let signer = signer_of(&a).unwrap();
             assert_eq!(signer.as_deref(), Some(key.id().as_str()));
@@ -1386,7 +1386,7 @@ mod signing_tests {
             items: signed_items(key, Bundle::Codex, version, "[]".into()),
             from: Some(from.into()),
         };
-        let from = Some("server-claudehub");
+        let from = Some("server-aiauthhub");
         // Its key named in the config too: a new key is never pinned on sight, even from the configured node.
         let hub_id = hub.id();
         assert!(
@@ -1394,15 +1394,15 @@ mod signing_tests {
                 .unwrap_err()
                 .contains("only from")
         );
-        check_codex_source(&pins, &codex(&hub, "server-claudehub", 2), from, Some(&hub_id)).unwrap();
+        check_codex_source(&pins, &codex(&hub, "server-aiauthhub", 2), from, Some(&hub_id)).unwrap();
         assert!(
-            check_codex_source(&pins, &codex(&other, "server-claudehub", 3), from, Some(&hub_id))
+            check_codex_source(&pins, &codex(&other, "server-aiauthhub", 3), from, Some(&hub_id))
                 .unwrap_err()
                 .contains("not the key")
         );
-        let mut unsigned = codex(&hub, "server-claudehub", 4);
+        let mut unsigned = codex(&hub, "server-aiauthhub", 4);
         unsigned.items.truncate(1);
         assert!(check_codex_source(&pins, &unsigned, from, Some(&hub_id)).is_err());
-        check_codex_source(&pins, &codex(&hub, "server-claudehub", 5), from, Some(&hub_id)).unwrap();
+        check_codex_source(&pins, &codex(&hub, "server-aiauthhub", 5), from, Some(&hub_id)).unwrap();
     }
 }

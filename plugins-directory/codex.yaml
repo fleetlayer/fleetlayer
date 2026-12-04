@@ -29,4 +29,4 @@ description: |
   Reached through Codex's own app-server daemon: each thread's status, its approvals and questions answered from
   anywhere, messages as new or steered turns, the daemon's queue with send now, subagents read from the rollouts,
   starts on a thread made for them with Fleetlayer's MCP server, and the accounts' usage. Restarts the daemon when the
-  Claude hub changes Codex's sign-in. Use it beside a session manager such as herdr.
+  AI auth hub changes Codex's sign-in. Use it beside a session manager such as herdr.

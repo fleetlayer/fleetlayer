@@ -821,7 +821,7 @@ mod tests {
         crate::test_watchdog::watch();
         let s = Sync::default();
         let p = |target: &str, version: u64, item: &str| SyncPublish {
-            bundle: "claude-auth-manager/codex".into(),
+            bundle: "ai-auth/codex".into(),
             version,
             secret: true,
             targets: vec![ext::SyncTarget { node: target.into() }],
@@ -831,21 +831,21 @@ mod tests {
         };
         s.remember(&p("laptop", 1, "[]")).await;
         s.remember(&p("server", 2, "[server's]")).await;
-        let laptop = s.last_for("claude-auth-manager/codex", "laptop").await.unwrap();
+        let laptop = s.last_for("ai-auth/codex", "laptop").await.unwrap();
         assert_eq!((laptop.version, laptop.items[0].content.as_str()), (1, "[]"));
-        assert_eq!(s.last_for("claude-auth-manager/codex", "server").await.unwrap().items[0].content, "[server's]");
-        assert!(s.last_for("claude-auth-manager/codex", "pi").await.is_none());
+        assert_eq!(s.last_for("ai-auth/codex", "server").await.unwrap().items[0].content, "[server's]");
+        assert!(s.last_for("ai-auth/codex", "pi").await.is_none());
         // A publication to several targets is each one's latest.
         let mut both = p("laptop", 3, "[both]");
         both.targets.push(ext::SyncTarget { node: "server".into() });
         s.remember(&both).await;
-        assert_eq!(s.last_for("claude-auth-manager/codex", "server").await.unwrap().version, 3);
+        assert_eq!(s.last_for("ai-auth/codex", "server").await.unwrap().version, 3);
         // A target dropped from the set: nothing kept for it, nothing owed to it.
-        s.record("claude-auth-manager/codex", 3, &[("laptop".into(), Got::Approval("ap_1".into()))]).await;
+        s.record("ai-auth/codex", 3, &[("laptop".into(), Got::Approval("ap_1".into()))]).await;
         let mut only_server = p("server", 4, "[server's]");
         only_server.all_targets = Some(vec!["server".into()]);
         s.remember(&only_server).await;
-        assert!(s.last_for("claude-auth-manager/codex", "laptop").await.is_none());
+        assert!(s.last_for("ai-auth/codex", "laptop").await.is_none());
         assert!(s.due(Instant::now() + Duration::from_secs(7200)).await.is_empty(), "no retry for a dropped target");
         // Two single-target publications that don't name their set keep both.
         let lone = |target: &str, version: u64| {
@@ -862,14 +862,14 @@ mod tests {
         nobody.targets.clear();
         nobody.all_targets = None;
         s.remember(&nobody).await;
-        assert!(s.last_for("claude-auth-manager/codex", "server").await.is_none());
+        assert!(s.last_for("ai-auth/codex", "server").await.is_none());
     }
 
     #[test]
     fn plugins_publish_only_their_own_bundles() {
-        assert!(owns("claude-auth-manager", "claude-auth-manager/tokens"));
-        assert!(!owns("claude-auth-manager", "other/tokens"));
-        assert!(!owns("claude", "claude-auth-manager/tokens"));
+        assert!(owns("ai-auth", "ai-auth/tokens"));
+        assert!(!owns("ai-auth", "other/tokens"));
+        assert!(!owns("claude", "ai-auth/tokens"));
     }
 
     /// A control plane in the test: lists target `b`'s keys (as given) and relays each copy to `b`'s own `deliver`,

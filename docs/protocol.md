@@ -117,8 +117,8 @@ The plugin's answer names the roles it takes:
 | `harness` | Knows one agent program from the inside: delivers messages through its own channel, points at its transcripts, reads usage | a Claude Code plugin using Claude Code's messaging socket |
 | `event_source` | Turns something outside (a Matrix room, a mailbox, a monitor) into events | a Matrix reader |
 | `action` | Carries out typed actions for the runner, with no AI tokens spent (not built yet: [section 7](#7-actions-the-runner-role)) | a mail plugin that archives threads |
-| `sync_target` | Applies bundles another plugin published, on this machine | the node side of `claude-auth-manager` |
-| `sync_source` | Publishes bundles (files, secrets) to other nodes | the hub side of `claude-auth-manager` |
+| `sync_target` | Applies bundles another plugin published, on this machine | the node side of `ai-auth` |
+| `sync_source` | Publishes bundles (files, secrets) to other nodes | the hub side of `ai-auth` |
 
 A harness plugin's role names the agents it speaks for, what it answers, and what its agent supports, which the node
 turns into each session's [`capabilities`](#what-a-session-can-do-capabilities):
@@ -1326,7 +1326,7 @@ A `sync_source` plugin publishes through its node:
 
 ```json
 {"jsonrpc":"2.0","id":9,"method":"_fleetlayer.dev/sync/publish","params":{
-  "bundle":"claude-auth-manager/tokens",
+  "bundle":"ai-auth/tokens",
   "version":42,
   "secret":true,
   "targets":[{"node":"server-alice"},{"node":"server-triage"},{"node":"laptop"}],
@@ -1375,7 +1375,7 @@ never does.**
 - **`applied` means the write worked**, not that the content is good. Whether it works (a token is accepted, a skill
   loads) is a separate check the plugin runs on its own schedule and reports as a reading (section 9).
 - What the items hold is the plugin's own business; each plugin documents its bundle's format (for example
-  `docs/plugins/claude-auth-manager.md`). An item is `{name, content}`, with two optional fields for plugins that copy
+  `docs/plugins/ai-auth.md`). An item is `{name, content}`, with two optional fields for plugins that copy
   files: `mode` (Unix permission bits) and `link` (a symbolic link's relative target).
 
 ### Secrets a target writes: the registry, and forgetting
@@ -1495,7 +1495,7 @@ of accounts, cut off from what it reads. It says so with a notification, on ever
 
 ### Announcing an HTTP service: `_fleetlayer.dev/service/listening`
 
-A plugin that serves web pages (the Claude sign-in hub, pages) tells the node where, once it has bound its port:
+A plugin that serves web pages (the AI auth hub, pages) tells the node where, once it has bound its port:
 
 ```json
 {"jsonrpc":"2.0","method":"_fleetlayer.dev/service/listening","params":{

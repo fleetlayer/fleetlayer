@@ -1597,7 +1597,7 @@ async fn signin_callback(State(hub): Ctx, headers: HeaderMap, Query(q): Query<Ca
             let session = hub.start_session(Some(person)).await;
             // A page, not a redirect: the session cookie is SameSite=Strict (fleetlayer_web::continue_page).
             let mut res =
-                Html(fleetlayer_web::continue_page("/", fleetlayer_web::Hop::SignIn, "Claude hub")).into_response();
+                Html(fleetlayer_web::continue_page("/", fleetlayer_web::Hop::SignIn, "AI auth hub")).into_response();
             let h = res.headers_mut();
             h.append(header::SET_COOKIE, session.parse().expect("a cookie"));
             h.append(header::SET_COOKIE, oidc_cookie("", 0).parse().expect("a cookie"));
@@ -1654,7 +1654,7 @@ async fn logout(State(hub): Ctx, headers: HeaderMap) -> Response {
         {
             return (
                 [(header::SET_COOKIE, "hub_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0")],
-                Html(fleetlayer_web::continue_page(&url, fleetlayer_web::Hop::SignOut, "Claude hub")),
+                Html(fleetlayer_web::continue_page(&url, fleetlayer_web::Hop::SignOut, "AI auth hub")),
             )
                 .into_response();
         }

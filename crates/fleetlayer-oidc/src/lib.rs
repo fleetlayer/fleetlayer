@@ -1,7 +1,7 @@
 //! Signing people in to a Fleetlayer service through the sign-in service (`docs/plugins/signin.md`), or any OpenID
 //! Connect provider: the authorization code flow with PKCE (S256), the state and nonce kept here and used once, and the
 //! ID token checked with `jsonwebtoken`, pinned to RS256 and to keys from the issuer's own JWKS. Used by pages and the
-//! Claude sign-in hub; first written for pages.
+//! AI auth hub; first written for pages.
 //!
 //! A service's addresses follow one convention: it comes back to `<base>/_/auth/callback` and, after signing out at the
 //! sign-in service, to `<base>/_/signed-out`. Register both with the sign-in service.

@@ -1,6 +1,6 @@
 # Fleetlayer sign-in: one sign-in for every service
 
-People sign in once, with Fleetlayer, to every web service the fleet runs: the Claude sign-in hub, pages, and any
+People sign in once, with Fleetlayer, to every web service the fleet runs: the AI auth hub, pages, and any
 other service someone chooses to run. Who may use what comes from the same access policy that decides what agents may
 do (`docs/access-control.md`), with the same `deny`/`only`/`allow`, the same `acl explain` and the same audit log.
 
@@ -113,7 +113,7 @@ Two kinds of information, kept apart:
 
 **Decision: sign-in is its own component, `fleetlayer-signin`**, one per deployment, serving all its tenants, on
 machines whoever runs the deployment controls: for a self-hoster, an always-on machine of theirs (run by a node as a
-plugin, like the Claude sign-in hub, under its own Unix user, behind a private HTTPS proxy, with `/healthz` and a
+plugin, like the AI auth hub, under its own Unix user, behind a private HTTPS proxy, with `/healthz` and a
 heartbeat); for a hosted deployment, the operator's sign-in servers, kept apart from the control plane's database. It
 proves who someone is, maps that to a global person ID, asks the control plane which tenants and teams that person is
 in, and issues tokens for one tenant at a time.

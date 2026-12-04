@@ -80,7 +80,7 @@ person.
 
 **Fleetlayer adds:** your own accounts on your own machines: year-long setup tokens delivered to every machine, every
 account's usage visible to every session, and a rotator that moves sessions off an account that has no usage left
-([Many Claude accounts](guides/claude-accounts.md)).
+([AI accounts](guides/ai-accounts.md)).
 
 ### Rules, approvals and audit
 

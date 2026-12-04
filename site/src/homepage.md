@@ -21,7 +21,7 @@ your browser or your files. Fleetlayer connects everything together and gives yo
 - **A CI failure lands in your inbox, and you pass it on.** Point your CI's webhook at Fleetlayer, and the result can go
   straight to the session that pushed the commit, which already knows the code. https://fleetlayer.ai/docs/guides/ci-results/
 - **An account runs out halfway through a task.** Sign into each of your Claude accounts once and every machine can
-  use it for a year. Every session can see how much each account has left. https://fleetlayer.ai/docs/guides/claude-accounts/
+  use it for a year. Every session can see how much each account has left. https://fleetlayer.ai/docs/guides/ai-accounts/
 - **Artifacts only work for Claude, on one account.** Any agent can publish pages and small apps behind your own
   sign-in, and you chat with the agent that made a page from inside the page. https://fleetlayer.ai/docs/guides/pages/
 

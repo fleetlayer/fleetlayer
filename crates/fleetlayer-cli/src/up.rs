@@ -5,7 +5,7 @@
 //!
 //! - the control plane (`dev.fleetlayer.control`), unless `--join` names one elsewhere: state in
 //!   `~/.local/state/fleetlayer/control/`;
-//! - the node (`fleetlayer-node install`), with the Claude sign-in hub, pages and (with the control plane here) the
+//! - the node (`fleetlayer-node install`), with the AI auth hub, pages and (with the control plane here) the
 //!   dashboard as its plugins: `node.yaml`;
 //! - the gateway (`dev.fleetlayer.gateway`): `<name>.localhost:7680` for every service and the status page:
 //!   `gateway.yaml`.
@@ -27,7 +27,7 @@ pub struct UpArgs {
     /// The node's token for --join (a file, mode 0600).
     #[arg(long)]
     pub token_file: Option<PathBuf>,
-    /// Don't run the Claude sign-in hub here.
+    /// Don't run the AI auth hub here.
     #[arg(long)]
     pub no_hub: bool,
     /// Don't run pages here.
@@ -412,10 +412,10 @@ pub fn node_yaml_text(
     );
     if let Some(login) = hub {
         y.push_str(&format!(
-            r#"  # The Claude sign-in hub: sign your Claude accounts in once, at http://claude-hub.localhost (see the status page).
+            r#"  # The AI auth hub: sign your Claude and Codex accounts in once, at http://ai-auth-hub.localhost (see the status page).
   # It only collects sign-ins; add this machine's node name to targets to use them here.
-  - name: claude-auth-manager
-    command: fleetlayer-claude-auth-manager
+  - name: ai-auth
+    command: fleetlayer-ai-auth
     grants: [sync.publish, reading.publish]
     config:
       role: hub
@@ -703,7 +703,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     let joined = a.join.is_some() || existing_control.as_deref().is_some_and(|u| !is_local_control(u, a.control_port));
     let control_bin = if joined { None } else { Some(find_bin("fleetlayer-control")?) };
     if !a.no_hub {
-        find_bin("fleetlayer-claude-auth-manager")?;
+        find_bin("fleetlayer-ai-auth")?;
     }
     if !a.no_pages {
         find_bin("fleetlayer-pages")?;
@@ -739,7 +739,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         None => l.node_token(),
     };
     if fresh_node_yaml {
-        let hub_login = (!a.no_hub).then(|| l.state.join("claude-hub-login"));
+        let hub_login = (!a.no_hub).then(|| l.state.join("ai-auth-hub-login"));
         let pages_login = l.state.join("pages/login");
         let space = home().join("Fleetlayer/personal");
         if let Some(login) = &hub_login {
@@ -826,7 +826,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         }
         let (sessions, _) = detect_sessions(a.summaries);
         for (plugin, flag) in [
-            ("claude-auth-manager", a.no_hub),
+            ("ai-auth", a.no_hub),
             ("pages", a.no_pages),
             ("dashboard", !dashboard),
             ("herdr", sessions.herdr.is_none()),
@@ -928,7 +928,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         want.push("control");
     }
     if !a.no_hub && fresh_node_yaml {
-        want.push("claude-hub");
+        want.push("ai-auth-hub");
     }
     if !a.no_pages && fresh_node_yaml {
         want.push("pages");
@@ -982,7 +982,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     }
     if fresh_node_yaml {
         if !a.no_hub {
-            println!("Hub login key: {}", l.state.join("claude-hub-login").display());
+            println!("Hub login key: {}", l.state.join("ai-auth-hub-login").display());
         }
         if !a.no_pages {
             println!(
@@ -1038,7 +1038,7 @@ mod tests {
             "ws://127.0.0.1:7600/v1/link",
             Path::new("/h/.config/fleetlayer/node-token"),
             "http://127.0.0.1:7680",
-            Some(Path::new("/h/.local/state/fleetlayer/claude-hub-login")),
+            Some(Path::new("/h/.local/state/fleetlayer/ai-auth-hub-login")),
             Some((Path::new("/h/.local/state/fleetlayer/pages/login"), Path::new("/h/Fleetlayer/personal"), 7680)),
             None,
             &SessionPlugins {

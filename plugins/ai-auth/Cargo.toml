@@ -1,6 +1,6 @@
 [package]
-name = "fleetlayer-claude-auth-manager"
-description = "fleetlayer-claude-auth-manager: one person's Claude setup tokens on every machine they run agents on, sealed in transit; sign-ins and usage stay on a machine they control"
+name = "fleetlayer-ai-auth"
+description = "fleetlayer-ai-auth: one person's Claude setup tokens on every machine they run agents on, sealed in transit; sign-ins and usage stay on a machine they control"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

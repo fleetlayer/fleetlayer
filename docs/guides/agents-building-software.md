@@ -127,7 +127,7 @@ beyond `127.0.0.1`. Because the page files are the real ones, a screenshot shows
 
 Some small services need a page of their own: a sign-in hub that passes login links and codes through, a settings page
 for an internal tool. When that page handles secrets, a strict Content Security Policy is worth having, and building
-the page into the binary makes one easy. Fleetlayer's Claude sign-in hub (`plugins/claude-auth-manager/src/hub.rs`
+the page into the binary makes one easy. Fleetlayer's AI auth hub (`plugins/ai-auth/src/hub.rs`
 and its `web/` folder) does it this way.
 
 The design:

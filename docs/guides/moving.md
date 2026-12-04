@@ -1,7 +1,7 @@
 # Moving a piece to another machine
 
 You can start with everything on your laptop (`fleetlayer up`) and later move any one piece to a home server or a VPS:
-the control plane, a node, the gateway, the Claude accounts hub, pages with its apps, sign-in, or any other plugin. One
+the control plane, a node, the gateway, the AI auth hub, pages with its apps, sign-in, or any other plugin. One
 command does it, and it keeps the piece's identity, keys and data:
 
 ```sh
@@ -76,7 +76,7 @@ slept, the connection dropped), a new move of the same piece waits, and:
 | `control` | `control.yaml` and its folder (the database, the admin token, the audit key) | Nodes switch to the new address by themselves (below) |
 | `node` | `node.yaml`, the node's key and token, and the files its plugins use | Same name and key, so the control plane accepts it and secrets sealed to it still open |
 | `gateway` | `gateway.yaml` and its folder | This machine's node checks it at its new address |
-| `hub` | The hub's folder (sign-ins, setup tokens) and its login key | The gateway here routes `claude-hub` to it |
+| `hub` | The hub's folder (sign-ins, setup tokens) and its login key | The gateway here routes `ai-auth-hub` to it |
 | `pages` (or `apps`) | Its login key, and the space folders unless they're already there | The gateway here routes `pages` and the apps' names to it |
 | `sign-in` | Its folder (passkeys, the token-signing key, sessions) and its token | Tokens it signed still verify; see passkeys below |
 | any plugin's name | The files its settings name, and its state folder for the scheduler, leases, summaries, cookies, Matrix, 1Password, egress and the dashboard | Its block moves to the node there |
@@ -134,7 +134,7 @@ folders with the new machine (and the move leaves them alone, since they're alre
 Keys and tokens never travel in the clear and never pass through the control plane: the whole copy is sealed to a key
 made for this move on the other machine, and it's sent over SSH as well. That key is deleted when the move ends. The
 piece's own state here is deleted once it's healthy there, unless you pass `--keep-old`; delete a kept copy once
-you're happy, since it still holds the secrets. A signing key (the Claude hub's) is never kept in the old copy, so
+you're happy, since it still holds the secrets. A signing key (the AI auth hub's) is never kept in the old copy, so
 only the moved piece can sign.
 
 ## Trying it on one machine

@@ -281,7 +281,7 @@ subject is the harness (`claude`). Only the control plane publishes on `usage`, 
 
 ## Nodes trusting the wrong bundle key: `secrets`
 
-A source that signs its bundles (the [Claude hub](plugins/claude-auth-manager.md)) publishes its key as a
+A source that signs its bundles (the [AI auth hub](plugins/ai-auth.md)) publishes its key as a
 `bundle.signing_key` reading, and each target publishes a `sync.pin` reading when a bundle's trusted source changes.
 When a node's newest pin for a bundle names a key its source doesn't sign with, the control plane publishes
 `secrets.pin_mismatch` on `secrets`, once, with the node, the bundle, the source, the key the node trusts and the one

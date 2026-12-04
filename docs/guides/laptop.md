@@ -1,6 +1,6 @@
 # Start on your laptop
 
-Everything Fleetlayer runs can start on one Mac or Linux laptop: the control plane, a node, the Claude sign-in hub,
+Everything Fleetlayer runs can start on one Mac or Linux laptop: the control plane, a node, the AI auth hub,
 pages, and a small gateway that gives each of them its own address. When you outgrow the laptop, you move one piece at
 a time to a home server or a VPS, and the rest keeps working.
 
@@ -15,11 +15,11 @@ fleetlayer up
 
 ```
 Fleetlayer is running. Status: http://fleetlayer.localhost:7680
-  claude-hub   http://claude-hub.localhost:7680
+  ai-auth-hub   http://ai-auth-hub.localhost:7680
   control      http://control.localhost:7680
   dashboard    http://dashboard.localhost:7680
   pages        http://pages.localhost:7680
-Hub login key: ~/.local/state/fleetlayer/claude-hub-login
+Hub login key: ~/.local/state/fleetlayer/ai-auth-hub-login
 Pages login key: ~/.local/state/fleetlayer/pages/login  Pages go in ~/Fleetlayer/personal/pages/
 Dashboard login key: ~/.local/state/fleetlayer/dashboard/login
 ```
@@ -55,7 +55,7 @@ change an existing gateway.yaml, so set `alerts.session` there), `--no-hub`, `--
 | Gateway and status page | `http://fleetlayer.localhost:7680` | `~/.config/fleetlayer/gateway.yaml`, `~/.local/state/fleetlayer/gateway/` |
 | Control plane | `http://control.localhost:7680` | `~/.config/fleetlayer/control.yaml`, `~/.local/state/fleetlayer/control/` |
 | Node | (no web page: `fleetlayer status`) | `~/.config/fleetlayer/node.yaml`, `node-key`, `node-token` |
-| Claude sign-in hub | `http://claude-hub.localhost:7680` | `~/.local/state/fleetlayer/claude-hub/` |
+| AI auth hub | `http://ai-auth-hub.localhost:7680` | `~/.local/state/fleetlayer/ai-auth-hub/` |
 | Pages and apps | `http://pages.localhost:7680`, apps at `<app>--<space>.apps.localhost:7680` | `~/Fleetlayer/personal/` |
 | Dashboard | `http://dashboard.localhost:7680` | its login key and control plane token in `~/.local/state/fleetlayer/dashboard/` |
 
@@ -173,7 +173,7 @@ domain: localhost              # services are <name>.<domain>
 listen: 127.0.0.1:7680         # and [::1]:7680 too; 0.0.0.0 exposes every service to your network, without TLS
 services:                      # services that aren't plugins, or that moved to another machine
   control: { url: "http://127.0.0.1:7600", health: /healthz }
-  # claude-hub: { hidden: true }   # no route and no check for a service a plugin announces
+  # ai-auth-hub: { hidden: true }   # no route and no check for a service a plugin announces
 alerts:
   session: planning            # tab, or tab@node
   desktop: true

@@ -10,7 +10,7 @@
 //! - A pin to a node (an unsigned source) is never compared.
 //! - During a rotation's 30-day overlap the source's reading names the key it's moving from too (`rotatingFrom`): a
 //!   target still pinned to it, waiting for its next bundle, is right.
-//! - Which bundles a key signs: its reading's `bundles` (the Claude hub's tokens and Codex bundles), else its key.
+//! - Which bundles a key signs: its reading's `bundles` (the AI auth hub's tokens and Codex bundles), else its key.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -113,7 +113,7 @@ pub async fn check(app: &App, tenant: &str) -> anyhow::Result<()> {
         .await?;
         let summary = format!(
             "{} trusts {} for {}, but {} signs it with {}: set the plugin's key: on {} to the key {} prints, and see \
-             docs/plugins/claude-auth-manager.md",
+             docs/plugins/ai-auth.md",
             m.node, m.pinned, m.bundle, m.from, m.published, m.node, m.from
         );
         publish(app, tenant, "secrets.pin_mismatch", m, summary).await;
@@ -161,7 +161,7 @@ mod tests {
     const HUB: &str = "ed25519:hubkey";
 
     fn key(data: Value) -> Value {
-        json!({"kind": "bundle.signing_key", "key": "claude-auth-manager/tokens", "node": "hub", "data": data})
+        json!({"kind": "bundle.signing_key", "key": "ai-auth/tokens", "node": "hub", "data": data})
     }
 
     fn pin(node: &str, bundle: &str, now: &str) -> Value {
@@ -171,24 +171,24 @@ mod tests {
 
     #[test]
     fn a_pin_to_another_key_is_a_mismatch_and_a_rotation_or_a_node_pin_is_not() {
-        let keys = [key(json!({"key": HUB, "bundles": ["claude-auth-manager/tokens", "claude-auth-manager/codex"]}))];
+        let keys = [key(json!({"key": HUB, "bundles": ["ai-auth/tokens", "ai-auth/codex"]}))];
         let pins = [
-            pin("laptop", "claude-auth-manager/tokens", HUB),
-            pin("server", "claude-auth-manager/tokens", "ed25519:forged"),
-            pin("server", "claude-auth-manager/codex", "ed25519:forged"),
-            pin("old", "claude-auth-manager/tokens", "hub"),
+            pin("laptop", "ai-auth/tokens", HUB),
+            pin("server", "ai-auth/tokens", "ed25519:forged"),
+            pin("server", "ai-auth/codex", "ed25519:forged"),
+            pin("old", "ai-auth/tokens", "hub"),
             pin("other", "someone/else", "ed25519:whatever"),
         ];
         let m = mismatches(&keys, &pins);
         let got: Vec<(&str, &str)> = m.iter().map(|m| (m.node.as_str(), m.bundle.as_str())).collect();
-        assert_eq!(got, [("server", "claude-auth-manager/tokens"), ("server", "claude-auth-manager/codex")]);
+        assert_eq!(got, [("server", "ai-auth/tokens"), ("server", "ai-auth/codex")]);
         assert_eq!((m[0].pinned.as_str(), m[0].published.as_str()), ("ed25519:forged", HUB));
         // During a rotation's overlap, the old key is still right.
         let keys = [key(json!({"key": "ed25519:new", "rotatingFrom": HUB}))];
-        assert!(mismatches(&keys, &[pin("laptop", "claude-auth-manager/tokens", HUB)]).is_empty());
-        assert_eq!(mismatches(&keys, &[pin("laptop", "claude-auth-manager/tokens", "ed25519:other")]).len(), 1);
+        assert!(mismatches(&keys, &[pin("laptop", "ai-auth/tokens", HUB)]).is_empty());
+        assert_eq!(mismatches(&keys, &[pin("laptop", "ai-auth/tokens", "ed25519:other")]).len(), 1);
         // Without `bundles`, a key signs the bundle it's keyed by.
-        assert!(mismatches(&keys, &[pin("laptop", "claude-auth-manager/codex", "ed25519:other")]).is_empty());
+        assert!(mismatches(&keys, &[pin("laptop", "ai-auth/codex", "ed25519:other")]).is_empty());
     }
 
     #[tokio::test]
@@ -218,17 +218,17 @@ mod tests {
             }
         };
         let reading = |kind: &str, key: &str, data: Value| json!({"kind": kind, "key": key, "at": jiff::Timestamp::now().to_string(), "data": data});
-        publish("hub", reading("bundle.signing_key", "claude-auth-manager/tokens", json!({"key": HUB}))).await;
-        let tokens = json!({"bundle": "claude-auth-manager/tokens", "from": "hub", "now": "ed25519:forged"});
-        publish("server", reading("sync.pin", "claude-auth-manager/tokens@server", tokens)).await;
+        publish("hub", reading("bundle.signing_key", "ai-auth/tokens", json!({"key": HUB}))).await;
+        let tokens = json!({"bundle": "ai-auth/tokens", "from": "hub", "now": "ed25519:forged"});
+        publish("server", reading("sync.pin", "ai-auth/tokens@server", tokens)).await;
         assert_eq!(events(&app).await, ["secrets.pin_mismatch"]);
         // Heard again: no second alert.
-        publish("hub", reading("bundle.signing_key", "claude-auth-manager/tokens", json!({"key": HUB}))).await;
+        publish("hub", reading("bundle.signing_key", "ai-auth/tokens", json!({"key": HUB}))).await;
         assert_eq!(events(&app).await, ["secrets.pin_mismatch"]);
         // The node moves to the right key: cleared, once.
-        let fixed = json!({"bundle": "claude-auth-manager/tokens", "from": "hub", "now": HUB});
-        publish("server", reading("sync.pin", "claude-auth-manager/tokens@server", fixed)).await;
-        publish("hub", reading("bundle.signing_key", "claude-auth-manager/tokens", json!({"key": HUB}))).await;
+        let fixed = json!({"bundle": "ai-auth/tokens", "from": "hub", "now": HUB});
+        publish("server", reading("sync.pin", "ai-auth/tokens@server", fixed)).await;
+        publish("hub", reading("bundle.signing_key", "ai-auth/tokens", json!({"key": HUB}))).await;
         assert_eq!(events(&app).await, ["secrets.pin_mismatch", "secrets.pin_ok"]);
         // Only the control plane publishes on the channel.
         assert!(crate::route::outside_publish_allowed(CHANNEL).is_err());

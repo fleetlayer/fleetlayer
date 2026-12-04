@@ -115,7 +115,7 @@ loginctl enable-linger "$USER"
 already has sudo on that machine.
 
 **On macOS**, the node runs as a launchd agent in your own login session, never as a system-wide LaunchDaemon. Plugins
-such as [claude-auth-manager](../plugins/claude-auth-manager.md) write Claude Code's sign-in to your login keychain,
+such as [ai-auth](../plugins/ai-auth.md) write Claude Code's sign-in to your login keychain,
 and that needs the keychain unlocked. A LaunchDaemon, or an SSH session on a Mac whose keychain is locked, fails with
 "User interaction is not allowed".
 

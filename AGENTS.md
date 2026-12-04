@@ -32,7 +32,7 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
   and don't hide them either: sign-in and single sign-on are ordinary settings and ordinary guides, never tucked under
   an "Advanced" section. Never show an empty "Tenants" or "Identity providers" screen to someone who has one of each.
 - **Every component can move.** Someone can start with everything on their Mac (control plane, node, sign-in, the
-  Claude hub, pages, apps) and later move any one piece to a home server or a VPS by asking an agent. So each
+  AI auth hub, pages, apps) and later move any one piece to a home server or a VPS by asking an agent. So each
   component keeps all its state in one directory and its settings in one file, never assumes a hostname or that it
   shares a machine with another component, and has a documented, tested move (stop, copy the state, start elsewhere,
   repoint the address) that keeps identities and keys (a node keeps its key; tokens sealed to it stay readable).

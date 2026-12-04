@@ -50,7 +50,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-acp",
     "fleetlayer-summaries",
     "fleetlayer-file-sync",
-    "fleetlayer-claude-auth-manager",
+    "fleetlayer-ai-auth",
     "fleetlayer-claude-accounts",
     "fleetlayer-control",
     "fleetlayer-gateway",

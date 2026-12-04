@@ -41,7 +41,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 ## Accounts and shared tools
 
-- [Your own Claude accounts on every machine, with each account's usage](guides/claude-accounts.md)
+- [Your own Claude accounts on every machine, with each account's usage](guides/ai-accounts.md)
 - [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
 - [Optional agents that pause themselves when usage runs low, and carry on after the reset](usage.md#pausing-optional-sessions)
 - [An overflow account with extra usage, used only once every other account is spent](usage.md#an-overflow-account)

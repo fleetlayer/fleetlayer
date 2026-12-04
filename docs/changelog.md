@@ -11,7 +11,19 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **From v0.4.25, with the Slack plugin telling people of mentions:** rename `mentions: true` to `tell_people: true`
   in its config. A config that still says `mentions` is refused at start, and the plugin says why.
-- **Dropping a machine from the Claude hub's targets** now also takes the hub's Codex sign-in off it. A machine you
+- **From v0.4.27 or earlier, with the Claude hub (claude-auth-manager):** the plugin is now `ai-auth` and its hub the
+  AI auth hub, since it signs in more than Claude. Nothing keeps the old names, so on every machine, once:
+  - in node.yaml, rename the plugin entry to `name: ai-auth`, `command: fleetlayer-ai-auth`;
+  - in the access policy, rename `sync:claude-auth-manager/…` to `sync:ai-auth/…` (the bundles are now
+    `ai-auth/tokens` and `ai-auth/codex`);
+  - on each node, rename `~/.local/state/fleetlayer/claude-auth-manager` to `~/.local/state/fleetlayer/ai-auth` (it
+    keeps the pinned hub key and the last bundle version);
+  - on the hub, rename `~/.local/state/fleetlayer/claude-hub` to `ai-auth-hub` and `claude-hub-login` to
+    `ai-auth-hub-login`, unless node.yaml sets `hub.dir` and `hub.login_file`; its gateway name is now
+    `ai-auth-hub` (`http://ai-auth-hub.localhost`) unless `hub.service` sets one;
+  - `fleetlayer move hub` still works; `claude-hub` and `claude-accounts-hub` no longer name it (`ai-auth-hub` does).
+  The coordinator API's `/hello` now says `fleetlayer-ai-auth`: the Claude account rotator knows it from 0.10.2.
+- **Dropping a machine from the AI auth hub's targets** now also takes the hub's Codex sign-in off it. A machine you
   dropped before this version, with Codex signed in by the hub, isn't sent that: run `codex logout` on it by hand.
 - **From v0.4.24 or earlier, with the pi or Codex plugin:** add `grants: [reading.publish]` to their entries in
   node.yaml, so their accounts' usage reaches the usage views. Without it nothing breaks; the node drops the readings
@@ -32,6 +44,13 @@ Most releases need only the installer or a node's own update. These need more, o
   old binary after updating. Rerun the installer, then `fleetlayer-node install`.
 
 ## Unreleased
+
+- **The Claude hub is now the AI auth hub, and claude-auth-manager is `ai-auth`** (sc-9248): it signs in Claude and
+  Codex accounts, and more providers to come. The plugin, its binary (`fleetlayer-ai-auth`), its bundles
+  (`ai-auth/tokens`, `ai-auth/codex`), its state folders, the hub's gateway name, login file and pages, and the
+  `fleetlayer-ai-accounts` skill all carry the new name; the guide moved to [AI accounts](guides/ai-accounts.md).
+  Breaking: see "Upgrading" above for the renames each machine needs. Claude-specific names stay: the `claude.*`
+  readings and `fleetlayer-claude-accounts` for CodexBar.
 
 - **Machines for agents, rented on demand** (sc-9206): the new machines plugin (`fleetlayer-machines`) rents servers
   from your own Hetzner Cloud account and makes each a node of the fleet, owned by a profile's team and shared with
@@ -146,7 +165,7 @@ Most releases need only the installer or a node's own update. These need more, o
   place. iPhone and Android, in the Kotlin Multiplatform app.
 - **No more white flash or bare "Continue" link** (sc-9172). The sign-in hop between a service and the sign-in
   service is a styled page ("Signing you in…" with a quiet spinner, a button only if the browser hasn't moved on after
-  a couple of seconds), and every page a browser can land on (the dashboard, sign-in, pages and apps, the Claude hub,
+  a couple of seconds), and every page a browser can land on (the dashboard, sign-in, pages and apps, the AI auth hub,
   the gateway, the control plane's address) follows the system's light or dark mode from the first paint. Errors a
   browser opens (a 404, a refusal, a form's address opened by hand) are styled pages too; scripts and API clients get
   the same plain text and JSON as before.
@@ -228,7 +247,7 @@ Most releases need only the installer or a node's own update. These need more, o
   person's node; before, every such case was refused as "isn't a member", so an `expect: deny` case passed whatever
   the policy said.
 
-- **Fix: a source sealed X25519-only until it restarted** (sc-9118). A Claude hub (or any sync source) that sealed a
+- **Fix: a source sealed X25519-only until it restarted** (sc-9118). An AI auth hub (or any sync source) that sealed a
   bundle with the X25519 layer alone, because its target hadn't made its post-quantum key yet, now sends it again with
   both layers within a minute of the target listing one, and its heartbeat problem clears. The hub no longer has to
   restart after the nodes it seals to.
@@ -822,7 +841,7 @@ Most releases need only the installer or a node's own update. These need more, o
   allows it), which sign Codex in with it, and shows
   which machine uses which and whether it works (`codex.account`, `codex.token_health`). Codex's daemon restarts for
   the new sign-in once no thread is working. A ChatGPT Plus or Pro sign-in can't be shared between machines, so it
-  stays a sign-in by hand on each. ([Codex sign-ins](plugins/claude-auth-manager.md#codex-sign-ins))
+  stays a sign-in by hand on each. ([Codex sign-ins](plugins/ai-auth.md#codex-sign-ins))
 - **OpenCode's queue.** What's typed into an OpenCode session while it works now shows as its queued messages, oldest
   first, until its next answer takes them in. pi's queue, shown since v0.4.23, is now declared too, so apps that
   check `capabilities.queue` find both. Neither can be edited or sent now from elsewhere.

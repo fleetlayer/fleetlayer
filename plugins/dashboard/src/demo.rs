@@ -585,13 +585,13 @@ impl Demo {
             status("build", "linux", vec![older(plugin("herdr", "running", None, &[], sm), "0.3.8"), plugin("codex", "running", None, &[], h),
                 plugin("file-sync", "running", None, &[], &["sync_target"])]),
             status("edge", "linux", vec![plugin("tmux", "running", None, &[], sm), plugin("signin", "running", None, &["signin"], &[]),
-                plugin("claude-auth-manager", "running", None, &["hub"], &[]), plugin("dashboard", "running", None, &["dashboard"], &[])]),
+                plugin("ai-auth", "running", None, &["hub"], &[]), plugin("dashboard", "running", None, &["dashboard"], &[])]),
             // The web services: each gateway's routes (plugins' and listed ones), and the sign-in service's clients.
             {"kind": "gateway.services", "key": "edge", "node": "edge", "at": iso(now - 40_000), "data": {
                 "statusPage": "https://fleetlayer.fleet.example.com",
                 "services": [
                     {"name": "signin", "address": "https://signin.fleet.example.com", "source": "signin", "up": true},
-                    {"name": "hub", "address": "https://hub.fleet.example.com", "source": "claude-auth-manager", "up": true},
+                    {"name": "hub", "address": "https://hub.fleet.example.com", "source": "ai-auth", "up": true},
                     {"name": "dashboard", "address": "https://dashboard.fleet.example.com", "source": "dashboard", "up": true},
                     {"name": "control", "address": "https://control.fleet.example.com", "source": "listed", "up": true},
                     {"name": "deck", "address": "https://deck.fleet.example.com", "source": "listed", "up": true},

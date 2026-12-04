@@ -42,7 +42,7 @@ machine just as faithfully as a good one, so it isn't a backup.
 
 - **Sign-ins:** `~/.claude/.credentials.json`, extra account folders, the macOS Keychain, `gh` and cloud CLI tokens.
   Two machines refreshing the same OAuth token race each other and sign each other out, so sign in on each machine
-  ([Claude accounts](claude-accounts.md) covers Claude's).
+  ([AI accounts](ai-accounts.md) covers Claude's).
 - **Per-machine state:** `~/.claude.json`, `settings.local.json`, session and cache folders.
 - **Per-machine instructions** ([step 3](#3-per-machine-instructions)).
 - **Dependency trees and build caches:** `node_modules`, `.next`, `.turbo`, `.cache`, `target`, `.venv`,

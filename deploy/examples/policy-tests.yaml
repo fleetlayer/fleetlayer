@@ -28,15 +28,15 @@
 - { from: "fleetlayer@agents", can: read, to: "billing@nathans-mac", expect: allow }
 - { from: "fleetlayer@agents", can: message, to: "quietdeck triage@agents-triage", expect: allow }
 # Claude tokens: only the hub sends them.
-- { from: "-@agents-claudehub", can: sync, to: "sync:claude-auth-manager/tokens@agents", expect: allow }
-- { from: "-@agents-claudehub", can: sync, to: "sync:claude-auth-manager/tokens@nathans-mac", expect: allow }
-- { from: "-@nathans-mac", can: sync, to: "sync:claude-auth-manager/tokens@agents", expect: deny }
-- { from: "-@agents", can: sync, to: "sync:claude-auth-manager/tokens@agents-talira", expect: deny }
+- { from: "-@agents-aiauthhub", can: sync, to: "sync:ai-auth/tokens@agents", expect: allow }
+- { from: "-@agents-aiauthhub", can: sync, to: "sync:ai-auth/tokens@nathans-mac", expect: allow }
+- { from: "-@nathans-mac", can: sync, to: "sync:ai-auth/tokens@agents", expect: deny }
+- { from: "-@agents", can: sync, to: "sync:ai-auth/tokens@agents-talira", expect: deny }
 - { from: "-@nathans-mac", can: sync, to: "sync:file-sync/skills@agents", expect: allow }
 # Terminals: the person's sessions may drive each other's; restricted agents may not type into any.
 - { from: "-@nathans-mac", can: attach, to: "planning@agents", expect: allow }
 - { from: "quietdeck triage@agents-triage", can: attach, to: "planning@agents", expect: deny }
 - { from: "talira worker@agents-talira-worker", can: attach, to: "talira@nathans-mac", expect: deny }
-# Restricted agents see the Claude hub's readings and nothing else of other nodes.
-- { from: "quietdeck triage@agents-triage", can: read, to: "-@agents-claudehub", expect: allow }
+# Restricted agents see the AI auth hub's readings and nothing else of other nodes.
+- { from: "quietdeck triage@agents-triage", can: read, to: "-@agents-aiauthhub", expect: allow }
 - { from: "quietdeck triage@agents-triage", can: read, to: "-@agents", expect: deny }

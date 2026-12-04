@@ -36,7 +36,7 @@ user. Through it, the plugin:
   the config), since Codex keeps a thread's config only while its daemon runs.
 
 When the daemon goes away, the plugin notices at once and starts a new one for the next start or resume. When
-[claude-auth-manager](claude-auth-manager.md) changes Codex's sign-in (it touches
+[ai-auth](ai-auth.md) changes Codex's sign-in (it touches
 `~/.local/state/fleetlayer/codex-signin-changed`), the plugin restarts the daemon, which reads its sign-in only when it
 starts: at once when no thread is working, else once none is, saying so in its status meanwhile.
 

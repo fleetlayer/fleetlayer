@@ -59,7 +59,7 @@ and every session manager you use:
 - **Sealed secrets.** Tokens and keys are encrypted to each machine's own key; the control plane relays them without
   being able to read them ([Secrets stay on your machines](concepts.md#secrets-stay-on-your-machines)).
 - **Claude accounts.** Several Claude subscriptions shared across the fleet, with long-lived tokens on each machine
-  ([Many Claude accounts](guides/claude-accounts.md)).
+  ([AI accounts](guides/ai-accounts.md)).
 - **Shared tools.** One machine's MCP servers, such as the browser on your laptop, used by agents on other machines
   ([Share your browser](guides/browser.md)).
 

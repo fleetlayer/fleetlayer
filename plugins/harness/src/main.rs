@@ -1107,7 +1107,7 @@ fn report_status(plugin: &Plugin, peer: &Peer) {
     peer.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail });
 }
 
-/// Codex's daemon reads its sign-in only when it starts. When claude-auth-manager signs this machine's Codex in or out,
+/// Codex's daemon reads its sign-in only when it starts. When ai-auth signs this machine's Codex in or out,
 /// it touches `~/.local/state/fleetlayer/codex-signin-changed`; then the daemon is restarted, at once when no thread is
 /// working or waiting on the person, else once none is (the status says so meanwhile). An open TUI reconnects by
 /// itself. A daemon that isn't running reads the new sign-in when it next starts.

@@ -25,7 +25,7 @@ fn bin_dir() -> PathBuf {
         "fleetlayer-gateway",
         "fleetlayer-pages",
         "fleetlayer-signin",
-        "fleetlayer-claude-auth-manager",
+        "fleetlayer-ai-auth",
     ])
 }
 
@@ -266,7 +266,7 @@ impl Drop for Fleet {
 
 fn hub_plugin(h: &str) -> String {
     format!(
-        "  - name: claude-auth-manager\n    command: fleetlayer-claude-auth-manager\n    grants: [sync.publish, reading.publish]\n    config:\n      role: hub\n      claude: /bin/false\n      targets: []\n      hub:\n        listen: 127.0.0.1:0\n        login_file: {h}/.local/state/fleetlayer/claude-hub-login\n        trusted_proxies: [127.0.0.1]\n"
+        "  - name: ai-auth\n    command: fleetlayer-ai-auth\n    grants: [sync.publish, reading.publish]\n    config:\n      role: hub\n      claude: /bin/false\n      targets: []\n      hub:\n        listen: 127.0.0.1:0\n        login_file: {h}/.local/state/fleetlayer/ai-auth-hub-login\n        trusted_proxies: [127.0.0.1]\n"
     )
 }
 
@@ -321,7 +321,7 @@ fn a_node_moves_with_its_name_and_key() {
     let port = f.a.control_up();
     let token = f.a.enrol("laptop");
     let h = f.a.home.display().to_string();
-    f.a.write(".local/state/fleetlayer/claude-hub-login", &"l".repeat(48));
+    f.a.write(".local/state/fleetlayer/ai-auth-hub-login", &"l".repeat(48));
     f.a.node("laptop", Some((port, &token)), &hub_plugin(&h));
     f.a.start("node");
     wait_until("the node to link", 30, || f.a.linked());
@@ -368,10 +368,10 @@ fn a_node_moves_with_its_name_and_key() {
     assert!(!f.a.path(".config/fleetlayer/node-pq-key").exists());
     assert_eq!(f.b.read(".config/fleetlayer/node-pq-key"), pq_before, "the post-quantum key moved too");
     // Its plugins' files came along, and node.yaml names them in the new home.
-    assert_eq!(f.b.read(".local/state/fleetlayer/claude-hub-login"), "l".repeat(48));
+    assert_eq!(f.b.read(".local/state/fleetlayer/ai-auth-hub-login"), "l".repeat(48));
     assert!(
         f.b.read(".config/fleetlayer/node.yaml")
-            .contains(&format!("{}/.local/state/fleetlayer/claude-hub-login", f.b.home.display()))
+            .contains(&format!("{}/.local/state/fleetlayer/ai-auth-hub-login", f.b.home.display()))
     );
 
     // The secret still opens with the keys that arrived: both layers.
@@ -450,14 +450,14 @@ fn pages_moves_and_the_old_address_reaches_it() {
 fn the_hub_moves_with_its_folder() {
     let f = Fleet::new();
     let (h, new) = (f.a.home.display().to_string(), free_port());
-    f.a.write(".local/state/fleetlayer/claude-hub-login", &"l".repeat(48));
+    f.a.write(".local/state/fleetlayer/ai-auth-hub-login", &"l".repeat(48));
     f.a.node("laptop", None, &hub_plugin(&h));
     f.a.start("node");
-    wait_until("the hub's folder", 30, || f.a.path(".local/state/fleetlayer/claude-hub").exists());
-    f.a.write(".local/state/fleetlayer/claude-hub/kept-by-the-test", "accounts");
+    wait_until("the hub's folder", 30, || f.a.path(".local/state/fleetlayer/ai-auth-hub").exists());
+    f.a.write(".local/state/fleetlayer/ai-auth-hub/kept-by-the-test", "accounts");
     // The key its tokens bundles are signed with: what targets trust, so it must arrive unchanged.
-    wait_until("the hub's signing key", 30, || f.a.path(".local/state/fleetlayer/claude-hub/signing-key").exists());
-    let key = f.a.read(".local/state/fleetlayer/claude-hub/signing-key");
+    wait_until("the hub's signing key", 30, || f.a.path(".local/state/fleetlayer/ai-auth-hub/signing-key").exists());
+    let key = f.a.read(".local/state/fleetlayer/ai-auth-hub/signing-key");
     f.b.node("server", None, "");
     f.b.start("node");
     wait_until("the node there", 20, || f.b.status().is_some());
@@ -465,14 +465,14 @@ fn the_hub_moves_with_its_folder() {
     let out = f.a.ok(&["move", "hub", &f.dest(), "--port", &new.to_string(), "--keep-old"]);
     assert!(out.contains("It's healthy there."), "{out}");
     assert_eq!(http_get(new, "localhost", "/healthz").map(|r| r.0), Some(200));
-    assert_eq!(f.b.read(".local/state/fleetlayer/claude-hub/kept-by-the-test"), "accounts");
-    assert_eq!(f.b.read(".local/state/fleetlayer/claude-hub/signing-key"), key, "targets keep trusting the moved hub");
-    assert_eq!(f.b.read(".local/state/fleetlayer/claude-hub-login"), "l".repeat(48));
+    assert_eq!(f.b.read(".local/state/fleetlayer/ai-auth-hub/kept-by-the-test"), "accounts");
+    assert_eq!(f.b.read(".local/state/fleetlayer/ai-auth-hub/signing-key"), key, "targets keep trusting the moved hub");
+    assert_eq!(f.b.read(".local/state/fleetlayer/ai-auth-hub-login"), "l".repeat(48));
     // --keep-old: renamed here, not deleted.
     let kept: Vec<String> = std::fs::read_dir(f.a.path(".local/state/fleetlayer"))
         .unwrap()
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.starts_with("claude-hub.moved-"))
+        .filter(|n| n.starts_with("ai-auth-hub.moved-"))
         .collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     let old_copy = f.a.path(&format!(".local/state/fleetlayer/{}", kept[0]));
@@ -626,7 +626,7 @@ fn a_destination_that_cant_be_confirmed_stopped_isnt_restarted_here() {
 fn an_interrupted_move_can_be_finished_or_undone() {
     let f = Fleet::new();
     let (h, new) = (f.a.home.display().to_string(), free_port());
-    f.a.write(".local/state/fleetlayer/claude-hub-login", &"l".repeat(48));
+    f.a.write(".local/state/fleetlayer/ai-auth-hub-login", &"l".repeat(48));
     f.a.node("laptop", None, &hub_plugin(&h));
     f.a.start("node");
     f.b.node("server", None, "");
@@ -638,16 +638,15 @@ fn an_interrupted_move_can_be_finished_or_undone() {
     // Interrupted after the copy, then undone.
     let out = f.a.fleetlayer_with(&stop, &args);
     assert_eq!(out.status.code(), Some(3), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(f.a.path(".local/state/fleetlayer/moves/plugin-claude-auth-manager.json").exists());
+    assert!(f.a.path(".local/state/fleetlayer/moves/plugin-ai-auth.json").exists());
     let out = f.a.fleetlayer(&args);
     assert!(String::from_utf8_lossy(&out.stderr).contains("--resume"), "{}", String::from_utf8_lossy(&out.stderr));
     f.a.ok(&["move", "hub", &f.dest(), "--rollback"]);
-    assert!(f.a.read(".config/fleetlayer/node.yaml").contains("\n  - name: claude-auth-manager"));
-    assert!(!f.b.path(".local/state/fleetlayer/claude-hub-login").exists());
-    assert!(!f.b.read(".config/fleetlayer/node.yaml").contains("claude-auth-manager"));
+    assert!(f.a.read(".config/fleetlayer/node.yaml").contains("\n  - name: ai-auth"));
+    assert!(!f.b.path(".local/state/fleetlayer/ai-auth-hub-login").exists());
+    assert!(!f.b.read(".config/fleetlayer/node.yaml").contains("ai-auth"));
     wait_until("the hub here again", 30, || {
-        f.a.status()
-            .is_some_and(|s| s["plugins"].as_array().unwrap().iter().any(|p| p["name"] == "claude-auth-manager"))
+        f.a.status().is_some_and(|s| s["plugins"].as_array().unwrap().iter().any(|p| p["name"] == "ai-auth"))
     });
 
     // Interrupted again, then finished.
@@ -656,8 +655,8 @@ fn an_interrupted_move_can_be_finished_or_undone() {
     let out = f.a.ok(&["move", "hub", &f.dest(), "--resume"]);
     assert!(out.contains("It's healthy there."), "{out}");
     assert_eq!(http_get(new, "localhost", "/healthz").map(|r| r.0), Some(200));
-    assert!(!f.a.path(".local/state/fleetlayer/moves/plugin-claude-auth-manager.json").exists());
-    assert!(!f.a.path(".local/state/fleetlayer/claude-hub-login").exists());
+    assert!(!f.a.path(".local/state/fleetlayer/moves/plugin-ai-auth.json").exists());
+    assert!(!f.a.path(".local/state/fleetlayer/ai-auth-hub-login").exists());
 }
 
 #[test]

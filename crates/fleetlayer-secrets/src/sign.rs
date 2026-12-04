@@ -1,5 +1,5 @@
 //! A bundle's own signature, so a target can trust its source by a key that moves with it rather than by the node it
-//! runs on. A source keeps an Ed25519 key in its own state (the Claude hub's folder, which `fleetlayer move` carries),
+//! runs on. A source keeps an Ed25519 key in its own state (the AI auth hub's folder, which `fleetlayer move` carries),
 //! adds an item [`SIGNATURE_ITEM`] to each bundle it publishes, and a target pins that key ([`crate::pin`]): the hub
 //! can move to another machine, under another node name, and its targets keep taking its bundles with nothing to
 //! change. Any other node publishing a bundle of the same name can't sign it with that key, and is refused.

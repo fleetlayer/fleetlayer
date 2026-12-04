@@ -7,7 +7,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "plugins/claude-auth-manager/**"
+      - "plugins/ai-auth/**"
       - "plugins/cookies/**"
       - "plugins/matrix/**"
       - "crates/fleetlayer-protocol/**"
@@ -21,7 +21,7 @@ on:
       - ".github/workflows/macos.yml"
   pull_request:
     paths:
-      - "plugins/claude-auth-manager/**"
+      - "plugins/ai-auth/**"
       - "plugins/cookies/**"
       - "plugins/matrix/**"
       - "crates/fleetlayer-protocol/**"
@@ -42,7 +42,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # claude-auth-manager writes setup tokens into the macOS login keychain through /usr/bin/security, and
+  # ai-auth writes setup tokens into the macOS login keychain through /usr/bin/security, and
   # fleetlayer-cookies reads a browser's key from it. This runs their tests on macOS, and the real-keychain tests against
   # a throwaway keychain made the default (never a real login keychain).
   macos-keychain:
@@ -61,8 +61,8 @@ jobs:
           security unlock-keychain -p ci ci.keychain-db
           security list-keychains -d user -s ci.keychain-db
           security default-keychain -d user -s ci.keychain-db
-      - run: cargo test --locked -p fleetlayer-claude-auth-manager
-      - run: cargo test --locked -p fleetlayer-claude-auth-manager -- --ignored real_keychain
+      - run: cargo test --locked -p fleetlayer-ai-auth
+      - run: cargo test --locked -p fleetlayer-ai-auth -- --ignored real_keychain
       - run: cargo test --locked -p fleetlayer-cookies
       # A Keychain prompt would wait forever on a runner: fail in minutes instead
       - run: cargo test --locked -p fleetlayer-cookies -- --ignored real_keychain

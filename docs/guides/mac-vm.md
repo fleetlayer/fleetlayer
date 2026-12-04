@@ -166,7 +166,7 @@ limactl shell agents -- sudo install -m 600 -o agent -g agent /dev/stdin /home/a
 
 Then follow step 4 of [A server VM for your agents](agents-vm.md#4-herdr-and-claude-code) as `agent`: herdr installed
 system-wide by the admin user (the arm64 Linux build, the same version as the Mac's), its server as a user service, and
-Claude Code signed in on this machine or with setup tokens ([Many Claude accounts](claude-accounts.md)). On the Mac:
+Claude Code signed in on this machine or with setup tokens ([AI accounts](ai-accounts.md)). On the Mac:
 
 ```sh
 herdr machine add agent@lima-agents --label vm

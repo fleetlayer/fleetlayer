@@ -1,6 +1,6 @@
 # One sign-in for your self-hosted services
 
-A fleet grows web services: pages, the Claude sign-in hub, a Grafana, a Gitea, an admin tool an agent built last week.
+A fleet grows web services: pages, the AI auth hub, a Grafana, a Gitea, an admin tool an agent built last week.
 Each one comes with its own accounts and passwords, or none at all behind a VPN. Then adding a person means making
 an account in every one, and taking someone's access away means remembering every one.
 
@@ -292,5 +292,5 @@ And if it takes back-channel logouts itself rather than through a library, it ch
 - **Passkeys stopped working after a move:** the new address is outside the domain the passkeys were made for. Move
   back under it, or have people make new ones.
 
-Related: [Pages instead of artifacts](pages.md), [Many Claude accounts](claude-accounts.md),
+Related: [Pages instead of artifacts](pages.md), [AI accounts](ai-accounts.md),
 [Access control](../access-control.md).

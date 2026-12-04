@@ -134,7 +134,7 @@ async fn answer<D: Deps>(
         return json_response(
             409,
             &json!({
-                "error": "Fleetlayer's claude-auth-manager serves this API, and keeps it running: it doesn't stop on request."
+                "error": "Fleetlayer's ai-auth serves this API, and keeps it running: it doesn't stop on request."
             }),
         );
     }

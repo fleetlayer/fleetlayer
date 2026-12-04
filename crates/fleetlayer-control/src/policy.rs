@@ -36,7 +36,7 @@ pub const PRIVATE_CHANNELS: &[&str] = &[PEOPLE_CHANNEL, SECURITY_CHANNEL];
 pub const DEFAULT_OWNER_PATHS: &[&str] = &["inbox", "mail", "quietdeck"];
 
 /// What an agent may do, by the built-in default, to what the tenant itself owns (its services' nodes: sign-in, pages,
-/// the Claude hub) when the agent isn't the tenant's own, once the tenant has more than one person: look, open a shared
+/// the AI auth hub) when the agent isn't the tenant's own, once the tenant has more than one person: look, open a shared
 /// tool (`use_tool`), and say something, delivered to a session as outside data ([`Compiled::outside_to_tenant`]).
 /// Each tool call (`call`) and each run of a shared command (`run`) there runs with the tenant's reach, so it takes a
 /// rule; so does starting, attaching to, steering, answering for or closing its sessions (sc-9040 review). A sensitive
@@ -1113,7 +1113,7 @@ impl Compiled {
     /// person's agents never see or touch another's sessions, tools or data unless a rule or a share opens them.
     ///
     /// - An agent on a node owned by a person who isn't a member here: nothing.
-    /// - An agent of the tenant's own node (the services everyone uses: sign-in, pages, the Claude hub, a secrets
+    /// - An agent of the tenant's own node (the services everyone uses: sign-in, pages, the AI auth hub, a secrets
     ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
     ///   agent sessions go on a team's node instead.
     /// - Things nobody owns: always. Its owner's own things: always.
@@ -2430,7 +2430,7 @@ owners:
             assert!(!ok("ci@shared", verb, "api@nmac"), "a team agent never {verb}s a member's session");
         }
         // The tenant's services reach everything; nodes nobody owns, only what nobody owns.
-        assert!(ok("plugin:claude-auth-manager@svc", "sync", "sync:claude-auth-manager/main@nmac"));
+        assert!(ok("plugin:ai-auth@svc", "sync", "sync:ai-auth/main@nmac"));
         assert!(ok("plugin:pages@svc", "read", "page:david/notes"));
         assert!(!ok("api@nmac", "read", "page:david/notes"), "another person's pages, as for people");
         assert!(ok("api@dmac", "read", "page:david/notes"));
@@ -2488,8 +2488,8 @@ owners:
         assert!(runs.decide_in(scope, "api@nmac", "run", "command:deploy@svc", false).unwrap().allowed);
         assert!(runs.decide_in(scope, "api@nmac", "call", "tool:browser@svc", false).unwrap().allowed);
         assert!(!runs.decide_in(scope, "api@dmac", "run", "command:deploy@svc", false).unwrap().allowed);
-        // The tenant's own syncs out to people's nodes (the Claude hub, a secrets source) are its own reach.
-        assert!(ok("plugin:claude-auth-manager@svc", "sync", "sync:claude-auth-manager/main@nmac"));
+        // The tenant's own syncs out to people's nodes (the AI auth hub, a secrets source) are its own reach.
+        assert!(ok("plugin:ai-auth@svc", "sync", "sync:ai-auth/main@nmac"));
         assert!(ok("-@svc", "sync", "sync:secrets/main@dmac"));
         // The tenant's own agents and its services: everything.
         assert!(ok("plugin:pages@svc", "attach", "hub@svc"));

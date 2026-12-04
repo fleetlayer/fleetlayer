@@ -967,7 +967,7 @@ async fn hello_names_the_node_so_the_plugin_leaves_it_alone() {
     let w = World::new();
     let c = started(&w, Some(&three_logins(&w))).await;
     let body = c.handle(req("GET", "/hello", &[], None)).await.body;
-    assert_eq!(body["name"], "fleetlayer-claude-auth-manager");
+    assert_eq!(body["name"], "fleetlayer-ai-auth");
     assert_eq!(body["version"], "0.4.0");
 }
 
@@ -1019,7 +1019,7 @@ async fn serves_the_api_on_its_socket_and_wont_be_shut_down_by_a_client() {
         }
     };
     let (status, hello) = call("GET", "/hello".into(), None).await;
-    assert_eq!((status, hello["name"].as_str()), (200, Some("fleetlayer-claude-auth-manager")));
+    assert_eq!((status, hello["name"].as_str()), (200, Some("fleetlayer-ai-auth")));
     let (status, body) =
         call("POST", "/sessions".into(), Some(json!({ "id": "s1", "slot": SLOT2, "isInteractive": true }))).await;
     assert_eq!((status, body["accountId"].as_str()), (200, Some("2")));
@@ -1036,7 +1036,7 @@ async fn serves_the_api_on_its_socket_and_wont_be_shut_down_by_a_client() {
     serving.await.expect("joined").expect("served");
 }
 
-// ------------------------------------------------------------ borrow mode (claude-auth-manager on a node)
+// ------------------------------------------------------------ borrow mode (ai-auth on a node)
 
 fn shared(id: &str, slot: &str, uuid: &str) -> Account {
     Account {

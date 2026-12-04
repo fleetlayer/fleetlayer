@@ -27,7 +27,7 @@ impl Kind {
             "control" | "control-plane" => Kind::Control,
             "node" => Kind::Node,
             "gateway" => Kind::Gateway,
-            "hub" | "claude-hub" | "claude-accounts-hub" => Kind::Plugin("claude-auth-manager".into()),
+            "hub" | "ai-auth-hub" => Kind::Plugin("ai-auth".into()),
             "apps" => Kind::Plugin("pages".into()),
             "sign-in" | "signin" => Kind::Plugin("signin".into()),
             other => Kind::Plugin(other.strip_prefix("plugin:").unwrap_or(other).to_string()),
@@ -59,9 +59,7 @@ impl Kind {
             Kind::Control => "the control plane".into(),
             Kind::Node => "the node".into(),
             Kind::Gateway => "the gateway".into(),
-            Kind::Plugin(n) if n == "claude-auth-manager" => {
-                "the Claude accounts hub (plugin claude-auth-manager)".into()
-            }
+            Kind::Plugin(n) if n == "ai-auth" => "the AI auth hub (plugin ai-auth)".into(),
             Kind::Plugin(n) if n == "pages" => "pages, with its apps (plugin pages)".into(),
             Kind::Plugin(n) if n == "signin" => "sign-in (plugin signin)".into(),
             Kind::Plugin(n) => format!("plugin {n}"),
@@ -175,8 +173,8 @@ fn declared(command: &str, config: &Value) -> Declared {
     let mut d = Declared::default();
     let or = |v: &Value, default: &str| v.as_str().unwrap_or(default).to_string();
     match bin {
-        "fleetlayer-claude-auth-manager" if config["role"] == "hub" => {
-            d.dirs.push(or(&config["hub"]["dir"], "~/.local/state/fleetlayer/claude-hub"));
+        "fleetlayer-ai-auth" if config["role"] == "hub" => {
+            d.dirs.push(or(&config["hub"]["dir"], "~/.local/state/fleetlayer/ai-auth-hub"));
             d.files.extend(strs(&config["hub"]["login_file"]));
             d.files.extend(strs(&config["hub"]["signin"]["secret_file"]));
             d.files.extend(strs(&config["tokens_file"]));
@@ -289,7 +287,7 @@ fn check_own_folder(here: &Here, p: &Path, what: &str) -> anyhow::Result<()> {
 /// The route a plugin's service had, when the node can't say (it isn't running).
 fn default_route(plugin: &str, config: &Value) -> Option<Route> {
     let name = match plugin {
-        "claude-auth-manager" => config["hub"]["service"].as_str().unwrap_or("claude-hub").to_string(),
+        "ai-auth" => config["hub"]["service"].as_str().unwrap_or("ai-auth-hub").to_string(),
         "pages" | "signin" => plugin.to_string(),
         _ => return None,
     };
@@ -315,7 +313,7 @@ fn loopback_urls(v: &Value, key: &str, out: &mut Vec<(String, String)>) {
 pub fn default_port(plugin: &str) -> Option<u16> {
     match plugin {
         "signin" => Some(7650),
-        "claude-auth-manager" => Some(7660),
+        "ai-auth" => Some(7660),
         "pages" => Some(7670),
         _ => None,
     }
@@ -762,7 +760,7 @@ mod tests {
 
     #[test]
     fn names_people_use_find_the_component() {
-        assert_eq!(Kind::parse("hub"), Kind::Plugin("claude-auth-manager".into()));
+        assert_eq!(Kind::parse("hub"), Kind::Plugin("ai-auth".into()));
         assert_eq!(Kind::parse("apps"), Kind::Plugin("pages".into()));
         assert_eq!(Kind::parse("sign-in"), Kind::Plugin("signin".into()));
         assert_eq!(Kind::parse("control"), Kind::Control);
@@ -789,9 +787,9 @@ mod tests {
         let home = d.path();
         let cfg = home.join(".config/fleetlayer");
         std::fs::create_dir_all(&cfg).unwrap();
-        std::fs::create_dir_all(home.join(".local/state/fleetlayer/claude-hub")).unwrap();
-        std::fs::write(home.join(".local/state/fleetlayer/claude-hub/store.json"), "{}").unwrap();
-        std::fs::write(home.join(".local/state/fleetlayer/claude-hub-login"), "k").unwrap();
+        std::fs::create_dir_all(home.join(".local/state/fleetlayer/ai-auth-hub")).unwrap();
+        std::fs::write(home.join(".local/state/fleetlayer/ai-auth-hub/store.json"), "{}").unwrap();
+        std::fs::write(home.join(".local/state/fleetlayer/ai-auth-hub-login"), "k").unwrap();
         std::fs::create_dir_all(home.join("Fleetlayer/personal/pages")).unwrap();
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("bin/claude"), "#!/bin/sh\n").unwrap();
@@ -800,23 +798,23 @@ mod tests {
         let h = home.display();
         std::fs::write(
             cfg.join("node.yaml"),
-            format!("name: laptop\nplugins:\n  - name: claude-auth-manager\n    command: fleetlayer-claude-auth-manager\n    config:\n      role: hub\n      hub:\n        claude: {h}/bin/claude\n        listen: 127.0.0.1:0\n        login_file: {h}/.local/state/fleetlayer/claude-hub-login\n  - name: pages\n    command: fleetlayer-pages\n    config:\n      listen: 127.0.0.1:0\n      apps_domain: apps.localhost\n      spaces:\n        personal: {{ dir: {h}/Fleetlayer/personal/pages }}\n"),
+            format!("name: laptop\nplugins:\n  - name: ai-auth\n    command: fleetlayer-ai-auth\n    config:\n      role: hub\n      hub:\n        claude: {h}/bin/claude\n        listen: 127.0.0.1:0\n        login_file: {h}/.local/state/fleetlayer/ai-auth-hub-login\n  - name: pages\n    command: fleetlayer-pages\n    config:\n      listen: 127.0.0.1:0\n      apps_domain: apps.localhost\n      spaces:\n        personal: {{ dir: {h}/Fleetlayer/personal/pages }}\n"),
         )
         .unwrap();
         let here = Here {
             home: home.to_path_buf(),
             layout: up::Layout { config: cfg.clone(), state: home.join(".local/state/fleetlayer") },
         };
-        let hub = inspect_plugin(&here, "claude-auth-manager", &[]).unwrap();
+        let hub = inspect_plugin(&here, "ai-auth", &[]).unwrap();
         assert_eq!(
             hub.state,
             vec![
-                home.join(".local/state/fleetlayer/claude-hub"),
-                home.join(".local/state/fleetlayer/claude-hub-login")
+                home.join(".local/state/fleetlayer/ai-auth-hub"),
+                home.join(".local/state/fleetlayer/ai-auth-hub-login")
             ]
         );
         assert!(hub.listens);
-        assert_eq!(hub.route.as_ref().unwrap().name, "claude-hub");
+        assert_eq!(hub.route.as_ref().unwrap().name, "ai-auth-hub");
         let pages = inspect_plugin(&here, "pages", &[]).unwrap();
         assert!(pages.state.is_empty(), "nothing kept yet");
         std::fs::create_dir_all(home.join(".local/state/fleetlayer/pages/history")).unwrap();

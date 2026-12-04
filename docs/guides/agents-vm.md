@@ -133,7 +133,7 @@ it and scroll back.
 **Claude Code.** Install it for the `agents` user, following Claude Code's own instructions. Sign it in on this machine:
 run `claude auth login` in a terminal there, and **You:** open the link, sign in and paste the code back. Never copy
 another machine's sign-in folder: two machines refreshing the same sign-in knock each other out.
-[Many Claude accounts on many machines](claude-accounts.md) explains why, and sets up year-long setup tokens instead.
+[Many AI accounts on many machines](ai-accounts.md) explains why, and sets up year-long setup tokens instead.
 
 Start each session in a project or scratch folder, never the home folder: Claude Code asks whether to trust the
 folder, and never remembers that answer for the home folder, so an unattended session there waits forever.
@@ -216,7 +216,7 @@ address". Then each new session doesn't hand you a link that half works.
 - **"Failed to connect to bus"** from `systemctl --user` after `sudo -iu agents`: set
   `XDG_RUNTIME_DIR=/run/user/$(id -u)`.
 - **Sessions keep asking for `/login`.** Two machines share one sign-in. Sign this one in on its own, or
-  use setup tokens ([claude-accounts](claude-accounts.md)).
+  use setup tokens ([claude-accounts](ai-accounts.md)).
 - **A session sits at "Do you trust this folder?"** It was started in the home folder or a folder never trusted. Start
   it in a project folder.
 - **Vite answers 403 "Blocked request"**, or **`crypto.randomUUID` is not a function**: see

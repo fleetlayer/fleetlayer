@@ -70,7 +70,7 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   `fleetlayer-control person email <person id> <address>` (IDs from `fleetlayer-control person list`). That address
   is trusted as verified, so set it only when your person tells you it's theirs.
 - **Fleetlayer's own services:** each one's doc names its paths. For pages, see `docs/plugins/pages.md` ("Sign-in");
-  its apps sign in through pages. For the Claude hub, see `docs/plugins/claude-auth-manager.md`. Keep a service's
+  its apps sign in through pages. For the AI auth hub, see `docs/plugins/ai-auth.md`. Keep a service's
   login key until the person has signed in with their passkey, then remove it.
 - **It can't** (a dashboard with no login, a static site): put it behind forward-auth. That needs `forward_auth`
   in the sign-in settings and the proxy's forward-auth pointed at `/forward-auth`. "Services that can't sign people

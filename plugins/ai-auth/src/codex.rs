@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-pub const BUNDLE: &str = "claude-auth-manager/codex";
+pub const BUNDLE: &str = "ai-auth/codex";
 /// The bundle's one item.
 pub const ITEM: &str = "codex.json";
 /// Per node: whether it opted in, which account it uses and how Codex reports its sign-in. Never a secret.
@@ -214,7 +214,7 @@ pub fn problems(
 
 // ------------------------------------------------------------------ the node half
 
-/// A node's Codex settings, from its claude-auth-manager config.
+/// A node's Codex settings, from its ai-auth config.
 #[derive(Debug, Clone)]
 pub struct NodeCfg {
     /// `codex: true`: the hub may sign this machine's Codex in.

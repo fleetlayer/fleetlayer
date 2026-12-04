@@ -54,7 +54,7 @@ Everything this page says about Paseo comes from its public documentation, linke
 - **You want secrets per role.** 1Password items, setup tokens and cookies are delivered sealed to the roles you grant
   them to, and scrubbed from what leaves a machine ([Credentials](credentials.md)).
 - **You use several Claude accounts.** Setup tokens on every machine, each account's usage visible across the fleet
-  ([Many Claude accounts](guides/claude-accounts.md)).
+  ([AI accounts](guides/ai-accounts.md)).
 - **You want tools shared across machines.** Your signed-in Chrome on your laptop used by an agent on a server, your
   laptop's screenshots and downloads, approved commands that must run on one machine ([Share your
   browser](guides/browser.md), [Shared folders](guides/shared-folders.md), [Run approved commands on another
@@ -101,7 +101,7 @@ To hear when any other session finishes, use `fleetlayer watch`.
 | Isolation | Agents run as the daemon's user; the Docker image runs them as a non-root user ([Security](https://paseo.sh/docs/security)) | A Unix user and node per role you trust differently ([Untrusted text](guides/untrusted-input.md)) |
 | Secrets | Agents use the credentials on their host ([Docs](https://paseo.sh/docs)); Hub keeps Slack and Discord tokens off your daemon ([Hub security](https://paseo.sh/docs/hub/security)) | Sealed to each node's key, granted per role, scrubbed; the control plane holds no credentials ([Credentials](credentials.md)) |
 | Network egress | Not covered in its docs | A host list per role through a proxy, Linux only for now ([Network access per role](egress.md)) |
-| Claude accounts | Your own `claude` login on each host | Several accounts, setup tokens on every machine, usage across the fleet ([Many Claude accounts](guides/claude-accounts.md)) |
+| Claude accounts | Your own `claude` login on each host | Several accounts, setup tokens on every machine, usage across the fleet ([AI accounts](guides/ai-accounts.md)) |
 | Self-hosting | The app runs locally; the relay and Hub can be self-hosted ([Hub self-hosting](https://paseo.sh/docs/hub/self-hosting)) | Every piece self-hosted, and each can move to another machine ([Move a piece](guides/moving.md)) |
 | Licence | Apache 2.0 ([Why Paseo](https://paseo.sh/docs/why)) | Apache 2.0 |
 

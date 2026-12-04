@@ -36,7 +36,7 @@ machine](agent-instructions.md)), this block goes in the shared one: it's true e
 | `fleetlayer` | `skills/fleetlayer/` | Addresses, messages and replies, who's running and what they did (summaries), starting and resuming sessions, shared tools, readings, outside-data lines, what to do when a call is held or refused |
 | `fleetlayer-browser` | `skills/fleetlayer-browser/` | Using your signed-in Chrome from any machine: adding it, its own tab group, what to ask you before doing |
 | `fleetlayer-shared-folders` | `plugins/shared-folders/skill/` | Your screenshots and downloads: the latest screenshot in one call, uploads and deletes where allowed, the refusals only you can fix |
-| `fleetlayer-claude-accounts` | `plugins/claude-auth-manager/skill/` | Setup-token sessions: never `/login`, what's missing and what replaces it, reading usage |
+| `fleetlayer-ai-accounts` | `plugins/ai-auth/skill/` | Setup-token sessions: never `/login`, what's missing and what replaces it, reading usage |
 | `pages` | `plugins/pages/skill/` | Pages for you to look at: reports, screenshots, mock-ups |
 | `apps` | `plugins/pages/apps-skill/` | Small interactive apps behind your sign-in |
 | `fleetlayer-signin` | `plugins/signin/skill/` | Running the sign-in service: putting a service behind it, inviting people and taking their access away, adding Google Workspace or another OpenID Connect provider, rotating keys |

@@ -39,7 +39,7 @@ security: >-
   everyone's passkeys: keep it readable only by its user, and treat any backup of it like a secret.
 docs: plugins/signin
 description: |
-  People sign in once, with a passkey, and use every service that speaks OpenID Connect: the Claude sign-in hub,
+  People sign in once, with a passkey, and use every service that speaks OpenID Connect: the AI auth hub,
   pages, and most self-hosted apps. Who may use which service comes from the same access policy as your agents.
   It covers passkeys, invites, signing in with Google Workspace or any OpenID Connect provider, a provider's groups
   as teams, and signing out everywhere at once. People, invites and teams are managed on the dashboard.

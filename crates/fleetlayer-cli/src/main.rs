@@ -55,7 +55,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Start everything on this machine as user services: the control plane (or --join one elsewhere), the node with
-    /// the Claude sign-in hub and pages, and the gateway (http://<name>.localhost:7680 and a status page).
+    /// the AI auth hub and pages, and the gateway (http://<name>.localhost:7680 and a status page).
     Up(up::UpArgs),
     /// Stop what `up` started. Every file stays.
     Down,

@@ -815,7 +815,7 @@ mod tests {
                         {"name": "deck", "address": "https://deck.fleet.example", "source": "listed", "up": false,
                          "error": "connection refused"}]}},
                 {"kind": "node.status", "key": "edge", "node": "edge", "at": "t", "data": {"healthy": true, "plugins": [
-                    {"name": "claude-auth-manager", "enabled": true, "state": "running", "services": ["hub"]}]}},
+                    {"name": "ai-auth", "enabled": true, "state": "running", "services": ["hub"]}]}},
                 {"kind": "signin.clients", "key": "clients", "node": "edge", "at": "t", "data": {
                     "issuer": "https://signin.fleet.example",
                     "clients": [{"name": "pages", "address": "https://pages.fleet.example"},
@@ -835,7 +835,7 @@ mod tests {
         assert!(pages.signs_in && pages.health == Health::Up);
         assert_eq!(get("deck").health, Health::Down("connection refused".into()));
         assert_eq!(get("deck").plugin, None, "listed in gateway.yaml, not a plugin's");
-        assert_eq!((get("hub").plugin.as_deref(), get("hub").address.as_deref()), (Some("claude-auth-manager"), None));
+        assert_eq!((get("hub").plugin.as_deref(), get("hub").address.as_deref()), (Some("ai-auth"), None));
         assert_eq!(get("signin").address.as_deref(), Some("https://signin.fleet.example"));
         assert!(get("grafana").signs_in && get("grafana").node.is_none());
         assert!(get("wiki").link && get("wiki").description.as_deref() == Some("The handbook"));

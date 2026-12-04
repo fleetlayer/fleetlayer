@@ -1,6 +1,6 @@
-# The Claude accounts plugin
+# The ai-auth plugin
 
-`claude-auth-manager` lets every agent you run, on every machine, use your own Claude accounts, and shows each
+`ai-auth` lets every agent you run, on every machine, use your own Claude accounts, and shows each
 account's usage everywhere, while the sign-ins stay on a machine you control. The control plane never holds them; it
 only relays them sealed to each node's key ([protocol section 8](../protocol.md#8-sync-and-sealed-secrets)).
 
@@ -14,7 +14,7 @@ only relays them sealed to each node's key ([protocol section 8](../protocol.md#
   planned; today the hub's node pins each key in `known-keys.json`).
 - **On every node** (`sync_target`), it writes the setup tokens into account slots, serves the coordinator API that
   the account rotator reads, and checks that each token works. The rotator is a separate Claude Code plugin that moves
-  sessions to another account before one runs out ([Claude accounts guide](../guides/claude-accounts.md)).
+  sessions to another account before one runs out ([AI accounts guide](../guides/ai-accounts.md)).
 
 ## Token facts that shape it (tested November 2026)
 
@@ -41,7 +41,7 @@ monthly.
 
 ## The tokens bundle
 
-`claude-auth-manager/tokens`, secret. Items: one per account,
+`ai-auth/tokens`, secret. Items: one per account,
 `{slot, accountUuid, email, expiresAt, token}`, where `expiresAt` is a year after the hub got the token, not after it
 was sent. Applying it makes the node's managed slots match: writes each slot, removes managed slots no longer in it,
 and replaces a sign-in someone made by hand: the hub manages every slot, and a hand sign-in would expire while a
@@ -68,7 +68,7 @@ node leaves that alone.
   sent first (or a control plane that's been taken over) would decide it for good: without `key:`, a signed bundle is
   refused, and the refusal names the key to configure. A hub on the same machine as its node (`role: both`) trusts its
   own key with nothing to configure. Once trusted, the key is remembered in
-  `~/.local/state/fleetlayer/claude-auth-manager/sources.json`, so a node set up before this rule keeps the key it
+  `~/.local/state/fleetlayer/ai-auth/sources.json`, so a node set up before this rule keeps the key it
   pinned. Another key, or an unsigned bundle, is refused and logged. If a node pinned a key that isn't the hub's (set
   up before this rule, or by mistake), the control plane notices from the two readings and says so on the `secrets`
   channel (`secrets.pin_mismatch`, [Events](../events.md#nodes-trusting-the-wrong-bundle-key-secrets)): set that
@@ -87,7 +87,7 @@ node leaves that alone.
   alike. A node refuses versions dated more than ten minutes past its own clock, so the most a stolen key can do is
   hold the hub's bundles back that long. A key a node moved away from is never trusted there again: a `key:` still naming it is
   ignored (the node's log says so), and going back to it means removing the node's
-  `~/.local/state/fleetlayer/claude-auth-manager/sources.json` by hand.
+  `~/.local/state/fleetlayer/ai-auth/sources.json` by hand.
 - **Always signed.** The hub signs every bundle, so a node refuses an unsigned one, with `from:` set or not.
 - Each token is also listed in the node's secrets registry as `claude://account/<slot>`, so the node redacts it from
   everything it sends the control plane ([scrubbing](../credentials.md#scrubbing-what-leaves-a-node)).
@@ -161,26 +161,26 @@ One process: the plugin with `role: hub` and a `hub:` section, under a Unix user
 
 ```yaml
 plugins:
-  - name: claude-auth-manager
-    command: fleetlayer-claude-auth-manager
+  - name: ai-auth
+    command: fleetlayer-ai-auth
     grants: [sync.publish, reading.publish, reading.subscribe]   # subscribe: the machines' Codex readings
     config:
       role: hub
       targets: [laptop, server]                      # the nodes that get the tokens
       hub:
-        dir: ~/.local/state/fleetlayer/claude-hub     # default; made 0700
+        dir: ~/.local/state/fleetlayer/ai-auth-hub     # default; made 0700
         listen: 10.0.0.5:7660                         # behind a private HTTPS proxy, never the internet
-        login_file: /etc/claudehub/login              # at least 32 random characters, 0600; leave out to use only signin
+        login_file: /etc/aiauthhub/login              # at least 32 random characters, 0600; leave out to use only signin
         signin:                                       # optional: "Sign in with Fleetlayer" (docs/plugins/signin.md)
           issuer: https://signin.example
-          secret_file: /etc/claudehub/signin-secret   # the same secret as the hub's client in the sign-in settings
+          secret_file: /etc/aiauthhub/signin-secret   # the same secret as the hub's client in the sign-in settings
           base_url: https://hub.example               # register <it>/_/auth/callback, <it>/_/signed-out, and
                                                       # backchannel_logout_uri <it>/_/auth/backchannel-logout
         trusted_proxies: [10.0.0.2]                   # whose X-Forwarded-For is believed
-        login_hint: "1Password: infra/claude-hub-login" # optional, shown under the login box; never the key
+        login_hint: "1Password: infra/ai-auth-hub-login" # optional, shown under the login box; never the key
         heartbeat:                                    # optional, Gatus external-endpoint style
-          url: https://status.example/api/v1/endpoints/claude-hub/external
-          token_file: /etc/claudehub/heartbeat-token
+          url: https://status.example/api/v1/endpoints/ai-auth-hub/external
+          token_file: /etc/aiauthhub/heartbeat-token
 ```
 
 The settings refuse unknown keys. Besides the ones above:
@@ -197,7 +197,7 @@ The settings refuse unknown keys. Besides the ones above:
 | `codex_account` | `1` | Node: the hub's Codex account this machine uses |
 | `codex_bin` | `codex` on the `PATH`, then the usual install places | Node: the Codex binary |
 | `tokens_file` | `tokens.json` in `hub.dir` | Hub: the tokens bundle it publishes |
-| `hub.service` | `claude-hub` | The name it gives the node's gateway (`claude-hub.localhost`) |
+| `hub.service` | `ai-auth-hub` | The name it gives the node's gateway (`ai-auth-hub.localhost`) |
 | `hub.signin.client` | `hub` | The hub's client ID at the sign-in service |
 
 - **Opening the hub:** with `signin`, the login page offers "Sign in with Fleetlayer". Who may open it is the
@@ -217,7 +217,7 @@ The settings refuse unknown keys. Besides the ones above:
   the code, checking, done; it closes by itself and the account updates in place. "Set up" runs the sign-in and the
   setup token back to back. Cancel stops the flow on the hub (its `claude` is killed). Starting a flow for an account
   stops the one already running for it; a reloaded page offers to continue a flow still running. Its files
-  (`plugins/claude-auth-manager/web/`) are built into the binary: no CDN, no inline script. Every answer carries a
+  (`plugins/ai-auth/web/`) are built into the binary: no CDN, no inline script. Every answer carries a
   strict Content-Security-Policy, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` (so the sign-in page never
   learns the hub's address) and `Cache-Control: no-store`; sign-in links, codes and tokens are never stored in the
   browser.
@@ -251,7 +251,7 @@ The settings refuse unknown keys. Besides the ones above:
 ## Codex sign-ins
 
 The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a
-second signed bundle, `claude-auth-manager/codex`: one per target, holding only the account that machine uses, and
+second signed bundle, `ai-auth/codex`: one per target, holding only the account that machine uses, and
 nothing for a machine that didn't opt in, so no machine holds another's credential. The hub decides which accounts
 each target may have (`codex_accounts:` in its config, by node: `server: [1, 2]`); a target not named there gets no
 Codex sign-in at all, so a machine that's a target only for Claude tokens can't take one by opting in. A machine asking
@@ -278,7 +278,7 @@ every machine is being tested.
   its last four characters, when it expires (warning from 14 days ahead), and the machines signed in with it, from
   their `codex.account` readings; the machines that haven't opted in are listed too. Delete takes it out of the
   bundle, and every machine signed in with it signs out (revoke the key or token itself where you made it).
-- **On each node, only with `codex: true`** in its claude-auth-manager config, so a hub never takes over a machine's
+- **On each node, only with `codex: true`** in its ai-auth config, so a hub never takes over a machine's
   own Codex sign-in unless the machine says so. Without it, a delivered bundle isn't looked at, no source is pinned
   for it, and it's answered as applied (nothing to do), so the hub's node doesn't keep sending it. With it, the bundle
   is taken only when signed by the key the node already trusts for the tokens bundle; it's never pinned on first sight
@@ -312,8 +312,8 @@ every machine is being tested.
 
 ```yaml
 plugins:
-  - name: claude-auth-manager
-    command: fleetlayer-claude-auth-manager
+  - name: ai-auth
+    command: fleetlayer-ai-auth
     config:
       codex: true          # let the hub sign this machine's Codex in
       codex_account: 2     # the hub's Codex account 2 (default 1)

@@ -125,7 +125,7 @@ pub struct Rules<'a> {
     pub key: Option<&'a str>,
     /// A rotation statement the bundle carries, checked already (signed by its old key, and fresh): `(old, new)`.
     pub rotation: Option<(&'a str, &'a str)>,
-    /// Another bundle whose pinned key this one must be signed by (the Claude hub's Codex bundle, by its tokens
+    /// Another bundle whose pinned key this one must be signed by (the AI auth hub's Codex bundle, by its tokens
     /// bundle's): read under the same lock, so a rotation can't slip between.
     pub vouched_by: Option<&'a str>,
 }

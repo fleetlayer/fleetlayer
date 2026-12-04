@@ -220,14 +220,14 @@ which claude              # should print a path, such as ~/.local/bin/claude
 fleetlayer-node install
 ```
 
-The claude-auth-manager plugin looks further by itself: on PATH, then in the installers' usual places
+The ai-auth plugin looks further by itself: on PATH, then in the installers' usual places
 (`~/.local/bin`, `~/.claude/local`, and Homebrew's `/opt/homebrew/bin` and `/usr/local/bin`). You can also name the
 binary in its config:
 
 ```yaml
 plugins:
-  - name: claude-auth-manager
-    command: fleetlayer-claude-auth-manager
+  - name: ai-auth
+    command: fleetlayer-ai-auth
     config:
       claude: ~/.local/bin/claude
 ```

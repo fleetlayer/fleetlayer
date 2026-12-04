@@ -61,7 +61,7 @@ plugins:
 It runs headless Claude Code (`claude -p`) for each summary, so it spends tokens: by default at most one summary per
 session per 30 minutes, only after a session has been idle for a minute, and only when there's enough new activity to
 be worth a call. With the account rotator installed (it moves Claude Code sessions between your accounts, see the
-[Claude accounts guide](../guides/claude-accounts.md)) it uses the account with the soonest weekly reset, and skips
+[AI accounts guide](../guides/ai-accounts.md)) it uses the account with the soonest weekly reset, and skips
 accounts that are 98% through their week or have a full 5-hour window. An account that answers with a usage limit is
 left alone until its 5-hour window resets (an hour when the reading doesn't say). A summary that stops for want of an
 account waits and is tried again by itself: a minute after a usage limit (on another account), or when the soonest

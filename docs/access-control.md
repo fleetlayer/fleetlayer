@@ -162,7 +162,7 @@ provisioners:
   `access` (`node.provisioned`, `node.suspended`, `node.deprovisioned`, `node.join_token`) and audited.
 
 In rules, `machine:<provisioner>/<profile>` matches anything on a machine's node, as the control plane recorded it,
-never by name: give the Claude hub's setup tokens to build machines with `{who: "plugin:claude-accounts@hub", can:
+never by name: give the AI auth hub's setup tokens to build machines with `{who: "plugin:claude-accounts@hub", can:
 sync, to: "machine:machines/build"}`, and a node someone enrolled as `build-7` by hand gets nothing. `machine-owner`
 matches the owners of the machine a call names (`tool:machines/destroy/build-1@machines`): the caller that asked for
 it, other agents of the same person, and the people in the owning team (and their agents). The team owns each
@@ -225,7 +225,7 @@ until a rule allows it or the session is shared:
 |---|---|
 | a person | that person's nodes and things; things their teams own, to `read` and `message`; the tenant's and nobody's |
 | a team | that team's nodes and things; the tenant's and nobody's; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
-| the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the Claude hub, a secrets source) |
+| the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the AI auth hub, a secrets source) |
 | nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's |
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
 
@@ -241,7 +241,7 @@ session on the tenant's node reaches everything, so anything that drives one wou
 `interrupt`, `answer`, `close` and `sync` stay with the tenant's own agents, its services, and a rule that names who
 may (`{who: "owned-by:team:eng", can: run, to: "command:deploy@build"}`). A rule rather than a per-tool or per-command
 setting in the node's config: what a node shares is the node's to say, but who may use it is the policy's, decided and
-audited in one place. The tenant's own nodes reaching out (the Claude hub's and a secrets source's syncs to people's
+audited in one place. The tenant's own nodes reaching out (the AI auth hub's and a secrets source's syncs to people's
 nodes, the pages, sign-in and Slack plugins) are its own reach and unchanged.
 
 **Sensitive tools are left out of the default.** With more than one person who signs in, the default never gives a

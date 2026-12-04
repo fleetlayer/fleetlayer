@@ -375,7 +375,7 @@ async fn check_privileged(app: &App, tenant: &str, agent: &str, signer_node: Opt
     .unwrap_or_default()
     .iter()
     .filter_map(|r| r.try_get::<String, _>(0).ok())
-    .filter(|b| !b.starts_with("claude-auth-manager/"))
+    .filter(|b| !b.starts_with("ai-auth/"))
     .collect();
     if !bundles.is_empty() {
         out.push(format!("secrets are delivered to its node ({})", bundles.join(", ")));

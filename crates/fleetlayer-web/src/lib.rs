@@ -1,4 +1,4 @@
-//! Fleetlayer's browser pages, shared by every web service (the dashboard, sign-in, pages and apps, the Claude hub,
+//! Fleetlayer's browser pages, shared by every web service (the dashboard, sign-in, pages and apps, the AI auth hub,
 //! the gateway, the control plane): nothing a browser can land on is unstyled, and nothing flashes white when the
 //! person's system is dark.
 //!
@@ -159,7 +159,7 @@ pub enum Hop {
 /// signing out (a form's `form-action 'self'` stops a redirect to the sign-in service), and a step back from the
 /// sign-in service. A meta refresh moves on at once; a quiet spinner shows meanwhile, and a button to go on by hand
 /// appears only if the browser is still here a couple of seconds later. No script: it works under any policy that
-/// allows [`STYLE_SRC`]. `service` names where the person is going ("Pages", "the Claude hub"), in the tab title.
+/// allows [`STYLE_SRC`]. `service` names where the person is going ("Pages", "the AI auth hub"), in the tab title.
 pub fn continue_page(url: &str, hop: Hop, service: &str) -> String {
     let (doing, button) = match hop {
         Hop::SignIn => ("Signing you in…", "Continue"),

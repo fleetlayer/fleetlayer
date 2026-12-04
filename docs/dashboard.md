@@ -44,7 +44,7 @@ Teams, Rules).
   per-model weeks stay when a session reports a newer week. **Spend this month** lists each `spend.month` reading
   (below), with its budget and where the month is heading, filtered by purpose (tag); it shows only to
   people allowed to read the node the bills are read on.
-- **Services**: every web service the fleet runs (pages, the Claude hub, sign-in, the dashboard, and everything a
+- **Services**: every web service the fleet runs (pages, the AI auth hub, sign-in, the dashboard, and everything a
   gateway routes, such as a deck or Executor) with its link, the machine and plugin that run it, and whether it answers
   its health check; the services that sign people in with Fleetlayer are marked, and admins add links to services
   Fleetlayer doesn't run (a wiki, a CI server). Each person sees only the services the access policy lets them use

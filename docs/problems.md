@@ -106,7 +106,7 @@ Marked **(planned)** where it isn't built yet.
     already use, so you keep your apps and terminals. Plugins are separate processes in any language,
     speaking the Agent Client Protocol.
 21a. **Starting needs a server, or outgrowing a laptop means starting over.** Start with everything on your Mac and
-    move any one piece (the control plane, sign-in, the Claude hub, pages) to a home server or a VPS when you outgrow
+    move any one piece (the control plane, sign-in, the AI auth hub, pages) to a home server or a VPS when you outgrow
     it, by asking an agent: each piece keeps its state in one place and has a tested move. `fleetlayer up` starts
     everything on a laptop at `<name>.localhost` with a status page, and `fleetlayer move <piece> <machine>` moves
     one with its keys and data, tested for each piece ([Moving a piece](guides/moving.md))

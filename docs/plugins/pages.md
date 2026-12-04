@@ -395,7 +395,7 @@ setup, which uses the login key, has no Share button.
 
 ## Running it
 
-A Fleetlayer plugin with its own role, run like the Claude sign-in hub: by a node on an always-on machine, under a Unix
+A Fleetlayer plugin with its own role, run like the AI auth hub: by a node on an always-on machine, under a Unix
 user of its own, behind a private HTTPS proxy.
 
 ```yaml

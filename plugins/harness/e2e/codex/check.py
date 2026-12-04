@@ -175,7 +175,7 @@ check("the transcript is the rollout, as codex-jsonl", res.get("format") == "cod
 if res.get("path"):
     text = open(res["path"]).read()
     check("which has the person's words", "from the phone" in text and "typed in the terminal" in text)
-# A new sign-in: claude-auth-manager signs Codex in and touches the signal file; the daemon reads a sign-in only when it
+# A new sign-in: ai-auth signs Codex in and touches the signal file; the daemon reads a sign-in only when it
 # starts, so the plugin restarts it once no thread is working (the status says so meanwhile), and the TUI reconnects.
 home = os.environ["HOME"]
 signal = os.path.join(home, ".local/state/fleetlayer/codex-signin-changed")

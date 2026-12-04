@@ -68,7 +68,7 @@ failed. A channel can name a fallback session for events nobody subscribed to.
 ## Secrets stay on your machines
 
 The control plane holds no credentials. When a node enrols it makes a keypair, and its private key never leaves it.
-A plugin that needs to put a secret on other machines (the Claude sign-in hub sending year-long tokens, for example)
+A plugin that needs to put a secret on other machines (the AI auth hub sending year-long tokens, for example)
 encrypts it to each target node's public key. The control plane relays the ciphertext without being able to read it,
 and doesn't store it. The hub gets only numbers back: usage, health and session counts, as readings.
 

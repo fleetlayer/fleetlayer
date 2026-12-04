@@ -1,5 +1,5 @@
 /* Hallmark · component styles for the sign-in service, on top of web/fleetlayer.css (tokens, controls, the sign-in
- * card and the app bar, shared with the Claude hub and the dashboard). Only what sign-in alone shows lives here.
+ * card and the app bar, shared with the AI auth hub and the dashboard). Only what sign-in alone shows lives here.
  * states: default · hover · focus · active · disabled · loading · error · success
  */
 

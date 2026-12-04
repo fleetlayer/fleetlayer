@@ -309,7 +309,7 @@ impl St {
 struct Inner<D: Deps> {
     deps: D,
     info: Info,
-    /// Borrow mode: the slots hold setup tokens the hub sent (`claude-auth-manager`). They can't read usage or profiles
+    /// Borrow mode: the slots hold setup tokens the hub sent (`ai-auth`). They can't read usage or profiles
     /// (403), so nothing is polled, refreshed or signed in here: accounts and readings come from the hub, and from what
     /// sessions report.
     is_borrowed: bool,

@@ -2,7 +2,7 @@
 //! share (`docs/secrets.md`):
 //!
 //! - [`registry`]: each plugin that writes delivered secrets on a node (fleetlayer-1password, fleetlayer-cookies,
-//!   claude-auth-manager) also lists them, value and reference, in one private folder. The node reads it to redact
+//!   ai-auth) also lists them, value and reference, in one private folder. The node reads it to redact
 //!   them from everything that leaves the machine; `fleetlayer secrets run` reads it to fill in `op://` references.
 //! - [`scrub`]: exact-match redaction of those values, and of their encoded forms, as `[REDACTED <reference>]`.
 //! - [`pin`]: which node a plugin takes a secret bundle from, so no other node can send one of the same name.

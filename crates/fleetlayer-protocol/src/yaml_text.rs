@@ -150,7 +150,7 @@ pub fn add_plugin(text: &str, name: &str, item: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const NODE: &str = "# mine\nname: laptop\ncontrol:\n  url: \"ws://127.0.0.1:7600/v1/link\"   \n  token_file: /h/.config/fleetlayer/node-token\ngateway: \"http://127.0.0.1:7680\"\nplugins:\n  # The hub.\n  - name: claude-auth-manager\n    command: fleetlayer-claude-auth-manager\n    config:\n      role: hub\n      hub:\n        listen: 127.0.0.1:0\n\n  # Pages.\n  - name: pages\n    command: fleetlayer-pages\n    config: { listen: 127.0.0.1:0 }\n# harnesses:\n#   claude: {}\n";
+    const NODE: &str = "# mine\nname: laptop\ncontrol:\n  url: \"ws://127.0.0.1:7600/v1/link\"   \n  token_file: /h/.config/fleetlayer/node-token\ngateway: \"http://127.0.0.1:7680\"\nplugins:\n  # The hub.\n  - name: ai-auth\n    command: fleetlayer-ai-auth\n    config:\n      role: hub\n      hub:\n        listen: 127.0.0.1:0\n\n  # Pages.\n  - name: pages\n    command: fleetlayer-pages\n    config: { listen: 127.0.0.1:0 }\n# harnesses:\n#   claude: {}\n";
 
     #[test]
     fn a_value_in_a_section_changes_and_nothing_else() {
@@ -167,8 +167,8 @@ mod tests {
 
     #[test]
     fn a_plugin_block_is_found_moved_and_commented_out() {
-        let hub = plugin_text(NODE, "claude-auth-manager").unwrap();
-        assert!(hub.starts_with("  # The hub.\n  - name: claude-auth-manager\n"));
+        let hub = plugin_text(NODE, "ai-auth").unwrap();
+        assert!(hub.starts_with("  # The hub.\n  - name: ai-auth\n"));
         assert!(hub.ends_with("        listen: 127.0.0.1:0\n"), "{hub:?}");
         let pages = plugin_text(NODE, "pages").unwrap();
         assert_eq!(

@@ -1,4 +1,4 @@
-# Many Claude accounts on many machines
+# Many AI accounts on many machines
 
 You run agents on a laptop, a home server and maybe a VPS, and one Claude subscription stopped being enough, so you
 have two or three. Then the trouble starts. Sessions ask for `/login` in the middle of their work. One account runs
@@ -10,7 +10,7 @@ that holds the sign-ins for your own accounts, a year-long setup token per accou
 each account's usage visible everywhere, so an account rotator moves sessions before an account runs out.
 
 The hub handles Claude accounts, and the author's fleet runs on it. It also sends Codex an OpenAI API key or a Codex
-access token on the machines that opt in ([Codex sign-ins](../plugins/claude-auth-manager.md#codex-sign-ins)); a
+access token on the machines that opt in ([Codex sign-ins](../plugins/ai-auth.md#codex-sign-ins)); a
 ChatGPT sign-in for Codex can't be shared yet.
 
 ## Why sign-ins break when they're shared
@@ -55,7 +55,7 @@ the fleet that has outgrown that.
 
 ## How it fits together
 
-- **The hub** is Fleetlayer's claude-auth-manager plugin with `role: hub`, on an always-on machine under a Unix user of
+- **The hub** is Fleetlayer's ai-auth plugin with `role: hub`, on an always-on machine under a Unix user of
   its own. It holds each account's normal sign-in, which it uses only to read usage and identity, and each account's
   setup token. It serves a small web page where you do every sign-in from your own browser.
 - **Every machine's node** gets the setup tokens in a sealed bundle. The hub's node seals the bundle to each target
@@ -73,8 +73,8 @@ Keep the hub off the laptop. The agents on servers depend on it, and it can't po
 `fleetlayer up` starts a hub on the laptop to begin with (see [Start on your laptop](laptop.md)); move it to a server
 with `fleetlayer move hub` before the server's agents rely on it (step 2).
 
-The steps below use `server` for the always-on machine, `claudehub` for the hub's Unix user (so its node is
-`server-claudehub`, the default name for a second user on a machine), and `laptop` and `server` for the nodes whose
+The steps below use `server` for the always-on machine, `aiauthhub` for the hub's Unix user (so its node is
+`server-aiauthhub`, the default name for a second user on a machine), and `laptop` and `server` for the nodes whose
 agents use the tokens. Ask your agent to do steps 1 to 4 and 6; step 5 is yours.
 
 ## 1. A Unix user for the hub
@@ -82,8 +82,8 @@ agents use the tokens. Ask your agent to do steps 1 to 4 and 6; step 5 is yours.
 On the server, as root:
 
 ```sh
-useradd --create-home --shell /bin/bash claudehub
-loginctl enable-linger claudehub     # its services run without anyone logged in
+useradd --create-home --shell /bin/bash aiauthhub
+loginctl enable-linger aiauthhub     # its services run without anyone logged in
 ```
 
 The hub's folder holds every account's normal sign-in. With its own user, the agent users on the same machine can't
@@ -94,38 +94,38 @@ read it. Whoever is root on the machine still can, so put the hub on a machine y
 Enrol it on the control plane (`--db <path>` if the control plane keeps its database elsewhere):
 
 ```sh
-fleetlayer-control node add server-claudehub
+fleetlayer-control node add server-aiauthhub
 ```
 
-As `claudehub`, install Fleetlayer, save the token it printed to `~/.config/fleetlayer/node-token` (mode 0600), and
+As `aiauthhub`, install Fleetlayer, save the token it printed to `~/.config/fleetlayer/node-token` (mode 0600), and
 start a node with nothing else on it:
 
 ```sh
 fleetlayer up --join wss://control.example/v1/link --token-file ~/.config/fleetlayer/node-token --no-hub --no-pages
 ```
 
-Then, on the laptop, move the hub into that node, with its sign-ins and its login key (`ssh claudehub@server true`
+Then, on the laptop, move the hub into that node, with its sign-ins and its login key (`ssh aiauthhub@server true`
 must work without a prompt; see [Moving a piece to another machine](moving.md)):
 
 ```sh
-fleetlayer move hub claudehub@server --dry-run   # what it would do
-fleetlayer move hub claudehub@server
+fleetlayer move hub aiauthhub@server --dry-run   # what it would do
+fleetlayer move hub aiauthhub@server
 ```
 
 If the hub has already sent tokens to other machines, upgrade the laptop first and let the hub publish once (it does
 when it starts): its nodes then pin the key that moves with the hub, and keep taking its tokens after the move.
 
 It listens on the address SSH reached the server on, port 7660; `--listen` and `--url` change that when the page is
-behind a proxy. The laptop's gateway routes `claude-hub` to its new address.
+behind a proxy. The laptop's gateway routes `ai-auth-hub` to its new address.
 
-No hub on the laptop (you ran `fleetlayer up --no-hub`)? Make a login key for the hub's page as `claudehub`, and write
+No hub on the laptop (you ran `fleetlayer up --no-hub`)? Make a login key for the hub's page as `aiauthhub`, and write
 the block below yourself:
 
 ```sh
-(umask 077; mkdir -p ~/.config/fleetlayer && head -c 32 /dev/urandom | base64 > ~/.config/fleetlayer/claude-hub-login)
+(umask 077; mkdir -p ~/.config/fleetlayer && head -c 32 /dev/urandom | base64 > ~/.config/fleetlayer/ai-auth-hub-login)
 ```
 
-Either way, `claudehub`'s `~/.config/fleetlayer/node.yaml` ends up like this. Set `targets`, `trusted_proxies` and the
+Either way, `aiauthhub`'s `~/.config/fleetlayer/node.yaml` ends up like this. Set `targets`, `trusted_proxies` and the
 heartbeat in it:
 
 ```yaml
@@ -133,19 +133,19 @@ control:
   url: wss://control.example/v1/link
   token_file: ~/.config/fleetlayer/node-token
 plugins:
-  - name: claude-auth-manager
-    command: fleetlayer-claude-auth-manager
+  - name: ai-auth
+    command: fleetlayer-ai-auth
     grants: [sync.publish, reading.publish, reading.subscribe]   # subscribe: the machines' Codex readings
     config:
       role: hub
       targets: [laptop, server]                    # the nodes that get the tokens
       hub:
         listen: 192.168.1.5:7660                   # behind a private HTTPS proxy, never the internet
-        login_file: ~/.config/fleetlayer/claude-hub-login
+        login_file: ~/.config/fleetlayer/ai-auth-hub-login
         trusted_proxies: [192.168.1.2]             # the proxy's address
         heartbeat:                                 # optional: a Gatus external endpoint
-          url: https://status.example/api/v1/endpoints/claude-hub/external
-          token_file: ~/.config/fleetlayer/claude-hub-heartbeat-token
+          url: https://status.example/api/v1/endpoints/ai-auth-hub/external
+          token_file: ~/.config/fleetlayer/ai-auth-hub-heartbeat-token
 ```
 
 Restart the node after editing it (`fleetlayer-node install`), and check `fleetlayer status`.
@@ -156,10 +156,10 @@ reaches it. Set `trusted_proxies`: the page locks a client address out for 15 mi
 behind a proxy every visitor shares the proxy's address unless the hub believes its `X-Forwarded-For`.
 
 The page can sign people in with Fleetlayer's own sign-in (passkeys, one sign-in for every service)
-instead of the login key: see the `signin` keys under [The hub](../plugins/claude-auth-manager.md#the-hub), and
+instead of the login key: see the `signin` keys under [The hub](../plugins/ai-auth.md#the-hub), and
 [Sign-in](../plugins/signin.md) for the other side.
 
-Its state lives in `~/.local/state/fleetlayer/claude-hub` (0700). Leave that folder out of backups. Losing it costs a
+Its state lives in `~/.local/state/fleetlayer/ai-auth-hub` (0700). Leave that folder out of backups. Losing it costs a
 few minutes of signing in again, and the tokens already on the nodes keep working for up to a year.
 
 ## 3. Monitor it
@@ -174,8 +174,8 @@ On `laptop` and `server` (each agent user's node), add the plugin with its defau
 
 ```yaml
 plugins:
-  - name: claude-auth-manager
-    command: fleetlayer-claude-auth-manager
+  - name: ai-auth
+    command: fleetlayer-ai-auth
     grants: [reading.publish, reading.subscribe]
     config:
       key: ed25519:…   # the hub's key: `fleetlayer secrets keys <the hub's folder>/signing-key` on the hub's machine
@@ -185,7 +185,7 @@ Each node applies only bundles signed by the key its config names. The hub logs 
 tokens bundle"), and `fleetlayer secrets keys` prints it on the hub's machine. A node is never told the key by the
 network: without `key:`, its first bundle is refused, and the refusal says which key to set. The key lives in the hub's
 folder and moves with it, so a node that took tokens from the hub on the laptop keeps taking them after the move,
-with nothing to change. To change the key, see [the plugin's page](../plugins/claude-auth-manager.md) (`--rotate`
+with nothing to change. To change the key, see [the plugin's page](../plugins/ai-auth.md) (`--rotate`
 hands over by itself; `--revoke` needs each node's `key:` changed).
 
 Restart the node. When a bundle arrives, the plugin writes each account's token into its slot, removes slots for
@@ -277,13 +277,13 @@ Four tools solve parts of this, and the right one depends on how many sessions a
 - **[The many-sessions fork](https://github.com/ndbroadbent/claude-account-rotator)** (MIT): the same mod with one
   coordinator process per user that reads every account's sign-in and polls usage for all sessions, built for 40 to
   60 sessions on one machine.
-- **Fleetlayer's claude-auth-manager:** the sign-ins live on one always-on hub, every machine gets year-long setup
+- **Fleetlayer's ai-auth:** the sign-ins live on one always-on hub, every machine gets year-long setup
   tokens sealed to its key, and usage is shared across the fleet. It runs the fork's coordinator on each node and needs
   the fork for switching.
 
 One machine and a few sessions: claude-swap or the original rotator. Many sessions on one machine: the fork. Many
-machines: claude-auth-manager with the fork. The design notes are in
-[claude-auth-manager](../plugins/claude-auth-manager.md).
+machines: ai-auth with the fork. The design notes are in
+[ai-auth](../plugins/ai-auth.md).
 
 ## Limit who can send tokens
 
@@ -300,8 +300,8 @@ default: allow
 deny:
   - who: "*"
     can: [sync]
-    to: ["sync:claude-auth-manager/*@*"]
-    except: ["-@server-claudehub"]
+    to: ["sync:ai-auth/*@*"]
+    except: ["-@server-aiauthhub"]
     why: Only the hub's node sends Claude tokens and Codex sign-ins.
 
 ask:                    # replaces the default, which also asks before each first sync
@@ -315,8 +315,8 @@ Keep `sync` out of your `ask:` rules, or write an `ask:` of your own as above. F
 policy is applied or a policy leaves it out, holds each target's first bundle for your approval, and the approval
 lasts 30 days from the last bundle sent, so it lapses only if the hub stops publishing for a month. While a bundle
 waits, the hub's node reports it (a `sync.status` reading with the command that approves it) and tries again once you
-approve, without a restart. `fleetlayer-control acl explain --from=-@server-claudehub --can sync --to
-sync:claude-auth-manager/tokens@laptop` shows the decision.
+approve, without a restart. `fleetlayer-control acl explain --from=-@server-aiauthhub --can sync --to
+sync:ai-auth/tokens@laptop` shows the decision.
 
 ## When it doesn't work
 
@@ -343,7 +343,7 @@ sync:claude-auth-manager/tokens@laptop` shows the decision.
   prints (`fleetlayer secrets keys <its key file>` on the hub's machine); `secrets.pin_ok` follows when it agrees.
 - **A node refuses the tokens bundle** ("signed by another key" or "it first came from …" in its log): it trusts a
   different hub, one you replaced rather than moved. Only if that's really so, run `fleetlayer secrets unpin
-  claude-auth-manager/tokens` on that machine (with no name, it lists what's pinned), and the next bundle is trusted
+  ai-auth/tokens` on that machine (with no name, it lists what's pinned), and the next bundle is trusted
   from scratch.
 - **CodexBar shows nothing:** run `fleetlayer-claude-accounts --list --json` in a terminal. It prints the reason
   (`NodeUnreachable`, `NoAccounts` when this node may not read the hub's readings, `HubTooOld`).

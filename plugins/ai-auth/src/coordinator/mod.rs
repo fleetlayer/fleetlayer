@@ -44,7 +44,7 @@ use self::model::{Account, Ms, Reading};
 use crate::slots::{Layout, Managed};
 
 /// What GET /hello answers as `name`: the rotator leaves a coordinator of a name it knows alone, whatever its version.
-pub const NAME: &str = "fleetlayer-claude-auth-manager";
+pub const NAME: &str = "fleetlayer-ai-auth";
 /// The coordinator API served: the rotator release whose `docs/coordinator-api.md` it follows.
 pub const API_VERSION: &str = "0.7.1";
 /// Quietdeck's node, which serves the same API.

@@ -14,8 +14,8 @@ tell whether the week will last. Fleetlayer keeps a history of each account's us
   until the next reset, and for the hours when every account is empty (what an account with API extra usage would
   spend).
 
-It's built from the `claude.usage` readings the [Claude accounts hub](guides/claude-accounts.md) and every session
-already publish, and the `claude.tokens` totals each machine's Claude accounts plugin counts from its sessions'
+It's built from the `claude.usage` readings the [AI auth hub](guides/ai-accounts.md) and every session
+already publish, and the `claude.tokens` totals each machine's ai-auth plugin counts from its sessions'
 transcripts, so there's nothing to set up beyond that. Codex's and pi's readings (`codex.usage`, `codex.tokens`,
 `pi.tokens`, from [their harness plugins](harnesses.md)) get the same treatment, each harness as a pool of its own; an
 account with token totals and no limits (an API key) shows its spend alone.
@@ -131,7 +131,7 @@ channel record each ask and switch.
 
 One Claude account can be the **overflow account**: sessions move to it only once every other account is spent, and
 it pays for that with Claude's extra usage, up to the monthly limit you set on claude.ai. Turn extra usage on for the
-account there first, then choose it on the Claude hub's page (its menu, "Use as overflow…"). Only one account is the
+account there first, then choose it on the AI auth hub's page (its menu, "Use as overflow…"). Only one account is the
 overflow account at a time, and only you set it: it spends money.
 
 - **One decision for the fleet.** The hub, which polls every account, releases the overflow account once every other

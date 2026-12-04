@@ -1,7 +1,7 @@
 //! The pages, as HTML: the overview, machines, sessions, events, access (approvals and admin windows), the graph and
 //! readings. Each renders from one `Snapshot`; the page's `<main>` is fetched again every few seconds for the live view.
 //!
-//! The building blocks are the Claude hub's: a page head with a one-line summary, then sections that are each one
+//! The building blocks are the AI auth hub's: a page head with a one-line summary, then sections that are each one
 //! bordered list of rows (an icon tile, the text, and what to do or when on the right).
 
 use std::fmt::Write as _;

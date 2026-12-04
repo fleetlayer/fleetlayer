@@ -44,7 +44,7 @@ the sender's signature. A signing secret lets someone forge a delivery to its ow
 
 Claude setup tokens, browser cookies and 1Password items go the same way:
 
-1. **A source** holds the secret: the Claude hub, the browser on your laptop, a password manager.
+1. **A source** holds the secret: the AI auth hub, the browser on your laptop, a password manager.
 2. **A grant** says which role gets it, never which session (see the principles above).
 3. **Sealed delivery**, as above. Your [access policy](access-control.md) decides which nodes may receive which
    bundles (`sync`).
@@ -75,7 +75,7 @@ plugin keeps one hub on an always-on machine you control. The hub holds each acc
 (`claude setup-token`: it lasts a year and can only run Claude). It sends the setup tokens to every machine as a
 sealed bundle. Each machine writes them into account slots, readable only by its user, and checks that each one
 works. Sessions everywhere use the same accounts without anyone copying a sign-in folder.
-[Many Claude accounts on many machines](guides/claude-accounts.md) covers the setup.
+[Many AI accounts on many machines](guides/ai-accounts.md) covers the setup.
 
 ### Signed-in browser cookies, only where you send them
 
