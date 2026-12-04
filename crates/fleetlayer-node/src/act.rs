@@ -2520,6 +2520,63 @@ fn read_other_startup(screen: &str) -> Option<BlockedPrompt> {
 }
 
 /// Claude Code's folder trust screen (`read_startup`).
+/// The limit line of Claude Code's usage-limit menu (`You've hit your weekly limit · resets Dec 9, 1am (UTC)`), when
+/// the screen shows that menu: the line, and the menu's options (`1. Stop and wait for limit to reset`, `2. Wait here,
+/// then continue automatically at …`). Read off Claude Code 2.1.336:
+///
+/// ```text
+///   ⎿  You've hit your weekly limit · resets Dec 9, 1am (UTC)
+/// ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+///   What do you want to do?
+///
+///   ❯ 1. Stop and wait for limit to reset
+///     2. Wait here, then continue automatically at Dec 9, 1am
+///
+///   Enter to confirm · Esc to cancel
+/// ```
+pub fn limit_menu(screen: &str) -> Option<(String, Vec<PromptOption>)> {
+    let options = parse_menu(screen);
+    if !options.first().is_some_and(|o| o.label.starts_with("Stop and wait for limit to reset")) {
+        return None;
+    }
+    let lines: Vec<&str> = screen.lines().map(|l| l.trim().trim_start_matches('⎿').trim()).collect();
+    let asks = lines.iter().rposition(|l| *l == "What do you want to do?")?;
+    let limit = lines[..asks].iter().rev().find(|l| l.starts_with("You've hit your") && l.contains("limit"))?;
+    Some((limit.to_string(), options))
+}
+
+/// Claude Code's usage-limit menu as a question with its options, answered from anywhere like any other (sc-9372):
+/// the limit and when it resets as its warning. Its id is the same for as long as it shows that limit.
+fn read_limit_menu(screen: &str) -> Option<BlockedPrompt> {
+    let (limit, options) = limit_menu(screen)?;
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("limit", &limit).hash(&mut h);
+        format!("{SCREEN_ID}limit-{:016x}", h.finish())
+    };
+    Some(BlockedPrompt {
+        id,
+        kind: PromptKind::Question,
+        at: jiff::Timestamp::now(),
+        source: "screen".into(),
+        questions: vec![ext::PromptQuestion {
+            header: "Usage limit".into(),
+            question: "What do you want to do?".into(),
+            multi_select: false,
+            options: options.clone(),
+            other: None,
+        }],
+        tool: None,
+        plan: None,
+        options,
+        options_from: Some("screen".into()),
+        asked_by: None,
+        warning: Some(format!("{limit}. The account rotator moves sessions off a full account by itself.")),
+        tool_use_id: None,
+    })
+}
+
 fn read_claude_trust(screen: &str) -> Option<BlockedPrompt> {
     let lines: Vec<&str> = screen.lines().map(str::trim).collect();
     let asks = lines.iter().position(|l| {
@@ -2769,8 +2826,8 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
     let Ok(text) = screen(peer, session.manager_session_id(), false).await else { return };
     // Written only over the prompt this read started from: one cleared or replaced meanwhile isn't brought back.
     let expected = now.map(|p| p.id.clone());
-    // A start-up screen (Claude Code's folder trust) shows as what it is, while it shows.
-    if let Some(p) = read_startup(&text) {
+    // A start-up screen (Claude Code's folder trust), or its usage-limit menu, shows as what it is, while it shows.
+    if let Some(p) = read_startup(&text).or_else(|| read_limit_menu(&text)) {
         w.missed = 0;
         if expected.as_deref() != Some(p.id.as_str()) {
             node.registry.set_startup_prompt(&session.session_id, expected.as_deref(), p).await;
@@ -3003,6 +3060,30 @@ mod tests {
 
     const PERMISSION: &str = " Bash command\n touch /tmp/x\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n Esc to cancel · Tab to amend\n";
     const PLAN: &str = "   1. Create the file.\n   2. Verify it.\n  ───\n   Would you like to proceed?\n   ❯ 1. Yes, and use auto mode\n     2. Yes, manually approve edits\n     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n   ctrl+g to edit in Vim ·\n";
+
+    /// Claude Code 2.1.336's usage-limit menu, as a resumed session showed it (4 December 2026).
+    pub(crate) const LIMIT_MENU: &str = "› Message from a session…\n  ⎿  You've hit your weekly limit · resets Dec 9, 1am (UTC)\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at Dec 9, 1am\n\n  Enter to confirm · Esc to cancel\n";
+
+    #[test]
+    fn the_usage_limit_menu_is_a_question_answered_from_anywhere() {
+        let p = read_limit_menu(LIMIT_MENU).unwrap();
+        assert_eq!(p.kind, PromptKind::Question);
+        assert!(p.id.starts_with(&format!("{SCREEN_ID}limit-")));
+        assert_eq!(
+            labels(&p.options),
+            ["Stop and wait for limit to reset", "Wait here, then continue automatically at Dec 9, 1am"]
+        );
+        assert!(p.warning.as_deref().unwrap().starts_with("You've hit your weekly limit · resets Dec 9, 1am (UTC)."));
+        assert_eq!(read_limit_menu(LIMIT_MENU).unwrap().id, p.id, "the same id while it shows the same limit");
+        assert!(read_dialog(LIMIT_MENU).is_none(), "not a permission dialog");
+        let menu = parse_menu(LIMIT_MENU);
+        assert!(showing(&p, LIMIT_MENU, &menu));
+        let pick = PromptAnswer { pick: Some(1), ..Default::default() };
+        assert_eq!(keys_for(&p, &menu, &[pick]).unwrap(), vec![digit(1)]);
+        // Another menu, or the limit line alone after the menu went, isn't it.
+        assert!(read_limit_menu(PERMISSION).is_none());
+        assert!(read_limit_menu("  ⎿  You've hit your weekly limit · resets Dec 9, 1am (UTC)\n❯ \n").is_none());
+    }
 
     fn labels(m: &[PromptOption]) -> Vec<&str> {
         m.iter().map(|o| o.label.as_str()).collect()

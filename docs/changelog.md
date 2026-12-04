@@ -43,6 +43,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Claude Code's usage-limit menu is a prompt** (sc-9372). "You've hit your weekly limit", with its choice of stopping or
+  waiting for the reset, shows as a question you can answer from the session's page or `fleetlayer session answer`,
+  with the limit and when it resets. A resumed session that reopens on that menu, stale once the account rotator has
+  moved it or the limit has reset, no longer stops its start with "the agent stopped at a prompt while starting": the
+  start takes the menu down and the session gets its first prompt.
 - **The plane signer knows more about each guest** (sc-9359, part 1). At a guest join it records the door the guest
   came through and the name it asked for (both bound in the join's transcript), and `fleetlayer-plane-signer peers`
   shows them with the join's read-back code: three words both sides work out, so the inviter's admin can ask the

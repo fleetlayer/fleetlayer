@@ -2637,3 +2637,16 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   service where egress is enforced; a private sign-in service needs `ca_file`; the node must restart to read a new key.
 - **Where it lives now:** `plugins/plane-signer/src/promote.rs`, `crates/fleetlayer-control/src/promotions.rs`,
   `docs/connected-fleets.md` (Promoting a guest), `docs/plane-identity.md`.
+
+## A resumed Claude Code session reopens on a stale usage-limit menu (sc-9372)
+
+- **What it is:** when a Claude Code turn hits the account's weekly (or session) limit, it shows a menu: "Stop and wait
+  for limit to reset" or "Wait here, then continue automatically at …". The menu is part of the conversation's last
+  turn, so resuming the session days later, or after moving it to an account with room, opens on the same menu. herdr
+  then reports the start as stopped at a prompt, and nothing takes a message until someone presses a key in the tab.
+- **How it was solved:** the herdr plugin recognises the menu when a start stops there, picks "Stop and wait" (which
+  waits for nothing: it only takes the menu down) and counts the start as made once the agent takes input. The node
+  reads the menu as a question with the limit as its warning, so a session that really is at its limit shows why and
+  can be answered from anywhere. Moving sessions off a full account stays the account rotator's job.
+- **Where it lives now:** `plugins/herdr/src/herdr.rs` (`limit_menu`, `past_limit_menu`),
+  `crates/fleetlayer-node/src/act.rs` (`read_limit_menu`), `docs/harnesses.md`.

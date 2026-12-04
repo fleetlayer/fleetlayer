@@ -34,6 +34,13 @@ question and its sign-in, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
 leaving the tab open for it.
 
+Claude Code's usage-limit menu ("You've hit your weekly limit · resets …", then "Stop and wait for limit to reset" or
+"Wait here, then continue automatically") shows as a question with its two options and the limit as its warning, answered
+from anywhere like any other. A resumed session reopens on the menu its last turn ended at, often stale by then (the
+account rotator moved it to another account, or the limit reset): the start picks "Stop and wait", which only takes the
+menu down, and the session takes its first prompt. If the account is still full, the prompt meets the limit again and
+the menu shows as a question to answer.
+
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
 whether a person's message can be typed in (with several lines, with pictures, and what happens while it works), its
 queue, Stop, its prompts and whether they can be answered, slash commands, subagents, its transcript and the MCP

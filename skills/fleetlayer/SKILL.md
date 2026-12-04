@@ -406,6 +406,11 @@ fleetlayer session answer review@server --prompt <id> --pick 2 --pick 1,3 --pick
 fleetlayer session close review@server
 ```
 
+Claude Code's usage-limit menu ("You've hit your weekly limit · resets …") shows as a question too, header `Usage
+limit`, with the limit in its `warning`. Don't answer it to get the session going again: the account rotator moves
+sessions off a full account by itself (the fleetlayer-ai-accounts skill). A resumed session that reopens on a stale one
+gets past it on its own.
+
 To free a session's context, type a slash command into it as the person would (only `/compact` and `/clear` unless
 its node's `session_commands:` allows more, exactly as listed, with no arguments):
 
