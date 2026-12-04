@@ -2663,3 +2663,15 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **How it was solved:** `--wait` now retries "node … is offline" like the other restart errors. The skill's example
   checks `acquire`'s exit status and that the last line's `phase` is `held`.
 - **Where it lives now:** `crates/fleetlayer-cli/src/lease.rs` (`transient`), `plugins/leases/skill/SKILL.md`.
+
+## Publishing an Android app on Google Play from the command line
+
+- **What it is:** a Play Console first release has a dozen declarations, some easy to miss (financial features sits
+  apart from the rest), and a few traps: the reviewer's sign-in instructions take 500 characters at most, the content
+  rating's Next stays greyed out until you Save, screenshots must be exactly 9:16, several uploaded at once can leave
+  some unattached, and an app that shows what AI agents write answers yes to "online content". Signing is its own
+  question: where the key lives, and keeping it off a shared build server.
+- **How it was solved:** the build server builds an unsigned bundle (`scripts/on-dev kmp release`), and the Mac signs
+  it with an upload key from 1Password (`scripts/android-release`); Play App Signing holds the real key. Release builds
+  report crashes as `emulator` from an emulator, so trying the signed build doesn't look like a user's crash.
+- **Where it lives now:** `docs/guides/phone-app.md` ("Google Play"), `scripts/android-release`.

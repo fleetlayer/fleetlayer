@@ -8,7 +8,7 @@
 # The key and its password: the 1Password items named below ($FLEETLAYER_UPLOAD_KEYSTORE and
 # $FLEETLAYER_UPLOAD_KEY_PASSWORD override them, for anyone else's). Google Play holds the key that signs what people
 # install (Play App Signing); this one only proves an upload is ours, and Play can replace it if it's lost.
-# docs/guides/android-release.md is the whole release.
+# docs/guides/phone-app.md ("Google Play") is the whole release.
 set -euo pipefail
 cd "$(dirname "$0")/../apps/mobile/out"
 keystore_item=${FLEETLAYER_UPLOAD_KEYSTORE:-op://Employee/fleetlayer-android-upload-keystore}

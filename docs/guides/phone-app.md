@@ -294,3 +294,33 @@ publisher (so no demo login and no account deletion), and that the software is o
 
 The project's settings live in `apps/mobile/ios/project.yml` (XcodeGen; the `.xcodeproj` isn't kept in git), with
 `Fleetlayer/Demo.swift` and `Fleetlayer/PrivacyInfo.xcprivacy` beside it.
+
+### Google Play
+
+The Android app (`ai.fleetlayer.app`, the iPhone app's ID) builds on the build server and is signed on the Mac, so no
+signing key reaches the build server:
+
+```sh
+SENTRY_DSN=… scripts/on-dev kmp release   # apps/mobile/out/fleetlayer-release-unsigned.{aab,apk}
+scripts/android-release                   # signs them: fleetlayer-release.aab (upload it) and .apk (try it)
+```
+
+`android-release` reads the upload key and its password from 1Password (`$FLEETLAYER_UPLOAD_KEYSTORE` and
+`$FLEETLAYER_UPLOAD_KEY_PASSWORD` name someone else's items). It's only an upload key: with Play App Signing, Google
+holds the key that signs what people install, and Play can replace a lost upload key. The first bundle uploaded sets
+it. Release builds send crash reports as `production`, or as `emulator` from an emulator, so trying the signed APK
+there doesn't look like a real user's crash; `adb shell am crash ai.fleetlayer.app` tests the handler.
+
+What the Play Console asks, and where it trips you:
+
+- **App access:** the demo fleet is the reviewer's way in. Give it as sign-in details with no account ("tap Look around
+  a demo fleet"). The instructions field takes 500 characters at most.
+- **Data safety:** crash logs and diagnostics, collected, not shared, optional (Settings turns them off), encrypted in
+  transit, for analytics, deleted within 90 days. No account is created; the sign-in is to the person's own server
+  ("other").
+- **Content rating:** the questionnaire's "online content" question is about content made by users or AI; an app that
+  shows what AI agents write answers yes. Press Save before Next, or Next stays greyed out.
+- **Financial features:** a separate declaration that's easy to miss ("My app doesn't provide any financial features").
+- **Screenshots** must be exactly 9:16 (or 16:9), each side 320–3,840 px: pad a phone's taller screenshot rather than
+  crop the content. Upload them one at a time and wait for each: several sent at once can leave some unattached.
+- **AI asset declaration** on the listing: screenshots of the app and a drawn icon aren't AI-generated.
