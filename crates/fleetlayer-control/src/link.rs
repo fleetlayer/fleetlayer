@@ -332,14 +332,9 @@ impl FromNode {
         format!("-@{}", self.node)
     }
 
-    /// The node's tenant's version 2 policy, which names the roles.
+    /// The node's tenant's policy, which names the roles.
     async fn policy(&self) -> Result<Arc<crate::policy::Compiled>, RpcError> {
-        self.app
-            .authz
-            .policy(&self.app.db, &self.tenant)
-            .await
-            .map_err(RpcError::internal)?
-            .ok_or_else(|| RpcError::refused("this tenant has no version 2 access policy, so no roles have windows"))
+        self.app.authz.policy(&self.app.db, &self.tenant).await.map_err(RpcError::internal)
     }
 
     /// A node subscribes only its own sessions.
@@ -1394,9 +1389,10 @@ impl Handler for FromNode {
             l::method::TOOLS => match serde_json::from_value::<l::Tools>(p) {
                 Ok(t) => {
                     let key = (tenant.to_string(), node.to_string());
-                    // Kept for `acl add|apply`, which tell grants of sensitive tools from what nodes last said.
+                    // Kept for `acl apply` and `acl explain`, which tell grants of sensitive tools from what nodes
+                    // last said.
                     if let Err(e) = crate::sensitive::store(&self.app.db, tenant, node, &t.tools).await {
-                        tracing::warn!(%node, "couldn't keep its tool list for acl add and acl apply: {e}");
+                        tracing::warn!(%node, "couldn't keep its tool list for acl apply and acl explain: {e}");
                     }
                     let old = self.app.links.tools.lock().await.insert(key.clone(), t.tools.clone());
                     // A tool that became sensitive: its open streams were decided without that, so they end and are

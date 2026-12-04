@@ -95,10 +95,7 @@ The tenant's access policy decides each request, as [access-control.md](access-c
 target are given in the tables above, and deny wins. `link/send` is decided as `message` on the target session, and a
 session may always answer a session that messaged it in the last 24 hours (the reply window). `link/fleet` shows a
 node its own sessions and those its `-@<node>` may `read`. A tenant with no policy of its own uses the built-in
-default, which is a version 2 policy too. A tenant still on the older version 1 rules (ordered first-match rules on
-`<tab>@<node>` patterns, managed with `fleetlayer-control acl list|add|remove|default|check`) decides `link/send` by
-those rules, and `link/fleet` shows the sessions the node may message. A node may subscribe and unsubscribe only its
-own sessions. Every refusal is also published as an `access.denied` event on the `access` channel (kept in the event
+default. A node may subscribe and unsubscribe only its own sessions. Every refusal is also published as an `access.denied` event on the `access` channel (kept in the event
 log; subscribe a session or set the channel's fallback to hear about them).
 
 ## Routing

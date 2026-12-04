@@ -551,8 +551,8 @@ made it (`admin`, the person's handle, or `signin`).
 deployment, not to a tenant. Every row's `tenant` stays `default` (where a node's sessions, messages and events are
 kept); decisions don't use it. Each request is decided and audited in the tenants that own what it touches:
 every tenant either agent is a member of, or for a service's data, a page or an app, the tenant the service names. An
-agent no tenant admitted is refused (`agent admit` lets it in). A tenant without a version 2 policy keeps the version 1
-rules for its agents, and decides people with the built-in defaults (`default_people: own`).
+agent no tenant admitted is refused (`agent admit` lets it in). A tenant with no policy applied decides with the
+built-in default (agents `default: allow`, people `default_people: own`).
 
 ## The first tenant
 

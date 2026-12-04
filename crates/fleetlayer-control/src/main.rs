@@ -232,7 +232,7 @@ enum Command {
         #[command(subcommand)]
         command: SigninCommand,
     },
-    /// Access control: who may message whom (and which sessions a node sees).
+    /// Access control: the tenant's policy, who may do what (`docs/access-control.md`).
     Acl {
         #[command(subcommand)]
         command: AclCommand,
@@ -574,39 +574,13 @@ enum DeviceCommand {
 
 #[derive(Subcommand)]
 enum AclCommand {
-    /// Every rule, in order, and the default.
-    List,
-    /// Add a rule: `<tab>@<node>` patterns with * as a wildcard; a sender with no session is `-@<node>`.
-    Add {
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        to: String,
-        /// allow or deny
-        action: String,
-        /// Where it goes in the order (lower first). Default: last.
-        #[arg(long)]
-        position: Option<i64>,
-        /// Grant a sensitive tool (a shared browser, writable shared folders) to someone else's agents: refused
-        /// without it, naming the tool and its warning; the rule is kept as confirmed, the only kind that grants it.
-        #[arg(long)]
-        confirm_sensitive: bool,
-    },
-    Remove {
-        id: i64,
-    },
-    /// Make the rules and default match a YAML file exactly (`default:` and `rules:` of `{from, to, action}` in
-    /// order), printing what changed. Running it again changes nothing.
+    /// Apply a version 2 policy file (`docs/access-control.md`) to the tenant (--tenant), printing what changed.
+    /// Running it again changes nothing.
     Apply {
         file: PathBuf,
         /// Print what would change without changing it.
         #[arg(long)]
         check: bool,
-        /// Version 1 rules: apply rules that grant a sensitive tool (a shared browser, writable shared folders) to
-        /// someone else's agents, marking them confirmed; refused without it (or `confirm_sensitive: true` on the
-        /// rule). A version 2 file says `confirm_sensitive: true` on each such rule instead.
-        #[arg(long)]
-        confirm_sensitive: bool,
     },
     /// The decision for one request in a tenant (--tenant), and the rules behind it: membership first, then the
     /// tenant's stored policy, or --policy <file>. People (`person:<handle>`) are decided with their teams and role.
@@ -645,23 +619,14 @@ enum AclCommand {
         #[arg(long)]
         per_session: bool,
     },
-    /// Print the stored version 2 policy.
+    /// Print the policy that decides: the applied one, else the built-in default.
     Show,
-    /// Remove the version 2 policy, so the version 1 rules decide again.
+    /// Remove the applied policy, so the built-in default decides again.
     Unapply,
     /// Recent refusals and what audit rules would have refused.
     Log {
         #[arg(long, default_value_t = 30)]
         limit: i64,
-    },
-    /// What happens when no rule matches: allow or deny.
-    Default {
-        action: String,
-    },
-    /// Whether `from` may message `to` now.
-    Check {
-        from: String,
-        to: String,
     },
 }
 
@@ -1593,9 +1558,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Role { command } => {
             let pt = people::tenant_or_first(&db, cli.tenant.as_deref()).await?.id;
-            let text = authz::effective(&db, &pt).await?.map(|(t, _)| t).ok_or_else(|| {
-                anyhow::anyhow!("this tenant has no version 2 access policy, so no roles have windows")
-            })?;
+            let (text, _) = authz::effective(&db, &pt).await?;
             let p = policy::Compiled::parse(&text)?;
             match command {
                 RoleCommand::List => {
@@ -1938,48 +1901,9 @@ async fn main() -> anyhow::Result<()> {
         Command::Acl { command } => {
             let pt = people::tenant_or_first(&db, cli.tenant.as_deref()).await?.id;
             match command {
-                AclCommand::List => {
-                    for r in acl::rules(&db, &pt).await? {
-                        println!(
-                            "{:>4}  #{:<4} {:<5}  {} -> {}",
-                            r.position,
-                            r.id,
-                            format!("{:?}", r.action).to_lowercase(),
-                            r.from,
-                            r.to
-                        );
-                    }
-                    println!("default: {:?}", acl::default(&db, &pt).await?);
-                    Ok(())
-                }
-                AclCommand::Add { from, to, action, position, confirm_sensitive } => {
-                    let action = acl::Action::parse(&action)?;
-                    let mut confirmed = false;
-                    if action == acl::Action::Allow {
-                        let grants = sensitive::grants_in_rules(&db, &pt, &[(from.clone(), to.clone(), false)]).await?;
-                        sensitive::confirm(&grants, confirm_sensitive)?;
-                        for g in &grants {
-                            people::log(&db, &pt, &cli.actor, "acl.confirm_sensitive", &to, &g.to_string()).await?;
-                        }
-                        confirmed = confirm_sensitive;
-                    }
-                    let id = acl::add(&db, &pt, &from, &to, action, position, confirmed).await?;
-                    println!("Rule #{id} added.");
-                    Ok(())
-                }
-                AclCommand::Remove { id } => {
-                    anyhow::ensure!(acl::remove(&db, &pt, id).await?, "no rule #{id}");
-                    Ok(())
-                }
-                AclCommand::Apply { file, check, confirm_sensitive } if is_v2(&file) => {
-                    // A version 2 file confirms in each rule, so what's stored (and what `serve --policy-file` reads)
-                    // says it.
-                    anyhow::ensure!(
-                        !confirm_sensitive,
-                        "a version 2 policy confirms each rule that gives a sensitive tool to someone else's agents \
-                         with confirm_sensitive: true in the file; {} is for version 1 rules",
-                        sensitive::CONFIRM_FLAG
-                    );
+                AclCommand::Apply { file, check } => {
+                    // Each rule that gives a sensitive tool to someone else's agents says `confirm_sensitive: true`
+                    // in the file, so what's stored (and what `serve --policy-file` reads) says it.
                     let text = std::fs::read_to_string(&file)?;
                     if let Ok(p) = policy::Compiled::parse(&text) {
                         for w in p.warnings() {
@@ -2007,68 +1931,20 @@ async fn main() -> anyhow::Result<()> {
                             let at = file.display().to_string();
                             people::log(&db, &pt, &cli.actor, "acl.confirm_sensitive", &at, &g.to_string()).await?;
                         }
-                        println!("Applied {} (version 2). Version 1 rules no longer decide anything.", file.display());
-                    }
-                    Ok(())
-                }
-                AclCommand::Apply { file, check, confirm_sensitive } => {
-                    let text = std::fs::read_to_string(&file)?;
-                    let f: acl::File =
-                        yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
-                    let allows: Vec<sensitive::V1Rule> = f
-                        .rules
-                        .iter()
-                        .filter(|r| r.action == "allow")
-                        .map(|r| (r.from.clone(), r.to.clone(), r.confirm_sensitive))
-                        .collect();
-                    let grants = sensitive::grants_in_rules(&db, &pt, &allows).await?;
-                    if check {
-                        for g in &grants {
-                            eprintln!("warning: {g}");
-                        }
-                    } else {
-                        sensitive::confirm(&grants, confirm_sensitive)?;
-                    }
-                    let changes = acl::apply(&db, &pt, &f, check).await?;
-                    if !check {
-                        if confirm_sensitive {
-                            // The rules the flag confirmed, one by one, so no other rule is marked.
-                            let mut pairs = vec![];
-                            for (from, to, marked) in &allows {
-                                let one = [(from.clone(), to.clone(), false)];
-                                if !marked && !sensitive::grants_in_rules(&db, &pt, &one).await?.is_empty() {
-                                    pairs.push((from.clone(), to.clone()));
-                                }
-                            }
-                            acl::confirm_sensitive(&db, &pt, &pairs).await?;
-                        }
-                        for g in &grants {
-                            let at = file.display().to_string();
-                            people::log(&db, &pt, &cli.actor, "acl.confirm_sensitive", &at, &g.to_string()).await?;
-                        }
-                    }
-                    if changes.is_empty() {
-                        println!("The access rules already match {}.", file.display());
-                    } else {
-                        for c in &changes {
-                            println!("{c}");
-                        }
-                        println!("{} {} change(s).", if check { "Would make" } else { "Made" }, changes.len());
+                        println!("Applied {} (version 2).", file.display());
                     }
                     Ok(())
                 }
                 AclCommand::Explain { from, can, to, reply, policy } => {
                     let text = match policy {
                         Some(f) => std::fs::read_to_string(f)?,
-                        None => match authz::effective(&db, &pt).await? {
-                            Some((text, builtin)) => {
-                                if builtin {
-                                    println!("(no policy is applied: the built-in default decides)");
-                                }
-                                text
+                        None => {
+                            let (text, builtin) = authz::effective(&db, &pt).await?;
+                            if builtin {
+                                println!("(no policy is applied: the built-in default decides)");
                             }
-                            None => anyhow::bail!("version 1 rules decide here (acl list); pass --policy"),
-                        },
+                            text
+                        }
                     };
                     let p = policy::Compiled::parse(&text)?;
                     // Decided in the chosen tenant, with who belongs to it (membership first, people's teams and roles).
@@ -2194,20 +2070,14 @@ async fn main() -> anyhow::Result<()> {
                 }
                 AclCommand::Unapply => {
                     if authz::remove(&db, &pt).await? {
-                        match authz::effective(&db, &pt).await? {
-                            None => println!("Removed the version 2 policy; version 1 rules decide again."),
-                            Some(_) => println!("Removed the version 2 policy; the built-in default decides now."),
-                        }
+                        println!("Removed the policy; the built-in default decides now.");
                     } else {
-                        println!("No version 2 policy was applied.");
+                        println!("No policy was applied.");
                     }
                     Ok(())
                 }
                 AclCommand::Show => {
-                    match authz::effective(&db, &pt).await? {
-                        Some((text, _)) => print!("{text}"),
-                        None => println!("No version 2 policy is applied; version 1 rules decide (acl list)."),
-                    }
+                    print!("{}", authz::effective(&db, &pt).await?.0);
                     Ok(())
                 }
                 AclCommand::Log { limit } => {
@@ -2225,11 +2095,6 @@ async fn main() -> anyhow::Result<()> {
                             e["summary"].as_str().unwrap_or("")
                         );
                     }
-                    Ok(())
-                }
-                AclCommand::Default { action } => acl::set_default(&db, &pt, acl::Action::parse(&action)?).await,
-                AclCommand::Check { from, to } => {
-                    println!("{}", if acl::allowed(&db, &pt, &from, &to).await? { "allowed" } else { "denied" });
                     Ok(())
                 }
             }
@@ -2579,14 +2444,6 @@ fn read_key(path: Option<&std::path::Path>) -> anyhow::Result<Option<Vec<u8>>> {
     }
 }
 
-/// Whether a policy file is version 2 (`version: 2`).
-fn is_v2(path: &std::path::Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| yaml_serde::from_str::<serde_json::Value>(&t).ok())
-        .is_some_and(|v| v["version"].as_i64() == Some(2))
-}
-
 /// The move proof's file, next to the database (`serve` sets it).
 static PROOF_FILE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
@@ -2794,12 +2651,10 @@ fn reads_only(c: &Command) -> bool {
         c,
         Command::Audit { command: AuditCommand::Verify { .. } | AuditCommand::Tail { .. } }
             | Command::Acl {
-                command: AclCommand::List
-                    | AclCommand::Explain { .. }
+                command: AclCommand::Explain { .. }
                     | AclCommand::Suggest { .. }
                     | AclCommand::Show
                     | AclCommand::Log { .. }
-                    | AclCommand::Check { .. }
                     | AclCommand::Test { .. }
             }
             | Command::Node { command: NodeCommand::List }

@@ -85,10 +85,7 @@ pub async fn apply_text(db: &Db, tenant: &str, text: &str, check: bool) -> anyho
 async fn apply_file(db: &Db, tenant: Option<&str>, path: &Path) -> anyhow::Result<(bool, Vec<String>)> {
     let text = std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading it: {e}"))?;
     let v: serde_json::Value = yaml_serde::from_str(&text).map_err(|e| anyhow::anyhow!("not YAML: {e}"))?;
-    anyhow::ensure!(
-        v["version"].as_i64() == Some(2),
-        "not a version 2 policy (version: 2); apply version 1 rules with acl apply"
-    );
+    anyhow::ensure!(v["version"].as_i64() == Some(2), "not a version 2 policy: it needs version: 2");
     let t = crate::people::tenant_or_first(db, tenant).await?;
     let changed = match apply_text(db, &t.id, &text, false).await? {
         None => false,

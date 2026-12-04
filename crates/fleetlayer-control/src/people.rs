@@ -193,7 +193,7 @@ pub async fn person_add(db: &Db, tenant: &str, handle: &str, name: Option<&str>,
 /// a person is theirs (`page:<handle>/…`, `app:<handle>/…`) unless `owners:` says otherwise, and a new person called
 /// like a shared space would read its name as theirs wherever `owners:` doesn't reach (sc-9040 review).
 async fn ensure_space_free(db: &Db, tenant: &str, handle: &str) -> anyhow::Result<()> {
-    let Some((text, _)) = crate::authz::effective(db, tenant).await? else { return Ok(()) };
+    let (text, _) = crate::authz::effective(db, tenant).await?;
     let Ok(p) = crate::policy::Compiled::parse(&text) else { return Ok(()) };
     if let Some((pattern, owner)) = p.space_claimed(handle) {
         anyhow::bail!(

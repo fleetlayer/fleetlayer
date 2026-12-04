@@ -79,10 +79,7 @@ async fn allowed_proposer(app: &App, tenant: &str, who: &str) -> anyhow::Result<
         return Ok(true);
     }
     // Policy terms (`role:triage`, `team:ops`).
-    Ok(match app.authz.policy(&app.db, tenant).await? {
-        Some(p) => p.matches(&patterns, who),
-        None => false,
-    })
+    Ok(app.authz.policy(&app.db, tenant).await?.matches(&patterns, who))
 }
 
 /// `instructions proposers allow|remove|list`.

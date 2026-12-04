@@ -5,7 +5,8 @@
 //!
 //! - an `ask:` approval for `use_tool` or `call` on it is a strong one (Touch ID, Face ID or a passkey), with the
 //!   warning in its detail, written by Fleetlayer, and holds for that one request unless the rule says a day or less;
-//! - `acl add` and `acl apply` refuse a rule that grants it unless `--confirm-sensitive` is given;
+//! - a policy rule gives it only with `confirm_sensitive: true`; any other rule leaves those requests out, and
+//!   `acl apply` prints a warning for each rule that would give it;
 //! - a policy file the server applies itself (`serve --policy-file`) with such a rule still applies (the operator
 //!   wrote it), with a warning in the log and on `/healthz`.
 //!
@@ -24,9 +25,6 @@ use crate::policy::{Compiled, Scope};
 /// The longest an approval of a sensitive tool for someone else's agent holds: an `ask:` rule asking for longer gets
 /// one request (`once`), the default's 30 days among them.
 pub const MAX_HOLD_MS: i64 = 86_400_000;
-
-/// The flag that lets `acl add` and `acl apply` grant a sensitive tool to someone else's agents.
-pub const CONFIRM_FLAG: &str = "--confirm-sensitive";
 
 /// The tool a `use_tool` or `call` decision names, as (tool, node): `tool:<name>@<node>`, `tool:<name>/<call>@<node>`.
 pub fn tool_of<'a>(verb: &str, target: &'a str) -> Option<(&'a str, &'a str)> {
@@ -199,7 +197,7 @@ pub fn detail(warning: &str, (who, verb, target): (&str, &str, &str), hold_ms: i
     )
 }
 
-/// Remember what a node shares (`link/tools`), for `acl add` and `acl apply`, which run as their own process.
+/// Remember what a node shares (`link/tools`), for `acl apply` and `acl explain`, which run as their own process.
 pub async fn store(db: &Db, tenant: &str, node: &str, tools: &[ToolInfo]) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO node_tools (tenant, node, tools, updated_at) VALUES (?, ?, ?, ?)
@@ -224,9 +222,8 @@ pub struct Known {
     pub warning: String,
 }
 
-/// The sensitive tools the tenant's nodes last reported, with their owners (the policy's `owners:` first, when there's
-/// a policy).
-pub async fn known(db: &Db, fleet: &Fleet, tenant: &Tenant, policy: Option<&Compiled>) -> anyhow::Result<Vec<Known>> {
+/// The sensitive tools the tenant's nodes last reported, with their owners (the policy's `owners:` first).
+pub async fn known(db: &Db, fleet: &Fleet, tenant: &Tenant, policy: &Compiled) -> anyhow::Result<Vec<Known>> {
     let mut out = vec![];
     for r in sqlx::query("SELECT node, tools FROM node_tools WHERE tenant = ? ORDER BY node")
         .bind(&tenant.id)
@@ -236,10 +233,7 @@ pub async fn known(db: &Db, fleet: &Fleet, tenant: &Tenant, policy: Option<&Comp
         let (node, tools): (String, String) = (r.get(0), r.get(1));
         let Ok(tools) = serde_json::from_str::<Vec<ToolInfo>>(&tools) else { continue };
         let at = format!("-@{node}");
-        let owner = match policy {
-            Some(p) => p.owner_of(Some(Scope::new(fleet, tenant)), &at),
-            None => tenant.node_owner(fleet, &at),
-        };
+        let owner = policy.owner_of(Some(Scope::new(fleet, tenant)), &at);
         for t in tools.iter().filter(|t| t.sensitive) {
             out.push(Known {
                 name: t.name.clone(),
@@ -252,7 +246,7 @@ pub async fn known(db: &Db, fleet: &Fleet, tenant: &Tenant, policy: Option<&Comp
     Ok(out)
 }
 
-/// Whether a rule's target term (a version 2 `to:` term, or a version 1 `to` pattern) takes in the tool: its
+/// Whether a rule's target term (a `to:` term) takes in the tool: its
 /// `tool:<name>@<node>`, any of its calls (`tool:<name>/<call>@<node>`), everything (`*`), its owner
 /// (`owned-by:`), or a group holding one of those.
 fn covers_tool(groups: &BTreeMap<String, Vec<String>>, term: &str, k: &Known, depth: u8) -> bool {
@@ -277,7 +271,7 @@ fn covers_tool(groups: &BTreeMap<String, Vec<String>>, term: &str, k: &Known, de
     }
 }
 
-/// A node `term` (a version 2 `who:` term, or a version 1 `from` pattern) takes agents in from whose agents are
+/// A node `term` (a `who:` term) takes agents in from whose agents are
 /// someone else's to the tool: its name, or how they're named (`agents outside the tenant`). None when it takes in only
 /// the tool's owner's agents, or only people and services.
 fn reaches_other(
@@ -382,62 +376,14 @@ pub fn grants_v2(p: &Compiled, scope: Scope, known: &[Known]) -> Vec<Grant> {
     out
 }
 
-/// One version 1 allow rule: `from`, `to`, and whether it's confirmed for sensitive tools.
-pub type V1Rule = (String, String, bool);
-
-/// The same for version 1 rules (`from` → `to`, allow): an allow whose `to` takes in a sensitive tool and whose
-/// `from` takes in someone else's agents.
-pub fn grants_v1(rules: &[V1Rule], scope: Scope, known: &[Known]) -> Vec<Grant> {
-    let none = BTreeMap::new();
-    let owner_of = |n: &str| scope.tenant.node_owner(scope.fleet, n);
-    let mut out = vec![];
-    for (from, to, confirmed) in rules {
-        for k in known {
-            if !covers_tool(&none, to, k, 0) {
-                continue;
-            }
-            if let Some(on) = reaches_other(&none, scope, &owner_of, from, k, 0) {
-                out.push(grant(format!("the rule {from} -> {to}"), *confirmed, "use_tool", &on, k));
-            }
-        }
-    }
-    out
-}
-
-/// What `acl add` and `acl apply` do with version 1 rules that would give a sensitive tool to someone else's agents:
-/// refuse an unconfirmed one without [`CONFIRM_FLAG`], naming each; with it (or confirmed in the file), print each as
-/// a warning and go on.
-pub fn confirm(grants: &[Grant], flag: bool) -> anyhow::Result<()> {
-    let open: Vec<String> = grants.iter().filter(|g| !g.confirmed).map(|g| format!("{} {}", g.rule, g.what)).collect();
-    if !open.is_empty() && !flag {
-        anyhow::bail!(
-            "this gives a sensitive tool to someone else's agents:\n  {}\nIf that's what you mean, run it again with \
-             {CONFIRM_FLAG}, or mark the rule confirm_sensitive: true in the file",
-            open.join("\n  ")
-        );
-    }
-    for g in grants {
-        eprintln!("warning: {} {} (confirmed for sensitive tools)", g.rule, g.what);
-    }
-    Ok(())
-}
-
 /// The grants of sensitive tools in a version 2 policy text, decided in `tenant` with what its nodes last reported:
 /// what `acl apply` and the policy files check. Empty for a text that doesn't parse (that's refused elsewhere).
 pub async fn grants_in_text(db: &Db, tenant: &str, text: &str) -> anyhow::Result<Vec<Grant>> {
     let Ok(p) = Compiled::parse(text) else { return Ok(vec![]) };
     let fleet = Fleet::load(db).await?;
     let Some(t) = fleet.tenant(tenant) else { return Ok(vec![]) };
-    let known = known(db, &fleet, t, Some(&p)).await?;
+    let known = known(db, &fleet, t, &p).await?;
     Ok(grants_v2(&p, Scope::new(&fleet, t), &known))
-}
-
-/// The same for version 1 rules.
-pub async fn grants_in_rules(db: &Db, tenant: &str, rules: &[V1Rule]) -> anyhow::Result<Vec<Grant>> {
-    let fleet = Fleet::load(db).await?;
-    let Some(t) = fleet.tenant(tenant) else { return Ok(vec![]) };
-    let known = known(db, &fleet, t, None).await?;
-    Ok(grants_v1(rules, Scope::new(&fleet, t), &known))
 }
 
 #[cfg(test)]
@@ -650,13 +596,6 @@ mod tests {
         ] {
             assert_eq!(grants(&app, &one(rule)).await, Vec::<String>::new(), "{rule}");
         }
-        let v1 = async |from: &str, to: &str| {
-            grants_in_rules(&app.db, "default", &[(from.to_string(), to.to_string(), false)]).await.unwrap()
-        };
-        assert_eq!(v1("*@dmac", "tool:browser@laptop").await.len(), 1);
-        assert_eq!(v1("*", "*").await.len(), 1);
-        assert!(v1("*@laptop", "tool:browser@laptop").await.is_empty());
-        assert!(v1("*@dmac", "tool:notes@laptop").await.is_empty());
     }
 
     /// A node's own `warning:` replaces Fleetlayer's.
@@ -852,21 +791,6 @@ mod tests {
         assert!(w[0].ends_with("(confirm_sensitive)"), "{w:?}");
     }
 
-    /// Version 1 rules: only an allow kept as confirmed (`acl add --confirm-sensitive`) gives a sensitive tool to
-    /// someone else's agents.
-    #[tokio::test]
-    async fn a_version_1_allow_grants_a_sensitive_tool_only_when_confirmed() {
-        let app = plane().await;
-        crate::acl::set_default(&app.db, "default", crate::acl::Action::Deny).await.unwrap();
-        crate::acl::add(&app.db, "default", "*@dmac", "tool:*@laptop", crate::acl::Action::Allow, None, false)
-            .await
-            .unwrap();
-        ask(&app, "ci@dmac", "tool:notes@laptop").await.unwrap();
-        ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap_err();
-        crate::acl::confirm_sensitive(&app.db, "default", &[("*@dmac".into(), "tool:*@laptop".into())]).await.unwrap();
-        ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap();
-    }
-
     /// `role:` names people's roles (admin, member), never agents, so it reaches no agent; a role of agents by another
     /// name isn't a term a rule can use at all.
     #[tokio::test]
@@ -975,29 +899,30 @@ mod tests {
         ask(&one, "review@laptop", "tool:browser@hub").await.unwrap();
     }
 
-    /// Version 1 rules whose default is allow (a fresh fleet's): a sensitive tool for someone else's agent is decided
-    /// as if the default were deny, and only a confirmed allow gives it; a plane of one person keeps its default
-    /// (sc-9039 review).
+    /// A policy whose default is allow and that asks nothing never gives a sensitive tool to someone else's agent (the
+    /// default's reach stops at its owner's nodes); only a confirmed allow gives it, and a plane of one person keeps
+    /// its default (sc-9039 review).
     #[tokio::test]
-    async fn a_version_1_default_allow_never_gives_a_sensitive_tool_to_someone_elses_agent() {
+    async fn a_default_allow_never_gives_a_sensitive_tool_to_someone_elses_agent() {
         let app = plane().await;
-        crate::acl::set_default(&app.db, "default", crate::acl::Action::Allow).await.unwrap();
+        let open = "version: 2\ndefault: allow\nask: []\n";
+        crate::authz::store(&app.db, "default", open).await.unwrap();
         ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap_err();
-        ask(&app, "ci@dmac", "tool:notes@laptop").await.unwrap();
         ask(&app, "review@laptop", "tool:browser@laptop").await.unwrap();
-        crate::acl::add(&app.db, "default", "*@dmac", "tool:browser@laptop", crate::acl::Action::Allow, None, true)
-            .await
-            .unwrap();
+        let confirmed = format!(
+            "{open}allow:\n  - {{ who: \"*@dmac\", can: use_tool, to: \"tool:browser@laptop\", confirm_sensitive: true }}\n"
+        );
+        crate::authz::store(&app.db, "default", &confirmed).await.unwrap();
         ask(&app, "ci@dmac", "tool:browser@laptop").await.unwrap();
 
         let one = plane_of_one().await;
         app_tools(&one, "hub", vec![ToolInfo { name: "browser".into(), sensitive: true, ..Default::default() }]).await;
-        crate::acl::set_default(&one.db, "default", crate::acl::Action::Allow).await.unwrap();
+        crate::authz::store(&one.db, "default", open).await.unwrap();
         ask(&one, "review@laptop", "tool:browser@hub").await.unwrap();
     }
 
     /// A plane of one person sees no change: an unconfirmed rule still grants a tool no list describes and the tenant
-    /// node's browser, in version 2 and version 1 alike. Another tenant's agent there isn't exempt.
+    /// node's browser. Another tenant's agent there isn't exempt.
     #[tokio::test]
     async fn a_plane_of_one_person_sees_no_change() {
         let one = plane_of_one().await;
@@ -1008,30 +933,23 @@ mod tests {
         ask(&one, "ci@hub", "tool:mystery@laptop").await.unwrap();
         ask(&one, "review@laptop", "tool:browser@hub").await.unwrap();
 
-        let v1 = plane_of_one().await;
-        app_tools(&v1, "hub", vec![ToolInfo { name: "browser".into(), sensitive: true, ..Default::default() }]).await;
-        crate::acl::set_default(&v1.db, "default", crate::acl::Action::Deny).await.unwrap();
-        for (from, to) in [("*@hub", "tool:*@laptop"), ("*@laptop", "tool:browser@hub")] {
-            crate::acl::add(&v1.db, "default", from, to, crate::acl::Action::Allow, None, false).await.unwrap();
-        }
-        ask(&v1, "ci@hub", "tool:mystery@laptop").await.unwrap();
-        ask(&v1, "review@laptop", "tool:browser@hub").await.unwrap();
-
-        // Another tenant's agent on that plane, under a version 1 default of allow: the default doesn't give it the
-        // browser; a confirmed rule does.
-        let acme = people::tenant_add(&v1.db, "acme", "Acme", "admin").await.unwrap().id;
-        crate::db::enrol(&v1.db, &acme, "abox").await.unwrap();
-        people::node_owner(&v1.db, &acme, "abox", Some(&Owner::Tenant(acme.clone())), "admin", &acme).await.unwrap();
+        // Another tenant's agent on that plane, under a default of allow: the default doesn't give it the browser; a
+        // confirmed rule does.
+        let acme = people::tenant_add(&one.db, "acme", "Acme", "admin").await.unwrap().id;
+        crate::db::enrol(&one.db, &acme, "abox").await.unwrap();
+        people::node_owner(&one.db, &acme, "abox", Some(&Owner::Tenant(acme.clone())), "admin", &acme).await.unwrap();
         // Acme asks nothing and allows it: what decides is this plane's.
-        crate::authz::store(&v1.db, &acme, "version: 2\ndefault: allow\nask: []\n").await.unwrap();
-        crate::acl::set_default(&v1.db, "default", crate::acl::Action::Allow).await.unwrap();
-        ask(&v1, "review@laptop", "tool:browser@hub").await.unwrap();
-        let e = ask(&v1, "ci@abox", "tool:browser@hub").await.unwrap_err();
+        crate::authz::store(&one.db, &acme, "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let open = "version: 2\ndefault: allow\nask: []\n";
+        crate::authz::store(&one.db, "default", open).await.unwrap();
+        ask(&one, "review@laptop", "tool:browser@hub").await.unwrap();
+        let e = ask(&one, "ci@abox", "tool:browser@hub").await.unwrap_err();
         assert!(e.contains("may not use_tool"), "refused, not asked: {e}");
-        crate::acl::add(&v1.db, "default", "*@abox", "tool:browser@hub", crate::acl::Action::Allow, None, true)
-            .await
-            .unwrap();
-        ask(&v1, "ci@abox", "tool:browser@hub").await.unwrap();
+        let confirmed = format!(
+            "{open}allow:\n  - {{ who: \"*@abox\", can: use_tool, to: \"tool:browser@hub\", confirm_sensitive: true }}\n"
+        );
+        crate::authz::store(&one.db, "default", &confirmed).await.unwrap();
+        ask(&one, "ci@abox", "tool:browser@hub").await.unwrap();
     }
 
     /// An open role window skips asking, but never a sensitive tool's strong request (sc-9039 review).
@@ -1042,7 +960,7 @@ mod tests {
             "version: 2\ndefault: allow\nallow:\n{LET_IN}roles:\n  ops: {{ who: \"*@dmac\", activation: window }}\n"
         );
         crate::authz::store(&app.db, "default", &text).await.unwrap();
-        let p = app.authz.policy(&app.db, "default").await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, "default").await.unwrap();
         crate::windows::open_now(&app.db, "default", &p, "ops", "1h", "person").await.unwrap();
         ask(&app, "ci@dmac", "tool:notes@laptop").await.unwrap();
         let d = crate::authz::dry(&app, "default", "ci@dmac", "use_tool", "tool:browser@laptop").await;

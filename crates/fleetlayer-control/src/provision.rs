@@ -38,7 +38,7 @@ pub async fn record_call(
     caller: &str,
     targets: &[String],
 ) -> anyhow::Result<Option<String>> {
-    let Some(policy) = app.authz.policy(&app.db, tenant).await? else { return Ok(None) };
+    let policy = app.authz.policy(&app.db, tenant).await?;
     if policy.provisioner(server).is_none_or(|p| p.tool() != tool) {
         return Ok(None);
     }
@@ -66,12 +66,7 @@ async fn provisioner_of(
     tenant: &str,
     node: &str,
 ) -> Result<(std::sync::Arc<Compiled>, Provisioner), RpcError> {
-    let policy = app
-        .authz
-        .policy(&app.db, tenant)
-        .await
-        .map_err(RpcError::internal)?
-        .ok_or_else(|| RpcError::refused("this fleet's policy names no provisioners"))?;
+    let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
     let p = policy.provisioner(node).cloned().ok_or_else(|| {
         RpcError::refused(format!("{node} isn't a provisioner: the policy's provisioners: doesn't name it"))
     })?;
@@ -433,7 +428,7 @@ pub async fn deprovision(app: &App, tenant: &str, node: &str, name: &str) -> Res
 /// Why the operator (or anything but its provisioner) may not enrol or make a join token for `name`: it falls under a
 /// provisioner's names. None when it doesn't.
 pub async fn reserved_refusal(db: &Db, tenant: &str, name: &str) -> anyhow::Result<Option<String>> {
-    let Some((text, _)) = crate::authz::effective(db, tenant).await? else { return Ok(None) };
+    let (text, _) = crate::authz::effective(db, tenant).await?;
     // A policy that doesn't load can't say which names are reserved: refuse rather than hand one out.
     let Ok(policy) = Compiled::parse(&text) else {
         return Ok(Some(format!(

@@ -322,7 +322,7 @@ pub fn rules(v: &Value) -> String {
     let Some(p) = v["policy"].as_object() else {
         let _ = write!(
             o,
-            r#"<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No policy file</h3><p>This fleet still uses the older message rules (<code>fleetlayer-control acl</code>). A policy file says more: “Access control” in the docs.</p></div></div>"#,
+            r#"<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No policy to show</h3><p>The control plane didn't send its access policy. Check that it's reachable and up to date.</p></div></div>"#,
             icon("shield-check")
         );
         return o;
@@ -432,6 +432,6 @@ mod tests {
         assert!(o.contains("may never") && o.contains("message") && o.contains("strangers"), "{o}");
         assert!(o.contains("team:design") && o.contains("service:dashboard"));
         assert!(o.contains(">window<") && o.contains("version: 2"));
-        assert!(rules(&json!({"text": null, "policy": null})).contains("No policy file"));
+        assert!(rules(&json!({"text": null, "policy": null})).contains("No policy to show"));
     }
 }

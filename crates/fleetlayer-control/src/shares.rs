@@ -856,7 +856,7 @@ pub async fn create_session(
 pub async fn only_by_default(app: &App, tenant: &str, who: &str, verb: &str, target: &str) -> Result<bool, RpcError> {
     let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
     let Some(t) = fleet.tenant(tenant) else { return Ok(false) };
-    let Some(p) = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)? else { return Ok(false) };
+    let p = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
     if !crate::windows::closed_roles(&app.db, tenant, &p, who).await.map_err(RpcError::internal)?.is_empty() {
         return Ok(false);
     }
@@ -2182,7 +2182,7 @@ mod tests {
             create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.is_err(),
             "its window is shut"
         );
-        let p = app.authz.policy(&app.db, "default").await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, "default").await.unwrap();
         crate::windows::open_now(&app.db, "default", &p, "ops", "1h", "person:nathan").await.unwrap();
         done(create(&app, "default", "qa@laptop", "david", PAGE, None, None, None).await.unwrap());
         assert!(reads(&app, "person:david", PAGE).await);
@@ -2805,18 +2805,17 @@ mod tests {
         .unwrap()
     }
 
-    /// A chat share never lets a press through, whatever decides the person: in a tenant on version 1 rules (no
-    /// policy: people decided by the built-in rules), and beside a role whose window is closed (her own node's agents,
+    /// A chat share never lets a press through, whatever decides the person: in a tenant with no policy applied (the
+    /// built-in default), and beside a role whose window is closed (her own node's agents,
     /// nothing to do with this session). Answers are audited with the share's ID from the decision itself.
     #[tokio::test]
     async fn presses_never_get_through_a_chat_share() {
         let p = plane().await;
         let app = &p.app;
         let s = done(share_session(&p, "dana", true, false).await.unwrap());
-        // Version 1 rules: no version 2 policy, one version 1 rule.
+        // No policy applied: the built-in default decides.
         crate::authz::remove(&app.db, "default").await.unwrap();
-        crate::acl::set_default(&app.db, "default", crate::acl::Action::Allow).await.unwrap();
-        assert!(app.authz.policy(&app.db, "default").await.unwrap().is_none());
+        assert!(crate::authz::effective(&app.db, "default").await.unwrap().1, "the built-in default decides");
         presses_refused(app).await;
         // A closed window of a role (her own node's agents), about nothing here.
         let windowed = format!("{SESSIONS}roles:\n  oncall: {{ who: \"*@dmac\", activation: window }}\n");

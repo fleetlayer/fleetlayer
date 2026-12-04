@@ -394,7 +394,7 @@ before each agent's first `use_tool`, `sync`, `admin`, `write` or `connect` to a
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
 the person sees the program and the arguments it will run, and an approval holds for exactly those. Reading the person's signed-in browser for cookies (`sync` on `sync:cookies-from-browser/<set>@<target>`, asked by the
 [cookies plugin](plugins/cookies.md) before each read) asks every time (`for: once`); keep that rule in a policy of your
-own even where you turn other asks off. That holds with no policy applied too: a tenant with neither a policy nor version 1 rules is
+own even where you turn other asks off. That holds with no policy applied too: a tenant with no policy is
 decided by the built-in default (`default: allow` and these asks), which `acl show` prints. A fleet of autonomous agents turns it off with `ask: []` (and
 `justify: []`). An `allow` rule doesn't skip an ask: to stop asking for something, list `ask:` without it (`ask: []`
 turns asking off). An `ask` match refuses the request with a request ID and publishes an `access.ask` event on the `access` channel (for
@@ -448,10 +448,8 @@ the others, giving the tool is never banned, but always confirmed with the warni
   ```
 
   `acl apply` and a policy file the server applies itself (`serve --policy-file`) both apply the file, and list each
-  such rule as a warning, confirmed or not (in the log, and under `warnings` on `/healthz`, never as degraded). For
-  version 1 rules, the tenant's default counts as deny for these requests (a plane of one person keeps it), and `acl
-  add … allow` and `acl apply` of a version 1 file refuse such a rule unless you pass `--confirm-sensitive` (or write
-  `confirm_sensitive: true` on it in the file), which keeps the rule as confirmed. Each confirmed grant is recorded in the audit log. Rules are checked against the tools the
+  such rule as a warning, confirmed or not (in the log, and under `warnings` on `/healthz`, never as degraded). Each
+  confirmed grant is recorded in the audit log. Rules are checked against the tools the
   nodes last reported (the control plane keeps each node's list).
 - **An approval** (`ask:` on `use_tool` or `call`) is a strong one: only Touch ID, Face ID or a passkey approves it.
   Its `detail` is Fleetlayer's own words (who asks, the warning, how long it holds); what the agent wrote (its reason or
@@ -907,8 +905,9 @@ who may connect, and the node's own `tools:` list filters by name.
 
 | Command | What it does |
 |---|---|
-| `acl apply <file> [--check] [--confirm-sensitive]` | Make the stored policy match the file; `--check` prints the difference without applying. A version 2 rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `confirm_sensitive: true` in the file; a version 1 rule needs `--confirm-sensitive` (or the same mark) |
-| `acl add --from <who> --to <what> allow [--confirm-sensitive]` | Add one version 1 rule; one that gives a sensitive tool to someone else's agents needs `--confirm-sensitive`, which keeps it as confirmed |
+| `acl apply <file> [--check]` | Make the stored policy match the file; `--check` prints the difference without applying. A rule that gives a [sensitive tool](#sensitive-tools) to someone else's agents needs `confirm_sensitive: true` in the file |
+| `acl show` | The policy that decides: the applied one, or the built-in default |
+| `acl unapply` | Remove the applied policy, so the built-in default decides again |
 | `acl explain --from <who> --can <verb> --to <what>` | The decision in a tenant (`--tenant`), and the rules that made it |
 | `acl test <tests.yaml> --policy <file> [--offline]` | Check expected decisions (`{from, can, to, expect: allow\|deny}`, with `role` and `teams` for a person, and `owner` (`person:<handle>`, `team:<name>` or `tenant`) for the nodes a case names) against a policy file; exits non-zero on a mismatch. Decided in the control plane's tenant (`--tenant`, with its people, teams and nodes' owners) when its database is there (`--db`, or the default one; a `--db` that doesn't exist yet decides offline), with each case's `owner` (of its `from`'s node), `role` and `teams` laid over it. Otherwise, or with `--offline` (CI in a clean checkout), in a tenant made up from each case that gives an `owner`, `role`, `teams` or `startedBy` (every node it names is that `owner`'s), so what an agent reaches is modelled; a case about an agent that gives none of them is decided outside any tenant, as before, so to test reach offline give each case its `owner` |
 | `acl suggest [--days 7]` | The smallest `only` rules that allow what each agent actually did, from the message log |

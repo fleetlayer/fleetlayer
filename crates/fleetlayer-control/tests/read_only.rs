@@ -33,7 +33,6 @@ async fn reading_commands_run_while_another_process_holds_the_write_lock() {
         &["audit", "verify"],
         &["audit", "tail"],
         &["acl", "explain", "--from", "a@laptop", "--can", "message", "--to", "b@laptop"],
-        &["acl", "list"],
         &["acl", "show"],
         &["acl", "log"],
         &["node", "list"],

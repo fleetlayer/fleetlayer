@@ -1603,10 +1603,8 @@ pub async fn get_windows(State(app): State<Arc<App>>, headers: HeaderMap) -> Api
         ApprovalsView::Own { who } => Some(who.as_str()),
         ApprovalsView::All { .. } => None,
     };
-    let roles = match app.authz.policy(&app.db, DEFAULT_TENANT).await.map_err(internal)? {
-        Some(p) => crate::windows::list_for(&app.db, DEFAULT_TENANT, &p, who).await.map_err(internal)?,
-        None => vec![],
-    };
+    let p = app.authz.policy(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
+    let roles = crate::windows::list_for(&app.db, DEFAULT_TENANT, &p, who).await.map_err(internal)?;
     let names: Vec<String> = roles.iter().map(|r| r.role.clone()).collect();
     let mut recent = crate::windows::history(&app.db, DEFAULT_TENANT, 50).await.map_err(internal)?;
     if who.is_some() {
@@ -1888,14 +1886,12 @@ pub async fn delete_link(
 }
 
 /// `GET /v1/policy` (admin token, or a delegate token for one of the tenant's admins): the access policy in force, as
-/// its file says it and parsed. `{text, builtin, policy}`; `text` null when the tenant has none (the older ACL rules).
+/// its file says it and parsed. `{text, builtin, policy}`; `builtin` when no policy is applied.
 pub async fn get_policy(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     people_actor(&app, &headers, "policy").await?;
-    let Some((text, builtin)) = crate::authz::effective(&app.db, DEFAULT_TENANT).await.map_err(internal)? else {
-        return Ok(Json(json!({"text": null, "builtin": false, "policy": null})));
-    };
+    let (text, builtin) = crate::authz::effective(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
     let parsed = app.authz.policy(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
-    let policy = parsed.map(|c| serde_json::to_value(&c.file).unwrap_or_default());
+    let policy = serde_json::to_value(&parsed.file).unwrap_or_default();
     Ok(Json(json!({"text": text, "builtin": builtin, "policy": policy})))
 }
 

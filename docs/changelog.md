@@ -111,6 +111,11 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   - The mail and Slack plugins treat a mention without `routes` as the default route; the leases, cookies and egress
     plugins read access decisions from their fields, never their wording.
   - Hello and `link/moved` messages must carry the node's keys and the move's proof.
+  - Version 1 access rules are gone: every tenant decides with its policy file, or the built-in default when none is
+    applied. `fleetlayer-control acl list|add|remove|default|check` and `acl apply` of a version 1 rules file (with
+    its `--confirm-sensitive` flag) are removed; `acl apply` takes a version 2 policy, and a rule confirms a sensitive
+    tool with `confirm_sensitive: true`. A migration drops the old rules and default (`acl_rules`,
+    `tenant_settings`); a tenant that still had them decides by its applied policy or the built-in default.
 
 - **A group you set in herdr stays put** (sc-9141 fix): the herdr plugin only changes a pane's group when it set that
   group itself or the pane has none, reading the pane's group fresh before each change, so a group set by hand

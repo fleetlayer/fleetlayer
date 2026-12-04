@@ -177,11 +177,11 @@ managers, machines that sleep.
   `~/.claude/settings.json` has `"crossSessionInbound": "accept"`. That setting also accepts unattested messages from
   any process of the same user that can read the session's key file: the guide says so and leaves the choice to the
   user. Where it lives: `plugins/claude-code/src/main.rs`. Written: `docs/guides/unattended-agents.md`.
-- **Access control for a fleet with an agent you trust less.** A new control plane allows every message. Before a node
-  that reads untrusted input joins (an email triage agent), add rules: `fleetlayer-control acl add --from
-  '*@triage-node' --to 'inbox@main' allow`, then `--from '*@triage-node' --to '*' deny`, or set `acl default deny`
-  and list what's allowed. A node sees only the sessions it may message, and subscribes only its own. Where it
-  lives: `crates/fleetlayer-control/src/acl.rs`.
+- **Access control for a fleet with an agent you trust less.** A new control plane allows every message (the built-in
+  default policy). Before a node that reads untrusted input joins (an email triage agent), apply a policy file that
+  limits it: an `only:` rule naming the sessions it may message, or `default: deny` and `allow:` rules for what's
+  allowed (`fleetlayer-control acl apply`, checked with `acl test`). A node sees only the sessions it may read, and
+  subscribes only its own. Where it lives: `crates/fleetlayer-control/src/policy.rs`.
   Written: `docs/guides/untrusted-input.md` (version 2 policy, tested with `acl test`
   against v0.3.7).
 - **A browser MCP server started by launchd can't find Chrome's profile.** macOS doesn't let a launchd-spawned process
@@ -2206,9 +2206,8 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
 - **Lending your signed-in browser to a teammate's agents.** On a plane with several people, a rule that gives your
   browser (or folders agents may write to) to someone else's agents hands them your signed-in sites and files, and a
   fleet that turned approvals off (`ask: []`) would let it happen with nobody looking. Such tools are now sensitive
-  (sc-9039): a rule grants one to someone else's agents only with `confirm_sensitive: true` (version 1 rules: `acl add
-  --confirm-sensitive`), every such rule is a warning in the log and on `/healthz`, and where an `ask:` rule asks, the
-  approval is a strong one, the tool owner's to give, held for one connection (a day at most) and never renewed by use.
+  (sc-9039): a rule grants one to someone else's agents only with `confirm_sensitive: true`, every such rule is a
+  warning in the log and on `/healthz`, and where an `ask:` rule asks, the approval is a strong one, the tool owner's to give, held for one connection (a day at most) and never renewed by use.
   Footguns found on the way: a renewing approval and a once-per-connection hold both outlive what "for 2 hours"
   promises unless the stream itself is closed at expiry; a check that reads only the live tool list fails open after a
   restart. For the team guide: give a teammate's agents your browser only on purpose, and prefer a tool of the

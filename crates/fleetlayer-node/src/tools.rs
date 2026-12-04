@@ -84,7 +84,8 @@ pub struct ToolConfig {
     #[serde(default)]
     pub allow_fleet_pages: bool,
     /// It acts as you (your signed-in sites, your files): granting it to someone else's agents then takes a strong
-    /// approval (Touch ID, Face ID or a passkey, held for one request) or `acl add --confirm-sensitive` (sc-9039).
+    /// approval (Touch ID, Face ID or a passkey, held for one request) or a policy rule with `confirm_sensitive: true`
+    /// (sc-9039).
     /// Default: on for a shared browser (Playwright MCP) and for shared folders that allow upload or delete, off for
     /// everything else. `false` turns it off.
     #[serde(default)]

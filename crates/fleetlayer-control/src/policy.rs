@@ -283,8 +283,8 @@ pub fn default_machine_asks(provisioners: &[Provisioner]) -> Vec<AskRule> {
         .collect()
 }
 
-/// The policy of a tenant with neither a version 2 policy nor version 1 rules: agents allowed, people their own
-/// things, and Fleetlayer's default `ask:` rules, so a new fleet asks before sensitive actions.
+/// The policy of a tenant with no policy applied: agents allowed, people their own things, and Fleetlayer's default
+/// `ask:` rules, so a new fleet asks before sensitive actions.
 pub const BUILTIN: &str = "# Built-in default: no policy is applied.\nversion: 2\ndefault: allow\n";
 
 /// A host an agent may connect to, after `host:`: a lower-case DNS name or an IP address, with an optional `:<port>`

@@ -87,10 +87,9 @@ SQLite in WAL mode needs its `-shm` file writable even to read.
   `curl -f` exits non-zero on the 409, so the CronJob fails and your alerting sees it. Keep the retry on refused
   connections: with a network policy, a new pod's first connections can be refused until the policy controller has
   programmed it (k3s takes a few seconds).
-- `acl apply <file> [--check]`: make the access policy match a YAML file (a version 2 policy, example
-  `deploy/examples/policy.yaml`, or version 1 rules, `deploy/examples/acl.yaml`), printing what changed; running it
-  again changes nothing. For a version 2 policy, prefer `FLEETLAYER_CONTROL_POLICY_FILE` (below).
-  `acl explain|show|list|check` for inspection.
+- `acl apply <file> [--check]`: make the access policy match a policy file (example `deploy/examples/policy.yaml`),
+  printing what changed; running it again changes nothing. Prefer `FLEETLAYER_CONTROL_POLICY_FILE` (below).
+  `acl explain|show|log` for inspection, `acl test` to check a file of expected decisions.
 - `subscribe <channel> <tab>@<node> [--subject s] [--start [--cwd <dir>] [--harness claude|codex]]`, `unsubscribe …`, `fallback <channel> <tab>@<node>|--none`.
 
 ### The access policy

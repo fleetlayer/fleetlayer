@@ -1,9 +1,8 @@
 //! Authorization for every request the control plane handles. Each request is decided in the tenants that own what it
 //! touches (`docs/sso.md`): every tenant either agent is a member of, or for a tenant's own things (services, pages,
-//! apps) that tenant; membership first, then the tenant's policy. A tenant's version 2 policy (`policy.rs`), once
-//! applied, decides everything there; before one is applied, the version 1 rules (`acl.rs`) decide agents' messages,
-//! tools and sync as before, and a built-in policy decides people. Every refusal is published as `access.denied`,
-//! every allowed request an audit rule would refuse as `access.audit`.
+//! apps) that tenant; membership first, then the tenant's policy (`policy.rs`): the one applied there, else the
+//! built-in default. Every refusal is published as `access.denied`, every allowed request an audit rule would refuse
+//! as `access.audit`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -162,31 +161,25 @@ pub async fn remove(db: &Db, tenant: &str) -> anyhow::Result<bool> {
 }
 
 impl Authz {
-    /// A tenant's version 2 policy, reloaded when the stored text changed (`acl apply` from another process). A tenant
-    /// with neither a policy nor version 1 rules gets the built-in default ([`effective`]); None means version 1 rules.
-    pub async fn policy(&self, db: &Db, tenant: &str) -> anyhow::Result<Option<Arc<Compiled>>> {
-        let text = effective(db, tenant).await?.map(|(t, _)| t);
+    /// The policy that decides in a tenant: its stored version 2 policy, else the built-in default ([`effective`]),
+    /// reloaded when the stored text changed (`acl apply` from another process).
+    pub async fn policy(&self, db: &Db, tenant: &str) -> anyhow::Result<Arc<Compiled>> {
+        let (text, builtin_default) = effective(db, tenant).await?;
+        if builtin_default {
+            if self.policy.read().await.contains_key(tenant) {
+                self.policy.write().await.remove(tenant);
+            }
+            return Ok(builtin());
+        }
+        if let Some((t, c)) = self.policy.read().await.get(tenant)
+            && *t == text
         {
-            let cur = self.policy.read().await;
-            match (cur.get(tenant), &text) {
-                (Some((t, c)), Some(new)) if t == new => return Ok(Some(c.clone())),
-                (None, None) => return Ok(None),
-                _ => {}
-            }
+            return Ok(c.clone());
         }
-        let mut cur = self.policy.write().await;
-        match text {
-            Some(t) => {
-                let c = Arc::new(Compiled::parse(&t)?);
-                tracing::info!(tenant, "access policy (version 2) loaded");
-                cur.insert(tenant.to_string(), (t, c.clone()));
-                Ok(Some(c))
-            }
-            None => {
-                cur.remove(tenant);
-                Ok(None)
-            }
-        }
+        let c = Arc::new(Compiled::parse(&text)?);
+        tracing::info!(tenant, "access policy (version 2) loaded");
+        self.policy.write().await.insert(tenant.to_string(), (text, c.clone()));
+        Ok(c)
     }
 
     /// Who belongs where, reloaded when it changed.
@@ -210,16 +203,13 @@ fn builtin() -> Arc<Compiled> {
     P.get_or_init(|| Arc::new(Compiled::parse(crate::policy::BUILTIN).expect("the built-in policy compiles"))).clone()
 }
 
-/// The policy text that decides in a tenant, and whether it's the built-in default: the stored version 2 policy, or the
-/// built-in default when there are no version 1 rules either. None: version 1 rules decide.
-pub async fn effective(db: &Db, tenant: &str) -> anyhow::Result<Option<(String, bool)>> {
-    if let Some(t) = stored(db, tenant).await? {
-        return Ok(Some((t, false)));
-    }
-    if crate::acl::configured(db, tenant).await? {
-        return Ok(None);
-    }
-    Ok(Some((crate::policy::BUILTIN.to_string(), true)))
+/// The policy text that decides in a tenant, and whether it's the built-in default: the stored version 2 policy, else
+/// the built-in default.
+pub async fn effective(db: &Db, tenant: &str) -> anyhow::Result<(String, bool)> {
+    Ok(match stored(db, tenant).await? {
+        Some(t) => (t, false),
+        None => (crate::policy::BUILTIN.to_string(), true),
+    })
 }
 
 /// One tenant's say on a request.
@@ -228,11 +218,11 @@ struct Say {
     slug: String,
     allowed: bool,
     because: String,
-    /// Refused by a rule that holds under every name a session goes by: a `deny` rule, a role window that's off, or
-    /// a version 1 rule. Not an `only` list or no rule allowing it: those are decided under the session's tab name.
+    /// Refused by a rule that holds under every name a session goes by: a `deny` rule or a role window that's off.
+    /// Not an `only` list or no rule allowing it: those are decided under the session's tab name.
     deny_rule: bool,
-    /// The policy that decided, for its `justify:` and `ask:` rules; None for version 1 rules.
-    policy: Option<Arc<Compiled>>,
+    /// The policy that decided, for its `justify:` and `ask:` rules.
+    policy: Arc<Compiled>,
     /// It gives a sensitive tool to someone else's agent (sc-9039): only confirmed rules allow it, and an ask is strong.
     sensitive: Option<crate::sensitive::Hit>,
 }
@@ -350,8 +340,8 @@ fn name_deciders(fleet: &Fleet, home: &str, who: &str, names: &[String]) -> Vec<
 }
 
 /// Refuse, audited, when a rule that holds under every name a session goes by refuses `who` doing `verb` to it under
-/// one of its other names (`names` after the first): a `deny` rule, a role window that's off, a version 1 rule. Allow
-/// rules and only lists are left to the decision under its canonical name.
+/// one of its other names (`names` after the first): a `deny` rule or a role window that's off. Allow rules and only
+/// lists are left to the decision under its canonical name.
 /// Whether a `deny` rule refuses `who` doing `verb` to the session `target` under any of the names it goes by (its
 /// ID, an old tab), as [`check_names`] checks before deciding: recorded like any refusal.
 pub async fn denied_under_any_name(app: &App, home: &str, who: &str, verb: &str, target: &str) -> bool {
@@ -822,8 +812,13 @@ async fn decide_in(
     let mut no_reason: Option<String> = None;
     for s in &says {
         if no_reason.is_none()
-            && let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant))
-            && p.needs_justification_in(Some(Scope { child, ..Scope::from_home(fleet, t, home) }), who, verb, target)
+            && let Some(t) = fleet.tenant(&s.tenant)
+            && s.policy.needs_justification_in(
+                Some(Scope { child, ..Scope::from_home(fleet, t, home) }),
+                who,
+                verb,
+                target,
+            )
         {
             no_reason = match why {
                 None => Some("its access rules need a reason: give one with --why \"…\" (one line)".into()),
@@ -841,18 +836,14 @@ async fn decide_in(
         for s in &says {
             let Some(t) = fleet.tenant(&s.tenant) else { continue };
             let scope = Scope { child, ..Scope::from_home(fleet, t, home) };
-            let asked = s.policy.as_ref().and_then(|p| p.ask_for_in(Some(scope), who, verb, target));
+            let asked = s.policy.ask_for_in(Some(scope), who, verb, target);
             let mut hold = match (asked, forced) {
                 (Some(h), _) => h,
                 (None, true) => crate::policy::ONCE,
                 (None, false) => continue,
             };
             // An open role window skips asking, but never a sensitive tool's strong request (sc-9039).
-            if !forced
-                && s.sensitive.is_none()
-                && let Some(p) = &s.policy
-                && in_window(app, &s.tenant, p, who).await?
-            {
+            if !forced && s.sensitive.is_none() && in_window(app, &s.tenant, &s.policy, who).await? {
                 continue;
             }
             // A sensitive tool for someone else's agent: a strong request with the warning, held at most a day.
@@ -1005,7 +996,7 @@ async fn child_if_used(app: &App, tenants: &[String], home: Option<&str>, who: &
     let Some(home) = home else { return false };
     let mut used = false;
     for t in tenants {
-        if app.authz.policy(&app.db, t).await.ok().flatten().is_some_and(|p| p.uses_children()) {
+        if app.authz.policy(&app.db, t).await.is_ok_and(|p| p.uses_children()) {
             used = true;
             break;
         }
@@ -1018,7 +1009,7 @@ async fn child_of_target(app: &App, deciders: &[&Tenant], home: &str, who: &str,
     let ids: Vec<String> = deciders.iter().map(|t| t.id.clone()).collect();
     let mut used = false;
     for t in &ids {
-        if app.authz.policy(&app.db, t).await.ok().flatten().is_some_and(|p| p.uses_children()) {
+        if app.authz.policy(&app.db, t).await.is_ok_and(|p| p.uses_children()) {
             used = true;
             break;
         }
@@ -1038,87 +1029,52 @@ async fn say_in(
     child: bool,
 ) -> Result<Option<(Say, Vec<String>)>, RpcError> {
     let Some(tenant) = fleet.tenant(id) else { return Ok(None) };
-    let policy = app.authz.policy(&app.db, id).await.map_err(RpcError::internal)?;
+    let p = app.authz.policy(&app.db, id).await.map_err(RpcError::internal)?;
     let scope = Scope { child, ..Scope::from_home(fleet, tenant, home) };
-    let people_or_tenant_thing = who.starts_with("person:") || crate::directory::is_tenant_thing(target);
-    let compiled = match policy {
-        Some(p) => Some(p),
-        None if people_or_tenant_thing => Some(builtin()),
-        None => None,
-    };
     // A sensitive tool given to someone else's agent: only confirmed rules allow it (sc-9039).
-    let owners = compiled.clone().unwrap_or_else(builtin);
-    let sensitive = crate::sensitive::hit(app, &owners, scope, (who, verb, target)).await;
+    let sensitive = crate::sensitive::hit(app, &p, scope, (who, verb, target)).await;
     let scope = Scope { sensitive: sensitive.is_some(), ..scope };
-    if let Some(p) = compiled {
-        if let Some(because) = window_off(app, id, &p, who, target).await? {
-            let say = Say {
-                tenant: id.to_string(),
-                slug: tenant.slug.clone(),
-                allowed: false,
-                because,
-                deny_rule: true,
-                policy: Some(p),
-                sensitive,
-            };
-            return Ok(Some((say, vec![])));
-        }
-        let mut d = p.decide_in(Some(scope), who, verb, target, reply).map_err(RpcError::internal)?;
-        // Left out of the default only for being a sensitive tool: an `ask:` rule that covers it puts it to the
-        // person, always as a strong approval (sc-9039). With `ask: []`, it takes a confirmed rule.
-        if d.left_out && p.ask_for_in(Some(scope), who, verb, target).is_some() {
-            d.allowed = true;
-            d.because = vec!["default, once the person approves this sensitive tool (strong approval)".into()];
-        }
-        // Nothing decides it: a share may open it (a person's read of one page), never past a rule.
-        if d.unmatched
-            && let Some(why) =
-                crate::shares::opens(app, scope, (who, verb, target)).await.map_err(RpcError::internal)?
-        {
-            d.allowed = true;
-            d.because = vec![why];
-        }
-        let mut because = d.because.join(", ");
-        // Inside a window, every decision names it, so the audit log shows what the window was used for.
-        for (role, wid, ends) in crate::windows::open_for(&app.db, id, &p, who).await.map_err(RpcError::internal)? {
-            because.push_str(&format!("; in {role}'s window {wid} (until {})", crate::windows::when(ends)));
-        }
+    if let Some(because) = window_off(app, id, &p, who, target).await? {
         let say = Say {
             tenant: id.to_string(),
             slug: tenant.slug.clone(),
-            allowed: d.allowed,
+            allowed: false,
             because,
-            deny_rule: d.deny_rule,
-            policy: Some(p),
+            deny_rule: true,
+            policy: p,
             sensitive,
         };
-        return Ok(Some((say, d.audit_would_deny)));
+        return Ok(Some((say, vec![])));
     }
-    // Version 1: membership, then rules on messages, tools (tool:…) and sync (sync:…); else allowed.
-    let (ok, because) = match builtin().refused_up_front(scope, who, target) {
-        Some(r) => (false, r),
-        None => {
-            let v1 = matches!(verb, "message" | "use_tool" | "sync");
-            let ok = !v1 || reply || {
-                // A plane of one person (and not another tenant's agent) sees no change from sc-9039.
-                let exempt = Compiled::one_person_exempt(scope, who);
-                crate::acl::allowed_for(&app.db, id, who, target, scope.sensitive && !exempt, exempt)
-                    .await
-                    .map_err(RpcError::internal)?
-            };
-            (ok, "a version 1 rule".to_string())
-        }
-    };
+    let mut d = p.decide_in(Some(scope), who, verb, target, reply).map_err(RpcError::internal)?;
+    // Left out of the default only for being a sensitive tool: an `ask:` rule that covers it puts it to the
+    // person, always as a strong approval (sc-9039). With `ask: []`, it takes a confirmed rule.
+    if d.left_out && p.ask_for_in(Some(scope), who, verb, target).is_some() {
+        d.allowed = true;
+        d.because = vec!["default, once the person approves this sensitive tool (strong approval)".into()];
+    }
+    // Nothing decides it: a share may open it (a person's read of one page), never past a rule.
+    if d.unmatched
+        && let Some(why) = crate::shares::opens(app, scope, (who, verb, target)).await.map_err(RpcError::internal)?
+    {
+        d.allowed = true;
+        d.because = vec![why];
+    }
+    let mut because = d.because.join(", ");
+    // Inside a window, every decision names it, so the audit log shows what the window was used for.
+    for (role, wid, ends) in crate::windows::open_for(&app.db, id, &p, who).await.map_err(RpcError::internal)? {
+        because.push_str(&format!("; in {role}'s window {wid} (until {})", crate::windows::when(ends)));
+    }
     let say = Say {
         tenant: id.to_string(),
         slug: tenant.slug.clone(),
-        allowed: ok,
+        allowed: d.allowed,
         because,
-        deny_rule: !ok,
-        policy: None,
+        deny_rule: d.deny_rule,
+        policy: p,
         sensitive,
     };
-    Ok(Some((say, vec![])))
+    Ok(Some((say, d.audit_would_deny)))
 }
 
 /// When a stream opened now under strong approvals must close: the earliest [`crate::approvals::strong_until`] across
@@ -1184,13 +1140,13 @@ pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> 
         }
     }
     let why = says.iter().any(|s| {
-        let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant)) else { return false };
-        p.needs_justification_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target)
+        let Some(t) = fleet.tenant(&s.tenant) else { return false };
+        s.policy.needs_justification_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target)
     });
     let mut until: Option<i64> = None;
     let mut allowed_strong: Option<Strong> = None;
     for s in &says {
-        let (Some(p), Some(t)) = (&s.policy, fleet.tenant(&s.tenant)) else { continue };
+        let (p, Some(t)) = (&s.policy, fleet.tenant(&s.tenant)) else { continue };
         let Some(asked) = p.ask_for_in(Some(Scope::from_home(&fleet, t, Some(home))), who, verb, target) else {
             continue;
         };
@@ -1268,7 +1224,7 @@ async fn audit(app: &App, tenant: &str, who: &str, verb: &str, target: &str, rul
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
 }
 
-/// The version 2 policies of every tenant `who` is a member of.
+/// The policies of every tenant `who` is a member of.
 async fn policies_of(app: &App, home: &str, who: &str) -> anyhow::Result<Vec<Arc<Compiled>>> {
     let fleet = app.authz.fleet(&app.db).await?;
     let mut out = vec![];
@@ -1278,9 +1234,7 @@ async fn policies_of(app: &App, home: &str, who: &str) -> anyhow::Result<Vec<Arc
         tenants.retain(|t| t.id == home);
     }
     for t in tenants {
-        if let Some(p) = app.authz.policy(&app.db, &t.id).await? {
-            out.push(p);
-        }
+        out.push(app.authz.policy(&app.db, &t.id).await?);
     }
     Ok(out)
 }
@@ -1464,11 +1418,7 @@ pub async fn start_failed(app: &App, record: Option<i64>) {
 pub async fn outside_to_tenant(app: &App, home: &str, who: &str, target: &str) -> bool {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return true };
     for t in fleet.deciders_from(Some(home), who, target) {
-        let p = match app.authz.policy(&app.db, &t.id).await {
-            Ok(Some(p)) => p,
-            Ok(None) => builtin(),
-            Err(_) => return true,
-        };
+        let Ok(p) = app.authz.policy(&app.db, &t.id).await else { return true };
         if p.outside_to_tenant(Some(Scope::from_home(&fleet, t, Some(home))), who, target) {
             return true;
         }
@@ -1567,8 +1517,7 @@ pub fn act_unrate(app: &App, caller: &str, target: &str) {
     }
 }
 
-/// Whether `who` sees session `target` in the fleet's list: version 2 tenants' `read` rules, and in a tenant without
-/// one, the sessions it may message (version 1).
+/// Whether `who` sees session `target` in the fleet's list: every deciding tenant's `read` rules.
 pub async fn may_see(app: &App, home: &str, who: &str, target: &str) -> bool {
     may_see_with(app, home, who, target, None).await
 }
@@ -1600,7 +1549,7 @@ async fn may_see_with(app: &App, home: &str, who: &str, target: &str, session: O
     for tenant in deciders {
         let scope = Scope::from_home(&fleet, tenant, Some(home));
         let allowed = match app.authz.policy(&app.db, &tenant.id).await {
-            Ok(Some(p)) => {
+            Ok(p) => {
                 let scope = Scope { child, ..scope };
                 matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
                     && match p.decide_in(Some(scope), who, "read", target, false) {
@@ -1608,11 +1557,6 @@ async fn may_see_with(app: &App, home: &str, who: &str, target: &str, session: O
                         Ok(d) if d.unmatched => shared_read(app, scope, who, target, names).await,
                         _ => false,
                     }
-            }
-            Ok(None) => {
-                builtin().refused_up_front(scope, who, target).is_none()
-                    && (crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false)
-                        || shared_read(app, scope, who, target, names).await)
             }
             Err(_) => false,
         };
@@ -1635,14 +1579,10 @@ async fn message_allowed_in(
 ) -> bool {
     let scope = Scope::from_home(fleet, tenant, Some(home));
     match app.authz.policy(&app.db, &tenant.id).await {
-        Ok(Some(p)) => {
+        Ok(p) => {
             let scope = Scope { child, ..scope };
             matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None))
                 && p.decide_in(Some(scope), who, "message", target, reply).is_ok_and(|d| d.allowed)
-        }
-        Ok(None) => {
-            builtin().refused_up_front(scope, who, target).is_none()
-                && (reply || crate::acl::allowed(&app.db, &tenant.id, who, target).await.unwrap_or(false))
         }
         Err(_) => false,
     }
@@ -1688,7 +1628,7 @@ async fn read_allowed_in(
         _ => Some(false),
     };
     match app.authz.policy(&app.db, &tenant.id).await {
-        Ok(Some(p)) => {
+        Ok(p) => {
             let scope = Scope { child, ..scope };
             if !matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None)) {
                 return false;
@@ -1698,15 +1638,6 @@ async fn read_allowed_in(
                 None => shared_read(app, scope, who, target, names).await,
             }
         }
-        // Version 1 rules decide agents as they always have; a person is decided by the built-in policy's whole
-        // rules (people read what they own), never by membership alone.
-        Ok(None) if who.starts_with("person:") => {
-            match decided(builtin().decide_in(Some(scope), who, "read", target, false)) {
-                Some(ok) => ok,
-                None => shared_read(app, scope, who, target, names).await,
-            }
-        }
-        Ok(None) => builtin().refused_up_front(scope, who, target).is_none(),
         Err(_) => false,
     }
 }
@@ -2296,11 +2227,8 @@ mod tests {
         assert!(e.message.contains("needs its person's approval"), "{}", e.message);
         assert_eq!(log(&app.db, "default").await, ["asked recipes@laptop use_tool tool:browser@laptop"]);
         check(&app, "default", "recipes@laptop", "message", "recipes@laptop").await.unwrap();
-        // A deployment with version 1 rules keeps them, as before: they never asked.
-        crate::acl::set_default(&app.db, "default", crate::acl::Action::Allow).await.unwrap();
-        check(&app, "default", "recipes@laptop", "use_tool", "tool:shell@laptop").await.unwrap();
-        assert_eq!(effective(&app.db, "default").await.unwrap(), None);
-        // And one with a stored policy decides by it.
+        assert_eq!(effective(&app.db, "default").await.unwrap(), (crate::policy::BUILTIN.to_string(), true));
+        // One with a stored policy decides by it.
         store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
         check(&app, "default", "recipes@laptop", "use_tool", "tool:db@laptop").await.unwrap();
     }
@@ -2316,7 +2244,7 @@ mod tests {
         assert!(e.message.contains("fleetlayer role activate admin"), "it says how to ask: {}", e.message);
         let e = check(&app, "default", "ops@web", "message", "recipes@laptop").await.unwrap_err();
         assert!(e.message.contains("role admin is off"), "nothing to it either: {}", e.message);
-        let p = app.authz.policy(&app.db, "default").await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, "default").await.unwrap();
         crate::windows::open_now(&app.db, "default", &p, "admin", "1h", "person").await.unwrap();
         check(&app, "default", "recipes@laptop", "message", "ops@web").await.unwrap();
         // The default asks before a first tool use; inside the window it doesn't.
@@ -2498,7 +2426,7 @@ mod tests {
         assert!(!may_read(&app, "default", "recipes@laptop", "ops@web").await, "the fleet view, summaries, readings");
         assert!(!may_see(&app, "default", "recipes@laptop", "ops@web").await);
         assert!(!may_see(&app, "default", "ops@web", "recipes@laptop").await, "others don't see its sessions");
-        let p = app.authz.policy(&app.db, "default").await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, "default").await.unwrap();
         crate::windows::open_now(&app.db, "default", &p, "admin", "1h", "person").await.unwrap();
         assert!(may_read(&app, "default", "recipes@laptop", "ops@web").await);
         assert!(may_see(&app, "default", "ops@web", "recipes@laptop").await);

@@ -434,7 +434,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
             Option<String>,
         ) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5), r.get(6), r.get(7));
         let Some(role) = tgt.strip_prefix("window:") else { continue };
-        let Some(p) = app.authz.policy(db, &tenant).await? else { continue };
+        let p = app.authz.policy(db, &tenant).await?;
         let longest = p.file.roles.get(role).filter(|d| d.windowed()).map_or(0, |d| d.longest_ms());
         let ends = expires.min(decided + longest);
         let nodes = involved(app, &tenant, &p, role).await?;
@@ -509,16 +509,13 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
             String,
         ) = (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5), r.get(6), r.get(7));
         let p = app.authz.policy(db, &tenant).await?;
-        let longest = p.as_ref().and_then(|p| p.file.roles.get(&role)).filter(|d| d.windowed()).map(|d| d.longest_ms());
+        let longest = p.file.roles.get(&role).filter(|d| d.windowed()).map(|d| d.longest_ms());
         let ends = ends.min(opened + longest.unwrap_or(0));
         if ends > now {
             continue;
         }
         // The nodes it opened on, and any the policy names now.
-        let nodes = match &p {
-            Some(p) => union(nodes_of(&nodes), involved(app, &tenant, p, &role).await?),
-            None => nodes_of(&nodes),
-        };
+        let nodes = union(nodes_of(&nodes), involved(app, &tenant, &p, &role).await?);
         let pending: Vec<&str> = nodes.iter().map(|n| n.node.as_str()).collect();
         let closed = sqlx::query(
             "UPDATE role_windows SET closed_at = ?, ends_at = ?, pending_nodes = ?, nodes = ? WHERE id = ? AND closed_at IS NULL",
@@ -676,7 +673,7 @@ pub async fn notices_on_link(
                 }
             }
             None => {
-                let Some(p) = app.authz.policy(db, &tenant).await? else { continue };
+                let p = app.authz.policy(db, &tenant).await?;
                 let Some(def) = p.file.roles.get(&role).filter(|d| d.windowed()) else { continue };
                 if active(db, &tenant, &role, def.longest_ms()).await?.is_none() {
                     continue;
@@ -828,7 +825,7 @@ mod tests {
     async fn a_window_opens_when_approved_is_capped_and_closes_early() {
         let app = app().await;
         let t = crate::db::DEFAULT_TENANT;
-        let p = app.authz.policy(&app.db, t).await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, t).await.unwrap();
         assert_eq!(closed_roles(&app.db, t, &p, "ops@admin").await.unwrap(), ["admin"]);
         // Only the role's agents may ask, for no longer than its longest.
         assert!(request(&app, t, &p, "x@laptop", "admin", "1h", None).await.is_err());
@@ -921,7 +918,7 @@ mod tests {
 
     async fn ask_and_approve(app: &App, hold: Option<i64>) -> String {
         let t = crate::db::DEFAULT_TENANT;
-        let p = app.authz.policy(&app.db, t).await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, t).await.unwrap();
         let id = request(app, t, &p, "ops@admin", "admin", "1h", None).await.unwrap().request.unwrap();
         crate::approvals::decide(&app.db, t, &id, true, hold, "person:sam").await.unwrap().unwrap();
         id
@@ -965,7 +962,7 @@ mod tests {
             .await
             .unwrap();
         tick(&app).await.unwrap();
-        let p = app.authz.policy(&app.db, t).await.unwrap().unwrap();
+        let p = app.authz.policy(&app.db, t).await.unwrap();
         let again = request(&app, t, &p, "ops@admin", "admin", "1h", None).await.unwrap();
         assert_eq!(again.state, "pending", "a new request, not the old approval: {again:?}");
     }
