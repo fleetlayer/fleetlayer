@@ -131,15 +131,15 @@ fn load_doors(dir: &Path) -> anyhow::Result<Doors> {
 }
 
 /// Open or close a door. Opening is only ever this command's, as this user; closing is also the control plane's.
-/// Until a guest's interview has all its guards (the credential check on replies and notes, the reply and context
-/// caps, the API-key check: sc-9183 part 3), no door opens: a release cut before then must not let strangers in.
+/// Until a guest's interview has all its guards (the transcript taken and the folder wiped between guests, a decline that
+/// survives a crash: sc-9183 part 4), no door opens: a release cut before then must not let strangers in.
 const INTERVIEWS_READY: bool = false;
 
 /// `door open|close <door>`, as the signer's command runs it.
 fn door_command(dir: &Path, door: &str, open: bool, at: i64) -> anyhow::Result<bool> {
     anyhow::ensure!(
         !open || INTERVIEWS_READY,
-        "interviews aren't finished yet (sc-9183 part 3): no door opens until they are"
+        "interviews aren't finished yet (sc-9183 part 4): no door opens until they are"
     );
     set_door(dir, door, open, "the signer's command", at)
 }
@@ -1597,12 +1597,12 @@ mod tests {
         assert!(allow(d.path(), &[("card", CARDS_PER_HOUR)], at).is_err());
     }
 
-    /// No door opens by the signer's command until interviews are finished (sc-9183 part 3); closing still works.
+    /// No door opens by the signer's command until interviews are finished (sc-9183 part 4); closing still works.
     #[test]
     fn no_door_opens_until_interviews_are_finished() {
         let d = tempfile::tempdir().unwrap();
         let e = door_command(d.path(), "cigen", true, 1).unwrap_err().to_string();
-        assert!(e.contains("interviews aren't finished yet (sc-9183 part 3)"), "{e}");
+        assert!(e.contains("interviews aren't finished yet (sc-9183 part 4)"), "{e}");
         assert!(load_doors(d.path()).unwrap().doors.is_empty());
         assert!(!door_command(d.path(), "cigen", false, 1).unwrap());
     }

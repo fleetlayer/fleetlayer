@@ -77,6 +77,11 @@ fn known_secrets() -> &'static [(regex::Regex, &'static str)] {
     })
 }
 
+/// The kind of the first well-known secret format in `text`, if there is one.
+pub fn secret_kind(text: &str) -> Option<&'static str> {
+    known_secrets().iter().find(|(re, _)| re.is_match(text)).map(|(_, what)| *what)
+}
+
 /// `note` with every well-known secret format redacted, and how many were.
 pub fn redact_note(note: &str) -> (String, usize) {
     let mut out = note.to_string();

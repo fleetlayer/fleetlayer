@@ -261,8 +261,9 @@ An open agent may reply to them within 24 hours, and its node is held in like a 
 ## Guests: a public door
 
 > [!NOTE]
-> Doors don't open yet: `fleetlayer-plane-signer door open` refuses until guests' interviews have all their guards
-> (sc-9183, part 3). This section describes how doors work once they do.
+> Doors don't open yet: `fleetlayer-plane-signer door open` refuses until interviews take the transcript and wipe the
+> node between guests, and a decline survives a crash (sc-9183, part 4). This section describes how doors work once
+> they do.
 
 A door lets any plane join yours as a **guest**, with no invite and no codes: you give out one link, and whoever
 follows it gets very little. A guest reaches only the agents you open to its door, everything it sends arrives as
@@ -309,6 +310,14 @@ again each minute for five minutes; then the guest is declined, its join handed 
 `access` (`peer.interviewer_failed`). The session's ID is recorded when its node reports it, and only that session may
 answer the guest or write notes about it: a later session in the same tab gets nothing. When the guest goes (declined,
 expired, removed) its session is closed, and the node takes the next guest.
+
+**What keeps an interview in bounds.** A reply or note that looks like it holds a credential (a key or token in a
+well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the plane says
+so on `access` (`peer.interview_withheld`, naming the kind, never the text). An interview ends after 60 answers, or once
+its guest has sent it 256 KiB of text, which keeps the session's context bounded; the guest is declined and its
+session closed. Each interviewer node runs interviews on an API key of its own, never the fleet's Claude accounts: put
+one with a spending limit in `~/.config/fleetlayer/interviewer-api-key` in the node's home, readable only by its Unix
+user. The node refuses to start an interview without it.
 
 The link ends with your plane's ID, so the joining side checks it's talking to your plane and not whoever holds the
 address. `https://<host>/join/<door>` describes the door to anyone who asks (your plane's card, where to join, open or

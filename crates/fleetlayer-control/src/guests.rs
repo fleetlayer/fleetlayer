@@ -1889,19 +1889,34 @@ mod tests {
         assert!(e.message.contains("hasn't written"), "{e:?}");
 
         // Notes: only from its session, kept as written, at most 50.
-        let e = crate::interviews::note(&a.db, t, "home", say("s-other", "a note")).await.unwrap_err();
+        let e = crate::interviews::note(&a, t, "home", say("s-other", "a note")).await.unwrap_err();
         assert!(e.message.contains("isn't a running interview"), "{e:?}");
-        assert!(crate::interviews::note(&a.db, t, "home", say("s-amber", " ")).await.is_err());
+        assert!(crate::interviews::note(&a, t, "home", say("s-amber", " ")).await.is_err());
         for n in 0..50 {
-            crate::interviews::note(&a.db, t, "home", say("s-amber", &format!("note {n}"))).await.unwrap();
+            crate::interviews::note(&a, t, "home", say("s-amber", &format!("note {n}"))).await.unwrap();
         }
-        let e = crate::interviews::note(&a.db, t, "home", say("s-amber", "one more")).await.unwrap_err();
+        let e = crate::interviews::note(&a, t, "home", say("s-amber", "one more")).await.unwrap_err();
         assert!(e.message.contains("50 notes"), "{e:?}");
+        let e = crate::interviews::note(&a, t, "home", say("s-amber", "at 10.5.1.2")).await.unwrap_err();
+        assert!(e.message.contains("a private address"), "{e:?}");
         let (ins, outs): (i64, i64) = sqlx::query_as("SELECT msgs_in, msgs_out FROM peer_notes ORDER BY id LIMIT 1")
             .fetch_one(&a.db)
             .await
             .unwrap();
         assert_eq!((ins, outs), (1, 1));
+
+        // A reply or note carrying a credential or a private address is withheld.
+        let e = crate::interviews::reply(&a, t, "home", say("s-amber", "use sk-ant-api03-abcdefghijklmnopqrstuv"))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("an Anthropic key"), "{e:?}");
+        let e =
+            crate::interviews::reply(&a, t, "home", say("s-amber", "ssh to build.tail1234.ts.net")).await.unwrap_err();
+        assert!(e.message.contains("a private hostname"), "{e:?}");
+        let e =
+            crate::interviews::reply(&a, t, "home", say("s-amber", "read op://agents/item/token")).await.unwrap_err();
+        assert!(e.message.contains("1Password"), "{e:?}");
+        assert_eq!(laptop.got.lock().await.len(), 1, "nothing withheld went out");
 
         // Another of the joiner's agents, paired but never having written, doesn't hear from the inviter.
         crate::peer_msgs::add_pair(&b, t, "cigen", "quiet@laptop", "interview@cigen", "start", true, &by)
@@ -1913,15 +1928,64 @@ mod tests {
         let r = crate::peer_msgs::receive(&b, &alpha, params).await.unwrap();
         assert_eq!(r["result"], "not delivered");
 
-        // Declined: its interview is closed (here its node can't be reached, so it waits), and its node stays taken
-        // until it is.
-        sqlx::query("UPDATE peers SET state = 'removed' WHERE trust = 'guest'").execute(&a.db).await.unwrap();
+        // Its 60th answer ends the interview: the guest is declined, its session closed (here its node can't close
+        // it, so it waits), and its node stays taken until it is.
+        for _ in 0..crate::interviews::MAX_REPLIES - 2 {
+            sqlx::query(
+                "INSERT INTO peer_counts (tenant, plane, pair, dir, at) VALUES ('default', ?, 'x|y', 'out', ?)",
+            )
+            .bind(kb.id())
+            .bind(now())
+            .execute(&a.db)
+            .await
+            .unwrap();
+        }
+        crate::interviews::reply(&a, t, "home", say("s-amber", "thanks, that's all")).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT state FROM peers").fetch_one(&a.db).await.unwrap();
+        assert_eq!(state, "removed");
         crate::interviews::reconcile(&a).await;
         let st: String = sqlx::query_scalar("SELECT interview_state FROM peers").fetch_one(&a.db).await.unwrap();
         assert!(st == "closing" || st == "closed", "{st}");
         if st == "closing" {
             assert!(crate::interviews::free_nodes(&a.db, t, "cigen").await.is_empty());
         }
+    }
+
+    /// An interview ends past its caps: 60 answers, or 256 KiB of the guest's text.
+    #[tokio::test]
+    async fn an_interview_ends_past_its_caps() {
+        let a = app().await;
+        let t = crate::db::DEFAULT_TENANT;
+        for (name, plane) in [("guest-a", "fp_a"), ("guest-b", "fp_b")] {
+            sqlx::query(
+                "INSERT INTO peers (tenant, name, plane_id, role, state, history, card, transcript, created_by,
+                                    created_at, updated_at, trust, door, interview_node, interview_state)
+                 VALUES ('default', ?, ?, 'inviter', 'active', '[]', '{}', '', 'guest', 0, 0, 'guest', 'cigen', 'n', 'running')",
+            )
+            .bind(name)
+            .bind(plane)
+            .execute(&a.db)
+            .await
+            .unwrap();
+        }
+        let state = |plane: &'static str| {
+            let db = a.db.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT state FROM peers WHERE plane_id = ?")
+                    .bind(plane)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        let half = (crate::interviews::MAX_GUEST_BYTES / 2) as usize;
+        assert!(crate::interviews::take_guest_bytes(&a.db, t, "fp_a", half).await);
+        assert!(crate::interviews::take_guest_bytes(&a.db, t, "fp_a", half).await, "at the cap, not past it");
+        assert!(!crate::interviews::take_guest_bytes(&a.db, t, "fp_a", 1).await);
+        assert_eq!(state("fp_a").await, "removed");
+        assert_eq!(state("fp_b").await, "active");
+        assert!(!crate::interviews::take_guest_bytes(&a.db, t, "fp_a", 1).await, "an ended interview takes nothing");
+        assert!(crate::interviews::withheld("Hello, tell me about your product and its pricing.").is_none());
     }
 
     /// A door takes guests only while the signer holds it open: the control plane can close one there, and nothing

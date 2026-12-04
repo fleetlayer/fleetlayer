@@ -1276,6 +1276,11 @@ async fn to_interview(
         audit(app, tenant, "denied", &subject, &interview, reason(&format!("over {limit}"))).await;
         return NOT;
     }
+    // Past the most text one interview takes in, it ends (its session's context stays bounded).
+    if !crate::interviews::take_guest_bytes(db, tenant, &peer.plane, text.len()).await {
+        audit(app, tenant, "denied", &subject, &interview, reason("past the most text one interview takes in")).await;
+        return NOT;
+    }
     let sender = From {
         label: label(&peer.name, &trust_label("guest", Some(door)), from),
         name: Some(format!("{from}@{}", peer.name)),

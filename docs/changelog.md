@@ -43,9 +43,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
-- **No door opens yet:** `fleetlayer-plane-signer door open` refuses ("interviews aren't finished yet") until guest
-  interviews have all their guards: the credential check on replies and notes, the reply and context caps, and the
-  API-key check (sc-9183, part 3).
+- **Guest interviews' guards** (sc-9183, step 3): a reply or note that looks like it holds a credential (a key or token
+  in a well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the owner
+  told on `access` (`peer.interview_withheld`, with what kind, never the text). An interview ends after 60 answers, or
+  once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
+  interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
+  `apiKeyHelper`), and refuses to start one without it. `fleetlayer-plane-signer door open` still refuses until the
+  transcript is taken and the node wiped between guests, and a decline survives a crash (part 4).
 - **Guest interviews** (sc-9183, step 3): each guest that joins by a door gets an interviewer session of its own, on a
   free node of the door's pool (`peer guests open --interviewers`, 1 to 8 nodes, one guest each; a join waits while
   they're all taken, and a door with none takes nobody), started fresh with the interviewer profile on the door's

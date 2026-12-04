@@ -1262,9 +1262,7 @@ impl Handler for FromNode {
             l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
             // Only from a guest's own interviewer session, by its node and recorded session ID.
             l::method::INTERVIEW_REPLY => answer(&crate::interviews::reply(app, tenant, &self.node, params(p)?).await?),
-            l::method::INTERVIEW_NOTE => {
-                answer(&crate::interviews::note(&app.db, tenant, &self.node, params(p)?).await?)
-            }
+            l::method::INTERVIEW_NOTE => answer(&crate::interviews::note(app, tenant, &self.node, params(p)?).await?),
             l::method::SHARE => answer(&crate::shares::from_session(app, tenant, &self.node, params(p)?).await?),
             l::method::ROLE_ACTIVATE => {
                 let req: l::RoleActivate = params(p)?;

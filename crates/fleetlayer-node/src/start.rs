@@ -499,21 +499,37 @@ fn interviewer(node: &Node, spec: &StartSpec) -> Result<bool, RpcError> {
                     )));
                 }
             }
+            let key = interviewer_key(node);
+            if std::fs::metadata(&key).map(|m| m.len() == 0).unwrap_or(true) {
+                return Err(RpcError::refused(format!(
+                    "{} is an interviewer node but has no API key for its interviews: put one with a spending limit (never \
+                     one of the fleet's Claude accounts) in {}, readable only by its Unix user",
+                    node.name,
+                    key.display()
+                )));
+            }
             Ok(true)
         }
     }
+}
+
+/// The API key an interviewer node's interviews run on: a file of its own Unix user's, read by Claude Code's
+/// `apiKeyHelper` (bare mode takes nothing else), never an environment the fleet's other agents share.
+pub fn interviewer_key(node: &Node) -> std::path::PathBuf {
+    node.home.join(".config/fleetlayer/interviewer-api-key")
 }
 
 /// An interview's arguments, built here alone: none of node.yaml's for the harness (they may switch approvals off),
 /// none of the caller's. Bare mode (no hooks, plugins, auto memory, CLAUDE.md or OAuth sign-in: it runs on an API key
 /// only, never the fleet's Claude accounts), no tools of its own, only Fleetlayer's server, and only its two tools
 /// allowed, no slash commands or skills, and no settings but these.
-fn interviewer_args(tab: &str, spec: &StartSpec, cli: &str) -> Result<Vec<String>, RpcError> {
+fn interviewer_args(tab: &str, spec: &StartSpec, cli: &str, key: &std::path::Path) -> Result<Vec<String>, RpcError> {
     let name = fleetlayer_protocol::mcp::SERVER_NAME;
     let allowed: Vec<String> = INTERVIEWER_TOOLS.iter().map(|t| format!("mcp__{name}__{t}")).collect();
     let mcp = json!({"mcpServers": {name: {"type": "stdio", "command": cli, "args": ["mcp", "serve"]}}});
+    let quoted = format!("'{}'", key.to_string_lossy().replace('\'', "'\\''"));
     let settings = json!({"disableAllHooks": true, "autoMemoryEnabled": false, "enableAllProjectMcpServers": false,
-        "permissions": {"defaultMode": "default", "allow": allowed}});
+        "permissions": {"defaultMode": "default", "allow": allowed}, "apiKeyHelper": format!("cat {quoted}")});
     let mut a: Vec<String> =
         vec!["--name".into(), tab.into(), "--bare".into(), "--permission-mode".into(), "default".into()];
     a.extend(["--tools".into(), String::new(), "--strict-mcp-config".into(), "--mcp-config".into(), mcp.to_string()]);
@@ -583,7 +599,7 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     let cwd = check_dir(&cwd, &node.home)?;
     if interview {
         empty_folder(&cwd)?;
-        let args = interviewer_args(&tab, spec, &cli_path())?;
+        let args = interviewer_args(&tab, spec, &cli_path(), &interviewer_key(node))?;
         return Ok(Plan { tab, cwd, harness, args, interview });
     }
     // A harness plugin that creates sessions (Codex) gives the session Fleetlayer's tools itself: a flag would make
@@ -1280,6 +1296,14 @@ mod tests {
         {
             let n = Arc::get_mut(&mut node).unwrap();
             n.role = Some(crate::config::NodeRole::Interviewer);
+            // No API key yet: refused, never run on the fleet's accounts.
+        }
+        let e = super::plan(&node, &spec(Some("interviewer"))).await.err().unwrap();
+        assert!(e.message.contains("no API key"), "{e:?}");
+        std::fs::create_dir_all(d.path().join(".config/fleetlayer")).unwrap();
+        std::fs::write(d.path().join(".config/fleetlayer/interviewer-api-key"), "sk-ant-test").unwrap();
+        {
+            let n = Arc::get_mut(&mut node).unwrap();
             let bypass = crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()] };
             n.harnesses.insert("claude".into(), bypass);
         }
@@ -1301,6 +1325,12 @@ mod tests {
         assert_eq!(after("--permission-mode"), "default");
         assert_eq!(after("--allowedTools"), "mcp__fleetlayer__reply,mcp__fleetlayer__note");
         assert_eq!(after("--model"), "sonnet");
+        let settings: serde_json::Value = serde_json::from_str(&after("--settings")).unwrap();
+        let helper = settings["apiKeyHelper"].as_str().unwrap();
+        assert!(
+            helper.starts_with("cat '") && helper.ends_with("/.config/fleetlayer/interviewer-api-key'"),
+            "{helper}"
+        );
         let mcp: serde_json::Value = serde_json::from_str(&after("--mcp-config")).unwrap();
         assert_eq!(mcp["mcpServers"].as_object().unwrap().len(), 1, "only Fleetlayer's server");
 

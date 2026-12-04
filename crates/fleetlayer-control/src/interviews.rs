@@ -19,6 +19,11 @@ const TRIES: i64 = 5;
 /// A door's own words for its interviewer, at most this long.
 pub const MAX_PROMPT: usize = 16 * 1024;
 const MAX_NOTE: usize = 4 * 1024;
+/// An interview ends after this many answers to its guest.
+pub const MAX_REPLIES: i64 = 60;
+/// An interview ends once its guest has sent it this much text, so the session's context stays bounded (about 64k
+/// tokens of the guest's, with the replies and the frame well under a model's window).
+pub const MAX_GUEST_BYTES: i64 = 256 * 1024;
 const MAX_NOTES: i64 = 50;
 
 fn now() -> i64 {
@@ -121,19 +126,120 @@ async fn guest_of(db: &Db, tenant: &str, node: &str, session: &str) -> Result<(S
     Ok((r.get(0), r.get(1), r.get(2)))
 }
 
-/// `link/interview_reply`: the interviewer answers its guest.
+/// What an interviewer writes must not carry a credential or a private address out (its prompt or a guest's trick
+/// could put one in front of it): the kind of the first one found. Checked on replies and notes alike.
+pub fn withheld(text: &str) -> Option<&'static str> {
+    static R: std::sync::OnceLock<Vec<(regex::Regex, &'static str)>> = std::sync::OnceLock::new();
+    let more = R.get_or_init(|| {
+        [
+            (r"\bop://[^\s]+", "a 1Password reference"),
+            (r"\bhv[sbr]\.[A-Za-z0-9_-]{20,}", "an OpenBao token"),
+            (r"\b(openbao|vault|bao)://[^\s]+", "an OpenBao reference"),
+            (r"\bfl[a-z]*_[A-Za-z0-9]{24,}", "a Fleetlayer token"),
+            (r"(?i)\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(ts\.net|internal|lan|home\.arpa|local)\b", "a private hostname"),
+            (r"\b(10\.\d{1,3}|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b", "a private address"),
+        ]
+        .into_iter()
+        .map(|(p, what)| (regex::Regex::new(p).expect("a pattern compiles"), what))
+        .collect()
+    });
+    crate::handoffs::secret_kind(text).or_else(|| more.iter().find(|(re, _)| re.is_match(text)).map(|(_, w)| *w))
+}
+
+/// A reply or note withheld: refused, and the owner told on `access` with the kind found, never the text.
+async fn withhold(app: &App, tenant: &str, peer: &str, door: &str, what: &str, kind: &str) -> RpcError {
+    let summary = format!("the interviewer of {peer} at door {door} wrote {kind} in a {what}: it was withheld");
+    crate::peers::log(&app.db, tenant, "fleetlayer", "denied", "peer.interview", &format!("peer:{peer}"), &summary)
+        .await;
+    let e = fleetlayer_protocol::ext::Event {
+        channel: "access".into(),
+        kind: "peer.interview_withheld".into(),
+        subject: None,
+        at: jiff::Timestamp::now(),
+        dedupe_key: None,
+        summary,
+        body: json!({"peer": peer, "door": door, "what": what, "kind": kind}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer peers").await;
+    RpcError::refused(format!(
+        "that {what} looks like it holds {kind}, so it wasn't sent: an interview never passes on credentials or private \
+         addresses"
+    ))
+}
+
+/// End a guest's interview early: the guest is declined (its session then closes) with `why` on record.
+pub async fn end(db: &Db, tenant: &str, plane: &str, why: &str) {
+    let gone: Option<String> = sqlx::query_scalar(
+        "UPDATE peers SET state = 'removed', updated_at = ? WHERE tenant = ? AND plane_id = ? AND state = 'active'
+         RETURNING name",
+    )
+    .bind(now())
+    .bind(tenant)
+    .bind(plane)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if let Some(name) = gone {
+        crate::peers::log(db, tenant, "fleetlayer", "changed", "peer.declined", &format!("peer:{name}"), why).await;
+        crate::peer_msgs::reconcile(db).await;
+    }
+}
+
+/// Count a guest's message into its interview: false (and the interview ended) once its text passes
+/// [`MAX_GUEST_BYTES`].
+pub async fn take_guest_bytes(db: &Db, tenant: &str, plane: &str, len: usize) -> bool {
+    let total: Option<i64> = sqlx::query_scalar(
+        "UPDATE peers SET interview_bytes = interview_bytes + ? WHERE tenant = ? AND plane_id = ? AND state = 'active'
+         RETURNING interview_bytes",
+    )
+    .bind(len as i64)
+    .bind(tenant)
+    .bind(plane)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if total.is_none_or(|t| t > MAX_GUEST_BYTES) {
+        let why =
+            format!("its interview took in {} KiB of the guest's text, the most one takes", MAX_GUEST_BYTES / 1024);
+        end(db, tenant, plane, &why).await;
+        return false;
+    }
+    true
+}
+
+/// `link/interview_reply`: the interviewer answers its guest, at most [`MAX_REPLIES`] times.
 pub async fn reply(app: &App, tenant: &str, node: &str, s: l::InterviewSay) -> Result<Value, RpcError> {
-    let (_, plane, door) = guest_of(&app.db, tenant, node, &s.session_id).await?;
+    let (name, plane, door) = guest_of(&app.db, tenant, node, &s.session_id).await?;
+    if let Some(kind) = withheld(&s.text) {
+        return Err(withhold(app, tenant, &name, &door, "reply", kind).await);
+    }
     let peer = crate::peer_link::active_peer(&app.db, &plane)
         .await
         .ok_or_else(|| RpcError::refused("the guest isn't connected here any more"))?;
     let d = crate::peer_msgs::interview_reply(app, tenant, &peer, &door, s.to.as_deref(), &s.text).await?;
+    let answers: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM peer_counts c WHERE c.plane = ? AND c.dir = 'out'
+           AND c.at >= (SELECT created_at FROM peers WHERE plane_id = c.plane AND state = 'active')",
+    )
+    .bind(&plane)
+    .fetch_one(&app.db)
+    .await
+    .unwrap_or(MAX_REPLIES);
+    if answers >= MAX_REPLIES {
+        end(&app.db, tenant, &plane, &format!("its interview gave its {MAX_REPLIES} answers")).await;
+    }
     Ok(serde_json::to_value(d).unwrap_or(json!({})))
 }
 
 /// `link/interview_note`: the interviewer writes a note about its guest, kept as written (never edited).
-pub async fn note(db: &Db, tenant: &str, node: &str, s: l::InterviewSay) -> Result<Value, RpcError> {
-    let (peer, plane, _) = guest_of(db, tenant, node, &s.session_id).await?;
+pub async fn note(app: &App, tenant: &str, node: &str, s: l::InterviewSay) -> Result<Value, RpcError> {
+    let db = &app.db;
+    let (peer, plane, door) = guest_of(db, tenant, node, &s.session_id).await?;
+    if let Some(kind) = withheld(&s.text) {
+        return Err(withhold(app, tenant, &peer, &door, "note", kind).await);
+    }
     if s.text.trim().is_empty() || s.text.len() > MAX_NOTE {
         return Err(RpcError::invalid_params(format!("a note is 1 byte to {} KiB", MAX_NOTE / 1024)));
     }
