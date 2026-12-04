@@ -80,22 +80,54 @@ struct Plugin {
     group_of: Mutex<HashMap<String, Group>>,
 }
 
-/// A pane's group: what herdr shows (its `group` token) and what the node last sent (`None` until it has said).
+/// A pane's group: what herdr shows (its `group` token), the one this plugin last put there, and the one the node
+/// last asked for (`None` until it has said).
 #[derive(Debug, Default, Clone)]
 struct Group {
     shown: Option<String>,
+    ours: Option<String>,
     sent: Option<Option<String>>,
 }
 
+/// Whether two groups are the same: herdr ignores case.
+fn same_group(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl Group {
-    /// A group the person picked in herdr: one it shows that isn't what the node sent. A pane the node hasn't spoken
-    /// for yet, or with no group (removed, or a herdr server that lost its tokens), has no pick: the node's project
-    /// goes back on it.
+    /// A group the person set in herdr (its menu, or `herdr pane report-metadata` by hand): one it shows that this
+    /// plugin didn't put there and that isn't what the node asks for. Known once the node has spoken for the pane. A
+    /// pane with no group (removed, or a herdr server that lost its tokens) has no pick: the node's project goes back.
     fn picked(&self) -> Option<String> {
         let sent = self.sent.as_ref()?;
         let shown = self.shown.as_deref()?;
-        let same = sent.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(shown));
-        (!same).then(|| shown.to_string())
+        let theirs = !same_group(self.ours.as_deref(), Some(shown)) && !same_group(sent.as_deref(), Some(shown));
+        theirs.then(|| shown.to_string())
+    }
+}
+
+/// What to do with a pane's group when the node asks for `want`, given the group it shows now and the one this plugin
+/// last put there.
+#[derive(Debug, PartialEq)]
+enum GroupStep {
+    /// It already shows `want`.
+    Keep,
+    /// Show `want`: the pane has no group, or the one this plugin put there.
+    Set,
+    /// Leave it: someone else set this group (the person), so it's their choice.
+    Theirs(String),
+}
+
+fn group_step(now: Option<&str>, ours: Option<&str>, want: Option<&str>) -> GroupStep {
+    match now {
+        _ if same_group(now, want) => GroupStep::Keep,
+        None => GroupStep::Set,
+        Some(now) if same_group(ours, Some(now)) => GroupStep::Set,
+        Some(now) => GroupStep::Theirs(now.to_string()),
     }
 }
 
@@ -185,34 +217,50 @@ impl Plugin {
             .collect()
     }
 
-    /// Show a session under `project`'s group, as the node asks: set the pane's token unless it already shows it.
-    async fn show_group(&self, session_id: &str, project: Option<&str>) {
+    /// Show a session under `project`'s group, as the node asks. Only a pane with no group, or the group this plugin
+    /// put there, changes: a group someone else set (the person) is never replaced or removed, and goes back to the
+    /// node as their pick. The pane's group is read fresh from herdr before any change.
+    async fn show_group(&self, peer: &Peer, session_id: &str, project: Option<&str>) {
         if !*self.groups.lock().await {
             return;
         }
         let (Ok(s), Ok(pane)) = (self.settings().await, self.pane_of(session_id).await) else { return };
         let want = group_for(project);
-        let shown = {
+        let (shown, ours) = {
             let mut of = self.group_of.lock().await;
             let g = of.entry(pane.clone()).or_default();
             g.sent = Some(want.clone());
-            g.shown.clone()
+            (g.shown.clone(), g.ours.clone())
         };
-        let same = match (&want, &shown) {
-            (Some(w), Some(sh)) => w.eq_ignore_ascii_case(sh),
-            (None, None) => true,
-            _ => false,
-        };
-        if same {
+        if same_group(shown.as_deref(), want.as_deref()) && same_group(ours.as_deref(), want.as_deref()) {
             return;
         }
-        match herdr::set_group(&s.program, &pane, want.as_deref()).await {
-            Ok(()) => {
-                if let Some(g) = self.group_of.lock().await.get_mut(&pane) {
-                    g.shown = want;
-                }
+        let now = match herdr::pane_group(&s.program, &pane).await {
+            Ok(now) => now,
+            Err(e) => {
+                tracing::warn!("reading {session_id}'s group in herdr: {e:#}");
+                return;
             }
-            Err(e) => tracing::warn!("showing {session_id} under its project in herdr: {e:#}"),
+        };
+        let step = group_step(now.as_deref(), ours.as_deref(), want.as_deref());
+        if let GroupStep::Set = step
+            && let Err(e) = herdr::set_group(&s.program, &pane, want.as_deref()).await
+        {
+            tracing::warn!("showing {session_id} under its project in herdr: {e:#}");
+            return;
+        }
+        if let Some(g) = self.group_of.lock().await.get_mut(&pane) {
+            match &step {
+                GroupStep::Keep | GroupStep::Set => {
+                    g.shown = want.clone();
+                    g.ours = want;
+                }
+                GroupStep::Theirs(now) => g.shown = Some(now.clone()),
+            }
+        }
+        if let GroupStep::Theirs(now) = step {
+            let meta = SessionMeta { chosen_project: Some(Some(now)), ..Default::default() };
+            update(peer, session_id, meta, None);
         }
     }
 
@@ -405,10 +453,10 @@ impl Handler for Shared {
         }
     }
 
-    async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
+    async fn notification(&self, peer: &Peer, method: &str, p: Value) {
         if method == ext::method::SESSION_GROUP {
             let Ok(g) = serde_json::from_value::<ext::SessionGroup>(p) else { return };
-            self.0.show_group(&g.session_id, g.project.as_deref()).await;
+            self.0.show_group(peer, &g.session_id, g.project.as_deref()).await;
             return;
         }
         if method == acp::method::SESSION_CANCEL {
@@ -644,19 +692,42 @@ mod tests {
     use super::{Group, group_for};
 
     #[test]
-    fn a_group_the_node_didn_t_send_is_the_person_s_pick() {
-        let g = |shown: Option<&str>, sent: Option<Option<&str>>| Group {
+    fn a_group_the_plugin_didn_t_set_is_the_person_s_pick() {
+        let g = |shown: Option<&str>, ours: Option<&str>, sent: Option<Option<&str>>| Group {
             shown: shown.map(str::to_string),
+            ours: ours.map(str::to_string),
             sent: sent.map(|s| s.map(str::to_string)),
         };
-        assert_eq!(g(Some("VisualCI"), None).picked(), None, "the node hasn't spoken for it yet");
-        assert_eq!(g(Some("VisualCI"), Some(Some("VisualCI"))).picked(), None, "what the node sent");
-        assert_eq!(g(Some("visualci"), Some(Some("VisualCI"))).picked(), None, "herdr ignores case");
-        assert_eq!(g(Some("DocSpring"), Some(Some("VisualCI"))).picked().as_deref(), Some("DocSpring"));
-        assert_eq!(g(Some("DocSpring"), Some(None)).picked().as_deref(), Some("DocSpring"), "moved out of Other");
-        assert_eq!(g(None, Some(Some("VisualCI"))).picked(), None, "no group: the project goes back on");
+        assert_eq!(g(Some("VisualCI"), None, None).picked(), None, "the node hasn't spoken for it yet");
+        assert_eq!(g(Some("VisualCI"), Some("VisualCI"), Some(Some("VisualCI"))).picked(), None, "ours");
+        assert_eq!(g(Some("visualci"), None, Some(Some("VisualCI"))).picked(), None, "herdr ignores case");
+        let docspring = Some("DocSpring");
+        assert_eq!(g(docspring, Some("VisualCI"), Some(Some("VisualCI"))).picked().as_deref(), docspring);
+        assert_eq!(g(docspring, None, Some(None)).picked().as_deref(), docspring, "moved out of Other");
+        assert_eq!(
+            g(None, Some("VisualCI"), Some(Some("VisualCI"))).picked(),
+            None,
+            "no group: the project goes back on"
+        );
         assert_eq!(group_for(Some("Other")), None, "Other is herdr's own ungrouped heading");
         assert_eq!(group_for(Some("VisualCI")).as_deref(), Some("VisualCI"));
+    }
+
+    #[test]
+    fn the_plugin_never_replaces_or_removes_a_group_it_didn_t_set() {
+        use super::{GroupStep::*, group_step};
+        let quietdeck = Some("Fleetlayer + Quietdeck");
+        // A node with no projects asks for no group: a group set by hand stays (sc-9141's bug on agents-triage).
+        assert_eq!(group_step(quietdeck, None, None), Theirs("Fleetlayer + Quietdeck".into()));
+        // A node with projects asks for another: the person's group still stays.
+        assert_eq!(group_step(quietdeck, None, Some("VisualCI")), Theirs("Fleetlayer + Quietdeck".into()));
+        assert_eq!(group_step(quietdeck, Some("VisualCI"), Some("VisualCI")), Theirs("Fleetlayer + Quietdeck".into()));
+        // Its own group changes or goes; a pane with none gets one; one already right is kept.
+        assert_eq!(group_step(Some("VisualCI"), Some("VisualCI"), Some("DocSpring")), Set);
+        assert_eq!(group_step(Some("VisualCI"), Some("visualci"), None), Set);
+        assert_eq!(group_step(None, None, Some("VisualCI")), Set);
+        assert_eq!(group_step(None, Some("VisualCI"), None), Keep);
+        assert_eq!(group_step(Some("visualci"), None, Some("VisualCI")), Keep);
     }
 
     #[test]

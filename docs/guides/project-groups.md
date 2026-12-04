@@ -33,8 +33,9 @@ nothing is grouped and every list looks as it did before.
 
 A session in the wrong place goes where you put it, and stays there through restarts:
 
-- **In herdr**, right-click the session and choose **Move to group…** (on builds with group headings). The node keeps
-  that as your choice, and every other view follows.
+- **In herdr**, right-click the session and choose **Move to group…** (on builds with group headings), or set the
+  token yourself (`herdr pane report-metadata <pane> --source me --token group=<project>`). The node keeps that as your
+  choice, and every other view follows.
 - **Anywhere else**: `fleetlayer session project <tab> <project>`, on the session's own machine. `--clear` puts it
   back under its folder's project.
 
@@ -50,6 +51,10 @@ group=<project>`), and **Other** as no group, which herdr shows under its own "o
 headings show them in the sidebar's grouped sort; any other herdr keeps the token without showing it, so nothing changes
 there. A herdr without pane tokens at all never gets one set. To keep the plugin from setting groups at all, give it
 `config: { groups: false }`.
+
+The plugin only ever changes a group it set itself, or gives a group to a pane that has none. A group someone else set
+(you, a script, herdr's menu) is never replaced or removed: the plugin reads the pane's group from herdr before each
+change and leaves yours alone. A node with no `projects:` never touches herdr's groups at all.
 
 A stock herdr server forgets tokens when it restarts. The node sends every session's project again every five minutes,
 so headings come back on their own.

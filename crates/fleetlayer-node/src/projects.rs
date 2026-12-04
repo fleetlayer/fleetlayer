@@ -102,7 +102,10 @@ impl Projects {
     /// already kept (no write then).
     pub fn picked(&self, session_id: &str, project: &str) {
         let project = project.trim();
-        if project.is_empty() || self.chosen.lock().expect("projects").get(session_id).is_some_and(|p| p == project) {
+        if !self.enabled()
+            || project.is_empty()
+            || self.chosen.lock().expect("projects").get(session_id).is_some_and(|p| p == project)
+        {
             return;
         }
         if let Err(e) = self.choose(session_id, Some(project)) {
@@ -180,7 +183,8 @@ pub async fn push(node: Arc<crate::Node>) {
 
 async fn tell(node: &crate::Node, s: &crate::sessions::Session, told: &mut HashMap<(String, String), Option<String>>) {
     let Some(manager) = s.manager.as_deref() else { return };
-    if s.ended.is_some() || !node.registry.manager_groups(manager) {
+    // A node with no projects groups nothing, and never touches a manager's groups.
+    if s.ended.is_some() || !node.registry.projects().enabled() || !node.registry.manager_groups(manager) {
         return;
     }
     let key = (manager.to_string(), s.session_id.clone());
@@ -250,6 +254,8 @@ mod tests {
     fn no_projects_no_grouping() {
         let p = Projects::new(&[], Path::new("/home/sam"), None);
         assert_eq!(p.of("s", Some("/home/sam/code/visualci")), None);
+        p.picked("s", "VisualCI");
+        assert_eq!(p.of("s", Some("/home/sam/code/visualci")), None, "a group set in herdr isn't kept as a choice");
     }
 
     #[test]

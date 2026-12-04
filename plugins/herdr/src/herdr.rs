@@ -134,6 +134,17 @@ pub async fn set_group(herdr: &str, pane: &str, group: Option<&str>) -> anyhow::
     Ok(())
 }
 
+/// The group `pane` shows under right now (its `group` token, read fresh with `pane get`), to check before changing it.
+pub async fn pane_group(herdr: &str, pane: &str) -> anyhow::Result<Option<String>> {
+    let v: Value = run_json(herdr, &["pane", "get", pane]).await?;
+    Ok(group_token(&v["result"]["pane"]))
+}
+
+/// A pane's `group` token, trimmed; none when it's missing or blank.
+fn group_token(pane: &Value) -> Option<String> {
+    pane["tokens"][GROUP_TOKEN].as_str().map(str::trim).filter(|g| !g.is_empty()).map(str::to_string)
+}
+
 /// herdr's tabs.
 pub async fn tabs(herdr: &str) -> anyhow::Result<TabList> {
     run_json(herdr, &["tab", "list"]).await

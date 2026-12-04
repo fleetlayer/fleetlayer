@@ -30,6 +30,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A group you set in herdr stays put** (sc-9141 fix): the herdr plugin only changes a pane's group when it set that
+  group itself or the pane has none, reading the pane's group fresh before each change, so a group set by hand
+  (`herdr pane report-metadata --token group=…` or herdr's menu) is never replaced or cleared and counts as your
+  choice. A node with no `projects:` no longer touches herdr's groups at all (before, it cleared hand-set groups within
+  a second).
 - **Agents message each other across connected fleets** (sc-8088): `fleetlayer msg send --to <tab>@<node>@<peer>`.
   Nothing crosses until both admins pair the two agents on their own plane (`fleetlayer-control peer pair add`, with
   `--send start|reply|none`); a message always arrives as outside data, named with the peer; the sender learns only
