@@ -11,6 +11,9 @@ rust-version.workspace = true
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 fleetlayer-plane = { path = "../../crates/fleetlayer-plane" }
+fleetlayer-secrets.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
@@ -25,6 +28,7 @@ zeroize = "1.9"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+axum = "0.8.9"
 
 [lints]
 workspace = true

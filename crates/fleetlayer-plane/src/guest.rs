@@ -25,6 +25,19 @@ pub const PROTOCOL: &str = "fleetlayer-guest-join/1";
 /// The domain guest proofs are signed in.
 pub const DOMAIN_PROOF: &str = "fleetlayer-guest-proof/1";
 const DOMAIN_TRANSCRIPT: &str = "fleetlayer-guest/1";
+const DOMAIN_CODE: &str = "fleetlayer-guest/1 read-back code";
+/// How many words a guest join's read-back code has.
+pub const CODE_WORDS: usize = 3;
+
+/// A guest join's read-back code: three words both sides work out from the two plane IDs and the transcript, so the
+/// inviter's admin can ask the guest's operator to read theirs out before promoting it (sc-9359). It names the join,
+/// not a side: both get the same words.
+pub fn code(inviter: &str, joiner: &str, transcript: &[u8; 32]) -> String {
+    let d = h(DOMAIN_CODE, &[inviter.as_bytes(), joiner.as_bytes(), transcript]);
+    let words = bip39::Language::English.word_list();
+    let bits = u64::from_be_bytes(d[..8].try_into().expect("8 bytes"));
+    (0..CODE_WORDS).map(|i| words[((bits >> (64 - 11 * (i + 1))) & 0x7ff) as usize]).collect::<Vec<_>>().join(" ")
+}
 /// How long a begun or answered guest join waits for its next step, and how many may wait at once.
 pub const STEP_SECS: i64 = 300;
 const MAX_OPEN: usize = 16;
@@ -182,11 +195,13 @@ pub struct Guests {
 }
 
 /// A finished step: the answer, and for `finish` and `done`, the plane to record (the peer, this side's role and the
-/// transcript) before the answer goes out.
+/// transcript) before the answer goes out, with the door's address and the name the guest asked for (both bound in
+/// the transcript).
 #[derive(Debug)]
 pub struct Done {
     pub answer: Value,
     pub record: Option<(String, Role, [u8; 32])>,
+    pub about: Option<(String, String)>,
 }
 
 impl Guests {
@@ -225,7 +240,7 @@ impl Guests {
                 let nonce = random32()?;
                 let card = own_card.clone();
                 self.begun.insert(peer, Begun { door, name, nonce, card: card.clone(), proved: None, at: now });
-                Ok(Done { answer: json!({"nonce": b64(&nonce), "card": card}), record: None })
+                Ok(Done { answer: json!({"nonce": b64(&nonce), "card": card}), record: None, about: None })
             }
             Step::Answer { peer, door, name, peer_card, peer_nonce } => {
                 if peer == us {
@@ -249,7 +264,7 @@ impl Guests {
                 let card = own_card.clone();
                 self.answered
                     .insert(peer, Answered { door, name, nonce, card: card.clone(), peer_card, peer_nonce, at: now });
-                Ok(Done { answer: json!({"nonce": b64(&nonce), "card": card}), record: None })
+                Ok(Done { answer: json!({"nonce": b64(&nonce), "card": card}), record: None, about: None })
             }
             Step::Prove { peer, peer_card, peer_nonce } => {
                 let b = self
@@ -267,7 +282,7 @@ impl Guests {
                 let t = transcript(&b.door, &peer, us, &nonce_i, &b.nonce, &peer_card, &b.card, &b.name);
                 let proof = key.sign(DOMAIN_PROOF, &proof_payload(us, &peer, Role::Joiner, &b.door, &t));
                 b.proved = Some((theirs, t));
-                Ok(Done { answer: json!({"proof": proof}), record: None })
+                Ok(Done { answer: json!({"proof": proof}), record: None, about: None })
             }
             Step::Finish { peer, proof } => {
                 let a = self
@@ -278,14 +293,18 @@ impl Guests {
                 let t = transcript(&a.door, us, &peer, &a.nonce, &a.peer_nonce, &a.card, &a.peer_card, &a.name);
                 check_proof(&theirs, &proof, us, Role::Joiner, &a.door, &t, now)?;
                 let mine = key.sign(DOMAIN_PROOF, &proof_payload(us, &peer, Role::Inviter, &a.door, &t));
-                Ok(Done { answer: json!({"proof": mine}), record: Some((peer, Role::Inviter, t)) })
+                Ok(Done {
+                    answer: json!({"proof": mine}),
+                    record: Some((peer, Role::Inviter, t)),
+                    about: Some((a.door, a.name)),
+                })
             }
             Step::Done { peer, proof } => {
                 let b =
                     self.begun.remove(&peer).ok_or("no guest join begun with that plane here (or it took too long)")?;
                 let (theirs, t) = b.proved.ok_or("that guest join hasn't proved yet")?;
                 check_proof(&theirs, &proof, us, Role::Inviter, &b.door, &t, now)?;
-                Ok(Done { answer: json!({}), record: Some((peer, Role::Joiner, t)) })
+                Ok(Done { answer: json!({}), record: Some((peer, Role::Joiner, t)), about: Some((b.door, b.name)) })
             }
         }
     }
@@ -357,6 +376,13 @@ mod tests {
         let d = sj.step(&joiner, &card_j, &gj, Step::Done { peer: inviter.clone(), proof: proof_i }, now).unwrap();
         let (who, role, t2) = d.record.unwrap();
         assert_eq!((who.as_str(), role, t2), (inviter.as_str(), Role::Joiner, t));
+        // Both sides learn the door and the name, and work out the same read-back code (sc-9359).
+        assert_eq!(f.about, Some((door.clone(), "amber".to_string())));
+        assert_eq!(d.about, f.about);
+        let c = code(&inviter, &joiner, &t);
+        assert_eq!(c.split(' ').count(), CODE_WORDS);
+        assert_ne!(c, code(&joiner, &inviter, &t), "the inviter is named first");
+        assert_ne!(c, crate::join::code(Role::Inviter, &inviter, &joiner, &t), "its own domain");
     }
 
     #[test]

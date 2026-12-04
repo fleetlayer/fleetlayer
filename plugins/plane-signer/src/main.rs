@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+mod promote;
+
 /// The most cards signed in an hour; past it the signer refuses and says so.
 const CARDS_PER_HOUR: usize = 30;
 /// The most joins started in an hour (a `begin` or an `answer`), and the most answers.
@@ -113,6 +115,27 @@ enum Command {
     },
     /// The doors open here.
     Doors,
+    /// The approver devices that may promote a guest (`promote_approvers` in this node's node.yaml).
+    Approvers {
+        #[command(subcommand)]
+        action: ApproversAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ApproversAction {
+    /// Look up an approver device's key at the sign-in service and print the node.yaml entry that lets it promote,
+    /// after you've compared its fingerprint with the one the device shows.
+    Add {
+        /// The device's key ID (`apk_…`), from the dashboard's Access page or the device's settings.
+        key: String,
+        /// The sign-in service (`promote_approvers.issuer`).
+        #[arg(long)]
+        issuer: String,
+        /// A CA certificate (PEM) for a private sign-in service.
+        #[arg(long)]
+        ca_file: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -446,6 +469,15 @@ struct PeerEntry {
     /// Wrong codes typed for this plane, counted across its joins while the entry lasts.
     #[serde(default)]
     wrong_codes: u32,
+    /// For a guest join: the door's address it came through and the name it asked for, both bound in its transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    door: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    /// Who promoted it from a device (the person, device key and approval), while it's a collaborator promoted that
+    /// way; None when the signer's command did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    promoted_by: Option<String>,
 }
 
 fn peers_path(dir: &Path) -> PathBuf {
@@ -501,6 +533,16 @@ fn codes(us: &str, peer: &str, e: &PeerEntry) -> anyhow::Result<(String, String)
     Ok((plane::join::code(e.role, inviter, joiner, &t), plane::join::code(e.role.other(), inviter, joiner, &t)))
 }
 
+/// A guest join's read-back code, for an entry that came from one (a guest here, or a plane joined as one).
+fn guest_code(us: &str, peer: &str, e: &PeerEntry) -> Option<String> {
+    let (inviter, joiner) = match e.state {
+        PeerState::Guest | PeerState::Collaborator => (us, peer),
+        PeerState::Joined => (peer, us),
+        _ => return None,
+    };
+    Some(plane::guest::code(inviter, joiner, &transcript_of(&e.transcript).ok()?))
+}
+
 /// Whether a join may start with `peer`: a plane ID, not this plane, and not on the list at all (pending, confirmed,
 /// or ended in the last day: `forget` it first).
 fn may_join(dir: &Path, us: &str, peer: &str, at: i64) -> anyhow::Result<()> {
@@ -533,10 +575,12 @@ fn record_pending(
     t: &[u8; 32],
     at: i64,
 ) -> anyhow::Result<()> {
-    record(dir, us, peer, role, t, PeerState::Pending, at)
+    record(dir, us, peer, role, t, PeerState::Pending, None, at)
 }
 
-/// Record a plane on the list in `state`: refused if it's on the list already or another entry holds the transcript.
+/// Record a plane on the list in `state`, with a guest join's door and name: refused if it's on the list already or
+/// another entry holds the transcript.
+#[allow(clippy::too_many_arguments)]
 fn record(
     dir: &Path,
     us: &str,
@@ -544,6 +588,7 @@ fn record(
     role: plane::join::Role,
     t: &[u8; 32],
     state: PeerState,
+    about: Option<(String, String)>,
     at: i64,
 ) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
@@ -563,6 +608,9 @@ fn record(
             ended_at: None,
             collaborator_since: None,
             wrong_codes: 0,
+            door: about.as_ref().map(|(d, _)| d.clone()),
+            name: about.map(|(_, n)| n),
+            promoted_by: None,
         },
     );
     save_peers(dir, &peers)
@@ -611,8 +659,9 @@ fn forget(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
 }
 
 /// `promote`: a guest here (a plane that joined through a door) becomes a collaborator, past no other entry and not
-/// past [`MAX_COLLABORATORS`]. Only this command does it, run as this user.
-fn promote(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
+/// past [`MAX_COLLABORATORS`]. Only this command does it, run as this user, or an approval from a device key pinned in
+/// this node's config, which [`promote::approved`] checks itself first (`by` names it).
+fn promote(dir: &Path, peer: &str, at: i64, by: Option<&str>) -> anyhow::Result<()> {
     let _lock = lock(dir)?;
     let mut peers = load_peers(dir, at)?;
     let held = peers.peers.values().filter(|e| e.state == PeerState::Collaborator).count();
@@ -628,8 +677,9 @@ fn promote(dir: &Path, peer: &str, at: i64) -> anyhow::Result<()> {
     );
     e.state = PeerState::Collaborator;
     e.collaborator_since = Some(at);
+    e.promoted_by = by.map(str::to_string);
     save_peers(dir, &peers)?;
-    log(dir, json!({"event": "promoted", "peer": peer}));
+    log(dir, json!({"event": "promoted", "peer": peer, "by": by.unwrap_or("the signer's command")}));
     Ok(())
 }
 
@@ -642,6 +692,7 @@ fn demote(dir: &Path, peer: &str, by: &str, at: i64) -> anyhow::Result<()> {
     anyhow::ensure!(e.state == PeerState::Collaborator, "{peer} isn't a collaborator here ({:?})", e.state);
     e.state = PeerState::Guest;
     e.collaborator_since = None;
+    e.promoted_by = None;
     e.joined_at = at;
     save_peers(dir, &peers)?;
     log(dir, json!({"event": "demoted", "peer": peer, "by": by}));
@@ -787,7 +838,8 @@ async fn guest_step(
     }
     if let Some((peer, role, t)) = &done.record {
         let state = if *role == plane::join::Role::Inviter { PeerState::Guest } else { PeerState::Joined };
-        record(dir, &k.id, peer, *role, t, state.clone(), at).map_err(|e| refused(e.to_string()))?;
+        record(dir, &k.id, peer, *role, t, state.clone(), done.about.clone(), at)
+            .map_err(|e| refused(e.to_string()))?;
         log(dir, json!({"event": "signed", "kind": "guest", "peer": peer, "state": state}));
     }
     Ok(done.answer)
@@ -881,8 +933,8 @@ struct Limits {
 }
 
 /// Whether one more signature of each of `kinds` is allowed at `at` under its limit an hour, counting them if so.
-/// A kind is `card`, `join`, `link` or `link:<plane ID>` (callers check the plane ID first). A limits file that can't
-/// be read refuses everything until someone looks at it.
+/// A kind is `card`, `join`, `link` or `link:<plane ID>` (callers check the plane ID first); one starting `day:` is
+/// limited per day instead. A limits file that can't be read refuses everything until someone looks at it.
 fn allow(dir: &Path, kinds: &[(&str, usize)], at: i64) -> anyhow::Result<bool> {
     let _lock = lock(dir)?;
     let path = dir.join("limits.json");
@@ -892,8 +944,9 @@ fn allow(dir: &Path, kinds: &[(&str, usize)], at: i64) -> anyhow::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Limits::default(),
         Err(e) => return Err(e.into()),
     };
-    for v in l.times.values_mut() {
-        v.retain(|t| at - *t < 3600);
+    for (k, v) in l.times.iter_mut() {
+        let window = if k.starts_with("day:") { 86_400 } else { 3600 };
+        v.retain(|t| at - *t < window);
     }
     l.times.retain(|_, v| !v.is_empty());
     if kinds.iter().any(|(k, limit)| l.times.get(*k).map_or(0, Vec::len) >= *limit) {
@@ -914,6 +967,10 @@ struct Signer {
     joins: Mutex<plane::join::Joins>,
     /// Guest joins between their steps.
     guests: Mutex<plane::guest::Guests>,
+    /// Who may promote a guest from a device (`promote_approvers`): None, only the command promotes.
+    approvers: Mutex<Option<promote::Approvers>>,
+    /// Promotions waiting for their approval.
+    challenges: Mutex<promote::Challenges>,
 }
 
 struct SignerHandler(Arc<Signer>);
@@ -929,6 +986,7 @@ fn node_meta(p: Value) -> Result<NodeMeta, RpcError> {
 #[serde(deny_unknown_fields)]
 struct Config {
     state_dir: Option<PathBuf>,
+    promote_approvers: Option<promote::Approvers>,
 }
 
 fn default_dir(home: &Path) -> PathBuf {
@@ -952,6 +1010,12 @@ impl Handler for SignerHandler {
                 };
                 let dir = c.state_dir.as_deref().map_or_else(|| default_dir(&home), |d| expand(&home, d));
                 load(&dir).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                if let Some(a) = &c.promote_approvers {
+                    a.check().map_err(RpcError::invalid_params)?;
+                    let keys: Vec<&str> = a.keys.iter().map(|k| k.id.as_str()).collect();
+                    tracing::info!(issuer = %a.issuer, ?keys, "guests may be promoted from these approver devices");
+                }
+                *self.0.approvers.lock().await = c.promote_approvers;
                 *self.0.dir.lock().await = Some(dir);
                 let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
                 answer(&InitializeResponse {
@@ -1013,7 +1077,24 @@ impl Handler for SignerHandler {
                         let d = load_doors(&dir).map_err(|e| RpcError::internal(e.to_string()))?;
                         Ok(json!({"doors": d.doors.keys().collect::<Vec<_>>()}))
                     }
-                    // The control plane may demote a collaborator (narrowing), never promote one.
+                    // A promotion from the person's device: the signer checks the approval itself (promote.rs).
+                    "promote_challenge" => {
+                        let peer = p["peer"].as_str().unwrap_or_default();
+                        let approvers = self.0.approvers.lock().await.clone();
+                        let mut challenges = self.0.challenges.lock().await;
+                        promote::challenge(&dir, &k.id, approvers.as_ref(), &mut challenges, peer, at)
+                    }
+                    "promote_approved" => {
+                        let peer = p["peer"].as_str().unwrap_or_default().to_string();
+                        let challenge = p["challenge"].as_str().unwrap_or_default().to_string();
+                        let approval: promote::Approval =
+                            serde_json::from_value(p["approval"].clone()).map_err(RpcError::invalid_params)?;
+                        let approvers = self.0.approvers.lock().await.clone();
+                        promote::approved(&dir, approvers.as_ref(), &self.0.challenges, &peer, &challenge, approval, at)
+                            .await
+                    }
+                    // The control plane may demote a collaborator (narrowing); it promotes only with the person's
+                    // device approval, checked here.
                     "collaborator_demote" => {
                         let peer = p["peer"].as_str().unwrap_or_default();
                         demote(&dir, peer, "the control plane", at).map_err(|e| RpcError::refused(e.to_string()))?;
@@ -1057,10 +1138,20 @@ impl Handler for SignerHandler {
                     return Err(RpcError::refused("the signer isn't set up"));
                 };
                 let peers = load_peers(&dir, now()).map_err(|e| RpcError::internal(e.to_string()))?;
+                let k_id = load(&dir).map_err(|e| RpcError::internal(e.to_string()))?.id;
                 let list: Vec<Value> = peers
                     .peers
                     .iter()
-                    .map(|(id, e)| json!({"peer": id, "state": e.state, "transcript": e.transcript}))
+                    .map(|(id, e)| {
+                        let mut v = json!({"peer": id, "state": e.state, "transcript": e.transcript});
+                        if let Some(c) = guest_code(&k_id, id, e) {
+                            v["code"] = json!(c);
+                        }
+                        if e.promoted_by.is_some() {
+                            v["promotedBy"] = json!(e.promoted_by);
+                        }
+                        v
+                    })
                     .collect();
                 Ok(json!({"peers": list}))
             }
@@ -1148,12 +1239,27 @@ async fn main() -> anyhow::Result<()> {
                             .and_then(|t| jiff::Timestamp::from_second(t).ok())
                             .map(|t| t.to_string())
                             .unwrap_or_default();
-                        println!("{id}  a collaborator here (since {since})");
+                        let by = e
+                            .promoted_by
+                            .as_deref()
+                            .map(|b| format!(", promoted from a device by {b}"))
+                            .unwrap_or_default();
+                        println!("{id}  a collaborator here (since {since}{by})");
                     }
                     PeerState::Guest | PeerState::Joined => {
                         let left = (GUEST_SECS - (at - e.joined_at)) / 3600;
                         let what = if e.state == PeerState::Guest { "a guest here" } else { "joined as a guest" };
-                        println!("{id}  {what} ({left} h left)");
+                        let mut about = String::new();
+                        if let Some(n) = e.name.as_deref().filter(|n| !n.is_empty()) {
+                            about.push_str(&format!(", \"{n}\""));
+                        }
+                        if let Some((_, d)) = e.door.as_deref().and_then(|d| d.rsplit_once('#')) {
+                            about.push_str(&format!(", door {d}"));
+                        }
+                        if let Some(c) = guest_code(&us, id, e) {
+                            about.push_str(&format!(", read-back code: {c}"));
+                        }
+                        println!("{id}  {what} ({left} h left{about})");
                     }
                     PeerState::Ended => {
                         let left = (ENDED_SECS - (at - e.ended_at.unwrap_or(at))) / 3600;
@@ -1182,7 +1288,7 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Promote { peer }) => {
-            promote(&dir, &peer, now())?;
+            promote(&dir, &peer, now(), None)?;
             println!(
                 "{peer} is a collaborator on this signer: it no longer expires. Its control plane sees it within a few \
                  seconds and lets it reach the agents opened to collaborators (`fleetlayer-control peer open`)."
@@ -1220,6 +1326,13 @@ async fn main() -> anyhow::Result<()> {
                 let since = jiff::Timestamp::from_second(*since).map(|t| t.to_string()).unwrap_or_default();
                 println!("{door}  open since {since}");
             }
+            Ok(())
+        }
+        Some(Command::Approvers { action: ApproversAction::Add { key, issuer, ca_file } }) => {
+            let a = promote::Approvers { issuer: issuer.clone(), tenant: String::new(), ca_file, keys: vec![] };
+            anyhow::ensure!(promote::address_ok(&issuer), "{issuer} isn't https:// (or http:// to this machine)");
+            let pin = promote::fetch(&a, &key).await.map_err(|e| anyhow::anyhow!(e))?;
+            println!("{}", promote::add_text(&pin, &issuer)?);
             Ok(())
         }
         Some(Command::Rotate { compromised }) => {
@@ -1593,19 +1706,19 @@ mod tests {
 
         // The control plane forgets a guest, never a confirmed plane.
         let q = Other::new();
-        record(&dir, &k.id, &q.id(), plane::join::Role::Inviter, &[1u8; 32], PeerState::Guest, at).unwrap();
+        record(&dir, &k.id, &q.id(), plane::join::Role::Inviter, &[1u8; 32], PeerState::Guest, None, at).unwrap();
         forget_guest(&dir, &q.id(), true, at).unwrap();
         assert_eq!(load_peers(&dir, at).unwrap().peers[&q.id()].state, PeerState::Ended);
         // Our own failure right after a join leaves no tombstone; later, or keeping it out, it does.
         let u = Other::new();
-        record(&dir, &k.id, &u.id(), plane::join::Role::Inviter, &[3u8; 32], PeerState::Guest, at).unwrap();
+        record(&dir, &k.id, &u.id(), plane::join::Role::Inviter, &[3u8; 32], PeerState::Guest, None, at).unwrap();
         forget_guest(&dir, &u.id(), false, at + 10).unwrap();
         assert!(!load_peers(&dir, at).unwrap().peers.contains_key(&u.id()));
-        record(&dir, &k.id, &u.id(), plane::join::Role::Inviter, &[3u8; 32], PeerState::Guest, at).unwrap();
+        record(&dir, &k.id, &u.id(), plane::join::Role::Inviter, &[3u8; 32], PeerState::Guest, None, at).unwrap();
         forget_guest(&dir, &u.id(), false, at + plane::guest::STEP_SECS).unwrap();
         assert_eq!(load_peers(&dir, at + plane::guest::STEP_SECS).unwrap().peers[&u.id()].state, PeerState::Ended);
         let r = Other::new();
-        record(&dir, &k.id, &r.id(), plane::join::Role::Inviter, &[2u8; 32], PeerState::Confirmed, at).unwrap();
+        record(&dir, &k.id, &r.id(), plane::join::Role::Inviter, &[2u8; 32], PeerState::Confirmed, None, at).unwrap();
         assert!(forget_guest(&dir, &r.id(), true, at).unwrap_err().to_string().contains("isn't a guest"));
     }
 
@@ -1690,7 +1803,7 @@ mod tests {
         let at = now();
         let add = |state: PeerState, role, n: u8| {
             let o = Other::new();
-            record(&dir, &k.id, &o.id(), role, &[n; 32], state, at).unwrap();
+            record(&dir, &k.id, &o.id(), role, &[n; 32], state, None, at).unwrap();
             o.id()
         };
         use plane::join::Role::{Inviter, Joiner};
@@ -1698,15 +1811,15 @@ mod tests {
             [(PeerState::Pending, Inviter, 1), (PeerState::Confirmed, Inviter, 2), (PeerState::Joined, Joiner, 3)]
         {
             let id = add(state.clone(), role, n);
-            assert!(promote(&dir, &id, at).unwrap_err().to_string().contains("isn't a guest here"), "{state:?}");
+            assert!(promote(&dir, &id, at, None).unwrap_err().to_string().contains("isn't a guest here"), "{state:?}");
         }
-        assert!(promote(&dir, &Other::new().id(), at).is_err(), "not on the list");
+        assert!(promote(&dir, &Other::new().id(), at, None).is_err(), "not on the list");
         let guest = add(PeerState::Guest, Inviter, 10);
-        promote(&dir, &guest, at).unwrap();
+        promote(&dir, &guest, at, None).unwrap();
         let e = &load_peers(&dir, at).unwrap().peers[&guest];
         assert_eq!((e.state.clone(), e.collaborator_since), (PeerState::Collaborator, Some(at)));
         assert!(e.confirmed_at.is_none(), "never confirmed");
-        assert!(promote(&dir, &guest, at).is_err(), "once");
+        assert!(promote(&dir, &guest, at, None).is_err(), "once");
         // Past its 48 hours it's still there.
         let later = at + GUEST_SECS + 3600;
         assert_eq!(load_peers(&dir, later).unwrap().peers[&guest].state, PeerState::Collaborator);
@@ -1721,16 +1834,16 @@ mod tests {
         // Five at once.
         for n in 0..(MAX_COLLABORATORS as u8 - 1) {
             let g = add(PeerState::Guest, Inviter, 20 + n);
-            promote(&dir, &g, at).unwrap();
+            promote(&dir, &g, at, None).unwrap();
         }
         let sixth = add(PeerState::Guest, Inviter, 40);
-        assert!(promote(&dir, &sixth, at).unwrap_err().to_string().contains("most at once"));
+        assert!(promote(&dir, &sixth, at, None).unwrap_err().to_string().contains("most at once"));
         // Demoted: a guest again, its 48 hours from now; then one more fits.
         demote(&dir, &guest, "test", at + 100).unwrap();
         let e = &load_peers(&dir, at + 100).unwrap().peers[&guest];
         assert_eq!((e.state.clone(), e.joined_at, e.collaborator_since), (PeerState::Guest, at + 100, None));
         assert!(demote(&dir, &guest, "test", at + 100).is_err(), "not a collaborator now");
-        promote(&dir, &sixth, at + 100).unwrap();
+        promote(&dir, &sixth, at + 100, None).unwrap();
         // The control plane may forget a collaborator.
         forget_guest(&dir, &sixth, true, at + 200).unwrap();
         assert_eq!(load_peers(&dir, at + 200).unwrap().peers[&sixth].state, PeerState::Ended);
