@@ -12,7 +12,8 @@
 //! - `settings`: profiles, accounts and limits (default `~/.config/fleetlayer/machines.yaml`).
 //! - `state_dir`: its state (default `~/.local/state/fleetlayer/machines`).
 //! - `name`: its name in node.yaml (default `machines`).
-//! - `ssh_key`: the provisioner's SSH key for its boxes (default `~/.ssh/fleetlayer-machines`, made when missing).
+//! - `ssh_key`: the provisioner's SSH key for its boxes (default `ssh-key` in the state directory, made when missing,
+//!   so it moves with the rest of the state).
 
 mod boxes;
 mod engine;
@@ -330,8 +331,7 @@ impl Handler for Shared {
                     state_dir: config.state_dir.map_or_else(|| default_state_dir(&home), |p| expand(&home, p)),
                     home: home.clone(),
                 };
-                let ssh_key =
-                    config.ssh_key.map_or_else(|| home.join(".ssh/fleetlayer-machines"), |p| expand(&home, p));
+                let ssh_key = config.ssh_key.map_or_else(|| paths.state_dir.join("ssh-key"), |p| expand(&home, p));
                 let me = format!("plugin:{}@{}", config.name.as_deref().unwrap_or("machines"), node.node);
                 let mut started = self.0.started.lock().await;
                 if !*started {

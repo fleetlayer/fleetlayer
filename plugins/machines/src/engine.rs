@@ -465,8 +465,20 @@ impl Authority {
         out
     }
 
+    /// The label its servers carry: `fleet:` in the settings, else the one this state directory was first given (the
+    /// node's name then), kept in `fleet` beside the records so a move to a node of another name keeps finding them.
     fn fleet_name(&self, s: &Settings) -> String {
-        s.fleet.clone().unwrap_or_else(|| self.node_name.clone())
+        if let Some(f) = &s.fleet {
+            return f.clone();
+        }
+        let file = self.paths.state_dir.join("fleet");
+        if let Ok(f) = std::fs::read_to_string(&file)
+            && !f.trim().is_empty()
+        {
+            return f.trim().to_string();
+        }
+        let _ = store::write_atomic(&file, format!("{}\n", self.node_name).as_bytes());
+        self.node_name.clone()
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<(String, String)> {
@@ -2116,6 +2128,7 @@ impl Authority {
         let s = self.settings();
         Ok(json!({
             "node": self.node_name, "me": self.me,
+            "fleet": s.as_ref().ok().map(|s| self.fleet_name(s)),
             "settings": self.paths.settings, "settingsProblem": s.as_ref().err(),
             "accounts": s.as_ref().map(|s| s.accounts.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
             "providerProblem": h.provider_error, "tokenRefused": h.token_refused,

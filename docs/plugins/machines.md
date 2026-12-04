@@ -352,6 +352,26 @@ guide for `drain_timeout` and lifetimes) and deletes everything it made, which c
 
 Nothing listed here now: what's described above is built.
 
+## Moving the provisioner
+
+Everything the plugin keeps is in its state directory (`~/.local/state/fleetlayer/machines` unless `state_dir` says
+otherwise): the machines' records, their sealed node keys and the key that seals them, its SSH key for the boxes
+(`ssh-key`), and the label its servers and snapshots carry (`fleet`, the provisioner node's name when it first ran,
+unless `fleet:` in `machines.yaml` names one). Its settings are `machines.yaml` and the provider's token file. To move
+it to another machine, or another node name:
+
+1. Let running machines finish or pause them (a pause or a create in the middle of its steps is picked up again after
+   the move, but there's no need to test that).
+2. Stop the provisioner's node, and copy the state directory, `machines.yaml` and the token file (mode 0600) to the
+   new Unix user, keeping the paths `machines.yaml` names.
+3. Start its node there with the plugin and tool as in [Set it up](#set-it-up), and change the policy's
+   `provisioners` entry (and rules that name `-@<provisioner>` or `tool:machines/...@<provisioner>`) to the new node.
+4. `fleetlayer-machines status` names the fleet's label: it's the old one, so the reconcile finds every server and
+   snapshot it made. Then remove the old copy.
+
+The node's keys stay sealed to the provisioner's own key in the same directory, so paused machines resume as the same
+nodes with nothing to re-approve.
+
 ## Security
 
 - The provider's token is root on every machine: whoever reads it can rent servers on the account, read any machine's

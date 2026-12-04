@@ -1059,3 +1059,50 @@ async fn unknown_delete_deletes_strays_found_twice() {
     assert!(t.servers().is_empty(), "deleted once found twice");
     assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.unknown_deleted"));
 }
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dst)
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_provisioner_moves_to_a_node_of_another_name_with_its_state() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    t.a.pause("build-1", false, false, "moving").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    // The move: stop it, copy its state directory (records, sealed keys, the fleet's label), start it elsewhere.
+    let moved = t.dir.path().join("moved-state");
+    copy_dir(&t.dir.path().join("state"), &moved);
+    let node = Arc::new(FakeNode::default());
+    let paths =
+        Paths { settings: t.dir.path().join("machines.yaml"), state_dir: moved, home: t.dir.path().to_path_buf() };
+    let b = Authority::open(
+        paths,
+        "plugin:machines@other".into(),
+        "other".into(),
+        node.clone(),
+        Arc::new(LocalWorld),
+        "ssh-ed25519 AAAAtest other".into(),
+    )
+    .unwrap();
+    b.retry_ms.store(20, std::sync::atomic::Ordering::Relaxed);
+    reconcile_now(&b).await;
+    let st = b.status().await.unwrap();
+    assert_eq!(st["fleet"], "prov", "its servers and snapshots' label moved with it, not the new node's name");
+    let l = b.list().await.unwrap();
+    assert!(l["unknown"].as_array().unwrap().is_empty() && l["leftovers"].as_array().unwrap().is_empty(), "{l:#}");
+    // Resumed from there as the same node, with its kept key.
+    b.resume("build-1", Some("ci@agents"), Some("gc_resume"), "moved", None).await.unwrap();
+    until(&b, "build-1", "ready").await;
+    let first = t.node.provisions.lock().unwrap()[1].public_key.clone();
+    assert_eq!(node.provisions.lock().unwrap().last().unwrap().public_key, first, "the node keeps its key");
+}
