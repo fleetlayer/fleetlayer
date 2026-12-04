@@ -69,7 +69,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        # The same icon as the SwiftUI app (iosApp/Assets.xcassets).
+        # The same icon as the SwiftUI app: iosApp/AppIcon.icon (Icon Composer, glass, shadow and translucency off, so iOS
+        # shows it matte), with the flat set in iosApp/Assets.xcassets for older iOS.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
@@ -105,6 +106,8 @@ targets:
         CFBundleDisplayName: $(INFOPLIST_KEY_CFBundleDisplayName)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Compose checks for it when it starts and stops the extension without it, as it would the app.
+        CADisableMinimumFrameDurationOnPhone: true
         FleetlayerAppGroup: $(APP_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services

@@ -178,6 +178,9 @@ Traps on the way:
   ID the app's, which fails. The project takes `APP_ID` and gives the extension `$(APP_ID).share`.
 - **The extension needs the shared Kotlin's resources in its own bundle** (the icons' font): it runs the same Gradle
   build phase as the app, which copies them; the app's run finds the framework already built.
+- **Compose stops the extension at once without `CADisableMinimumFrameDurationOnPhone`.** Its start-up check of the
+  Info.plist throws when the key is missing (`PlistSanityCheck` in the crash log), and the share sheet's pane opens and
+  vanishes. The extension's Info.plist needs the key as the app's does.
 - **xcodegen writes `CFBundleShortVersionString` 1.0 into a generated Info.plist.** Set it and `CFBundleVersion` to
   `$(MARKETING_VERSION)` and `$(CURRENT_PROJECT_VERSION)` in both targets' `info:`, or the App Store refuses an
   extension whose version isn't the app's.
