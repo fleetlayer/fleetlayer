@@ -58,7 +58,7 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
                   themes.filter((t) => sc.shots[s]?.[t]).map((t) => {
                     const img = sc.shots[s]![t]!;
                     return (
-                      <img class="g-img" data-size={s} data-theme={t} src={img.url} width={img.width} height={img.height}
+                      <img class="g-img" data-size={s} data-theme={t} data-window={img.window || undefined} src={img.url} width={img.width} height={img.height}
                         alt={`${sc.title}, ${sizeLabel[s].toLowerCase()}, ${t}`} loading="lazy" decoding="async" />
                     );
                   }),

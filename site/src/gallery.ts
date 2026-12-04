@@ -20,6 +20,8 @@ export interface Image {
   url: string;
   width: number;
   height: number;
+  /** A window (the Mac app's), shown whole and centred in its card rather than filling it. */
+  window?: boolean;
 }
 
 export interface Screen {
@@ -128,13 +130,15 @@ export function group(manifest: Manifest): Group[] {
         const m = SHOT.exec(base);
         if (!m?.groups) continue; // not a pair we can show
         const { screen, theme, width } = m.groups;
-        // A phone's screen is under 1000 points wide; a shot with no width is the group's only size (iOS).
-        const size: Size = width && Number(width) >= 1000 ? "desktop" : "phone";
+        // A phone's screen is under 1000 points wide. A shot with no width is the group's only size: a phone's (iOS,
+        // Android), or a desktop's for the Mac app's windows (mac/), which are shown whole in a desktop-shaped card.
+        const isWindow = folder.startsWith("mac/");
+        const size: Size = width ? (Number(width) >= 1000 ? "desktop" : "phone") : isWindow ? "desktop" : "phone";
         const known = KNOWN[folder + screen] ?? KNOWN[screen];
         const entry =
           screens.get(screen) ??
           { key: screen, title: known?.[0] ?? titled(screen), caption: known?.[1], shots: {}, rank: folder + screen };
-        (entry.shots[size] ??= {})[theme as Theme] = { url: item.url, width: item.width, height: item.height };
+        (entry.shots[size] ??= {})[theme as Theme] = { url: item.url, width: item.width, height: item.height, ...(isWindow && { window: true }) };
         screens.set(screen, entry);
       }
       const rank = (k: string) => (ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length);
