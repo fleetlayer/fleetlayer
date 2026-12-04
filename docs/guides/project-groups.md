@@ -65,5 +65,5 @@ The **Sessions** page groups sessions under project headings in your order, with
   alone. Each node's project order is in its `node.status` reading (`projects`).
 - A session manager that can show groups says so in its role (`groups: true`) and gets `_fleetlayer.dev/session/group`
   whenever a session's project changes; a group the person picks there comes back as `chosenProject`
-  ([protocol](../protocol.md#sessions-the-session-manager-role)).
+  ([protocol](../protocol.md#project-groups-groups)).
 - Choices are kept per session ID in the node's state folder (`~/.local/state/fleetlayer/projects.json`).
