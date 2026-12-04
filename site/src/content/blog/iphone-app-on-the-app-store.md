@@ -32,4 +32,4 @@ The Machines tab shows which of your machines are online, and the Usage tab show
 
 The app connects to your own Fleetlayer, running on your own machines. If you haven't set Fleetlayer up yet, [start on your laptop](/docs/guides/laptop/) first. Then sign in to the app with a passkey, and Face ID keeps it locked.
 
-Notifications and an Android app are coming next.
+Notifications and an Android app are coming next. More about the app is on [its page](/phone/).

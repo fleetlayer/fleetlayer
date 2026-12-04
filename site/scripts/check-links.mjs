@@ -43,9 +43,13 @@ for (const file of files) {
   } else if (/\.(md|txt)$/.test(file)) {
     const text = await readFile(file, "utf8");
     links = [...text.matchAll(new RegExp(site.url.replace(/\./g, "\\.") + "(/[^\\s)\\]>\"'`]*)", "g"))].map((m) => m[1].replace(/[.,;:]+$/, ""));
-    // Markdown is for agents: a link to an HTML page (ending in /) should point at its .md copy instead.
+    // Markdown is for agents: a link to an HTML page (ending in /) should point at its .md copy instead, when it has
+    // one. The product pages (/phone/) have none, so a link to them stays a link to the page.
     for (const l of new Set(links)) {
-      if (l.split("#")[0].endsWith("/")) broken.push(`${rel} -> ${l} (an HTML page: link its .md copy)`);
+      const page = l.split("#")[0];
+      if (page.endsWith("/") && (await exists(page === "/" ? "/index.md" : `${page.slice(0, -1)}.md`))) {
+        broken.push(`${rel} -> ${l} (an HTML page: link its .md copy)`);
+      }
     }
   }
   for (const l of new Set(links)) {

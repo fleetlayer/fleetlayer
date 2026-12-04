@@ -26,8 +26,8 @@ npm test         # the blog's rules
   does a build with `FLEETLAYER_BLOG_DRAFTS=1`. A published post with `[TODO` in it fails the build, so a fact still
   to check keeps it a draft. The build adds the post's Markdown copy (`/blog/<slug>.md`), the Atom feed
   (`/blog/feed.xml`), its line in llms.txt and the sitemap. With no published posts there's no /blog/ and no footer
-  link. Link docs by their site address (`/docs/guides/laptop/`); the product pages (`/phone/`) have no Markdown copy,
-  so the link check refuses them in a post. Rules: `scripts/blog.mjs`.
+  link. Link pages by their site address (`/docs/guides/laptop/`, `/phone/`): the Markdown copy points docs and posts at
+  their `.md` copies, and the product pages, which have none, at the page. Rules: `scripts/blog.mjs`.
 - **Deploys**: `.github/workflows/site.yml` builds and checks on every pull request and push, and deploys pushes to
   main to Cloudflare Workers (static assets, `wrangler.jsonc`).
 - One script from outside: Plausible's privacy-friendly analytics (no cookies), on every page. No other trackers or
