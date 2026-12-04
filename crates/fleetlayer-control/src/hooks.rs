@@ -346,6 +346,8 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     };
     let channel = endpoint.channel.as_str();
     let commit = format!("{}@{}", run.repo, run.sha);
+    // Its commit's subscribers, and the whole repository's.
+    let reaches = [commit.clone(), run.repo.clone()];
     let circleci = event.kind.starts_with("circleci.");
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     if let Err(e) = db::prune_commits(&app.db).await {
@@ -364,13 +366,13 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
             tracing::warn!("moving on the deadlines of {commit}: {e}");
         }
         if endpoint.all_actions
-            && let Err(e) = crate::route::publish_matching(&app, &tenant, event, &source, &[commit]).await
+            && let Err(e) = crate::route::publish_matching(&app, &tenant, event, &source, &reaches).await
         {
             tracing::warn!("publishing a webhook event: {e}");
         }
         return;
     }
-    let id = match crate::route::publish_matching(&app, &tenant, event, &source, std::slice::from_ref(&commit)).await {
+    let id = match crate::route::publish_matching(&app, &tenant, event, &source, &reaches).await {
         Ok((Some(id), _)) => id,
         Ok((None, _)) => return,
         Err(e) => {
@@ -504,7 +506,8 @@ fn short_sha_subject(subject: &str) -> bool {
     })
 }
 
-/// The other subjects an event reaches besides its own: a pull request's or issue's `<owner/repo>#<number>`, and a
+/// The other subjects an event reaches besides its own: the whole repository's `<owner/repo>`, a pull request's,
+/// issue's or discussion's `<owner/repo>#<number>`, and a
 /// commit's `<owner/repo>@<sha>` for a check suite another app (CircleCI, Buildkite) reports, whose results a commit
 /// subscription waits for too. GitHub Actions' own suites aren't: their workflow runs already are.
 fn also_subjects(e: &Event) -> Vec<String> {
@@ -512,6 +515,10 @@ fn also_subjects(e: &Event) -> Vec<String> {
     let s = |k: &str| b.get(k).and_then(Value::as_str);
     let mut out = vec![];
     let Some(repo) = s("repository") else { return out };
+    // A subscription to the whole repository (`--subject owner/repo`) hears every event of it
+    if e.subject.as_deref() != Some(repo) {
+        out.push(repo.to_string());
+    }
     if let Some(n) = b.get("number").and_then(Value::as_i64) {
         out.push(format!("{repo}#{n}"));
     }
@@ -814,6 +821,7 @@ fn github_body(kind: &str, j: &Value) -> Value {
                 "/review/html_url",
                 "/comment/html_url",
                 "/release/html_url",
+                "/discussion/html_url",
                 "/check_run/html_url",
                 "/pull_request/html_url",
                 "/issue/html_url",
@@ -829,13 +837,18 @@ fn github_body(kind: &str, j: &Value) -> Value {
         }
     }
     // A pull request's number and whether it merged, so a subscriber knows which PR changed and how it ended
-    if let Some(n) = j.pointer("/pull_request/number").or_else(|| j.pointer("/issue/number")).and_then(Value::as_i64) {
+    if let Some(n) = j
+        .pointer("/pull_request/number")
+        .or_else(|| j.pointer("/issue/number"))
+        .or_else(|| j.pointer("/discussion/number"))
+        .and_then(Value::as_i64)
+    {
         out.insert("number".into(), json!(n));
         // Whether it's a pull request (an issue comment can be on either)
         let pr = j.get("pull_request").is_some() || j.pointer("/issue/pull_request").is_some();
         out.insert("pr".into(), json!(pr));
     }
-    if let Some(t) = first(&["/pull_request/title", "/issue/title", "/release/name"]) {
+    if let Some(t) = first(&["/pull_request/title", "/issue/title", "/discussion/title", "/release/name"]) {
         out.insert("title".into(), json!(first_line(t)));
     }
     if let Some(l) =
@@ -844,7 +857,9 @@ fn github_body(kind: &str, j: &Value) -> Value {
         out.insert("line".into(), json!(l));
     }
     // What a reviewer or commenter wrote, the start of it: outside data, as the whole event is
-    if let Some(t) = first(&["/review/body", "/comment/body"]).map(str::trim).filter(|t| !t.is_empty()) {
+    let opened = matches!(s("/action"), Some("opened" | "created")) && matches!(kind, "issues" | "discussion");
+    let own_text = if opened { first(&["/issue/body", "/discussion/body"]) } else { None };
+    if let Some(t) = first(&["/review/body", "/comment/body"]).or(own_text).map(str::trim).filter(|t| !t.is_empty()) {
         let short: String = t.chars().take(500).collect();
         out.insert("text".into(), json!(if short.len() < t.len() { format!("{short}…") } else { short }));
     }
@@ -1061,6 +1076,12 @@ fn people_summary(kind: &str, b: &Value, subject: Option<&str>) -> Option<String
         "issue_comment" => {
             let what = if action == "created" { String::new() } else { format!(" {action}") };
             format!("Comment{what}{by} on {item}{branch}{title}{url}")
+        }
+        "issues" => format!("Issue {action}{by} on {item}{title}{url}"),
+        "discussion" => format!("Discussion {action}{by} on {item}{title}{url}"),
+        "discussion_comment" => {
+            let what = if action == "created" { String::new() } else { format!(" {action}") };
+            format!("Discussion comment{what}{by} on {item}{title}{url}")
         }
         "release" => {
             let tag = s("tag").map(|t| format!(" {t}")).unwrap_or_default();
@@ -1969,6 +1990,39 @@ mod tests {
             let left = db::subscriptions(&app.db, "default").await.unwrap();
             assert_eq!(left.len(), 1, "the pull request's subscription ended with it, the branch's stays");
             assert_eq!(left[0].target, "brancher@laptop");
+        }
+
+        /// A session that owns a repository (`--subject owner/repo`) hears all of it: issues, discussions, pull
+        /// requests on any branch, and every workflow run.
+        #[tokio::test]
+        async fn a_repository_subscription_hears_everything_in_it() {
+            let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer", "owner@laptop"), None).await.unwrap();
+            let issue = json!({"action": "opened", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "sender": {"login": "dana"}, "issue": {"number": 7, "title": "Crash on start", "body": "It crashes",
+                    "html_url": "https://github.com/fleetlayer/fleetlayer/issues/7"}});
+            gh(&app, &ep, "issues", "i1", issue).await;
+            gh(&app, &ep, "pull_request", "i2", pr_event("opened", false)).await;
+            let disc = json!({"action": "created", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "sender": {"login": "erin"}, "discussion": {"number": 9, "title": "Ideas", "body": "What about X?",
+                    "html_url": "https://github.com/fleetlayer/fleetlayer/discussions/9"}});
+            gh(&app, &ep, "discussion", "i3", disc).await;
+            hook(&app, &ep, "i4", run("CI", 1, "completed", Some("success"))).await;
+            let got = taken(&inbox).await;
+            assert!(got.iter().all(|(t, _)| t == "owner"), "{got:?}");
+            assert_eq!(got.len(), 4, "{got:?}");
+            assert!(
+                got[0].1.contains("Issue opened by dana on fleetlayer/fleetlayer#7 \"Crash on start\""),
+                "{}",
+                got[0].1
+            );
+            assert!(got[0].1.contains("It crashes"), "an opened issue's text is in the details");
+            assert!(
+                got[2].1.contains("Discussion created by erin on fleetlayer/fleetlayer#9 \"Ideas\""),
+                "{}",
+                got[2].1
+            );
+            assert!(got[3].1.contains("CI success"), "{}", got[3].1);
         }
 
         #[tokio::test]

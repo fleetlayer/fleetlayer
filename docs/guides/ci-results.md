@@ -169,7 +169,16 @@ PR #123 merged on your-org/your-repo@fix-login "Fix the login form" by alice htt
 GitHub's event for a comment on a pull request doesn't name its branch; the control plane remembers each pull
 request's branch from its own events, so a comment reaches the branch's subscribers once it has seen the pull
 request opened, pushed to or reviewed since the webhook was added. `--pr` never depends on that. A release arrives
-as `Release v1.2.0 published on your-org/your-repo …`, to the repository's subscribers (`--subject your-org/your-repo`).
+as `Release v1.2.0 published on your-org/your-repo …`.
+
+A session that looks after a whole repository (answers its issues, triages its pull requests) subscribes to the
+repository itself, and hears every event of it: each workflow run, every pull request on any branch, and, with
+**Issues**, **Discussions** and **Discussion comments** added to the webhook's events, each issue and discussion
+opened or commented on, with the start of what was written:
+
+```sh
+fleetlayer subscribe ci --subject your-org/your-repo
+```
 
 Subscriptions are kept by `<tab>@<node>`, so they survive restarts.
 

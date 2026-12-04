@@ -62,7 +62,8 @@ Most releases need only the installer or a node's own update. These need more, o
   review, review comment, comment and release events read as one line each (`Review changes_requested by alice on
   o/r#12 (fix-login) …`), and reach `<owner/repo>#<number>` as well as the branch; a comment on a pull request finds
   its branch from the pull request's earlier events. `fleetlayer subscribe ci --branch` (the branch checked out) and
-  `--pr <number>` (ends when the pull request closes) subscribe to them. CircleCI's workflow results reach the
+  `--pr <number>` (ends when the pull request closes) subscribe to them, and `--subject <owner/repo>` hears every
+event of the repository, issues and discussions included. CircleCI's workflow results reach the
   commit's subscribers (`--commit`) on the same channel, successes included by default (jobs still only when they
   fail), and so does another app's check suite. A subscription to a short sha, which never matched anything, is
   refused. The control plane's health shows a problem when two commits of a repository in a row ended their
