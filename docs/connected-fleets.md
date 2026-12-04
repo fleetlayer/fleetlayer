@@ -314,6 +314,11 @@ read it), and everything the session left is wiped from the node (Claude Code's 
 interview folder's contents). Only then is the guest removed and its node free for the next one, so no interview
 starts where another's history could be read. Declining needs no passkey: it only narrows.
 
+The transcript is printed as outside data (framed, in `--json` too), since the guest wrote much of it. Before wiping,
+the node also closes any other guest's session still running there (a start that timed out but went on). Anything
+else running there stops the wipe: the node is then **stalled**, takes no guest, and says so in `/healthz` and in
+`peer guests list`, naming the node and what still runs, until that session is closed.
+
 **What keeps an interview in bounds.** A reply or note that looks like it holds a credential (a key or token in a
 well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the plane says
 so on `access` (`peer.interview_withheld`, naming the kind, never the text). An interview ends after 60 answers, or once

@@ -30,14 +30,30 @@ pub async fn end(node: &Node, e: InterviewEnd) -> Result<InterviewEnded, RpcErro
         Err(err) if matches!(err.code, code::NO_SUCH | code::UNKNOWN_SESSION) => {}
         Err(err) => return Err(err),
     }
-    // One guest per node: another session still running here means something else is going on, so nothing is wiped.
+    // One guest per node, and only the plane's own interview lives here: another guest's tab still running is a
+    // stray (a start that timed out but went on), closed too. Anything else running means something else is going on,
+    // so nothing is wiped, and the control plane shows the node as stalled.
     let others: Vec<Session> =
         node.registry.all().await.into_iter().filter(|s| s.running() && s.tab() != Some(e.tab.as_str())).collect();
-    if !others.is_empty() {
+    let mut stay = vec![];
+    for s in others {
+        let tab = s.tab().unwrap_or_default().to_string();
+        if !tab.starts_with("guest-") {
+            stay.push(if tab.is_empty() { "a session with no tab".to_string() } else { tab });
+            continue;
+        }
+        let close = SessionAction::Close { discard_draft: true };
+        match crate::act::here(node, &tab, close, "plugin:guests").await {
+            Ok(_) => tracing::info!(%tab, "closed a stray guest session before wiping"),
+            Err(err) if matches!(err.code, code::NO_SUCH | code::UNKNOWN_SESSION) => {}
+            Err(err) => stay.push(format!("{tab} ({})", err.message)),
+        }
+    }
+    if !stay.is_empty() {
         return Err(RpcError::refused(format!(
-            "{} sessions still run on interviewer node {}: nothing is wiped until they stop",
-            others.len(),
-            node.name
+            "still running on interviewer node {}: {}; nothing is wiped until they stop",
+            node.name,
+            stay.join(", ")
         )));
     }
     let claude = node.home.join(".claude");
@@ -127,6 +143,19 @@ mod tests {
         assert!(!d.path().join(".claude/todos").exists() && !d.path().join(".claude/history.jsonl").exists());
         assert_eq!(std::fs::read_dir(d.path().join("interview")).unwrap().count(), 0, "the folder is empty");
         assert!(d.path().join(".config/fleetlayer/interviewer-api-key").exists(), "the node's own files stay");
+        // Another session running on the node stalls the wipe, named, and leaves the folder alone.
+        std::fs::write(d.path().join("interview/kept.txt"), "x").unwrap();
+        let info: fleetlayer_protocol::acp::SessionInfo = serde_json::from_value(serde_json::json!({
+            "sessionId": "s9", "title": "desk",
+            "_meta": {"fleetlayer.dev/session": {"harness": "claude", "tab": "desk", "status": "idle", "running": true}}
+        }))
+        .unwrap();
+        node.registry.replace("herdr", crate::sessions::Role::Manager, vec![info]).await;
+        let stalled = end(&node, InterviewEnd { tab: "guest-amber".into(), session_id: None }).await.unwrap_err();
+        assert!(stalled.message.contains("still running on interviewer node") && stalled.message.contains("desk"));
+        assert!(d.path().join("interview/kept.txt").exists());
+        node.registry.replace("herdr", crate::sessions::Role::Manager, vec![]).await;
+        std::fs::remove_file(d.path().join("interview/kept.txt")).unwrap();
         // Ending again finds nothing and is fine.
         let again = end(&node, InterviewEnd { tab: "guest-amber".into(), session_id: Some("abc-123".into()) }).await;
         assert_eq!(again.unwrap().transcript, None);

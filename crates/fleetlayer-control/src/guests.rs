@@ -1970,6 +1970,8 @@ mod tests {
         assert!(got.last().unwrap()["text"].as_str().unwrap_or_default().contains("The interview at cigen has ended"));
         assert_eq!(state().await, ("declining".to_string(), 2, "closing".to_string()));
         assert!(crate::interviews::free_nodes(&a.db, t, "cigen").await.is_empty(), "its node stays taken");
+        let stalled = crate::interviews::problems(&a.db).await;
+        assert!(stalled.len() == 1 && stalled[0].contains("interviewer node home is stalled"), "{stalled:?}");
         // As after a crash: the next round carries on from the step it reached, telling the guest nothing twice.
         sqlx::query("UPDATE peers SET interview_state = 'closed'").execute(&a.db).await.unwrap();
         crate::interviews::reconcile(&a).await;

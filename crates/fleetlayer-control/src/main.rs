@@ -298,8 +298,14 @@ enum GuestsCommand {
         #[arg(long)]
         message: Option<String>,
     },
-    /// Print an ended interview's transcript (JSONL), as its node handed it back.
-    Transcript { guest: String },
+    /// Print an ended interview's transcript (JSONL, as its node handed it back), framed as outside data: the guest
+    /// wrote much of it.
+    Transcript {
+        guest: String,
+        /// One JSON object: the framed text and the frame's marks.
+        #[arg(long)]
+        json: bool,
+    },
     /// Stop new guests coming in by a door; those who joined stay.
     Close {
         door: String,
@@ -2251,13 +2257,19 @@ async fn main() -> anyhow::Result<()> {
                              closes and its interview ends."
                         );
                     }
-                    GuestsCommand::Transcript { guest } => match interviews::transcript(&db, &t, &guest).await {
+                    GuestsCommand::Transcript { guest, json } => match interviews::transcript(&db, &t, &guest).await {
                         Some((data, cut)) => {
-                            if cut {
-                                eprintln!("(only the transcript's end was kept)");
+                            let text = interviews::framed_transcript(
+                                &guest,
+                                &data,
+                                cut,
+                                &fleetlayer_protocol::ext::std_token(),
+                            );
+                            if json {
+                                println!("{}", serde_json::to_string(&text)?);
+                            } else {
+                                println!("{}", text["text"].as_str().unwrap_or_default());
                             }
-                            use std::io::Write as _;
-                            std::io::stdout().write_all(&data)?;
                         }
                         None => {
                             anyhow::bail!("no transcript kept for {guest}: its interview hasn't ended, or left none")
@@ -2279,6 +2291,9 @@ async fn main() -> anyhow::Result<()> {
                                 _ => "closed",
                             };
                             println!("{:<20} {state:<22} {link}", d.door);
+                        }
+                        for p in interviews::problems(&db).await {
+                            println!("problem: {p}");
                         }
                     }
                 },

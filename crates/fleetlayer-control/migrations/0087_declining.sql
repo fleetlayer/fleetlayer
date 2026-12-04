@@ -3,6 +3,8 @@
 ALTER TABLE peers ADD COLUMN decline_reason TEXT;
 ALTER TABLE peers ADD COLUMN decline_message TEXT;
 ALTER TABLE peers ADD COLUMN decline_step INTEGER NOT NULL DEFAULT 0;
+-- Why an interview couldn't end on its node yet (a stalled node shows in /healthz and the guests list).
+ALTER TABLE peers ADD COLUMN interview_problem TEXT;
 -- An ended interview's transcript (JSONL, its last 4 MiB when longer), read only by admins on the control plane's host.
 CREATE TABLE peer_transcripts (
     id INTEGER PRIMARY KEY,

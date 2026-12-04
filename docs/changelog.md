@@ -48,8 +48,9 @@ Most releases need only the installer or a node's own update. These need more, o
   stops being heard at once and is carried on a step at a time, each recorded so a crash resumes: told, its link
   closed, its interview ended, then removed. Ending an interview closes the session, hands its transcript to the
   control plane (`peer guests transcript <guest>`, admins only) and wipes Claude Code's session files and the interview
-  folder on the node, which takes its next guest only then. With these, `fleetlayer-plane-signer door open` opens
-  doors.
+  folder on the node, which takes its next guest only then. A stray guest session is closed first; anything else
+  running stalls the node, shown in `/healthz` and `peer guests list`. The transcript prints framed as outside data.
+  With these, `fleetlayer-plane-signer door open` opens doors.
 - **Guest interviews' guards** (sc-9183, step 3): a reply or note that looks like it holds a credential (a key or token
   in a well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the owner
   told on `access` (`peer.interview_withheld`, with what kind, never the text). An interview ends after 60 answers, or
