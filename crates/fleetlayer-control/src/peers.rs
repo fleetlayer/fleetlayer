@@ -1028,6 +1028,8 @@ pub async fn run(app: Arc<App>) {
             crate::guests::refresh_doors(&app.db, &signer).await;
             // Collaborators: the signer's promotions taken, its demotions and removals narrowed here.
             crate::guests::demote_on_signer(&app.db, &signer).await;
+            // Promotions approved on a device, handed to the signer, which checks them itself (sc-9359).
+            crate::promotions::tick(&app, &signer).await;
             let any: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM peers WHERE state = 'active' AND trust IN ('guest', 'collaborator')",
             )

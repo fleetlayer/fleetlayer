@@ -540,7 +540,7 @@ async fn finish(db: &Db, tenant: &str, id: &str, status: &str, outcome: &str) ->
 }
 
 /// Whether `decided_by` (as approvals record it: `person:<handle> (…)`) is one of the tenant's admins now.
-async fn by_admin(app: &App, tenant: &str, decided_by: &str) -> bool {
+pub(crate) async fn by_admin(app: &App, tenant: &str, decided_by: &str) -> bool {
     let Some(handle) = decided_by.split_whitespace().next().and_then(|h| h.strip_prefix("person:")) else {
         return false;
     };

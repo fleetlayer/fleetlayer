@@ -142,10 +142,21 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
         } else {
             String::new()
         };
-        // Only the plane signer promotes, run as its Unix user: the page shows the command, by the plane's fingerprint.
+        // Only the plane signer promotes: from the person's approver device, which the signer checks itself, or its
+        // command, run as its Unix user. The page offers both, by the plane's fingerprint.
         let promote = if matches!(state, "waiting" | "interviewing") && !s(g, "plane").is_empty() {
+            let asked = match (g["promotion"]["status"].as_str(), g["promotion"]["outcome"].as_str()) {
+                (Some("pending"), _) => {
+                    r#"<p class="row-sub">Waiting for your approval on your approver device.</p>"#.to_string()
+                }
+                (Some(st), Some(o)) => format!(r#"<p class="row-sub">Last request {}: {}</p>"#, esc(st), esc(o)),
+                _ => String::new(),
+            };
             format!(
-                r#"<details class="guest-notes"><summary>Promote</summary><p class="row-sub">Only the plane signer promotes. On its machine, as its Unix user, run:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
+                r#"<details class="guest-notes"><summary>Promote</summary>{asked}<form class="row-actions" method="post" action="/_/guests/{}/promote"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm">{}Approve on my device</button></form><p class="row-sub">The plane signer shows your device what it knows about this guest, with a read-back code to check with its operator. Or, on the signer's machine as its Unix user:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
+                esc(&form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>()),
+                esc(f.csrf),
+                icon("shield-check"),
                 esc(s(g, "plane"))
             )
         } else {

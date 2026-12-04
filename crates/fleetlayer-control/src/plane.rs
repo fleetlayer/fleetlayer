@@ -136,6 +136,17 @@ pub trait PlaneKeys: Send + Sync {
         let _ = peer;
         Err("this plane's signer takes no guest joins".into())
     }
+    /// A challenge for promoting the guest `peer` from the person's device (sc-9359): `{challenge, target, text,
+    /// expires}`. Refused when the signer has no device keys set up, or won't promote that guest now.
+    async fn promote_challenge(&self, peer: &str) -> Result<Value, String> {
+        let _ = peer;
+        Err("this plane's signer takes no guest joins".into())
+    }
+    /// Hand the signer an approved promotion: it checks the device's signature itself, then promotes.
+    async fn promote_approved(&self, peer: &str, challenge: &str, approval: Value) -> Result<Value, String> {
+        let _ = (peer, challenge, approval);
+        Err("this plane's signer takes no guest joins".into())
+    }
     /// The doors open on the signer (`fleetlayer-plane-signer door open`): it answers guest joins only through these.
     async fn open_doors(&self) -> Result<Vec<String>, String> {
         Err("this plane's signer takes no guest joins".into())
@@ -188,6 +199,16 @@ impl PlaneKeys for Signer {
 
     async fn demote_collaborator(&self, peer: &str) -> Result<(), String> {
         self.join_step(serde_json::json!({"step": "collaborator_demote", "peer": peer})).await.map(|_| ())
+    }
+
+    async fn promote_challenge(&self, peer: &str) -> Result<Value, String> {
+        self.join_step(serde_json::json!({"step": "promote_challenge", "peer": peer})).await
+    }
+
+    async fn promote_approved(&self, peer: &str, challenge: &str, approval: Value) -> Result<Value, String> {
+        self.join_step(serde_json::json!({"step": "promote_approved", "peer": peer, "challenge": challenge,
+            "approval": approval}))
+            .await
     }
 
     async fn forget_guest(&self, peer: &str, keep_out: bool) -> Result<(), String> {

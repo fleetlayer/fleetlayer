@@ -543,6 +543,9 @@ pub struct Candidate {
     /// The interviewer session, while it's being interviewed: where to watch it (sc-9358).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub interview: Option<CandidateInterview>,
+    /// The latest promotion asked from a device (sc-9359): `{status, outcome, approval, at}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<serde_json::Value>,
 }
 
 /// Where a guest's interview runs: its node and session ID.
@@ -637,6 +640,7 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
                 ("interviewing", Some(node), Some(session)) => Some(CandidateInterview { node, session }),
                 _ => None,
             },
+            promotion: crate::promotions::latest(db, tenant, &plane).await,
         });
     }
     out

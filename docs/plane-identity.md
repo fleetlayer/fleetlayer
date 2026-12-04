@@ -102,8 +102,18 @@ Rotation is only ever a command on the signer's machine: the control plane can't
   or `joined` entries that end after 48 hours on the signer's own clock. A guest join is answered only through a door
 open on the signer (`fleetlayer-plane-signer door open <door>`, `doors.json`): the control plane can close a door
 there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plane-signer promote <plane>`, run as the
-  signer's user (at most 5 at once; never expiring; never counted as confirmed); the control plane may demote or forget
-  one, never promote it. Link proofs are signed only for confirmed planes and those entries (a guest or collaborator
+  signer's user, or by an approval from one of the person's approver devices that the signer checks itself (at most 5
+  at once; never expiring; never counted as confirmed); the control plane may demote or forget one, never promote it.
+- **A promotion from a device** ([how](connected-fleets.md#promoting-a-guest)) needs, checked on the signer: its own
+  challenge, under ten minutes old and used once; the request's text exactly as the signer built it from its own
+  records (the guest's plane, name, door, age and read-back code); and a P-256 signature over it by a device key pinned
+  in the signer's node.yaml by key ID and fingerprint. The sign-in service is asked only whether it still pins that
+  key, for that tenant, with that fingerprint: any other answer refuses, so it can take a device away but never add
+  one. A control plane taken over can file requests, delay them or withhold them, but can't promote without the
+  person's device, change what the device shows, or replay an approval; one together with the sign-in service still
+  can't, since neither can add a key to node.yaml. The person still has to check that the guest is the one they mean:
+  the read-back code, which the guest's operator sees on their own signer, is for that. Guests under 30 minutes old
+  aren't promoted this way, and at most three a day are. Link proofs are signed only for confirmed planes and those entries (a guest or collaborator
   only accepted, a plane joined as a guest only dialled; guests within their own limits, 4 an hour each and 100 in
   all, collaborators 12 an hour each and 40 in all), each counted only once the entry checks out, and the limits are
   kept on disk (`limits.json`).

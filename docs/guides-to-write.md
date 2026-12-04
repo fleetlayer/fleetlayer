@@ -2612,3 +2612,18 @@ the agent boxes also run the server from a user unit of its own (`fleetlayer-tmu
 Anything else a node or a plugin starts to outlive it needs the same. macOS's launchd doesn't do this to a
 daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_command`, `shared_cgroup_problem`),
 `docs/plugins/tmux.md` ("Sessions outlive the node").
+
+## Letting a person promote a guest from their phone, without trusting the control plane (sc-9359)
+
+- **What it is:** promoting a guest plane to collaborator is a grant, so only the plane signer (its own Unix user) may
+  make it. Asking the person to get a shell as that user for every promotion is the friction; letting the control
+  plane decide would let a taken-over control plane promote anyone.
+- **How it was solved:** the signer issues a one-time challenge with a text built only from its own records, the
+  control plane files it as a strong approval, and the signer checks the device's P-256 signature over exactly that
+  text itself. Allowed device keys are pinned in the signer's node.yaml by ID and fingerprint (`fleetlayer-plane-signer
+  approvers add` prints the entry; nothing rewrites node.yaml, so its comments stay). The sign-in service is consulted
+  only to revoke. The text carries a read-back code both planes compute from the join transcript, so the person can
+  check with the guest's operator that it's the right guest. Footguns: the signer's role needs egress to the sign-in
+  service where egress is enforced; a private sign-in service needs `ca_file`; the node must restart to read a new key.
+- **Where it lives now:** `plugins/plane-signer/src/promote.rs`, `crates/fleetlayer-control/src/promotions.rs`,
+  `docs/connected-fleets.md` (Promoting a guest), `docs/plane-identity.md`.

@@ -25,7 +25,9 @@ own).
 Some requests take more than a click: an 'ask each time' secret, or any call a tool always asks about. Only your own
 Touch ID or Face ID approves those, or your passkey on that very request. A button in the dashboard, an approve
 token or the admin token never does, so an agent that can reach your browser or a token can't approve its own
-request. The dashboard shows "Approve with passkey" for them.
+request. The dashboard shows "Approve with passkey" for them. A few take your device alone, because the machine that
+acts checks its signature itself: a change to your own instruction file, and promoting a guest
+([connected fleets](connected-fleets.md#promoting-a-guest)), where the plane signer builds the text your device shows.
 
 ## What a request shows
 

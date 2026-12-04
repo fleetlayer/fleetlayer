@@ -326,21 +326,59 @@ input, so they're outside data: only counts are shown unless you add `--notes`, 
 outside data, and `--json` gives them under `writtenFromGuestInput` as `{outsideData: true, text}`. A guest being
 interviewed also names its interview session and node (`interview` in `--json`), so you can watch it. The dashboard's
 **Guests** page shows the same, with each guest's notes folded away and marked as outside data, a Decline button, and
-the command that promotes it; the name of a guest being interviewed opens its interview session.
+a Promote fold (the button to approve it on your device, and the signer's command); the name of a guest being
+interviewed opens its interview session.
 
 ### Promoting a guest
 
 A guest you want to keep becomes a **collaborator**: it no longer expires, and any of its agents may write to the agents
-you [open to collaborators](#the-front-desk-an-agent-open-to-collaborators). Only the plane signer promotes, by a
-command run as its own Unix user, as with confirming a join or opening a door:
+you [open to collaborators](#the-front-desk-an-agent-open-to-collaborators). Only the plane signer promotes: by a
+command run as its own Unix user, as with confirming a join or opening a door, or from your approver device, which the
+signer checks itself.
 
 ```sh
 fleetlayer-plane-signer promote fp_…        # on the signer's machine, as its user
 ```
 
-`fleetlayer-control peer promote guest-amber` (and the Guests page) never promotes by itself: it prints that command,
-naming the guest by its plane's fingerprint, with the name it asked for labelled as its own words. Nothing a guest
-says, and nothing the control plane does, makes a collaborator. Within a few seconds of the signer's promotion the
+`fleetlayer-control peer promote guest-amber` never promotes by itself: it prints that command, naming the guest by its
+plane's fingerprint, with the name it asked for labelled as its own words. Nothing a guest says, and nothing the control
+plane does, makes a collaborator.
+
+**From your device.** Press **Approve on my device** in the guest's Promote fold on the Guests page, and approve the
+request on your Mac or phone with Touch ID or Face ID (the [approver app](approvals.md)). What the device shows is the
+plane signer's own text, built from its records alone: the guest's plane, the name it asked for and the door it came
+through (both from its join), how long ago it joined, and a **read-back code**, three words its operator sees too
+(`fleetlayer-plane-signer peers` on their signer). Ask them to read theirs out before you approve: it's how you know the
+guest you're promoting is the one you've been talking to. The signer then checks the approval by itself: the text is
+the one it gave, the challenge is its own and less than ten minutes old, and the signature is from a device key pinned
+in its own node.yaml, which the sign-in service still pins for your fleet with the same fingerprint. It refuses a guest
+that joined less than 30 minutes ago, and promotes at most three from a device a day (the command has no limit). A
+passkey or a click can't approve it.
+
+Set it up once, on the signer's machine as its user. Look up each device's key (its ID, `apk_…`, is on the dashboard's
+Access page) and compare the fingerprint it prints with the one the device shows for itself:
+
+```sh
+fleetlayer-plane-signer approvers add apk_… --issuer https://signin.example.com
+```
+
+It prints the entry to add under the plane-signer plugin's `config` in the node's node.yaml; restart the node to take
+it:
+
+```yaml
+promote_approvers:
+  issuer: https://signin.example.com     # your sign-in service
+  tenant: t_…
+  keys:
+    - id: apk_…
+      sign_fingerprint: "…"
+  # ca_file: /path/to/ca.pem             # a private sign-in service's CA, in place of the system's
+```
+
+Without `promote_approvers`, the button says so and shows the command. The signer fetches the key from the sign-in
+service itself, so where its role's [network access rules](egress.md) are enforced, allow that host. A removed device
+stops at once (the sign-in service answers 404); taking it out of node.yaml stops it too. Within a few seconds of the
+signer's promotion the
 control plane takes it: the guest's interview ends (its transcript is kept, its node wiped) and its notes stay. The
 signer keeps at most 5 collaborators at once, refuses anything but a guest, and never counts a collaborator as a
 confirmed plane.

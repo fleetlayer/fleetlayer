@@ -46,9 +46,14 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The plane signer knows more about each guest** (sc-9359, part 1). At a guest join it records the door the guest
   came through and the name it asked for (both bound in the join's transcript), and `fleetlayer-plane-signer peers`
   shows them with the join's read-back code: three words both sides work out, so the inviter's admin can ask the
-  guest's operator to read theirs out. The signer can also check a promotion approved on the person's device by
-  itself (the keys allowed pinned in its node.yaml under `promote_approvers`, the approval's text built by the signer,
-  a guest at least 30 minutes old, three a day); the control plane's side, which files those requests, comes next.
+  guest's operator to read theirs out.
+- **Promote a guest from your device** (sc-9359). The Guests page's Promote fold has **Approve on my device**: the plane
+  signer writes what your device shows from its own records (the guest's plane, name, door, age and read-back code),
+  and checks the approval itself before promoting: its own challenge, its own text byte for byte, and a signature from
+  a device key pinned in its node.yaml (`promote_approvers`, set up with `fleetlayer-plane-signer approvers add`) that
+  the sign-in service still pins. A passkey or a click can't approve it; a guest under 30 minutes old isn't promoted
+  this way, and at most three a day are. Without `promote_approvers` the page shows the signer's command, as before.
+  `POST /v1/guests/<name>/promote`; each guest's latest request is under `promotion` in `GET /v1/guests`.
 - **The Claude Code plugin no longer matches permission prompts by tool and input** (sc-9268): that path served the
   PermissionRequest hook, which Fleetlayer stopped installing because it switches bypass off. Prompts come from the
   `permission_prompt` notification and the screen, as before; the dead matching, its finished-calls list and its

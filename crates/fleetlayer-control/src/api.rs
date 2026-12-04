@@ -1760,6 +1760,25 @@ pub async fn post_guest_decline(
     Ok(Json(json!({"declined": name})))
 }
 
+/// `POST /v1/guests/<name>/promote`: ask to promote a guest from the person's approver device (sc-9359). The plane
+/// signer builds the text and checks the approval itself: this files the request (`{filed: approval}`, or `{waiting:
+/// approval}` when one is open), or says why the signer won't take it, with its command to run instead
+/// (`{refused, command}`). Only the tenant's admins; the request needs an approver device to approve.
+pub async fn post_guest_promote(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> ApiResult {
+    let by = guests_admin(&app, &headers, &format!("guests/{name}/promote")).await?;
+    let signer = crate::plane::Signer(app.clone());
+    match crate::promotions::ask(&app, &signer, DEFAULT_TENANT, &name, &by).await {
+        Ok(crate::promotions::Asked::Filed { approval }) => Ok(Json(json!({"filed": approval}))),
+        Ok(crate::promotions::Asked::Waiting { approval }) => Ok(Json(json!({"waiting": approval}))),
+        Ok(crate::promotions::Asked::Refused { why, command }) => Ok(Json(json!({"refused": why, "command": command}))),
+        Err(e) => Err((StatusCode::NOT_FOUND, e)),
+    }
+}
+
 /// `POST /v1/people/<action>` (`invite`, `invite_revoke`, `member_role`, `member_remove`, `team_add`, `team_remove`,
 /// `team_member`) with the change's fields: made with the same functions as the command line and recorded as the
 /// person who made it. An invite answers `{code}`.

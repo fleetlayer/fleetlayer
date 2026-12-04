@@ -39,6 +39,7 @@ mod pin_check;
 mod plane;
 mod policy;
 mod policy_files;
+mod promotions;
 mod proposals;
 mod provision;
 mod readers;
@@ -2357,8 +2358,10 @@ async fn main() -> anyhow::Result<()> {
                             println!(
                                 "Only the plane signer promotes. On its machine, as its Unix user, run:\n\n  \
                                  fleetlayer-plane-signer promote {plane}\n\nThat's the guest {name}, by its plane's \
-                                 fingerprint. \"{}\" is the name it asked for: its own words, not checked. Within a few \
-                                 seconds of the promotion this plane makes it a collaborator and ends its interview.",
+                                 fingerprint. \"{}\" is the name it asked for: its own words, not checked. Or press \
+                                 Promote on the dashboard's Guests page and approve it on your approver device, if the \
+                                 signer has your device's key in its promote_approvers. Within a few seconds of the \
+                                 promotion this plane makes it a collaborator and ends its interview.",
                                 guests::clean(asked, 64)
                             );
                         }
@@ -2699,6 +2702,7 @@ async fn serve(
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
         .route("/v1/guests", get(api::get_guests))
         .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
+        .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))
         .route("/v1/policy", get(api::get_policy))
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/nodes/ownerless", get(api::get_ownerless))

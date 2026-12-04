@@ -335,6 +335,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/people/{action}", post(people_change))
         .route("/guests", get(page_guests))
         .route("/_/guests/{name}/decline", post(guest_decline))
+        .route("/_/guests/{name}/promote", post(guest_promote))
         .fallback(not_found)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
@@ -1371,6 +1372,45 @@ async fn guest_decline(
         }
         Err(e) => back(Some("/guests"), &failed_words(&e)),
     }
+}
+
+/// `POST /_/guests/<name>/promote`: ask for the guest's promotion from the person's approver device (sc-9359). The
+/// plane signer builds what the device shows and checks the approval itself; when it won't take one, its command is
+/// shown.
+async fn guest_promote(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath(name): UrlPath<String>,
+    Form(f): Form<CsrfForm>,
+) -> Response {
+    let v = match actor(&app, &headers, &f.csrf).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let done = match &app.source {
+        Source::Demo(_) => Ok(serde_json::json!({"filed": "ap_demo"})),
+        Source::Control(c) => {
+            let path =
+                format!("/v1/guests/{}/promote", form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>());
+            c.post_for(&path, &serde_json::json!({}), app.acting_as(&v)).await
+        }
+    };
+    let words = match done {
+        Ok(r) if r.get("filed").is_some() || r.get("waiting").is_some() => {
+            tracing::info!(who = %v.label(), guest = %name, "asked to promote a guest from the dashboard");
+            format!(
+                "Approve {name}'s promotion on your approver device. It shows the plane signer's own words about the \
+                 guest: check its read-back code with the guest's operator first."
+            )
+        }
+        Ok(r) => format!(
+            "The plane signer won't take it from a device: {}. On its machine, as its Unix user, run: {}",
+            r["refused"].as_str().unwrap_or("no reason given"),
+            r["command"].as_str().unwrap_or("fleetlayer-plane-signer promote")
+        ),
+        Err(e) => failed_words(&e),
+    };
+    back(Some("/guests"), &words)
 }
 
 // ------------------------------------------------------------------ actions
