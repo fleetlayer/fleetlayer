@@ -66,6 +66,10 @@ router has the `fleetlayer_web::style_errors` layer, so plain-text errors become
 with a strict `style-src` adds `fleetlayer_web::STYLE_SRC`. Each service's tests run its pages through
 `fleetlayer_web::check_page`.
 
+Text is in Inter, JetBrains Mono for code and Space Grotesk for display, never a system font stack (Nathan, 4 Dec 2026):
+`style_errors` serves the faces at `/_/fonts/`, a stylesheet starts with `web/fonts.css` (`fleetlayer_web::FONT_FACES`),
+a policy allows `font-src 'self'`, and `check_page` fails a page that names a system font (`system-ui`, `Menlo`…).
+
 ## Builds and tests run on a build server
 
 Rust builds, tests and clippy run on a build server, never on a laptop or the small agents VM. Use

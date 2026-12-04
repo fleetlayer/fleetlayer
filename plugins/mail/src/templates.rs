@@ -148,7 +148,7 @@ pub fn html(text: &str, links: &[&str]) -> String {
         })
         .collect();
     format!(
-        "<!doctype html><html><body style=\"font-family: -apple-system, Segoe UI, sans-serif; font-size: 15px; \
+        "<!doctype html><html><body style=\"font-family: Inter, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; font-size: 15px; \
          line-height: 1.5; color: #222; max-width: 560px\">{}</body></html>",
         paragraphs.join("\n")
     )

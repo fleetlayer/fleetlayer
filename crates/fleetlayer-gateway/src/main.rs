@@ -141,7 +141,14 @@ async fn handle(
     let routes = app.reg.routes().await;
     // The gateway's own answers become styled pages for a browser; a backend's pass through as they are.
     let nav = fleetlayer_web::is_navigation(req.headers()) && req.method() != Method::HEAD;
-    match registry::resolve(&routes, &app.reg.cfg.domain, &host) {
+    let target = registry::resolve(&routes, &app.reg.cfg.domain, &host);
+    // The gateway's own pages use Fleetlayer's faces; on a route's host the path is the backend's.
+    if !matches!(target, Target::Route(_))
+        && let Some(res) = fleetlayer_web::serve_font(req.method(), req.uri().path())
+    {
+        return res;
+    }
+    match target {
         Target::Status | Target::Foreign
             if host.is_empty() || host.starts_with("127.0.0.1") || host.starts_with("[::1]") =>
         {

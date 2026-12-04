@@ -1390,7 +1390,12 @@ pub fn router(hub: Arc<Hub>) -> Router {
 
 /// The page's own files, built into the binary: no CDN, nothing fetched at runtime.
 const ASSETS: &[(&str, &str, &str)] = &[
-    ("hub.css", "text/css; charset=utf-8", include_str!("../web/hub.css")),
+    // Fleetlayer's faces first (web/fonts.css, at /_/fonts/, which style_errors serves), then the hub's look.
+    (
+        "hub.css",
+        "text/css; charset=utf-8",
+        concat!(include_str!("../../../web/fonts.css"), include_str!("../web/hub.css")),
+    ),
     ("app.js", "text/javascript; charset=utf-8", include_str!("../web/app.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
 ];
@@ -1408,8 +1413,8 @@ async fn asset(UrlPath(name): UrlPath<String>) -> Response {
 /// paint's background, the sign-in hop), allowed by their hashes.
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' {}; img-src 'self'; connect-src 'self'; \
-        form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; img-src 'self'; font-src 'self'; \
+        connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *fleetlayer_web::STYLE_SRC
     )
 });
@@ -2371,9 +2376,15 @@ mod tests {
                 .unwrap();
             let csp = r.headers()["content-security-policy"].to_str().unwrap().to_string();
             assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{path}: {csp}");
+            assert!(csp.contains("font-src 'self'"), "{path}: {csp}");
             let b = r.text().await.unwrap();
             fleetlayer_web::check_page(&b, css).unwrap_or_else(|e| panic!("{path}: {e}\n{b}"));
         }
+        // In Fleetlayer's faces, served by the hub itself, never the system's.
+        let sheet = client.get(format!("http://{addr}/assets/hub.css")).send().await.unwrap().text().await.unwrap();
+        assert!(sheet.starts_with(fleetlayer_web::FONT_FACES) && fleetlayer_web::system_font_in(&sheet).is_none());
+        let font = client.get(format!("http://{addr}/_/fonts/inter.woff2")).send().await.unwrap();
+        assert_eq!(font.headers()["content-type"], "font/woff2");
     }
 
     #[tokio::test]

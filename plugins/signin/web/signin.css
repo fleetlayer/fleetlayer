@@ -3,11 +3,6 @@
  * states: default · hover · focus · active · disabled · loading · error · success
  */
 
-/* Fleetlayer's fonts, served by sign-in itself (web/fonts, SIL Open Font License). */
-@font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("/_/fonts/inter.woff2") format("woff2-variations"), url("/_/fonts/inter.woff2") format("woff2"); }
-@font-face { font-family: "Space Grotesk Variable"; font-style: normal; font-display: swap; font-weight: 300 700; src: url("/_/fonts/space-grotesk.woff2") format("woff2-variations"), url("/_/fonts/space-grotesk.woff2") format("woff2"); }
-@font-face { font-family: "JetBrains Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 800; src: url("/_/fonts/jetbrains-mono.woff2") format("woff2-variations"), url("/_/fonts/jetbrains-mono.woff2") format("woff2"); }
-
 code { font-family: var(--font-mono); font-size: var(--text-sm); overflow-wrap: anywhere; }
 h1, h2, h3 { overflow-wrap: anywhere; }
 

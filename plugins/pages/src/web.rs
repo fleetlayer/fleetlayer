@@ -175,7 +175,7 @@ impl App {
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self'; \
-        connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        font-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *fleetlayer_web::STYLE_SRC
     )
 });
@@ -208,8 +208,12 @@ const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-sr
 
 // ------------------------------------------------------------ assets
 
+/// The pages site's stylesheet: Fleetlayer's faces first (web/fonts.css, at /_/fonts/, which every service serves),
+/// then its own look.
+pub(crate) const PAGES_CSS: &str = concat!(include_str!("../../../web/fonts.css"), include_str!("../web/pages.css"));
+
 const ASSETS: &[(&str, &str, &str)] = &[
-    ("pages.css", "text/css; charset=utf-8", include_str!("../web/pages.css")),
+    ("pages.css", "text/css; charset=utf-8", PAGES_CSS),
     ("pages.js", "text/javascript; charset=utf-8", include_str!("../web/pages.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
     // CodeMirror, bundled by plugins/pages/editor (sc-8878): loaded only when someone starts editing.
@@ -2417,9 +2421,15 @@ pub(crate) mod tests {
             let r = get(&app, path, cookie).await;
             let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
             assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{path}: {csp}");
+            assert!(csp.contains("font-src 'self'"), "{path}: {csp}");
             let b = body(r).await;
             fleetlayer_web::check_page(&b, css).unwrap_or_else(|e| panic!("{path}: {e}\n{b}"));
         }
+        // The stylesheet is in Fleetlayer's faces, served here, and so is an app's default icon.
+        assert!(PAGES_CSS.starts_with(fleetlayer_web::FONT_FACES));
+        assert_eq!(fleetlayer_web::system_font_in(PAGES_CSS), None);
+        assert_eq!(fleetlayer_web::system_font_in(&crate::apps::default_icon("Notes")), None);
+        assert_eq!(get(&app, "/_/fonts/inter.woff2", None).await.status(), StatusCode::OK);
         let mut req = Request::get("/_/events?path=personal")
             .header("sec-fetch-mode", "navigate")
             .header("accept", "text/html")

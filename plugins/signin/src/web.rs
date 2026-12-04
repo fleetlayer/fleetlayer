@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Form, Path, Query, State};
+use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -495,7 +495,6 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/workload/confirmed", get(crate::workload::confirmed_page))
         .route("/workload/revoked", get(crate::workload::revoked_page))
         .route("/healthz", get(healthz))
-        .route("/_/fonts/{name}", get(font))
         .route("/upstream/{name}/start", get(crate::upstream::start))
         .route("/upstream/{name}/callback", get(crate::upstream::callback))
         .route("/", get(home))
@@ -1582,23 +1581,6 @@ async fn api_check(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Jso
     }
 }
 
-/// The fonts the pages use, the same files the dashboard serves (web/fonts, under the SIL Open Font License).
-const FONTS: &[(&str, &[u8])] = &[
-    ("inter.woff2", include_bytes!("../../../web/fonts/inter.woff2")),
-    ("space-grotesk.woff2", include_bytes!("../../../web/fonts/space-grotesk.woff2")),
-    ("jetbrains-mono.woff2", include_bytes!("../../../web/fonts/jetbrains-mono.woff2")),
-];
-
-async fn font(Path(name): Path<String>) -> Response {
-    match FONTS.iter().find(|(n, _)| *n == name) {
-        Some((_, bytes)) => {
-            ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=604800")], *bytes)
-                .into_response()
-        }
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
 async fn healthz(State(app): State<Arc<App>>) -> Response {
     let problems = app.problems().await;
     if problems.is_empty() {
@@ -1734,7 +1716,11 @@ pub(crate) fn page_with(status: StatusCode, mark: Option<Mark>, title: &str, bod
 }
 
 /// Fleetlayer's shared look, then what only sign-in shows.
-const CSS: &str = concat!(include_str!("../../../web/fleetlayer.css"), include_str!("../web/signin.css"));
+const CSS: &str = concat!(
+    include_str!("../../../web/fonts.css"),
+    include_str!("../../../web/fleetlayer.css"),
+    include_str!("../web/signin.css")
+);
 
 /// The browser half of the passkey ceremonies: options from the server, base64url to bytes and back.
 pub(crate) const PASSKEY_JS: &str = r#"

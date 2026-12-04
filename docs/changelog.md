@@ -52,6 +52,11 @@ Most releases need only the installer or a node's own update. These need more, o
   Breaking: see "Upgrading" above for the renames each machine needs. Claude-specific names stay: the `claude.*`
   readings and `fleetlayer-claude-accounts` for CodexBar.
 
+- **Inter and JetBrains Mono on every page**: pages, the gateway's status page, error and sign-in hop pages and the
+  pages site's apps' icons and the AI auth hub no longer fall back to the system's fonts (a Linux machine's default font, in place of a
+  Mac's). Every web service serves Fleetlayer's three faces at `/_/fonts/`, from one place
+  (`fleetlayer_web`'s `style_errors` layer), and a page that names a system font fails its service's tests.
+  Notification emails name Inter first.
 - **Machines for agents, rented on demand** (sc-9206): the new machines plugin (`fleetlayer-machines`) rents servers
   from your own Hetzner Cloud account and makes each a node of the fleet, owned by a profile's team and shared with
   the agent that asked. `fleetlayer machines profiles|create|list|show|pause|resume|extend|destroy`, and the same as

@@ -202,6 +202,17 @@ async fn status_page_unknown_hosts_and_down_backends() {
     }
     let out = raw(gw, &get_req("fleetlayer.localhost:7680", "/nowhere")).await;
     assert!(out.ends_with("not found\n"), "{out}");
+
+    // Its pages' fonts, on its own hosts; on a route's host the path is the backend's.
+    for host in ["fleetlayer.localhost:7680", "nope.localhost:7680", "127.0.0.1:7680"] {
+        let out = raw(gw, &get_req(host, "/_/fonts/inter.woff2")).await;
+        assert!(
+            out.starts_with("HTTP/1.1 200") && out.to_ascii_lowercase().contains("content-type: font/woff2"),
+            "{host}"
+        );
+    }
+    let out = raw(gw, &get_req("gone.localhost:7680", "/_/fonts/inter.woff2")).await;
+    assert!(out.starts_with("HTTP/1.1 502"), "{out}");
 }
 
 #[tokio::test]

@@ -12,6 +12,10 @@
 //!   plain-text or empty error body (axum's own rejections, a bare `404`) when a browser navigated there. API clients
 //!   keep their JSON and text.
 //!
+//! - [`FONT_FACES`] and [`font_response`]: Fleetlayer's three faces (Inter, Space Grotesk, JetBrains Mono), served at
+//!   `/_/fonts/<name>.woff2` by [`style_errors`] itself, so every service that has the layer serves them and no page
+//!   falls back to the system's fonts. A service's policy needs `font-src 'self'`.
+//!
 //! Every style is inline, in two `<style>` elements whose hashes are [`STYLE_SRC`]: a service whose
 //! Content-Security-Policy doesn't allow `'unsafe-inline'` styles adds `STYLE_SRC` to its `style-src`.
 
@@ -30,8 +34,106 @@ use sha2::{Digest, Sha256};
 pub const HEAD_STYLE: &str = "html{background:#f8f9fb;background:oklch(98.5% 0.004 250);color:#1d2430}\
 @media (prefers-color-scheme:dark){html{background:#101318;background:oklch(17.5% 0.012 260);color:#eef0f3}}";
 
-/// Fleetlayer's shared look and the pane's own styles, inline in every page this crate writes.
-pub const CSS: &str = concat!(include_str!("../../../web/fleetlayer.css"), include_str!("../../../web/pane.css"));
+/// Fleetlayer's shared look and the pane's own styles, inline in every page this crate writes: the faces
+/// ([`FONT_FACES`]), web/fleetlayer.css, web/pane.css.
+pub const CSS: &str = concat!(
+    include_str!("../../../web/fonts.css"),
+    include_str!("../../../web/fleetlayer.css"),
+    include_str!("../../../web/pane.css")
+);
+
+/// The `@font-face` rules for Fleetlayer's three faces (web/fonts.css), at [`FONTS_PATH`]. A service with its own
+/// stylesheet includes web/fonts.css before it (or puts this in front when serving it).
+pub const FONT_FACES: &str = include_str!("../../../web/fonts.css");
+
+/// Where every service serves the faces: [`style_errors`] answers `GET` there.
+pub const FONTS_PATH: &str = "/_/fonts/";
+
+/// The faces themselves (web/fonts/, SIL Open Font License, in NOTICE).
+const FONTS: &[(&str, &[u8])] = &[
+    ("inter.woff2", include_bytes!("../../../web/fonts/inter.woff2")),
+    ("space-grotesk.woff2", include_bytes!("../../../web/fonts/space-grotesk.woff2")),
+    ("jetbrains-mono.woff2", include_bytes!("../../../web/fonts/jetbrains-mono.woff2")),
+];
+
+/// The answer for a font, `name` being the part after [`FONTS_PATH`] (`inter.woff2`): the file, cached for a year
+/// (they change only with a release, and a changed face can take a new name), or None for any other name.
+pub fn font_response(name: &str) -> Option<Response> {
+    let (_, bytes) = FONTS.iter().find(|(n, _)| *n == name)?;
+    Some(
+        (
+            [
+                (header::CONTENT_TYPE, "font/woff2"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+                (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+            ],
+            *bytes,
+        )
+            .into_response(),
+    )
+}
+
+/// The font a request asks for, when it's a `GET` or `HEAD` of [`FONTS_PATH`]`<name>`: Some(the answer, a 404 for
+/// a name that isn't one of the faces).
+pub fn serve_font(method: &axum::http::Method, path: &str) -> Option<Response> {
+    let name = path.strip_prefix(FONTS_PATH)?;
+    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
+        return None;
+    }
+    Some(font_response(name).unwrap_or_else(|| error_response(StatusCode::NOT_FOUND, "")))
+}
+
+/// Font names that are the system's own (or its stand-ins): a page that names one renders in whatever the machine
+/// has (a Linux default in CI's screenshots) instead of Fleetlayer's faces. [`check_page`] refuses them.
+pub const SYSTEM_FONTS: &[&str] = &[
+    "system-ui",
+    "-apple-system",
+    "BlinkMacSystemFont",
+    "ui-sans-serif",
+    "ui-serif",
+    "ui-monospace",
+    "ui-rounded",
+    "SFMono",
+    "SF Mono",
+    "SF Pro",
+    "Segoe UI",
+    "Roboto",
+    "Helvetica",
+    "Arial",
+    "Menlo",
+    "Monaco",
+    "Consolas",
+    "Liberation Mono",
+    "Courier",
+];
+
+/// The first system font (from [`SYSTEM_FONTS`]) that a `font-family`, `font` or `--font-…` declaration names in
+/// `text` (a page, a stylesheet, an SVG's `font-family="…"`), if any. A family counts when its name starts with one
+/// of them (`SFMono-Regular`, `Helvetica Neue`), in any case.
+pub fn system_font_in(text: &str) -> Option<&'static str> {
+    for (i, _) in text.match_indices("font") {
+        let rest = &text[i..];
+        let Some(start) = rest.find([':', '=']) else { continue };
+        // `font-family:`, `font:`, `--font-mono:`, `font-family="`: the property's name is short and has no space.
+        if rest[..start].len() > 16 || rest[..start].contains(char::is_whitespace) {
+            continue;
+        }
+        let value = &rest[start + 1..];
+        let end = value.find([';', '}', '>', '\n', '<']).unwrap_or(value.len());
+        let lower = value[..end].to_ascii_lowercase();
+        for family in lower.split(',') {
+            // The `font` shorthand puts the size before the first family (`400 15px/1.5 arial`).
+            let family = family.trim().trim_matches(|c| c == '"' || c == '\'' || c == '\\').trim();
+            if let Some(f) = SYSTEM_FONTS.iter().find(|f| {
+                let f = f.to_ascii_lowercase();
+                family.starts_with(&f) || family.contains(&format!(" {f}")) || family.contains(&format!("/{f}"))
+            }) {
+                return Some(f);
+            }
+        }
+    }
+    None
+}
 
 /// What every page's `<head>` starts with: charset, viewport, `color-scheme`, and [`HEAD_STYLE`].
 pub const HEAD: &str = concat!(
@@ -53,7 +155,7 @@ pub static STYLE_SRC: LazyLock<String> = LazyLock::new(|| format!("{} {}", csp_h
 /// same site, never framed.
 pub static PAGE_CSP: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "default-src 'none'; style-src {}; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        "default-src 'none'; style-src {}; img-src data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *STYLE_SRC
     )
 });
@@ -254,7 +356,12 @@ pub fn is_navigation(h: &HeaderMap) -> bool {
 /// anything else keeps its body, and so does every response to a script or an API client. The headers the service
 /// set (cookies, redirects' targets, cache rules) stay; the policy becomes [`PAGE_CSP`], since the body is now this
 /// crate's.
+///
+/// It also serves Fleetlayer's faces at [`FONTS_PATH`] ([`serve_font`]), so every service with the layer has them.
 pub async fn style_errors(req: Request, next: Next) -> Response {
+    if let Some(res) = serve_font(req.method(), req.uri().path()) {
+        return res;
+    }
     let navigation = is_navigation(req.headers()) && req.method() != axum::http::Method::HEAD;
     restyle(navigation, next.run(req).await).await
 }
@@ -287,8 +394,14 @@ pub async fn restyle(navigation: bool, res: Response) -> Response {
 
 /// For tests across the services: whether `html` is a whole page that can't paint unstyled or flash white in dark
 /// mode. Its `<head>` declares `color-scheme`, sets a background before anything loads, and brings Fleetlayer's
-/// look (inline, or the service's stylesheet when `stylesheet` names it). The reason when it isn't.
+/// look (inline, or the service's stylesheet when `stylesheet` names it). And it names no system font
+/// ([`SYSTEM_FONTS`]): text is in Fleetlayer's own faces, on every machine. The reason when it isn't.
 pub fn check_page(html: &str, stylesheet: Option<&str>) -> Result<(), String> {
+    if let Some(f) = system_font_in(html) {
+        return Err(format!(
+            "names the system font {f:?}: use var(--font-sans) or var(--font-mono) (Inter, JetBrains Mono)"
+        ));
+    }
     let Some(head_end) = html.find("</head>") else { return Err("no </head>".into()) };
     let head = &html[..head_end];
     if !head.contains(r#"<meta name="color-scheme" content="light dark">"#) {
@@ -331,6 +444,32 @@ mod tests {
             assert!(html.contains(&format!("<style>{CSS}</style>")));
         }
         assert!(check_page("<!doctype html><head><title>x</title></head>", None).is_err());
+    }
+
+    #[test]
+    fn system_fonts_are_refused() {
+        assert_eq!(system_font_in(CSS), None);
+        assert!(CSS.starts_with(FONT_FACES) && FONT_FACES.contains("url(\"/_/fonts/inter.woff2\")"));
+        for bad in [
+            "body { font-family: system-ui, sans-serif; }",
+            "--font-sans: ui-sans-serif, sans-serif;",
+            "--font-mono: \"JetBrains Mono\", SFMono-Regular, monospace;",
+            "<body style=\"font-family: -apple-system, Segoe UI, sans-serif\">",
+            "<text font-family=\"system-ui, sans-serif\">F</text>",
+            "p{font:400 15px/1.5 Helvetica Neue}",
+        ] {
+            assert!(system_font_in(bad).is_some(), "{bad}");
+        }
+        for good in [
+            "--font-sans: \"Inter Variable\", \"Inter\", sans-serif; font-size: 15px",
+            "font: 400 var(--text-md) / 1.5 var(--font-sans);",
+            "<text font-family=\"Inter, sans-serif\">F</text>",
+            "the fonts: system UI and system mono, in prose",
+        ] {
+            assert_eq!(system_font_in(good), None, "{good}");
+        }
+        let page = pane_page("T", None, "H", "").replace("</head>", "<style>p{font-family:Menlo}</style></head>");
+        assert!(check_page(&page, None).unwrap_err().contains("Menlo"));
     }
 
     #[test]
@@ -377,6 +516,7 @@ mod tests {
             )
             .route("/json", get(|| async { (StatusCode::FORBIDDEN, axum::Json(serde_json_free())) }))
             .route("/ok", get(|| async { "fine" }))
+            .route("/_/fonts/{name}", get(|| async { "the service's own" }))
             .layer(axum::middleware::from_fn(style_errors))
     }
 
@@ -413,5 +553,23 @@ mod tests {
         assert_eq!(go("/text", &[]).await.2, "Missing token");
         assert_eq!(go("/json", NAV).await.2, r#"{"error":"no"}"#);
         assert_eq!(go("/ok", NAV).await.2, "fine");
+    }
+
+    #[tokio::test]
+    async fn every_service_with_the_layer_serves_the_fonts() {
+        for name in ["inter.woff2", "space-grotesk.woff2", "jetbrains-mono.woff2"] {
+            let res =
+                app().oneshot(Request::get(format!("/_/fonts/{name}")).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK);
+            assert_eq!(res.headers()[header::CONTENT_TYPE], "font/woff2");
+            assert!(res.headers()[header::CACHE_CONTROL].to_str().unwrap().contains("max-age=31536000"));
+            let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(&b[..4], b"wOF2");
+        }
+        let (s, _, b) = go("/_/fonts/../secret", NAV).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert!(b.contains("Nothing here"));
+        assert_eq!(go("/_/fonts/other.woff2", &[]).await.0, StatusCode::NOT_FOUND);
+        assert!(PAGE_CSP.contains("font-src 'self'"));
     }
 }

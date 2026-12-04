@@ -6,7 +6,8 @@
 //!   they name), of a type a page shows, inside the page's folder. Files the page doesn't refer to aren't served,
 //!   whatever their name.
 //! - `GET /s/_/pages.css` and `/s/_/icon.svg`: the rendered page's style, under the share prefix so a tunnel or proxy
-//!   that passes only `/s/*` (and `/healthz`) still styles the page (`_` is never a token).
+//!   that passes only `/s/*` (and `/healthz`) still styles the page (`_` is never a token). `/s/_/pages.css` names
+//!   the fonts at `/s/_/fonts/`, which serves them as `/_/fonts/` does.
 //! - `GET /healthz`: 200 while the spaces and the shares file can be read, else 503, with no details.
 //!
 //! No sign-in, chat, apps, space or page lists, other folders or directory listings. An unknown, expired or revoked
@@ -29,6 +30,9 @@ use crate::render::{self, RefKind};
 use crate::share::Share;
 use crate::space::{self, SpaceConfig};
 use crate::web::{self, App};
+
+/// Where the shared page's stylesheet finds the fonts: under the share prefix, like the stylesheet itself.
+const SHARED_FONTS: &str = "/s/_/fonts/";
 
 /// How many files the public listener sends at once; past it, 503 until one finishes.
 static SENDING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(64);
@@ -99,7 +103,15 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     match path.as_str() {
         "/healthz" => return healthz(&app),
-        "/s/_/pages.css" | "/s/_/icon.svg" => {
+        "/s/_/pages.css" => {
+            let css = web::PAGES_CSS.replace(fleetlayer_web::FONTS_PATH, SHARED_FONTS);
+            return ([(header::CONTENT_TYPE, "text/css; charset=utf-8"), (header::CACHE_CONTROL, "no-cache")], css)
+                .into_response();
+        }
+        p if p.starts_with(SHARED_FONTS) => {
+            return fleetlayer_web::font_response(&p[SHARED_FONTS.len()..]).unwrap_or_else(not_found);
+        }
+        "/s/_/icon.svg" => {
             return web::asset(axum::extract::Path(path.rsplit('/').next().unwrap_or_default().to_string())).await;
         }
         _ => {}
@@ -577,6 +589,13 @@ mod tests {
         assert_eq!(get(&app, "/_/assets/pages.css").await.status(), StatusCode::NOT_FOUND, "the private site's path");
         // The style under the share prefix, which the page links to: a tunnel passing only /s/* still styles it.
         assert_eq!(get(&app, "/s/_/pages.css").await.status(), StatusCode::OK);
+        // Its fonts too, and in Fleetlayer's faces, never the system's.
+        let css = body(get(&app, "/s/_/pages.css").await).await;
+        assert!(css.contains(r#"url("/s/_/fonts/inter.woff2")"#) && !css.contains("url(\"/_/fonts/"), "{css}");
+        assert_eq!(fleetlayer_web::system_font_in(&css), None);
+        assert_eq!(get(&app, "/s/_/fonts/inter.woff2").await.status(), StatusCode::OK);
+        assert_eq!(get(&app, "/_/fonts/jetbrains-mono.woff2").await.status(), StatusCode::OK);
+        assert_eq!(get(&app, "/s/_/fonts/../pages.css").await.status(), StatusCode::NOT_FOUND);
         assert_eq!(get(&app, "/s/_/icon.svg").await.status(), StatusCode::OK);
         assert_eq!(get(&app, "/s/_/pages.js").await.status(), StatusCode::NOT_FOUND);
         let html = body(get(&app, &at).await).await;

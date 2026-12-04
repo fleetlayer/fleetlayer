@@ -374,18 +374,15 @@ const ASSETS: &[(&str, &str, &str)] = &[
     (
         "dashboard.css",
         "text/css; charset=utf-8",
-        concat!(include_str!("../../../web/fleetlayer.css"), include_str!("../web/dashboard.css")),
+        concat!(
+            include_str!("../../../web/fonts.css"),
+            include_str!("../../../web/fleetlayer.css"),
+            include_str!("../web/dashboard.css")
+        ),
     ),
     ("dashboard.js", "text/javascript; charset=utf-8", include_str!("../web/dashboard.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
     ("mark.svg", "image/svg+xml", include_str!("../web/mark.svg")),
-];
-
-/// The site's three faces (web/fonts/, SIL Open Font License), which dashboard.css names in its @font-face rules.
-const FONTS: &[(&str, &[u8])] = &[
-    ("inter.woff2", include_bytes!("../../../web/fonts/inter.woff2")),
-    ("space-grotesk.woff2", include_bytes!("../../../web/fonts/space-grotesk.woff2")),
-    ("jetbrains-mono.woff2", include_bytes!("../../../web/fonts/jetbrains-mono.woff2")),
 ];
 
 async fn asset(UrlPath(name): UrlPath<String>) -> Response {
@@ -393,13 +390,7 @@ async fn asset(UrlPath(name): UrlPath<String>) -> Response {
         Some((_, kind, body)) => {
             ([(header::CONTENT_TYPE, *kind), (header::CACHE_CONTROL, "no-cache")], *body).into_response()
         }
-        None => match FONTS.iter().find(|(n, _)| *n == name) {
-            Some((_, body)) => {
-                ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=604800")], *body)
-                    .into_response()
-            }
-            None => StatusCode::NOT_FOUND.into_response(),
-        },
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -1827,6 +1818,11 @@ mod tests {
             let csp = h[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
             assert!(csp.contains(fleetlayer_web::STYLE_SRC.as_str()), "{csp}");
         }
+        // In Fleetlayer's faces, from the dashboard itself, never the system's.
+        let (_, _, sheet) = get(&demo(), "/_/assets/dashboard.css", None).await;
+        assert!(sheet.starts_with(fleetlayer_web::FONT_FACES) && fleetlayer_web::system_font_in(&sheet).is_none());
+        let (status, h, _) = get(&demo(), "/_/fonts/space-grotesk.woff2", None).await;
+        assert_eq!((status, h[header::CONTENT_TYPE].to_str().unwrap()), (StatusCode::OK, "font/woff2"));
         // The hop back from the sign-in service: inline styles, allowed by their hashes.
         let (_, h, b) = get(&keyed(), "/_/approvals/a1/confirm", None).await;
         assert!(b.contains("One moment…"), "{b}");

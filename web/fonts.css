@@ -1,0 +1,8 @@
+/* Fleetlayer's three faces (web/fonts/, SIL Open Font License): Inter for text, Space Grotesk for headings and
+ * numbers, JetBrains Mono for code and addresses. Every service serves them at /_/fonts/ (fleetlayer_web's
+ * style_errors layer answers there), so a page never falls back to the system's fonts. Included first wherever
+ * web/fleetlayer.css is, and before a service's own stylesheet (pages, the Claude hub).
+ */
+@font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("/_/fonts/inter.woff2") format("woff2-variations"), url("/_/fonts/inter.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk Variable"; font-style: normal; font-display: swap; font-weight: 300 700; src: url("/_/fonts/space-grotesk.woff2") format("woff2-variations"), url("/_/fonts/space-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 800; src: url("/_/fonts/jetbrains-mono.woff2") format("woff2-variations"), url("/_/fonts/jetbrains-mono.woff2") format("woff2"); }

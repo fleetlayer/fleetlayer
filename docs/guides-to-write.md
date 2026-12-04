@@ -2359,3 +2359,16 @@ To write: a short "rent a build machine" walkthrough for one person on Hetzner, 
   the per-address and per-block allowances, the waiting list and an optional proof of work (`--pow`) bound the work,
   not who comes in; a removed guest stays out a day on the signer unless you `forget` it there.
 - **Where the knowledge lives:** `docs/connected-fleets.md` ("Guests: a public door"), `docs/plane-identity.md`.
+
+## Web pages that look right on every machine, and in CI screenshots
+
+- **What it is:** a page whose CSS names the system's fonts (`system-ui`, `-apple-system`, `ui-monospace`, `Menlo`)
+  looks fine on a Mac and renders in the default font on Linux, so a headless browser's screenshots in CI (and anyone
+  on Linux) see a different, uglier page from the one you designed.
+- **How it was solved:** the pages serve their own fonts. Every Fleetlayer web service serves Inter, Space Grotesk and
+  JetBrains Mono at `/_/fonts/` from one shared layer, every stylesheet starts with the `@font-face` rules
+  (`web/fonts.css`), policies allow `font-src 'self'`, and the page check each service's tests run fails a page that
+  names a system font. CI needs no font packages or fontconfig aliases. For email, where web fonts mostly don't load,
+  Inter comes first with the usual system fallback.
+- **Where the knowledge lives:** `crates/fleetlayer-web` (`FONT_FACES`, `font_response`, `check_page`), AGENTS.md
+  ("Browser pages").

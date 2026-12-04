@@ -1,5 +1,5 @@
 /* Hallmark · genre: modern-minimal · macrostructure: Long Document (reader) · theme: custom, shared with the AI auth hub
- * (cool neutral paper + one indigo signal) · fonts: system UI + system mono (nothing fetched)
+ * (cool neutral paper + one indigo signal) · fonts: Inter + JetBrains Mono (web/fonts.css, served at /_/fonts/)
  * nav: app bar with breadcrumbs · motion: lightbox fade, live dot only
  * states: default · hover · focus · active · disabled · loading · error · success
  */
@@ -36,8 +36,8 @@
   --color-backdrop-ink: oklch(96% 0.004 262);
   --shadow-card: 0 1px 2px oklch(20% 0.02 262 / 0.04);
 
-  --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: "Inter Variable", "Inter", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", monospace;
 
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;

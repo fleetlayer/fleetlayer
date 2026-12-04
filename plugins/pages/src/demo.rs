@@ -82,7 +82,7 @@ What's in this month's release, in plain words.
 
 fn picture(w: u32, h: u32, label: &str) -> String {
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#e8ecf4"/><rect x="16" y="16" width="{a}" height="24" rx="4" fill="#c5cde0"/><rect x="16" y="56" width="{b}" height="{c}" rx="6" fill="#d6dcea"/><text x="{x}" y="{y}" font-family="sans-serif" font-size="16" fill="#5a6378" text-anchor="middle">{label}</text></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#e8ecf4"/><rect x="16" y="16" width="{a}" height="24" rx="4" fill="#c5cde0"/><rect x="16" y="56" width="{b}" height="{c}" rx="6" fill="#d6dcea"/><text x="{x}" y="{y}" font-family="Inter Variable, Inter, sans-serif" font-size="16" fill="#5a6378" text-anchor="middle">{label}</text></svg>"##,
         a = w / 3,
         b = w - 32,
         c = h - 72,

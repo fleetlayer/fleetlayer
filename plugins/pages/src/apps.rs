@@ -549,7 +549,7 @@ fn manifest(info: &Info) -> Response {
 pub(crate) fn default_icon(title: &str) -> String {
     let letter = title.chars().find(|c| c.is_alphanumeric()).map_or('A', |c| c.to_ascii_uppercase());
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#3b4fd6"/><text x="256" y="340" font-family="system-ui, sans-serif" font-size="260" font-weight="700" text-anchor="middle" fill="#fff">{}</text></svg>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#3b4fd6"/><text x="256" y="340" font-family="Inter Variable, Inter, sans-serif" font-size="260" font-weight="700" text-anchor="middle" fill="#fff">{}</text></svg>"##,
         esc(&letter.to_string())
     )
 }

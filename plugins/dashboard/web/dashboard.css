@@ -8,11 +8,6 @@
  * Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4
  */
 
-/* The site's three faces, served by the dashboard itself (web/fonts/, SIL Open Font License). */
-@font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("inter.woff2") format("woff2-variations"), url("inter.woff2") format("woff2"); }
-@font-face { font-family: "Space Grotesk Variable"; font-style: normal; font-display: swap; font-weight: 300 700; src: url("space-grotesk.woff2") format("woff2-variations"), url("space-grotesk.woff2") format("woff2"); }
-@font-face { font-family: "JetBrains Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 800; src: url("jetbrains-mono.woff2") format("woff2-variations"), url("jetbrains-mono.woff2") format("woff2"); }
-
 /* ---------------------------------------------------------------- base, beyond the shared one */
 
 h1, h2, h3 { min-width: 0; overflow-wrap: anywhere; }
