@@ -483,9 +483,6 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
                     .into());
             }
         }
-        if !r.pause.keep_key {
-            bad("pause.keep_key: false isn't built yet: a resumed machine keeps its node key".into());
-        }
         let locations = r.location.list();
         if locations.is_empty() {
             bad("location names at least one".into());

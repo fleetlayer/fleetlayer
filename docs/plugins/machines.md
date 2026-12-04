@@ -243,6 +243,12 @@ control plane (its token stops working, its key stays), powers off, snapshots, a
 the call you allowed, runs your setup scripts again, opens the node to sessions again (it was drained before its pause), and deletes the old
 snapshot once the machine is ready.
 
+**A fresh key at each resume.** With `pause: { keep_key: false }` in a profile, a pause keeps no copy of the node's
+keys anywhere (they're wiped off the box and deleted on the provisioner), and the resume gives the box a new key and
+joins with it. The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
+does: what was bound to the old key (sealed-secret pins, a confirmation of its key) starts again. Use it for boxes
+whose keys you don't want kept while they sleep.
+
 **Lifetimes.** A machine pauses itself when its lifetime ends; whoever asked for it hears an hour before. If that
 pause is refused (delivered secrets left in files on it), it's tried again each hour, and at its `max_lifetime` it's
 paused regardless, leftover secrets and all. `extend` works only on a running machine, and its extra hours count
@@ -290,8 +296,7 @@ guide for `drain_timeout` and lifetimes) and deletes everything it made, which c
 
 ## Not built yet
 
-A fresh node key at each resume (`pause.keep_key: false`) is refused in `machines.yaml` rather than quietly ignored.
-A machine resumed by itself when builds wait for its lease kind (`lease.queue`) isn't built yet either.
+A machine resumed by itself when builds wait for its lease kind (`lease.queue`).
 
 ## Security
 
@@ -299,7 +304,7 @@ A machine resumed by itself when builds wait for its lease kind (`lease.queue`) 
   disk or delete them all. Keep the provisioner on a Unix user of its own; its status warns when anything else runs
   there.
 - Each machine's node keys are kept on the provisioner (`state_dir/keys`), so a paused machine resumes as the same
-  node; destroying it deletes them. They're encrypted to a key in the same directory, so what protects them is the
+  node; destroying it deletes them (and pausing does, with `pause: { keep_key: false }`). They're encrypted to a key in the same directory, so what protects them is the
   provisioner's Unix user and its file permissions, as for the provider's token.
 - Snapshots carry the box's disk. Use `pause: { mode: destroy }` for profiles whose boxes handle secrets you don't want
   kept at the provider.

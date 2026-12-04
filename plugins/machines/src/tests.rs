@@ -723,3 +723,27 @@ async fn a_lease_kind_left_idle_pauses_its_machine() {
     t.a.round().await;
     until(&t.a, "build-1", "paused").await;
 }
+
+#[tokio::test]
+async fn a_machine_that_doesnt_keep_its_key_comes_back_with_a_fresh_one() {
+    let t = setup("    pause: { keep_key: false }\n", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc_create"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let first = t.node.provisions.lock().unwrap()[1].public_key.clone().unwrap();
+    let kept = || std::fs::read_dir(t.dir.path().join("state/keys")).map_or(0, |d| d.count());
+    assert_eq!(kept(), 1, "sealed here while it runs");
+
+    // Paused: the key is neither on the box nor kept here.
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    assert_eq!(kept(), 0, "no key kept for a machine that gets a fresh one");
+
+    // Resumed: a join bound to a new key, placed on the box.
+    t.a.resume("build-1", Some("ci@agents"), Some("gc_resume"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let p = t.node.provisions.lock().unwrap().clone();
+    let fresh = p.last().unwrap().public_key.clone().unwrap();
+    assert_ne!(fresh, first);
+    assert!(read(t.servers()[0].join("home/.config/fleetlayer/node-key")).contains(&fresh));
+    assert_eq!(kept(), 1);
+}

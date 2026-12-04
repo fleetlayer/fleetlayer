@@ -1066,7 +1066,7 @@ impl Authority {
             }
             (State::Creating | State::Resuming, "keys") => {
                 let to = self.addr(m, &p)?;
-                let (key_file, public) = self.node_key(m, resuming).map_err(Fail::stop)?;
+                let (key_file, public) = self.node_key(m, resuming && p.pause.keep_key).map_err(Fail::stop)?;
                 let o = tr
                     .run(
                         &to,
@@ -1358,14 +1358,16 @@ impl Authority {
 
     /// The node's key file for a machine, and its public key: made and sealed on its first create, unsealed on a
     /// resume.
-    fn node_key(&self, m: &Machine, resuming: bool) -> Result<(String, String), String> {
+    /// The node's key: the one kept sealed here, else a fresh one (sealed here), unless it must be the same node's
+    /// (`same`: a resume that keeps its key).
+    fn node_key(&self, m: &Machine, same: bool) -> Result<(String, String), String> {
         use age::secrecy::ExposeSecret;
         if let Some(text) = self.unseal(&m.id, "key")? {
             let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap_or_default();
             let id: age::x25519::Identity = line.trim().parse().map_err(|_| "its sealed node key is unreadable")?;
             return Ok((text, id.to_public().to_string()));
         }
-        if resuming {
+        if same {
             return Err("its node key wasn't kept: it can't be resumed as the same node".into());
         }
         #[allow(deprecated)]
@@ -1628,6 +1630,18 @@ impl Authority {
                     .map_err(Fail::again)?;
                 if !o.ok() {
                     return Err(Fail::stop(format!("wiping the node's keys and token: {}", o.why())));
+                }
+                if !p.pause.keep_key {
+                    // A fresh key at the resume: none kept here either, once the box has none.
+                    for what in ["key", "pq"] {
+                        match std::fs::remove_file(self.sealed_path(&m.id, what)) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                                return Err(Fail::stop(format!("deleting its kept node key: {e}")));
+                            }
+                            _ => {}
+                        }
+                    }
+                    return Ok(next_step("suspend", "keys and token off the box and not kept, disk trimmed"));
                 }
                 Ok(next_step("suspend", "keys and token off the box, disk trimmed"))
             }
