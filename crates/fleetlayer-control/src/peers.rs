@@ -1551,7 +1551,10 @@ pub(crate) mod tests {
             method: &str,
             p: Value,
         ) -> Result<Value, fleetlayer_protocol::rpc::RpcError> {
-            assert_eq!(method, fleetlayer_protocol::link::method::DELIVER);
+            // Deliveries only: anything else (an interview's end) it can't do.
+            if method != fleetlayer_protocol::link::method::DELIVER {
+                return Err(fleetlayer_protocol::rpc::RpcError::method_not_found(method));
+            }
             self.got.lock().await.push(p);
             Ok(json!({"via": "harness_channel"}))
         }

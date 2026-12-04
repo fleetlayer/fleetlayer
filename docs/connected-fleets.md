@@ -260,11 +260,6 @@ An open agent may reply to them within 24 hours, and its node is held in like a 
 
 ## Guests: a public door
 
-> [!NOTE]
-> Doors don't open yet: `fleetlayer-plane-signer door open` refuses until interviews take the transcript and wipe the
-> node between guests, and a decline survives a crash (sc-9183, part 4). This section describes how doors work once
-> they do.
-
 A door lets any plane join yours as a **guest**, with no invite and no codes: you give out one link, and whoever
 follows it gets very little. A guest reaches only the agents you open to its door, everything it sends arrives as
 outside data under tight caps, and it's gone after 48 hours unless you promote it.
@@ -308,8 +303,16 @@ whose first prompt is the door's own words (`--interviewer-prompt-file`, at most
 who the guest is, that everything it sends is outside data, and what the two tools do. A start that fails is tried
 again each minute for five minutes; then the guest is declined, its join handed back, and the plane says so on
 `access` (`peer.interviewer_failed`). The session's ID is recorded when its node reports it, and only that session may
-answer the guest or write notes about it: a later session in the same tab gets nothing. When the guest goes (declined,
-expired, removed) its session is closed, and the node takes the next guest.
+answer the guest or write notes about it: a later session in the same tab gets nothing.
+
+**When an interview ends**, by `peer guests decline <guest> --message "…"`, an hour of silence, its 48 hours, or one of
+its caps, the guest stops being heard at once (state `declining`), and the decline goes on a step at a time, each
+recorded, so a control plane that stops midway carries on where it was: the guest is told (the message, or a fixed
+line), its link closes, and its node ends the interview: the session is closed, its transcript handed to the control
+plane (`peer guests transcript <guest>` prints it, its last 4 MiB when longer; only admins on the control plane's host
+read it), and everything the session left is wiped from the node (Claude Code's session files in `~/.claude` and the
+interview folder's contents). Only then is the guest removed and its node free for the next one, so no interview
+starts where another's history could be read. Declining needs no passkey: it only narrows.
 
 **What keeps an interview in bounds.** A reply or note that looks like it holds a credential (a key or token in a
 well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the plane says

@@ -1542,6 +1542,16 @@ pub async fn post_connect(
 /// Guests and planes joined as guests past their 48 hours are removed (audited). Each signer ends its own entry on its
 /// own clock.
 pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
+    // A guest is declined (its interview ends, its link closes, then it's removed); a plane joined as one goes at once.
+    let declined = sqlx::query(
+        "UPDATE peers SET state = 'declining', decline_reason = 'its 48 hours as a guest ended', decline_step = 0,
+                          updated_at = ?1
+         WHERE state = 'active' AND trust = 'guest' AND expires_at <= ?1
+         RETURNING tenant, name",
+    )
+    .bind(at)
+    .fetch_all(db)
+    .await?;
     let gone = sqlx::query(
         "UPDATE peers SET state = 'removed', updated_at = ?1
          WHERE state IN ('active', 'suspended') AND trust IN ('guest', 'joined') AND expires_at <= ?1
@@ -1550,7 +1560,7 @@ pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
     .bind(at)
     .fetch_all(db)
     .await?;
-    for r in gone {
+    for r in declined.into_iter().chain(gone) {
         let (tenant, name): (String, String) = (r.get(0), r.get(1));
         log(
             db,
@@ -1567,12 +1577,13 @@ pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Guests whose interview has gone quiet are declined (removed, audited): from an hour after joining, a guest stays only
-/// while the last hour holds both a message from it and an answer to it, since this join. The next
-/// [`forget_removed`] tells the signer.
+/// Guests whose interview has gone quiet are declined (`declining`, audited; `interviews::reconcile` carries it on):
+/// from an hour after joining, a guest stays only while the last hour holds both a message from it and an answer to
+/// it, since this join.
 pub async fn decline_silent(db: &Db, at: i64) -> anyhow::Result<Vec<String>> {
     let gone = sqlx::query(
-        "UPDATE peers SET state = 'removed', updated_at = ?1
+        "UPDATE peers SET state = 'declining', decline_reason = 'its interview was quiet for an hour', decline_step = 0,
+                          updated_at = ?1
          WHERE state = 'active' AND trust = 'guest' AND created_at <= ?2
            AND NOT (
              EXISTS (SELECT 1 FROM peer_counts c WHERE c.plane = peers.plane_id AND c.dir = 'in'
@@ -1595,9 +1606,6 @@ pub async fn decline_silent(db: &Db, at: i64) -> anyhow::Result<Vec<String>> {
         let why = "its interview was quiet for an hour";
         log(db, &tenant, "fleetlayer", "changed", "peer.declined", &format!("peer:{name}"), why).await;
         names.push(name);
-    }
-    if !names.is_empty() {
-        crate::peer_msgs::reconcile(db).await;
     }
     Ok(names)
 }
@@ -1781,18 +1789,20 @@ mod tests {
         assert!(decline_silent(&a.db, later).await.unwrap().is_empty(), "the door has no answers left today");
         sqlx::query("DELETE FROM peer_counts WHERE plane = 'fp_spent'").execute(&a.db).await.unwrap();
         assert_eq!(decline_silent(&a.db, later).await.unwrap(), ["guest-amber"]);
+        // Its interview never started, so the decline finishes in one round: removed, then forgotten on the signer.
+        crate::interviews::reconcile(&a).await;
         forget_removed(&a.db, ka.as_ref()).await;
         assert!(ka.guests.lock().unwrap().is_empty());
         assert_eq!(count(&a.db, "SELECT COUNT(*) FROM peers WHERE signer_forgotten > 0").await, 1);
 
-        // Its place is free: a second plane joins from the address (on the other node: amber's interview isn't
-        // closed yet), then a third is past the day's two.
+        // Its place is free: a second plane joins from the address (on the same node: amber's interview never
+        // started, so its decline freed it at once), then a third is past the day's two.
         connect(&c.db, kc.as_ref(), t, &link, None, "", true, "admin").await.unwrap();
         let on: String = sqlx::query_scalar("SELECT interview_node FROM peers WHERE state = 'active'")
             .fetch_one(&a.db)
             .await
             .unwrap();
-        assert_eq!(on, "intake-2");
+        assert_eq!(on, "intake-1");
         sqlx::query("UPDATE peers SET state = 'removed' WHERE trust = 'guest'").execute(&a.db).await.unwrap();
         let (d, kd) = (app().await, TestKeys::new());
         let e = connect(&d.db, kd.as_ref(), t, &link, None, "", true, "admin").await.unwrap_err();
@@ -1941,14 +1951,31 @@ mod tests {
             .unwrap();
         }
         crate::interviews::reply(&a, t, "home", say("s-amber", "thanks, that's all")).await.unwrap();
-        let state: String = sqlx::query_scalar("SELECT state FROM peers").fetch_one(&a.db).await.unwrap();
-        assert_eq!(state, "removed");
+        let state = || {
+            let db = a.db.clone();
+            async move {
+                sqlx::query_as::<_, (String, i64, String)>("SELECT state, decline_step, interview_state FROM peers")
+                    .fetch_one(&db)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(state().await.0, "declining", "no longer heard");
+        let heard = laptop.got.lock().await.len();
+        // A round of the decline: the guest is told, its link closes, and its interview is asked to end (this test's
+        // node can't, so it waits there: the guest isn't removed while its session may run).
         crate::interviews::reconcile(&a).await;
-        let st: String = sqlx::query_scalar("SELECT interview_state FROM peers").fetch_one(&a.db).await.unwrap();
-        assert!(st == "closing" || st == "closed", "{st}");
-        if st == "closing" {
-            assert!(crate::interviews::free_nodes(&a.db, t, "cigen").await.is_empty());
-        }
+        let got = laptop.got.lock().await.clone();
+        assert_eq!(got.len(), heard + 1, "the parting message");
+        assert!(got.last().unwrap()["text"].as_str().unwrap_or_default().contains("The interview at cigen has ended"));
+        assert_eq!(state().await, ("declining".to_string(), 2, "closing".to_string()));
+        assert!(crate::interviews::free_nodes(&a.db, t, "cigen").await.is_empty(), "its node stays taken");
+        // As after a crash: the next round carries on from the step it reached, telling the guest nothing twice.
+        sqlx::query("UPDATE peers SET interview_state = 'closed'").execute(&a.db).await.unwrap();
+        crate::interviews::reconcile(&a).await;
+        assert_eq!(state().await.0, "removed");
+        assert_eq!(laptop.got.lock().await.len(), heard + 1);
+        assert_eq!(crate::interviews::free_nodes(&a.db, t, "cigen").await, ["home"]);
     }
 
     /// An interview ends past its caps: 60 answers, or 256 KiB of the guest's text.
@@ -1982,7 +2009,7 @@ mod tests {
         assert!(crate::interviews::take_guest_bytes(&a.db, t, "fp_a", half).await);
         assert!(crate::interviews::take_guest_bytes(&a.db, t, "fp_a", half).await, "at the cap, not past it");
         assert!(!crate::interviews::take_guest_bytes(&a.db, t, "fp_a", 1).await);
-        assert_eq!(state("fp_a").await, "removed");
+        assert_eq!(state("fp_a").await, "declining");
         assert_eq!(state("fp_b").await, "active");
         assert!(!crate::interviews::take_guest_bytes(&a.db, t, "fp_a", 1).await, "an ended interview takes nothing");
         assert!(crate::interviews::withheld("Hello, tell me about your product and its pricing.").is_none());

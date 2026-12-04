@@ -142,6 +142,17 @@ pub async fn active_peers(db: &Db) -> Vec<Peer> {
     rows.iter().filter_map(peer_of).collect()
 }
 
+/// A guest being declined, by its plane ID: its link may still carry the parting message.
+pub async fn declining_peer(db: &Db, plane_id: &str) -> Option<Peer> {
+    let r = sqlx::query(concat!(peer_columns!(), " WHERE state = 'declining' AND plane_id = ?"))
+        .bind(plane_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()?;
+    peer_of(&r)
+}
+
 /// The active peer with this plane ID, if there is one.
 pub async fn active_peer(db: &Db, plane_id: &str) -> Option<Peer> {
     let r = sqlx::query(concat!(peer_columns!(), " WHERE state = 'active' AND plane_id = ?"))

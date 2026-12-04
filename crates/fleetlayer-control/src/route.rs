@@ -418,10 +418,16 @@ pub async fn serve_interview(
     serve_start(app, tenant, &caller, t).await
 }
 
-/// Close a guest's interview session (`interviews`), as `plugin:guests@<node>`.
-pub async fn close_interview(app: &App, tenant: &str, node: &str, tab: &str) -> Result<l::SessionActed, RpcError> {
-    serve_act(app, tenant, &format!("plugin:guests@{node}"), tab, node, l::SessionAction::Close { discard_draft: true })
-        .await
+/// End a guest's interview on its node (`interviews`): closed, its transcript handed back, its files wiped.
+pub async fn end_interview(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    e: l::InterviewEnd,
+) -> Result<l::InterviewEnded, RpcError> {
+    let server =
+        app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
+    server.request_within(l::method::INTERVIEW_END, &e, Duration::from_secs(60)).await
 }
 
 /// Close, answer or type a command into a session on another node for a caller on `from_node`, after `close`,

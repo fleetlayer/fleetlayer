@@ -454,6 +454,7 @@ impl Handler for FromControl {
             l::method::PAGES_CHAT_SERVE => crate::pages::chat_serve(&self.node, params(p)?).await,
             l::method::SESSION_SERVE => crate::start::serve(&self.node, params(p)?).await,
             l::method::SESSION_ACT_SERVE => crate::act::serve(&self.node, params(p)?).await,
+            l::method::INTERVIEW_END => answer(&crate::interview_end::end(&self.node, params(p)?).await?),
             l::method::TRANSCRIPT_SERVE => {
                 let r: l::TranscriptServe = params(p)?;
                 tracing::info!(session = %r.session, caller = %r.caller, "transcript read");

@@ -43,13 +43,19 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Guests declined step by step, interviews wiped between guests** (sc-9183, step 3): a guest declined (`peer guests
+  decline <guest> --message`, an hour of silence, its 48 hours, an interview's caps, an interview that couldn't start)
+  stops being heard at once and is carried on a step at a time, each recorded so a crash resumes: told, its link
+  closed, its interview ended, then removed. Ending an interview closes the session, hands its transcript to the
+  control plane (`peer guests transcript <guest>`, admins only) and wipes Claude Code's session files and the interview
+  folder on the node, which takes its next guest only then. With these, `fleetlayer-plane-signer door open` opens
+  doors.
 - **Guest interviews' guards** (sc-9183, step 3): a reply or note that looks like it holds a credential (a key or token
   in a well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the owner
   told on `access` (`peer.interview_withheld`, with what kind, never the text). An interview ends after 60 answers, or
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
-  `apiKeyHelper`), and refuses to start one without it. `fleetlayer-plane-signer door open` still refuses until the
-  transcript is taken and the node wiped between guests, and a decline survives a crash (part 4).
+  `apiKeyHelper`), and refuses to start one without it.
 - **Filters on a subscription** (sc-9345): `fleetlayer subscribe --kind <kinds>` keeps only those kinds of event, and
   `--failures` keeps CI results (GitHub workflow runs, check suites and runs, commit statuses, CircleCI) only when they
   failed, timed out or didn't start, so a repository's own session hears issues, pull requests, reviews and failures

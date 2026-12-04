@@ -290,6 +290,16 @@ enum GuestsCommand {
     /// A node that once said `role: interviewer` stays an interviewer node until this clears it (refused while a
     /// door still names it).
     ClearInterviewer { node: String },
+    /// Decline a guest: it's no longer heard, it's told (with --message, or a fixed line), its link closes, its
+    /// interview ends (the transcript kept, its node wiped), then it's removed.
+    Decline {
+        guest: String,
+        /// What the guest is told, at most 500 characters.
+        #[arg(long)]
+        message: Option<String>,
+    },
+    /// Print an ended interview's transcript (JSONL), as its node handed it back.
+    Transcript { guest: String },
     /// Stop new guests coming in by a door; those who joined stay.
     Close {
         door: String,
@@ -2230,6 +2240,29 @@ async fn main() -> anyhow::Result<()> {
                             .map_err(anyhow::Error::msg)?;
                         println!("The door {door} is closed to new guests; those who joined stay.");
                     }
+                    GuestsCommand::Decline { guest, message } => {
+                        let why = format!("declined by {}", cli.actor);
+                        let g = interviews::Guest::Name(&guest);
+                        if !interviews::decline(&db, &t, g, &why, message.as_deref(), &cli.actor).await {
+                            anyhow::bail!("{guest} isn't an active guest here (peer list)");
+                        }
+                        println!(
+                            "{guest} is declined: it's no longer heard, and within a few seconds it's told, its link \
+                             closes and its interview ends."
+                        );
+                    }
+                    GuestsCommand::Transcript { guest } => match interviews::transcript(&db, &t, &guest).await {
+                        Some((data, cut)) => {
+                            if cut {
+                                eprintln!("(only the transcript's end was kept)");
+                            }
+                            use std::io::Write as _;
+                            std::io::stdout().write_all(&data)?;
+                        }
+                        None => {
+                            anyhow::bail!("no transcript kept for {guest}: its interview hasn't ended, or left none")
+                        }
+                    },
                     GuestsCommand::ClearInterviewer { node } => {
                         guests::clear_interviewer(&db, &t, &node, &cli.actor).await.map_err(anyhow::Error::msg)?;
                         println!("{node} is no longer an interviewer node.");

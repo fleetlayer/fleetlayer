@@ -167,22 +167,106 @@ async fn withhold(app: &App, tenant: &str, peer: &str, door: &str, what: &str, k
     ))
 }
 
-/// End a guest's interview early: the guest is declined (its session then closes) with `why` on record.
+/// End a guest's interview early: the guest is declined with `why` on record.
 pub async fn end(db: &Db, tenant: &str, plane: &str, why: &str) {
+    decline(db, tenant, Guest::Plane(plane), why, None, "fleetlayer").await;
+}
+
+/// Which guest to decline.
+pub enum Guest<'a> {
+    Plane(&'a str),
+    Name(&'a str),
+}
+
+/// Decline an active guest: it stops being heard at once (state `declining`), and each round of [`reconcile`] carries
+/// the decline on a step at a time, so a crash midway resumes: the parting message, the link closed, the interview
+/// ended (its transcript kept, its node wiped), then removed (and forgotten on the signer). Narrowing, so it needs no
+/// passkey. `parting` is what the guest is told (a fixed line when none). Whether a guest was declined.
+pub async fn decline(db: &Db, tenant: &str, guest: Guest<'_>, why: &str, parting: Option<&str>, by: &str) -> bool {
+    let (plane, name) = match guest {
+        Guest::Plane(p) => (Some(p), None),
+        Guest::Name(n) => (None, Some(n)),
+    };
     let gone: Option<String> = sqlx::query_scalar(
-        "UPDATE peers SET state = 'removed', updated_at = ? WHERE tenant = ? AND plane_id = ? AND state = 'active'
-         RETURNING name",
+        "UPDATE peers SET state = 'declining', decline_reason = ?1, decline_message = ?2, decline_step = 0, updated_at = ?3
+         WHERE tenant = ?4 AND (plane_id = ?5 OR name = ?6) AND state = 'active' AND trust = 'guest' RETURNING name",
     )
+    .bind(why)
+    .bind(parting)
     .bind(now())
     .bind(tenant)
     .bind(plane)
+    .bind(name)
     .fetch_optional(db)
     .await
     .ok()
     .flatten();
-    if let Some(name) = gone {
-        crate::peers::log(db, tenant, "fleetlayer", "changed", "peer.declined", &format!("peer:{name}"), why).await;
-        crate::peer_msgs::reconcile(db).await;
+    let Some(name) = gone else { return false };
+    crate::peers::log(db, tenant, by, "changed", "peer.declined", &format!("peer:{name}"), why).await;
+    true
+}
+
+/// The decline's steps for each guest being declined, each recorded as it's done.
+async fn declines(app: &App) {
+    let db = &app.db;
+    let rows = sqlx::query(
+        "SELECT tenant, name, plane_id, door, decline_step, decline_message, COALESCE(interview_state, '')
+         FROM peers WHERE state = 'declining'",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for r in rows {
+        let (tenant, name, plane, door): (String, String, String, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
+        let (step, parting, interview): (i64, Option<String>, String) = (r.get(4), r.get(5), r.get(6));
+        let set = |n: i64| {
+            let (tenant, name) = (tenant.clone(), name.clone());
+            async move {
+                let _ = sqlx::query(
+                    "UPDATE peers SET decline_step = ? WHERE tenant = ? AND name = ? AND state = 'declining'",
+                )
+                .bind(n)
+                .bind(&tenant)
+                .bind(&name)
+                .execute(db)
+                .await;
+            }
+        };
+        if step < 1 {
+            // Told once, best effort: a guest whose link is down isn't waited for.
+            if let Some(peer) = crate::peer_link::declining_peer(db, &plane).await {
+                let words = parting.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or("Thank you for your time.");
+                let text = format!("The interview at {door} has ended. {}", crate::guests::clean(words, 500));
+                if let Err(e) = crate::peer_msgs::interview_reply(app, &tenant, &peer, &door, None, &text).await {
+                    tracing::info!(peer = %name, "the parting message didn't go: {}", e.message);
+                }
+            }
+            set(1).await;
+        }
+        if step < 2 {
+            app.links.peers.close(&plane).await;
+            set(2).await;
+        }
+        // Removed only once its interview is over: its session closed, its transcript kept and its node wiped.
+        if !matches!(interview.as_str(), "" | "closed" | "failed") {
+            continue;
+        }
+        let gone = sqlx::query(
+            "UPDATE peers SET state = 'removed', decline_step = 3, updated_at = ? WHERE tenant = ? AND name = ?
+               AND state = 'declining'",
+        )
+        .bind(now())
+        .bind(&tenant)
+        .bind(&name)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected() == 1)
+        .unwrap_or(false);
+        if gone {
+            let what = format!("peer:{name}");
+            crate::peers::log(db, &tenant, "fleetlayer", "changed", "peer.removed", &what, "its decline is done").await;
+            crate::peer_msgs::reconcile(db).await;
+        }
     }
 }
 
@@ -364,25 +448,32 @@ pub async fn reconcile(app: &App) {
             Err(e) => failed(app, &tenant, &peer, &door, &node, source.as_deref(), &e.message).await,
         }
     }
-    // Guests gone (declined, expired, removed, suspended): their interview ends.
+    // Guests gone (declined, expired, removed, suspended): their interview ends. One that never started has nothing
+    // to end.
     let _ = sqlx::query(
-        "UPDATE peers SET interview_state = 'closing'
+        "UPDATE peers SET interview_state = CASE interview_state WHEN 'starting' THEN 'closed' ELSE 'closing' END
          WHERE state != 'active' AND interview_state IN ('starting', 'running')",
     )
     .execute(db)
     .await;
-    let closing = sqlx::query("SELECT tenant, name, interview_node FROM peers WHERE interview_state = 'closing'")
-        .fetch_all(db)
-        .await
-        .unwrap_or_default();
+    let closing = sqlx::query(
+        "SELECT tenant, name, interview_node, interview_session, plane_id FROM peers WHERE interview_state = 'closing'",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
     for r in closing {
         let (tenant, peer, node): (String, String, String) = (r.get(0), r.get(1), r.get(2));
-        let closed = match crate::route::close_interview(app, &tenant, &node, &peer).await {
-            Ok(_) => true,
-            // Nothing running in its tab: it's gone already (it never started, or someone closed it).
+        let (session, plane): (Option<String>, String) = (r.get(3), r.get(4));
+        let e = l::InterviewEnd { tab: peer.clone(), session_id: session.clone() };
+        let closed = match crate::route::end_interview(app, &tenant, &node, e).await {
+            Ok(ended) => {
+                keep_transcript(db, (&tenant, &peer, &plane, &node), session.as_deref(), &ended).await;
+                true
+            }
             Err(e) => {
-                use fleetlayer_protocol::rpc::code;
-                matches!(e.code, code::NO_SUCH | code::UNKNOWN_SESSION)
+                tracing::info!(%peer, %node, "an interview didn't end yet ({}): trying again next round", e.message);
+                false
             }
         };
         if closed {
@@ -396,20 +487,60 @@ pub async fn reconcile(app: &App) {
                 .await;
         }
     }
+    // Then each decline goes on a step, removing the guests whose interview is over.
+    declines(app).await;
+}
+
+/// An ended interview's transcript, kept for admins.
+async fn keep_transcript(
+    db: &Db,
+    (tenant, peer, plane, node): (&str, &str, &str, &str),
+    session: Option<&str>,
+    e: &l::InterviewEnded,
+) {
+    use base64::Engine as _;
+    let decoded = e.transcript.as_deref().and_then(|t| base64::engine::general_purpose::STANDARD.decode(t).ok());
+    let Some(data) = decoded else { return };
+    let _ = sqlx::query(
+        "INSERT INTO peer_transcripts (tenant, peer, plane, node, session, at, size, cut, data)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(tenant)
+    .bind(peer)
+    .bind(plane)
+    .bind(node)
+    .bind(session)
+    .bind(now())
+    .bind(e.size as i64)
+    .bind(e.cut)
+    .bind(data)
+    .execute(db)
+    .await;
+}
+
+/// An ended interview's transcript (`peer guests transcript`): the newest kept for this guest, and whether it's only
+/// its end.
+pub async fn transcript(db: &Db, tenant: &str, peer: &str) -> Option<(Vec<u8>, bool)> {
+    sqlx::query_as::<_, (Vec<u8>, bool)>(
+        "SELECT data, cut FROM peer_transcripts WHERE tenant = ? AND peer = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(peer)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
 }
 
 /// An interview that never started: the guest is declined (the failure is this plane's, so its join is handed back)
 /// and the owner told on `access`.
 async fn failed(app: &App, tenant: &str, peer: &str, door: &str, node: &str, source: Option<&str>, why: &str) {
     let db = &app.db;
-    let _ = sqlx::query(
-        "UPDATE peers SET interview_state = 'failed', state = 'removed', updated_at = ? WHERE tenant = ? AND name = ?",
-    )
-    .bind(now())
-    .bind(tenant)
-    .bind(peer)
-    .execute(db)
-    .await;
+    let _ = sqlx::query("UPDATE peers SET interview_state = 'failed' WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(peer)
+        .execute(db)
+        .await;
     if let Some(source) = source {
         let _ = sqlx::query(
             "DELETE FROM peer_guest_sources WHERE rowid = (SELECT MAX(rowid) FROM peer_guest_sources WHERE source = ?)",
@@ -419,7 +550,8 @@ async fn failed(app: &App, tenant: &str, peer: &str, door: &str, node: &str, sou
         .await;
     }
     let reason = format!("the interview couldn't start on {node}: {}", crate::guests::clean(why, 200));
-    crate::peers::log(db, tenant, "fleetlayer", "changed", "peer.declined", &format!("peer:{peer}"), &reason).await;
+    let parting = "The interview couldn't start: please try again later.";
+    decline(db, tenant, Guest::Name(peer), &reason, Some(parting), "fleetlayer").await;
     tracing::warn!(%peer, %node, "{reason}");
     let e = fleetlayer_protocol::ext::Event {
         channel: "access".into(),
@@ -431,5 +563,42 @@ async fn failed(app: &App, tenant: &str, peer: &str, door: &str, node: &str, sou
         body: json!({"peer": peer, "door": door, "node": node}),
     };
     let _ = crate::route::publish(app, tenant, e, "fleetlayer peers").await;
-    crate::peer_msgs::reconcile(db).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An admin's decline takes only an active guest, once; an ended interview's transcript is kept and read back.
+    #[tokio::test]
+    async fn a_declined_guests_transcript_is_kept_for_admins() {
+        let a = crate::peers::tests::app().await;
+        let t = crate::db::DEFAULT_TENANT;
+        sqlx::query(
+            "INSERT INTO peers (tenant, name, plane_id, role, state, history, card, transcript, created_by, created_at,
+                                updated_at, trust, door, interview_node, interview_state)
+             VALUES ('default', 'guest-amber', 'fp_a', 'inviter', 'active', '[]', '{}', '', 'guest', 0, 0, 'guest',
+                     'cigen', 'intake-1', 'running')",
+        )
+        .execute(&a.db)
+        .await
+        .unwrap();
+        assert!(!decline(&a.db, t, Guest::Name("guest-nobody"), "declined by admin", None, "admin").await);
+        assert!(decline(&a.db, t, Guest::Name("guest-amber"), "declined by admin", Some("Not now"), "admin").await);
+        assert!(!decline(&a.db, t, Guest::Name("guest-amber"), "again", None, "admin").await, "once");
+        let (state, msg): (String, String) =
+            sqlx::query_as("SELECT state, decline_message FROM peers").fetch_one(&a.db).await.unwrap();
+        assert_eq!((state.as_str(), msg.as_str()), ("declining", "Not now"));
+
+        assert!(transcript(&a.db, t, "guest-amber").await.is_none());
+        use base64::Engine as _;
+        let ended = l::InterviewEnded {
+            transcript: Some(base64::engine::general_purpose::STANDARD.encode(b"{\"type\":\"user\"}\n")),
+            size: 16,
+            cut: false,
+        };
+        keep_transcript(&a.db, (t, "guest-amber", "fp_a", "intake-1"), Some("s1"), &ended).await;
+        let (data, cut) = transcript(&a.db, t, "guest-amber").await.unwrap();
+        assert_eq!((data.as_slice(), cut), (b"{\"type\":\"user\"}\n".as_slice(), false));
+    }
 }

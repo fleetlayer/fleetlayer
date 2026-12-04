@@ -123,6 +123,9 @@ pub mod method {
     pub const INTERVIEW_REPLY: &str = "link/interview_reply";
     /// A guest door's interviewer writes a note about its guest ([`InterviewSay`]), node → control plane.
     pub const INTERVIEW_NOTE: &str = "link/interview_note";
+    /// Control plane → interviewer node: an interview is over ([`InterviewEnd`]): close it, hand back its transcript
+    /// and wipe what the session left, so the next guest's interview starts with nothing ([`InterviewEnded`]).
+    pub const INTERVIEW_END: &str = "link/interview_end";
     /// Control plane → node: pass a chat reply or history read to the pages plugin that hosts the space.
     /// `PagesChatServe` → the plugin's answer.
     pub const PAGES_CHAT_SERVE: &str = "link/pages_chat_serve";
@@ -1002,6 +1005,31 @@ pub struct InterviewSay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }
+
+/// `link/interview_end`: which interview is over.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterviewEnd {
+    pub tab: String,
+    /// Its Claude session ID, when the control plane recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// What an ended interview left: its transcript (base64 JSONL, the last [`INTERVIEW_TRANSCRIPT_MAX`] bytes when longer).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterviewEnded {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    /// The transcript's whole size, in bytes.
+    pub size: u64,
+    /// Whether only its end came back.
+    pub cut: bool,
+}
+
+/// The most of an interview's transcript the control plane keeps.
+pub const INTERVIEW_TRANSCRIPT_MAX: u64 = 4 * 1024 * 1024;
 
 /// `link/pages_chat`: a session replies in a page's chat (`text`), or reads its history (no `text`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
