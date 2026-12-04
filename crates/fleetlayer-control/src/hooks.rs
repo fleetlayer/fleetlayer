@@ -2267,6 +2267,33 @@ mod tests {
             assert_eq!(taken(&inbox).await.iter().filter(|g| g.0 == "coord").count(), 1);
         }
 
+        /// A green run on a pull request's branch that only a watch hears reaches the watcher, never the channel's
+        /// fallback: the fallback takes GitHub's CI only when it failed on a default branch, however the event came to
+        /// be published (4 Dec 2026, a coordinator was sent another repository's green run). A failure on main still
+        /// reaches it.
+        #[tokio::test]
+        async fn a_watched_green_run_on_a_branch_skips_the_fallback() {
+            let (app, inbox, ep) = fleet().await;
+            let w = fleetlayer_protocol::link::WatchRequest {
+                channel: "ci".into(),
+                subject: Some("fleetlayer/fleetlayer@work/branch".into()),
+                kinds: vec![],
+                target: "watcher@laptop".into(),
+                note: None,
+                for_secs: None,
+            };
+            crate::watches::add(&app, "default", &w).await.unwrap();
+            let mut green = run("CI", 1, "completed", Some("success"));
+            green["workflow_run"]["head_branch"] = json!("work/branch");
+            green["workflow_run"]["event"] = json!("pull_request");
+            hook(&app, &ep, "g1", green).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["watcher"], "{got:?}");
+            hook(&app, &ep, "f1", run("CI", 2, "completed", Some("failure"))).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["fallback"], "{got:?}");
+        }
+
         #[tokio::test]
         async fn a_release_says_its_tag() {
             let (app, inbox, ep) = fleet().await;

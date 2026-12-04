@@ -1403,8 +1403,11 @@ pub async fn publish_matching(
     // waiting changes grew the control plane's memory until it was killed (3 Dec 2026).
     let may: Vec<bool> = futures::future::join_all(targets.iter().map(|t| readable(t))).await;
     targets = targets.into_iter().zip(may).filter(|(_, ok)| *ok).map(|(t, _)| t).collect();
-    // The fallback is for events no subscriber gets; a watch never stands in for it.
+    // The fallback is for events no subscriber gets; a watch never stands in for it. Of GitHub's and CircleCI's events
+    // it takes only CI that failed on a default branch, even when a watch or a subscriber that may not read it heard
+    // the event: a green run on another repository's branch once reached the fallback that way (4 Dec 2026).
     if targets.is_empty()
+        && crate::hooks::fallback_takes(&e)
         && let Some(f) = db::fallback(&app.db, tenant, &e.channel).await.map_err(RpcError::internal)?
         && readable(&f).await
     {

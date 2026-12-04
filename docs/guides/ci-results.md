@@ -217,7 +217,8 @@ Subscriptions are kept by `<tab>@<node>`, so they survive restarts.
 commit whose agent didn't subscribe) goes to a fallback session. Nothing else does: a success, another branch's
 result, a pull request, review, comment, issue or check suite nobody subscribed to, and every webhook's ping are kept
 (a later subscription to the commit still gets its results, and `fleetlayer events --all` shows them) and go nowhere,
-so hooking many repositories doesn't flood that session. A `cancelled` run isn't a failure: on the default branch
+so hooking many repositories doesn't flood that session. That holds when a watch heard the event too, or a
+subscriber that may not read it: the fallback still gets only failures on a default branch. A `cancelled` run isn't a failure: on the default branch
 it's usually a newer push taking over:
 
 ```sh

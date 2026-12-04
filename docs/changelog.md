@@ -63,6 +63,10 @@ Most releases need only the installer or a node's own update. These need more, o
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it.
+- **Fixed: a channel's fallback session got GitHub events it doesn't take** when a watch had heard them, or a
+  subscriber that may not read them: a green run on another repository's pull request branch reached a coordinator.
+  The fallback now takes GitHub's and CircleCI's events only when CI failed on a default branch, whatever else heard
+  them.
 - **Quieter repository subscriptions** (sc-9351): `fleetlayer subscribe --actions <actions>` keeps only events with
   those GitHub actions (`opened,closed,reopened,created,submitted` leaves out comment edits and every push to an open
   pull request), `--skip-bots` drops what a bot did or wrote (its comments, their edits, its pull requests), and
