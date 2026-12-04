@@ -27,6 +27,8 @@ struct FakeNode {
     refuse: Mutex<Option<String>>,
     drains: Mutex<Vec<(String, bool)>>,
     suspend_fails: Mutex<bool>,
+    /// Nodes the fleet shows as not linked.
+    offline: Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -79,7 +81,7 @@ impl engine::Node for FakeNode {
             .unwrap()
             .iter()
             .filter(|p| p.join_token)
-            .map(|p| json!({"name": p.name, "online": true}))
+            .map(|p| json!({"name": p.name, "online": !self.offline.lock().unwrap().contains(&p.name)}))
             .collect();
         Ok(json!({"nodes": nodes, "sessions": *self.sessions.lock().unwrap()}))
     }
@@ -615,4 +617,36 @@ async fn an_idle_machine_is_paused_unless_its_node_gets_busy_again() {
     t.a.round().await;
     until(&t.a, "build-1", "paused").await;
     assert_eq!(*t.node.drains.lock().unwrap(), [("build-1".to_string(), false)], "drained first");
+}
+
+#[tokio::test]
+async fn a_machine_whose_node_stays_unlinked_is_paused_like_an_idle_one() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc_create"), "the test suite", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+
+    // Its node drops off: noted, not yet reported or paused.
+    t.node.offline.lock().unwrap().push("build-1".into());
+    t.a.round().await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+    assert!(!t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.orphaned"));
+
+    // Back within the grace: forgotten.
+    t.node.offline.lock().unwrap().clear();
+    t.a.round().await;
+    t.node.offline.lock().unwrap().push("build-1".into());
+    t.a.round().await;
+
+    // Unlinked for 20 minutes: reported, and a problem in the status, still running.
+    t.a.age_mark("build-1", "unlinked", jiff::SignedDuration::from_mins(20)).await;
+    t.a.round().await;
+    assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.orphaned"));
+    let status = t.node.status.lock().unwrap().clone().flatten().unwrap_or_default();
+    assert!(status.contains("build-1"), "{status}");
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+
+    // Unlinked for half an hour: idle, and paused (at once: the local provider doesn't bill by the hour).
+    t.a.age_mark("build-1", "unlinked", jiff::SignedDuration::from_mins(15)).await;
+    t.a.round().await;
+    until(&t.a, "build-1", "paused").await;
 }

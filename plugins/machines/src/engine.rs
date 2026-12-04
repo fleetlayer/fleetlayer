@@ -35,7 +35,8 @@ const READY_WAIT: Duration = Duration::from_secs(900);
 const POLL: Duration = Duration::from_secs(5);
 /// A box with no linked node this long after it was ready is orphaned; paused after as long again.
 const ORPHAN_AFTER: SignedDuration = SignedDuration::from_mins(15);
-const ORPHAN_PAUSE_AFTER: SignedDuration = SignedDuration::from_mins(45);
+/// A Ready machine whose node has been unlinked this long counts as idle (it can't say so itself).
+const UNLINKED_IDLE: SignedDuration = SignedDuration::from_mins(30);
 /// A failed machine is put right (paused back or destroyed) this long after it failed, unless someone acts first.
 const FAILED_GRACE: SignedDuration = SignedDuration::from_hours(1);
 /// The caller is told this long before a machine's lifetime ends.
@@ -1699,7 +1700,9 @@ impl Authority {
                 m.state = State::Resuming;
                 m.step = "server".into();
                 m.idle_since = None;
-                m.told.remove("idle-pause");
+                for k in ["idle-pause", "unlinked", "orphaned"] {
+                    m.told.remove(k);
+                }
                 m.started_at = now;
                 m.lifetime_ends_at = now + lifetime;
                 m.planned_hourly = Some(hourly);
@@ -1963,6 +1966,17 @@ impl Authority {
         Some(idle_due(since, if hourly { run } else { None }, now))
     }
 
+    /// Tests: move a mark back in time, as if it had been set `by` earlier.
+    #[cfg(test)]
+    pub async fn age_mark(&self, name: &str, key: &str, by: SignedDuration) {
+        self.update(name, |m| {
+            if let Some(t) = m.told.get_mut(key) {
+                *t -= by;
+            }
+        })
+        .await;
+    }
+
     pub async fn set_events_problem(&self, why: Option<String>) {
         self.health.lock().await.events_problem = why;
     }
@@ -2051,32 +2065,54 @@ impl Authority {
                 let _ = self.pause(&m.name, false, false, &format!("its node has been idle since {since}")).await;
                 continue;
             }
-            // A box whose node isn't linked costs money and nobody can use it.
-            if let Some(ready) = m.ready_at
-                && now.duration_since(ready) > ORPHAN_AFTER
-                && !self.online(&m.name).await.unwrap_or(true)
-            {
-                let since = *m.told.get("orphaned").unwrap_or(&now);
-                if !m.told.contains_key("orphaned") {
-                    self.publish(
-                        "machine.orphaned",
-                        m,
-                        format!("{}'s node isn't linked: it costs money and nobody can use it", m.name),
-                        json!({}),
-                    )
-                    .await;
+            // A box whose node isn't linked (it crashed, lost its network, hung) costs money and nobody can use it,
+            // and never says it's idle: after `ORPHAN_AFTER` it's reported, and once it has been unlinked for
+            // `UNLINKED_IDLE` it counts as idle and is paused on the same billed-hour timing as an idle machine.
+            match self.online(&m.name).await {
+                Ok(false) => {
+                    let since = *m.told.get("unlinked").unwrap_or(&now);
+                    if !m.told.contains_key("unlinked") {
+                        self.update(&m.name, |m| {
+                            m.told.insert("unlinked".into(), now);
+                        })
+                        .await;
+                    }
+                    if now.duration_since(since) >= ORPHAN_AFTER && !m.told.contains_key("orphaned") {
+                        self.publish(
+                            "machine.orphaned",
+                            m,
+                            format!(
+                                "{}'s node hasn't been linked since {since}: it costs money and nobody can use it",
+                                m.name
+                            ),
+                            json!({"since": since}),
+                        )
+                        .await;
+                        self.update(&m.name, |m| {
+                            m.told.insert("orphaned".into(), now);
+                        })
+                        .await;
+                    }
+                    let hourly =
+                        s.accounts.get(&m.account).is_some_and(|a| a.provider == settings::ProviderKind::Hetzner);
+                    let run = m.runs.last().filter(|r| r.to.is_none()).map(|r| r.from);
+                    if now.duration_since(since) >= UNLINKED_IDLE
+                        && now >= idle_due(since + UNLINKED_IDLE, if hourly { run } else { None }, now)
+                    {
+                        let _ = self
+                            .pause(&m.name, true, true, &format!("its node hasn't been linked since {since}"))
+                            .await;
+                    }
+                }
+                Ok(true) if m.told.contains_key("unlinked") || m.told.contains_key("orphaned") => {
                     self.update(&m.name, |m| {
-                        m.told.insert("orphaned".into(), now);
+                        m.told.remove("unlinked");
+                        m.told.remove("orphaned");
                     })
                     .await;
-                } else if now.duration_since(since) > ORPHAN_PAUSE_AFTER - ORPHAN_AFTER {
-                    let _ = self.pause(&m.name, true, true, "its node stayed unlinked").await;
                 }
-            } else if m.told.contains_key("orphaned") {
-                self.update(&m.name, |m| {
-                    m.told.remove("orphaned");
-                })
-                .await;
+                // Linked, or the fleet can't be asked now: nothing to go on.
+                _ => {}
             }
         }
         // Failed machines, put right once their grace period is over (or their lifetime has ended).
@@ -2425,6 +2461,19 @@ impl Authority {
             let errors = h.tunnel_errors.iter().map(|(name, why)| format!("{name}'s tunnel can't be opened: {why}"));
             let down: Vec<String> = down.into_iter().chain(errors).collect();
             (!down.is_empty()).then(|| down.join("; "))
+        });
+        let problem = problem.or_else(|| {
+            let orphaned: Vec<String> = all
+                .values()
+                .filter(|m| m.state == State::Ready && m.told.contains_key("orphaned"))
+                .map(|m| format!("{} (since {})", m.name, m.told.get("unlinked").copied().unwrap_or(now)))
+                .collect();
+            (!orphaned.is_empty()).then(|| {
+                format!(
+                    "machines whose nodes aren't linked, running and billed until they're paused: {}",
+                    orphaned.join(", ")
+                )
+            })
         });
         // Only a problem when a profile pauses idle machines.
         let idle_used = self.settings().is_ok_and(|s| s.profiles.values().any(|p| p.idle.is_some()));

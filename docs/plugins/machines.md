@@ -205,7 +205,9 @@ pause. Hetzner bills each started hour, so the pause starts ten minutes before t
 if it went idle inside those ten minutes): the hour is paid for anyway, and work that arrives meanwhile cancels it.
 The plugin hears the `node.idle` events itself (the `event.subscribe` grant), takes the ones it missed when it starts,
 and its status shows a problem when it can't hear them. A pause an idle machine refuses (a session that won't move,
-secrets left in files) is tried again each hour while it stays idle; its lifetime still ends it.
+secrets left in files) is tried again each hour while it stays idle; its lifetime still ends it. A machine whose node
+can't say it's idle (it crashed, lost its network or its link) is paused the same way, every profile alike, once it
+has been unlinked for 30 minutes.
 
 **The month's limit** covers every account together. Both modes refuse new machines, resumes and extensions that
 would pass it, counting machines still being made at their planned price; `at_limit: pause` also pauses
@@ -216,11 +218,11 @@ other spending.
 ## Watching it
 
 - **Events** on the `machines` channel: `machine.created`, `machine.resumed`, `machine.failed`, `machine.destroyed`,
-  `machine.orphaned` (its node isn't linked 15 minutes after it was ready: it's paused 30 minutes later),
+  `machine.orphaned` (its node hasn't been linked for 15 minutes; at 30 it counts as idle and is paused, before its next billed hour),
   `machine.limit`, `machine.recovered` (a failed machine tried again, paused back or destroyed), `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
   fleet's with no record here: never touched).
 - **Readings**: `machine.status` per machine, `spend.month` per account.
-- **The plugin's status** shows a problem when the provider has failed for 10 minutes, the token is refused, the
+- **The plugin's status** shows a problem while a running machine's node isn't linked, when the provider has failed for 10 minutes, the token is refused, the
   settings don't load, no reconcile has completed in 15 minutes, or sessions run on the provisioner's node.
 - **Reconcile** every five minutes compares its records with the provider by label: a server made just before a crash
   is adopted, one deleted outside Fleetlayer marks its machine `failed`, and snapshots, addresses, keys and firewalls no
