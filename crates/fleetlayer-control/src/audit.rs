@@ -262,17 +262,34 @@ pub fn is_problem(line: &str) -> bool {
 
 /// Check the chain (and the anchors in `anchors`, if given). Returns the report's lines and whether it's intact.
 pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::Result<(Vec<String>, bool)> {
-    let rows = sqlx::query(
+    use futures::TryStreamExt;
+    // The anchors first, so the chain can be read as a stream keeping only the hashes they name: holding every row (or
+    // every hash) of a long chain took ~175 MiB per run, which the allocator never gave back.
+    let mut anchor_files: Vec<(PathBuf, String)> = vec![];
+    if let Some(dir) = anchors {
+        let mut files: Vec<PathBuf> =
+            std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| is_anchor(p)).collect();
+        files.sort();
+        for f in files {
+            let text = std::fs::read_to_string(&f)?;
+            anchor_files.push((f, text));
+        }
+    }
+    let mut anchored: HashMap<i64, Option<String>> = HashMap::new();
+    for (_, text) in &anchor_files {
+        let a: serde_json::Value = serde_json::from_str(text)?;
+        anchored.insert(a["seq"].as_i64().unwrap_or(-1), None);
+    }
+    let mut stream = sqlx::query(
         "SELECT tenant, seq, at, decision, subject, verb, target, reason, count, prev_hash, hash FROM audit_log ORDER BY seq",
     )
-    .fetch_all(db)
-    .await?;
+    .fetch(db);
     let mut report = vec![];
     let mut ok = true;
     let mut prev = GENESIS.to_string();
-    let mut hashes: HashMap<i64, String> = HashMap::new();
     let mut last_seq = 0;
-    for r in &rows {
+    let mut checked = 0usize;
+    while let Some(r) = stream.try_next().await? {
         let seq: i64 = r.get(1);
         let e = Entry { decision: r.get(3), subject: r.get(4), verb: r.get(5), target: r.get(6), reason: r.get(7) };
         let (stored_prev, stored): (String, String) = (r.get(9), r.get(10));
@@ -289,15 +306,19 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             report.push(format!("row {seq}: its content doesn't match its hash (changed, or a different key)"));
             ok = false;
         }
-        hashes.insert(seq, stored.clone());
+        if let Some(slot) = anchored.get_mut(&seq) {
+            *slot = Some(stored.clone());
+        }
         prev = stored;
         last_seq = seq;
+        checked += 1;
     }
+    drop(stream);
     report.insert(
         0,
         format!(
             "Audit chain: {} rows checked, {}",
-            rows.len(),
+            checked,
             if audit.keyed() {
                 "HMAC recomputed with the key"
             } else {
@@ -306,16 +327,12 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
         ),
     );
     match anchors {
-        Some(dir) => {
-            let mut files: Vec<PathBuf> =
-                std::fs::read_dir(dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| is_anchor(p)).collect();
-            files.sort();
+        Some(_) => {
             let mut prev_text: Option<String> = None;
-            for f in &files {
-                let text = std::fs::read_to_string(f)?;
-                let a: serde_json::Value = serde_json::from_str(&text)?;
+            for (f, text) in &anchor_files {
+                let a: serde_json::Value = serde_json::from_str(text)?;
                 let seq = a["seq"].as_i64().unwrap_or(-1);
-                match hashes.get(&seq) {
+                match anchored.get(&seq).and_then(|h| h.as_ref()) {
                     Some(h) if a["hash"].as_str() == Some(h.as_str()) => {}
                     Some(_) => {
                         report.push(format!("{}: row {seq}'s hash has changed since it was anchored", f.display()));
@@ -332,9 +349,9 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                     report.push(format!("{}: doesn't follow the anchor before it", f.display()));
                     ok = false;
                 }
-                prev_text = Some(text);
+                prev_text = Some(text.clone());
             }
-            report.push(format!("Anchors: {} checked", files.len()));
+            report.push(format!("Anchors: {} checked", anchor_files.len()));
             if let Some(Ok(a)) = prev_text.as_deref().map(serde_json::from_str::<serde_json::Value>) {
                 let anchored = a["seq"].as_i64().unwrap_or(0);
                 if last_seq > anchored {
@@ -495,6 +512,20 @@ mod tests {
         assert!(ok, "{report:?}");
         assert!(report.iter().any(|l| l.contains("rows 3..3 were written after the latest anchor")), "{report:?}");
         assert!(report[0].contains("no key"));
+
+        // The anchor pins row 2: a changed hash there, then the row gone, are both caught (the file edited directly,
+        // so the triggers are dropped first).
+        sqlx::query("DROP TRIGGER audit_log_no_update").execute(&db).await.unwrap();
+        sqlx::query("DROP TRIGGER audit_log_no_delete").execute(&db).await.unwrap();
+        sqlx::query("UPDATE audit_log SET hash = 'x' WHERE seq = 2").execute(&db).await.unwrap();
+        let (report, ok) = verify(&a, &db, Some(dir.path())).await.unwrap();
+        assert!(
+            !ok && report.iter().any(|l| l.contains("row 2's hash has changed since it was anchored")),
+            "{report:?}"
+        );
+        sqlx::query("DELETE FROM audit_log WHERE seq = 2").execute(&db).await.unwrap();
+        let (report, ok) = verify(&a, &db, Some(dir.path())).await.unwrap();
+        assert!(!ok && report.iter().any(|l| l.contains("row 2 was anchored and is gone")), "{report:?}");
     }
 
     /// Two pools on one file: `a` (the server's) and `b`, whose statements give up at once when `a` holds the lock.

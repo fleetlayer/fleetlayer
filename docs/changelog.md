@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The hourly audit check no longer grows the control plane's memory.** `GET /v1/audit/verify` (and
+  `fleetlayer-control audit verify`) read the whole chain into memory and kept every row's hash; on a chain of about
+  100,000 rows that took some 175 MiB a run, which the allocator never gave back, so a control plane running a few
+  hours reached its memory limit. It now reads the chain as a stream and keeps only the hashes its anchors name.
 - **A guest's operator sees the read-back code on their own fleet** (sc-9375). A fleet that joined another as a guest
   lists it under **Fleets you joined as a guest** on its Guests page, with the join's three-word read-back code, and
   `fleetlayer-control peer list` shows the code beside each guest join, on both sides. The inviter's Guests page shows
