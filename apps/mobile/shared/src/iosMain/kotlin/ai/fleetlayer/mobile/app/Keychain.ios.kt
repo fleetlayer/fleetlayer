@@ -35,6 +35,7 @@ import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
 import platform.Security.errSecSuccess
+import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessible
 import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
@@ -50,16 +51,56 @@ import platform.Security.kSecValueData
  * only on this phone once it has been unlocked since starting. No access group is named, so the items are in the
  * app's own (its team's prefix and bundle ID): the app that replaces the iPhone app, under the same ID and team,
  * reads the tokens it saved.
+ *
+ * With [shared] (the App Group the share extension is in), each token also has a copy in that group, the only one the
+ * extension can read: written and deleted with the app's own, and made for a token saved before there was a copy the
+ * first time the app reads it. The extension reads the copy the same way (its query names no group either).
  */
 @OptIn(ExperimentalForeignApi::class)
-class KeychainTokens : TokenStore {
-    override fun token(name: String): String? = Cf.scoped { cf ->
-        val query = cf.dictionary(
-            kSecClass to kSecClassGenericPassword,
-            kSecAttrService to cf.string(SERVICE),
-            kSecAttrAccount to cf.string(name),
-            kSecReturnData to kCFBooleanTrue,
-        )
+class KeychainTokens(private val shared: String? = null) : TokenStore {
+    /** The tokens this run has checked have their copy in [shared]. */
+    private val copied = mutableSetOf<String>()
+
+    override fun token(name: String): String? = read(name, group = null)?.also { token ->
+        if (shared != null && copied.add(name) && read(name, shared) == null) add(token, name, shared)
+    }
+
+    override fun set(token: String?, name: String) {
+        Cf.scoped { cf ->
+            // With no group named, this deletes the token's items in every group the app can reach; the copy is named
+            // as well, so it never outlives the app's own.
+            SecItemDelete(cf.dictionary(*item(cf, name)))
+            if (shared != null) SecItemDelete(cf.dictionary(*item(cf, name, shared)))
+        }
+        if (token == null) return
+        add(token, name, group = null)
+        if (shared != null) {
+            add(token, name, shared)
+            copied += name
+        }
+    }
+
+    private fun item(cf: Cf, name: String, group: String? = null): Array<Pair<CFTypeRef?, CFTypeRef?>> = listOfNotNull(
+        kSecClass to kSecClassGenericPassword,
+        kSecAttrService to cf.string(SERVICE),
+        kSecAttrAccount to cf.string(name),
+        group?.let { kSecAttrAccessGroup to cf.string(it) },
+    ).toTypedArray()
+
+    private fun add(token: String, name: String, group: String?) {
+        Cf.scoped { cf ->
+            val add = cf.dictionary(
+                *item(cf, name, group),
+                kSecValueData to cf.data(token.encodeToByteArray()),
+                // Readable only on this phone, and only once it has been unlocked since starting.
+                kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            )
+            SecItemAdd(add, null)
+        }
+    }
+
+    private fun read(name: String, group: String?): String? = Cf.scoped { cf ->
+        val query = cf.dictionary(*item(cf, name, group), kSecReturnData to kCFBooleanTrue)
         memScoped {
             val out = alloc<CFTypeRefVar>()
             if (SecItemCopyMatching(query, out.ptr) != errSecSuccess) return@scoped null
@@ -69,25 +110,6 @@ class KeychainTokens : TokenStore {
             } finally {
                 CFRelease(data)
             }
-        }
-    }
-
-    override fun set(token: String?, name: String) {
-        Cf.scoped { cf ->
-            val base = arrayOf(
-                kSecClass to kSecClassGenericPassword,
-                kSecAttrService to cf.string(SERVICE),
-                kSecAttrAccount to cf.string(name),
-            )
-            SecItemDelete(cf.dictionary(*base))
-            if (token == null) return@scoped
-            val add = cf.dictionary(
-                *base,
-                kSecValueData to cf.data(token.encodeToByteArray()),
-                // Readable only on this phone, and only once it has been unlocked since starting.
-                kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            )
-            SecItemAdd(add, null)
         }
     }
 

@@ -150,6 +150,42 @@ answers after the switch is dropped. The other fleets are followed only enough t
 person. `apps/mobile/ios/Fleetlayer/Storage.swift` (`Account`, `Files.scope`) and `AppModel.swift` (`leave`, `enter`,
 `watchOthers`).
 
+## Sharing a screenshot straight to a session
+
+The share sheet's "Fleetlayer" is an iOS share extension: a second program in its own sandbox, which can't read the
+app's files or its Keychain items. Sending from it needs three things the app leaves where the extension can reach,
+all through one App Group:
+
+- **The sessions to offer**, in a file in the App Group's folder (`share.json`): each fleet's sessions as last heard and
+  the one opened last, written a moment after the list changes and at once when a session is opened. The extension
+  shows that list at once and asks the fleet for the live one while the person types.
+- **The device token.** An App Group's ID is also a Keychain access group, so each token gets a copy there, written and
+  deleted with the app's own; a token saved before the update gets its copy the first time the app reads it. The app's
+  own items stay in its default group (no `keychain-access-groups` entitlement, which would change that default and lose
+  them).
+- **Suggestions.** Each session the person opens is donated as an `INSendMessageIntent` (its identifier the session's
+  address), which puts it in the share sheet's top row; the extension lists `INSendMessageIntent` in `IntentsSupported`
+  and reads `extensionContext.intent` to pick it. The app needs `NSUserActivityTypes` with `INSendMessageIntent` too.
+
+Traps on the way:
+
+- **"Provisioning profile doesn't match the entitlements file's value for the application-groups entitlement".**
+  `xcodebuild -allowProvisioningUpdates` turns on the App Groups capability for the app's ID and the extension's, but
+  doesn't create the group or put it on either ID. Register the group once (Certificates, Identifiers & Profiles,
+  Identifiers, App Groups) and tick it under App Groups, Configure, on both IDs; the next build makes profiles that
+  match. App Group IDs are unique across every team, so a build under another team needs its own (`APP_GROUP`).
+- **A bundle ID given on the command line goes to every target.** `PRODUCT_BUNDLE_IDENTIFIER=…` makes the extension's
+  ID the app's, which fails. The project takes `APP_ID` and gives the extension `$(APP_ID).share`.
+- **The extension needs the shared Kotlin's resources in its own bundle** (the icons' font): it runs the same Gradle
+  build phase as the app, which copies them; the app's run finds the framework already built.
+- **xcodegen writes `CFBundleShortVersionString` 1.0 into a generated Info.plist.** Set it and `CFBundleVersion` to
+  `$(MARKETING_VERSION)` and `$(CURRENT_PROJECT_VERSION)` in both targets' `info:`, or the App Store refuses an
+  extension whose version isn't the app's.
+
+The screen is shared Compose (`ShareInScreen`), hosted by `apps/mobile/iosApp/iosShare/ShareViewController.swift`,
+which loads the pictures (a screenshot from the markup screen comes as an image, not a file). Code:
+`apps/mobile/shared/.../app/ShareIn.kt`, `Keychain.ios.kt` (`KeychainTokens`), `ShareSuggestions.ios.kt`.
+
 ## Approving with Touch ID or Face ID: what's read is what's signed
 
 A prompt that shows text handed to it by whoever launched it can be made to show one thing and approve another. So

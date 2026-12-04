@@ -5,6 +5,14 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **An iOS share extension that sends as the app.** The extension can't read the app's files or Keychain, so the app
+  leaves the sessions (a file) and a copy of each token (an App Group used as a Keychain access group) in an App Group,
+  and donates opened sessions as `INSendMessageIntent`s for the share sheet's top row. Footguns: xcodebuild's automatic
+  signing turns on App Groups but never creates or assigns the group, so the build fails on a profile mismatch until
+  it's registered and ticked on both IDs in the developer portal; a command-line `PRODUCT_BUNDLE_IDENTIFIER` reaches
+  the extension too; a `keychain-access-groups` entitlement would move the app's default Keychain group and lose its
+  saved items. Where it lives: `apps/mobile/iosApp/project.yml`, `iosShare/`, `shared/.../app/ShareIn.kt`.
+  Written: `docs/guides/phone-app.md` ("Sharing a screenshot straight to a session").
 - **Codex 0.172 runs its agent in a shared daemon, and that changes everything around it.** A plain `codex` TUI is a
   client of a per-user app-server daemon (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket JSON-RPC
   over the Unix socket), so a second client can follow and drive the person's threads: subscribe with `thread/resume`

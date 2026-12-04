@@ -203,6 +203,16 @@ class ShareIn(
     }
 }
 
+/**
+ * The system's suggestions in its share sheet: the sessions the person opens, offered first when they share something
+ * (iOS's donated `INSendMessageIntent`s, Android's sharing shortcuts). A fleet's go when the phone signs out of it.
+ */
+interface ShareSuggestions {
+    fun opened(fleet: Account, session: HandoffSession)
+
+    fun forget(fleet: Account)
+}
+
 sealed interface ShareState {
     data object Ready : ShareState
     data object Sending : ShareState

@@ -33,6 +33,10 @@ app talks to.
   them.
 - Pictures you choose or take are sent only to the session you send them to. The camera is used only when you take
   a picture.
+- For sharing from other apps (from version 0.2): the names of your sessions and a copy of the device token, in a
+  folder and a Keychain group that only Fleetlayer and its share extension can read. Pictures you share go only to
+  the session you pick. The sessions you open are offered in iOS's share sheet, from suggestions iOS keeps on the
+  phone; signing out of a fleet deletes them.
 - Face ID is handled by iOS. The app learns only whether it succeeded.
 
 ## TestFlight and the App Store

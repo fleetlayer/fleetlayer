@@ -6,7 +6,12 @@
 /shared/build/
 /androidApp/build/
 /iosApp/build/
+/iosApp/build-*/
 /iosApp/*.xcodeproj/
 /out/
 /local.properties
 /iosApp/iosApp/Info.plist
+# Written by xcodegen from project.yml, like the Info.plist above.
+/iosApp/iosApp/*.entitlements
+/iosApp/iosShare/Info.plist
+/iosApp/iosShare/*.entitlements

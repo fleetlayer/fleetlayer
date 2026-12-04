@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.AppModel
 import ai.fleetlayer.mobile.app.ApprovalSigner
+import ai.fleetlayer.mobile.app.Folder
 import ai.fleetlayer.mobile.app.Handoff
 import ai.fleetlayer.mobile.app.ApproverHardware
 import ai.fleetlayer.mobile.app.CrashReports
@@ -22,6 +23,9 @@ import ai.fleetlayer.mobile.app.Phone
 import ai.fleetlayer.mobile.app.Preferences
 import ai.fleetlayer.mobile.app.RefusingSigner
 import ai.fleetlayer.mobile.app.Saved
+import ai.fleetlayer.mobile.app.HandoffSession
+import ai.fleetlayer.mobile.app.ShareIn
+import ai.fleetlayer.mobile.app.ShareSuggestions
 import ai.fleetlayer.mobile.app.TokenStore
 import ai.fleetlayer.mobile.app.addingGroup
 import ai.fleetlayer.mobile.app.approverTag
@@ -107,9 +111,30 @@ fun launch(
                 Handoff.keep(folder, Handoff(changed.fleets.filterNot { madeUp(it.account.tokenName) }))
             }
         },
+        suggestions = phone.suggestions?.let { real ->
+            object : ShareSuggestions {
+                override fun opened(fleet: Account, session: HandoffSession) {
+                    if (!madeUp(fleet.tokenName)) real.opened(fleet, session)
+                }
+
+                override fun forget(fleet: Account) = real.forget(fleet)
+            }
+        },
     )
     return Launched(options, model, Lock(phone.lock))
 }
+
+/**
+ * The share sheet's model, for an iOS share extension or Android's share activity: the [Handoff] the app left in
+ * `handoff` (none when it's null: the screen asks the person to sign in), the device tokens in `tokens`, the network,
+ * and `suggested` (a session the system suggested, by address) picked to start with.
+ */
+fun launchShareIn(
+    handoff: Folder?,
+    tokens: TokenStore,
+    suggested: String? = null,
+    http: () -> HttpClient = { Network.client },
+): ShareIn = ShareIn(handoff?.let(Handoff::read) ?: Handoff(), tokens, { endpoint -> HttpTransport(http(), endpoint) }, ::shrinkPicture, suggested)
 
 /** Whether a token's or an account's name is one of the made-up fleets'. */
 private fun madeUp(name: String): Boolean = DEMO_ADDRESSES.any { name == it || name.startsWith("$it#") }

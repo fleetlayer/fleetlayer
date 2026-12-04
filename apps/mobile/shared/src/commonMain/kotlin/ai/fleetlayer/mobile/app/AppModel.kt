@@ -114,6 +114,8 @@ class AppModel(
      * the main thread.
      */
     private val keepHandoff: (Handoff.() -> Handoff) -> Unit = {},
+    /** Where the system hears which sessions the person opens, to suggest them when sharing ([Phone.suggestions]). */
+    private val suggestions: ShareSuggestions? = null,
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -239,6 +241,7 @@ class AppModel(
     fun opened(session: Session) {
         lastOpened = session.address
         handOff(at = 0.seconds)
+        current?.let { suggestions?.opened(it, HandoffSession.of(session)) }
     }
 
     /** Tells the share sheet the shown fleet's sessions, a moment after they stop changing. */
@@ -271,6 +274,7 @@ class AppModel(
         keepAccounts(accounts)
         val left = accounts
         scope.launch(Dispatchers.IO) { keepHandoff { keeping(left) } }
+        suggestions?.forget(account)
         if (!shown) {
             // Its follower stops with the rest, and starts again for the fleets still here.
             watchOthers()

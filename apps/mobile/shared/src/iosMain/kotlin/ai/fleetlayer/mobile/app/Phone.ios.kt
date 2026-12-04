@@ -12,7 +12,8 @@ import platform.Foundation.NSUserDomainMask
  * The iPhone's places, the iPhone app's own: Application Support for what's kept, Caches for the images, its
  * `UserDefaults`, and the DSN its build put in Info.plist (`SentryDSN`, from `SENTRY_DSN`); the device tokens in its
  * Keychain items, the approver keys in the Secure Enclave, `ASWebAuthenticationSession` for signing in and the phone's
- * own lock.
+ * own lock. With an App Group ([appGroup]), the share sheet's [Handoff] goes in its folder and each token has a copy
+ * there in the Keychain, for the share extension.
  */
 @OptIn(ExperimentalNativeApi::class)
 fun iosPhone(): Phone {
@@ -31,9 +32,23 @@ fun iosPhone(): Phone {
         sentryDsn = dsn,
         release = release,
         debug = Platform.isDebugBinary,
-        tokens = KeychainTokens(),
+        tokens = KeychainTokens(shared = appGroup()),
         approverKeys = SecureEnclaveKeys(),
         sheet = WebSheet(),
         lock = PhoneLock(),
+        handoff = groupFolder(),
+        suggestions = IntentSuggestions(),
     )
 }
+
+/**
+ * The App Group the app and its share extension are in, as the build put it in Info.plist (`FleetlayerAppGroup`, from
+ * `APP_GROUP`); null when the build has none or isn't signed for it, and then there's no share sheet.
+ */
+fun appGroup(): String? = (NSBundle.mainBundle.objectForInfoDictionaryKey("FleetlayerAppGroup") as? String)
+    ?.takeIf { it.isNotBlank() && groupURL(it) != null }
+
+/** The App Group's own folder: what the app writes there, the share extension reads. */
+fun groupFolder(): Folder? = appGroup()?.let(::groupURL)?.path?.let(::Folder)
+
+private fun groupURL(group: String): NSURL? = NSFileManager.defaultManager.containerURLForSecurityApplicationGroupIdentifier(group)

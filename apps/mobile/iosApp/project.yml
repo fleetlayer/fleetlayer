@@ -6,6 +6,14 @@ options:
   bundleIdPrefix: ai.fleetlayer
   deploymentTarget:
     iOS: "17.0"
+settings:
+  base:
+    # The app's ID, and its share extension's under it (`<APP_ID>.share`). Until it replaces the SwiftUI app
+    # (apps/mobile/ios), its own, so both can be on one phone; the builds that reach people pass APP_ID=ai.fleetlayer.app.
+    APP_ID: ai.fleetlayer.app.next
+    # The App Group the app shares with its share extension: the sessions to offer (share.json) and a copy of each
+    # device token in the Keychain. App Group IDs are unique across all teams: a build under another team needs its own.
+    APP_GROUP: group.$(APP_ID)
 packages:
   # Crash reports: the shared Kotlin calls sentry-cocoa through Sentry's Kotlin Multiplatform SDK, which is built
   # against this version (gradle/libs.versions.toml). MIT, listed in NOTICE.
@@ -20,14 +28,28 @@ targets:
     dependencies:
       - package: Sentry
         product: Sentry
+      - target: Share
+    entitlements:
+      path: iosApp/Fleetlayer.entitlements
+      properties:
+        com.apple.security.application-groups: [$(APP_GROUP)]
     # Written by xcodegen, merged with the generated keys below. Compose needs full frame rates on ProMotion screens.
     info:
       path: iosApp/Info.plist
       properties:
         CADisableMinimumFrameDurationOnPhone: true
+        # The version and build from MARKETING_VERSION and CURRENT_PROJECT_VERSION, the share extension's the same.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         # Where crash reports go (CrashReports.kt reads it): SENTRY_DSN below.
         SentryDSN: $(SENTRY_DSN)
-    preBuildScripts:
+        # Where the share sheet's sessions and token copies are (iosPhone() reads it).
+        FleetlayerAppGroup: $(APP_GROUP)
+        # The sessions opened, donated as messages so the share sheet suggests them (ShareSuggestions.ios.kt).
+        NSUserActivityTypes: [INSendMessageIntent]
+    preBuildScripts: &compileShared
+      # Also copies the shared Kotlin's resources (the icons' font) into the target's bundle, so the share extension
+      # runs it too; the second run finds the framework already built.
       - name: Compile the shared Kotlin
         basedOnDependencyAnalysis: false
         script: |
@@ -40,8 +62,7 @@ targets:
           ./gradlew --console=plain :shared:embedAndSignAppleFrameworkForXcode
     settings:
       base:
-        # Until it replaces the SwiftUI app (apps/mobile/ios), its own ID, so both can be on one phone.
-        PRODUCT_BUNDLE_IDENTIFIER: ai.fleetlayer.app.next
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
         # Where crash reports go, given on the command line by the builds that reach people (SENTRY_DSN=…, from
         # 1Password) and kept out of the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
         SENTRY_DSN: ""
@@ -61,6 +82,50 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         # The shared framework is built for arm64 simulators only (iosSimulatorArm64): an Intel simulator slice, which a
         # generic simulator build asks for, would fail with "Unknown iOS simulator arch: 'x86_64'".
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        FRAMEWORK_SEARCH_PATHS: $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
+        OTHER_LDFLAGS: [-framework, Shared]
+  # The share sheet's "Fleetlayer": pictures from another app (a screenshot, Photos) sent to a session, the one opened
+  # last in the app picked first. Its screen is the shared Compose one (ShareViewController.kt); it reads only what the
+  # app left in the App Group.
+  Share:
+    type: app-extension
+    platform: iOS
+    sources: [iosShare]
+    dependencies:
+      - package: Sentry
+        product: Sentry
+    entitlements:
+      path: iosShare/Share.entitlements
+      properties:
+        com.apple.security.application-groups: [$(APP_GROUP)]
+    info:
+      path: iosShare/Info.plist
+      properties:
+        CFBundleDisplayName: $(INFOPLIST_KEY_CFBundleDisplayName)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        FleetlayerAppGroup: $(APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            # Up to four pictures, as many as a message takes.
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 4
+            # The sessions the app donates (opened, messaged) are offered in the share sheet's top row.
+            IntentsSupported: [INSendMessageIntent]
+    preBuildScripts: *compileShared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).share
+        SENTRY_DSN: ""
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         FRAMEWORK_SEARCH_PATHS: $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
         OTHER_LDFLAGS: [-framework, Shared]
