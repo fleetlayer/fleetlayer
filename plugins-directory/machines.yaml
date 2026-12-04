@@ -1,5 +1,5 @@
 name: machines
-summary: Machines for agents rented on demand from your own cloud account (Hetzner first), each a node of the fleet, paused to a snapshot when the work is done.
+summary: Machines for agents rented on demand from your own cloud account, each a node of the fleet, paused to a snapshot when done.
 kind: plugin
 roles: []
 ships_with_fleetlayer: true
