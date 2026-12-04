@@ -150,6 +150,55 @@ profiles default to a 4-hour lifetime (8 hours at most).
 Choose `reach` before you create machines from a profile: a box made without a tunnel doesn't allow the forward, and a
 tunnelled box's node keeps linking to its loopback.
 
+## Machines as lease kinds
+
+A rented build box can take builds through [leases](leases.md) like your own build server: each machine is a lease
+kind, marked up when the machine is ready and down when it pauses, so no build is sent to a box that isn't there.
+
+1. One kind per machine in the leases settings (on the leases authority's node), with `start_down` so a kind isn't
+   offered before its first machine exists, and `idle_after` if machines should pause when nobody uses them:
+
+   ```yaml
+   kinds:
+     rented-build-1: { slots: 1, start_down: "no machine yet", idle_after: 30m, alert_wait_after: 2m }
+     rented-build-2: { slots: 1, start_down: "no machine yet", idle_after: 30m, alert_wait_after: 2m }
+   ```
+
+   Put them in a [pool](leases.md#pools-own-machines-first-rented-boxes-as-overflow) behind your own build server
+   to have them used only as overflow.
+2. The profile names them, one per machine in order (`build-1` takes the first), at least `max` of them:
+
+   ```yaml
+   profiles:
+     build:
+       # ...
+       max: 2
+       lease: { kinds: [rented-build-1, rented-build-2] }   # at: <node> when more than one shares a leases tool
+       idle: { pause_after: lease.idle }   # pause when its kind has had no lease for idle_after
+   ```
+3. The provisioner's node may use the leases tool (its `allow:` on the authority's node), and the policy lets the
+   plugin mark the kinds. Its calls come from the provisioner's node as a whole, which the person can't be asked
+   about from another node, so it needs an allow rule:
+
+   ```yaml
+   rules:
+     - { who: "-@machines", can: write, to: "service:leases/kind/rented-build-*" }
+   ```
+
+What it does:
+
+- **Ready** (made or resumed): the kind is marked up, and builds that waited in its line start there.
+- **Pause**: the kind is marked down first, so nothing new starts; a lease still held stops the pause (the kind is
+  marked up again and the machine runs on, with the reason in `show`), because a machine is never paused under a
+  lease. `pause-force` goes ahead regardless.
+- **Destroy**: the kind is marked down.
+- With `idle: { pause_after: lease.idle }`, the kind's `lease.idle` (on its signals channel, `capacity` unless you
+  changed it) makes the machine idle and its `lease.idle` clearing makes it busy again, with the same billed-hour
+  timing as `node.idle`.
+
+The plugin starting a machine when builds wait for a down kind (`lease.queue`) isn't built yet: resume it from a
+session that hears that event (`fleetlayer machines resume`).
+
 ## Use it
 
 ```sh
@@ -199,7 +248,8 @@ pause is refused (delivered secrets left in files on it), it's tried again each 
 paused regardless, leftover secrets and all. `extend` works only on a running machine, and its extra hours count
 against the month's limit. A paused machine is destroyed after `paused.destroy_after`, if you set one.
 
-**Idle machines.** With `idle: { pause_after: node.idle }`, a machine whose node the control plane calls idle (nothing
+**Idle machines.** With `idle: { pause_after: node.idle }` (or `lease.idle`, see [machines as lease
+kinds](#machines-as-lease-kinds)), a machine whose node the control plane calls idle (nothing
 on it has worked or waited on a person for the template's `capacity.idle_after`) is paused, drained first like any
 pause. Hetzner bills each started hour, so the pause starts ten minutes before the server's next hour begins (at once
 if it went idle inside those ten minutes): the hour is paid for anyway, and work that arrives meanwhile cancels it.
@@ -240,8 +290,8 @@ guide for `drain_timeout` and lifetimes) and deletes everything it made, which c
 
 ## Not built yet
 
-These are refused in `machines.yaml` rather than quietly ignored: machines as lease kinds (`lease:`, and with them
-`idle: { pause_after: lease.idle }`), and a fresh node key at each resume (`pause.keep_key: false`).
+A fresh node key at each resume (`pause.keep_key: false`) is refused in `machines.yaml` rather than quietly ignored.
+A machine resumed by itself when builds wait for its lease kind (`lease.queue`) isn't built yet either.
 
 ## Security
 

@@ -105,7 +105,9 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   out. `fleetlayer-machines smoke` tries a real create, pause and resume on your account and times each step.
   `reach: tunnel` (or `auto`, for a control plane at a private address) carries a box's link over SSH from the
   provisioner, passing on only the link and the join. `idle: { pause_after: node.idle }` pauses a machine whose node
-  has gone idle, ten minutes before its next billed hour.
+  has gone idle, ten minutes before its next billed hour. `lease: { kinds: [...] }` makes each machine a lease kind,
+  marked up when it's ready and down when it pauses or is destroyed, never paused while a lease of it is held, and
+  `idle: { pause_after: lease.idle }` pauses it when its kind has had no lease for a while.
   Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you

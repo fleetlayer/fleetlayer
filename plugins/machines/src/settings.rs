@@ -97,9 +97,13 @@ pub struct NodeSpec {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code)] // Read once lease kinds are built: refused until then.
 pub struct LeaseSpec {
+    /// The pool its kinds are members of: for the person reading the settings (the leases settings say it).
+    #[allow(dead_code)]
     pub pool: Option<String>,
+    /// The leases authority, `<node>` or `<tool>@<node>`, when more than one shares a `leases` tool.
+    #[serde(default)]
+    pub at: Option<String>,
     /// One lease kind per machine (`rented-build-1`...): a machine marks its kind up when ready, down when it pauses.
     pub kinds: Vec<String>,
 }
@@ -236,7 +240,6 @@ pub struct Profile {
     pub node: NodeSpec,
     pub setup: Vec<PathBuf>,
     pub ready: Vec<String>,
-    #[allow(dead_code)]
     pub lease: Option<LeaseSpec>,
     pub max: u32,
     pub lifetime: SignedDuration,
@@ -260,6 +263,12 @@ impl Profile {
     pub fn number_of(&self, name: &str) -> Option<u32> {
         let (pre, post) = self.node.name.split_once("{n}")?;
         name.strip_prefix(pre)?.strip_suffix(post)?.parse().ok()
+    }
+
+    /// The lease kind a machine of this profile marks up and down: its number's (`build-2` the second kind).
+    pub fn lease_kind(&self, name: &str) -> Option<&str> {
+        let n = self.number_of(name)? as usize;
+        self.lease.as_ref()?.kinds.get(n.checked_sub(1)?).map(String::as_str)
     }
 }
 
@@ -458,18 +467,14 @@ pub fn parse(text: &str, home: &Path) -> Result<Settings, String> {
         {
             bad(format!("lease.kinds names {} kinds for a max of {max}: one per machine", l.kinds.len()));
         }
-        // Written down in the design, not built yet: refused rather than quietly ignored.
-        if r.lease.is_some() {
-            bad("lease: isn't built yet (machines as lease kinds come in a later release)".into());
-        }
         if let Some(i) = &r.idle {
-            if i.pause_after == IdleSignal::LeaseIdle {
-                bad("idle: { pause_after: lease.idle } isn't built yet (it comes with machines as lease kinds): use \
-                     node.idle"
+            if i.pause_after == IdleSignal::LeaseIdle && r.lease.is_none() {
+                bad("idle: { pause_after: lease.idle } needs lease: { kinds: [...] }: the kinds whose idleness counts"
                     .into());
             }
             // node.idle only comes from nodes that say when they're idle.
-            if let Ok(t) = std::fs::read_to_string(expand(home, &r.node.template))
+            if i.pause_after == IdleSignal::NodeIdle
+                && let Ok(t) = std::fs::read_to_string(expand(home, &r.node.template))
                 && let Ok(v) = yaml_serde::from_str::<serde_json::Value>(&t)
                 && v["capacity"]["idle_after"].is_null()
             {
@@ -586,8 +591,7 @@ mod tests {
             (GOOD.replace("build-{n}", "build"), "needs {n}"),
             (GOOD.replace("max: 2", "max: 2\n    lifetime: 30h"), "longer than max_lifetime"),
             (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a] }"), "one per machine"),
-            (GOOD.replace("max: 2", "max: 2\n    lease: { kinds: [a, b] }"), "isn't built yet"),
-            (GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: lease.idle }"), "isn't built yet"),
+            (GOOD.replace("max: 2", "max: 2\n    idle: { pause_after: lease.idle }"), "needs lease:"),
             (GOOD.replace("token_file: ~/t", "token_file: ~/t, extra: 1"), "unknown field"),
             (GOOD.replace("max: 2", "max: 2\n    install: { tarball: x.tgz, sha256: abc }"), "64 hex"),
             (GOOD.replace("profiles:\n", "profiles:\n  b2:\n    account: h\n    type: cx22\n    location: fsn1\n    node: { name: \"build-x{n}\", team: infra, template: b }\n"), "overlap"),

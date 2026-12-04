@@ -56,7 +56,8 @@ most 4). On `node.idle` for a rented machine, drain it, then pause it once it's 
 lease or has a session waiting on someone." The control plane publishes these events itself, so they need no grant;
 the `/healthz` check fails when it has stopped looking for five minutes. Machines rented by the
 [machines plugin](../plugins/machines.md) can be paused when idle by the plugin itself (`idle: { pause_after:
-node.idle }` in their profile), timed against the provider's billed hour.
+node.idle }` in their profile, or `lease.idle` for machines that are lease kinds), timed against the provider's
+billed hour.
 
 ## 3. Drain a node before it goes
 

@@ -378,6 +378,9 @@ both, and no lease may start while the box is gone:
    for the box for two. The session recreates the box, waits until it answers, and marks it up (`fleetlayer lease
    kind up build-1`); the first build in line starts there, and `lease.queue` clears.
 
+A box rented by the [machines plugin](machines.md#machines-as-lease-kinds) does step 3 and the marking up itself
+(`lease:` in its profile, with `idle: { pause_after: lease.idle }`), and never pauses while a lease of it is held.
+
 Instead of marking it down, a node on the box with the capacity plugin and `admit: {machine: build-1, node:
 build-1}` on its kind does the same by itself: a deleted box sends no reading, so its room is unknown and nothing
 starts there (it fails closed). That needs the box enrolled as a node each time it's recreated.

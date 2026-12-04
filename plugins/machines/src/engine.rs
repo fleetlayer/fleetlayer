@@ -52,6 +52,11 @@ pub trait Node: Send + Sync {
     /// sessions again. The report: `{sessions: [{tab, outcome: "moved to …" | "closed" | "still there"}]}`.
     async fn drain(&self, name: &str, undo: bool, wait_secs: u64, why: &str) -> Result<Value, String>;
     async fn fleet(&self) -> Result<Value, String>;
+    /// Mark a lease kind down (with why) or up (`down: None`), at the leases authority `at` (or the one this node may
+    /// use).
+    async fn lease_kind(&self, at: Option<&str>, kind: &str, down: Option<&str>) -> Result<(), String>;
+    /// How many leases of a kind are held now.
+    async fn lease_held(&self, at: Option<&str>, kind: &str) -> Result<usize, String>;
     /// The newest readings of `kinds`.
     async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String>;
     async fn publish(&self, event: Event) -> Result<(), String>;
@@ -733,6 +738,17 @@ impl Authority {
         }
     }
 
+    /// Mark a running machine's lease kind up again, saying so if it can't be.
+    async fn lease_kind_up(&self, m: &Machine) {
+        let Ok(s) = self.settings() else { return };
+        let Some(p) = s.profiles.get(&m.profile) else { return };
+        if let Some(kind) = p.lease_kind(&m.name)
+            && let Err(e) = self.node.lease_kind(p.lease.as_ref().and_then(|l| l.at.as_deref()), kind, None).await
+        {
+            self.say(&m.name, format!("couldn't mark its lease kind {kind} up again: {e}"));
+        }
+    }
+
     async fn failed(&self, m: &Machine, why: &str) {
         let at = m.step.clone();
         let failed_state = match m.state {
@@ -757,6 +773,10 @@ impl Authority {
             return;
         };
         self.say(&m.name, format!("failed at {at}: {why}"));
+        if m.state == State::Ready {
+            // A pause that stopped before anything changed: its lease kind takes leases again.
+            self.lease_kind_up(&m).await;
+        }
         self.publish(
             "machine.failed",
             &m,
@@ -1188,6 +1208,13 @@ impl Authority {
                         tracing::info!(machine = %m.name, "undoing its drain: {e}");
                     }
                 }
+                if let Some(kind) = p.lease_kind(&m.name) {
+                    let at = p.lease.as_ref().and_then(|l| l.at.as_deref());
+                    self.node
+                        .lease_kind(at, kind, None)
+                        .await
+                        .map_err(|e| Fail::again(format!("marking its lease kind {kind} up: {e}")))?;
+                }
                 let old_image = if resuming { m.image_id.clone() } else { None };
                 if let Some(img) = &old_image {
                     // The snapshot it came from has done its job.
@@ -1494,6 +1521,29 @@ impl Authority {
             "drain" => {
                 let force = m.told.contains_key("pause-force");
                 let next = if m.told.contains_key("pause-accept-leftovers") { "clean" } else { "scan" };
+                // Its lease kind first: marked down so no new lease starts on it, then never paused under a lease.
+                if let Some(kind) = p.lease_kind(&m.name) {
+                    let at = p.lease.as_ref().and_then(|l| l.at.as_deref());
+                    let down = self.node.lease_kind(at, kind, Some(&format!("{} is pausing", m.name))).await;
+                    match (down, force) {
+                        (Ok(()), _) => {}
+                        (Err(e), true) => self
+                            .say(&m.name, format!("drain: couldn't mark {kind} down ({e}): pausing anyway, as forced")),
+                        (Err(e), false) => return Err(Fail::again(format!("marking its lease kind {kind} down: {e}"))),
+                    }
+                    if !force {
+                        match self.node.lease_held(at, kind).await {
+                            Ok(0) => {}
+                            Ok(n) => {
+                                return Err(Fail::stop(format!(
+                                    "{n} lease(s) of {kind} are held: a machine is never paused under a lease (wait \
+                                     for them, or pause with force)"
+                                )));
+                            }
+                            Err(e) => return Err(Fail::again(format!("asking about {kind}'s leases: {e}"))),
+                        }
+                    }
+                }
                 let why = format!("{} is pausing", m.name);
                 let wait = p.drain_timeout.as_secs().max(0) as u64;
                 self.say(
@@ -1786,6 +1836,15 @@ impl Authority {
         // Everything carrying its machine label, recorded or not: a server made just before a failure or a crash may
         // never have reached the record.
         let s = self.settings().map_err(Fail::again)?;
+        if let Some(p) = s.profiles.get(&m.profile)
+            && let Some(kind) = p.lease_kind(&m.name)
+            && let Err(e) = self
+                .node
+                .lease_kind(p.lease.as_ref().and_then(|l| l.at.as_deref()), kind, Some("its machine is destroyed"))
+                .await
+        {
+            tracing::warn!(machine = %m.name, "marking its lease kind {kind} down: {e}");
+        }
         let labels = provider::machine_labels(&self.fleet_name(&s), &m.id, &m.profile);
         let mut servers: Vec<String> = prov.servers(&labels).await?.into_iter().map(|sv| sv.id).collect();
         servers.extend(m.server_id.clone());
@@ -1957,9 +2016,7 @@ impl Authority {
     /// or its profile doesn't pause idle machines.
     fn idle_pause_at(&self, s: &Settings, m: &Machine, now: Timestamp) -> Option<Timestamp> {
         let p = s.profiles.get(&m.profile)?;
-        if !matches!(p.idle, Some(settings::Idle { pause_after: settings::IdleSignal::NodeIdle })) {
-            return None;
-        }
+        p.idle.as_ref()?;
         let since = m.idle_since?;
         let hourly = s.accounts.get(&m.account).is_some_and(|a| a.provider == settings::ProviderKind::Hetzner);
         let run = m.runs.last().filter(|r| r.to.is_none()).map(|r| r.from);
@@ -1984,32 +2041,42 @@ impl Authority {
     /// A `node.idle` event from the control plane (the `capacity` channel): marks the machine whose node it is idle,
     /// or busy again. Only for profiles with `idle: { pause_after: node.idle }`.
     pub async fn on_event(&self, e: &Event) {
-        if e.channel != "capacity" || e.kind != "node.idle" {
+        if e.channel != "capacity" {
             return;
         }
-        let Some(node) = e.body["node"].as_str().or(e.subject.as_deref()).map(str::to_string) else { return };
-        let Ok(s) = self.settings() else { return };
-        let idle = match e.body["state"].as_str() {
-            Some("idle") => true,
-            Some("busy") => false,
+        let (signal, idle) = match (e.kind.as_str(), e.body["state"].as_str()) {
+            ("node.idle", Some("idle")) => (settings::IdleSignal::NodeIdle, true),
+            ("node.idle", Some("busy")) => (settings::IdleSignal::NodeIdle, false),
+            ("lease.idle", Some("tripped")) => (settings::IdleSignal::LeaseIdle, true),
+            ("lease.idle", Some("cleared")) => (settings::IdleSignal::LeaseIdle, false),
             _ => return,
         };
+        let Some(subject) = e.body["node"].as_str().or(e.body["kind"].as_str()).or(e.subject.as_deref()) else {
+            return;
+        };
+        let Ok(s) = self.settings() else { return };
         let since = e.body["since"].as_str().and_then(|t| t.parse::<Timestamp>().ok()).unwrap_or(e.at);
         let mut all = self.machines.lock().await;
-        let Some(m) = all.get_mut(&node) else { return };
-        let wanted = s
-            .profiles
-            .get(&m.profile)
-            .is_some_and(|p| matches!(p.idle, Some(settings::Idle { pause_after: settings::IdleSignal::NodeIdle })));
-        if !wanted || matches!(m.state, State::Paused | State::Destroying) {
+        // A node.idle names the machine's node (its name); a lease.idle names its lease kind.
+        let Some(m) = all.values_mut().find(|m| {
+            let Some(p) = s.profiles.get(&m.profile) else { return false };
+            p.idle.as_ref().is_some_and(|i| i.pause_after == signal)
+                && match signal {
+                    settings::IdleSignal::NodeIdle => m.name == subject,
+                    settings::IdleSignal::LeaseIdle => p.lease_kind(&m.name) == Some(subject),
+                }
+        }) else {
+            return;
+        };
+        if matches!(m.state, State::Paused | State::Destroying) {
             return;
         }
         if idle {
             m.idle_since = Some(since);
-            m.note(format!("its node idle since {since}"));
+            m.note(format!("idle since {since} ({})", e.kind));
         } else if m.idle_since.take().is_some() {
             m.told.remove("idle-pause");
-            m.note("its node busy again");
+            m.note(format!("busy again ({})", e.kind));
         } else {
             return;
         }

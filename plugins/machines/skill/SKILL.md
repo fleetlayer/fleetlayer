@@ -43,6 +43,9 @@ person too), open to sessions again. `fleetlayer machines destroy build-1` delet
 - A profile with `idle:` also pauses a machine once its node has been idle (nothing on it working) for a while, just
   before its next billed hour; starting work on it again before then cancels that. Don't keep a session spinning to
   hold a machine: ask for a longer lifetime or extend it.
+- A profile with `lease:` makes each machine a lease kind (`rented-build-1`…): builds reach it through `fleetlayer
+  lease`, it's marked up when ready and down when it pauses, and a held lease stops its pause. Take a lease of the kind
+  (or its pool) to use it, rather than starting work on it outside leases.
 - A machine pauses itself when its lifetime ends (the profile's, or `--lifetime 2h` at create). You get a message an
   hour before: `fleetlayer machines extend build-1 --for 2h` keeps it longer, up to the profile's max_lifetime from
   when it started. Past that, pause and resume it.

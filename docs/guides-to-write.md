@@ -2471,4 +2471,11 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
   server's next billed hour, cancelled if the node turns busy first. Footguns: `node.idle` only comes from nodes whose
   `node.yaml` sets `capacity.idle_after` (the settings check refuses an idle profile whose template lacks it); the
   plugin needs the `event.subscribe` grant, and missed events are fetched when it starts.
-- **Where the knowledge lives:** `docs/plugins/machines.md` ("Idle machines"), `docs/guides/elastic-capacity.md`.
+- **Rented boxes that take builds through leases:** a box that's gone must never be handed a build, and a box mustn't
+  be paused under one. The machines plugin's `lease:` marks each machine's kind up when it's ready and down before
+  its pause (checking afterwards that nothing holds it, so a lease that started in between still stops the pause),
+  and down when it's destroyed. Footgun: the plugin marks kinds through the leases tool as its node as a whole
+  (`-@<provisioner>`), and an authority on another node can't ask the person about that caller, so the policy needs
+  an allow rule for `service:leases/kind/<kind>`.
+- **Where the knowledge lives:** `docs/plugins/machines.md` ("Idle machines", "Machines as lease kinds"),
+  `docs/guides/elastic-capacity.md`.

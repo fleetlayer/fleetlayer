@@ -149,6 +149,25 @@ pub fn default_state_dir(home: &Path) -> PathBuf {
 
 struct ToNode(Peer);
 
+/// Run the `fleetlayer` CLI (beside this binary, else on PATH) as this node's plugin, for what only a shared tool does
+/// (the leases authority), with a minute to answer.
+async fn fleetlayer_cli(args: &[String]) -> Result<String, String> {
+    let beside =
+        std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("fleetlayer"))).filter(|p| p.exists());
+    let exe = beside.unwrap_or_else(|| PathBuf::from("fleetlayer"));
+    let run =
+        tokio::process::Command::new(&exe).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(60), run)
+        .await
+        .map_err(|_| format!("fleetlayer {} took over a minute", args.join(" ")))?
+        .map_err(|e| format!("can't run {}: {e}", exe.display()))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(err.trim().lines().last().unwrap_or("it failed").to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 const NODE_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn words(e: RpcError) -> String {
@@ -187,6 +206,26 @@ impl engine::Node for ToNode {
 
     async fn fleet(&self) -> Result<Value, String> {
         self.0.request_within(ext::method::FLEET_QUERY, &json!({}), NODE_TIMEOUT).await.map_err(words)
+    }
+
+    async fn lease_kind(&self, at: Option<&str>, kind: &str, down: Option<&str>) -> Result<(), String> {
+        let mut args = vec!["lease".to_string(), "kind".into()];
+        match down {
+            Some(why) => args.extend(["down".into(), kind.into(), "--reason".into(), why.into()]),
+            None => args.extend(["up".into(), kind.into()]),
+        }
+        args.extend(at.into_iter().flat_map(|a| ["--at".to_string(), a.to_string()]));
+        fleetlayer_cli(&args).await.map(|_| ())
+    }
+
+    async fn lease_held(&self, at: Option<&str>, kind: &str) -> Result<usize, String> {
+        let mut args = vec!["--json".to_string(), "lease".into(), "list".into(), "--kind".into(), kind.into()];
+        args.extend(at.into_iter().flat_map(|a| ["--at".to_string(), a.to_string()]));
+        let out = fleetlayer_cli(&args).await?;
+        let v: Value = serde_json::from_str(&out).map_err(|e| format!("fleetlayer lease list answered oddly: {e}"))?;
+        let k = v["kinds"].as_array().and_then(|ks| ks.iter().find(|k| k["name"] == kind));
+        let k = k.ok_or_else(|| format!("the leases authority has no kind called {kind}"))?;
+        Ok(k["held"].as_array().map_or(0, Vec::len))
     }
 
     async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String> {

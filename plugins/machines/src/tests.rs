@@ -1,6 +1,7 @@
 //! The provisioner end to end with the `local` provider (servers are folders, commands run in them) and a fake node:
 //! create, pause, resume and destroy, and the refusals before anything is rented.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +30,10 @@ struct FakeNode {
     suspend_fails: Mutex<bool>,
     /// Nodes the fleet shows as not linked.
     offline: Mutex<Vec<String>>,
+    /// Lease kinds marked: (kind, Some(reason) for down, None for up).
+    kinds: Mutex<Vec<(String, Option<String>)>>,
+    /// Leases held per kind.
+    held: Mutex<HashMap<String, usize>>,
 }
 
 #[async_trait]
@@ -84,6 +89,15 @@ impl engine::Node for FakeNode {
             .map(|p| json!({"name": p.name, "online": !self.offline.lock().unwrap().contains(&p.name)}))
             .collect();
         Ok(json!({"nodes": nodes, "sessions": *self.sessions.lock().unwrap()}))
+    }
+
+    async fn lease_kind(&self, _at: Option<&str>, kind: &str, down: Option<&str>) -> Result<(), String> {
+        self.kinds.lock().unwrap().push((kind.into(), down.map(str::to_string)));
+        Ok(())
+    }
+
+    async fn lease_held(&self, _at: Option<&str>, kind: &str) -> Result<usize, String> {
+        Ok(self.held.lock().unwrap().get(kind).copied().unwrap_or(0))
     }
 
     async fn latest(&self, _kinds: &[&str]) -> Result<Vec<Value>, String> {
@@ -647,6 +661,65 @@ async fn a_machine_whose_node_stays_unlinked_is_paused_like_an_idle_one() {
 
     // Unlinked for half an hour: idle, and paused (at once: the local provider doesn't bill by the hour).
     t.a.age_mark("build-1", "unlinked", jiff::SignedDuration::from_mins(15)).await;
+    t.a.round().await;
+    until(&t.a, "build-1", "paused").await;
+}
+
+#[tokio::test]
+async fn a_machine_with_a_lease_kind_marks_it_up_and_down_and_never_pauses_under_a_lease() {
+    let t = setup("    lease: { kinds: [rented-build-1, rented-build-2] }\n", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    assert_eq!(*t.node.kinds.lock().unwrap(), [("rented-build-1".to_string(), None)], "up once it's ready");
+
+    // A lease held: the pause marks it down, then stops and marks it up again; the machine runs on.
+    t.node.held.lock().unwrap().insert("rented-build-1".into(), 1);
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    let v = until(&t.a, "build-1", "ready").await;
+    assert!(v["problem"].as_str().unwrap().contains("held"), "{v:#}");
+    let marks: Vec<Option<bool>> = t.node.kinds.lock().unwrap().iter().map(|(_, d)| Some(d.is_some())).collect();
+    assert_eq!(marks, [Some(false), Some(true), Some(false)]);
+    assert!(t.node.drains.lock().unwrap().is_empty(), "never drained under a lease");
+
+    // None held: down, and paused.
+    t.node.held.lock().unwrap().clear();
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    assert!(t.node.kinds.lock().unwrap().last().unwrap().1.is_some());
+
+    // Resumed: up again. Destroyed: down.
+    t.a.resume("build-1", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    assert_eq!(t.node.kinds.lock().unwrap().last().cloned(), Some(("rented-build-1".to_string(), None)));
+    t.a.destroy("build-1", false, true).await.unwrap();
+    until(&t.a, "build-1", "destroyed").await;
+    assert!(t.node.kinds.lock().unwrap().last().unwrap().1.as_deref().unwrap().contains("destroyed"));
+}
+
+#[tokio::test]
+async fn a_lease_kind_left_idle_pauses_its_machine() {
+    let t =
+        setup("    lease: { kinds: [rented-build-1, rented-build-2] }\n    idle: { pause_after: lease.idle }\n", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let lease_idle = |kind: &str, state: &str| fleetlayer_protocol::ext::Event {
+        channel: "capacity".into(),
+        kind: "lease.idle".into(),
+        subject: Some(kind.into()),
+        at: Timestamp::now(),
+        dedupe_key: None,
+        summary: format!("{kind} {state}"),
+        body: json!({"kind": kind, "state": state}),
+    };
+    // Another kind's idleness, or a node.idle, changes nothing; tripped then cleared runs on.
+    t.a.on_event(&lease_idle("rented-build-2", "tripped")).await;
+    t.a.on_event(&idle_event("build-1", "idle")).await;
+    t.a.on_event(&lease_idle("rented-build-1", "tripped")).await;
+    t.a.on_event(&lease_idle("rented-build-1", "cleared")).await;
+    t.a.round().await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+
+    t.a.on_event(&lease_idle("rented-build-1", "tripped")).await;
     t.a.round().await;
     until(&t.a, "build-1", "paused").await;
 }
