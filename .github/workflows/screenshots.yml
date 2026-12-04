@@ -60,6 +60,27 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.61.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      # The pages' font stacks name the system's own fonts (San Francisco on a Mac), which Linux doesn't have, so its
+      # default font stood in. Inter and JetBrains Mono stand in for them here, so the shots look as they do on a Mac.
+      - name: Fonts like a Mac's
+        run: |
+          sudo apt-get install -y --no-install-recommends fonts-inter fonts-jetbrains-mono
+          mkdir -p ~/.config/fontconfig
+          cat > ~/.config/fontconfig/fonts.conf <<'XML'
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+          <fontconfig>
+            <alias binding="same"><family>system-ui</family><prefer><family>Inter</family></prefer></alias>
+            <alias binding="same"><family>sans-serif</family><prefer><family>Inter</family></prefer></alias>
+            <alias binding="same"><family>-apple-system</family><prefer><family>Inter</family></prefer></alias>
+            <alias binding="same"><family>Helvetica Neue</family><prefer><family>Inter</family></prefer></alias>
+            <alias binding="same"><family>monospace</family><prefer><family>JetBrains Mono</family></prefer></alias>
+            <alias binding="same"><family>SFMono-Regular</family><prefer><family>JetBrains Mono</family></prefer></alias>
+            <alias binding="same"><family>Liberation Mono</family><prefer><family>JetBrains Mono</family></prefer></alias>
+          </fontconfig>
+          XML
+          fc-cache -f >/dev/null
+          fc-match system-ui; fc-match monospace
       - name: Install VisualCI
         if: env.VISUALCI_TOKEN != ''
         run: |

@@ -1581,6 +1581,11 @@ main > section {
   object-fit: cover;
   object-position: top;
 }
+/* A screen that has no shot at this size (the phone editor's Preview) isn't shown at it. */
+.gallery[data-size="desktop"] .g-card:not(:has(.g-img[data-size="desktop"])),
+.gallery[data-size="phone"] .g-card:not(:has(.g-img[data-size="phone"])) {
+  display: none;
+}
 .gallery[data-size="desktop"] .g-img[data-size="desktop"],
 .gallery[data-size="phone"] .g-img[data-size="phone"] {
   display: block;

@@ -113,21 +113,31 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
     }
     if (box.open && current) show(current);
   }
+  // The size the visitor chose (Desktop or Phone, or phone on a phone's screen). A tab that lacks it (the iPhone app's,
+  // phone only) shows the size it has without changing the choice, so the next tab is back to the chosen size.
+  let chosen = matchMedia("(max-width: 47.99rem)").matches ? "phone" : "desktop";
+  function fit() {
+    const panel = gallery.querySelector<HTMLElement>(".g-panel:not([hidden])");
+    const sizes = panel?.dataset.sizes?.split(" ") ?? [chosen];
+    set("size", sizes.includes(chosen) ? chosen : sizes[0]);
+  }
   set("theme", matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-  // On a phone, start with the phone-sized shots.
-  if (matchMedia("(max-width: 47.99rem)").matches) set("size", "phone");
+  fit();
 
   gallery.addEventListener("click", (e) => {
     const b = (e.target as Element).closest<HTMLButtonElement>("button");
     if (!b) return;
     if (b.dataset.setTheme) set("theme", b.dataset.setTheme);
-    else if (b.dataset.setSize) set("size", b.dataset.setSize);
+    else if (b.dataset.setSize) {
+      chosen = b.dataset.setSize;
+      set("size", chosen);
+    }
     else if (b.hasAttribute("data-open")) open(b.closest<HTMLElement>(".g-card")!);
     else if (b.dataset.step) step(Number(b.dataset.step));
     else if (b.hasAttribute("data-close")) box.close();
   });
 
-  // Tabs: one panel at a time; a panel with one size (the iPhone app) switches the size to it.
+  // Tabs: one panel at a time, each at the chosen size when it has it.
   const tabs = [...gallery.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
   function select(tab: HTMLButtonElement) {
     for (const t of tabs) {
@@ -136,8 +146,7 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
       t.tabIndex = on ? 0 : -1;
       document.getElementById(t.getAttribute("aria-controls")!)!.hidden = !on;
     }
-    const sizes = document.getElementById(tab.getAttribute("aria-controls")!)!.dataset.sizes!.split(" ");
-    if (!sizes.includes(gallery.dataset.size!)) set("size", sizes[0]);
+    fit();
   }
   for (const t of tabs) {
     t.addEventListener("click", () => select(t));
@@ -151,7 +160,9 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
   }
 
   function cards(): HTMLElement[] {
-    return [...gallery.querySelectorAll<HTMLElement>(".g-panel:not([hidden]) .g-card")];
+    return [...gallery.querySelectorAll<HTMLElement>(".g-panel:not([hidden]) .g-card")].filter((c) =>
+      c.querySelector(`.g-img[data-size="${gallery.dataset.size}"]`),
+    );
   }
   function show(card: HTMLElement) {
     current = card;

@@ -1,7 +1,7 @@
 // Screenshots of the pages site for VisualCI: `fleetlayer-pages demo` serves a made-up space with fixed pages and
 // history, one made-up person signed in, so two runs of the same commit are identical and a changed pixel means
-// changed code. The editor is shown side by side on a wide screen and as Source and Preview on a phone, and once with
-// the banner a change on disk brings while someone edits.
+// changed code. The editor is shown side by side on a wide screen and as Source and Preview on a phone, and with the
+// banner a change on disk brings while someone edits, in each theme and width.
 //
 //   node scripts/screenshots/pages.mjs [base URL] [out dir] [the demo's vault folder]
 //
@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const base = process.argv[2] ?? "http://127.0.0.1:7695";
 const out = process.argv[3] ?? "screenshots";
 const vault = process.argv[4];
+const file = vault && `${vault}/demo/2026-11-28-signing-qa/index.md`;
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
 
 const page = "/demo/2026-11-28-signing-qa/";
@@ -70,24 +71,31 @@ try {
       await context.close();
     }
   }
-  // A change on disk while someone edits: the banner, and the change it shows (light, wide only).
+  // A change on disk while someone edits: the banner, and the change it shows. After every other shot, since each
+  // change adds a version to the page's history.
   if (vault) {
-    const file = `${vault}/demo/2026-11-28-signing-qa/index.md`;
     const before = readFileSync(file, "utf8");
-    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light", deviceScaleFactor: 1 });
-    await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
-    const p = await context.newPage();
-    await p.goto(`${base}${page}?edit=1`, { waitUntil: "load" });
-    await p.waitForSelector(".editor-preview h1", { state: "attached" });
-    writeFileSync(file, before.replace("Ready for review.", "Ready for review: two fixes left."));
-    await p.waitForSelector(".editor-banner:not([hidden])", { timeout: 15000 });
-    await p.click(".editor-theirs");
-    await p.waitForSelector(".editor-theirs-diff:not([hidden]) .diff");
-    await steady(p);
-    await shot(p, "edit-changed", "light", 1440, false);
-    await p.click(".editor-cancel");
-    writeFileSync(file, before);
-    await context.close();
+    for (const theme of ["light", "dark"]) {
+      for (const [width, height] of widths) {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+        await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
+        const p = await context.newPage();
+        await p.goto(`${base}${page}?edit=1`, { waitUntil: "load" });
+        await p.waitForSelector(".editor-preview h1", { state: "attached" });
+        try {
+          writeFileSync(file, before.replace("Ready for review.", "Ready for review: two fixes left."));
+          await p.waitForSelector(".editor-banner:not([hidden])", { timeout: 15000 });
+          await p.click(".editor-theirs");
+          await p.waitForSelector(".editor-theirs-diff:not([hidden]) .diff");
+          await steady(p);
+          await shot(p, "edit-changed", theme, width, false);
+          await p.click(".editor-cancel");
+        } finally {
+          writeFileSync(file, before);
+        }
+        await context.close();
+      }
+    }
   }
 } finally {
   await browser.close();
