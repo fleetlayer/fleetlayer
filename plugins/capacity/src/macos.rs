@@ -47,6 +47,13 @@ pub fn parse_vm_stat_available(s: &str) -> Option<u64> {
     Some(n * page)
 }
 
+/// Bytes swapped out since the machine started, from `vm_stat`'s `Swapouts` (pages) and its page size.
+pub fn parse_vm_stat_swapouts(s: &str) -> Option<u64> {
+    let page: u64 = s.lines().next()?.split("page size of ").nth(1)?.split_whitespace().next()?.parse().ok()?;
+    let pages: u64 = s.lines().find_map(|l| l.strip_prefix("Swapouts:"))?.trim().trim_end_matches('.').parse().ok()?;
+    Some(pages * page)
+}
+
 /// `iostat -n 0 -c 2 -w 1`: the last line's `id` column is the idle share of the last second. Answers busy %.
 pub fn parse_iostat_busy(s: &str) -> Option<f64> {
     let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -92,6 +99,9 @@ mod tests {
     fn vm_stat_available() {
         let s = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               10.\nPages active:                            999.\nPages inactive:                           20.\nPages speculative:                         5.\nPages purgeable:                           1.\n";
         assert_eq!(parse_vm_stat_available(s), Some(36 * 16384));
+        assert_eq!(parse_vm_stat_swapouts(s), None, "an older vm_stat without Swapouts");
+        let s = format!("{s}Swapins:                             900.\nSwapouts:                           1200.\n");
+        assert_eq!(parse_vm_stat_swapouts(&s), Some(1200 * 16384));
     }
 
     #[test]

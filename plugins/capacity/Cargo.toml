@@ -19,7 +19,7 @@ tracing-subscriber.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 async-trait = "0.1.92"
-nix = { version = "0.32.0", default-features = false, features = ["hostname"] }
+nix = { version = "0.32.0", default-features = false, features = ["hostname", "feature"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

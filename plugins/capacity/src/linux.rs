@@ -47,6 +47,16 @@ pub fn round1(f: f64) -> f64 {
     (f * 10.0).round() / 10.0
 }
 
+/// `/proc/vmstat`'s `pswpout`: pages swapped out since the machine started.
+pub fn parse_pswpout(s: &str) -> Option<u64> {
+    s.lines().find_map(|l| l.strip_prefix("pswpout ")).and_then(|v| v.trim().parse().ok())
+}
+
+/// The kernel's page size, which `/proc/vmstat` counts in (4 KiB on most machines, 16 or 64 KiB on some ARM ones).
+fn page_size() -> u64 {
+    nix::unistd::sysconf(nix::unistd::SysconfVar::PAGE_SIZE).ok().flatten().map_or(4096, |n| n.max(1) as u64)
+}
+
 /// `/proc/meminfo`, in bytes.
 pub fn parse_meminfo(s: &str) -> Option<Mem> {
     let mut m: HashMap<&str, u64> = HashMap::new();
@@ -149,6 +159,8 @@ pub struct HostRead {
     pub pressure_memory: Option<Pressure>,
     pub pressure_io: Option<Pressure>,
     pub power: Power,
+    /// Bytes swapped out since the machine started (`pswpout` in `/proc/vmstat`, in pages).
+    pub swapped_out: Option<u64>,
 }
 
 pub struct Linux {
@@ -213,6 +225,7 @@ impl Linux {
             pressure_memory: pressure("memory"),
             pressure_io: pressure("io"),
             power: self.power(),
+            swapped_out: self.read("proc/vmstat").as_deref().and_then(parse_pswpout).map(|pages| pages * page_size()),
         })
     }
 
@@ -373,6 +386,12 @@ mod tests {
         // 1000 ticks: 200 busy, 600 idle, 200 iowait.
         assert_eq!(cpu_pct(a, b), Some((20.0, 20.0)));
         assert_eq!(cpu_pct(b, a), None);
+    }
+
+    #[test]
+    fn swap_outs_from_vmstat() {
+        assert_eq!(parse_pswpout("pgpgout 10\npswpin 3\npswpout 1234\npgfault 9\n"), Some(1234));
+        assert_eq!(parse_pswpout("pswpin 3\n"), None);
     }
 
     #[test]

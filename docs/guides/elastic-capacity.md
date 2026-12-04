@@ -22,12 +22,12 @@ In each node's `node.yaml` (all off unless set; restart the node after changing 
 ```yaml
 capacity:
   max_sessions: 30          # at most this many sessions on this node
-  max_swap: 8G              # no new session while its machine has more than this in swap
-  memory_pressure: critical # ...or while its memory pressure is this or worse (warn or critical)
+  memory_pressure: critical # no new session while its memory pressure is this or worse (warn or critical)
+  max_swap_rate: 20M        # ...or while it swaps out more than this a second, over the last minute
   idle_after: 30m           # say "node idle" once nothing on it has worked for this long
 ```
 
-`max_swap` and `memory_pressure` read the machine's figures from the [capacity plugin](../plugins/capacity.md), so run
+`memory_pressure` and `max_swap_rate` read the machine's figures from the [capacity plugin](../plugins/capacity.md), so run
 it on one node of each machine. A start, resume or handoff onto a full node is refused before anything is asked, from
 anywhere, with the nodes that have room ([Keep a machine out of swap](day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)
 has the full refusal). A machine your provisioner creates gets the same `capacity:` in the node.yaml its cloud-init
@@ -72,7 +72,7 @@ work is done. It then waits (30 minutes, `--wait 2h`, or `--wait 0` to ask and r
 
 ```text
 build-3 is drained: it starts nothing new until `fleetlayer node drain --undo build-3`.
-Nodes with room: server (12 of 40 sessions, 0 MB swap), build-1 (3 of 30 sessions).
+Nodes with room: server (12 of 40 sessions), build-1 (3 of 30 sessions).
   asked api (to server)
   asked docs (to build-1)
   asked review (to server)

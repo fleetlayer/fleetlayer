@@ -56,6 +56,13 @@ Most releases need only the installer or a node's own update. These need more, o
   again when its stream ended before the command started, and a run whose caller left while it was checked never
   starts. The CLI waits 180 seconds for an open's answer.
 
+- **A machine is full by what hurts now, not by how much swap it holds** (sc-9355). `capacity:` in node.yaml takes
+  `max_swap_rate` (`20M`: no new session while the machine swaps out more than that a second over the last minute),
+  beside `memory_pressure`. `max_swap` still works but lags: macOS frees swap only as its pages are touched again, so
+  a Mac with half its memory free kept 16 GB in swap and was refused sessions for hours. The capacity plugin's reading
+  gains `swapOutRate`, its watches `swap_out_mb_s`, and a Mac's swap counts towards its own state only while it's
+  swapping out (`mac_swap_out_rate`). A refusal's list of nodes with room shows memory pressure and swapping now, not
+  swap in use.
 - **Guests declined step by step, interviews wiped between guests** (sc-9183, step 3): a guest declined (`peer guests
   decline <guest> --message`, an hour of silence, its 48 hours, an interview's caps, an interview that couldn't start)
   stops being heard at once and is carried on a step at a time, each recorded so a crash resumes: told, its link

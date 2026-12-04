@@ -40,7 +40,12 @@ swap total grows and shrinks with what's in use and swap stays nearly 100% used 
 memory it means something: over half of RAM in swap makes a Mac `busy`, more than all of it `strained` (`swap is 1.2×
 RAM`). How short memory really is comes from the kernel's own pressure level, the one Activity Monitor graphs: warn
 makes it `strained`, critical `critical`. The thresholds are `mac_swap_ram_busy` and `mac_swap_ram_strained`, in
-percent of RAM.
+percent of RAM. Swap counts only while the Mac is swapping out (at least 1 MB a second over the last minute,
+`mac_swap_out_rate` in bytes): macOS frees swap only as its pages are touched again, so what's left from earlier says
+nothing about now.
+
+The swap-out rate is in the reading as `swapOutRate`, bytes a second over about the last minute (`pswpout` in
+`/proc/vmstat` on Linux, `Swapouts` from `vm_stat` on macOS), once the plugin has run a few looks.
 
 It also keeps an hourly history in its state directory (30 days, a few hundred KB) and forecasts from the last week:
 the days until each disk fills at that rate (within 60 days), and the week's peak memory use. The fit starts again
@@ -80,6 +85,7 @@ plugins:
         swap_critical: 80             # Linux: % of the swap total, while memory is under pressure
         mac_swap_ram_busy: 50         # macOS: swap used as % of RAM
         mac_swap_ram_strained: 100
+        mac_swap_out_rate: 1048576    # macOS: swap counts only while swapping out this many bytes a second
         cpu_some_strained: 60
         cpu_some_busy: 25
         cpu_busy: 80
@@ -133,7 +139,8 @@ plugins:
 ```
 
 - **Metrics** (percent unless said): `cpu` (busy), `load` (the one-minute load per CPU), `memory_available`,
-  `swap_used`, `swap_used_gb` (GB in swap, the one to watch on a Mac, whose swap total follows what's in use),
+  `swap_used`, `swap_used_gb` (GB in swap; a Mac's swap total follows what's in use, so not a percentage there),
+  `swap_out_mb_s` (MB swapped out a second over the last minute: swapping now, where swap in use lags behind),
   `cpu_pressure`, `memory_pressure` and `io_pressure` (pressure stall, some, the 60-second figure;
   Linux), `disk_free`, and `state` (`above: busy` trips while the machine is strained or critical). A figure the
   machine doesn't report (pressure on a Mac, a mount that's gone) changes nothing.
@@ -151,7 +158,7 @@ plugins:
   the channel's fallback session ([Events](../events.md#capacity-signals-capacity)).
 - **`note`** (one line, at most 500 characters) is added to a trip's summary and the event's body (`note`): what to
   do about it, for whoever reads the alert.
-- **A swap alert** for a machine that runs agent sessions: `metric: swap_used_gb`, `above: 6`, `for: 10m`, `channel:
+- **A swap alert** for a machine that runs agent sessions: `metric: swap_out_mb_s`, `above: 20`, `for: 10m`, `channel:
   alerts`, with a `note` on closing finished sessions. Pair it with the node's `capacity:` limits, which refuse new
   sessions on a full node ([Keep a machine out of swap](../guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
 - **Restarts:** what has tripped, and any event the node hasn't taken yet, is kept in `watches.json` in `state_dir`,
@@ -167,7 +174,7 @@ plugins:
 {
   "os": "linux", "cpus": 4, "cpuQuota": null, "cpuPct": 37.5, "iowaitPct": 1.2, "load1": 1.9,
   "memTotal": 8589934592, "memAvailable": 2147483648, "memLimitedBy": "host",
-  "swapTotal": 2147483648, "swapUsed": 104857600,
+  "swapTotal": 2147483648, "swapUsed": 104857600, "swapOutRate": 0,
   "pressure": {"cpu": {"some10": 4.1, "some60": 3.2},
                "memory": {"some10": 0.0, "some60": 0.1, "full10": 0.0, "full60": 0.0},
                "io": {"some10": 0.5, "some60": 0.4, "full10": 0.2, "full60": 0.1}},

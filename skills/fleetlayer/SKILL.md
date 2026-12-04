@@ -359,7 +359,7 @@ what it did with `fleetlayer transcript <tab>@<node>`, if the policy lets you. `
 started whom. A policy that keeps it from messaging you drops the notice; then use `fleetlayer watch --session`.
 
 **"<node> has no room for another session".** That node's `capacity:` limits say it's full: too many sessions, or its
-machine is deep in swap or under memory pressure. Don't retry it there, and don't start the agent another way to get
+machine is swapping hard or under memory pressure. Don't retry it there, and don't start the agent another way to get
 round it. Pick one of the nodes the refusal names (`--on <node>` for a start or resume, `--to <node>` for a handoff),
 or close a finished session on the full node first: note its session ID (`fleetlayer sessions --json`), then
 `fleetlayer session close <tab>@<node>`; `fleetlayer session resume <session-id>` brings it back later, on any node.

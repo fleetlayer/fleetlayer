@@ -12,8 +12,8 @@
 //! blocked_messages: refuse               # a message to a session waiting on its person: refuse (default) or queue
 //! capacity:              # refuse a start, resume or handoff onto this node when it's full (all off unless set)
 //!   max_sessions: 30
-//!   max_swap: 8G         # the machine's swap, from the capacity plugin's reading
-//!   memory_pressure: critical
+//!   memory_pressure: critical   # from the capacity plugin's reading, as is:
+//!   max_swap_rate: 20M   # swapping out more than this a second over the last minute
 //!   idle_after: 30m      # a node.idle event once nothing here has worked this long
 //! projects:              # group sessions by their folder, first match wins; the rest are "Other"
 //!   - { name: VisualCI, folders: ["~/code/visualci*"] }
@@ -157,9 +157,13 @@ pub struct CapacityConfig {
     /// At most this many sessions on this node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sessions: Option<u32>,
-    /// No new session while the machine has more than this in swap (`8G`, `512M`).
+    /// No new session while the machine has more than this in swap (`8G`, `512M`). Swap in use lags: macOS frees it
+    /// only as its pages are touched again, so `max_swap_rate` and `memory_pressure` say better what hurts now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_swap: Option<String>,
+    /// No new session while the machine swaps out more than this a second over the last minute (`20M`, `20M/s`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_swap_rate: Option<String>,
     /// No new session while the machine's memory pressure is this or worse: `warn` or `critical`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_pressure: Option<String>,
@@ -175,9 +179,20 @@ impl CapacityConfig {
             Some(s) => Some(fleetlayer_protocol::room::parse_size(s).map_err(|e| format!("capacity.max_swap: {e}"))?),
             None => None,
         };
+        let max_swap_rate = match &self.max_swap_rate {
+            Some(s) => {
+                let per_second = s.trim().strip_suffix("/s").unwrap_or(s);
+                Some(
+                    fleetlayer_protocol::room::parse_size(per_second)
+                        .map_err(|e| format!("capacity.max_swap_rate: {e}"))?,
+                )
+            }
+            None => None,
+        };
         let l = fleetlayer_protocol::room::Limits {
             max_sessions: self.max_sessions,
             max_swap,
+            max_swap_rate,
             memory_pressure: self.memory_pressure.clone(),
             idle_after: match &self.idle_after {
                 Some(d) => Some(fleetlayer_protocol::mcp::duration_secs(d, "capacity.idle_after")?),

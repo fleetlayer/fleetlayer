@@ -97,6 +97,14 @@ pub struct Host {
     pub mem_limited_by: String,
     pub swap_total: u64,
     pub swap_used: u64,
+    /// Bytes swapped out a second, over about the last minute: what hurts now, where swap used lags (macOS frees swap
+    /// only as its pages are touched again, so it stays high long after the pressure is gone). None until the plugin
+    /// has two looks a while apart, or where the system doesn't count swap-outs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_out_rate: Option<u64>,
+    /// Bytes swapped out since the machine started, for the rate; not part of the reading.
+    #[serde(skip)]
+    pub swapped_out: Option<u64>,
     pub pressure: PressureSet,
     /// macOS memory pressure: `normal`, `warn` or `critical`.
     pub mac_pressure: Option<String>,

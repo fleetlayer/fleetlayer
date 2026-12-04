@@ -1,7 +1,7 @@
 //! One look at the machine: its CPU (as a share since the last look), memory, swap, pressure, disks, power and the
 //! boundaries inside it, judged into one state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +39,27 @@ pub struct Sampler {
     linux: Arc<Mutex<LinuxSampler>>,
     /// The plugin's own history, for forecasts; None for a one-off look.
     pub history: Option<crate::history::History>,
+    /// Bytes swapped out since the machine started, at each look of about the last minute: the swap-out rate.
+    swap_outs: VecDeque<(Instant, u64)>,
+}
+
+/// The swap-out rate is over about this long.
+pub const SWAP_RATE_WINDOW: Duration = Duration::from_secs(60);
+
+/// Bytes swapped out a second since the oldest look in `window` that's within [`SWAP_RATE_WINDOW`] of `now` (the
+/// newest older one, so the rate covers the whole window once the plugin has run that long), after adding this look's
+/// `total`. None until two looks are at least five seconds apart. A counter that went back (a restart) starts over.
+pub fn swap_out_rate(window: &mut VecDeque<(Instant, u64)>, now: Instant, total: u64) -> Option<u64> {
+    if window.back().is_some_and(|(_, last)| total < *last) {
+        window.clear();
+    }
+    window.push_back((now, total));
+    while window.len() >= 2 && now.duration_since(window[1].0) >= SWAP_RATE_WINDOW {
+        window.pop_front();
+    }
+    let (at, base) = *window.front()?;
+    let secs = now.duration_since(at).as_secs_f64();
+    (secs >= 5.0).then(|| ((total - base) as f64 / secs) as u64)
 }
 
 impl Sampler {
@@ -49,6 +70,7 @@ impl Sampler {
             every,
             linux: Arc::new(Mutex::new(LinuxSampler::new(Linux { root: PathBuf::from("/") }, boundaries))),
             history: None,
+            swap_outs: VecDeque::new(),
         }
     }
 
@@ -74,6 +96,9 @@ impl Sampler {
         };
         h.os = self.os.into();
         h.sampled_every = self.every.as_secs();
+        if let Some(total) = h.swapped_out {
+            h.swap_out_rate = swap_out_rate(&mut self.swap_outs, Instant::now(), total);
+        }
         // Disks: a df that fails leaves the rest of the look standing.
         match run("df", &["-P", "-k", "-l"]).await {
             Ok(s) => {
@@ -95,7 +120,9 @@ impl Sampler {
         let sysctl = |name: &'static str| async move { run("sysctl", &["-n", name]).await };
         let cpus: u32 = sysctl("hw.ncpu").await?.trim().parse().map_err(|e| format!("hw.ncpu: {e}"))?;
         let total: u64 = sysctl("hw.memsize").await?.trim().parse().map_err(|e| format!("hw.memsize: {e}"))?;
-        let available = macos::parse_vm_stat_available(&run("vm_stat", &[]).await?).ok_or("vm_stat: no page size")?;
+        let vm_stat = run("vm_stat", &[]).await?;
+        let available = macos::parse_vm_stat_available(&vm_stat).ok_or("vm_stat: no page size")?;
+        let swapped_out = macos::parse_vm_stat_swapouts(&vm_stat);
         let (swap_total, swap_used) =
             sysctl("vm.swapusage").await.ok().as_deref().and_then(macos::parse_swapusage).unwrap_or((0, 0));
         let load1 = sysctl("vm.loadavg").await.ok().as_deref().and_then(macos::parse_loadavg);
@@ -119,6 +146,7 @@ impl Sampler {
             swap_used,
             mac_pressure,
             power,
+            swapped_out,
             ..Default::default()
         })
     }
@@ -181,6 +209,7 @@ impl LinuxSampler {
             swap_used: r.mem.swap_used,
             pressure: PressureSet { cpu: r.pressure_cpu, memory: r.pressure_memory, io: r.pressure_io },
             power: r.power,
+            swapped_out: r.swapped_out,
             ..Default::default()
         };
         if self.boundaries {
@@ -253,6 +282,23 @@ mod tests {
         assert_eq!(other.name, "11 more");
         assert_eq!(other.mem_bytes, Some((0..11).sum()));
         assert_eq!(other.cpu_pct, Some(11.0));
+    }
+
+    #[test]
+    fn the_swap_out_rate_covers_the_last_minute() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut w = VecDeque::new();
+        assert_eq!(swap_out_rate(&mut w, at(0), 1000), None, "one look");
+        assert_eq!(swap_out_rate(&mut w, at(2), 1000), None, "too close together");
+        assert_eq!(swap_out_rate(&mut w, at(10), 11_000), Some(1000));
+        // Swapping stops: the rate falls to nothing within the window, however much swap is used.
+        for s in (20..=70).step_by(10) {
+            swap_out_rate(&mut w, at(s), 11_000);
+        }
+        assert_eq!(swap_out_rate(&mut w, at(80), 11_000), Some(0));
+        assert!(w.len() <= 8, "only about a minute is kept: {}", w.len());
+        assert_eq!(swap_out_rate(&mut w, at(90), 5), None, "a counter that went back starts over");
     }
 
     #[tokio::test]

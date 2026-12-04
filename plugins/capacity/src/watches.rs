@@ -62,6 +62,7 @@ pub enum Metric {
     MemoryAvailable,
     SwapUsed,
     SwapUsedGb,
+    SwapOutMbS,
     CpuPressure,
     MemoryPressure,
     IoPressure,
@@ -69,12 +70,13 @@ pub enum Metric {
     State,
 }
 
-const METRICS: [(&str, Metric); 10] = [
+const METRICS: [(&str, Metric); 11] = [
     ("cpu", Metric::Cpu),
     ("load", Metric::Load),
     ("memory_available", Metric::MemoryAvailable),
     ("swap_used", Metric::SwapUsed),
     ("swap_used_gb", Metric::SwapUsedGb),
+    ("swap_out_mb_s", Metric::SwapOutMbS),
     ("cpu_pressure", Metric::CpuPressure),
     ("memory_pressure", Metric::MemoryPressure),
     ("io_pressure", Metric::IoPressure),
@@ -152,7 +154,12 @@ pub fn parse(raw: Vec<RawWatch>) -> Result<Vec<Watch>, String> {
             (_, Value::Number(n)) => {
                 n.as_f64().filter(|f| f.is_finite() && *f >= 0.0).ok_or_else(|| at("a number of 0 or more".into()))?
             }
-            _ => return Err(at("a number (percent; load per CPU for load; GB for swap_used_gb)".into())),
+            _ => {
+                return Err(at(
+                    "a number (percent; load per CPU for load; GB for swap_used_gb; MB a second for swap_out_mb_s)"
+                        .into(),
+                ));
+            }
         };
         if w.mount.is_some() && metric != Metric::DiskFree {
             return Err(at("mount: is for disk_free".into()));
@@ -218,6 +225,7 @@ impl Watch {
             Metric::MemoryAvailable => pct(h.mem_available, h.mem_total),
             Metric::SwapUsed => Some(pct(h.swap_used, h.swap_total).unwrap_or(0.0)),
             Metric::SwapUsedGb => Some(h.swap_used as f64 / (1u64 << 30) as f64),
+            Metric::SwapOutMbS => h.swap_out_rate.map(|r| r as f64 / (1u64 << 20) as f64),
             Metric::CpuPressure => h.pressure.cpu.map(|p| p.some60),
             Metric::MemoryPressure => h.pressure.memory.map(|p| p.some60),
             Metric::IoPressure => h.pressure.io.map(|p| p.some60),
@@ -243,6 +251,7 @@ impl Watch {
             ),
             Metric::Load => format!("load {v:.2} per CPU ({side} {})", self.threshold),
             Metric::SwapUsedGb => format!("swap {v:.1} GB used ({side} {} GB)", self.threshold),
+            Metric::SwapOutMbS => format!("swapping out {v:.1} MB a second ({side} {} MB)", self.threshold),
             _ => format!("{} {v:.1}% ({side} {}%)", self.metric_name, self.threshold),
         }
     }
@@ -592,6 +601,16 @@ mod tests {
         assert_eq!((e.len(), e[0].channel.as_str()), (1, "alerts"));
         assert_eq!(e[0].summary, format!("mac: swap 17.0 GB used (above 8 GB) for 10 min. {note}"));
         assert_eq!(e[0].body["note"], note);
+        // The swap-out rate: what hurts now, where swap used stays high long after on a Mac.
+        let rate = watches(json!([{"name": "swapping", "metric": "swap_out_mb_s", "above": 20, "for": "10m"}]));
+        assert_eq!(rate[0].value(&h), None, "no rate yet: nothing changes");
+        h.swap_out_rate = Some(30 << 20);
+        assert_eq!(rate[0].value(&h), Some(30.0));
+        let mut w = Watches::open(rate, "mac".into(), "mac".into(), None);
+        for m in 0..=10 {
+            w.look(&h, &[], t(m));
+        }
+        assert_eq!(w.pending()[0].summary, "mac: swapping out 30.0 MB a second (above 20 MB) for 10 min");
         let bad = |n: &str| {
             parse(
                 serde_json::from_value(json!([{"name": "a", "metric": "cpu", "above": 5, "for": "1h", "note": n}]))

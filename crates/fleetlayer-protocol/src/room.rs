@@ -13,9 +13,13 @@ pub struct Limits {
     /// At most this many sessions on the node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sessions: Option<u32>,
-    /// No new session while the machine has more than this many bytes in swap.
+    /// No new session while the machine has more than this many bytes in swap. It lags: macOS frees swap only as its
+    /// pages are touched again, so it stays high long after the pressure is gone (`max_swap_rate` doesn't).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_swap: Option<u64>,
+    /// No new session while the machine swaps out more than this many bytes a second, over about the last minute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_swap_rate: Option<u64>,
     /// No new session while the machine's memory pressure is this or worse: `warn` or `critical`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_pressure: Option<String>,
@@ -28,13 +32,14 @@ impl Limits {
     pub fn is_empty(&self) -> bool {
         self.max_sessions.is_none()
             && self.max_swap.is_none()
+            && self.max_swap_rate.is_none()
             && self.memory_pressure.is_none()
             && self.idle_after.is_none()
     }
 
     /// Whether any limit reads the machine's capacity reading.
     pub fn reads_memory(&self) -> bool {
-        self.max_swap.is_some() || self.memory_pressure.is_some()
+        self.max_swap.is_some() || self.max_swap_rate.is_some() || self.memory_pressure.is_some()
     }
 
     /// Checked as node.yaml's `capacity:` is read.
@@ -127,6 +132,16 @@ pub fn full(limits: &Limits, sessions: usize, host: Option<&Value>) -> Option<St
         {
             why.push(format!("its machine has {} in swap, over {} (capacity.max_swap)", size(used), size(max)));
         }
+        if let Some(max) = limits.max_swap_rate
+            && let Some(rate) = h["swapOutRate"].as_u64()
+            && rate > max
+        {
+            why.push(format!(
+                "its machine is swapping out {} a second, over {} (capacity.max_swap_rate)",
+                size(rate),
+                size(max)
+            ));
+        }
         if let Some(floor) = &limits.memory_pressure
             && let Some(p) = memory_pressure(h)
             && rank(p) >= rank(floor)
@@ -138,14 +153,25 @@ pub fn full(limits: &Limits, sessions: usize, host: Option<&Value>) -> Option<St
     (!why.is_empty()).then(|| why.join("; "))
 }
 
-/// A node with room, in a refusal: `server (12 of 40 sessions, 0.2 GB swap)`.
+/// A node with room, in a refusal: `server (12 of 40 sessions, swapping out 2 MB a second)`.
 pub fn room_words(node: &str, limits: &Limits, sessions: usize, host: Option<&Value>) -> String {
     let mut parts = vec![match limits.max_sessions {
         Some(max) => format!("{sessions} of {max} sessions"),
         None => format!("{sessions} sessions"),
     }];
-    if let Some(used) = host.and_then(|h| h["swapUsed"].as_u64()) {
-        parts.push(format!("{} swap", size(used)));
+    if let Some(h) = host {
+        // What its limits judge it by: the swap-out rate (and pressure), and swap in use only where max_swap is set.
+        if let Some(p) = memory_pressure(h).filter(|p| *p != "normal") {
+            parts.push(format!("memory pressure {p}"));
+        }
+        if let Some(rate) = h["swapOutRate"].as_u64().filter(|r| *r > 0) {
+            parts.push(format!("swapping out {} a second", size(rate)));
+        }
+        if limits.max_swap.is_some()
+            && let Some(used) = h["swapUsed"].as_u64()
+        {
+            parts.push(format!("{} swap", size(used)));
+        }
     }
     format!("{node} ({})", parts.join(", "))
 }
@@ -216,6 +242,27 @@ mod tests {
         assert!(full(&l, 40, Some(&mac(17 * GB, "warn"))).unwrap().contains("17.0 GB in swap, over 8.0 GB"));
         assert!(full(&l, 40, Some(&mac(GB, "critical"))).unwrap().contains("memory pressure is critical"));
         assert_eq!(full(&l, 40, None), None, "no fresh reading: the floor isn't checked");
+        // A Mac with swap left from earlier but swapping nothing now has room by its swap-out rate.
+        let rate =
+            Limits { max_swap_rate: Some(20 << 20), memory_pressure: Some("critical".into()), ..Default::default() };
+        let now = |swap: u64, out: u64| json!({"swapUsed": swap, "swapOutRate": out, "macPressure": "normal", "memTotal": 64 * GB});
+        assert_eq!(full(&rate, 40, Some(&now(17 * GB, 0))), None, "16 GB in swap, nothing swapping");
+        let why = full(&rate, 40, Some(&now(GB, 50 << 20))).unwrap();
+        assert!(why.contains("swapping out 50 MB a second, over 20 MB (capacity.max_swap_rate)"), "{why}");
+        assert_eq!(
+            full(&rate, 40, Some(&json!({"swapUsed": 0, "memTotal": 64 * GB}))),
+            None,
+            "no rate yet: not judged"
+        );
+        let linux = json!({"memTotal": 100, "memAvailable": 50, "swapUsed": 90, "swapOutRate": 30 << 20,
+            "pressure": {"memory": {"some10": 0.0, "full10": 0.0}}});
+        assert!(full(&rate, 1, Some(&linux)).unwrap().contains("capacity.max_swap_rate"));
+        assert_eq!(
+            room_words("mac", &rate, 3, Some(&now(17 * GB, 0))),
+            "mac (3 sessions)",
+            "swap left over isn't shown"
+        );
+        assert_eq!(room_words("mac", &rate, 3, Some(&now(0, 2 << 20))), "mac (3 sessions, swapping out 2 MB a second)");
         let warn = Limits { memory_pressure: Some("warn".into()), ..Default::default() };
         assert!(full(&warn, 1, Some(&mac(0, "warn"))).is_some());
         assert_eq!(full(&warn, 1, Some(&mac(0, "normal"))), None);
@@ -247,7 +294,7 @@ mod tests {
     fn a_refusal_names_nodes_with_room_and_what_to_do() {
         let l = Limits { max_sessions: Some(40), ..Default::default() };
         let room = room_words("server", &l, 12, Some(&json!({"swapUsed": 0})));
-        assert_eq!(room, "server (12 of 40 sessions, 0 MB swap)");
+        assert_eq!(room, "server (12 of 40 sessions)");
         let r = refusal("laptop", "40 of its 40 sessions are open", Some(&[room]));
         assert!(r.starts_with("laptop has no room for another session: 40 of its 40 sessions are open."));
         assert!(r.contains("--on server"), "{r}");

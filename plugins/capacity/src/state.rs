@@ -21,10 +21,13 @@ pub struct Thresholds {
     /// Swap used above this share of the swap total while memory pressure is up: critical. Linux only: macOS sizes its
     /// swap to what's in use, so there the share is always near 100%.
     pub swap_critical: f64,
-    /// macOS: swap used above this share of physical memory: busy.
+    /// macOS: swap used above this share of physical memory, while it's swapping out (or the rate isn't known): busy.
     pub mac_swap_ram_busy: f64,
     /// ...and above this share: strained.
     pub mac_swap_ram_strained: f64,
+    /// macOS: swapping out at least this many bytes a second over the last minute makes its swap count. Below it,
+    /// swap in use is what's left from earlier: macOS frees it only as its pages are touched again.
+    pub mac_swap_out_rate: u64,
     /// CPU pressure, `some avg10`, at or above this: strained.
     pub cpu_some_strained: f64,
     /// ...and at or above this: busy.
@@ -49,6 +52,7 @@ impl Default for Thresholds {
             swap_critical: 80.0,
             mac_swap_ram_busy: 50.0,
             mac_swap_ram_strained: 100.0,
+            mac_swap_out_rate: 1024 * 1024,
             cpu_some_strained: 60.0,
             cpu_some_busy: 25.0,
             cpu_busy: 80.0,
@@ -132,7 +136,8 @@ pub fn judge(h: &mut Host, t: &Thresholds) {
         // macOS creates and deletes swap files as it needs them, so swap used against the swap total stays near 100%
         // whenever any swap is in use. Judge it against physical memory instead, and let the kernel's own pressure
         // level (what Activity Monitor graphs) say when memory is really short.
-        if h.mem_total > 0 {
+        let swapping = h.swap_out_rate.is_none_or(|r| r >= t.mac_swap_out_rate);
+        if h.mem_total > 0 && swapping {
             let of_ram = h.swap_used as f64 * 100.0 / h.mem_total as f64;
             let words = format!("swap is {:.1}× RAM", of_ram / 100.0);
             if of_ram > t.mac_swap_ram_strained {
@@ -284,6 +289,19 @@ mod tests {
             mac_pressure: Some(level.into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn mac_swap_left_from_earlier_doesnt_count() {
+        let t = Thresholds::default();
+        let mut h = mac("normal");
+        h.swap_used = 40 * GB;
+        h.swap_out_rate = Some(0);
+        judge(&mut h, &t);
+        assert_eq!(h.state, "ok", "{:?}", h.reasons);
+        h.swap_out_rate = Some(8 * 1024 * 1024);
+        judge(&mut h, &t);
+        assert_eq!(h.state, "strained");
     }
 
     #[test]

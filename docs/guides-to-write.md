@@ -2295,7 +2295,12 @@ resume from a page), which all pass through one function on the control plane. S
 start (`crates/fleetlayer-control/src/room.rs`, the shared rules in `crates/fleetlayer-protocol/src/room.rs`), plus a
 `swap_used_gb` capacity watch on the alerts channel with a `note:` saying what to do. Where it lives:
 `docs/guides/day-to-day.md` ("Keep a machine out of swap"), `docs/plugins/capacity.md` (Watches), the fleetlayer skill.
-Written: `docs/guides/day-to-day.md`.
+Written: `docs/guides/day-to-day.md`. **Then a third footgun** (sc-9355): swap in use lags. macOS frees swap only as
+its pages are touched again, so after 11 sessions moved off a Mac it had 46% of memory free and still 16 GB in swap,
+and `max_swap: 8G` kept refusing sessions long after the pressure was gone. Judge "full" by what hurts now: the
+kernel's memory pressure, and the swap-out rate over the last minute (`pswpout` in `/proc/vmstat`, `Swapouts` in
+`vm_stat`, both counted in pages: multiply by the page size, 16 KiB on Apple silicon). Solved by `max_swap_rate` and
+the plugin's `swapOutRate` and `swap_out_mb_s` watch; `max_swap` stays for whoever wants it, documented as lagging.
 
 ## Emptying a machine of agents before it's paused
 

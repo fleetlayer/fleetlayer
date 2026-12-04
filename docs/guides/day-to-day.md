@@ -266,17 +266,20 @@ up to ten) and prints the first lines of the reply, adding `reply` and `replySta
 ### Keep a machine out of swap: a cap and a memory floor
 
 Every Claude Code session holds a few hundred MB, and a laptop running forty of them ends up in swap, where everything
-slows down. A node can say when it's full, in its `node.yaml` (all three are off unless set):
+slows down. A node can say when it's full, in its `node.yaml` (all off unless set):
 
 ```yaml
 capacity:
   max_sessions: 30          # at most this many sessions on this node
-  max_swap: 8G              # no new session while the machine has more than this in swap
-  memory_pressure: critical # ...or while its memory pressure is this or worse (warn or critical)
+  memory_pressure: critical # no new session while its memory pressure is this or worse (warn or critical)
+  max_swap_rate: 20M        # ...or while it swaps out more than this a second, over the last minute
 ```
 
-`max_swap` and `memory_pressure` read the machine's figures from the [capacity plugin](../plugins/capacity.md), so run
-it on one node of that machine; without a fresh reading only the cap is checked. On a Mac, memory pressure is the
+`memory_pressure` and `max_swap_rate` read the machine's figures from the [capacity plugin](../plugins/capacity.md), so
+run it on one node of that machine; without a fresh reading only the cap is checked. They judge what hurts now. How
+much swap is in use (`max_swap: 8G` still takes it) lags behind: macOS frees swap only as its pages are touched again,
+so a Mac can keep 16 GB in swap with half its memory free, long after the pressure has gone, and `max_swap` would call
+it full all that time. On a Mac, memory pressure is the
 system's own level (Activity Monitor's graph). On Linux, `critical` means everything stalled on memory a tenth of the
 last 10 seconds or under 5% of memory free, and `warn` means tasks waited on memory a tenth of the time or under 12% is
 free. Restart the node after changing them.
@@ -286,7 +289,7 @@ shell included, with what to do next:
 
 ```text
 laptop has no room for another session: 30 of its 30 sessions are open (capacity.max_sessions). Nodes with room:
-server (12 of 40 sessions, 0 MB swap), agents (3 sessions, 1.2 GB swap). Start or resume it on one of them with
+server (12 of 40 sessions), agents (3 sessions, swapping out 2 MB a second). Start or resume it on one of them with
 --on <node> (as in --on server; a handoff takes --to server). Or close a finished session on laptop first (fleetlayer
 session close <tab>@laptop; it can be resumed later by its session ID).
 ```
@@ -308,8 +311,8 @@ plugins:
     config:
       watches:
         - name: swap
-          metric: swap_used_gb    # GB in swap: a Mac's swap total follows what's in use, so a percentage says nothing
-          above: 6
+          metric: swap_out_mb_s   # MB swapped out a second, over the last minute: swapping now, not swap left over
+          above: 20
           for: 10m
           channel: alerts
           note: "Close finished sessions (each resumes by its ID) or hand work to a node with room: fleetlayer.ai/docs/guides/day-to-day/"
