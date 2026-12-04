@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use fleetlayer_plugin::claude::shown_session;
 use fleetlayer_protocol::ext::{self, How, OpenSession, Status};
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -216,11 +217,15 @@ pub async fn snapshot(herdr: &str, claude_sessions: &Path) -> anyhow::Result<Vec
     let regs = claude_registrations(claude_sessions).await;
     for s in &mut sessions {
         let Some(id) = s.session_id.as_deref() else { continue };
-        if !is_background(&regs, id) {
+        if let Some(job) = parked_job(&regs, id) {
+            s.session_id = Some(job);
+            continue;
+        }
+        if !is_background(&regs, id) || is_parked_job(&regs, id) {
             continue;
         }
         let foreground = foreground_pids(herdr, &s.pane).await;
-        if let Some(own) = own_session(&regs, &foreground) {
+        if let Some(own) = own_session(&regs, &foreground, id) {
             s.session_id = Some(own);
         }
     }
@@ -238,6 +243,9 @@ pub struct Registration {
     pub session_id: String,
     #[serde(default)]
     pub kind: Option<String>,
+    /// The background job this session parked its conversation as (the first characters of the job's session ID).
+    #[serde(default)]
+    pub parked_job_id: Option<String>,
 }
 
 /// Claude Code's directory: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -269,10 +277,30 @@ pub fn is_background(regs: &[Registration], id: &str) -> bool {
     regs.iter().any(|r| r.session_id == id && r.kind.as_deref() == Some("bg"))
 }
 
-/// The session a pane really runs: the Claude Code session, not a background one, whose process is in the pane's
-/// foreground.
-pub fn own_session(regs: &[Registration], foreground: &[u32]) -> Option<String> {
-    regs.iter().find(|r| foreground.contains(&r.pid) && r.kind.as_deref() != Some("bg")).map(|r| r.session_id.clone())
+/// The session a pane really shows: the Claude Code session, not a background one, whose process is in the pane's
+/// foreground; or the background job that session parked its conversation as, which the pane shows instead (sc-9354).
+/// `reported` is the ID herdr has for the pane, which may be that job's.
+pub fn own_session(regs: &[Registration], foreground: &[u32], reported: &str) -> Option<String> {
+    let own = regs.iter().find(|r| foreground.contains(&r.pid) && r.kind.as_deref() != Some("bg"))?;
+    let known = regs.iter().map(|r| r.session_id.as_str()).chain([reported]);
+    Some(shown_session(&own.session_id, own.parked_job_id.as_deref(), known).to_string())
+}
+
+/// The job a Claude Code session `id` parked its conversation as, when it did and the job's ID is known: the session
+/// a pane herdr names `id` shows now (sc-9354).
+pub fn parked_job(regs: &[Registration], id: &str) -> Option<String> {
+    let r = regs.iter().find(|r| r.session_id == id && r.kind.as_deref() != Some("bg") && r.parked_job_id.is_some())?;
+    let job = shown_session(id, r.parked_job_id.as_deref(), regs.iter().map(|r| r.session_id.as_str()));
+    (job != id).then(|| job.to_string())
+}
+
+/// Whether `id` is a job some session parked its conversation as: the pane of the session that parked it shows it,
+/// so it isn't a background session that took that pane over.
+pub fn is_parked_job(regs: &[Registration], id: &str) -> bool {
+    regs.iter().any(|r| {
+        r.session_id != id
+            && r.parked_job_id.as_deref().map(str::trim).is_some_and(|p| !p.is_empty() && id.starts_with(p))
+    })
 }
 
 /// The processes in a pane's foreground (`pane process-info`, stock herdr 0.9.5 and later): its process group and each
@@ -1005,9 +1033,39 @@ mod tests {
         assert!(super::is_background(&regs, "c1013b23"));
         assert!(!super::is_background(&regs, "34c5e6a0"));
         assert!(!super::is_background(&regs, "old"), "an entry with no kind (an older Claude Code) isn't background");
-        assert_eq!(super::own_session(&regs, &pids).as_deref(), Some("34c5e6a0"));
-        assert_eq!(super::own_session(&regs, &[37887]), None, "the background session is never a pane's own");
-        assert_eq!(super::own_session(&regs, &[]), None, "a herdr without process-info changes nothing");
+        assert_eq!(super::own_session(&regs, &pids, "c1013b23").as_deref(), Some("34c5e6a0"));
+        assert_eq!(
+            super::own_session(&regs, &[37887], "c1013b23"),
+            None,
+            "the background session is never a pane's own"
+        );
+        assert_eq!(super::own_session(&regs, &[], "c1013b23"), None, "a herdr without process-info changes nothing");
+        assert!(!super::is_parked_job(&regs, "c1013b23"), "nothing parked");
+        assert_eq!(super::parked_job(&regs, "34c5e6a0"), None);
+    }
+
+    // The same pane on 5 December 2026, as it really was: the session in the pane had parked its conversation as a
+    // background job (`parkedJobId`), which ran on as a `--fork-session` resume under the job's ID, shown in the pane.
+    #[test]
+    fn a_pane_whose_session_parked_its_conversation_shows_the_job() {
+        let regs: Vec<super::Registration> = serde_json::from_value(serde_json::json!([
+            {"pid": 82760, "sessionId": "34c5e6a0-67a6", "kind": "interactive", "parkedJobId": "c1013b23"},
+            {"pid": 37887, "sessionId": "c1013b23-e1d4", "kind": "bg"},
+        ]))
+        .unwrap();
+        assert!(super::is_parked_job(&regs, "c1013b23-e1d4"), "the job is the pane's, not a session that took it over");
+        assert!(!super::is_parked_job(&regs, "34c5e6a0-67a6"));
+        assert_eq!(
+            super::parked_job(&regs, "34c5e6a0-67a6").as_deref(),
+            Some("c1013b23-e1d4"),
+            "herdr names the parker"
+        );
+        assert_eq!(super::parked_job(&regs, "c1013b23-e1d4"), None);
+        assert_eq!(super::own_session(&regs, &[82760], "c1013b23-e1d4").as_deref(), Some("c1013b23-e1d4"));
+        // The job has no registration of its own: herdr's word gives its ID.
+        let regs = &regs[..1];
+        assert_eq!(super::own_session(regs, &[82760], "c1013b23-e1d4").as_deref(), Some("c1013b23-e1d4"));
+        assert_eq!(super::parked_job(regs, "34c5e6a0-67a6"), None, "no job ID known: the pane keeps what it has");
     }
 
     #[tokio::test]

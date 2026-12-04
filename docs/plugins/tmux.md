@@ -40,7 +40,8 @@ plugin types a message in only for agents with no channel of their own (Codex, f
 - **Sessions.** A pane whose process, or a process under it, is an agent (`claude`, `codex`, `opencode`, `gemini`,
   `aider` and others) is a session: the nearest one, so a `claude -p` a tool call started isn't a second session.
   Agents under another session manager inside a pane (herdr run in tmux) are left to that manager's plugin, so nothing
-  is listed twice. A Claude Code session is known by its own session ID, from Claude Code's session registry; a Codex
+  is listed twice. A Claude Code session is known by its own session ID, from Claude Code's session registry (a session that
+  parked its conversation as a background job shows that job, so the pane goes by the job's ID); a Codex
   session by the ID in the transcript it has open (on Linux); other agents go by their pane (`@p12` for `%12`).
 - **Names.** A session's name in the fleet (`planning@laptop`) is the name you gave the Claude Code session
   (`claude --name planning`, or `/rename`); else the window's name when you named it (`rename-window`, `new-window

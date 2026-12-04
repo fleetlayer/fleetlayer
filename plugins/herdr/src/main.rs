@@ -566,14 +566,29 @@ fn changed(peer: &Peer) {
 }
 
 /// The background Claude Code sessions in `ids`: herdr names one as a pane's agent when it was started from that pane,
-/// and it isn't the session there (sc-9125).
+/// and it isn't the session there (sc-9125). A job a session parked its conversation as is the one its pane shows, so
+/// it isn't one of them (sc-9354).
 async fn background(plugin: &Arc<Plugin>, ids: &[&str]) -> Vec<String> {
     let Ok(s) = plugin.settings().await else { return vec![] };
     if ids.iter().all(|id| id.starts_with('@')) {
         return vec![];
     }
     let regs = herdr::claude_registrations(&s.claude_sessions).await;
-    ids.iter().filter(|id| herdr::is_background(&regs, id)).map(|id| id.to_string()).collect()
+    ids.iter()
+        .filter(|id| herdr::is_background(&regs, id) && !herdr::is_parked_job(&regs, id))
+        .map(|id| id.to_string())
+        .collect()
+}
+
+/// The session a pane herdr names `id` shows: the job `id` parked its conversation as, if it did (sc-9354).
+async fn shown(plugin: &Arc<Plugin>, id: Option<String>) -> Option<String> {
+    let id = id?;
+    if id.starts_with('@') {
+        return Some(id);
+    }
+    let Ok(s) = plugin.settings().await else { return Some(id) };
+    let regs = herdr::claude_registrations(&s.claude_sessions).await;
+    Some(herdr::parked_job(&regs, &id).unwrap_or(id))
 }
 
 async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
@@ -629,6 +644,7 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 None => None,
             };
             // A background session started from the pane isn't the pane's session: the pane keeps the one it has.
+            let session = shown(plugin, session).await;
             let bg = background(plugin, &session.as_deref().into_iter().collect::<Vec<_>>()).await;
             let session = session.filter(|s| !bg.contains(s));
             let mut panes = plugin.panes.lock().await;

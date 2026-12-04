@@ -18,6 +18,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub use fleetlayer_protocol as protocol;
 
+pub mod claude;
+
 /// Answers what the other side sends. Each request and notification runs in its own task, so a slow one never holds
 /// up the rest.
 #[async_trait]

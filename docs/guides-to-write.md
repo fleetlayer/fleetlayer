@@ -1009,6 +1009,14 @@ managers, machines that sleep.
   foreground wins; a background session's pane events are ignored. Anyone writing a herdr integration meets the same
   thing: trust the pane's foreground process over the last hook that named a session. Where it lives:
   `plugins/herdr/src/herdr.rs` (`own_session`, `is_background`), `plugins/herdr/src/main.rs` (`background`).
+  **But a parked conversation is the exception** (sc-9354): Claude Code can park the conversation in a terminal as a
+  background job (its agents view). The job is a `--fork-session` resume under a new session ID and the terminal
+  shows it, but the process in the terminal keeps its old ID in `~/.claude/sessions/<pid>.json` and names the job only
+  by its ID's first characters (`parkedJobId`). Going by the foreground process's registration then sends messages and
+  transcript reads to a session that no longer answers (its socket still accepts a message and queues it, which looks
+  like a delivery). Solved: a registration with `parkedJobId` resolves to the one known session ID starting with it
+  (another registration, or herdr's `agent_session`); with none known, it stays as it is. Where it lives:
+  `crates/fleetlayer-plugin/src/claude.rs` (`shown_session`), used by the herdr, tmux and Rex plugins.
 - **Testing against a real tool in a sandboxed HOME without breaking the real one.** A hand-run test pointed HOME and
   every XDG_* folder at a folder in /tmp, then started a real Claude Code through a wrapper that set HOME back to the
   real one and left XDG_DATA_HOME in the sandbox. Claude Code's self-update installed the new version under

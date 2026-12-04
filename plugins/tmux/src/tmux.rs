@@ -180,7 +180,7 @@ impl Tmux {
                 status = Some(screen_status(&harness, &screen));
             }
             let session_id = match reg {
-                Some(r) => Some(r.session_id.clone()),
+                Some(r) => Some(r.shown(&regs)),
                 None if harness == "codex" => codex_session(proc_.pid),
                 None => None,
             };
@@ -624,6 +624,17 @@ pub struct Registration {
     pub name: Option<String>,
     #[serde(default)]
     pub name_source: Option<String>,
+    /// The background job this session parked its conversation as (the first characters of the job's session ID).
+    #[serde(default)]
+    pub parked_job_id: Option<String>,
+}
+
+impl Registration {
+    /// The session this process shows: the job it parked its conversation as, when it did (sc-9354).
+    pub fn shown(&self, regs: &[Registration]) -> String {
+        let known = regs.iter().map(|r| r.session_id.as_str());
+        fleetlayer_plugin::claude::shown_session(&self.session_id, self.parked_job_id.as_deref(), known).to_string()
+    }
 }
 
 pub async fn claude_registrations(dir: &Path) -> Vec<Registration> {
@@ -708,6 +719,21 @@ mod tests {
 
     fn proc_(pid: u32, ppid: u32, comm: &str, argv0: &str) -> Proc {
         Proc { pid, ppid, comm: comm.into(), argv0: argv0.into() }
+    }
+
+    // Claude Code's registry on 5 December 2026: the pane's session had parked its conversation as a background job,
+    // which ran on under the job's ID and is what the pane shows (sc-9354).
+    #[test]
+    fn a_session_that_parked_its_conversation_shows_the_job() {
+        let regs: Vec<Registration> = serde_json::from_value(serde_json::json!([
+            {"pid": 82760, "sessionId": "34c5e6a0-67a6", "kind": "interactive", "parkedJobId": "c1013b23"},
+            {"pid": 37887, "sessionId": "c1013b23-e1d4", "kind": "bg"},
+            {"pid": 5, "sessionId": "plain"},
+        ]))
+        .unwrap();
+        assert_eq!(regs[0].shown(&regs), "c1013b23-e1d4");
+        assert_eq!(regs[2].shown(&regs), "plain");
+        assert_eq!(regs[0].shown(&regs[..1]), "34c5e6a0-67a6", "no job ID known: its own");
     }
 
     #[test]

@@ -355,6 +355,12 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   checks such a pane's foreground process (`herdr pane process-info`) against Claude Code's session registry and lists
   the session that runs there, and ignores a background session's reports for the pane. A herdr without
   `pane process-info` lists the pane as before.
+- **Fix: a tab whose Claude Code session parked its conversation went by the old session** (sc-9354). Claude Code
+  can park a conversation as a background job: the job runs on as a forked resume under a new session ID and the tab
+  shows it, while the session in the tab keeps its old ID in Claude Code's registry, naming the job
+  (`parkedJobId`). Messages and transcripts by the tab's name went to the old session, which no longer answered. The
+  herdr, tmux and Rex plugins now list such a tab as the job, and herdr no longer takes a parked job for a background
+  session that took over its tab (what sc-9125 did to this case).
 - **The dashboard has a Managers page** (sc-9127). It lists each session manager in use across the
   fleet (herdr, Rex, tmux), the nodes that run it with its version and health, and how many sessions it holds there,
   each count a link to those sessions; sessions in a plain terminal get their own list. The Sessions page filters by

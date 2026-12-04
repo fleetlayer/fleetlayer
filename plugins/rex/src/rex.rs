@@ -524,6 +524,9 @@ pub fn tab_name(a: &Agent, several_in_window: bool, several_in_session: bool) ->
 pub struct Registration {
     pub pid: u32,
     pub session_id: String,
+    /// The background job this session parked its conversation as (the first characters of the job's session ID).
+    #[serde(default)]
+    pub parked_job_id: Option<String>,
 }
 
 pub async fn claude_registrations(dir: &Path) -> Vec<Registration> {
@@ -546,7 +549,10 @@ pub fn claude_session(harness: &str, process: &Process, regs: &[Registration]) -
         return None;
     }
     let pids: Vec<u32> = [&process.foreground, &process.child].into_iter().flatten().filter_map(|p| p.pid).collect();
-    regs.iter().find(|r| pids.contains(&r.pid)).map(|r| r.session_id.clone())
+    let r = regs.iter().find(|r| pids.contains(&r.pid))?;
+    // A session that parked its conversation as a background job shows the job (sc-9354).
+    let known = regs.iter().map(|r| r.session_id.as_str());
+    Some(fleetlayer_plugin::claude::shown_session(&r.session_id, r.parked_job_id.as_deref(), known).to_string())
 }
 
 /// Claude Code's directory: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
@@ -727,11 +733,18 @@ mod tests {
 
     #[test]
     fn claude_code_sessions_are_found_by_their_process() {
-        let regs =
-            vec![Registration { pid: 7, session_id: "s7".into() }, Registration { pid: 9, session_id: "s9".into() }];
+        let reg = |pid, id: &str, parked: Option<&str>| Registration {
+            pid,
+            session_id: id.into(),
+            parked_job_id: parked.map(Into::into),
+        };
+        let regs = vec![reg(7, "s7", None), reg(9, "s9", None)];
         assert_eq!(claude_session("claude", &fg("claude", 9), &regs).as_deref(), Some("s9"));
         assert_eq!(claude_session("claude", &fg("claude", 8), &regs), None);
         assert_eq!(claude_session("codex", &fg("codex", 9), &regs), None);
+        // A session that parked its conversation as a background job shows the job (sc-9354).
+        let regs = vec![reg(9, "34c5e6a0-67a6", Some("c1013b23")), reg(11, "c1013b23-e1d4", None)];
+        assert_eq!(claude_session("claude", &fg("claude", 9), &regs).as_deref(), Some("c1013b23-e1d4"));
     }
 
     fn agent(session_label: Option<&str>, window_label: Option<&str>, title: Option<&str>, block_label: &str) -> Agent {

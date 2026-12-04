@@ -44,7 +44,8 @@ have no channel of their own (Codex, for instance).
   A window with no label of its own goes by the title the agent gave its terminal, as Rex's apps show it (Claude
   Code's is its conversation's title, without the status glyph), and the session follows when the agent retitles
   it. With neither, it goes by the Rex session's label (`<session>/<pane>` when the session runs several agents). A
-  Claude Code session is known by its own session ID, read from Claude Code's session registry; other agents go by
+  Claude Code session is known by its own session ID, read from Claude Code's session registry (a session that parked
+  its conversation as a background job shows that job, so the terminal goes by the job's ID); other agents go by
   their terminal (`@block:<id>`) until a harness plugin names them.
 - **Status.** From the program status reports (OSC 7501) the agent sends: `working`, `idle`, `done`, and `blocked`
   when it waits on a person (a permission prompt, a question). A blocked record anywhere in the terminal makes the
