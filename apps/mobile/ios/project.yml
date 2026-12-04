@@ -35,8 +35,8 @@ targets:
         # 1Password) and kept out of the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
         SENTRY_DSN: ""
         INFOPLIST_FILE: Fleetlayer/Info.plist
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "3"
+        MARKETING_VERSION: "0.1.1"
+        CURRENT_PROJECT_VERSION: "4"
         SWIFT_VERSION: "6.0"
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         GENERATE_INFOPLIST_FILE: YES
