@@ -297,6 +297,18 @@ main > section {
   color: var(--color-muted);
   max-width: 34rem;
 }
+.hero__hosted {
+  margin-top: var(--space-lg);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.hero__hosted a {
+  color: var(--color-accent-strong);
+  text-decoration: none;
+}
+.hero__hosted a:hover {
+  text-decoration: underline;
+}
 .works strong {
   color: var(--color-ink-2);
   font-weight: 600;
@@ -651,6 +663,95 @@ main > section {
   white-space: nowrap;
 }
 
+/* The hosted waitlist: the words left, a short form right that continues on app.fleetlayer.ai. */
+.waitlist {
+  padding-block: var(--space-3xl);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2xl);
+  align-items: center;
+}
+.waitlist h2 {
+  font-size: var(--text-3xl);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.waitlist__eyebrow {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-accent-strong);
+  margin-bottom: var(--space-xs);
+}
+.waitlist__copy > p:not(.waitlist__eyebrow) {
+  margin-top: var(--space-md);
+  font-size: var(--text-lg);
+  max-width: 32rem;
+}
+.waitlist__form {
+  display: grid;
+  gap: var(--space-sm);
+  padding: var(--space-xl);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-lg);
+  background: var(--color-paper-2);
+}
+.waitlist__form > label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.waitlist__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+.waitlist__row input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font: inherit;
+  color: var(--color-ink);
+  background: var(--color-paper);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-md);
+  padding: var(--space-sm) var(--space-md);
+}
+.waitlist__row input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+.waitlist__form fieldset {
+  border: 0;
+  margin: var(--space-xs) 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-lg);
+  font-size: var(--text-sm);
+}
+.waitlist__form legend {
+  width: 100%;
+  font-weight: 600;
+  margin-bottom: var(--space-xs);
+}
+.waitlist__form legend span {
+  font-weight: 400;
+  color: var(--color-muted);
+}
+.waitlist__form fieldset label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.waitlist__form input[type="radio"] {
+  accent-color: var(--color-accent);
+}
+.waitlist__note {
+  margin-top: var(--space-xs);
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
 /* Start: the one message to paste, on the accent wash. */
 .start {
   max-width: none !important;
@@ -688,11 +789,6 @@ main > section {
   content: "✓";
   color: var(--color-ok);
   font-weight: 700;
-}
-.start__copy > p.start__hosted {
-  margin-top: var(--space-lg);
-  font-size: var(--text-sm);
-  color: var(--color-muted);
 }
 .start__code {
   display: grid;
@@ -950,6 +1046,9 @@ main > section {
     align-items: center;
   }
   .start__inner {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  }
+  .waitlist {
     grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
   }
   .row {

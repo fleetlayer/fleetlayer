@@ -128,6 +128,15 @@ Start with everything on your laptop. When you add a server, move any piece ther
 https://fleetlayer.ai/docs/getting-started/
 
 Fleetlayer is free to run on your own machines, with the enterprise features included (single sign-on, teams,
-audit). We're also building a hosted version with one-click setup.
+audit).
 
 Everything Fleetlayer does, with a link to each guide: https://fleetlayer.ai/docs/features/
+
+## Hosted Fleetlayer: join the waitlist
+
+We're building a hosted version: we run the control plane for you, and managed machines for your agents are ready
+in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
+
+Join the waitlist at https://app.fleetlayer.ai/ with your email address (optionally, who it's for and what you'd use
+it for). You'll confirm your address by email; we'll only email you about hosted Fleetlayer, and every email has a
+link to leave the list.

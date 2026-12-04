@@ -25,6 +25,7 @@ const title = "Fleetlayer: manage your AI agents across every machine";
         <a class="btn btn--primary" href="#start">Set it up with your agent</a>
         <a class="btn btn--quiet" href="/phone/">Get the iPhone app</a>
       </div>
+      <p class="hero__hosted"><a href="#waitlist">Hosted Fleetlayer is on the way: join the waitlist <span aria-hidden="true">→</span></a></p>
       <p class="works">
         Works with <strong>herdr</strong>, <strong>tmux</strong> and <strong>Rex</strong>, and with Claude Code, Codex,
         Gemini CLI, pi, OpenCode and Cursor's CLI. Many more coming soon.
@@ -393,7 +394,6 @@ const title = "Fleetlayer: manage your AI agents across every machine";
           <li><span>macOS and Linux</span></li>
           <li><span>Enterprise features included</span></li>
         </ul>
-        <p class="start__hosted">We're also building a hosted version with one-click setup.</p>
       </div>
       <div class="start__code">
         <div class="code">
@@ -412,5 +412,33 @@ const title = "Fleetlayer: manage your AI agents across every machine";
         </p>
       </div>
     </div>
+  </section>
+
+  <section class="waitlist" id="waitlist" aria-labelledby="waitlist-title">
+    <div class="waitlist__copy">
+      <p class="waitlist__eyebrow">Hosted Fleetlayer</p>
+      <h2 id="waitlist-title">Join the waitlist</h2>
+      <p>
+        We're building a hosted version: we run the control plane for you, and managed machines for your agents are
+        ready in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
+      </p>
+    </div>
+    <form class="waitlist__form" method="get" action="https://app.fleetlayer.ai/">
+      <label for="waitlist-email">Email</label>
+      <div class="waitlist__row">
+        <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
+          placeholder="you@example.com" />
+        <button type="submit" class="btn btn--primary">Join the waitlist</button>
+      </div>
+      <fieldset>
+        <legend>Who's it for? <span>Optional</span></legend>
+        <label><input type="radio" name="for" value="own" /> My own agents</label>
+        <label><input type="radio" name="for" value="team" /> My team's agents</label>
+      </fieldset>
+      <p class="waitlist__note">
+        Next you can tell us what you'd use it for, then confirm your address by email. We'll only email you about
+        hosted Fleetlayer, and every email has a link to leave the list.
+      </p>
+    </form>
   </section>
 </Marketing>
