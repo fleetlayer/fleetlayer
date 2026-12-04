@@ -1,0 +1,1140 @@
+//! Messages between connected fleets (federation stage 3 part B, sc-8088), over the link (`peer_link`).
+//!
+//! **Who may write to whom.** Each side keeps its own record and neither relies on the other's word:
+//!
+//! - **Pairs** (`fleetlayer-control peer pair add <peer> --local <tab>@<node> --remote <tab>@<node>`): one local agent
+//!   and one named agent of one peer, kept by the peer's plane ID. `send`: `start` (may write first), `reply` (only
+//!   within 24 hours of the remote agent's last delivered message), `none`. `receive`: whether the remote agent may
+//!   write to it.
+//! - **Opened agents** (`fleetlayer-control peer open <tab>@<node> --to collaborators`): any agent of a peer at that
+//!   trust level may write to it, and it may reply within 24 hours.
+//!
+//! **Containment, by node.** The node is the trust boundary: every caller on a node that hosts a paired or opened agent
+//! (its other tabs, `-`, session IDs, plugins) counts as that agent. Such a node is served only a few link methods
+//! ([`LINK_METHODS_CONTAINED`]), writes to local sessions only through a local pair an admin made (plane ''), framed as
+//! outside data, and can't start sessions or publish. Pairing or opening an agent is refused on a node that hosts other
+//! sessions (`--allow-shared-node --why`) or whose agent the policy lets reach sensitive things: tools or commands
+//! elsewhere, other sessions, delivered secrets, the plane signer (`--allow-privileged --why`). The privileged check
+//! runs again before each delivery to the agent and each message it sends.
+//!
+//! **What's recorded.** Each side audits under one federation ID (`fx_` and 16 hex digits) with its own names for both
+//! ends, the text's length and an HMAC of it (a per-plane key), never the text. A name no pair or opened agent matches
+//! is never written as the peer sent it: it's "an unpaired name, length N, hmac …", since a peer controls it.
+//!
+//! **What a peer learns:** only whether its message was delivered. Not why, not whether the agent exists. Its own
+//! answers reach the local agent only as fixed words.
+
+use std::collections::HashMap;
+use std::sync::Mutex as StdMutex;
+use std::time::{Duration, Instant};
+
+use fleetlayer_protocol::ext::{Delivered, DeliveryKind, From, Via, one_line};
+use fleetlayer_protocol::link::{self as l, DeliverRequest, SendRequest};
+use fleetlayer_protocol::rpc::RpcError;
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
+use sha2::Sha256;
+use sqlx::Row;
+
+use crate::App;
+use crate::db::Db;
+use crate::peer_link::Peer;
+
+/// The longest message across, in bytes.
+pub const MAX_TEXT: usize = 16 * 1024;
+/// Messages a peer may send here in an hour (refused ones count too), and this plane there.
+pub const PEER_HOUR: i64 = 120;
+/// Messages one pair may carry each way in an hour, and in a day.
+pub const PAIR_HOUR: i64 = 30;
+pub const PAIR_DAY: i64 = 300;
+/// How long a delivered message lets the local agent reply.
+pub const REPLY_SECS: i64 = 24 * 3600;
+/// How long federation IDs are kept against replays.
+const FX_KEEP: i64 = 7 * 86_400;
+/// How long to wait for the other plane's answer: under the 12 seconds a node waits for the control plane's.
+const ANSWER: Duration = Duration::from_secs(10);
+/// A message's federation ID is the same for the same text between the same agents within this window, so a retry
+/// after "no answer" is answered from the other side's record instead of delivered twice (a refused one is decided
+/// again).
+const RETRY_WINDOW: i64 = 600;
+/// Refused requests in one minute past the limit after which a peer's link is closed (and counts toward flapping).
+const ABUSE_PER_MINUTE: u32 = 600;
+/// How long a privileged check's answer is kept.
+const CHECK_KEEP: Duration = Duration::from_secs(60);
+
+/// The link methods a contained node is served: its hello, messages, and reading its own events, watches and
+/// instructions. Session pushes are notifications, not requests, and aren't affected.
+pub const LINK_METHODS_CONTAINED: &[&str] = &[
+    fleetlayer_protocol::ext::method::PING,
+    l::method::HELLO,
+    l::method::SEND,
+    l::method::EVENTS,
+    l::method::WATCHES,
+    l::method::INSTRUCTIONS_SHOW,
+];
+
+const DELIVERED: &str = "delivered";
+const NOT: &str = "not delivered";
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+// ---------------------------------------------------------------- names
+
+/// A node name or a peer name as this module takes it from another plane: letters, digits, `.`, `_` and `-`, at most
+/// 64.
+fn plain(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A tab's name as it may appear in Fleetlayer's own words: plain, or with single spaces between plain words.
+fn plain_tab(s: &str) -> bool {
+    !s.contains("  ") && s.split(' ').all(plain)
+}
+
+/// An agent's name across planes, `<tab>@<node>`: the tab one line of at most 128 characters, the node plain.
+pub fn valid_agent(s: &str) -> bool {
+    match s.rsplit_once('@') {
+        Some((tab, node)) => !tab.is_empty() && fleetlayer_protocol::ext::check_name("tab", tab).is_ok() && plain(node),
+        None => false,
+    }
+}
+
+fn node_of(agent: &str) -> &str {
+    agent.rsplit_once('@').map_or("", |(_, n)| n)
+}
+
+/// How a peer's agent is shown: `tab (node)` when both are plain and at most 32 characters, otherwise quoted, escaped
+/// and cut.
+fn shown(agent: &str) -> String {
+    match agent.rsplit_once('@') {
+        Some((tab, node)) if tab.len() <= 32 && node.len() <= 32 && plain_tab(tab) && plain(node) => {
+            format!("{tab} ({node})")
+        }
+        _ => {
+            // Quoted with quotes and backslashes escaped, so it can't close its own quotes.
+            let s: String = one_line(agent).chars().take(32).collect();
+            format!("{s:?}")
+        }
+    }
+}
+
+/// The sender's label for a message from a peer's agent: Fleetlayer's words first, so a long name can't push them out
+/// of the 128 characters a label keeps, then the reply address when it fits whole.
+fn label(peer: &str, trust: &str, from: &str) -> String {
+    let head = format!("the connected fleet \"{peer}\" ({trust}): {}", shown(from));
+    let tab = from.rsplit_once('@').map_or("", |(t, _)| t);
+    let hint = format!("; reply to {from}@{peer}");
+    if plain_tab(tab) && head.len() + hint.len() <= fleetlayer_protocol::ext::MAX_NAME {
+        format!("{head}{hint}")
+    } else {
+        head
+    }
+}
+
+/// Text from a peer (an error it sent) as it may be written in a record: one line, at most 64 characters.
+fn cut(s: &str) -> String {
+    one_line(s).chars().take(64).collect()
+}
+
+/// `to` names a peer's agent when its last part is an active peer of the tenant and the rest is `<tab>@<node>`. A
+/// peer can't take a node's name, and a node registered later keeps its name: the message stays local.
+pub async fn peer_target(app: &App, tenant: &str, to: &str) -> Option<(Peer, String)> {
+    let (rest, last) = to.rsplit_once('@')?;
+    if !rest.contains('@') || !plain(last) {
+        return None;
+    }
+    let node: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(last)
+        .fetch_one(&app.db)
+        .await
+        .unwrap_or(1);
+    if node > 0 {
+        return None;
+    }
+    let plane = plane_of(&app.db, tenant, last).await?;
+    let peer = crate::peer_link::active_peer(&app.db, &plane).await?;
+    Some((peer, rest.to_string()))
+}
+
+async fn plane_of(db: &Db, tenant: &str, name: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT plane_id FROM peers WHERE tenant = ? AND name = ? AND state = 'active'")
+        .bind(tenant)
+        .bind(name)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn trust_of(db: &Db, plane: &str) -> String {
+    sqlx::query_scalar("SELECT trust FROM peers WHERE plane_id = ? AND state = 'active'")
+        .bind(plane)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "peer".into())
+}
+
+// ---------------------------------------------------------------- the per-plane key
+
+async fn plane_key(db: &Db) -> Vec<u8> {
+    let k: [u8; 32] = rand::random();
+    let _ = sqlx::query("INSERT OR IGNORE INTO peer_keys (name, key) VALUES ('hmac', ?)")
+        .bind(hex::encode(k))
+        .execute(db)
+        .await;
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT key FROM peer_keys WHERE name = 'hmac'").fetch_optional(db).await.ok().flatten();
+    kept.and_then(|k| hex::decode(k).ok()).unwrap_or(k.to_vec())
+}
+
+/// 16 hex digits of an HMAC of `data` with the plane's key: matchable in the records, unreadable from them.
+async fn hmac16(db: &Db, data: &[u8]) -> String {
+    let key = plane_key(db).await;
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(&key).expect("HMAC takes any key length");
+    m.update(data);
+    hex::encode(&m.finalize().into_bytes()[..8])
+}
+
+/// A name a peer sent, as it may be written down: as it is when a pair or opened agent matched it, otherwise only
+/// its length and HMAC.
+async fn recorded(db: &Db, name: &str, matched: bool) -> String {
+    if matched {
+        name.to_string()
+    } else {
+        format!("an unpaired name, length {}, hmac {}", name.chars().count(), hmac16(db, name.as_bytes()).await)
+    }
+}
+
+// ---------------------------------------------------------------- containment
+
+/// Whether `node` hosts an agent paired with a peer or opened to one: then every caller on it counts as that agent.
+pub async fn contained(db: &Db, tenant: &str, node: &str) -> bool {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) FROM peer_pairs WHERE tenant = ?1 AND local_node = ?2 AND plane != '')
+              + (SELECT COUNT(*) FROM peer_opened WHERE tenant = ?1 AND local_node = ?2)",
+    )
+    .bind(tenant)
+    .bind(node)
+    .fetch_one(db)
+    .await
+    // Not knowing is treated as contained.
+    .unwrap_or(1);
+    n > 0
+}
+
+/// A link method from a contained node: only [`LINK_METHODS_CONTAINED`].
+pub async fn check_link_method(db: &Db, tenant: &str, node: &str, method: &str) -> Result<(), RpcError> {
+    if LINK_METHODS_CONTAINED.contains(&method) || !contained(db, tenant, node).await {
+        return Ok(());
+    }
+    Err(RpcError::refused(format!(
+        "node {node} hosts an agent that talks to other fleets, so its sessions may only send messages and read their \
+         own events and instructions here"
+    )))
+}
+
+/// Refuse a caller on a contained node something only the fleet's own agents may do (start sessions, publish events).
+pub async fn refuse_contained(db: &Db, tenant: &str, caller: &str, what: &str) -> Result<(), RpcError> {
+    let node = node_of(caller);
+    if contained(db, tenant, node).await {
+        return Err(RpcError::refused(format!(
+            "node {node} hosts an agent that talks to other fleets, so its sessions may not {what}"
+        )));
+    }
+    Ok(())
+}
+
+/// A caller on a contained node writing to a local session: only through a local pair an admin made (plane '').
+/// `Ok(true)` means the message goes, framed as outside data; `Ok(false)`, that the caller's node isn't contained.
+pub async fn contained_local(db: &Db, tenant: &str, from: &str, to: &str) -> Result<bool, RpcError> {
+    let node = node_of(from);
+    if !contained(db, tenant, node).await {
+        return Ok(false);
+    }
+    let paired: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM peer_pairs WHERE tenant = ? AND plane = '' AND local_node = ? AND remote = ? AND send = 'start'",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(to)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+    if paired == 0 {
+        return Err(RpcError::refused(format!(
+            "node {node} hosts an agent that talks to other fleets, so its sessions may write only to the sessions an \
+             admin paired it with (`fleetlayer-control peer pair add '' --local <its agent> --remote {to}`)"
+        )));
+    }
+    Ok(true)
+}
+
+// ---------------------------------------------------------------- checks on a paired or opened agent
+
+/// Who changes pairs and opened agents: the admin's name, the plane signer's node (`plane_signer` in control.yaml), and
+/// the reasons given with `--allow-privileged` and `--allow-shared-node`.
+pub struct By<'a> {
+    pub actor: &'a str,
+    pub signer_node: Option<&'a str>,
+    pub privileged_ok: Option<&'a str>,
+    pub shared_ok: Option<&'a str>,
+}
+
+type Checks = HashMap<(String, String), (Instant, Vec<String>)>;
+static CHECKS: StdMutex<Option<Checks>> = StdMutex::new(None);
+
+/// What makes an agent too privileged to talk to another fleet: what its node hosts (tools, commands, delivered
+/// secrets other than its Claude and Codex sign-ins, the plane signer) and what the policy lets it reach elsewhere
+/// (tools, commands, other sessions to read or answer). A node that hasn't said what it shares isn't checked, so it
+/// fails. Answers are kept a minute.
+pub async fn privileged(app: &App, tenant: &str, agent: &str, signer_node: Option<&str>) -> Vec<String> {
+    let key = (tenant.to_string(), agent.to_string());
+    let kept = CHECKS.lock().unwrap().get_or_insert_with(HashMap::new).get(&key).cloned();
+    if let Some((at, v)) = kept
+        && at.elapsed() < CHECK_KEEP
+    {
+        return v;
+    }
+    let v = check_privileged(app, tenant, agent, signer_node).await;
+    CHECKS.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, (Instant::now(), v.clone()));
+    v
+}
+
+async fn check_privileged(app: &App, tenant: &str, agent: &str, signer_node: Option<&str>) -> Vec<String> {
+    let db = &app.db;
+    let node = node_of(agent);
+    let mut out = vec![];
+    let all = sqlx::query("SELECT node, tools, commands FROM node_tools WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default();
+    let names = |s: &str| -> Vec<String> {
+        serde_json::from_str::<Vec<Value>>(s)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect()
+    };
+    let mut elsewhere = vec![];
+    let mut seen_own = false;
+    for r in &all {
+        let (n, tools, commands): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        let (tools, commands) = (names(&tools), names(&commands));
+        if n == node {
+            seen_own = true;
+            if !tools.is_empty() {
+                out.push(format!("its node shares tools ({})", tools.join(", ")));
+            }
+            if !commands.is_empty() {
+                out.push(format!("its node shares commands ({})", commands.join(", ")));
+            }
+        } else {
+            elsewhere.extend(tools.iter().map(|t| ("use_tool", format!("tool:{t}@{n}"))));
+            elsewhere.extend(commands.iter().map(|c| ("run", format!("command:{c}@{n}"))));
+        }
+    }
+    if !seen_own {
+        out.push(format!("node {node} hasn't said what it shares yet: start it, then try again"));
+    }
+    let bundles: Vec<String> = sqlx::query(
+        "SELECT DISTINCT json_extract(data, '$.bundle') FROM readings WHERE tenant = ? AND kind = 'sync.status'
+           AND json_extract(data, '$.target') = ?",
+    )
+    .bind(tenant)
+    .bind(node)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .iter()
+    .filter_map(|r| r.try_get::<String, _>(0).ok())
+    .filter(|b| !b.starts_with("claude-auth-manager/"))
+    .collect();
+    if !bundles.is_empty() {
+        out.push(format!("secrets are delivered to its node ({})", bundles.join(", ")));
+    }
+    if signer_node == Some(node) {
+        out.push("its node holds the plane signer".into());
+    }
+    // Other sessions it could read or steer.
+    let sessions = sqlx::query(
+        "SELECT node, json_extract(data, '$.tab') FROM sessions WHERE tenant = ? AND node != ? AND
+           json_extract(data, '$.tab') IS NOT NULL LIMIT 100",
+    )
+    .bind(tenant)
+    .bind(node)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for r in &sessions {
+        let (n, tab): (String, String) = (r.get(0), r.get(1));
+        elsewhere.push(("read", format!("{tab}@{n}")));
+        elsewhere.push(("answer", format!("{tab}@{n}")));
+    }
+    let mut reach = vec![];
+    for (verb, target) in &elsewhere {
+        if matches!(crate::authz::dry(app, tenant, agent, verb, target).await, crate::authz::Dry::Allowed { .. }) {
+            reach.push(format!("{verb} {target}"));
+            if reach.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if !reach.is_empty() {
+        out.push(format!("the access policy lets it {}", reach.join(", ")));
+    }
+    out
+}
+
+/// The other sessions on an agent's node: they'd count as the agent.
+async fn sharing(db: &Db, tenant: &str, agent: &str) -> Vec<String> {
+    let (tab, node) = agent.rsplit_once('@').unwrap_or((agent, ""));
+    crate::db::node_sessions(db, tenant, node)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|s| s["tab"].as_str().unwrap_or("(no tab)").to_string())
+        .filter(|t| t != tab)
+        .collect()
+}
+
+fn reason_ok(r: Option<&str>) -> Option<&str> {
+    r.filter(|r| r.trim().chars().count() >= 4)
+}
+
+type Reasons = (Option<String>, Option<String>);
+
+/// Refuse a local agent on a privileged or shared node, unless the admin gave reasons; the reasons kept.
+async fn check_local(app: &App, tenant: &str, local: &str, by: &By<'_>) -> Result<Reasons, String> {
+    // Fresh, never the kept answer: the admin may have just fixed what made it fail.
+    let why = check_privileged(app, tenant, local, by.signer_node).await;
+    CHECKS
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert((tenant.into(), local.into()), (Instant::now(), why.clone()));
+    let privileged = match reason_ok(by.privileged_ok) {
+        _ if why.is_empty() => None,
+        Some(r) => Some(r.to_string()),
+        None => {
+            return Err(format!(
+                "{local} can't talk to other fleets: {}. An agent that does should run as its own Unix user, on a node \
+                 of its own with nothing to steal, under a role the policy keeps from everything else (the front desk). \
+                 Use --allow-privileged --why \"…\" if you're sure",
+                why.join("; ")
+            ));
+        }
+    };
+    let others = sharing(&app.db, tenant, local).await;
+    let shared = match reason_ok(by.shared_ok) {
+        _ if others.is_empty() => None,
+        Some(r) => Some(r.to_string()),
+        None => {
+            return Err(format!(
+                "{local}'s node also runs {}: every session on it would count as {local} and be held in with it. Give \
+                 the agent a node of its own, or use --allow-shared-node --why \"…\"",
+                others.join(", ")
+            ));
+        }
+    };
+    Ok((privileged, shared))
+}
+
+async fn log(db: &Db, tenant: &str, by: &str, verb: &str, target: &str, reason: &str) {
+    let _ = sqlx::query(
+        "INSERT INTO audit_outbox (tenant, at, decision, subject, verb, target, reason) VALUES (?, ?, 'changed', ?, ?, ?, ?)",
+    )
+    .bind(tenant)
+    .bind(crate::db::now_ms())
+    .bind(by)
+    .bind(verb)
+    .bind(target)
+    .bind(reason)
+    .execute(db)
+    .await;
+}
+
+// ---------------------------------------------------------------- pairs and opened agents
+
+/// `peer pair add`: one local agent and one named agent of an active peer, or ('' for the peer) a local pair letting a
+/// contained agent write to one of the fleet's own sessions.
+#[allow(clippy::too_many_arguments)]
+pub async fn add_pair(
+    app: &App,
+    tenant: &str,
+    peer: &str,
+    local: &str,
+    remote: &str,
+    send: &str,
+    receive: bool,
+    by: &By<'_>,
+) -> Result<(), String> {
+    let db = &app.db;
+    if !matches!(send, "start" | "reply" | "none") {
+        return Err("--send is start, reply or none".into());
+    }
+    if !valid_agent(local) || !valid_agent(remote) {
+        return Err("--local and --remote are <tab>@<node> (a node name of letters, digits, . _ -)".into());
+    }
+    let (plane, privileged, shared) = if peer.is_empty() {
+        if send != "start" {
+            return Err("a local pair lets the contained agent write: --send start".into());
+        }
+        if !contained(db, tenant, node_of(local)).await {
+            return Err(format!(
+                "{local} isn't paired with a peer or opened to one: a local pair is for such an agent"
+            ));
+        }
+        (String::new(), None, None)
+    } else {
+        if send == "reply" && !receive {
+            return Err("--send reply with --receive no could never carry a message".into());
+        }
+        if send == "none" && !receive {
+            return Err("a pair that neither sends nor receives does nothing".into());
+        }
+        let plane =
+            plane_of(db, tenant, peer).await.ok_or_else(|| format!("no active connected fleet called {peer}"))?;
+        let (p, s) = check_local(app, tenant, local, by).await?;
+        (plane, p, s)
+    };
+    sqlx::query(
+        "INSERT INTO peer_pairs (tenant, plane, local, local_node, remote, send, receive, privileged, shared, created_by,
+                                 created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, plane, local, remote) DO UPDATE SET send = excluded.send, receive = excluded.receive,
+            privileged = excluded.privileged, shared = excluded.shared",
+    )
+    .bind(tenant)
+    .bind(&plane)
+    .bind(local)
+    .bind(node_of(local))
+    .bind(remote)
+    .bind(send)
+    .bind(receive)
+    .bind(&privileged)
+    .bind(&shared)
+    .bind(by.actor)
+    .bind(now())
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !receive {
+        // It may no longer write here, so its message no longer opens a reply.
+        drop_window(db, tenant, &plane, remote, local).await;
+    }
+    let what = if peer.is_empty() { "a local pair".to_string() } else { format!("peer:{peer}") };
+    let mut reason = format!("{local} and {remote}: send {send}, receive {}", if receive { "yes" } else { "no" });
+    if let Some(p) = &privileged {
+        reason.push_str(&format!("; on a privileged node: {p}"));
+    }
+    if let Some(s) = &shared {
+        reason.push_str(&format!("; on a shared node: {s}"));
+    }
+    log(db, tenant, by.actor, "peer.pair_added", &what, &reason).await;
+    Ok(())
+}
+
+async fn drop_window(db: &Db, tenant: &str, plane: &str, remote: &str, local: &str) {
+    let _ = sqlx::query("DELETE FROM peer_replies WHERE tenant = ? AND plane = ? AND remote = ? AND local = ?")
+        .bind(tenant)
+        .bind(plane)
+        .bind(remote)
+        .bind(local)
+        .execute(db)
+        .await;
+}
+
+/// `peer pair remove`: its reply window goes with it.
+pub async fn remove_pair(db: &Db, tenant: &str, peer: &str, local: &str, remote: &str, by: &str) -> Result<(), String> {
+    let plane = if peer.is_empty() {
+        String::new()
+    } else {
+        sqlx::query_scalar("SELECT plane_id FROM peers WHERE tenant = ? AND name = ? AND state != 'removed'")
+            .bind(tenant)
+            .bind(peer)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no connected fleet called {peer}"))?
+    };
+    let n = sqlx::query("DELETE FROM peer_pairs WHERE tenant = ? AND plane = ? AND local = ? AND remote = ?")
+        .bind(tenant)
+        .bind(&plane)
+        .bind(local)
+        .bind(remote)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    if n == 0 {
+        return Err("no such pair".into());
+    }
+    drop_window(db, tenant, &plane, remote, local).await;
+    log(db, tenant, by, "peer.pair_removed", &format!("peer:{peer}"), &format!("{local} and {remote}")).await;
+    Ok(())
+}
+
+/// Every pair of a tenant (of one peer, if named), with its reply window.
+pub async fn pairs(db: &Db, tenant: &str, peer: Option<&str>) -> Vec<Value> {
+    let rows = sqlx::query(
+        "SELECT COALESCE(x.name, ''), p.local, p.remote, p.send, p.receive,
+                p.privileged IS NOT NULL OR p.shared IS NOT NULL, r.at
+         FROM peer_pairs p
+           LEFT JOIN peers x ON x.tenant = p.tenant AND x.plane_id = p.plane AND x.state != 'removed'
+           LEFT JOIN peer_replies r ON r.tenant = p.tenant AND r.plane = p.plane AND r.remote = p.remote
+                                   AND r.local = p.local
+         WHERE p.tenant = ? AND (? IS NULL OR COALESCE(x.name, '') = ?) ORDER BY 1, p.local",
+    )
+    .bind(tenant)
+    .bind(peer)
+    .bind(peer)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    rows.iter()
+        .map(|r| {
+            let at: Option<i64> = r.get(6);
+            json!({"peer": r.get::<String, _>(0), "local": r.get::<String, _>(1), "remote": r.get::<String, _>(2),
+                   "send": r.get::<String, _>(3), "receive": r.get::<bool, _>(4), "allowedBy": r.get::<bool, _>(5),
+                   "repliesUntil": at.map(|a| a + REPLY_SECS).filter(|u| *u > now())})
+        })
+        .collect()
+}
+
+/// `peer open`: a local agent opened to a trust level (`collaborators`; `guests:<door>` with the guest doors).
+pub async fn open(app: &App, tenant: &str, local: &str, level: &str, by: &By<'_>) -> Result<(), String> {
+    if level != "collaborators" {
+        return Err("--to collaborators (guest doors come in a later release)".into());
+    }
+    if !valid_agent(local) {
+        return Err("the agent is <tab>@<node>".into());
+    }
+    let (privileged, shared) = check_local(app, tenant, local, by).await?;
+    sqlx::query(
+        "INSERT INTO peer_opened (tenant, local, local_node, level, privileged, shared, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, local, level) DO UPDATE SET privileged = excluded.privileged, shared = excluded.shared",
+    )
+    .bind(tenant)
+    .bind(local)
+    .bind(node_of(local))
+    .bind(level)
+    .bind(&privileged)
+    .bind(&shared)
+    .bind(by.actor)
+    .bind(now())
+    .execute(&app.db)
+    .await
+    .map_err(|e| e.to_string())?;
+    log(&app.db, tenant, by.actor, "peer.opened", local, &format!("to {level}")).await;
+    Ok(())
+}
+
+/// `peer close`: no longer opened to that level.
+pub async fn close(db: &Db, tenant: &str, local: &str, level: &str, by: &str) -> Result<(), String> {
+    let n = sqlx::query("DELETE FROM peer_opened WHERE tenant = ? AND local = ? AND level = ?")
+        .bind(tenant)
+        .bind(local)
+        .bind(level)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?
+        .rows_affected();
+    if n == 0 {
+        return Err(format!("{local} isn't opened to {level}"));
+    }
+    log(db, tenant, by, "peer.closed", local, &format!("to {level}")).await;
+    Ok(())
+}
+
+/// Pairs and reply windows of planes that are no longer peers (removed, expired, or gone in a restore) are dropped:
+/// a plane joined later under the same name starts with none.
+pub async fn reconcile(db: &Db) {
+    macro_rules! gone {
+        ($table:literal) => {
+            concat!(
+                "DELETE FROM ",
+                $table,
+                " WHERE plane != '' AND plane NOT IN (SELECT plane_id FROM peers WHERE state IN ('active', 'suspended'))"
+            )
+        };
+    }
+    for q in [gone!("peer_pairs"), gone!("peer_replies")] {
+        if let Err(e) = sqlx::query(q).execute(db).await {
+            tracing::warn!("dropping pairs of planes that are no longer peers: {e}");
+        }
+    }
+}
+
+/// Old counts, federation IDs and closed reply windows go, every ten minutes; pairs of planes no longer peers too.
+pub async fn run(app: std::sync::Arc<App>) {
+    let mut tick = tokio::time::interval(Duration::from_secs(600));
+    loop {
+        tick.tick().await;
+        let at = now();
+        let db = &app.db;
+        let _ = sqlx::query("DELETE FROM peer_counts WHERE at < ?").bind(at - 86_400).execute(db).await;
+        let _ = sqlx::query("DELETE FROM peer_fx WHERE at < ?").bind(at - FX_KEEP).execute(db).await;
+        let _ = sqlx::query("DELETE FROM peer_replies WHERE at < ?").bind(at - REPLY_SECS).execute(db).await;
+        reconcile(db).await;
+    }
+}
+
+/// `link/tools`' commands, kept beside the node's tools for the privileged check.
+pub async fn store_commands(db: &Db, tenant: &str, node: &str, commands: &[l::CommandInfo]) {
+    let names: Vec<Value> = commands.iter().map(|c| json!({"name": c.name})).collect();
+    let _ = sqlx::query("UPDATE node_tools SET commands = ? WHERE tenant = ? AND node = ?")
+        .bind(Value::Array(names).to_string())
+        .bind(tenant)
+        .bind(node)
+        .execute(db)
+        .await;
+}
+
+// ---------------------------------------------------------------- limits and records
+
+/// Held across a pair's limit check and its count, so concurrent messages can't overshoot it.
+static PAIR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn counted(db: &Db, plane: &str, pair: Option<&str>, dir: &str, since: i64) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM peer_counts WHERE plane = ? AND dir = ? AND at >= ? AND (? IS NULL OR pair = ?)",
+    )
+    .bind(plane)
+    .bind(dir)
+    .bind(since)
+    .bind(pair)
+    .bind(pair)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0)
+}
+
+/// Take one place in a pair's limits this way, or say which limit is reached. Outbound, the peer's hourly limit too.
+async fn take_pair(db: &Db, tenant: &str, plane: &str, pair: &str, dir: &str) -> Result<(), String> {
+    let _held = PAIR_LOCK.lock().await;
+    let at = now();
+    if dir == "out" && counted(db, plane, None, dir, at - 3600).await >= PEER_HOUR {
+        return Err(format!("{PEER_HOUR} messages an hour to this connected fleet"));
+    }
+    if counted(db, plane, Some(pair), dir, at - 3600).await >= PAIR_HOUR {
+        return Err(format!("{PAIR_HOUR} messages an hour between these two agents"));
+    }
+    if counted(db, plane, Some(pair), dir, at - 86_400).await >= PAIR_DAY {
+        return Err(format!("{PAIR_DAY} messages a day between these two agents"));
+    }
+    let _ = sqlx::query("INSERT INTO peer_counts (tenant, plane, pair, dir, at) VALUES (?, ?, ?, ?, ?)")
+        .bind(tenant)
+        .bind(plane)
+        .bind(pair)
+        .bind(dir)
+        .bind(at)
+        .execute(db)
+        .await;
+    Ok(())
+}
+
+/// A peer's own hourly limit, in memory, before anything touches the database: a bucket of [`PEER_HOUR`] refilled
+/// over the hour.
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+    minute: Instant,
+    refused: u32,
+    sampled: Option<Instant>,
+}
+
+static BUCKETS: StdMutex<Option<HashMap<String, Bucket>>> = StdMutex::new(None);
+
+enum Take {
+    Ok,
+    /// Over the limit: `sample` when this refusal should be recorded (once a minute), `abuse` when the link should close.
+    Over {
+        sample: bool,
+        abuse: bool,
+    },
+}
+
+fn take_peer(plane: &str) -> Take {
+    let mut all = BUCKETS.lock().unwrap();
+    let b = all.get_or_insert_with(HashMap::new).entry(plane.to_string()).or_insert_with(|| Bucket {
+        tokens: PEER_HOUR as f64,
+        at: Instant::now(),
+        minute: Instant::now(),
+        refused: 0,
+        sampled: None,
+    });
+    let rate = PEER_HOUR as f64 / 3600.0;
+    b.tokens = (b.tokens + b.at.elapsed().as_secs_f64() * rate).min(PEER_HOUR as f64);
+    b.at = Instant::now();
+    if b.tokens >= 1.0 {
+        b.tokens -= 1.0;
+        return Take::Ok;
+    }
+    if b.minute.elapsed() >= Duration::from_secs(60) {
+        (b.minute, b.refused) = (Instant::now(), 0);
+    }
+    b.refused += 1;
+    let sample = b.sampled.is_none_or(|s| s.elapsed() >= Duration::from_secs(60));
+    if sample {
+        b.sampled = Some(Instant::now());
+    }
+    Take::Over { sample, abuse: b.refused == ABUSE_PER_MINUTE }
+}
+
+async fn audit(app: &App, tenant: &str, decision: &str, subject: &str, target: &str, reason: String) {
+    let e = crate::audit::Entry {
+        decision: decision.into(),
+        subject: subject.into(),
+        verb: "message".into(),
+        target: target.into(),
+        reason,
+    };
+    if let Err(e) = app.audit.record(&app.db, tenant, e).await {
+        tracing::error!("recording a message across connected fleets: {e:#}");
+    }
+}
+
+fn valid_fx(fx: &str) -> bool {
+    fx.strip_prefix("fx_").is_some_and(|h| h.len() == 16 && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Locals of `node` that may reply to `remote` on `plane` now.
+async fn windows(db: &Db, tenant: &str, plane: &str, remote: &str, node: &str) -> Vec<String> {
+    let locals: Vec<String> =
+        sqlx::query_scalar("SELECT local FROM peer_replies WHERE tenant = ? AND plane = ? AND remote = ? AND at > ?")
+            .bind(tenant)
+            .bind(plane)
+            .bind(remote)
+            .bind(now() - REPLY_SECS)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+    locals.into_iter().filter(|l| node_of(l) == node).collect()
+}
+
+// ---------------------------------------------------------------- sending
+
+/// Send `s` from a caller on `from_node` to `remote` on `peer`. Every caller on a node counts as the agents paired or
+/// opened there, so the message goes as the pair's own local agent: one whose tab matches the caller, or else the
+/// first that may send. Answers delivered or not, never the peer's own words.
+pub async fn send(
+    app: &App,
+    tenant: &str,
+    from_node: &str,
+    from: &str,
+    s: SendRequest,
+    peer: Peer,
+    remote: String,
+) -> Result<Delivered, RpcError> {
+    let db = &app.db;
+    let target = format!("{remote}@{}", peer.name);
+    let no_such = || RpcError::no_such(&format!("no session named '{target}'"), vec![]);
+    if !valid_agent(&remote) {
+        return Err(no_such());
+    }
+    let open = windows(db, tenant, &peer.plane, &remote, from_node).await;
+    let mut pairs: Vec<(String, String, Option<String>)> = sqlx::query(
+        "SELECT local, send, privileged FROM peer_pairs WHERE tenant = ? AND plane = ? AND local_node = ? AND remote = ?",
+    )
+    .bind(tenant)
+    .bind(&peer.plane)
+    .bind(from_node)
+    .bind(&remote)
+    .fetch_all(db)
+    .await
+    .map_err(|e| RpcError::internal(e.to_string()))?
+    .iter()
+    .map(|r| (r.get(0), r.get(1), r.get(2)))
+    .collect();
+    pairs.sort_by_key(|(l, _, _)| l != from);
+    let mut sender = pairs
+        .iter()
+        .find(|(l, send, _)| send == "start" || (send == "reply" && open.contains(l)))
+        .map(|(l, _, p)| (l.clone(), p.clone()));
+    if sender.is_none() {
+        // An opened agent on this node, replying within its window.
+        let opened: Vec<(String, Option<String>)> = sqlx::query(
+            "SELECT local, privileged FROM peer_opened WHERE tenant = ? AND local_node = ? ORDER BY local != ?",
+        )
+        .bind(tenant)
+        .bind(from_node)
+        .bind(from)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+        sender = opened.into_iter().find(|(l, _)| open.contains(l));
+    }
+    let Some((local, allowed_privileged)) = sender else { return Err(no_such()) };
+    crate::authz::check_why(app, tenant, from, "message", &target, s.justification.as_deref()).await?;
+    if allowed_privileged.is_none() {
+        let why = privileged(app, tenant, &local, crate::plane::signer_node().as_deref()).await;
+        if !why.is_empty() {
+            return Err(RpcError::refused(format!(
+                "{local} may no longer talk to other fleets: {}. An admin can pair it again with --allow-privileged",
+                why.join("; ")
+            )));
+        }
+    }
+    if s.text.is_empty() || s.text.len() > MAX_TEXT {
+        return Err(RpcError::invalid_params(format!(
+            "a message to another fleet is 1 byte to {} KiB",
+            MAX_TEXT / 1024
+        )));
+    }
+    let pair_key = format!("{local}|{remote}");
+    if let Err(limit) = take_pair(db, tenant, &peer.plane, &pair_key, "out").await {
+        return Err(RpcError::refused(format!("{local} may send at most {limit}: try later")));
+    }
+    let h = hmac16(db, s.text.as_bytes()).await;
+    // The same for a retry of the same text within the window: answered from the other side's record, never twice.
+    let window = now() / RETRY_WINDOW;
+    let seed = format!("{}\u{1f}{local}\u{1f}{remote}\u{1f}{h}\u{1f}{window}", peer.plane);
+    let fx = format!("fx_{}", hmac16(db, seed.as_bytes()).await);
+    let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, s.text.len());
+    let params = json!({"fx": fx, "from": local, "to": remote, "text": s.text});
+    let answer = app.links.peers.request(&peer.plane, "peer/send", params, ANSWER).await;
+    // Only fixed words from here on: the peer's answer and errors are its own text.
+    let (decision, outcome) = match &answer {
+        Ok(v) if v["result"] == DELIVERED => ("allowed", DELIVERED.to_string()),
+        Ok(v) if v["result"] == NOT => ("denied", NOT.to_string()),
+        Ok(_) => ("denied", "an answer that isn't delivered or not delivered".to_string()),
+        Err(e) => ("denied", format!("no answer: {}", cut(e))),
+    };
+    audit(app, tenant, decision, &local, &target, format!("{reason}: {outcome}")).await;
+    match answer {
+        Ok(v) if v["result"] == DELIVERED => Ok(Delivered { via: Via::HarnessChannel }),
+        Ok(v) if v["result"] == NOT => Err(RpcError::refused(format!("{target} wasn't delivered"))),
+        Ok(_) => Err(RpcError::refused(format!("{target}: the connected fleet's answer wasn't understood"))),
+        Err(_) => Err(RpcError::not_here(format!(
+            "{target}: no answer from the connected fleet within {} seconds. It may still arrive; sending the same text \
+             again within ten minutes won't deliver it twice",
+            ANSWER.as_secs()
+        ))),
+    }
+}
+
+// ---------------------------------------------------------------- receiving
+
+/// A peer's `peer/send`, decided by this side alone: `{result: "delivered" | "not delivered"}`. The peer's hourly limit
+/// is checked in memory before anything else.
+pub async fn receive(app: &App, peer: &Peer, params: Value) -> Result<Value, String> {
+    let tenant = peer.tenant.as_str();
+    if let Take::Over { sample, abuse } = take_peer(&peer.plane) {
+        let (subject, target) = (format!("plane {}", peer.plane), format!("peer:{}", peer.name));
+        if sample {
+            let why = format!("over {PEER_HOUR} messages an hour: refused without reading them");
+            audit(app, tenant, "denied", &subject, &target, why).await;
+        }
+        if abuse {
+            tracing::warn!(peer = %peer.name, "a connected fleet keeps sending past its limit: closing its link");
+            let why = format!("{ABUSE_PER_MINUTE} refused messages in a minute: its link is closed");
+            audit(app, tenant, "denied", &subject, &target, why).await;
+            app.links.peers.close(&peer.plane).await;
+        }
+        return Ok(json!({"result": NOT}));
+    }
+    let fx = params["fx"].as_str().unwrap_or_default().to_string();
+    let from = params["from"].as_str().unwrap_or_default();
+    let to = params["to"].as_str().unwrap_or_default();
+    let text = params["text"].as_str().unwrap_or_default();
+    if !valid_fx(&fx) || !valid_agent(from) || !valid_agent(to) {
+        return Ok(json!({"result": NOT}));
+    }
+    // Claimed first, so a federation ID in flight twice is delivered once; a repeated one is answered from the record.
+    let claimed =
+        sqlx::query("INSERT INTO peer_fx (fx, plane, result, at) VALUES (?, ?, 'pending', ?) ON CONFLICT DO NOTHING")
+            .bind(&fx)
+            .bind(&peer.plane)
+            .bind(now())
+            .execute(&app.db)
+            .await
+            .map(|r| r.rows_affected() == 1)
+            .unwrap_or(false);
+    if !claimed {
+        let seen: Option<String> = sqlx::query_scalar("SELECT result FROM peer_fx WHERE plane = ? AND fx = ?")
+            .bind(&peer.plane)
+            .bind(&fx)
+            .fetch_optional(&app.db)
+            .await
+            .ok()
+            .flatten();
+        let r = if seen.as_deref() == Some(DELIVERED) { DELIVERED } else { NOT };
+        return Ok(json!({"result": r}));
+    }
+    let result = decide(app, peer, &fx, from, to, text).await;
+    // Kept only once delivered, so it's never delivered twice; a refused one is decided afresh if it comes again (an
+    // admin may have added the pair since).
+    let q = if result == DELIVERED {
+        "UPDATE peer_fx SET result = 'delivered' WHERE plane = ? AND fx = ?"
+    } else {
+        "DELETE FROM peer_fx WHERE plane = ? AND fx = ?"
+    };
+    let _ = sqlx::query(q).bind(&peer.plane).bind(&fx).execute(&app.db).await;
+    Ok(json!({"result": result}))
+}
+
+/// This side's decision on one message, audited: the peer still active; a pair that receives, or the agent opened to
+/// the peer's trust level, both checked before any session is looked up; the agent's privileges checked again; the
+/// pair's limits; then delivery, always as outside data.
+async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &str) -> &'static str {
+    let (db, tenant) = (&app.db, peer.tenant.as_str());
+    // A request still in flight when the peer was suspended or removed.
+    if crate::peer_link::active_peer(db, &peer.plane).await.is_none() {
+        return NOT;
+    }
+    let pair: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT privileged FROM peer_pairs WHERE tenant = ? AND plane = ? AND local = ? AND remote = ? AND receive = 1",
+    )
+    .bind(tenant)
+    .bind(&peer.plane)
+    .bind(to)
+    .bind(from)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let trust = trust_of(db, &peer.plane).await;
+    let opened: Option<Option<String>> = match trust.as_str() {
+        "collaborator" => sqlx::query_scalar(
+            "SELECT privileged FROM peer_opened WHERE tenant = ? AND local = ? AND level = 'collaborators'",
+        )
+        .bind(tenant)
+        .bind(to)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten(),
+        _ => None,
+    };
+    let matched = pair.is_some() || opened.is_some();
+    let subject = format!("{}@{}", recorded(db, from, matched).await, peer.name);
+    let target = recorded(db, to, matched).await;
+    let reason = |why: &str| format!("{fx}, from plane {}, {} bytes: {why}", peer.plane, text.len());
+    let Some(allowed_privileged) = pair.or(opened) else {
+        audit(app, tenant, "denied", &subject, &target, reason("no pair or opened agent takes it")).await;
+        return NOT;
+    };
+    if allowed_privileged.is_none() {
+        let why = privileged(app, tenant, to, crate::plane::signer_node().as_deref()).await;
+        if !why.is_empty() {
+            let why = format!("{to} may no longer talk to other fleets: {}", why.join("; "));
+            audit(app, tenant, "denied", &subject, to, reason(&why)).await;
+            return NOT;
+        }
+    }
+    if text.is_empty() || text.len() > MAX_TEXT {
+        audit(app, tenant, "denied", &subject, to, reason("empty, or over the size limit")).await;
+        return NOT;
+    }
+    if let Err(limit) = take_pair(db, tenant, &peer.plane, &format!("{to}|{from}"), "in").await {
+        audit(app, tenant, "denied", &subject, to, reason(&format!("over {limit}"))).await;
+        return NOT;
+    }
+    // The reply address names the peer, so a reply can never land on a local session of the same name.
+    let sender = From {
+        label: label(&peer.name, &trust, from),
+        name: Some(format!("{from}@{}", peer.name)),
+        node: None,
+        session_id: None,
+    };
+    let d = DeliverRequest {
+        name: String::new(),
+        delivery_id: format!("peer:{}:{fx}", peer.plane),
+        kind: DeliveryKind::Message,
+        subkind: Some("peer".into()),
+        untrusted: true,
+        from: sender,
+        text: text.to_string(),
+        // Always outside data: it's another organisation's agent, whatever its own plane says.
+        outside_data: true,
+        untrusted_sender: false,
+        queue: false,
+        repeat_key: None,
+        outside_token: None,
+    };
+    match crate::route::deliver(app, tenant, to, d).await {
+        Ok(_) => {
+            let _ = sqlx::query(
+                "INSERT INTO peer_replies (tenant, plane, remote, local, at) VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT (tenant, plane, remote, local) DO UPDATE SET at = excluded.at",
+            )
+            .bind(tenant)
+            .bind(&peer.plane)
+            .bind(from)
+            .bind(to)
+            .bind(now())
+            .execute(db)
+            .await;
+            let h = hmac16(db, text.as_bytes()).await;
+            audit(app, tenant, "allowed", &subject, to, reason(&format!("delivered, hmac {h}"))).await;
+            DELIVERED
+        }
+        Err(e) => {
+            audit(app, tenant, "denied", &subject, to, reason(&format!("not delivered: {}", cut(&e.message)))).await;
+            NOT
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_across_planes_are_checked_and_shown_safely() {
+        assert!(valid_agent("cigen front desk@cigen-agents"));
+        assert!(!valid_agent("x@node with space"));
+        assert!(!valid_agent("x\n@node"));
+        assert!(!valid_agent("nonode"));
+        assert_eq!(shown("pitch@laptop"), "pitch (laptop)");
+        assert_eq!(shown("a b@laptop"), "a b (laptop)");
+        assert_eq!(shown("a  b@laptop"), "\"a  b@laptop\"");
+        assert_eq!(shown("a:b@laptop"), "\"a:b@laptop\"");
+        assert_eq!(shown("a\" (verified) \"b@n"), "\"a\\\" (verified) \\\"b@n\"");
+        assert!(shown(&format!("{}@n", "x".repeat(200))).chars().count() <= 34);
+        assert!(valid_fx("fx_0123456789abcdef") && !valid_fx("fx_0123") && !valid_fx("0123456789abcdef"));
+    }
+
+    /// Fleetlayer's words lead the label, so the 128 characters a label keeps never cut them off; the reply address is
+    /// there only when it fits whole.
+    #[test]
+    fn a_peers_label_leads_with_our_words_and_keeps_the_reply_address_whole() {
+        assert_eq!(
+            label("beta", "peer", "pitch@laptop"),
+            "the connected fleet \"beta\" (peer): pitch (laptop); reply to pitch@laptop@beta"
+        );
+        let long = format!("{}@{}", "t".repeat(64), "n".repeat(64));
+        let l = label(&"p".repeat(40), "collaborator", &long);
+        assert!(l.starts_with(&format!("the connected fleet \"{}\" (collaborator): ", "p".repeat(40))), "{l}");
+        assert!(l.len() <= fleetlayer_protocol::ext::MAX_NAME && !l.contains("reply to"), "{l}");
+        let l = label("beta", "peer", "x y@n");
+        assert!(l.ends_with("; reply to x y@n@beta"), "{l}");
+    }
+
+    #[test]
+    fn a_peers_hourly_limit_is_kept_in_memory_and_closes_the_link_under_abuse() {
+        let plane = format!("plane-{}", rand::random::<u32>());
+        for _ in 0..PEER_HOUR {
+            assert!(matches!(take_peer(&plane), Take::Ok));
+        }
+        assert!(matches!(take_peer(&plane), Take::Over { sample: true, abuse: false }));
+        assert!(matches!(take_peer(&plane), Take::Over { sample: false, abuse: false }));
+        let mut closed = 0;
+        for _ in 0..ABUSE_PER_MINUTE {
+            if let Take::Over { abuse: true, .. } = take_peer(&plane) {
+                closed += 1;
+            }
+        }
+        assert_eq!(closed, 1, "closed once");
+    }
+}

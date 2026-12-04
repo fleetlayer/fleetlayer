@@ -2306,3 +2306,19 @@ start (`crates/fleetlayer-control/src/room.rs`, the shared rules in `crates/flee
 `swap_used_gb` capacity watch on the alerts channel with a `note:` saying what to do. Where it lives:
 `docs/guides/day-to-day.md` ("Keep a machine out of swap"), `docs/plugins/capacity.md` (Watches), the fleetlayer skill.
 Written: `docs/guides/day-to-day.md`.
+- **Letting another organisation's agents talk to yours without giving them your fleet.** The obvious wiring (one
+  agent each side, messages relayed) makes the receiving agent a channel into everything it can reach: its node's
+  browser, its secrets, the sessions it can message or start. Solved (sc-8088, part B): both admins pair the two agents
+  on their own plane (neither takes the other's word), every message across arrives framed as outside data, the
+  sender learns only "delivered" or "not delivered", and an agent open to a collaborator fleet can't start sessions,
+  publish events or write to local sessions except through a local pair whose messages also arrive framed. The first
+  version contained the agent by its exact name, which any other caller on its node (`-`, a session ID, a renamed tab)
+  stepped around, and covered 3 of about 40 link methods: containment works only by node (the trust boundary), with
+  a default-deny list of link methods for the whole node. Pairing an agent on a shared node, on one with shared tools,
+  commands, delivered secrets or the plane signer, or one the policy lets reach other things is refused without a
+  reason given: the front desk belongs on its own Unix user with its own node and a role that denies everything but
+  messages. A peer's error text must never reach the local agent: map every answer to fixed words. Footguns: a tab name may contain `@`, so a
+  peer named like a node would make `x@node@peer` ambiguous (peer names now can't take a node's name, and a node
+  added later wins); a reply address must name the peer, or the agent's reply lands on a local session of the same
+  name. Where it lives: `docs/connected-fleets.md` (Messages across); to write: the front-desk guide (a separate
+  user, its node, its pairs, what it may do) in the connected fleets guide (sc-9149).

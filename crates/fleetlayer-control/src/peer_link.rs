@@ -207,6 +207,9 @@ pub(crate) async fn card_expires(db: &Db, plane_id: &str) -> Option<i64> {
 
 // ---------------------------------------------------------------- the registry
 
+/// A peer's requests answered at once on one link.
+const SERVING: usize = 8;
+
 enum Out {
     Request { method: String, params: Value, reply: oneshot::Sender<Result<Value, String>> },
     Notify { method: String, params: Value },
@@ -767,12 +770,12 @@ async fn handshake_accept(
 
 // ---------------------------------------------------------------- the running link
 
-/// What a peer's request asks, answered here. Part A takes only `ping`; `peer/send` (stage 3's messages) is refused
-/// until messages across are switched on.
-async fn serve(_app: &App, _peer: &Peer, method: &str, _params: Value) -> Result<Value, String> {
+/// What a peer's request asks, answered here: `ping`, and `peer/send` (a message to one of this plane's agents,
+/// decided by this side alone, `peer_msgs::receive`).
+async fn serve(app: &App, peer: &Peer, method: &str, params: Value) -> Result<Value, String> {
     match method {
         "ping" => Ok(json!({})),
-        "peer/send" => Err("messages across connected fleets aren't switched on here yet".into()),
+        "peer/send" => crate::peer_msgs::receive(app, peer, params).await,
         _ => Err(format!("{method} isn't taken on a link")),
     }
 }
@@ -813,8 +816,14 @@ async fn run(
     let mut ping = tokio::time::interval(PING);
     let mut check = tokio::time::interval(Duration::from_secs(2));
     let mut sent_card: Option<i64> = None;
+    // A peer's requests are answered in tasks of their own (a delivery can take seconds), at most SERVING at once.
+    let (answers_tx, mut answers) = mpsc::channel::<Value>(SERVING);
+    let serving = std::sync::Arc::new(tokio::sync::Semaphore::new(SERVING));
     let end: End = loop {
         tokio::select! {
+            Some(reply) = answers.recv() => {
+                if let Err(e) = send(&mut wire, &mut sealer, reply).await { break End::Other(e) }
+            }
             out = rx.recv() => {
                 let r = match out {
                     Some(Out::Request { method, params, reply }) => {
@@ -861,11 +870,22 @@ async fn run(
                             if let Err(e) = ok { break End::Other(format!("a card that doesn't check out: {e}")) }
                         }
                         ("ping" | "peer/send", Some(n)) => {
-                            let reply = match serve(&app, &peer, method, v["params"].clone()).await {
+                            let answer = move |r: Result<Value, String>| match r {
                                 Ok(v) => json!({"jsonrpc": "2.0", "id": n, "result": v}),
                                 Err(m) => json!({"jsonrpc": "2.0", "id": n, "error": {"code": -32001, "message": m}}),
                             };
-                            if let Err(e) = send(&mut wire, &mut sealer, reply).await { break End::Other(e) }
+                            let Ok(permit) = serving.clone().try_acquire_owned() else {
+                                let busy = answer(Err("busy: try again shortly".into()));
+                                if let Err(e) = send(&mut wire, &mut sealer, busy).await { break End::Other(e) }
+                                continue;
+                            };
+                            let (app, peer, tx, method, params) =
+                                (app.clone(), peer.clone(), answers_tx.clone(), method.to_string(), v["params"].clone());
+                            tokio::spawn(async move {
+                                let reply = answer(serve(&app, &peer, &method, params).await);
+                                let _ = tx.send(reply).await;
+                                drop(permit);
+                            });
                         }
                         _ => break End::Other(format!("{method} isn't taken on a link")),
                     }

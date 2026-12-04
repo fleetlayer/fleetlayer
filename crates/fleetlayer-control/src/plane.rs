@@ -32,6 +32,11 @@ fn signer() -> Option<&'static (String, String, String)> {
     SIGNER.get().and_then(|s| s.as_ref())
 }
 
+/// The node the plane signer runs on (`plane_signer` in control.yaml), when there is one.
+pub fn signer_node() -> Option<String> {
+    signer().map(|(node, _, _)| node.clone())
+}
+
 /// Ask the signer for a card, check it and keep it: only a card for the plane ID `control.yaml` names, whose history
 /// extends the one last accepted (kept in the database, so a restart doesn't forget it).
 pub async fn refresh(app: &App) -> Result<(), String> {

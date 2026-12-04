@@ -619,6 +619,8 @@ impl Handler for FromNode {
                  team:, role:, group:, service: or owned-by: are the access policy's)"
             )));
         }
+        // A node hosting an agent that talks to other fleets is served only messages and its own events (sc-8088).
+        crate::peer_msgs::check_link_method(&app.db, tenant, &self.node, method).await?;
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::HELLO => {
@@ -698,6 +700,7 @@ impl Handler for FromNode {
                 let (who, source) = publisher(&self.node, p.get("caller").and_then(Value::as_str))?;
                 let e: Event = params(p)?;
                 crate::route::outside_publish_allowed(&e.channel)?;
+                crate::peer_msgs::refuse_contained(&app.db, tenant, &who, "publish events").await?;
                 crate::authz::check(app, tenant, &who, "publish", &format!("channel:{}", e.channel)).await?;
                 let out = crate::route::publish(app, tenant, e, &source).await?;
                 answer(&out)
@@ -1296,6 +1299,7 @@ impl Handler for FromNode {
                             }
                         }
                     }
+                    crate::peer_msgs::store_commands(&self.app.db, tenant, node, &t.commands).await;
                     self.app.links.commands.lock().await.insert(key.clone(), t.commands);
                     self.app.links.harnesses.lock().await.insert(key, t.harnesses);
                     Ok(())

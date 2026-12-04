@@ -30,6 +30,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Agents message each other across connected fleets** (sc-8088): `fleetlayer msg send --to <tab>@<node>@<peer>`.
+  Nothing crosses until both admins pair the two agents on their own plane (`fleetlayer-control peer pair add`, with
+  `--send start|reply|none`); a message always arrives as outside data, named with the peer; the sender learns only
+  whether it was delivered; each side audits it under one federation ID with an HMAC of the text, never the text; caps
+  per peer and per pair. An agent can be opened to a collaborator fleet's agents (`peer open`, the front desk). The
+  node of a paired or opened agent is held in as a whole: its sessions may only send messages and read their own
+  events and instructions, and write to local sessions only through a local pair. Pairing an agent on a node that runs
+  other sessions needs `--allow-shared-node --why`; one the policy lets reach tools, commands or other sessions, or on
+  a node that shares tools, receives secrets or holds the plane signer, needs `--allow-privileged --why`, checked again
+  before every message. A peer can no longer take a node's name. [Connected fleets](connected-fleets.md#messages-across).
 - **The browser's file upload reports what it attached** even when the page clears its file input after reading it
   (GitHub's logo upload does): it said "Attached 0 file(s)" though the files had gone in.
 - **A node can say when it's full** (sc-9199). `capacity:` in node.yaml takes `max_sessions`, `max_swap` (`8G`) and
