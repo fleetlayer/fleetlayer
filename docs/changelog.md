@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A page's chat works for a session whose tab name has spaces.** The pages service cut
+  `<meta name="fleetlayer-session" content="fleetlayer architecture@agents">` at the first space, so an HTML mock-up
+  from such a session showed "isn't <tab>@<node>" and had no chat; the address now ends at the first space after its
+  last `@` (a session ID can still follow it).
 - **`fleetlayer lease acquire --wait` keeps waiting through a control-plane restart.** When the control plane came back
   before the leases authority's node had linked again, the wait gave up with "node … is offline" after printing its
   in-line line; it now asks again, as it does for the other restart errors. The leases skill's script example checks

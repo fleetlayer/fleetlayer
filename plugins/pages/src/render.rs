@@ -897,13 +897,21 @@ pub fn html(src: &str, space: &Path, page: &Path) -> Rendered {
         }
     }
     let mut front = meta_named(src, "fleetlayer-session")
-        .map(|v| {
-            let mut w = v.split_whitespace();
-            Front { session: w.next().map(str::to_string), chat_off: false }
-        })
+        .map(|v| Front { session: meta_session(&v), chat_off: false })
         .unwrap_or_default();
     front.chat_off = meta_named(src, "fleetlayer-chat").is_some_and(|v| matches!(v.trim(), "off" | "false" | "no"));
     Rendered { kind: Kind::Html, title, summary: meta_description(src), body: String::new(), problems, front }
+}
+
+/// The address in `<meta name="fleetlayer-session">`: `<tab>@<node>`, maybe followed by a session ID. A tab's name
+/// can hold spaces (`fleetlayer architecture@agents`), so the address ends at the first space after its last `@`.
+fn meta_session(v: &str) -> Option<String> {
+    let v = v.trim();
+    let end = match v.rfind('@') {
+        Some(at) => v[at..].find(char::is_whitespace).map_or(v.len(), |i| at + i),
+        None => v.find(char::is_whitespace).unwrap_or(v.len()),
+    };
+    Some(v[..end].to_string()).filter(|s| !s.is_empty())
 }
 
 /// The files inside the page's folder that `src` refers to (Markdown links and images; `src=`, `href=` and `url()` in
@@ -1279,6 +1287,15 @@ mod tests {
             Path::new("p"),
         );
         assert_eq!(h.front.session.as_deref(), Some("mock@laptop"));
+        // A tab's name can hold spaces.
+        for (content, want) in [
+            ("fleetlayer architecture@agents", "fleetlayer architecture@agents"),
+            ("ds seo / aeo@agents-box-2 abc-1", "ds seo / aeo@agents-box-2"),
+        ] {
+            let src = format!("<title>M</title><meta name=\"fleetlayer-session\" content=\"{content}\">");
+            let h = html(&src, Path::new("/x"), Path::new("p"));
+            assert_eq!(h.front.session.as_deref(), Some(want));
+        }
     }
 
     #[test]
