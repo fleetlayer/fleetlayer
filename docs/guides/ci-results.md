@@ -70,13 +70,24 @@ route on your reverse proxy that sends only `/hooks/` there (and `/healthz`, if 
 Nothing else of the control plane should be public.
 
 **3. Add the webhook in GitHub.** In the repository (or the organisation) settings, under Webhooks: the public URL
-with the path from step 1, content type `application/json`, the signing secret as the webhook's **Secret**, and the
-event **Workflow runs**. An agent with admin rights on the repository can add it with `gh api` instead:
+with the path from step 1, content type `application/json`, the signing secret as the webhook's **Secret**, and these
+events: **Workflow runs** (CI results), **Pull requests**, **Pull request reviews**, **Pull request review
+comments**, **Issue comments** (reviews, comments, merges and closes), **Check suites** (CI that another app reports,
+such as CircleCI's GitHub checks) and **Releases**. One webhook on the organisation covers every repository in it,
+today's and tomorrow's; a repository's own webhook covers only that one. An agent with admin rights can add it with
+`gh api` instead (an organisation's needs the `admin:org_hook` scope: `gh auth refresh -s admin:org_hook`):
 
 ```sh
-gh api repos/your-org/your-repo/hooks -f name=web -F active=true -f 'events[]=workflow_run' \
+gh api orgs/your-org/hooks -f name=web -F active=true \
+  -f 'events[]=workflow_run' -f 'events[]=pull_request' -f 'events[]=pull_request_review' \
+  -f 'events[]=pull_request_review_comment' -f 'events[]=issue_comment' -f 'events[]=check_suite' \
+  -f 'events[]=release' \
   -f config[url]="$HOOK_URL" -f config[content_type]=json -f config[secret]="$(cat github-secret)"
 ```
+
+For one repository, the same call to `repos/your-org/your-repo/hooks`. Every agent's pushes have to land in a
+repository with a webhook, or their results never arrive: list the organisations and personal repositories your
+agents push to, and give each one.
 
 **4. Agents subscribe after they push.** Put this in their shared instructions (`AGENTS.md`):
 
@@ -90,9 +101,9 @@ usual time, and longer for a pipeline that runs past 45 minutes), the agent is t
 
 ```
 No ci result for your-org/your-repo@1a2b3c4 within 20 minutes (CI still pending as far as Fleetlayer heard). A result
-can be lost (GitHub doesn't retry a delivery that failed), so check it yourself: gh api
-"repos/your-org/your-repo/actions/runs?head_sha=1a2b3c4…". This subscription has ended; subscribe again (fleetlayer
-subscribe ci --commit 1a2b3c4) to keep waiting.
+can be lost (GitHub doesn't retry a delivery that failed), so check it yourself, once: gh api
+"repos/your-org/your-repo/actions/runs?head_sha=1a2b3c4…" (or the CI service's own page). This subscription has
+ended; subscribe again (fleetlayer subscribe ci --commit 1a2b3c4) to keep waiting.
 
 GitHub's own record, checked just now: CI: success, Site: success, macOS: in progress.
 ```
@@ -139,11 +150,26 @@ anything delivered. Only completed runs are delivered;
 jobs, so the message names the workflow, not which job failed: the agent opens the run (`gh run view <id>
 --log-failed`, one API call) to see why.
 
-An agent on its own branch can still subscribe to the branch, and that subscription stays until it's removed:
+An agent working on a branch with a pull request subscribes to the branch, and that subscription stays until it's
+removed. It hears the branch's CI and the pull request's reviews, review comments, comments, merge and close:
 
 ```sh
-fleetlayer subscribe ci --subject your-org/your-repo@your-branch
+fleetlayer subscribe ci --branch                   # the branch checked out here; --branch <name> for another
+fleetlayer subscribe ci --pr 123                   # only the pull request: ends by itself when it's merged or closed
 ```
+
+Each arrives as one line, with the reviewer's or commenter's words (the start of them) in the details:
+
+```
+Review changes_requested by alice on your-org/your-repo#123 (fix-login) "Fix the login form" https://github.com/…
+Comment by bob on your-org/your-repo#123 (fix-login) "Fix the login form" https://github.com/…
+PR #123 merged on your-org/your-repo@fix-login "Fix the login form" by alice https://github.com/…
+```
+
+GitHub's event for a comment on a pull request doesn't name its branch; the control plane remembers each pull
+request's branch from its own events, so a comment reaches the branch's subscribers once it has seen the pull
+request opened, pushed to or reviewed since the webhook was added. `--pr` never depends on that. A release arrives
+as `Release v1.2.0 published on your-org/your-repo …`, to the repository's subscribers (`--subject your-org/your-repo`).
 
 Subscriptions are kept by `<tab>@<node>`, so they survive restarts.
 
@@ -158,10 +184,25 @@ Then nobody polls, and the API allowance is left for real work. `fleetlayer subs
 what; `fleetlayer unsubscribe ci --subject …` ends a branch subscription when the branch is merged. More on channels
 and subscriptions is in [Watch, steer and message your agents](day-to-day.md).
 
-**6. Watch the pipe.** Two checks catch it breaking: an uptime check of the public `/healthz` (the listener is up and
+**6. Watch the pipe.** The control plane notices pushes nobody heard about: when commit subscriptions to two
+different commits of a repository in a row end with not one run delivered for either, its health (`/healthz`; `/healthz?strict`
+fails, so the uptime check that alerts on it fires) shows a problem naming the repository, until the repository's next delivery clears it.
+That's the webhook missing (a repository nobody added it to), switched off or failing, caught by the agents' own
+pushes, with no request to GitHub. A repository whose pushes start no workflow at all (only paths a workflow skips)
+can show it too. Two more checks catch the rest: an uptime check of the public `/healthz` (the listener is up and
 reachable), and a scheduled job that reads the webhook's last delivery (`gh api repos/<repo>/hooks/<id>`, the
 `last_response.code` field) and fails when it isn't 200 (GitHub reached it, and it took the delivery). A hook that has
 never delivered has no code yet; treat that as fine only until the first push.
+
+## CircleCI
+
+CircleCI's own webhooks (`workflow-completed`, `job-completed`) are read the same way: put the CircleCI endpoint on
+the same channel as GitHub's (`fleetlayer-control endpoint add --label circleci --channel ci --secret-file …`), and
+the agent that pushed hears each workflow's result, success or failure, through the same `fleetlayer subscribe ci
+--commit`. CircleCI says nothing when a workflow starts, so the subscription can't know how many are coming: after a
+workflow's result it waits 15 minutes for the pipeline's others, then ends quietly. A job is passed on only when it
+fails. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with the events **Workflow
+completed** and **Job completed**.
 
 ## The notification email, through a triage agent
 
@@ -199,14 +240,19 @@ A triage agent reads strangers' email, so give it its own Unix user and limit wh
 | Speed | up to the interval | seconds | a minute or two |
 | Cost | API requests from every watcher | none | the triage agent's tokens |
 | Works for repos you don't admin | yes | no | yes |
+| Reviews, comments, merges | more polling | yes | if the emails come |
 
 Most fleets end up with webhooks for their own repositories and polling (at 60 seconds) as the fallback where they
 can't add one.
 
 ## When it doesn't work
 
-- **"API rate limit exceeded" in every session:** too many watchers. `gh api rate_limit` says when it resets; then
-  move agents to `--interval 60` or to the webhook.
+- **"API rate limit exceeded" in every session:** too many watchers, or a worker reading GitHub heavily as you.
+  [When GitHub says 5000/5000](github-rate-limit.md) walks through it.
+- **"names a commit by a short sha":** a subscription to `<owner/repo>@1a2b3c4` would never match, so it's refused.
+  Use `--commit`, which reads the full sha.
+- **A health problem says nothing was delivered for a repository:** its webhook is missing or failing. Add one (step
+  3), or check its Recent Deliveries.
 - **The webhook fires but no session hears it:** check the subject. `fleetlayer subscriptions` shows what each session
   subscribed to; it must be exactly `<owner/repo>@<branch>`, or `<owner/repo>@<full 40-character sha>` (a short sha
   matches nothing: use `--commit`). Events nobody subscribed to go to the fallback, if there is one.

@@ -57,6 +57,19 @@ Most releases need only the installer or a node's own update. These need more, o
   Mac's). Every web service serves Fleetlayer's three faces at `/_/fonts/`, from one place
   (`fleetlayer_web`'s `style_errors` layer), and a page that names a system font fails its service's tests.
   Notification emails name Inter first.
+
+- **Pull requests and CircleCI reach the agent too, and a silent webhook shows** (sc-9261): GitHub's pull request,
+  review, review comment, comment and release events read as one line each (`Review changes_requested by alice on
+  o/r#12 (fix-login) …`), and reach `<owner/repo>#<number>` as well as the branch; a comment on a pull request finds
+  its branch from the pull request's earlier events. `fleetlayer subscribe ci --branch` (the branch checked out) and
+  `--pr <number>` (ends when the pull request closes) subscribe to them. CircleCI's workflow results reach the
+  commit's subscribers (`--commit`) on the same channel, successes included by default (jobs still only when they
+  fail), and so does another app's check suite. A subscription to a short sha, which never matched anything, is
+  refused. The control plane's health shows a problem when two commits of a repository in a row ended their
+  subscriptions with nothing delivered: its webhook is missing or failing. New guide: [When GitHub says
+  5000/5000](guides/github-rate-limit.md). Needs a control plane from this release; the webhook needs the new events
+  added (CI results to the right agent, step 3).
+
 - **Machines for agents, rented on demand** (sc-9206): the new machines plugin (`fleetlayer-machines`) rents servers
   from your own Hetzner Cloud account and makes each a node of the fleet, owned by a profile's team and shared with
   the agent that asked. `fleetlayer machines profiles|create|list|show|pause|resume|extend|destroy`, and the same as

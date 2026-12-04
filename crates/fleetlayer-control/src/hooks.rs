@@ -342,16 +342,18 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         return;
     }
     let Some(run) = commit_run(&event) else {
-        if let Err(e) = crate::route::publish(&app, &tenant, event, &source).await {
-            tracing::warn!("publishing a webhook event: {e}");
-        }
-        return;
+        return publish_other(&app, &tenant, event, &source).await;
     };
     let channel = endpoint.channel.as_str();
     let commit = format!("{}@{}", run.repo, run.sha);
+    let circleci = event.kind.starts_with("circleci.");
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     if let Err(e) = db::prune_commits(&app.db).await {
         tracing::warn!("forgetting old workflow runs: {e}");
+    }
+    // The repository's deliveries reach us: whatever "no delivery" problem it had is over.
+    if let Err(e) = db::clear_delivery_misses(&app.db, &tenant, channel, &run.repo).await {
+        tracing::warn!("clearing {}'s missed deliveries: {e}", run.repo);
     }
     if run.status != "completed" {
         if let Err(e) = db::record_run(&app.db, &tenant, channel, &run, None).await {
@@ -379,7 +381,16 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     let ended = async {
         db::record_run(&app.db, &tenant, channel, &run, Some(id)).await?;
         let (pending, _) = db::commit_state(&app.db, &tenant, channel, &run.repo, &run.sha).await?;
-        if pending.is_empty() { db::drop_subject(&app.db, &tenant, channel, &commit).await } else { Ok(vec![]) }
+        if circleci && pending.is_empty() {
+            // Another workflow of the pipeline may still come: wait a little, then end quietly.
+            let at = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000;
+            db::set_commit_deadlines(&app.db, &tenant, channel, &commit, at).await?;
+            Ok(vec![])
+        } else if pending.is_empty() {
+            db::drop_subject(&app.db, &tenant, channel, &commit).await
+        } else {
+            Ok(vec![])
+        }
     };
     match ended.await {
         Ok(targets) if !targets.is_empty() => {
@@ -390,13 +401,82 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     }
 }
 
-/// A workflow run event's commit and run, from the event's body (see `workflow_run_body`).
+/// Publish an event that isn't a run of a commit: to its subject's subscribers and to those of its pull request,
+/// issue or commit (see [`also_subjects`]). A comment on a pull request reaches its branch's subscribers too, when the
+/// branch is known from the pull request's own events; a pull request that closes ends the subscriptions to it.
+async fn publish_other(app: &App, tenant: &str, mut event: Event, source: &str) {
+    let repo = event.body.get("repository").and_then(Value::as_str).map(str::to_string);
+    let number = event.body.get("number").and_then(Value::as_i64);
+    let branch = event.body.get("branch").and_then(Value::as_str).map(str::to_string);
+    if let (true, Some(repo), Some(n)) = (event.kind.starts_with("github.pull_request"), &repo, number)
+        && let Some(b) = &branch
+        && let Err(e) = db::record_pr_branch(&app.db, tenant, repo, n, b).await
+    {
+        tracing::warn!("recording {repo}#{n}'s branch: {e}");
+    }
+    if event.kind == "github.issue_comment"
+        && event.body.get("pr").and_then(Value::as_bool) == Some(true)
+        && let (Some(repo), Some(n)) = (&repo, number)
+    {
+        match db::pr_branch(&app.db, tenant, repo, n).await {
+            Ok(Some(b)) => {
+                let before = people_summary("issue_comment", &event.body, event.subject.as_deref());
+                event.subject = Some(format!("{repo}@{b}"));
+                if let Some(o) = event.body.as_object_mut() {
+                    o.insert("branch".into(), json!(b));
+                }
+                // The summary names the branch too, unless the endpoint's template wrote its own.
+                if before.as_deref() == Some(event.summary.as_str())
+                    && let Some(now) = people_summary("issue_comment", &event.body, event.subject.as_deref())
+                {
+                    event.summary = now;
+                }
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!("reading {repo}#{n}'s branch: {e}"),
+        }
+    }
+    let closed =
+        event.kind == "github.pull_request" && event.body.get("action").and_then(Value::as_str) == Some("closed");
+    let channel = event.channel.clone();
+    let also = also_subjects(&event);
+    let published = if also.is_empty() {
+        crate::route::publish(app, tenant, event, source).await.map(|_| ())
+    } else {
+        crate::route::publish_matching(app, tenant, event, source, &also).await.map(|_| ())
+    };
+    if let Err(e) = published {
+        tracing::warn!("publishing a webhook event: {e}");
+    }
+    if closed && let (Some(repo), Some(n)) = (&repo, number) {
+        let subject = format!("{repo}#{n}");
+        match db::drop_subject(&app.db, tenant, &channel, &subject).await {
+            Ok(t) if !t.is_empty() => tracing::info!(%subject, ?t, "the pull request closed; its subscriptions ended"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("ending the subscriptions to {subject}: {e}"),
+        }
+    }
+}
+
+/// A workflow run event's commit and run, from the event's body (see `workflow_run_body`), or a CircleCI workflow's
+/// result (CircleCI sends only completions, so its workflows are never pending).
 fn commit_run(e: &Event) -> Option<CommitRun> {
+    let b = &e.body;
+    let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
+    if e.kind == "circleci.workflow-completed" {
+        let sha = s("sha").filter(|h| commit_subject(&format!("x@{h}")).is_some())?;
+        return Some(CommitRun {
+            repo: s("project")?,
+            sha,
+            run_id: circleci_run_id(&s("workflowId")?)?,
+            workflow: s("workflow").unwrap_or_else(|| "workflow".into()),
+            attempt: 1,
+            status: "completed".into(),
+        });
+    }
     if e.kind != "github.workflow_run" {
         return None;
     }
-    let b = &e.body;
-    let s = |k: &str| b.get(k).and_then(Value::as_str).map(str::to_string);
     Some(CommitRun {
         repo: s("repository")?,
         sha: s("sha")?,
@@ -405,6 +485,44 @@ fn commit_run(e: &Event) -> Option<CommitRun> {
         attempt: b.get("attempt").and_then(Value::as_i64).unwrap_or(1),
         status: s("action")?,
     })
+}
+
+/// A CircleCI workflow's UUID as a run ID: its first 60 bits, negative so it never meets a GitHub run's ID.
+fn circleci_run_id(uuid: &str) -> Option<i64> {
+    let hex: String = uuid.chars().filter(char::is_ascii_hexdigit).take(15).collect();
+    (hex.len() == 15).then(|| i64::from_str_radix(&hex, 16).ok().map(|n| -n - 1)).flatten()
+}
+
+/// How long a commit's subscriptions still wait after a CircleCI workflow's result: the pipeline's other workflows
+/// usually finish within it. CircleCI says nothing when a workflow starts, so nothing is known to be pending.
+pub const CIRCLECI_SETTLE_SECS: i64 = 15 * 60;
+
+/// A subject naming a commit by a short sha (`owner/repo@1a2b3c4`), which no event ever matches.
+fn short_sha_subject(subject: &str) -> bool {
+    subject.rsplit_once('@').is_some_and(|(repo, sha)| {
+        !repo.is_empty() && (7..40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+/// The other subjects an event reaches besides its own: a pull request's or issue's `<owner/repo>#<number>`, and a
+/// commit's `<owner/repo>@<sha>` for a check suite another app (CircleCI, Buildkite) reports, whose results a commit
+/// subscription waits for too. GitHub Actions' own suites aren't: their workflow runs already are.
+fn also_subjects(e: &Event) -> Vec<String> {
+    let b = &e.body;
+    let s = |k: &str| b.get(k).and_then(Value::as_str);
+    let mut out = vec![];
+    let Some(repo) = s("repository") else { return out };
+    if let Some(n) = b.get("number").and_then(Value::as_i64) {
+        out.push(format!("{repo}#{n}"));
+    }
+    if e.kind == "github.check_suite"
+        && s("action") == Some("completed")
+        && s("app").is_some_and(|a| a != "github-actions")
+        && let Some(sha) = s("sha")
+    {
+        out.push(format!("{repo}@{sha}"));
+    }
+    out
 }
 
 /// `<owner/repo>@<sha>` when `subject` names a full commit (40 lowercase hex digits).
@@ -427,6 +545,13 @@ pub const RERUN_GRACE_SECS: u64 = 5 * 60;
 /// re-run for [`RERUN_GRACE_SECS`]. The answer says what it found: `{commit: {subject, pending: [workflow],
 /// delivered: [{summary, ok}], ended: false, waitSecs, rerunGrace}}`.
 pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option<u64>) -> Result<Value, RpcError> {
+    if let Some(subject) = s.subject.as_deref().filter(|x| short_sha_subject(x)) {
+        return Err(RpcError::invalid_params(format!(
+            "{subject} names a commit by a short sha, which no event matches: subscribe with the full sha \
+             (fleetlayer subscribe {} --commit <rev>, in the repository's checkout)",
+            s.channel
+        )));
+    }
     let Some((repo, sha)) = s.subject.as_deref().and_then(commit_subject) else {
         db::subscribe(&app.db, tenant, s).await.map_err(RpcError::internal)?;
         return Ok(json!({}));
@@ -473,6 +598,10 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
     for (tenant, channel, subject, target, within) in db::take_expired_subscriptions(&app.db, now).await? {
         let Some((repo, sha)) = commit_subject(&subject) else { continue };
         let (pending, done) = db::commit_state(&app.db, &tenant, &channel, repo, sha).await?;
+        if pending.is_empty() && done.is_empty() {
+            // Not one run of the commit was heard while a session waited for it.
+            db::note_delivery_miss(&app.db, &tenant, &channel, repo, sha).await?;
+        }
         if (pending.is_empty() && !done.is_empty()) || target.starts_with("plugin:") {
             continue;
         }
@@ -509,8 +638,9 @@ fn deadline_text(channel: &str, repo: &str, sha: &str, pending: &[String], withi
     };
     format!(
         "No {channel} result for {repo}@{short} within {mins} minutes ({what}). A result can be lost (GitHub doesn't \
-         retry a delivery that failed), so check it yourself: gh api \"repos/{repo}/actions/runs?head_sha={sha}\". This \
-         subscription has ended; subscribe again (fleetlayer subscribe {channel} --commit {short}) to keep waiting."
+         retry a delivery that failed), so check it yourself, once: gh api \"repos/{repo}/actions/runs?head_sha={sha}\" \
+         (or the CI service's own page). This subscription has ended; subscribe again (fleetlayer subscribe {channel} \
+         --commit {short}) to keep waiting."
     )
 }
 
@@ -526,6 +656,7 @@ pub fn to_event(channel: &str, headers: &HeaderMap, query: &HashMap<String, Stri
             "ping" => Value::Null,
             _ => github_body(kind, j),
         };
+        let summary = people_summary(kind, &body_value, subject.as_deref()).unwrap_or(summary);
         return Event {
             channel: channel.into(),
             kind: format!("github.{kind}"),
@@ -667,14 +798,29 @@ fn github_body(kind: &str, j: &Value) -> Value {
                 .or_else(|| first(&["/sha"]).filter(|_| kind == "status")),
         ),
         ("conclusion", first(&["/check_suite/conclusion", "/check_run/conclusion"])),
+        // The app that reports a check (circleci-checks, github-actions)
+        ("app", first(&["/check_suite/app/slug", "/check_run/app/slug"])),
+        // Who did it: the reviewer, the commenter, else whoever acted
+        ("author", first(&["/review/user/login", "/comment/user/login", "/sender/login"])),
+        ("review", first(&["/review/state"]).filter(|_| kind == "pull_request_review")),
+        ("path", first(&["/comment/path"]).filter(|_| kind == "pull_request_review_comment")),
+        ("tag", first(&["/release/tag_name"])),
         // A commit status (CircleCI and others report each job as one): its job and state
         ("context", first(&["/context"]).filter(|_| kind == "status")),
         ("state", first(&["/state"]).filter(|_| kind == "status")),
         (
             "url",
-            first(&["/check_run/html_url", "/pull_request/html_url", "/issue/html_url", "/compare"])
-                .or_else(|| first(&["/target_url"]).filter(|_| kind == "status"))
-                .filter(|u| u.starts_with("https://") || u.starts_with("http://")),
+            first(&[
+                "/review/html_url",
+                "/comment/html_url",
+                "/release/html_url",
+                "/check_run/html_url",
+                "/pull_request/html_url",
+                "/issue/html_url",
+                "/compare",
+            ])
+            .or_else(|| first(&["/target_url"]).filter(|_| kind == "status"))
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://")),
         ),
     ];
     for (k, v) in fields {
@@ -683,8 +829,24 @@ fn github_body(kind: &str, j: &Value) -> Value {
         }
     }
     // A pull request's number and whether it merged, so a subscriber knows which PR changed and how it ended
-    if let Some(n) = j.pointer("/pull_request/number").and_then(Value::as_i64) {
+    if let Some(n) = j.pointer("/pull_request/number").or_else(|| j.pointer("/issue/number")).and_then(Value::as_i64) {
         out.insert("number".into(), json!(n));
+        // Whether it's a pull request (an issue comment can be on either)
+        let pr = j.get("pull_request").is_some() || j.pointer("/issue/pull_request").is_some();
+        out.insert("pr".into(), json!(pr));
+    }
+    if let Some(t) = first(&["/pull_request/title", "/issue/title", "/release/name"]) {
+        out.insert("title".into(), json!(first_line(t)));
+    }
+    if let Some(l) =
+        j.pointer("/comment/line").and_then(Value::as_i64).filter(|_| kind == "pull_request_review_comment")
+    {
+        out.insert("line".into(), json!(l));
+    }
+    // What a reviewer or commenter wrote, the start of it: outside data, as the whole event is
+    if let Some(t) = first(&["/review/body", "/comment/body"]).map(str::trim).filter(|t| !t.is_empty()) {
+        let short: String = t.chars().take(500).collect();
+        out.insert("text".into(), json!(if short.len() < t.len() { format!("{short}…") } else { short }));
     }
     if let Some(m) = j.pointer("/pull_request/merged").and_then(Value::as_bool) {
         out.insert("merged".into(), json!(m));
@@ -795,6 +957,29 @@ pub async fn endpoint_config(
     Ok(json!({"endpoint": e}))
 }
 
+/// How many different commits in a row, with no delivery from their repository in between, make a problem.
+pub const DELIVERY_MISSES_PROBLEM: i64 = 2;
+
+/// Repositories whose pushes went unheard: at least [`DELIVERY_MISSES_PROBLEM`] commit subscriptions in a row, to
+/// different commits, ended with not one run of their commit delivered, the last within three days. Its webhook is
+/// likely missing, switched off or failing, and agents wait on results that never come.
+pub async fn delivery_problems(db: &crate::db::Db) -> Vec<String> {
+    let since = db::now_ms() - 3 * 24 * 3600 * 1000;
+    let Ok(gaps) = db::delivery_gaps(db, since).await else { return vec![] };
+    gaps.into_iter()
+        .filter(|g| g.2 >= DELIVERY_MISSES_PROBLEM)
+        .map(|(channel, repo, misses, sha, at)| {
+            let ago = ((db::now_ms() - at) / 60_000).max(0);
+            format!(
+                "{channel}: nothing delivered for {repo} while agents waited on {misses} commits in a row (the last \
+                 {repo}@{}, {ago} minutes ago): its webhook may be missing, switched off or failing (GitHub's Recent \
+                 Deliveries for the hook says which). Clears with its next delivery",
+                &sha[..sha.len().min(7)]
+            )
+        })
+        .collect()
+}
+
 /// Endpoints whose parser needs looking at, for `/healthz`: one that failed within the last hour (the generic reader
 /// stood in), and one that got deliveries all day and dropped every one (a parser that prints nothing silences its
 /// alerts).
@@ -830,6 +1015,60 @@ pub async fn parser_problems(db: &crate::db::Db) -> Vec<String> {
 fn first_line(m: &str) -> String {
     let line = m.lines().next().unwrap_or_default().trim();
     if line.chars().count() > 100 { format!("{}…", line.chars().take(99).collect::<String>()) } else { line.into() }
+}
+
+/// A one-line summary of what people did on GitHub (a pull request opened, merged or closed, a review, a comment, a
+/// release), from the event's body (see [`github_body`]): `Review changes_requested by alice on o/r#12 (fix-login)
+/// "Fix the login form" <url>`. None for other events.
+fn people_summary(kind: &str, b: &Value, subject: Option<&str>) -> Option<String> {
+    let s = |k: &str| b.get(k).and_then(Value::as_str);
+    let repo = s("repository")?;
+    let action = s("action").unwrap_or("updated");
+    let by = s("author").map(|a| format!(" by {a}")).unwrap_or_default();
+    let item = match b.get("number").and_then(Value::as_i64) {
+        Some(n) => format!("{repo}#{n}"),
+        None => repo.to_string(),
+    };
+    let branch = s("branch").map(|br| format!(" ({br})")).unwrap_or_default();
+    let title = s("title").map(|t| format!(" \"{t}\"")).unwrap_or_default();
+    let url = s("url").map(|u| format!(" {u}")).unwrap_or_default();
+    let line = match kind {
+        "pull_request" => {
+            let what = match (action, b.get("merged").and_then(Value::as_bool)) {
+                ("closed", Some(true)) => "merged",
+                (a, _) => a,
+            };
+            let number = b.get("number").and_then(Value::as_i64).map(|n| format!(" #{n}")).unwrap_or_default();
+            let on = subject.unwrap_or(repo);
+            format!("PR{number} {what} on {on}{title}{by}{url}")
+        }
+        "pull_request_review" => {
+            let what = match action {
+                "submitted" => s("review").unwrap_or("submitted").to_string(),
+                a => a.to_string(),
+            };
+            format!("Review {what}{by} on {item}{branch}{title}{url}")
+        }
+        "pull_request_review_comment" => {
+            let at = match (s("path"), b.get("line").and_then(Value::as_i64)) {
+                (Some(p), Some(l)) => format!(" at {p}:{l}"),
+                (Some(p), None) => format!(" at {p}"),
+                _ => String::new(),
+            };
+            let what = if action == "created" { String::new() } else { format!(" {action}") };
+            format!("Review comment{what}{by} on {item}{branch}{at}{url}")
+        }
+        "issue_comment" => {
+            let what = if action == "created" { String::new() } else { format!(" {action}") };
+            format!("Comment{what}{by} on {item}{branch}{title}{url}")
+        }
+        "release" => {
+            let tag = s("tag").map(|t| format!(" {t}")).unwrap_or_default();
+            format!("Release{tag} {action} on {repo}{url}")
+        }
+        _ => return None,
+    };
+    Some(line)
 }
 
 /// GitHub: the subject is `<owner/repo>@<branch>` where the event has a branch, and a one-line summary.
@@ -878,7 +1117,7 @@ fn github(kind: &str, j: &Value) -> (Option<String>, String) {
     let action = s("/action");
     let conclusion =
         s("/check_suite/conclusion").or_else(|| s("/check_run/conclusion")).or_else(|| s("/workflow_run/conclusion"));
-    let name = s("/workflow_run/name").or_else(|| s("/check_run/name"));
+    let name = s("/workflow_run/name").or_else(|| s("/check_run/name")).or_else(|| s("/check_suite/app/slug"));
     let mut summary = kind.to_string();
     for part in [name, action, conclusion].into_iter().flatten() {
         summary.push(' ');
@@ -1658,6 +1897,168 @@ mod tests {
             let left = db::subscriptions(&app.db, "default").await.unwrap();
             assert_eq!(left, vec![branch], "the commit's ended, the branch's stays");
         }
+
+        /// Any GitHub event, as GitHub's webhook sends it.
+        async fn gh(app: &Arc<App>, endpoint: &db::Endpoint, kind: &str, delivery: &str, body: Value) {
+            let mut h = github_headers(delivery);
+            h.insert("x-github-event", kind.parse().unwrap());
+            let e = to_event("ci", &h, &HashMap::new(), body.to_string().as_bytes());
+            handle(app.clone(), "default".into(), endpoint.clone(), e, "github webhook".into()).await;
+        }
+
+        fn subscription(subject: &str, target: &str) -> Subscription {
+            Subscription { channel: "ci".into(), subject: Some(subject.into()), target: target.into(), start: None }
+        }
+
+        fn pr_event(action: &str, merged: bool) -> Value {
+            json!({"action": action, "repository": {"full_name": "fleetlayer/fleetlayer"}, "sender": {"login": "alice"},
+                "pull_request": {"number": 12, "title": "Fix the login form", "merged": merged,
+                    "head": {"ref": "fix-login", "sha": SHA}, "html_url": "https://github.com/fleetlayer/fleetlayer/pull/12"}})
+        }
+
+        /// A pull request's branch subscribers and its own (`owner/repo#12`) hear its reviews, comments and merge; a
+        /// comment, whose event names no branch, finds it from the pull request's events; the merge ends `#12`.
+        #[tokio::test]
+        async fn a_pull_requests_reviews_comments_and_merge_reach_its_subscribers() {
+            let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer@fix-login", "brancher@laptop"), None)
+                .await
+                .unwrap();
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer#12", "reviewer@laptop"), None)
+                .await
+                .unwrap();
+
+            gh(&app, &ep, "pull_request", "p1", pr_event("opened", false)).await;
+            let mut got = taken(&inbox).await;
+            got.sort();
+            assert_eq!(got.len(), 2, "once each: {got:?}");
+            assert!(
+                got[0].1.contains("PR #12 opened on fleetlayer/fleetlayer@fix-login \"Fix the login form\" by alice"),
+                "{}",
+                got[0].1
+            );
+
+            let review = json!({"action": "submitted", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "review": {"state": "changes_requested", "user": {"login": "bob"}, "body": "Please add a test",
+                    "html_url": "https://github.com/fleetlayer/fleetlayer/pull/12#pullrequestreview-1"},
+                "pull_request": {"number": 12, "title": "Fix the login form", "head": {"ref": "fix-login", "sha": SHA}}});
+            gh(&app, &ep, "pull_request_review", "p2", review).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 2);
+            assert!(
+                got[0].1.contains("Review changes_requested by bob on fleetlayer/fleetlayer#12 (fix-login)"),
+                "{}",
+                got[0].1
+            );
+            assert!(got[0].1.contains("Please add a test"), "the review's text is in the details: {}", got[0].1);
+
+            let comment = json!({"action": "created", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "issue": {"number": 12, "title": "Fix the login form", "pull_request": {"url": "https://x"}},
+                "comment": {"user": {"login": "carol"}, "body": "Looks good otherwise",
+                    "html_url": "https://github.com/fleetlayer/fleetlayer/pull/12#issuecomment-1"}});
+            gh(&app, &ep, "issue_comment", "p3", comment).await;
+            let mut got = taken(&inbox).await;
+            got.sort();
+            assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["brancher", "reviewer"]);
+            assert!(got[0].1.contains("Comment by carol on fleetlayer/fleetlayer#12 (fix-login)"), "{}", got[0].1);
+
+            gh(&app, &ep, "pull_request", "p4", pr_event("closed", true)).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 2);
+            assert!(got[0].1.contains("PR #12 merged"), "{}", got[0].1);
+            let left = db::subscriptions(&app.db, "default").await.unwrap();
+            assert_eq!(left.len(), 1, "the pull request's subscription ended with it, the branch's stays");
+            assert_eq!(left[0].target, "brancher@laptop");
+        }
+
+        #[tokio::test]
+        async fn a_release_says_its_tag() {
+            let (app, inbox, ep) = fleet().await;
+            let rel = json!({"action": "published", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "release": {"tag_name": "v0.4.0", "name": "v0.4.0", "html_url": "https://github.com/fleetlayer/fleetlayer/releases/tag/v0.4.0"}});
+            gh(&app, &ep, "release", "r1", rel).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got[0].0, "fallback");
+            assert!(got[0].1.contains("Release v0.4.0 published on fleetlayer/fleetlayer https://"), "{}", got[0].1);
+        }
+
+        /// CircleCI's workflow result reaches the commit's subscriber, success too, and the subscription ends quietly
+        /// a little later (CircleCI never says a workflow started, so nothing is pending).
+        #[tokio::test]
+        async fn a_circleci_workflow_reaches_the_commits_subscriber() {
+            let (app, inbox, ep) = fleet().await;
+            let sha = "1dc6aa69429bff4806ad6afe58d3d8f57e25973e";
+            subscribe(&app, "default", &subscription(&format!("example-org/app@{sha}"), "pusher@laptop"), None)
+                .await
+                .unwrap();
+            let mut body: Value = serde_json::from_slice(
+                &std::fs::read(format!(
+                    "{}/src/fixtures/webhooks/circleci-workflow-completed.json",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+            body["workflow"]["status"] = json!("success");
+            let mut h = HeaderMap::new();
+            h.insert("circleci-event-type", "workflow-completed".parse().unwrap());
+            let mut cci = ep.clone();
+            cci.config.reader = Some(Reader::Circleci);
+            for e in read(&cci, &h, &HashMap::new(), body.to_string().as_bytes()) {
+                handle(app.clone(), "default".into(), cci.clone(), e, "circleci webhook".into()).await;
+            }
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 1, "a success is passed on: {got:?}");
+            assert_eq!(got[0].0, "pusher");
+            assert!(got[0].1.contains("success on example-org/app@main 1dc6aa6"), "{}", got[0].1);
+            assert_eq!(
+                db::subscriptions(&app.db, "default").await.unwrap().len(),
+                1,
+                "waits for the pipeline's others"
+            );
+            let later = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "ends quietly: it had its result");
+            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
+        }
+
+        /// Commit subscriptions that end with nothing delivered for their repository, twice in a row on different
+        /// commits, make a health problem; the repository's next delivery clears it.
+        #[tokio::test]
+        async fn pushes_nobody_heard_about_make_a_problem() {
+            let (app, inbox, ep) = fleet().await;
+            let other = "ffffffffffffffffffffffffffffffffffffffff";
+            let late = || db::now_ms() + COMMIT_WITHIN_MAX_SECS as i64 * 1000;
+            subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
+            subscribe(&app, "default", &sub("other@laptop"), None).await.unwrap();
+            assert_eq!(expire_commit_subscriptions(&app, late()).await.unwrap(), 2);
+            assert!(delivery_problems(&app.db).await.is_empty(), "one commit, however many waited, is one miss");
+            subscribe(&app, "default", &subscription(&format!("fleetlayer/fleetlayer@{other}"), "pusher@laptop"), None)
+                .await
+                .unwrap();
+            expire_commit_subscriptions(&app, late()).await.unwrap();
+            let p = delivery_problems(&app.db).await;
+            assert_eq!(p.len(), 1, "{p:?}");
+            assert!(
+                p[0].contains("nothing delivered for fleetlayer/fleetlayer while agents waited on 2 commits"),
+                "{}",
+                p[0]
+            );
+            taken(&inbox).await;
+            hook(&app, &ep, "d1", run("CI", 1, "requested", None)).await;
+            assert!(delivery_problems(&app.db).await.is_empty(), "a delivery clears it");
+        }
+
+        #[tokio::test]
+        async fn a_short_sha_subscription_is_refused() {
+            let (app, _inbox, _ep) = fleet().await;
+            let e = subscribe(&app, "default", &subscription("fleetlayer/fleetlayer@908ba2725", "a@laptop"), None)
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("--commit"), "{}", e.message);
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer@fix-login", "a@laptop"), None)
+                .await
+                .unwrap();
+        }
     }
 
     fn endpoint(config: crate::endpoint_config::EndpointConfig, all_actions: bool) -> db::Endpoint {
@@ -1687,11 +2088,19 @@ mod tests {
         passed["workflow"]["status"] = json!("success");
         let passed = passed.to_string().into_bytes();
 
-        // By default a CircleCI endpoint passes on failures only, unless it delivers every action.
+        // By default a CircleCI endpoint passes on every workflow's result but only failed jobs, unless it delivers
+        // every action.
         let plain = endpoint(Default::default(), false);
         assert_eq!(read(&plain, &h, &q, &failed)[0].kind, "circleci.workflow-completed");
-        assert!(read(&plain, &h, &q, &passed).is_empty());
-        assert_eq!(read(&endpoint(Default::default(), true), &h, &q, &passed).len(), 1);
+        assert_eq!(read(&plain, &h, &q, &passed).len(), 1, "the agent that pushed waits for a success too");
+        let job = fixture("circleci-job-completed-app.json");
+        let jh = {
+            let mut jh = HeaderMap::new();
+            jh.insert("circleci-event-type", "job-completed".parse().unwrap());
+            jh
+        };
+        assert!(read(&plain, &jh, &q, &job).is_empty(), "a job's success isn't passed on");
+        assert_eq!(read(&endpoint(Default::default(), true), &jh, &q, &job).len(), 1);
 
         // Its own filters replace that default; its templates replace the reader's subject, summary and repeat key.
         let config = crate::endpoint_config::ConfigChange {

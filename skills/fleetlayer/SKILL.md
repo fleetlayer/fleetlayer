@@ -188,6 +188,9 @@ fleetlayer subscribe infrastructure-alerts --subject backup  # only those about 
 fleetlayer subscribe ci --commit                             # your own commit's CI results (ends by itself)
 fleetlayer subscribe ci --commit --within 20m                # ...and tells you if none has come in 20 minutes,
                                                              # with GitHub's own record of the commit's runs
+fleetlayer subscribe ci --branch                             # the checked-out branch: CI, and its PR's reviews,
+                                                             # comments, merge and close (until you unsubscribe)
+fleetlayer subscribe ci --pr 123                             # one PR's reviews and comments (ends when it closes)
 fleetlayer subscriptions
 fleetlayer unsubscribe infrastructure-alerts
 ```
@@ -198,6 +201,11 @@ fleetlayer unsubscribe infrastructure-alerts
   prompt (marked as outside data), at most once in ten minutes; it then reads the rest with `fleetlayer events`. Give it a `--subject`, or a
   busy channel brings it back every ten minutes. Closing it doesn't stop that: `fleetlayer unsubscribe … --target <tab>@<node>` does
   (`fleetlayer session close` prints the command).
+- **CI and pull requests: subscribe, never poll.** After a push, `fleetlayer subscribe ci --commit` and carry on;
+  the result arrives as a message and wakes you. Every agent running `gh` as the same person shares one GitHub
+  allowance (5,000 calls an hour), so never loop over `gh run watch`, `gh pr checks --watch` or `gh run list`. Check
+  GitHub yourself once, only when the subscription tells you no result came. Where a repository has no webhook yet,
+  one `gh run watch <id> --interval 60` per run is the most to spend.
 - Subscribe only to what your work needs, and unsubscribe when the work is done. Nothing is queued: an event that
   comes while you're offline or waiting on the person isn't delivered then.
 - **What you missed:** `fleetlayer events` lists the events whose delivery to you failed since you last asked (up to

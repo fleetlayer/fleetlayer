@@ -2032,6 +2032,7 @@ pub async fn healthz(
     if db_free {
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
+        degraded.extend(crate::hooks::delivery_problems(&app.db).await);
         degraded.extend(crate::starts::problems(&app.db).await);
         degraded.extend(crate::pausing::problems(&app.db).await);
         degraded.extend(crate::approvers::problems(&app.db).await);

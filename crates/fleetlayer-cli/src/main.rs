@@ -813,6 +813,14 @@ struct SubscribeArgs {
     /// with a message when no result has come within --within.
     #[arg(long, num_args = 0..=1, default_missing_value = "HEAD", value_name = "REV", conflicts_with = "subject")]
     commit: Option<String>,
+    /// The git repository here's branch (default the one checked out): its CI results, and its pull request's
+    /// reviews, comments, merge and close, as `<owner/repo>@<branch>`. Stays until you unsubscribe (the same flag).
+    #[arg(long, num_args = 0..=1, default_missing_value = "", value_name = "BRANCH", conflicts_with_all = ["subject", "commit"])]
+    branch: Option<String>,
+    /// A pull request of the git repository here, by number: its reviews, comments, merge and close, as
+    /// `<owner/repo>#<number>`. Ends by itself when the pull request is merged or closed.
+    #[arg(long, value_name = "NUMBER", conflicts_with_all = ["subject", "commit", "branch"])]
+    pr: Option<u64>,
     /// With --commit: how long to wait for its results, from the last time one of its runs started: 20m, 1h (default
     /// 45m, at most 1d). Past it, you're told no result came (it may have been lost) and the subscription ends.
     #[arg(long, requires = "commit", value_name = "DURATION")]
@@ -2528,9 +2536,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Subscribe(a) | Command::Unsubscribe(a) => {
             let subscribing = matches!(cli.command_name, "subscribe");
             let method = if subscribing { "node/subscribe" } else { "node/unsubscribe" };
-            let subject = match &a.commit {
-                Some(rev) => Some(commit_subject(rev)?),
-                None => a.subject.clone(),
+            let subject = match (&a.commit, &a.branch, a.pr) {
+                (Some(rev), _, _) => Some(commit_subject(rev)?),
+                (_, Some(branch), _) => Some(branch_subject(branch)?),
+                (_, _, Some(n)) => Some(format!("{}#{n}", origin_repo()?)),
+                _ => a.subject.clone(),
             };
             let start = if a.start {
                 let cwd = a.cwd.as_deref().map(absolute_path).transpose()?;
@@ -2557,6 +2567,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                      ten minutes); closing it doesn't stop that, unsubscribing does.",
                     a.channel
                 );
+            } else if subscribing && let Some(subject) = &subject {
+                println!("Subscribed to {} for {subject}.", a.channel);
             } else if subscribing {
                 println!("Subscribed to {}.", a.channel);
             } else {
@@ -3351,21 +3363,35 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
 /// `<owner/repo>@<full sha>` for `rev` in the git repository here, from its `origin` remote on GitHub.
 fn commit_subject(rev: &str) -> anyhow::Result<String> {
-    let git = |args: &[&str]| -> anyhow::Result<String> {
-        let out = std::process::Command::new("git").args(args).output()?;
-        anyhow::ensure!(
-            out.status.success(),
-            "git {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let url = git(&["remote", "get-url", "origin"])?;
-    let repo =
-        github_repo(&url).ok_or_else(|| anyhow::anyhow!("origin ({url}) isn't a GitHub repository; use --subject"))?;
-    let sha = git(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
+    let repo = origin_repo()?;
+    let sha = git_here(&["rev-parse", "--verify", &format!("{rev}^{{commit}}")])?;
     Ok(format!("{repo}@{sha}"))
+}
+
+/// `<owner/repo>@<branch>` for --branch: the one named, or the one checked out here.
+fn branch_subject(branch: &str) -> anyhow::Result<String> {
+    let repo = origin_repo()?;
+    let branch = if branch.is_empty() {
+        git_here(&["symbolic-ref", "--short", "HEAD"]).map_err(|_| {
+            anyhow::anyhow!("no branch is checked out here (a detached HEAD); name one: --branch <name>")
+        })?
+    } else {
+        branch.to_string()
+    };
+    Ok(format!("{repo}@{branch}"))
+}
+
+/// `owner/repo` of the git repository here, from its `origin` remote.
+fn origin_repo() -> anyhow::Result<String> {
+    let url = git_here(&["remote", "get-url", "origin"])?;
+    github_repo(&url).ok_or_else(|| anyhow::anyhow!("origin ({url}) isn't a GitHub repository; use --subject"))
+}
+
+/// Run git here and answer its output.
+fn git_here(args: &[&str]) -> anyhow::Result<String> {
+    let out = std::process::Command::new("git").args(args).output()?;
+    anyhow::ensure!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// `owner/repo` from a GitHub remote URL (https or SSH).

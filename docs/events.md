@@ -90,10 +90,10 @@ events, recognised by its headers and shape:
 
 | Reader | Recognised by | Each event |
 |---|---|---|
-| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>` ([CI results](guides/ci-results.md)) |
+| `github` | `X-GitHub-Event` | `github.<event>`, subject `<owner/repo>@<branch>`; a pull request's or issue's events reach `<owner/repo>#<number>` too, and reviews, comments, merges and releases read as one line each ([CI results](guides/ci-results.md)) |
 | `alertmanager` | its body (`version`, `groupKey`, `alerts[]`), or `?kind=alertmanager` | one per alert, `alertmanager.alert`, subject the alert's name |
 | `sentry` | `Sentry-Hook-Resource`, or the legacy webhook's body | `sentry.alert` (an issue alert), `sentry.issue` (an issue created, resolved, assigned…), `sentry.<resource>` for the rest; subject the project's slug |
-| `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`; failures only by default |
+| `circleci` | `circleci-event-type`, or its body | `circleci.workflow-completed`, `circleci.job-completed`; subject `<owner/repo>@<branch>`, and the commit's subscribers (`--commit`) hear each workflow's result; every workflow's result but only failed jobs by default |
 | `postmark` | its body (`RecordType`, `MessageStream`) | `postmark.bounce` (`hard` true for a permanent one), `postmark.spam_complaint`, `postmark.delivery`; subject the address's domain. The address itself is never in the event, only its SHA-256 (`addressSha256`), with the mail plugin's key for the email (`messageKey`). Postmark signs nothing: its webhook URL's basic auth password is checked against the endpoint's secret (`--secret-file`) |
 | `generic` | anything else | `webhook` (or `?kind=`), summary from a `summary`, `text`, `message` or `title` field, or the text |
 
@@ -119,8 +119,9 @@ fleetlayer endpoints                              # the endpoints you may read, 
   events are kept. `{issue.id}:{$date}` lets the same thing through once a day.
 - `--reader auto` goes back to recognising each delivery. `--filter` replaces the filters, `--no-filters` removes
   them; a template given as `''` is removed.
-- A CircleCI endpoint without filters of its own passes on failures only (`failed`, `error`, `unauthorized`); give it
-  filters (`--filter workflow.status=success|failed`) or `endpoint add --all-actions` to hear successes too.
+- A CircleCI endpoint without filters of its own passes on every workflow's result, success too (the agent that
+  pushed waits for it), and only the jobs that failed (`failed`, `error`, `unauthorized`); give it filters
+  (`--filter workflow.status=failed`) to hear less, or `endpoint add --all-actions` to hear every job.
 - Changing them takes an agent on the endpoint's **owner node** (`fleetlayer-control endpoint add --owner <node>`, or
   `endpoint owner <endpoint> <node>` later) and `write` on `endpoint:<label>` in the [access policy](access-control.md);
   seeing them takes `read`. An endpoint with no owner is changed only by the person, with `fleetlayer-control

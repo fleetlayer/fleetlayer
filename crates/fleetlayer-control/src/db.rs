@@ -1436,6 +1436,94 @@ pub async fn prune_commits(db: &Db) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A pull request's branch, from one of its events.
+pub async fn record_pr_branch(db: &Db, tenant: &str, repo: &str, number: i64, branch: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO pr_branches (tenant, repo, number, branch, updated_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, repo, number) DO UPDATE SET branch = excluded.branch, updated_at = excluded.updated_at",
+    )
+    .bind(tenant)
+    .bind(repo)
+    .bind(number)
+    .bind(branch)
+    .bind(now_ms())
+    .execute(db)
+    .await?;
+    sqlx::query("DELETE FROM pr_branches WHERE updated_at < ?")
+        .bind(now_ms() - 30 * 24 * 3600 * 1000)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The branch of a pull request seen before, if any.
+pub async fn pr_branch(db: &Db, tenant: &str, repo: &str, number: i64) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT branch FROM pr_branches WHERE tenant = ? AND repo = ? AND number = ?")
+        .bind(tenant)
+        .bind(repo)
+        .bind(number)
+        .fetch_optional(db)
+        .await?)
+}
+
+/// A commit subscription ended with no run of `repo@sha` seen at all: one more miss, unless it's the same commit.
+pub async fn note_delivery_miss(db: &Db, tenant: &str, channel: &str, repo: &str, sha: &str) -> anyhow::Result<()> {
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO ci_delivery_gaps (tenant, channel, repo, misses, last_sha, first_miss_at, last_miss_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)
+         ON CONFLICT (tenant, channel, repo) DO UPDATE SET misses = misses + 1, last_sha = excluded.last_sha,
+           last_miss_at = excluded.last_miss_at
+         WHERE ci_delivery_gaps.last_sha != excluded.last_sha",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(repo)
+    .bind(sha)
+    .bind(now)
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// A run of `repo` was heard: its deliveries work.
+pub async fn clear_delivery_misses(db: &Db, tenant: &str, channel: &str, repo: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM ci_delivery_gaps WHERE tenant = ? AND channel = ? AND repo = ?")
+        .bind(tenant)
+        .bind(channel)
+        .bind(repo)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Repositories with misses since `since` (ms): (channel, repo, misses, last sha, last miss at).
+pub async fn delivery_gaps(db: &Db, since: i64) -> anyhow::Result<Vec<(String, String, i64, String, i64)>> {
+    let rows = sqlx::query(
+        "SELECT channel, repo, misses, last_sha, last_miss_at FROM ci_delivery_gaps WHERE last_miss_at >= ?
+         ORDER BY channel, repo",
+    )
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))).collect())
+}
+
+/// Every commit subscription to `subject` on `channel` ends at `at` (ms), sooner or later than it would have.
+pub async fn set_commit_deadlines(db: &Db, tenant: &str, channel: &str, subject: &str, at: i64) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = ? WHERE tenant = ? AND channel = ? AND subject = ? AND expires_at IS NOT NULL",
+    )
+    .bind(at)
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// A stored event and its source.
 pub async fn event(db: &Db, id: i64) -> anyhow::Result<Option<(fleetlayer_protocol::ext::Event, String)>> {
     let row =

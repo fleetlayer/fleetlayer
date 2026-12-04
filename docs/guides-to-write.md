@@ -2372,3 +2372,18 @@ To write: a short "rent a build machine" walkthrough for one person on Hetzner, 
   Inter comes first with the usual system fallback.
 - **Where the knowledge lives:** `crates/fleetlayer-web` (`FONT_FACES`, `font_response`, `check_page`), AGENTS.md
   ("Browser pages").
+
+## Agents polling CI use up the person's GitHub allowance
+
+Every token acting as one person shares that person's 5,000 REST calls an hour, so agents watching CI with `gh run
+watch` (every 3 seconds by default), `gh pr checks --watch` or loops over `gh run list`, plus a background worker on
+the same token, empty it together, and every agent's `gh` fails until the hour turns (4 Dec 2026). The agents did it
+because their shared instructions told them to always watch CI after a push. Solved (sc-9261): webhooks for every
+organisation the agents push to, with pull request, review, comment, check suite and release events as well as
+workflow runs; `fleetlayer subscribe ci --commit|--branch|--pr`; CircleCI's results on the same channel; the
+instructions changed to "subscribe, never poll, check once after a long silence"; and a health problem when a
+repository's pushes go unheard, so a missing webhook shows instead of agents waiting. Footguns: only one repository's
+webhook existed, with only workflow runs, so everything else agents waited on had no delivery at all; a CircleCI
+endpoint on its own channel never reached `subscribe ci --commit`; a subscription to a short sha matched nothing,
+quietly; listing an organisation's webhooks needs the `admin:org_hook` scope, which an agent's `gh` sign-in usually
+lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-results.md`, the fleetlayer skill.

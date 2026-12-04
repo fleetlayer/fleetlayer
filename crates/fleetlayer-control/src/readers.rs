@@ -497,6 +497,7 @@ pub fn circleci_events(
     insert_some(&mut out, "sha", sha.map(Value::from));
     insert_some(&mut out, "commit", commit.map(|c| Value::from(one_line(c, 100))));
     out.insert("workflow".into(), json!(workflow));
+    insert_some(&mut out, "workflowId", s("/workflow/id").map(Value::from));
     insert_some(&mut out, "job", job.map(Value::from));
     out.insert("status".into(), json!(status));
     insert_some(&mut out, "pipeline", j.pointer("/pipeline/number").cloned());
@@ -512,9 +513,11 @@ pub fn circleci_events(
     }])
 }
 
-/// Whether a CircleCI event is one the reader passes on by default: a failure, or a ping.
+/// Whether a CircleCI event is one the reader passes on by default: a workflow's result (success too: the agent that
+/// pushed waits for it), a job's failure, or a ping.
 pub fn circleci_default_keep(e: &Event) -> bool {
     e.kind == "circleci.ping"
+        || e.kind == "circleci.workflow-completed"
         || e.body.get("status").and_then(Value::as_str).is_some_and(|s| CIRCLECI_FAILURES.contains(&s))
 }
 

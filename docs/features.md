@@ -25,7 +25,8 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 ## Events from outside
 
-- [CI results to the agent that pushed, through webhooks](guides/ci-results.md)
+- [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md)
+- [When GitHub says 5000/5000: agents that stop polling](guides/github-rate-limit.md)
 - [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
 - [Slack: alert channels your agents hear, and a bot that answers when mentioned and follows the thread after](plugins/slack.md)
 
