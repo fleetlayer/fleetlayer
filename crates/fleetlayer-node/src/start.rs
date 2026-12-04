@@ -1054,12 +1054,8 @@ pub async fn await_reply(node: &Node, id: &str, on: &str, within: Duration, call
         if let Some((running, now)) = status_of(node, id, on).await {
             status = if running { now } else { "ended".into() };
             seen_working |= status == "working";
-            // An idle session right after the prompt may not have reported its turn yet: give it a moment.
-            let settled = seen_working || begun.elapsed() > Duration::from_secs(15);
-            match status.as_str() {
-                "ended" | "blocked" | "done" => break,
-                "idle" if settled => break,
-                _ => {}
+            if reply_ready(&status, seen_working, begun.elapsed()) {
+                break;
             }
         }
         let now = tokio::time::Instant::now();
@@ -1074,6 +1070,18 @@ pub async fn await_reply(node: &Node, id: &str, on: &str, within: Duration, call
         Ok(reply) => json!({"reply": reply, "replyStatus": status}),
         // A transcript the caller may not read (the access rules), or one not there to read.
         Err(e) => json!({"reply": null, "replyStatus": status, "replyError": e.message}),
+    }
+}
+
+/// Whether a wait for a reply is over, with the session in `status`. Right after the prompt, a session may not have
+/// reported its turn yet: give it a moment. A resumed one still shows how its last run left it (ended, or done with its
+/// old reply) until it reports again, and reading that as the end returned the old reply at once (sc-9129).
+fn reply_ready(status: &str, seen_working: bool, elapsed: Duration) -> bool {
+    let settled = seen_working || elapsed > Duration::from_secs(15);
+    match status {
+        "blocked" => true,
+        "ended" | "done" | "idle" => settled,
+        _ => false,
     }
 }
 
@@ -1143,6 +1151,18 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_resumed_sessions_old_state_isnt_its_reply() {
+        use std::time::Duration;
+        let at = Duration::from_secs;
+        assert!(!super::reply_ready("ended", false, at(1)), "the run before the resume ended");
+        assert!(!super::reply_ready("done", false, at(1)), "its old turn, not this one");
+        assert!(super::reply_ready("done", true, at(4)), "done after working: the reply");
+        assert!(super::reply_ready("ended", false, at(16)), "ended and never worked: give up");
+        assert!(super::reply_ready("blocked", false, at(0)), "a prompt for a person ends the wait at once");
+        assert!(!super::reply_ready("working", true, at(30)));
+    }
+
     #[test]
     fn a_manager_that_cant_open_is_refused_naming_those_that_can() {
         let can = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
