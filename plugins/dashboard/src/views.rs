@@ -623,7 +623,7 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         } else {
             "No sessions".into()
         };
-        let _ = write!(sess, r#"<span class="sub">{}</span>{full}"#, esc(&none));
+        let _ = write!(sess, r#"<span class="sub">{}{full}</span>"#, esc(&none));
     } else {
         let mut sorted = sessions.clone();
         sorted.sort_by_key(|x| match x.status() {
@@ -643,7 +643,7 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         if blocked > 0 {
             words.push(format!("{blocked} waiting"));
         }
-        let _ = write!(sess, r#"</span><span class="sub">{}</span>{full}"#, esc(&words.join(", ")));
+        let _ = write!(sess, r#"</span><span class="sub">{}{full}</span>"#, esc(&words.join(", ")));
     }
     sess.push_str("</div>");
 
