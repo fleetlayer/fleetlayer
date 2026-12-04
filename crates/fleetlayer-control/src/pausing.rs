@@ -507,6 +507,7 @@ async fn notify(app: &App, tenant: &str, node: &str, session_id: &str, subkind: 
         untrusted_sender: false,
         queue: true,
         repeat_key: None,
+        outside_token: None,
     };
     if let Err(e) = crate::route::deliver(app, tenant, &format!("{session_id}@{node}"), d).await {
         tracing::info!(%node, session = %session_id, "a usage notice couldn't be delivered: {}", e.message);

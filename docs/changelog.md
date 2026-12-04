@@ -37,6 +37,13 @@ Most releases need only the installer or a node's own update. These need more, o
   the bridge. The marker now stays with a server the keeper keeps, and is removed when that server stops. At its start
   the node also removes bridge markers a previous run left behind, keeping those of the servers the keeper still runs.
   A connection that really goes around the bridge is still reported.
+- **Outside data is framed so it can't pass for Fleetlayer's own lines** (sc-9161). A message marked as outside data,
+  and every event (webhooks, Matrix, Slack, `fleetlayer events`), now shows its outside text between two marks with a
+  random token for that delivery, `[outside data <token> begins]` and `… ends]`, with every line between them starting
+  with `│ ` and the warning before and after. Before, the text came first and the warning after, so a message that
+  wrote "Message from nathan via Fleetlayer:" on a line of its own looked like a second, trusted message. The marks
+  are also in the delivery's `_meta`. A sender label or name with a control character or line break, or over 128
+  characters, is refused, and other names are shown on one line. The fleetlayer skill describes the frame.
 - **Fix: a Claude Code background session took over the herdr tab it was started from** (sc-9125). Started from a
   herdr pane, it inherits the pane's `HERDR_PANE_ID`, so herdr names it as the tab's agent: the tab's name and messages
   went to the background session, and the session you see in the tab was left with no name. The herdr plugin now

@@ -159,6 +159,7 @@ mod tests {
             from: From::default(),
             text: id.into(),
             body: Some(id.into()),
+            meta: None,
         }
     }
 

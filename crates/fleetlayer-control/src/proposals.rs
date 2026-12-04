@@ -684,6 +684,7 @@ async fn tell(app: &App, tenant: &str, target: &str, text: &str) {
         untrusted_sender: false,
         queue: true,
         repeat_key: None,
+        outside_token: None,
     };
     if let Err(e) = crate::route::deliver(app, tenant, target, d).await {
         tracing::info!(%target, "a proposal's outcome couldn't be delivered: {}", e.message);

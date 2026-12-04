@@ -487,6 +487,7 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
             untrusted_sender: false,
             queue: true,
             repeat_key: Some(format!("subscription:{channel}:{subject}")),
+            outside_token: None,
         };
         match crate::route::deliver(app, &tenant, &target, d).await {
             Ok(_) => told += 1,
@@ -1008,7 +1009,7 @@ mod tests {
             "GitHub's webhook ping: the Repository hook for fleetlayer/fleetlayer reaches Fleetlayer"
         );
         assert_eq!(e.body, Value::Null, "a ping delivers its summary only");
-        let text = crate::route::render_event(&e, "github webhook");
+        let text = crate::route::render_event(&e, "github webhook", "t");
         assert!(!text.contains(SECRET) && !text.contains("/hooks/"), "{text}");
     }
 
@@ -1224,7 +1225,8 @@ mod tests {
             assert_eq!(post(&app, &e.id, &secret, h.clone(), body.as_bytes()).await, StatusCode::OK);
             let got = delivered(&node, 1).await;
             assert_eq!(got.len(), 1);
-            assert!(got[0].contains("(uptime.down) from uptime webhook (parser on infra): db is down"), "{}", got[0]);
+            assert!(got[0].contains("(uptime.down) from uptime webhook (parser on infra):"), "{}", got[0]);
+            assert!(got[0].contains("\n│ db is down\n"), "the parser's summary, framed as outside data: {}", got[0]);
             let sent = node.parsed.lock().await.pop().unwrap();
             assert_eq!(sent["endpoint"]["label"], "uptime");
             assert_eq!(sent["headers"]["x-monitor"], "gatus");
@@ -1249,8 +1251,8 @@ mod tests {
             let got = delivered(&node, 1).await;
             assert!(
                 got[0].contains(
-                    "(webhook.parser_failed) from uptime webhook: uptime: a delivery came in, and its parser on infra \
-                     failed: it ran past its 10-second limit and was stopped"
+                    "│ uptime: a delivery came in, and its parser on infra failed: it ran past its 10-second limit and \
+                     was stopped"
                 ),
                 "{}",
                 got[0]

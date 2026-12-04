@@ -1098,6 +1098,10 @@ pub struct Deliver {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// `{"fleetlayer.dev/outsideData": {"token", "begins", "ends"}}` when the text holds outside data: the marks around
+    /// it ([`frame`]), for a harness that wants to show them its own way.
+    #[serde(rename = "_meta", default, skip_serializing_if = "Option::is_none")]
+    pub meta: Option<serde_json::Value>,
 }
 
 /// The line after a message whose sender says it carries outside data.
@@ -1117,16 +1121,115 @@ pub struct Warnings {
     pub untrusted_sender: bool,
 }
 
-/// A message's text after its sender line: the sender's words and the outside-data lines it needs, each a paragraph.
-/// There's no line saying how to reply: the sender's name is `<tab> (<node>)`, and the skill says to answer with
-/// `fleetlayer msg send --to '<tab>@<node>'`.
-pub fn message_body(text: &str, w: Warnings) -> String {
-    let mut out = text.to_string();
+/// What each line of outside text starts with ([`frame`]).
+pub const FRAME_PREFIX: &str = "│ ";
+
+/// The line before outside text, with its message's token.
+pub fn frame_begins(token: &str) -> String {
+    format!("[outside data {token} begins]")
+}
+
+/// The line after outside text, with its message's token.
+pub fn frame_ends(token: &str) -> String {
+    format!("[outside data {token} ends]")
+}
+
+/// `_meta` for a delivery whose text holds outside data framed with `token`.
+pub fn outside_meta(token: &str) -> serde_json::Value {
+    serde_json::json!({"fleetlayer.dev/outsideData": {
+        "token": token, "begins": frame_begins(token), "ends": frame_ends(token), "linePrefix": FRAME_PREFIX}})
+}
+
+/// Outside text, framed so nothing in it can pass for Fleetlayer's own lines (sc-9161, H1 of stage 3's review): a line
+/// with the message's random `token` before and after it, and every line in between starting with [`FRAME_PREFIX`].
+/// Text that says "Message from nathan via Fleetlayer:" on a line of its own still shows as `│ Message from …`,
+/// inside the marks. Any line break (CR, LF, NEL, the Unicode line and paragraph separators, vertical tab, form feed)
+/// starts a new prefixed line, and other control characters show as U+FFFD.
+pub fn frame(text: &str, token: &str) -> String {
+    let mut out = frame_begins(token);
+    out.push('\n');
+    let mut line = String::new();
+    let mut chars = text.chars().peekable();
+    let flush = |out: &mut String, line: &mut String| {
+        out.push_str(FRAME_PREFIX);
+        out.push_str(line);
+        out.push('\n');
+        line.clear();
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                flush(&mut out, &mut line);
+            }
+            '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' | '\u{0B}' | '\u{0C}' => flush(&mut out, &mut line),
+            '\t' => line.push('\t'),
+            c if c.is_control() => line.push('\u{FFFD}'),
+            c => line.push(c),
+        }
+    }
+    flush(&mut out, &mut line);
+    out.push_str(&frame_ends(token));
+    out
+}
+
+/// A message's text after its sender line. A trusted sender's words stand as they are. Outside data (the sender says
+/// so, or the policy says it reads untrusted input) is [`frame`]d, with the warnings both before and after it, so a
+/// line in the text can't pass for the end of the message or a second one. `token` is random per delivery, made by
+/// whoever builds the text (the delivering node). There's no line saying how to reply: the sender's name is
+/// `<tab> (<node>)`, and the skill says to answer with `fleetlayer msg send --to '<tab>@<node>'`.
+pub fn message_body(text: &str, w: Warnings, token: &str) -> String {
+    let mut warnings = vec![];
     if w.outside_data {
-        out.push_str(&format!("\n\n{OUTSIDE_DATA}"));
+        warnings.push(OUTSIDE_DATA);
     }
     if w.untrusted_sender {
-        out.push_str(&format!("\n\n{UNTRUSTED_SENDER}"));
+        warnings.push(UNTRUSTED_SENDER);
+    }
+    if warnings.is_empty() {
+        return text.to_string();
+    }
+    framed_with(&warnings.join(" "), text, token)
+}
+
+/// `warning`, what runs between the marks, the framed text, and the warning again.
+pub fn framed_with(warning: &str, text: &str, token: &str) -> String {
+    format!(
+        "{warning} It runs from the line {} to the line {}, each line between them starting with \"{}\".\n\n{}\n\n{warning}",
+        frame_begins(token),
+        frame_ends(token),
+        FRAME_PREFIX.trim_end(),
+        frame(text, token)
+    )
+}
+
+/// The longest name shown or accepted for a sender, a node, a channel or a source.
+pub const MAX_NAME: usize = 128;
+
+/// A name that's shown to agents as Fleetlayer's own words (a sender, a node, a channel): no control characters or
+/// line breaks, and at most [`MAX_NAME`] characters (sc-9161).
+pub fn check_name(what: &str, s: &str) -> Result<(), String> {
+    if s.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err(format!("{what} has a control character or a line break in it"));
+    }
+    if s.chars().count() > MAX_NAME {
+        return Err(format!("{what} is longer than {MAX_NAME} characters"));
+    }
+    Ok(())
+}
+
+/// `s` made safe to show on one line among Fleetlayer's own words: control characters and line breaks as U+FFFD, cut
+/// to [`MAX_NAME`] characters. For names that weren't checked where they came from.
+pub fn one_line(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { '\u{FFFD}' } else { c })
+        .take(MAX_NAME)
+        .collect();
+    if s.chars().count() > MAX_NAME {
+        out.push('…');
     }
     out
 }
@@ -1138,12 +1241,12 @@ pub fn shell_quote(s: &str) -> String {
 
 /// A message's body under the line naming its sender, for a route that doesn't name the sender itself.
 pub fn labelled(label: &str, body: &str) -> String {
-    format!("Message from {label} via Fleetlayer:\n\n{body}")
+    format!("Message from {} via Fleetlayer:\n\n{body}", one_line(label))
 }
 
 /// The name a channel that labels the sender itself shows for a message's sender.
 pub fn sender_name(label: &str) -> String {
-    format!("{label} via Fleetlayer")
+    format!("{} via Fleetlayer", one_line(label))
 }
 
 /// `text` and `body` of a [`Deliver`] of `kind` from `label`: a message gets its sender line in `text`, and `body`

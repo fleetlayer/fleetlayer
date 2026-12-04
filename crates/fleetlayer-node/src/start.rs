@@ -393,6 +393,7 @@ async fn first_prompt_through_harness(node: &Arc<Node>, id: &str, prompt: &str) 
                 from: ext::From { label: "start".into(), ..Default::default() },
                 text: prompt.to_string(),
                 body: None,
+                meta: None,
             };
             match crate::deliver::deliver(node, &s, &d, true, crate::deliver::Hold::default()).await {
                 Ok(_) => return Ok(()),

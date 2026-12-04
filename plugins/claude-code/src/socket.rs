@@ -357,6 +357,7 @@ mod tests {
                 from: From { label: label.into(), ..Default::default() },
                 text,
                 body,
+                meta: None,
             }
         };
         let d = deliver(DeliveryKind::Message, "ci (laptop)", "green");
