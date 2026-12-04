@@ -2306,6 +2306,20 @@ start (`crates/fleetlayer-control/src/room.rs`, the shared rules in `crates/flee
 `swap_used_gb` capacity watch on the alerts channel with a `note:` saying what to do. Where it lives:
 `docs/guides/day-to-day.md` ("Keep a machine out of swap"), `docs/plugins/capacity.md` (Watches), the fleetlayer skill.
 Written: `docs/guides/day-to-day.md`.
+
+## Emptying a machine of agents before it's paused
+
+Pausing or deleting a rented machine with sessions on it loses their work in progress, and a session nobody told
+keeps starting things there. Footguns: the machine must stop taking new sessions before its sessions are asked to
+leave (or a subscription's start lands right behind them); the targets must be chosen together, or every session
+picks the same emptiest node and overfills it; a session waiting on its person can't leave by itself, so "drained"
+has to report who stayed rather than wait forever; and a drain the node itself checks is lost when it restarts, so
+it's kept by the control plane. A node with no `capacity:` limits must still ask the control plane before a local
+start, or a drained node keeps starting its own sessions. Solved (sc-9203) by `fleetlayer node drain` (the control
+plane marks the node drained and spreads targets by room; the CLI asks each session to push and hand off), the
+`node.full`, `node.idle` and `node.drain` events on the `capacity` channel for the session that runs the machines, and
+a message to sessions refused for room once a node has room. Where it lives: `crates/fleetlayer-control/src/room.rs`,
+`crates/fleetlayer-cli/src/drain.rs`, the fleetlayer skill. Written: `docs/guides/elastic-capacity.md`.
 - **Letting another organisation's agents talk to yours without giving them your fleet.** The obvious wiring (one
   agent each side, messages relayed) makes the receiving agent a channel into everything it can reach: its node's
   browser, its secrets, the sessions it can message or start. Solved (sc-8088, part B): both admins pair the two agents

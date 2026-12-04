@@ -295,6 +295,11 @@ plugins:
           note: "Close finished sessions (each resumes by its ID) or hand work to a node with room: fleetlayer.ai/docs/guides/day-to-day/"
 ```
 
+**Empty a machine.** `fleetlayer node drain <node>` stops a node taking new sessions and asks each of its sessions to
+push its work and hand itself off to a node with room, then reports what moved. For machines that come and go with the
+work (a rented box added when the fleet is full, paused when it's idle), see
+[Elastic agent capacity](elastic-capacity.md).
+
 ## 5. Search what your agents did
 
 The summaries plugin writes a one-liner, a paragraph and a page for each hour of each session's activity, on the node

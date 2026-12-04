@@ -2074,6 +2074,125 @@ mod tests {
             start_session(&app, "default", "laptop", req("planning", "third")).await.unwrap();
         }
 
+        /// A drained node starts nothing; its sessions are each given a node with room, spread so none goes past its
+        /// cap; undo lets it start again. A session refused for room is told once a node has room, and the signals
+        /// say when a node fills, empties of work, or is drained (sc-9203).
+        #[tokio::test]
+        async fn a_drained_node_starts_nothing_and_its_sessions_get_nodes_with_room() {
+            let (app, home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let laptop = link(&app, "laptop").await;
+            for n in ["build", "spare"] {
+                crate::db::enrol(&app.db, "default", n).await.unwrap();
+                crate::people::agent_admit(&app.db, "default", &format!("*@{n}"), "admin").await.unwrap();
+                let _ = link(&app, n).await;
+            }
+            for (n, m) in [("home", "home"), ("build", "build-box"), ("spare", "spare-box"), ("laptop", "laptop")] {
+                crate::db::node_seen(&app.db, "default", n, m, "u", "0.1.0", None).await.unwrap();
+                if n != "laptop" {
+                    app.links.harnesses.lock().await.insert(
+                        ("default".into(), n.into()),
+                        vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
+                    );
+                }
+            }
+            for id in ["s1", "s2", "s3"] {
+                crate::db::upsert_session(&app.db, "default", "home", &json!({"sessionId": id, "meta": {"tab": id}}))
+                    .await
+                    .unwrap();
+            }
+            crate::db::upsert_session(&app.db, "default", "build", &json!({"sessionId": "b1", "meta": {"tab": "b1"}}))
+                .await
+                .unwrap();
+            let cap = |n: u32| fleetlayer_protocol::room::Limits { max_sessions: Some(n), ..Default::default() };
+            app.links.capacity.lock().await.insert(("default".into(), "build".into()), cap(2));
+            app.links.capacity.lock().await.insert(("default".into(), "spare".into()), cap(2));
+
+            let v = crate::room::drain(&app, "default", "ops@laptop", "home", false, &[], Some("pausing".into()))
+                .await
+                .unwrap();
+            assert_eq!(v["drained"], true);
+            let to: Vec<_> = v["sessions"].as_array().unwrap().iter().map(|s| s["to"].clone()).collect();
+            // build has one of two open, spare none: spare, then either, then whichever still has room.
+            assert_eq!(to[0], "spare", "{v}");
+            let count = |n: &str| to.iter().filter(|t| *t == n).count();
+            assert_eq!((count("build"), count("spare")), (1, 2), "never past a cap: {v}");
+            let e = start_session(&app, "default", "laptop", req("planning", "fourth")).await.unwrap_err();
+            assert!(e.message.contains("being drained (by ops@laptop"), "{}", e.message);
+            assert!(e.message.contains("fleetlayer node drain --undo home"), "{}", e.message);
+            assert!(home.served.lock().await.is_empty(), "the node never heard of it");
+            let events = crate::db::recent_events(&app.db, "default", 10).await.unwrap();
+            assert!(events.iter().any(|e| e["kind"] == "node.drain" && e["channel"] == "capacity"), "{events:?}");
+            // Again: the drain keeps its start, and says nothing new.
+            crate::room::drain(&app, "default", "ops@laptop", "home", false, &["build".into()], None).await.unwrap();
+            let n = crate::db::recent_events(&app.db, "default", 10).await.unwrap().len();
+            assert_eq!(n, events.len());
+            // A node nobody has is refused.
+            assert!(crate::room::drain(&app, "default", "ops@laptop", "nope", false, &[], None).await.is_err());
+
+            // The signals: the first look only learns; then build filling up is node.full, and the session refused
+            // earlier hears there's room once a node has it.
+            let mut seen = std::collections::HashMap::new();
+            crate::room::look(&app, "default", &mut seen, 0).await.unwrap();
+            let told = |f: &Arc<FakeNode>| {
+                let f = f.clone();
+                async move {
+                    f.served
+                        .lock()
+                        .await
+                        .iter()
+                        .filter(|p| p["text"].as_str().is_some_and(|t| t.contains("have room now")))
+                        .count()
+                }
+            };
+            assert_eq!(told(&laptop).await, 1, "planning@laptop was refused, and spare has room");
+            crate::db::upsert_session(&app.db, "default", "build", &json!({"sessionId": "b2", "meta": {"tab": "b2"}}))
+                .await
+                .unwrap();
+            crate::room::look(&app, "default", &mut seen, 30_000).await.unwrap();
+            let events = crate::db::recent_events(&app.db, "default", 10).await.unwrap();
+            let full = events.iter().find(|e| e["kind"] == "node.full").expect("node.full");
+            assert_eq!(full["subject"], "build");
+            assert_eq!(told(&laptop).await, 1, "told once");
+
+            // Undo: home starts again.
+            let v = crate::room::drain(&app, "default", "ops@laptop", "home", true, &[], None).await.unwrap();
+            assert_eq!(v["was"], true);
+            start_session(&app, "default", "laptop", req("planning", "fourth")).await.unwrap();
+        }
+
+        /// node.idle: once a node with idle_after has had nothing working that long, once, and busy again after.
+        #[tokio::test]
+        async fn a_node_with_nothing_working_is_idle_once() {
+            let (app, _home) = fleet().await;
+            crate::db::node_seen(&app.db, "default", "home", "home", "u", "0.1.0", None).await.unwrap();
+            app.links.capacity.lock().await.insert(
+                ("default".into(), "home".into()),
+                fleetlayer_protocol::room::Limits { idle_after: Some(600), ..Default::default() },
+            );
+            let s = |status: &str| json!({"sessionId": "s1", "meta": {"tab": "s1", "status": status}});
+            crate::db::upsert_session(&app.db, "default", "home", &s("idle")).await.unwrap();
+            let mut seen = std::collections::HashMap::new();
+            let idle = |app: Arc<App>| async move {
+                crate::db::recent_events(&app.db, "default", 20)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|e| e["kind"] == "node.idle")
+                    .map(|e| e["summary"].as_str().unwrap_or_default().to_string())
+                    .collect::<Vec<_>>()
+            };
+            for at in [0, 300_000, 600_000, 900_000] {
+                crate::room::look(&app, "default", &mut seen, at).await.unwrap();
+            }
+            let got = idle(app.clone()).await;
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].starts_with("home has had nothing working for 10 min"), "{got:?}");
+            crate::db::upsert_session(&app.db, "default", "home", &s("working")).await.unwrap();
+            crate::room::look(&app, "default", &mut seen, 960_000).await.unwrap();
+            assert_eq!(idle(app.clone()).await[0], "home is working again");
+        }
+
         #[tokio::test]
         async fn a_plugins_starts_are_decided_as_the_plugin_and_capped_by_the_policy() {
             let (app, home) = fleet().await;

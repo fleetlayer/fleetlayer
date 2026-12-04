@@ -1049,6 +1049,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(status::resume_pending(app.clone()));
             tokio::spawn(watches::run(app.clone()));
             tokio::spawn(pausing::run(app.clone()));
+            tokio::spawn(room::run(app.clone()));
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(peers::run(app.clone()));

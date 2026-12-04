@@ -101,16 +101,21 @@ pub async fn open(
 /// decides (it has the machine's capacity reading and the fleet's other nodes, to name those with room); without a
 /// link, only the session cap is checked, here.
 async fn room_here(node: &Arc<Node>, caller: &str) -> Result<(), RpcError> {
-    if node.capacity.is_empty() {
-        return Ok(());
-    }
+    // Asked even with no limits here: the control plane also knows whether the node is drained.
     if let Some(peer) = node.link.peer().await {
         match peer.request_within::<_, Value>(l::method::ROOM_CHECK, &json!({"caller": caller}), secs(10)).await {
             Ok(_) => return Ok(()),
             Err(e) if e.code == code::REFUSED => return Err(e),
             // An older control plane, or one that didn't answer: the cap is still checked here.
+            Err(e) if node.capacity.is_empty() => {
+                tracing::debug!("checking this node's room with the control plane: {}", e.message);
+                return Ok(());
+            }
             Err(e) => tracing::info!("checking this node's room with the control plane: {}", e.message),
         }
+    }
+    if node.capacity.is_empty() {
+        return Ok(());
     }
     let sessions = node.registry.all().await.iter().filter(|s| s.ended.is_none()).count();
     match fleetlayer_protocol::room::full(&node.capacity, sessions, None) {

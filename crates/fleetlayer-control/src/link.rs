@@ -57,6 +57,10 @@ pub struct Links {
     pub harnesses: Mutex<HashMap<(String, String), Vec<l::HarnessInfo>>>,
     /// Each node's `capacity:` limits, by (tenant, node), from its `link/hello` (`room.rs`).
     pub capacity: Mutex<HashMap<(String, String), fleetlayer_protocol::room::Limits>>,
+    /// Sessions refused for room, as (tenant, `<tab>@<node>`, when), told once a node has room (`room.rs`).
+    pub room_waiters: Mutex<Vec<(String, String, i64)>>,
+    /// When `room::run` last looked at every tenant's nodes (milliseconds), for `/healthz`.
+    pub room_looked: std::sync::atomic::AtomicI64,
     next: AtomicU64,
     /// True once the control plane is shutting down: links and streams close with "restarting" so nodes reconnect.
     closing: tokio::sync::watch::Sender<bool>,
@@ -1171,6 +1175,18 @@ impl Handler for FromNode {
                     }
                 }
                 Ok(serde_json::json!({"sessions": sessions}))
+            }
+            l::method::NODE_DRAIN => {
+                let caller = p.get("caller").and_then(Value::as_str).unwrap_or("-");
+                if caller.contains('@') || caller.chars().any(char::is_control) || caller.len() > 128 {
+                    return Err(RpcError::invalid_params("caller is a tab or -"));
+                }
+                let node = p.get("node").and_then(Value::as_str).unwrap_or(&self.node).to_string();
+                let to: Vec<String> =
+                    p.get("to").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
+                let undo = p.get("undo").and_then(Value::as_bool).unwrap_or(false);
+                let why = p.get("why").and_then(Value::as_str).map(str::to_string);
+                crate::room::drain(app, tenant, &format!("{caller}@{}", self.node), &node, undo, &to, why).await
             }
             l::method::ROOM_CHECK => {
                 let caller = p.get("caller").and_then(Value::as_str).unwrap_or("-");

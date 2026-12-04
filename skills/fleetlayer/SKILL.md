@@ -339,7 +339,17 @@ round it. Pick one of the nodes the refusal names (`--on <node>` for a start or 
 or close a finished session on the full node first: note its session ID (`fleetlayer sessions --json`), then
 `fleetlayer session close <tab>@<node>`; `fleetlayer session resume <session-id>` brings it back later, on any node.
 Close only sessions that are done (yours, or ones the person said may go), never one that's working or waiting on the
-person. When no node has room, tell the person.
+person. When no node has room, tell the person. If a message from "Fleetlayer's capacity check" later names nodes
+with room, start or hand off there only if you still need to.
+
+**"<node> is being drained".** A message asking you to leave a drained node (one being emptied before it pauses or
+stops): finish the step you're on, commit and push, then `fleetlayer session handoff --to <node it names> --note "…"`
+and close yourself (`fleetlayer session close <tab>@<node>`); if your work is done, just close. If you're waiting on
+your person or can't stop now, reply saying why. To drain a node yourself when the person or your instructions say
+to (before pausing a machine): `fleetlayer node drain <node> [--to <node>] --why "…"`, which asks its sessions, waits
+and reports who moved, closed or stayed; `fleetlayer node drain --undo <node>` lets it take sessions again. The
+`capacity` channel's `node.full`, `node.idle` and `node.drain` events are for the session that runs the machines
+(`fleetlayer subscribe capacity`).
 
 To move your work to another machine (or someone else's, if you may read it), hand it off. The new session starts
 with your note and how to read your transcript, and the fleet links the two. You keep running: close yourself (or ask

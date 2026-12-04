@@ -14,6 +14,7 @@
 //!   max_sessions: 30
 //!   max_swap: 8G         # the machine's swap, from the capacity plugin's reading
 //!   memory_pressure: critical
+//!   idle_after: 30m      # a node.idle event once nothing here has worked this long
 //! projects:              # group sessions by their folder, first match wins; the rest are "Other"
 //!   - { name: VisualCI, folders: ["~/code/visualci*"] }
 //! plugins:
@@ -149,6 +150,9 @@ pub struct CapacityConfig {
     /// No new session while the machine's memory pressure is this or worse: `warn` or `critical`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_pressure: Option<String>,
+    /// A `node.idle` event once nothing here has worked or waited on a person this long (`30m`, `1h`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_after: Option<String>,
 }
 
 impl CapacityConfig {
@@ -162,6 +166,10 @@ impl CapacityConfig {
             max_sessions: self.max_sessions,
             max_swap,
             memory_pressure: self.memory_pressure.clone(),
+            idle_after: match &self.idle_after {
+                Some(d) => Some(fleetlayer_protocol::mcp::duration_secs(d, "capacity.idle_after")?),
+                None => None,
+            },
         };
         l.check()?;
         Ok(l)

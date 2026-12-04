@@ -19,11 +19,17 @@ pub struct Limits {
     /// No new session while the machine's memory pressure is this or worse: `warn` or `critical`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_pressure: Option<String>,
+    /// Seconds with nothing working or waiting on a person before a `node.idle` event (for whoever pauses the box).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_after: Option<u64>,
 }
 
 impl Limits {
     pub fn is_empty(&self) -> bool {
-        self.max_sessions.is_none() && self.max_swap.is_none() && self.memory_pressure.is_none()
+        self.max_sessions.is_none()
+            && self.max_swap.is_none()
+            && self.memory_pressure.is_none()
+            && self.idle_after.is_none()
     }
 
     /// Whether any limit reads the machine's capacity reading.
@@ -40,6 +46,9 @@ impl Limits {
             && !matches!(p.as_str(), "warn" | "critical")
         {
             return Err(format!("capacity.memory_pressure: warn or critical, not '{p}'"));
+        }
+        if self.idle_after.is_some_and(|s| s < 60) {
+            return Err("capacity.idle_after: a minute or more (5m, 1h)".into());
         }
         Ok(())
     }

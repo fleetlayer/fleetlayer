@@ -127,6 +127,9 @@ pub mod method {
     /// Node → control plane, before a start or resume on the node itself: `{caller}` (a tab or `-`). Refused, naming
     /// nodes with room, when the node's `capacity:` limits say it's full (`crate::room`); `{}` otherwise.
     pub const ROOM_CHECK: &str = "link/room_check";
+    /// Node → control plane: `{node, caller, undo?, to?, why?}`, drain a node (`fleetlayer node drain`): it starts
+    /// nothing new until undrained (`undo`). Answers its live sessions, each with a node with room to hand off to.
+    pub const NODE_DRAIN: &str = "link/node_drain";
     /// Control plane → node: start or resume one of its sessions for a caller. `SessionServe` → `SessionStarted`.
     pub const SESSION_SERVE: &str = "link/session_serve";
     /// Node → control plane (notification): a session this node started or resumed itself for one of its sessions or

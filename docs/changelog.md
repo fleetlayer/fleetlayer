@@ -54,6 +54,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Tokens go in the clear only to private addresses.** A node links over `ws://` and sends a join token over
   `http://` only when the control plane's host resolves to loopback or private addresses alone, connects to the address
   it checked, never follows a redirect with a join token, and refuses anywhere else, saying why.
+- **Drain a node; hear when one is full or idle** (sc-9203). `fleetlayer node drain <node> [--to <node>…]` stops a
+  node taking new sessions (a start onto it is refused with who drained it and how to undo it, kept across restarts)
+  and asks each of its sessions, as you, to push its work and hand itself off to a node with room (named for each,
+  spread so none goes past its cap), or close if it's done; it waits (`--wait`, 30 minutes) and reports what moved,
+  closed and stayed. `--undo` lets the node take sessions again. The control plane publishes `node.full`, `node.idle`
+  (with `capacity.idle_after` in node.yaml) and `node.drain` on the `capacity` channel, and a session refused for room
+  in the last hour is told once a node has room. Guide: [Elastic agent capacity](guides/elastic-capacity.md).
 - **A node can say when it's full** (sc-9199). `capacity:` in node.yaml takes `max_sessions`, `max_swap` (`8G`) and
   `memory_pressure` (`warn` or `critical`, read from the capacity plugin's reading), all off unless set. A start,
   resume or handoff onto a full node, from anywhere, the node's own shell included, is refused before anything is

@@ -303,11 +303,15 @@ repeated in between:
 | `lease.idle` | the leases authority | the kind | nobody has held, waited for or asked for a slot for `idle_after` (`tripped`), and then someone does (`cleared`); never while the kind is marked down, whose idle time starts when it's marked up |
 | `lease.kind_down`, `lease.kind_up` | the leases authority | the kind | someone marked the kind down or up (`fleetlayer lease kind`): `{kind, down, by, reason, peek, authority}`, where `peek` says the policy was only looked at (a caller on another node) |
 | `lease.slow`, `lease.ok` | the leases authority | the kind | [real waits pass a kind's `alert`](plugins/leases.md#queue-figures-and-what-more-room-would-cost), and come back under it |
+| `node.full` | the control plane | the node | a node with `capacity:` limits fills up (`state: full`, with `why`), and has room again (`room`): `{node, state, why, sessions, maxSessions, swapUsed}` |
+| `node.idle` | the control plane | the node | nothing on a node with `capacity.idle_after` has worked or waited on a person for that long (`state: idle`, `{node, state, since, sessions, drained}`), and then something does (`busy`) |
+| `node.drain` | the control plane | the node | someone drained a node with `fleetlayer node drain` (`state: draining`, `{node, state, by, reason}`), or undid it (`undrained`) |
 
 A session that owns a machine subscribes to its subjects, with `--start` if it should be brought back for them:
 `fleetlayer subscribe capacity --subject build-1 --start --cwd ~/infra` (a lease kind) and `--subject
 build-1/idle` (a watch). Each plugin publishes as itself (`plugin:capacity@<node>`, `plugin:leases@<node>`), which
-needs `publish` on the channel.
+needs `publish` on the channel. The control plane's own `node.*` events, looked for every 30 seconds, are what
+[Elastic agent capacity](guides/elastic-capacity.md) builds on.
 
 ## Reading events from a service
 

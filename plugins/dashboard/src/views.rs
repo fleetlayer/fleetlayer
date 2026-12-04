@@ -588,9 +588,11 @@ fn cap_words(n: &Node, count: usize) -> (String, String) {
         Some(m) => format!("{count} of {m} sessions"),
         None => plural(count, "session", "sessions"),
     };
+    // A drained node is "full" too (it takes nothing new): say which.
+    let tag = if cap.is_some_and(|c| c["drain"].is_object()) { "draining" } else { "full" };
     let full = cap
         .and_then(|c| c["full"].as_str())
-        .map(|why| format!(r#" <span class="tag is-warn" title="{}">full</span>"#, esc(why)))
+        .map(|why| format!(r#" <span class="tag is-warn" title="{}">{tag}</span>"#, esc(why)))
         .unwrap_or_default();
     (words, full)
 }

@@ -12,6 +12,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
 - [A cap on each machine's sessions and a memory floor, so a laptop never swaps itself solid](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)
+- [Machines that come and go with the work: node full and idle events, and a drain that moves each session to a machine with room](guides/elastic-capacity.md)
 - [In a session your team shares, the agent knows which of you is speaking](guides/working-with-your-team.md)
 - [A summary of each hour of every session](plugins/summaries.md)
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)

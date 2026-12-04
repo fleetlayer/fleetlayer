@@ -91,6 +91,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SESSION_START, Some("start")),
     // About the asking node's own room only; the nodes it names are those the caller may start on (`room::check`).
     (m::ROOM_CHECK, None),
+    // `close` on `-@<node>`, unless it's the asking node's own (`room::drain`).
+    (m::NODE_DRAIN, Some("close")),
     // `start` on the new session, and `read` on the old one when someone else hands it off (`handoffs::start`).
     (m::SESSION_HANDOFF, Some("start")),
     // The session the work went to, or `read` on the one it came from (`handoffs::get`).
@@ -2626,6 +2628,7 @@ mod tests {
             m::SHARE,
             m::SESSION_START,
             m::ROOM_CHECK,
+            m::NODE_DRAIN,
             m::SESSION_HANDOFF,
             m::HANDOFF_GET,
             m::SESSION_CLOSE,

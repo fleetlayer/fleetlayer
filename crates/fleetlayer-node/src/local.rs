@@ -627,6 +627,35 @@ impl Local {
                 };
                 answer(&crate::act::act(node, &a.to, action, a.why, name).await?)
             }
+            // Drain a node, or undrain it (`fleetlayer node drain`): decided and kept by the control plane.
+            "node/drain" => {
+                #[derive(serde::Deserialize)]
+                struct Drain {
+                    node: Option<String>,
+                    #[serde(default)]
+                    undo: bool,
+                    #[serde(default)]
+                    to: Vec<String>,
+                    why: Option<String>,
+                    caller: Option<Caller>,
+                }
+                let d: Drain = params(p)?;
+                let caller = self.caller(d.caller.as_ref()).await;
+                let name = caller.as_ref().and_then(|c| c.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+                let peer =
+                    node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
+                    })?;
+                let req = json!({"node": d.node.unwrap_or_else(|| node.name.clone()), "undo": d.undo, "to": d.to,
+                    "why": d.why, "caller": name});
+                peer.request::<_, Value>(l::method::NODE_DRAIN, &req).await.map_err(|e| {
+                    if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
+                        RpcError::not_here("the control plane is older than this node and can't drain nodes: update it")
+                    } else {
+                        e
+                    }
+                })
+            }
             // Put a session under a project (`fleetlayer session project`): this node's sessions only, kept here.
             "node/session_project" => {
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("say which session"))?;

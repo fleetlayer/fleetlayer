@@ -395,12 +395,13 @@ pub async fn fleet(app: &App, tenant: &str) -> anyhow::Result<Value> {
 pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Result<Value> {
     let online = app.links.online(tenant).await;
     // Each linked node's room (`room.rs`), for nodes whose node.yaml sets `capacity:`.
-    let any_limits = app.links.capacity.lock().await.keys().any(|(t, _)| t == tenant);
+    let any_limits = app.links.capacity.lock().await.keys().any(|(t, _)| t == tenant)
+        || !crate::room::drains(&app.db, tenant).await?.is_empty();
     let rooms: std::collections::HashMap<String, Value> = if any_limits {
         crate::room::table(app, tenant)
             .await?
             .into_iter()
-            .filter(|r| !r.limits.is_empty())
+            .filter(|r| !r.limits.is_empty() || r.drain.is_some())
             .map(|r| (r.node.clone(), crate::room::listing(&r)))
             .collect()
     } else {
@@ -2038,6 +2039,7 @@ pub async fn healthz(
         degraded.extend(crate::peer_link::problems(&app).await);
     }
     degraded.extend(crate::plane::problem(jiff::Timestamp::now().as_second()));
+    degraded.extend(crate::room::problem(&app, jiff::Timestamp::now().as_millisecond()));
     let (memory, near_limit) = crate::memory::now();
     degraded.extend(near_limit);
     let status_waiting = crate::status::waiting(&app);

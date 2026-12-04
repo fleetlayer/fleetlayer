@@ -12,6 +12,7 @@ macro_rules! print {
 
 mod browser_upload;
 mod chat;
+mod drain;
 mod lease;
 mod mcp_bridge;
 #[cfg(test)]
@@ -318,6 +319,11 @@ enum Command {
         #[command(subcommand)]
         command: Msg,
     },
+    /// Nodes: drain one before it pauses or stops (its sessions hand off to nodes with room).
+    Node {
+        #[command(subcommand)]
+        command: NodeCommand,
+    },
     /// Start or resume agent sessions, here or on another node.
     Session {
         #[command(subcommand)]
@@ -402,6 +408,14 @@ enum RoleCommand {
     Deactivate { role: String },
     /// The windowed roles this session is in or may ask for, and whether each is open.
     List,
+}
+
+#[derive(Subcommand)]
+enum NodeCommand {
+    /// Stop a node taking new sessions and ask each of its sessions to push its work and hand off to a node with
+    /// room (or close if it's finished); wait, and report what moved, closed and stayed. --undo lets it take sessions
+    /// again.
+    Drain(drain::DrainArgs),
 }
 
 #[derive(Subcommand)]
@@ -3157,6 +3171,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 peer.request_within("node/session_send_now", &req, std::time::Duration::from_secs(60)).await?;
             print_acted(&v, cli.json);
         }
+        Command::Node { command: NodeCommand::Drain(a) } => drain::run(&peer, a, caller(), cli.json).await?,
         Command::Session { command: SessionCommand::Close { to, why } } => {
             let req = json!({"to": to, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_close", &req, std::time::Duration::from_secs(60)).await?;

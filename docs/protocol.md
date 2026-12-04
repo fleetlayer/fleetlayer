@@ -826,7 +826,8 @@ prompt?, resume?, model?, effort?, manager?, notify?, on?, why?, wait?, caller?}
 promptDelivered}`, plus `{reply, replyStatus}` with `wait` (`true` or seconds): the caller's node waits for the turn
 to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
-`<tab>@<node>`. A node whose `node.yaml` sets `capacity:` limits is refused while it's full, before anything is asked
+`<tab>@<node>`. A node whose `node.yaml` sets `capacity:` limits is refused while it's full, and any node while it's
+drained (`fleetlayer node drain`, [Elastic agent capacity](guides/elastic-capacity.md)), before anything is asked
 or an approval spent: the control plane decides, from the limits the node sent in `link/hello`, its sessions and its
 machine's `capacity.host` reading, and names the nodes the caller may start on that have room. A start on the node
 itself asks it first (`link/room_check` `{caller}`; without a link, only the session cap is checked). The node that
