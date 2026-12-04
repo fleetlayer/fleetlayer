@@ -182,8 +182,10 @@ fleetlayer subscribe ci --subject your-org/your-repo
 
 Subscriptions are kept by `<tab>@<node>`, so they survive restarts.
 
-**5. A home for the rest.** Results nobody subscribed to (a commit whose agent didn't subscribe, a branch whose agent
-finished) go to a fallback session:
+**5. A home for the rest.** CI results nobody subscribed to (a commit whose agent didn't subscribe, a branch whose
+agent finished) go to a fallback session. Only CI results do: a pull request, review, comment, issue or check suite
+nobody subscribed to, and every webhook's ping, go nowhere (they're kept for `fleetlayer events --all`), so hooking
+many repositories doesn't flood that session:
 
 ```sh
 fleetlayer-control fallback ci planning@laptop

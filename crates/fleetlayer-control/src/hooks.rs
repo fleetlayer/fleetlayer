@@ -442,6 +442,34 @@ async fn publish_other(app: &App, tenant: &str, mut event: Event, source: &str) 
         event.kind == "github.pull_request" && event.body.get("action").and_then(Value::as_str) == Some("closed");
     let channel = event.channel.clone();
     let also = also_subjects(&event);
+    // The fallback is a home for CI results nobody waited for (workflow runs, CircleCI's), not for everything a
+    // repository's webhook sends: a GitHub event other than a workflow run (a pull request, a review, a comment, a
+    // check suite, which for GitHub Actions only repeats its workflow runs) and any sender's ping reach only those who
+    // subscribed to them. With nobody subscribed, they're stored, for `fleetlayer events --all`, and go nowhere.
+    if event.kind.starts_with("github.") || event.kind.ends_with(".ping") {
+        let mut subjects: Vec<&str> = event.subject.iter().map(String::as_str).collect();
+        subjects.extend(also.iter().map(String::as_str));
+        let subscribed = match db::targets_any(&app.db, tenant, &channel, &subjects).await {
+            Ok(t) => !t.is_empty(),
+            Err(e) => {
+                tracing::warn!("finding a webhook event's subscribers: {e}");
+                false
+            }
+        };
+        let watched = match crate::watches::matching(&app.db, tenant, &event).await {
+            Ok(w) => !w.is_empty(),
+            Err(e) => {
+                tracing::warn!("finding a webhook event's watches: {e}");
+                false
+            }
+        };
+        if !subscribed && !watched {
+            if let Err(e) = db::add_event(&app.db, tenant, &event, source).await {
+                tracing::warn!("storing a webhook event: {e}");
+            }
+            return;
+        }
+    }
     let published = if also.is_empty() {
         crate::route::publish(app, tenant, event, source).await.map(|_| ())
     } else {
@@ -2025,14 +2053,42 @@ mod tests {
             assert!(got[3].1.contains("CI success"), "{}", got[3].1);
         }
 
+        /// Hooking many repositories pings each: nobody hears a ping but the repository's or the channel's own
+        /// subscribers, never the fallback or a commit's subscriber.
+        #[tokio::test]
+        async fn only_ci_results_go_to_the_fallback_and_pings_to_their_repository() {
+            let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
+            let ping = |repo: &str| {
+                json!({"zen": "Keep it simple.", "hook_id": 1, "hook": {"type": "Repository"},
+                    "repository": {"full_name": repo}})
+            };
+            gh(&app, &ep, "ping", "g1", ping("fleetlayer/fleetlayer")).await;
+            assert!(taken(&inbox).await.is_empty(), "not the fallback, not the commit's subscriber");
+            // Nor another repository's pull requests, or GitHub Actions' check suites (they repeat its runs).
+            let mut other_pr = pr_event("closed", true);
+            other_pr["repository"]["full_name"] = json!("example-org/app");
+            gh(&app, &ep, "pull_request", "g3", other_pr).await;
+            let suite = json!({"action": "completed", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                "check_suite": {"head_branch": "main", "head_sha": SHA, "conclusion": "success",
+                    "app": {"slug": "github-actions"}}});
+            gh(&app, &ep, "check_suite", "g4", suite).await;
+            assert!(taken(&inbox).await.is_empty(), "a commit's subscriber hears only its commit's runs");
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer", "owner@laptop"), None).await.unwrap();
+            gh(&app, &ep, "ping", "g2", ping("fleetlayer/fleetlayer")).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["owner"]);
+        }
+
         #[tokio::test]
         async fn a_release_says_its_tag() {
             let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &subscription("fleetlayer/fleetlayer", "owner@laptop"), None).await.unwrap();
             let rel = json!({"action": "published", "repository": {"full_name": "fleetlayer/fleetlayer"},
                 "release": {"tag_name": "v0.4.0", "name": "v0.4.0", "html_url": "https://github.com/fleetlayer/fleetlayer/releases/tag/v0.4.0"}});
             gh(&app, &ep, "release", "r1", rel).await;
             let got = taken(&inbox).await;
-            assert_eq!(got[0].0, "fallback");
+            assert_eq!(got[0].0, "owner");
             assert!(got[0].1.contains("Release v0.4.0 published on fleetlayer/fleetlayer https://"), "{}", got[0].1);
         }
 

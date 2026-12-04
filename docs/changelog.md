@@ -66,7 +66,8 @@ Most releases need only the installer or a node's own update. These need more, o
 event of the repository, issues and discussions included. CircleCI's workflow results reach the
   commit's subscribers (`--commit`) on the same channel, successes included by default (jobs still only when they
   fail), and so does another app's check suite. A subscription to a short sha, which never matched anything, is
-  refused. The control plane's health shows a problem when two commits of a repository in a row ended their
+  refused. Only CI results go to a channel's fallback: other GitHub events and webhook pings reach only their
+subscribers. The control plane's health shows a problem when two commits of a repository in a row ended their
   subscriptions with nothing delivered: its webhook is missing or failing. New guide: [When GitHub says
   5000/5000](guides/github-rate-limit.md). Needs a control plane from this release; the webhook needs the new events
   added (CI results to the right agent, step 3).
