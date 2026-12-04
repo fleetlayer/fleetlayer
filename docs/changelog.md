@@ -30,6 +30,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fix: a Claude Code background session took over the herdr tab it was started from** (sc-9125). Started from a
+  herdr pane, it inherits the pane's `HERDR_PANE_ID`, so herdr names it as the tab's agent: the tab's name and messages
+  went to the background session, and the session you see in the tab was left with no name. The herdr plugin now
+  checks such a pane's foreground process (`herdr pane process-info`) against Claude Code's session registry and lists
+  the session that runs there, and ignores a background session's reports for the pane. A herdr without
+  `pane process-info` lists the pane as before.
 - **The dashboard has a Managers page** (sc-9127). It lists each session manager in use across the
   fleet (herdr, Rex, tmux), the nodes that run it with its version and health, and how many sessions it holds there,
   each count a link to those sessions; sessions in a plain terminal get their own list. The Sessions page filters by

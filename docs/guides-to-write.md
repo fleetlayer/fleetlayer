@@ -997,6 +997,16 @@ managers, machines that sleep.
   Sessions the fleet starts get `rex new <tab> --window <tab>`, so their names stay put. Where it lives:
   `plugins/rex/src/rex.rs` (`tab_name`, `agent_title`, `own_window_label`), `docs/plugins/rex.md` (Sessions).
   Written: `docs/plugins/rex.md`.
+- **A Claude Code background session claims the herdr pane it was started from.** Claude Code's background
+  sessions (`kind: "bg"` in `~/.claude/sessions/<pid>.json`, run by a detached pty host with no terminal of their own)
+  inherit the environment of the session that started them, `HERDR_PANE_ID` included, so herdr's Claude Code hooks
+  report the background session as the pane's agent. herdr's `agent_session` then names it, and every session manager
+  view built on herdr (the fleet, the phone) shows the tab as the background session while the person's session in it
+  goes nameless. Solved in the herdr plugin: a pane whose reported session is a background one is checked with `herdr
+  pane process-info` (stock herdr 0.9.5 has it), and the interactive Claude Code session whose pid is in the pane's
+  foreground wins; a background session's pane events are ignored. Anyone writing a herdr integration meets the same
+  thing: trust the pane's foreground process over the last hook that named a session. Where it lives:
+  `plugins/herdr/src/herdr.rs` (`own_session`, `is_background`), `plugins/herdr/src/main.rs` (`background`).
 - **Testing against a real tool in a sandboxed HOME without breaking the real one.** A hand-run test pointed HOME and
   every XDG_* folder at a folder in /tmp, then started a real Claude Code through a wrapper that set HOME back to the
   real one and left XDG_DATA_HOME in the sandbox. Claude Code's self-update installed the new version under

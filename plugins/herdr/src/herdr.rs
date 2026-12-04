@@ -159,11 +159,90 @@ pub fn parse_status(s: Option<&str>) -> Status {
     }
 }
 
-/// Every agent herdr runs on this machine. Panes that run no agent (a shell) are left out.
-pub async fn snapshot(herdr: &str) -> anyhow::Result<Vec<Session>> {
+/// Every agent herdr runs on this machine. Panes that run no agent (a shell) are left out. `claude_sessions` is Claude
+/// Code's session registry, which corrects a pane a background session took over ([`own_session`]).
+pub async fn snapshot(herdr: &str, claude_sessions: &Path) -> anyhow::Result<Vec<Session>> {
     let agents: AgentList = run_json(herdr, &["agent", "list"]).await?;
     let tabs: TabList = run_json(herdr, &["tab", "list"]).await.unwrap_or(TabList { tabs: vec![] });
-    Ok(join(agents, tabs))
+    let mut sessions = join(agents, tabs);
+    let regs = claude_registrations(claude_sessions).await;
+    for s in &mut sessions {
+        let Some(id) = s.session_id.as_deref() else { continue };
+        if !is_background(&regs, id) {
+            continue;
+        }
+        let foreground = foreground_pids(herdr, &s.pane).await;
+        if let Some(own) = own_session(&regs, &foreground) {
+            s.session_id = Some(own);
+        }
+    }
+    Ok(sessions)
+}
+
+// ---------------------------------------------------------------- Claude Code's background sessions
+
+/// One entry of Claude Code's session registry (`<claude dir>/sessions/<pid>.json`): its process, its session ID, and
+/// its kind (`interactive`, or `bg` for a background session, which runs in no terminal of its own).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Registration {
+    pub pid: u32,
+    pub session_id: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// Claude Code's directory: `CLAUDE_CONFIG_DIR`, else `~/.claude`.
+pub fn claude_dir(home: &Path) -> PathBuf {
+    std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".claude"))
+}
+
+/// Every session in Claude Code's registry. A file that isn't one (a `.key` beside it, a half-written file) is skipped.
+pub async fn claude_registrations(dir: &Path) -> Vec<Registration> {
+    let mut out = vec![];
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else { return out };
+    while let Ok(Some(e)) = entries.next_entry().await {
+        if e.path().extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        if let Ok(text) = tokio::fs::read(e.path()).await
+            && let Ok(r) = serde_json::from_slice::<Registration>(&text)
+        {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// Whether `id` is a Claude Code background session. One started from a herdr pane (Claude Code's background jobs,
+/// `claude --bg`) inherits the pane's `HERDR_PANE_ID`, so its hooks report it as the pane's agent and herdr's
+/// `agent_session` names it in place of the session the person sees there (sc-9125).
+pub fn is_background(regs: &[Registration], id: &str) -> bool {
+    regs.iter().any(|r| r.session_id == id && r.kind.as_deref() == Some("bg"))
+}
+
+/// The session a pane really runs: the Claude Code session, not a background one, whose process is in the pane's
+/// foreground.
+pub fn own_session(regs: &[Registration], foreground: &[u32]) -> Option<String> {
+    regs.iter().find(|r| foreground.contains(&r.pid) && r.kind.as_deref() != Some("bg")).map(|r| r.session_id.clone())
+}
+
+/// The processes in a pane's foreground (`pane process-info`, stock herdr 0.9.5 and later): its process group and each
+/// process in it. Empty from a herdr without the command, or for a pane that's gone.
+pub async fn foreground_pids(herdr: &str, pane: &str) -> Vec<u32> {
+    match run_json::<Value>(herdr, &["pane", "process-info", "--pane", pane]).await {
+        Ok(v) => pids_of(&v),
+        Err(_) => vec![],
+    }
+}
+
+fn pids_of(v: &Value) -> Vec<u32> {
+    let info = v.get("process_info").unwrap_or(v);
+    let as_pid = |p: &Value| p.as_u64().and_then(|n| u32::try_from(n).ok());
+    let mut pids: Vec<u32> =
+        info["foreground_processes"].as_array().into_iter().flatten().filter_map(|p| as_pid(&p["pid"])).collect();
+    pids.extend(as_pid(&info["foreground_process_group_id"]));
+    pids
 }
 
 fn harness(agent: Option<&str>) -> Option<String> {
@@ -702,7 +781,8 @@ async fn ready_anyway(
     tab: Option<&str>,
     pane: Option<&str>,
 ) -> Option<(String, Option<String>)> {
-    let sessions = snapshot(herdr).await.ok()?;
+    // A session just started has started no background session yet: no registry to check.
+    let sessions = snapshot(herdr, Path::new("")).await.ok()?;
     let found = sessions.into_iter().find(|s| {
         pane.is_some_and(|p| s.pane == p) || tab.is_some_and(|t| !t.is_empty() && s.tab_id.as_deref() == Some(t))
     })?;
@@ -838,6 +918,48 @@ pub async fn prompt(herdr: &str, pane: &str, text: &str) -> Result<(), Failure> 
 
 #[cfg(test)]
 mod tests {
+    // `pane process-info` as stock herdr 0.9.5 printed it for a pane whose Claude Code started a background session
+    // (4 December 2026), shortened; and the two sessions' entries in Claude Code's registry.
+    fn regs() -> Vec<super::Registration> {
+        serde_json::from_value(serde_json::json!([
+            {"pid": 82760, "sessionId": "34c5e6a0", "cwd": "/w", "kind": "interactive", "entrypoint": "cli"},
+            {"pid": 37887, "sessionId": "c1013b23", "cwd": "/w", "kind": "bg", "entrypoint": "cli"},
+            {"pid": 99, "sessionId": "old"}
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pane_a_background_session_took_over_is_its_own_sessions() {
+        let info = serde_json::json!({"process_info": {"foreground_process_group_id": 82760, "foreground_processes": [
+            {"argv0": "fleetlayer", "name": "fleetlayer", "pid": 82871},
+            {"argv0": "claude", "name": "2.1.335", "pid": 82760}], "pane_id": "w5:pA4", "shell_pid": 82610},
+            "type": "pane_process_info"});
+        let pids = super::pids_of(&info);
+        assert_eq!(pids, [82871, 82760, 82760]);
+        let regs = regs();
+        assert!(super::is_background(&regs, "c1013b23"));
+        assert!(!super::is_background(&regs, "34c5e6a0"));
+        assert!(!super::is_background(&regs, "old"), "an entry with no kind (an older Claude Code) isn't background");
+        assert_eq!(super::own_session(&regs, &pids).as_deref(), Some("34c5e6a0"));
+        assert_eq!(super::own_session(&regs, &[37887]), None, "the background session is never a pane's own");
+        assert_eq!(super::own_session(&regs, &[]), None, "a herdr without process-info changes nothing");
+    }
+
+    #[tokio::test]
+    async fn claude_code_s_registry_is_read_without_its_key_files() {
+        let dir = std::env::temp_dir().join(format!("fl-herdr-regs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("37887.json"), r#"{"pid": 37887, "sessionId": "c1013b23", "kind": "bg"}"#).unwrap();
+        std::fs::write(dir.join("37887.abc.key"), "not json").unwrap();
+        std::fs::write(dir.join("1.json"), "{half written").unwrap();
+        let regs = super::claude_registrations(&dir).await;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(regs.len(), 1);
+        assert!(super::is_background(&regs, "c1013b23"));
+        assert!(super::claude_registrations(std::path::Path::new("/nonexistent/sessions")).await.is_empty());
+    }
+
     #[test]
     fn a_tab_name_already_open_is_named_with_how_to_close_it() {
         let tabs: super::TabList = serde_json::from_value(serde_json::json!({"tabs": [

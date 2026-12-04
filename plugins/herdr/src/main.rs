@@ -46,6 +46,8 @@ struct Settings {
     machine: String,
     /// A herdr server that isn't running lists no sessions, rather than failing the list (`server_stopped: note`).
     stopped_is_fine: bool,
+    /// Claude Code's session registry, which tells a background session from the one a pane shows.
+    claude_sessions: PathBuf,
 }
 
 /// `server_stopped`, or the platform's default: a Mac's herdr is one the person quits; elsewhere it runs as a service.
@@ -109,7 +111,8 @@ impl Plugin {
 
     async fn snapshot(&self) -> Result<Vec<herdr::Session>, RpcError> {
         let s = self.settings().await?;
-        let sessions = herdr::snapshot(&s.program).await.map_err(|e| RpcError::refused(e.to_string()))?;
+        let sessions =
+            herdr::snapshot(&s.program, &s.claude_sessions).await.map_err(|e| RpcError::refused(e.to_string()))?;
         let mut panes = self.panes.lock().await;
         panes.clear();
         for x in &sessions {
@@ -196,6 +199,7 @@ impl Handler for Shared {
                     program: config.program.unwrap_or_else(|| "herdr".into()),
                     machine: config.machine.unwrap_or_else(|| node.machine.clone()),
                     stopped_is_fine: stopped_is_fine(config.server_stopped.as_deref()),
+                    claude_sessions: herdr::claude_dir(&PathBuf::from(&node.home)).join("sessions"),
                 };
                 *plugin.settings.lock().await = Some(Arc::new(settings));
                 let role = SessionManagerRole {
@@ -256,7 +260,9 @@ impl Handler for Shared {
                 let r: SessionRef = params(p)?;
                 let s = plugin.settings().await?;
                 let pane = plugin.pane_of(&r.session_id).await?;
-                let sessions = herdr::snapshot(&s.program).await.map_err(|e| RpcError::refused(e.to_string()))?;
+                let sessions = herdr::snapshot(&s.program, &s.claude_sessions)
+                    .await
+                    .map_err(|e| RpcError::refused(e.to_string()))?;
                 let tab = sessions
                     .iter()
                     .find(|x| x.pane == pane)
@@ -420,6 +426,17 @@ fn changed(peer: &Peer) {
     peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
 }
 
+/// The background Claude Code sessions in `ids`: herdr names one as a pane's agent when it was started from that pane,
+/// and it isn't the session there (sc-9125).
+async fn background(plugin: &Arc<Plugin>, ids: &[&str]) -> Vec<String> {
+    let Ok(s) = plugin.settings().await else { return vec![] };
+    if ids.iter().all(|id| id.starts_with('@')) {
+        return vec![];
+    }
+    let regs = herdr::claude_registrations(&s.claude_sessions).await;
+    ids.iter().filter(|id| herdr::is_background(&regs, id)).map(|id| id.to_string()).collect()
+}
+
 async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
     match event {
         Event::Status { pane, status } => {
@@ -439,8 +456,11 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
             }
         }
         Event::TabClosed { sessions } => {
+            // A background session herdr named for a pane goes on running: the pane's own session is ended when the
+            // node reads the list again, below.
+            let bg = background(plugin, &sessions.iter().map(String::as_str).collect::<Vec<_>>()).await;
             let mut panes = plugin.panes.lock().await;
-            for sid in sessions {
+            for sid in sessions.into_iter().filter(|s| !bg.contains(s)) {
                 panes.retain(|_, s| *s != sid);
                 ended(peer, &sid, How::TabClosed);
             }
@@ -449,6 +469,11 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
             changed(peer);
         }
         Event::AgentExited { pane, session, how } => {
+            // A background session started from the pane ended, not the pane's own: the node reads the list again.
+            if !background(plugin, &session.as_deref().into_iter().collect::<Vec<_>>()).await.is_empty() {
+                changed(peer);
+                return;
+            }
             let mut panes = plugin.panes.lock().await;
             let sid = session.or_else(|| pane.as_ref().and_then(|p| panes.get(p).cloned()));
             if let Some(p) = &pane {
@@ -464,6 +489,9 @@ async fn handle(plugin: &Arc<Plugin>, peer: &Peer, event: Event) {
                 Some(s) => (plugin.statuses.lock().await.insert(pane.clone(), s) != Some(s)).then_some(s),
                 None => None,
             };
+            // A background session started from the pane isn't the pane's session: the pane keeps the one it has.
+            let bg = background(plugin, &session.as_deref().into_iter().collect::<Vec<_>>()).await;
+            let session = session.filter(|s| !bg.contains(s));
             let mut panes = plugin.panes.lock().await;
             let known = panes.get(&pane).cloned();
             let sid = match (known, session) {
@@ -566,8 +594,12 @@ esac
         let program = fake_herdr(&dir);
 
         let plugin = Arc::new(Plugin::default());
-        *plugin.settings.lock().await =
-            Some(Arc::new(Settings { program, machine: "mac".into(), stopped_is_fine: true }));
+        *plugin.settings.lock().await = Some(Arc::new(Settings {
+            program,
+            machine: "mac".into(),
+            stopped_is_fine: true,
+            claude_sessions: dir.join("no-claude-sessions"),
+        }));
         let (a, b) = tokio::io::duplex(1 << 16);
         let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
         let (_plugin_peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Shared(plugin)));
