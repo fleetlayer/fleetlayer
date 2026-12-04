@@ -543,6 +543,20 @@ impl Demo {
                 "disks": [{"mount": "/System/Volumes/Data", "device": "/dev/disk3s5", "total": 994u64 * gib, "avail": 412u64 * gib}],
                 "power": {"onBattery": true, "batteryPct": 64.0},
                 "state": "ok", "reasons": [], "boundaries": [], "sampledEvery": 15}}),
+            // Silent for a few hours: shown in place, as offline. Silent for days: folded under "Offline".
+            json!({"kind": "capacity.host", "key": "mini", "node": "mini", "at": iso(now - 3 * hour), "data": {
+                "os": "macos", "cpus": 8, "cpuPct": 4.0, "load1": 0.6, "memTotal": 16u64 * gib, "memAvailable": 9u64 * gib,
+                "memLimitedBy": "host", "swapTotal": 0, "swapUsed": 0, "pressure": {}, "macPressure": "normal",
+                "disks": [], "power": {"onBattery": false, "batteryPct": null},
+                "state": "ok", "reasons": [], "boundaries": [], "sampledEvery": 15}}),
+            json!({"kind": "capacity.host", "key": "rented-2", "node": "rented-2", "at": iso(now - 3 * 24 * hour), "data": {
+                "os": "linux", "cpus": 8, "cpuPct": 1.0, "load1": 0.1, "memTotal": 16u64 * gib, "memAvailable": 15u64 * gib,
+                "memLimitedBy": "host", "swapTotal": 0, "swapUsed": 0, "disks": [], "power": {"onBattery": false, "batteryPct": null},
+                "state": "ok", "reasons": [], "boundaries": [], "sampledEvery": 15}}),
+            json!({"kind": "capacity.host", "key": "pi", "node": "pi", "at": iso(now - 9 * 24 * hour), "data": {
+                "os": "linux", "cpus": 4, "cpuPct": 2.0, "load1": 0.2, "memTotal": 8u64 * gib, "memAvailable": 6u64 * gib,
+                "memLimitedBy": "host", "swapTotal": 0, "swapUsed": 0, "disks": [], "power": {"onBattery": false, "batteryPct": null},
+                "state": "ok", "reasons": [], "boundaries": [], "sampledEvery": 15}}),
             json!({"kind": "capacity.host", "key": "vps", "node": "edge", "at": iso(now - 5_000), "data": {
                 "os": "linux", "cpus": 2, "cpuPct": 6.0, "load1": 0.2,
                 "memTotal": 4u64 * gib, "memAvailable": 2_900_000_000u64, "memLimitedBy": "host",

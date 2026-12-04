@@ -308,6 +308,10 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .cap-inside summary:hover { color: var(--color-ink); }
 .cap-inside .table-wrap { margin-top: var(--space-2xs); border: 1px solid var(--color-rule); border-radius: var(--radius-md); }
 .cap-inside td .dot { vertical-align: 0.15em; margin-right: 0.25rem; }
+.cap-offline { margin-top: var(--space-sm); }
+.cap-offline > summary { cursor: pointer; width: fit-content; font-size: var(--text-sm); color: var(--color-ink-2); }
+.cap-offline > summary:hover { color: var(--color-ink); }
+.cap-offline > .list { margin-top: var(--space-2xs); }
 @media (max-width: 40rem) {
   .cap-body { padding-left: var(--space-sm); padding-right: var(--space-sm); }
   .cap-meters { grid-template-columns: minmax(0, 1fr); }

@@ -20,6 +20,15 @@ pub(crate) fn is_stale(r: &Reading, now: i64) -> bool {
 }
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
+/// A machine silent this long goes under "Offline", folded, below the rest: one that's been off for a day is rarely
+/// the one to look at.
+const OFFLINE_MS: i64 = 24 * 3_600_000;
+
+/// Whether a machine's newest figures are over a day old.
+pub(crate) fn long_offline(r: &Reading, now: i64) -> bool {
+    iso_ms(&r.at).is_none_or(|t| now - t >= OFFLINE_MS)
+}
+
 pub(crate) fn iso_ms(s: &str) -> Option<i64> {
     s.parse::<jiff::Timestamp>().ok().map(|t| t.as_millisecond())
 }
@@ -109,18 +118,22 @@ pub fn page(s: &Snapshot, c: &Ctx) -> String {
     let fresh = |r: &Reading| !is_stale(r, c.now);
 
     // The summary: the machines that need a look.
+    let offline = hosts.iter().filter(|r| long_offline(r, c.now)).count();
+    let away =
+        if offline > 0 { format!(" {} offline for over a day.", plural(offline, "machine")) } else { String::new() };
     let summary = if hosts.is_empty() {
         "Each machine's room and the lease queues.".to_string()
     } else {
+        let measured = hosts.len() - offline;
         let tight: Vec<String> = hosts
             .iter()
             .filter(|r| fresh(r) && matches!(r.data["state"].as_str(), Some("strained" | "critical")))
             .map(|r| r.key.clone())
             .collect();
         if tight.is_empty() {
-            format!("{} measured, none short of room.", plural(hosts.len(), "machine"))
+            format!("{} measured, none short of room.{away}", plural(measured, "machine"))
         } else {
-            format!("{} measured; short of room: {}.", plural(hosts.len(), "machine"), tight.join(", "))
+            format!("{} measured; short of room: {}.{away}", plural(measured, "machine"), tight.join(", "))
         }
     };
     o.push_str(&page_head("Capacity", &esc(&summary)));
@@ -174,13 +187,30 @@ fn machines_section(s: &Snapshot, hosts: &[&Reading], c: &Ctx) -> String {
         );
         return o + "</section>";
     }
-    o.push_str(r#"<div class="list">"#);
-    let mut sorted: Vec<&&Reading> = hosts.iter().collect();
-    sorted.sort_by_key(|r| (state_rank(r, c.now), r.key.clone()));
-    for r in sorted {
-        o.push_str(&machine(r, c.now));
+    let (gone, here): (Vec<&&Reading>, Vec<&&Reading>) = hosts.iter().partition(|r| long_offline(r, c.now));
+    let mut here = here;
+    here.sort_by_key(|r| (state_rank(r, c.now), r.key.clone()));
+    if !here.is_empty() {
+        o.push_str(r#"<div class="list">"#);
+        for r in here {
+            o.push_str(&machine(r, c.now));
+        }
+        o.push_str("</div>");
     }
-    o.push_str("</div>");
+    // Silent for over a day: folded below, the most recently heard first.
+    if !gone.is_empty() {
+        let mut gone = gone;
+        gone.sort_by_key(|r| (std::cmp::Reverse(iso_ms(&r.at).unwrap_or(0)), r.key.clone()));
+        let _ = write!(
+            o,
+            r#"<details class="cap-offline"><summary>Offline for over a day: {}</summary><div class="list">"#,
+            gone.len()
+        );
+        for r in gone {
+            o.push_str(&machine(r, c.now));
+        }
+        o.push_str("</div></details>");
+    }
     if !unmeasured.is_empty() {
         let _ = write!(
             o,
@@ -542,6 +572,14 @@ mod tests {
         assert!(o.contains("down, starts nobody: paused: idle for 30 minutes; overflow (tier 1) in pool build"), "{o}");
         assert!(o.contains("At the last week&#39;s rate: / fills in about 6 days"), "{o}");
         assert!(o.contains("Not measured: "));
+        // A day silent: folded below, the most recent first; a few hours: in place, as offline.
+        assert!(o.contains("2 machines offline for over a day."), "{o}");
+        let fold =
+            o.find(r#"<details class="cap-offline"><summary>Offline for over a day: 2</summary>"#).expect("folded");
+        let (above, below) = o.split_at(fold);
+        assert!(above.contains("<h3>mini</h3>") && above.contains("No figures since 3 h ago"), "{above}");
+        assert!(below.find("<h3>rented-2</h3>").unwrap() < below.find("<h3>pi</h3>").unwrap(), "{below}");
+        assert!(!below.contains("<h3>mini</h3>"));
         // Only machines and queues: accounts and spend are on the Usage page.
         assert!(!o.contains("AI subscriptions") && !o.contains("Spend this month") && !o.contains("7 days"), "{o}");
         assert!(!o.contains('\u{2014}'), "no em dashes");

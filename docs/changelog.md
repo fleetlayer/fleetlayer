@@ -59,6 +59,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Tokens go in the clear only to private addresses.** A node links over `ws://` and sends a join token over
   `http://` only when the control plane's host resolves to loopback or private addresses alone, connects to the address
   it checked, never follows a redirect with a join token, and refuses anywhere else, saying why.
+- **Machines offline for a day fold away** (sc-9244). On the dashboard's Capacity page, a machine whose figures are
+  over a day old goes under "Offline for over a day" below the rest, folded until you open it, and the page's summary
+  counts it apart; one silent for less stays in place, shown as offline.
 - **Move chosen sessions off a node** (sc-9240). `fleetlayer node drain <node> --only <tab,…|project:<name>>` asks
   just those sessions to push and hand off to a node with room, with the same message, wait and report, and leaves the
   node open for new starts. [Elastic agent capacity](guides/elastic-capacity.md#3-drain-a-node-before-it-goes).
