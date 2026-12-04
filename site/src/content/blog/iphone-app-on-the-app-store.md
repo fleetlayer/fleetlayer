@@ -3,7 +3,7 @@ title: The Fleetlayer iPhone app is on the App Store
 description: Fleetlayer's iPhone app is free on the App Store. It shows every agent on every machine, lets you answer them while you're away from your desk, and approves their requests with Face ID.
 date: 2026-12-04
 author: Nathan Broadbent
-draft: true
+draft: false
 ---
 
 Fleetlayer's iPhone app is now on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922), and it's free. Until today you could only get it through the TestFlight beta.
