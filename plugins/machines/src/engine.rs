@@ -234,6 +234,9 @@ fn skips_the_box(m: &Machine) -> bool {
         && matches!(m.step.as_str(), "drain" | "scan" | "clean" | "wipe")
 }
 
+/// A machine whose pause was forced isn't woken for leases again for this long after it.
+const WAKE_AFTER_FORCED: SignedDuration = SignedDuration::from_hours(1);
+
 /// A start that failed is tried again after this, doubling each time, at most [`WAKE_BACKOFF_MAX`].
 const WAKE_BACKOFF: SignedDuration = SignedDuration::from_mins(10);
 const WAKE_BACKOFF_MAX: SignedDuration = SignedDuration::from_hours(4);
@@ -1143,7 +1146,9 @@ impl Authority {
             }
             (State::Creating | State::Resuming, "keys") => {
                 let to = self.addr(m, &p)?;
-                let (key_file, public) = self.node_key(m, resuming && p.pause.keep_key).map_err(Fail::stop)?;
+                let (key_file, public) = self
+                    .node_key(m, resuming && p.pause.keep_key, resuming && m.told.contains_key("rotate-key"))
+                    .map_err(Fail::stop)?;
                 let o = tr
                     .run(
                         &to,
@@ -1171,6 +1176,10 @@ impl Authority {
                     }
                 }
                 Ok(Box::new(move |m: &mut Machine| {
+                    if m.public_key.as_ref().is_some_and(|k| *k != public) {
+                        m.note("a new node key: the old one counts as exposed or wasn't kept");
+                    }
+                    m.told.remove("rotate-key");
                     m.public_key = Some(public.clone());
                     m.step = "join".into();
                     m.note("the node's key placed");
@@ -1437,14 +1446,18 @@ impl Authority {
     /// resume.
     /// The node's key: the one kept sealed here, else a fresh one (sealed here), unless it must be the same node's
     /// (`same`: a resume that keeps its key).
-    fn node_key(&self, m: &Machine, same: bool) -> Result<(String, String), String> {
+    /// `fresh`: a new key whatever is kept (the old one counts as exposed), and no post-quantum key kept either.
+    fn node_key(&self, m: &Machine, same: bool, fresh: bool) -> Result<(String, String), String> {
         use age::secrecy::ExposeSecret;
-        if let Some(text) = self.unseal(&m.id, "key")? {
+        if fresh {
+            let _ = std::fs::remove_file(self.sealed_path(&m.id, "pq"));
+        }
+        if !fresh && let Some(text) = self.unseal(&m.id, "key")? {
             let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap_or_default();
             let id: age::x25519::Identity = line.trim().parse().map_err(|_| "its sealed node key is unreadable")?;
             return Ok((text, id.to_public().to_string()));
         }
-        if same {
+        if same && !fresh {
             return Err("its node key wasn't kept: it can't be resumed as the same node".into());
         }
         #[allow(deprecated)]
@@ -1788,6 +1801,13 @@ impl Authority {
                 if let Some(id) = &m.server_id {
                     prov.delete(id).await?;
                 }
+                if m.told.contains_key("keys-in-snapshot") {
+                    // The box that blocked its pause is the one to distrust: its keys count as exposed, so none are
+                    // kept and the resume makes new ones.
+                    for what in ["key", "pq"] {
+                        let _ = std::fs::remove_file(self.sealed_path(&m.id, what));
+                    }
+                }
                 Ok(Box::new(|m: &mut Machine| {
                     let now = Timestamp::now();
                     m.end_run(now);
@@ -1855,7 +1875,11 @@ impl Authority {
                 m.started_at = now;
                 m.lifetime_ends_at = now + lifetime;
                 m.planned_hourly = Some(hourly);
+                let rotate = m.told.contains_key("keys-in-snapshot") || m.told.contains_key("rotate-key");
                 m.told.clear();
+                if rotate {
+                    m.told.insert("rotate-key".into(), now);
+                }
                 m.pause_failures = 0;
                 if caller.is_some() {
                     m.requested_by = caller;
@@ -2094,7 +2118,12 @@ impl Authority {
             }
             if *state == State::Reserving && !self.is_busy(name) {
                 // A crash between the record and the reservation: nothing was made at the provider yet, but the node
-                // may have been reserved. The reconcile leaves the name with the control plane; the record goes.
+                // may have been reserved, which would block the name and count against max for good: given back to
+                // the control plane first (nothing to give back is fine), and the record kept until that works.
+                if let Err(e) = self.node.deprovision(name).await {
+                    tracing::warn!(machine = %name, "giving back a reservation a crash left: {e}");
+                    continue;
+                }
                 let mut all = self.machines.lock().await;
                 if let Some(m) = all.remove(name) {
                     let _ = self.store.end(&m);
@@ -2126,6 +2155,12 @@ impl Authority {
     }
 
     /// Tests: move a mark back in time, as if it had been set `by` earlier.
+    /// Leave a machine's record as a crash between the record and its reservation would.
+    #[cfg(test)]
+    pub async fn leave_reserving(&self, name: &str) {
+        self.update(name, |m| m.state = State::Reserving).await;
+    }
+
     /// Put a failed machine right now, as the round would once its hour is up.
     #[cfg(test)]
     pub async fn force_recover(self: &Arc<Self>, name: &str) {
@@ -2282,14 +2317,37 @@ impl Authority {
                 continue;
             }
             let name = p.node_name(n);
-            let state = self.machines.lock().await.get(&name).map(|m| m.state);
+            let machine = self.machines.lock().await.get(&name).cloned();
             // Only a paused machine or none: one on its way, running or failed needs no start (a failed one is put
             // right by the round).
-            let resume = match state {
+            let resume = match machine.as_ref().map(|m| m.state) {
                 None => false,
                 Some(State::Paused) => true,
                 Some(_) => continue,
             };
+            // A machine whose pause was forced (its lifetime, the month's limit, pause-force) isn't woken again for an
+            // hour, so a queue can't keep a box running past its lifetime; one whose box blocked its own pause is
+            // never woken by itself: someone resumes it by hand.
+            if let Some(m) = &machine {
+                let held = if m.told.contains_key("keys-in-snapshot") {
+                    Some("its box blocked its last pause: resume it by hand once you've looked".to_string())
+                } else if m.told.contains_key("pause-force")
+                    && m.paused_at.is_some_and(|t| now.duration_since(t) < WAKE_AFTER_FORCED)
+                {
+                    Some(format!(
+                        "its pause was forced {} ago",
+                        settings::words(now.duration_since(m.paused_at.unwrap_or(now)))
+                    ))
+                } else {
+                    None
+                };
+                if let Some(why) = held {
+                    if let Some(x) = self.wakes.lock().unwrap().get_mut(&kind) {
+                        x.last_error = Some(format!("{name} isn't started: {why}"));
+                    }
+                    continue;
+                }
+            }
             let waited = settings::words(now.duration_since(w.since));
             let why = format!("leases of {kind} have waited {waited}");
             let doing = if resume { format!("resuming {name}") } else { format!("making {name}") };

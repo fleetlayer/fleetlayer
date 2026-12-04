@@ -216,7 +216,9 @@ profiles:
 - The kind's `lease.queue` (it needs `alert_wait_after` in the leases settings) says someone is waiting. Once the
   oldest request has waited `after`, the plugin resumes the kind's machine if it's paused, or makes it if there's
   none (`rented-build-2` is always `build-2`). A machine that's running, on its way or failed is left alone, and a
-  kind past the profile's `max` never starts anything. One short wait that clears before `after` starts nothing.
+  kind past the profile's `max` never starts anything. One short wait that clears before `after` starts nothing. A
+  machine whose pause was forced (its lifetime, the month's limit) isn't woken again for an hour, and one whose box
+  blocked its own pause is never woken by itself: resume it by hand once you've looked.
 - Every start goes through the plugin's own tool, as its node, so the control plane checks and audits it like anyone
   else's call: a new machine is the `wake` tool (`tool:machines/wake/<profile>@<provisioner>`), a paused one the
   `resume` tool on its name. `max`, `limits.machines` and the month's limit apply as to any create or resume. The
@@ -269,7 +271,9 @@ carrying the machine's label, recorded or not, and a snapshot that failed is del
 A pause that keeps failing on the box bills until it succeeds, so a forced one (a lifetime or max_lifetime ending, the
 month's limit, `pause-force`) whose steps on the box have failed twice goes on without them: its node is suspended (its
 token stops working), the server powered off, snapshotted and deleted. Its keys and token weren't wiped first, so the
-snapshot may hold them: `show` says so (`keysInSnapshot`), and a resume replaces them. A pause nobody forced is only
+snapshot may hold them: `show` says so (`keysInSnapshot`). The box that blocked its pause is the one to distrust, so its
+keys count as exposed: the provisioner keeps no copy, and the resume gives the node a new key and joins with it (which
+resets its enrolment, as `keep_key: false` does). A pause nobody forced is only
 tried again; its lifetime ends it. The keys are wiped as root, so nothing the agents' user does to its own files stops
 that step.
 

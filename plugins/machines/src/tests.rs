@@ -939,6 +939,17 @@ async fn a_forced_pause_the_box_keeps_breaking_goes_on_without_it() {
     assert!(t.servers().is_empty(), "no server left billing");
     assert_eq!(v["keysInSnapshot"], true, "{v:#}");
     assert_eq!(*t.node.suspended.lock().unwrap(), ["build-1"], "its node's token stopped working first");
+    let old = t.node.provisions.lock().unwrap()[1].public_key.clone().unwrap();
+    let kept = || std::fs::read_dir(t.dir.path().join("state/keys")).map_or(0, |d| d.count());
+    assert_eq!(kept(), 0, "its keys count as exposed: none kept");
+
+    // Resumed: a new key, though the profile keeps keys, and a join bound to it.
+    t.a.resume("build-1", Some("ci@agents"), Some("gc_resume"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let fresh = t.node.provisions.lock().unwrap().last().unwrap().public_key.clone().unwrap();
+    assert_ne!(fresh, old);
+    assert!(read(t.servers()[0].join("home/.config/fleetlayer/node-key")).contains(&fresh));
+    assert_eq!(t.a.show("build-1").await.unwrap()["keysInSnapshot"], false);
 }
 
 #[tokio::test]
@@ -957,4 +968,30 @@ async fn a_pause_nobody_forced_never_skips_the_box() {
     }
     assert_eq!(t.servers().len(), 1, "its disk is kept: nobody forced it");
     assert_eq!(t.a.show("build-1").await.unwrap()["keysInSnapshot"], false);
+}
+
+#[tokio::test]
+async fn a_reservation_a_crash_left_is_given_back() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    t.a.leave_reserving("build-1").await;
+    t.a.round().await;
+    assert_eq!(*t.node.removed.lock().unwrap(), ["build-1"], "given back to the control plane");
+    assert!(t.a.show("build-1").await.is_err(), "and the record gone");
+}
+
+#[tokio::test]
+async fn a_machine_paused_by_force_isnt_woken_again_at_once() {
+    let t = setup(WAKE, 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    // Its lifetime is up (a forced pause), while builds still wait for it.
+    t.a.pause("build-1", true, false, "its lifetime ended").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 3600), "leases on prov").await;
+    t.a.round().await;
+    assert!(t.node.wakes.lock().unwrap().is_empty(), "not straight back up");
+    let status = t.node.status.lock().unwrap().clone().flatten().unwrap_or_default();
+    assert!(status.contains("forced"), "{status}");
 }

@@ -125,7 +125,9 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   false }` keeps no copy of a paused machine's node keys and gives it a fresh key at the resume. `wake: { on:
   lease.queue, after: 5m }` starts a kind's machine (resumes it, or makes it) once builds have waited that long,
   through the plugin's own audited tool call, within the profile's caps, announced as `machine.wake` on `capacity`,
-  backing off after a failed start.
+  backing off after a failed start. Capacity events count only from the control plane (`node.idle`) or the leases
+  authority (`lease.*`). Keys are wiped as root, and a forced pause the box keeps breaking goes on without the box's
+  steps, its keys then counting as exposed (a new key at the resume).
   Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you
