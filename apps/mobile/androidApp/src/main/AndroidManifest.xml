@@ -9,6 +9,7 @@
     </queries>
     <application
         android:label="Fleetlayer"
+        android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- Where crash reports go (CrashReports.kt): from SENTRY_DSN when the build that reaches people is made, empty

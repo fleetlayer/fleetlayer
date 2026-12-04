@@ -48,6 +48,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        # The same icon as the SwiftUI app (iosApp/Assets.xcassets).
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
         # The iPhone app's words: the lock and the approving key both use Face ID.
