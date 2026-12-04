@@ -40,7 +40,11 @@ impl Machine {
     fn new(root: &Path, name: &str) -> Machine {
         let home = root.join(name);
         std::fs::create_dir_all(&home).unwrap();
-        Machine { home, instance: format!("leases-{name}") }
+        // Unique to this test's folder: tests run side by side, each with a machine called hub, and an instance shared
+        // between them would have node_fds count the other test's node too (it failed so once in a full run).
+        let dir = root.file_name().unwrap_or_default().to_string_lossy();
+        let tag = &dir[dir.len().saturating_sub(6)..];
+        Machine { home, instance: format!("leases-{name}-{tag}") }
     }
 
     fn command(&self, program: &str) -> Command {
