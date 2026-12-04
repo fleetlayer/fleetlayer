@@ -806,6 +806,8 @@ fn transient(e: &anyhow::Error) -> bool {
         "can't reach",
         "didn't answer",
         "isn't linked",
+        // The control plane back before the authority's node has linked again (a control-plane restart, 4 Dec 2026).
+        "is offline",
         "closed the tools socket",
         "stopped waiting",
         // The authority's own node restarting (a deploy): its plugin not up yet, or the connection cut mid-read.
@@ -1076,6 +1078,9 @@ mod tests {
         assert!(t("Broken pipe (os error 32)"));
         // The authority's plugin dropping a wait as it restarts (sc-8800, seen 2 Dec 2026).
         assert!(t("leases@agents: the leases authority closed the connection without an answer"));
+        // The control plane restarted and the authority's node hasn't linked again yet (4 Dec 2026): a waiting
+        // `acquire --wait` gave up here, after printing its in-line line.
+        assert!(t("leases@agents: node agents is offline, so plugin leases can't be reached now"));
         assert!(!t("leases@agents: refused by the access policy"));
         assert!(!t("leases@agents: HTTP error: 404 Not Found"));
     }

@@ -2651,3 +2651,15 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   can be answered from anywhere. Moving sessions off a full account stays the account rotator's job.
 - **Where it lives now:** `plugins/herdr/src/herdr.rs` (`limit_menu`, `past_limit_menu`),
   `crates/fleetlayer-node/src/act.rs` (`read_limit_menu`), `docs/harnesses.md`.
+
+## A script's lease that was never held: `acquire --wait | tail -1 | jq .id`
+
+- **What it is:** with `--wait --json`, `fleetlayer lease acquire` prints a first line as soon as the request is in
+  line (`"phase":"waiting"`), and the held lease only once it starts. A script that pipes it through
+  `tail -1 | jq .id` gets the pipe's status, which is jq's. So when `acquire` fails after its first line (here: the
+  control plane restarted and the authority's node hadn't linked again, an error `--wait` didn't yet retry), the
+  script carries on with the ID of a request still in line, believing it holds a one-slot merge lock while someone
+  else does.
+- **How it was solved:** `--wait` now retries "node … is offline" like the other restart errors. The skill's example
+  checks `acquire`'s exit status and that the last line's `phase` is `held`.
+- **Where it lives now:** `crates/fleetlayer-cli/src/lease.rs` (`transient`), `plugins/leases/skill/SKILL.md`.

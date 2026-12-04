@@ -29,10 +29,15 @@ left held after it (a held, unused slot holds up everyone behind it). Use `acqui
 must span several commands or outlive one:
 
 ```sh
-id=$(fleetlayer --json lease acquire build-server --reason "release build and image" --wait | tail -1 | jq .id)
+out=$(fleetlayer --json lease acquire build-server --reason "release build and image" --wait) || exit 1
+id=$(printf '%s\n' "$out" | tail -1 | jq -e 'select(.phase == "held") | .id') || exit 1
 # … several heavy commands …
 fleetlayer lease release "$id"
 ```
+
+Check both: that `acquire` succeeded, and that the last line's `phase` is `held`. With `--wait --json` the first line is
+the request in line (`"phase":"waiting"`), so if `acquire` fails after it, a bare `| tail -1 | jq .id` hands you the
+ID of a lease you don't hold, and the pipe's status is jq's, not acquire's.
 
 Never read a lease's ID from `acquire`'s words: take it from its standard output (or `--json`). You can release only
 your own leases.

@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer lease acquire --wait` keeps waiting through a control-plane restart.** When the control plane came back
+  before the leases authority's node had linked again, the wait gave up with "node … is offline" after printing its
+  in-line line; it now asks again, as it does for the other restart errors. The leases skill's script example checks
+  that `acquire` succeeded and that the lease is `held` before using its ID.
 - **The hourly audit check no longer grows the control plane's memory.** `GET /v1/audit/verify` (and
   `fleetlayer-control audit verify`) read the whole chain into memory and kept every row's hash; on a chain of about
   100,000 rows that took some 175 MiB a run, which the allocator never gave back, so a control plane running a few
