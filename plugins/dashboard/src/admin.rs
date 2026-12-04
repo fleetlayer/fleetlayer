@@ -132,7 +132,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
         };
         let actions = if matches!(state, "waiting" | "interviewing") {
             format!(
-                r#"<form class="row-actions guest-decline" method="post" action="/_/guests/{}/decline"><input type="hidden" name="csrf" value="{}"><label class="visually-hidden" for="m-{n}">What {n} is told</label><input class="input" id="m-{n}" name="message" maxlength="500" placeholder="What it's told (optional)" autocomplete="off"><button class="btn btn-sm btn-ghost">{}Decline</button></form>"#,
+                r#"<form class="row-actions guest-decline" method="post" action="/_/guests/{}/decline"><input type="hidden" name="csrf" value="{}"><label class="visually-hidden" for="m-{n}">What {n} is told</label><input class="input" id="m-{n}" name="message" maxlength="500" placeholder="Message (optional)" autocomplete="off"><button class="btn btn-sm btn-ghost">{}Decline</button></form>"#,
                 esc(&form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>()),
                 esc(f.csrf),
                 icon("x"),
