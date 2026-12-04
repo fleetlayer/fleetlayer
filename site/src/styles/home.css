@@ -1512,260 +1512,31 @@ main > section {
 .gallery {
   padding-bottom: var(--space-3xl);
 }
-.g-tabs {
-  display: flex;
-  gap: var(--space-2xs);
-  border-bottom: var(--rule-hair) solid var(--color-rule);
-  margin-bottom: var(--space-xl);
+/* The screenshots gallery (visualci-astro-gallery) in the site's own look: its --vg-* variables set to our tokens.
+ * The tokens follow the theme, so the gallery does too. */
+.gallery .vg {
+  --vg-ink: var(--color-ink);
+  --vg-ink-2: var(--color-ink-2);
+  --vg-muted: var(--color-muted);
+  --vg-paper: var(--color-paper);
+  --vg-paper-2: var(--color-paper-2);
+  --vg-rule: var(--color-rule);
+  --vg-accent: var(--color-accent);
+  --vg-rule-width: var(--rule-hair);
+  --vg-radius-sm: var(--radius-sm);
+  --vg-radius-md: var(--radius-md);
+  --vg-radius-lg: var(--radius-lg);
+  --vg-shadow: var(--shadow-shot);
+  --vg-gap: var(--space-lg);
+  --vg-group-title-size: var(--text-2xl);
+  --vg-card-title-size: var(--text-lg);
+  --vg-small: var(--text-sm);
+  --vg-duration: var(--dur-fast);
+  --vg-ease: var(--ease-out);
 }
-.g-tabs [role="tab"] {
-  font: inherit;
-  font-weight: 600;
-  color: var(--color-muted);
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  padding: var(--space-xs) var(--space-md);
-  margin-bottom: calc(-1 * var(--rule-hair));
-  cursor: pointer;
+.gallery .vg-credit a {
+  color: var(--color-accent);
 }
-.g-tabs [role="tab"][aria-selected="true"] {
-  color: var(--color-ink);
-  border-bottom-color: var(--color-accent);
-}
-.g-bar,
-.g-box__bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-sm) var(--space-lg);
-}
-.g-bar {
-  margin-bottom: var(--space-xl);
-}
-.g-bar h2 {
-  font-size: var(--text-2xl);
-  font-weight: 600;
-}
-.g-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-xs);
-}
-.g-seg {
-  display: inline-flex;
-  padding: 2px;
-  border: var(--rule-hair) solid var(--color-rule);
-  border-radius: 999px;
-  background: var(--color-paper-2);
-}
-.g-seg[hidden] {
-  display: none;
-}
-.g-seg button,
-.g-icon {
-  font: inherit;
-  font-size: var(--text-sm);
-  font-weight: 500;
-  color: var(--color-ink-2);
-  background: none;
-  border: 0;
-  border-radius: 999px;
-  padding: var(--space-2xs) var(--space-md);
-  cursor: pointer;
-  min-height: 2.25rem;
-}
-.g-seg button[aria-pressed="true"] {
-  background: var(--color-paper);
-  color: var(--color-ink);
-  box-shadow: 0 0 0 var(--rule-hair) var(--color-rule);
-}
-.g-icon {
-  font-size: var(--text-xl);
-  line-height: 1;
-  min-width: 2.25rem;
-  padding: 0;
-  border: var(--rule-hair) solid var(--color-rule);
-}
-.g-seg button:focus-visible,
-.g-icon:focus-visible,
-.g-thumb:focus-visible,
-.g-tabs [role="tab"]:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
-}
-
-.g-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--space-xl) var(--space-lg);
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr));
-}
-.gallery[data-size="phone"] .g-grid {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9.5rem), 1fr));
-  gap: var(--space-lg) var(--space-md);
-}
-.g-card {
-  min-width: 0;
-}
-.g-thumb {
-  display: block;
-  width: 100%;
-  padding: 0;
-  border: var(--rule-hair) solid var(--color-rule);
-  border-radius: var(--radius-md);
-  background: var(--color-paper-2);
-  overflow: hidden;
-  cursor: zoom-in;
-  aspect-ratio: 1440 / 900;
-  box-shadow: var(--shadow-shot);
-  transition: transform var(--dur-fast) var(--ease-out);
-}
-.gallery[data-size="phone"] .g-thumb {
-  aspect-ratio: 390 / 844;
-}
-.g-thumb:hover {
-  transform: translateY(-2px);
-}
-.g-card h3 {
-  margin-top: var(--space-sm);
-  font-size: var(--text-lg);
-  font-weight: 600;
-}
-.g-card p {
-  margin-top: var(--space-2xs);
-  font-size: var(--text-sm);
-  color: var(--color-muted);
-}
-.gallery[data-size="phone"] .g-card p {
-  display: none;
-}
-
-/* Which variant shows. */
-.g-img {
-  display: none;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top;
-}
-/* A window (the Mac app's) sits whole in its card, as on a desktop, rather than being cropped to fill it. */
-.g-img[data-window] {
-  object-fit: contain;
-  object-position: center;
-  padding: 7%;
-  box-sizing: border-box;
-  filter: drop-shadow(0 0.5rem 1rem rgb(0 0 0 / 0.18));
-}
-/* A screen that has no shot at this size (the phone editor's Preview) isn't shown at it. */
-.gallery[data-size="desktop"] .g-card:not(:has(.g-img[data-size="desktop"])),
-.gallery[data-size="phone"] .g-card:not(:has(.g-img[data-size="phone"])) {
-  display: none;
-}
-.gallery[data-size="desktop"] .g-img[data-size="desktop"],
-.gallery[data-size="phone"] .g-img[data-size="phone"] {
-  display: block;
-}
-.gallery[data-theme="light"] .g-img[data-theme="dark"],
-.gallery[data-theme="dark"] .g-img[data-theme="light"],
-.gallery:not([data-theme]) .g-img[data-theme="dark"] {
-  display: none;
-}
-@media (prefers-color-scheme: dark) {
-  .gallery:not([data-theme]) .g-img[data-theme="dark"] {
-    display: block;
-  }
-  .gallery:not([data-theme]) .g-img[data-theme="light"] {
-    display: none;
-  }
-}
-
-.g-empty {
-  margin: var(--space-2xl) 0;
-  color: var(--color-muted);
-  text-align: center;
-}
-
-.g-credit {
-  margin-top: var(--space-2xl);
-  font-size: var(--text-sm);
-  color: var(--color-muted);
-  text-align: center;
-}
-
-/* The full-size view: the screen's whole page inside the dialog. */
-.g-box {
-  width: min(100vw - 2 * var(--space-md), 92rem);
-  max-height: calc(100dvh - 2 * var(--space-md));
-  padding: 0;
-  border: var(--rule-hair) solid var(--color-rule);
-  border-radius: var(--radius-lg);
-  background: var(--color-paper);
-  color: var(--color-ink-2);
-  box-shadow: var(--shadow-shot);
-}
-.g-box[open] {
-  display: flex;
-  flex-direction: column;
-}
-/* The page behind an open lightbox doesn't scroll; the gutter keeps it from shifting sideways. */
-html:has(.g-box[open]) {
-  overflow: hidden;
-  scrollbar-gutter: stable;
-}
-.g-box__view {
-  overscroll-behavior: contain;
-}
-.g-box::backdrop {
-  background: rgb(0 0 0 / 0.6);
-}
-.g-box__bar {
-  padding: var(--space-sm) var(--space-md);
-  border-bottom: var(--rule-hair) solid var(--color-rule);
-}
-.g-box__bar h2 {
-  font-size: var(--text-xl);
-  font-weight: 600;
-}
-.g-box__view {
-  overflow: auto;
-  padding: var(--space-md);
-  background: var(--color-paper-2);
-  min-height: 0;
-  flex: 1;
-}
-.g-box__view img {
-  display: block;
-  margin: 0 auto;
-  max-width: 100%;
-  height: auto;
-  border-radius: var(--radius-sm);
-  border: var(--rule-hair) solid var(--color-rule);
-}
-.g-box__view[data-size="phone"] img {
-  max-width: min(100%, 390px);
-}
-/* A shot of one screen (a phone's, a window) fits the dialog whole; a full-page capture scrolls. */
-.g-box:has(.g-box__view[data-fit]) {
-  height: calc(100dvh - 2 * var(--space-md));
-}
-.g-box__view[data-fit] {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-}
-.g-box__view[data-fit] img {
-  width: auto;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-}
-
 /* Under the dashboard's bottom right: the live demo and the screenshots, as two pills. */
 .stage__more {
   display: flex;

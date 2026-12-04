@@ -1,55 +1,20 @@
 // The screenshots on /screenshots/, from VisualCI's public gallery of this repo's project (visualci.yml, `gallery:`):
-// the approved shots on main, each at a stable URL that updates when a change is approved. Read at build time, so the
-// page itself needs nothing from VisualCI but the images. https://visualci.com/docs/gallery/
+// the approved shots on main, each at a stable URL that updates when a change is approved. visualci-astro-gallery reads
+// the manifest at build time and fails the build when it can't, so the page never ships without its screenshots.
+// https://visualci.com/docs/gallery/
 //
 // A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the
 // top (the dashboard's, from scripts/screenshots/take.mjs, the pages site's, `pages-…`, from pages.mjs, the AI auth
-// hub's, `hub-…`, from hub.mjs, the status page's, `status-…`, from status.mjs, and sign-in's, `signin-…`, from signin.mjs). Light and dark, desktop and phone, are separate shots.
+// hub's, `hub-…`, from hub.mjs, the status page's, `status-…`, from status.mjs, and sign-in's, `signin-…`, from
+// signin.mjs). Light and dark, desktop and phone, are separate shots; a screen with only one theme fails the build.
+
+import type { LoadOptions } from "visualci-gallery/render";
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
 /** A shot's stable URL in the gallery (`overview-light-1440`): it shows the latest approved version on main. */
 export function visualci(shot: string): string {
   return `https://app.visualci.com/g/docspring/fleetlayer/${shot}.png`;
-}
-
-export type Theme = "light" | "dark";
-export type Size = "desktop" | "phone";
-
-export interface Image {
-  url: string;
-  width: number;
-  height: number;
-  /** A window (the Mac app's), shown whole and centred in its card rather than filling it. */
-  window?: boolean;
-}
-
-export interface Screen {
-  key: string;
-  title: string;
-  caption?: string;
-  /** Where it goes in the group: its name with the group's folder (`ios/usage`). */
-  rank: string;
-  /** shots[size][theme]; a screen may lack some. */
-  shots: Partial<Record<Size, Partial<Record<Theme, Image>>>>;
-}
-
-export interface Group {
-  name: string;
-  title: string;
-  slug: string;
-  sizes: Size[];
-  screens: Screen[];
-}
-
-interface ManifestItem {
-  name: string;
-  url: string;
-  width: number;
-  height: number;
-}
-interface Manifest {
-  groups: { name: string; title?: string; items: ManifestItem[] }[];
 }
 
 // Titles, captions and order for the screens we know; anything new comes after them, under its own name.
@@ -119,70 +84,15 @@ const KNOWN: Record<string, [string, string]> = {
 };
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
 const GROUPS = ["Web", "Architecture", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];
-const ORDER = Object.keys(KNOWN);
 
-const SHOT = /^(?<screen>.+?)-(?<theme>light|dark)(?:-(?<width>\d+))?$/;
-
-function titled(key: string): string {
-  return key.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-}
-
-export function group(manifest: Manifest): Group[] {
-  return manifest.groups
-    .map((g) => {
-      const screens = new Map<string, Screen>();
-      for (const item of g.items) {
-        const path = item.name.replace(/\.(png|jpe?g|webp)$/, "").split("/");
-        const base = path.pop()!;
-        const folder = path.length ? path.join("/") + "/" : "";
-        const m = SHOT.exec(base);
-        if (!m?.groups) continue; // not a pair we can show
-        const { screen, theme, width } = m.groups;
-        // A phone's screen is under 1000 points wide. A shot with no width is the group's only size: a phone's (iOS,
-        // Android), or a desktop's for the Mac app's windows (mac/), which are shown whole in a desktop-shaped card.
-        const isWindow = folder.startsWith("mac/");
-        const size: Size = width ? (Number(width) >= 1000 ? "desktop" : "phone") : isWindow ? "desktop" : "phone";
-        const known = KNOWN[folder + screen] ?? KNOWN[screen];
-        const entry =
-          screens.get(screen) ??
-          { key: screen, title: known?.[0] ?? titled(screen), caption: known?.[1], shots: {}, rank: folder + screen };
-        (entry.shots[size] ??= {})[theme as Theme] = { url: item.url, width: item.width, height: item.height, ...(isWindow && { window: true }) };
-        screens.set(screen, entry);
-      }
-      const rank = (k: string) => (ORDER.includes(k) ? ORDER.indexOf(k) : ORDER.length);
-      const list = [...screens.values()].sort((a, b) => rank(a.rank) - rank(b.rank) || a.key.localeCompare(b.key));
-      const sizes = (["desktop", "phone"] as Size[]).filter((s) => list.some((sc) => sc.shots[s]));
-      return {
-        name: g.name,
-        title: g.title ?? g.name,
-        slug: g.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
-        sizes,
-        screens: list,
-      };
-    })
-    .filter((g) => g.screens.length > 0)
-    .sort((a, b) => groupRank(a.name) - groupRank(b.name));
-}
-
-function groupRank(name: string): number {
-  return GROUPS.includes(name) ? GROUPS.indexOf(name) : GROUPS.length;
-}
-
-/** The gallery's groups. When VisualCI can't be read at build time (down, or its gallery being rebuilt), the site's
- * build fails rather than publish a page without its screenshots. */
-export async function load(): Promise<Group[]> {
-  let last: unknown;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const res = await fetch(MANIFEST, { signal: AbortSignal.timeout(20000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const groups = group((await res.json()) as Manifest);
-      if (groups.length === 0) throw new Error("no screenshots in it");
-      return groups;
-    } catch (e) {
-      last = e;
-      await new Promise((r) => setTimeout(r, attempt * 2000));
-    }
-  }
-  throw new Error(`The screenshots page reads ${MANIFEST} at build time, and couldn't: ${last}`);
-}
+/** The gallery component's options: titles, captions and order for the screens we know (anything new comes after
+ * them, under its own name), the groups' order, and Fleetlayer Approve's Mac windows, which have no width in their
+ * names: desktop-sized, shown whole and centred in their cards rather than cropped. */
+export const gallery: LoadOptions = {
+  manifest: MANIFEST,
+  title: null,
+  screens: Object.fromEntries(Object.entries(KNOWN).map(([key, [title, caption]]) => [key, { title, caption }])),
+  order: Object.keys(KNOWN),
+  groupOrder: GROUPS,
+  groups: { "Mac approver": { size: "desktop", fit: "contain" } },
+};
