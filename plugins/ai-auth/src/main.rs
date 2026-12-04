@@ -1209,6 +1209,15 @@ async fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    // `demo`: the hub's page with made-up accounts, for screenshots (hub_demo.rs). Otherwise a node runs it.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("demo") {
+        if let Err(e) = hub::demo::run(&args[1..]).await {
+            eprintln!("fleetlayer-ai-auth demo: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(Plugin::default())))).await;
 }
 

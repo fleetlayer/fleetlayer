@@ -2,8 +2,9 @@
 // the approved shots on main, each at a stable URL that updates when a change is approved. Read at build time, so the
 // page itself needs nothing from VisualCI but the images. https://visualci.com/docs/gallery/
 //
-// A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the top
-// (the dashboard's, from scripts/screenshots/take.mjs, and the pages site's, `pages-…`, from pages.mjs). Light and dark, desktop and phone, are separate shots.
+// A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the
+// top (the dashboard's, from scripts/screenshots/take.mjs, the pages site's, `pages-…`, from pages.mjs, and the AI auth
+// hub's, `hub-…`, from hub.mjs). Light and dark, desktop and phone, are separate shots.
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
@@ -64,6 +65,10 @@ const KNOWN: Record<string, [string, string]> = {
   "pages-edit-changed": ["A change while you edit", "The page's agent changed it while you edit: see the change and merge it."],
   "pages-history": ["History", "Every version of the page, who made it and what changed."],
   "pages-version": ["A version", "What changed in one version, and Restore to go back to it."],
+  // The AI auth hub's (hub-…), from scripts/screenshots/hub.mjs.
+  "hub-login": ["Signing in", "Sign in with Fleetlayer, or with the hub's own login key."],
+  "hub-accounts": ["Accounts", "Each Claude account's sign-in, setup token and usage, and the Codex accounts beside them."],
+  "hub-signin": ["Signing an account in", "Open Claude's sign-in page, paste the code back: the hub does the rest."],
   // The iPhone app's, under ios/.
   "ios/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
   "ios/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
@@ -82,7 +87,7 @@ const KNOWN: Record<string, [string, string]> = {
   "mac/ready": ["Ready", "Set up: approval requests open a window of their own."],
 };
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
-const GROUPS = ["Web", "iPhone", "Android", "Mac approver", "Pages"];
+const GROUPS = ["Web", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];
 const ORDER = Object.keys(KNOWN);
 
 const SHOT = /^(?<screen>.+?)-(?<theme>light|dark)(?:-(?<width>\d+))?$/;

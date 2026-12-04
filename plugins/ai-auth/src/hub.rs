@@ -440,8 +440,19 @@ pub fn wrong_account(expected: Option<&str>, token: Option<&str>, email: Option<
 }
 
 fn days_since(t: Timestamp) -> i64 {
-    Timestamp::now().duration_since(t).as_secs() / 86_400
+    now().duration_since(t).as_secs() / 86_400
 }
+
+/// A clock pinned by `demo`, so its page shows the same dates and days left on every run (for screenshots).
+static FROZEN: std::sync::OnceLock<Timestamp> = std::sync::OnceLock::new();
+
+/// The time the page's dates and days left are counted from: now, or the demo's pinned moment.
+fn now() -> Timestamp {
+    FROZEN.get().copied().unwrap_or_else(Timestamp::now)
+}
+
+#[path = "hub_demo.rs"]
+pub mod demo;
 
 /// How often each signed-in account's profile is asked again for its plan's tier and its organization.
 const PROFILE_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -974,7 +985,7 @@ impl Hub {
                 let signin_days = a.signed_in_at.map(days_since);
                 let signin_left = a
                     .sign_in_expires_at
-                    .map(|e| e.duration_since(Timestamp::now()).as_secs() / 86_400)
+                    .map(|e| e.duration_since(now()).as_secs() / 86_400)
                     .or(signin_days.map(|d| SIGNIN_LIFETIME_DAYS - d));
                 let token_left = a.token_at.map(|t| TOKEN_LIFETIME_DAYS - days_since(t));
                 let signin_expires = a.sign_in_expires_at.or(a
@@ -995,7 +1006,7 @@ impl Hub {
                     "tokenWarn": token_left.is_some_and(|l| l <= TOKEN_WARN_DAYS_LEFT)})
             })
             .collect();
-        let now = Timestamp::now();
+        let now = now();
         let seen = self.codex_seen.lock().await.clone();
         let health = self.codex_health.lock().await.clone();
         // Each machine the hub has heard from: whether it opted in, the account it's signed in with, its last check.

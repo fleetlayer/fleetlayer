@@ -248,6 +248,11 @@ The settings refuse unknown keys. Besides the ones above:
 - **What it protects against:** run it as a system service with its own user and hardening, and the agent users on
   the same machine can't read its sign-ins. Whoever administers the machine as root still can: that holds for anything
   on a host someone else manages.
+- **Trying the page out:** `fleetlayer-ai-auth demo [--listen 127.0.0.1:7697]` serves the hub's page with made-up
+  Claude and Codex accounts on a clock pinned to 1 December 2026, from a throwaway folder: nothing is signed in and
+  nothing is sent anywhere. A browser with the cookie `hub_session=demo-session` is past the login. It's what the
+  screenshots on fleetlayer.ai/screenshots are taken from (`scripts/screenshots/hub.mjs`).
+
 ## Codex sign-ins
 
 The hub keeps Codex sign-ins beside the Claude accounts, numbered on their own, and sends them sealed the same way, in a

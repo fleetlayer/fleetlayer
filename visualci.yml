@@ -1,6 +1,7 @@
 # yaml-language-server: $schema=https://visualci.com/visualci.schema.json
 # The dashboard's main pages, from `fleetlayer-dashboard demo --frozen`, and the pages site's (pages-*), from
-# `fleetlayer-pages demo` (.github/workflows/screenshots.yml).
+# `fleetlayer-pages demo`, and the AI auth hub's (hub-*), from `fleetlayer-ai-auth demo`
+# (.github/workflows/screenshots.yml).
 project: docspring/fleetlayer
 threshold:
   "**": 0.1 # browser anti-aliasing
@@ -45,3 +46,6 @@ gallery:
     - name: Pages
       title: Pages
       include: ["pages-*"]
+    - name: AI Auth Hub
+      title: The AI auth hub
+      include: ["hub-*"]
