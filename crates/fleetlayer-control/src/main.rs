@@ -2317,7 +2317,8 @@ async fn main() -> anyhow::Result<()> {
                     }
                 },
                 PeerCommand::List { guests: true, notes, json, .. } => {
-                    let list = interviews::candidates(&db, &t, notes).await;
+                    let own = settings.plane_signer.as_ref().map(|(_, _, id)| id.as_str());
+                    let list = interviews::candidates(&db, &t, notes, own).await;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&list)?);
                     } else {
@@ -2325,13 +2326,14 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
                 PeerCommand::List { all, .. } => {
-                    for p in peers::list(&db, &t, all).await? {
+                    let own = settings.plane_signer.as_ref().map(|(_, _, id)| id.as_str());
+                    for p in peers::list(&db, &t, all, own).await? {
                         let extra = match (p.state.as_str(), p.trust.as_str()) {
                             ("pending", _) => {
                                 "  (confirm on the plane signer: fleetlayer-plane-signer peers)".to_string()
                             }
                             ("suspended", _) => format!("  ({})", p.suspended.unwrap_or_default()),
-                            ("active", "guest") => format!("  (guest, door {})", p.door.unwrap_or_default()),
+                            ("active", "guest") => format!("  (guest, door {})", p.door.clone().unwrap_or_default()),
                             ("active", "joined") => "  (joined as a guest)".to_string(),
                             ("active", "collaborator") => match p.door.as_deref() {
                                 Some(d) => format!("  (collaborator, came in by door {d})"),
@@ -2339,7 +2341,8 @@ async fn main() -> anyhow::Result<()> {
                             },
                             _ => String::new(),
                         };
-                        println!("{:<20} {:<10} {}{extra}", p.name, p.state, p.plane);
+                        let code = p.code.as_deref().map(|c| format!("  read-back code: {c}")).unwrap_or_default();
+                        println!("{:<20} {:<10} {}{extra}{code}", p.name, p.state, p.plane);
                     }
                 }
                 PeerCommand::Promote { name } => {

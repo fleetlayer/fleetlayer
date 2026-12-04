@@ -174,6 +174,22 @@ pub struct PeerRow {
     pub confirmed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suspended: Option<String>,
+    /// A guest join's read-back code (`read_back`), for a plane that joined by a door or that this plane joined so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// A guest join's read-back code (sc-9359, sc-9375), worked out from the join's transcript as kept here: the same three
+/// words the plane signers on both sides show, so the inviter's admin can ask the guest's operator to read them out.
+/// `own` is this plane's ID; `trust` says which side this plane was: `joined` (it joined `plane` by its door) or a
+/// guest or collaborator that came in by `door`. None for planes joined with codes.
+pub fn read_back(own: &str, plane: &str, trust: &str, door: Option<&str>, transcript: &str) -> Option<String> {
+    let t = unb64_32(transcript, "transcript").ok()?;
+    match trust {
+        "joined" => Some(fleetlayer_plane::guest::code(plane, own, &t)),
+        "guest" | "collaborator" if door.is_some() => Some(fleetlayer_plane::guest::code(own, plane, &t)),
+        _ => None,
+    }
 }
 
 /// Pending peers past their hour become removed (audited).
@@ -195,10 +211,12 @@ pub async fn expire(db: &Db, at: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRow>> {
+/// The peers, with each guest join's read-back code when this plane's ID (`own`) is known.
+pub async fn list(db: &Db, tenant: &str, all: bool, own: Option<&str>) -> anyhow::Result<Vec<PeerRow>> {
     expire(db, now()).await?;
     let rows = sqlx::query(
-        "SELECT name, plane_id, state, role, trust, expires_at, confirmed_by, suspended_reason, door FROM peers
+        "SELECT name, plane_id, state, role, trust, expires_at, confirmed_by, suspended_reason, door,
+                COALESCE(transcript, '') FROM peers
          WHERE tenant = ? AND (? OR state != 'removed') ORDER BY name, id",
     )
     .bind(tenant)
@@ -212,16 +230,19 @@ pub async fn list(db: &Db, tenant: &str, all: bool) -> anyhow::Result<Vec<PeerRo
             let role: String = r.get(3);
             let trust: String = r.get(4);
             let expires = state == "pending" || matches!(trust.as_str(), "guest" | "joined");
+            let (plane, door, transcript): (String, Option<String>, String) = (r.get(1), r.get(8), r.get(9));
+            let code = own.and_then(|own| read_back(own, &plane, &trust, door.as_deref(), &transcript));
             PeerRow {
                 name: r.get(0),
-                plane: r.get(1),
+                plane,
                 expires: if expires { r.get(5) } else { None },
                 state,
                 role,
                 trust,
-                door: r.get(8),
+                door,
                 confirmed_by: r.get(6),
                 suspended: r.get(7),
+                code,
             }
         })
         .collect())
@@ -1282,8 +1303,8 @@ pub(crate) mod tests {
         join_plane(&b, kb.as_ref(), t, &text, "alpha", Some("wss://beta.example/v1/peer"), true, "admin")
             .await
             .unwrap();
-        let la = list(&a.db, t, false).await.unwrap();
-        let lb = list(&b.db, t, false).await.unwrap();
+        let la = list(&a.db, t, false, None).await.unwrap();
+        let lb = list(&b.db, t, false, None).await.unwrap();
         assert_eq!((la.len(), lb.len()), (1, 1));
         assert_eq!(
             (la[0].name.as_str(), la[0].plane.as_str(), la[0].state.as_str()),
@@ -1304,11 +1325,11 @@ pub(crate) mod tests {
         assert!(activate_confirmed(&a.db, &ka.confirmed(""), now()).await.unwrap().is_empty());
         let forged = vec![(kb.id(), "confirmed".to_string(), b64(&[9u8; 32]))];
         assert!(activate_confirmed(&a.db, &forged, now()).await.unwrap().is_empty());
-        assert_eq!(list(&a.db, t, false).await.unwrap()[0].state, "pending");
+        assert_eq!(list(&a.db, t, false, None).await.unwrap()[0].state, "pending");
         // Confirmed on a's signer: active on a's side only.
         assert_eq!(activate_confirmed(&a.db, &ka.confirmed(&kb.id()), now()).await.unwrap(), ["beta"]);
-        assert_eq!(list(&a.db, t, false).await.unwrap()[0].state, "active");
-        assert_eq!(list(&b.db, t, false).await.unwrap()[0].state, "pending");
+        assert_eq!(list(&a.db, t, false, None).await.unwrap()[0].state, "active");
+        assert_eq!(list(&b.db, t, false, None).await.unwrap()[0].state, "pending");
         assert!(audit_has(&a.db, "peer.join", "changed").await && audit_has(&a.db, "peer.confirm", "changed").await);
         // A pending peer past its hour isn't activated by a late confirmation.
         sqlx::query("UPDATE peers SET expires_at = 1").execute(&b.db).await.unwrap();
@@ -1322,12 +1343,12 @@ pub(crate) mod tests {
 
         // Suspend, resume, remove.
         set_state(&a.db, t, "beta", "suspended", Some("testing"), "admin").await.unwrap();
-        assert_eq!(list(&a.db, t, false).await.unwrap()[0].suspended.as_deref(), Some("testing"));
+        assert_eq!(list(&a.db, t, false, None).await.unwrap()[0].suspended.as_deref(), Some("testing"));
         assert!(set_state(&a.db, t, "beta", "suspended", None, "admin").await.is_err());
         set_state(&a.db, t, "beta", "active", None, "admin").await.unwrap();
         set_state(&a.db, t, "beta", "removed", None, "admin").await.unwrap();
-        assert!(list(&a.db, t, false).await.unwrap().is_empty());
-        assert_eq!(list(&a.db, t, true).await.unwrap().len(), 1, "removing keeps the row");
+        assert!(list(&a.db, t, false, None).await.unwrap().is_empty());
+        assert_eq!(list(&a.db, t, true, None).await.unwrap().len(), 1, "removing keeps the row");
     }
 
     /// An expired invite, an invite for a plane we're joined to, a pending peer past its hour, and an address on a
@@ -1355,7 +1376,7 @@ pub(crate) mod tests {
         // A pending peer past its hour is removed.
         sqlx::query("UPDATE peers SET expires_at = 1 WHERE state = 'pending'").execute(&a.db).await.unwrap();
         expire(&a.db, now()).await.unwrap();
-        assert!(list(&a.db, t, false).await.unwrap().is_empty());
+        assert!(list(&a.db, t, false, None).await.unwrap().is_empty());
         assert!(audit_has(&a.db, "peer.expired", "changed").await);
         // Names, invite lifetimes and addresses are checked.
         assert!(invite(&a.db, t, &ka.id(), &address, "Bad Name", 3600, "admin").await.is_err());
@@ -1462,7 +1483,7 @@ pub(crate) mod tests {
         ws.send(M::Text(req.to_string().into())).await.unwrap();
         let M::Text(second) = ws.next().await.unwrap().unwrap() else { panic!() };
         assert!(second.contains("committed"), "{second}");
-        assert!(list(&a.db, t, true).await.unwrap().is_empty());
+        assert!(list(&a.db, t, true, None).await.unwrap().is_empty());
         assert!(audit_has(&a.db, "peer.join", "denied").await);
     }
 

@@ -1730,7 +1730,11 @@ async fn guests_admin(app: &App, headers: &HeaderMap, target: &str) -> Result<St
 /// Notes are under `writtenFromGuestInput`, each `{outsideData: true, at, text}`: the reader frames them.
 pub async fn get_guests(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     guests_admin(&app, &headers, "guests").await?;
-    Ok(Json(json!({"guests": crate::interviews::candidates(&app.db, DEFAULT_TENANT, true).await})))
+    let own = crate::plane::own_id();
+    Ok(Json(json!({
+        "guests": crate::interviews::candidates(&app.db, DEFAULT_TENANT, true, own).await,
+        "joined": crate::interviews::joined_planes(&app.db, DEFAULT_TENANT, own).await,
+    })))
 }
 
 #[derive(serde::Deserialize, Default)]

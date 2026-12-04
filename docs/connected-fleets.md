@@ -347,8 +347,9 @@ plane does, makes a collaborator.
 **From your device.** Press **Approve on my device** in the guest's Promote fold on the Guests page, and approve the
 request on your Mac or phone with Touch ID or Face ID (the [approver app](approvals.md)). What the device shows is the
 plane signer's own text, built from its records alone: the guest's plane, the name it asked for and the door it came
-through (both from its join), how long ago it joined, and a **read-back code**, three words its operator sees too
-(`fleetlayer-plane-signer peers` on their signer). Ask them to read theirs out before you approve: it's how you know the
+through (both from its join), how long ago it joined, and a **read-back code**, three words the Promote fold shows you
+too. Its operator sees the same words on their own fleet: under **Fleets you joined as a guest** on their Guests page,
+in `fleetlayer-control peer list`, or `fleetlayer-plane-signer peers` on their signer. Ask them to read theirs out before you approve: it's how you know the
 guest you're promoting is the one you've been talking to. The signer then checks the approval by itself: the text is
 the one it gave, the challenge is its own and less than ten minutes old, and the signature is from a device key pinned
 in its own node.yaml, which the sign-in service still pins for your fleet with the same fingerprint. It refuses a guest

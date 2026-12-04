@@ -98,6 +98,7 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
             r#"<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No guests yet</h3><p>A plane that joins by one of your doors shows here while its interview runs, and for a week after.</p></div></div>"#,
             icon("message-question")
         );
+        o.push_str(&joined(v, now));
         return o;
     }
     o.push_str(r#"<section aria-labelledby="guests-h">"#);
@@ -152,8 +153,15 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
                 (Some(st), Some(o)) => format!(r#"<p class="row-sub">Last request {}: {}</p>"#, esc(st), esc(o)),
                 _ => String::new(),
             };
+            let code = match g["code"].as_str() {
+                Some(c) => format!(
+                    r#"<p class="row-sub">Read-back code: <strong class="guest-code">{}</strong>. Ask its operator to read theirs out: the same words mean the same guest.</p>"#,
+                    esc(c)
+                ),
+                None => String::new(),
+            };
             format!(
-                r#"<details class="guest-notes"><summary>Promote</summary>{asked}<form class="row-actions" method="post" action="/_/guests/{}/promote"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm">{}Approve on my device</button></form><p class="row-sub">The plane signer shows your device what it knows about this guest, with a read-back code to check with its operator. Or, on the signer's machine as its Unix user:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
+                r#"<details class="guest-notes"><summary>Promote</summary>{code}{asked}<form class="row-actions" method="post" action="/_/guests/{}/promote"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm">{}Approve on my device</button></form><p class="row-sub">The plane signer shows your device what it knows about this guest, with a read-back code to check with its operator. Or, on the signer's machine as its Unix user:</p><pre class="policy-text"><code>fleetlayer-plane-signer promote {}</code></pre></details>"#,
                 esc(&form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>()),
                 esc(f.csrf),
                 icon("shield-check"),
@@ -201,6 +209,44 @@ pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
                 ),
                 _ => esc(name),
             },
+        );
+    }
+    o.push_str("</div></section>");
+    o.push_str(&joined(v, now));
+    o
+}
+
+/// The fleets this one joined as a guest (sc-9375), each with the join's read-back code, which its admin asks this
+/// fleet's operator to read out before promoting it. Nothing when it joined none.
+fn joined(v: &Value, now: i64) -> String {
+    let list: Vec<&Value> = v["joined"].as_array().into_iter().flatten().collect();
+    if list.is_empty() {
+        return String::new();
+    }
+    let mut o = String::from(r#"<section aria-labelledby="joined-h">"#);
+    o.push_str(&sec_head("joined-h", "Fleets you joined as a guest", Some(list.len()), None));
+    o.push_str(r#"<div class="list">"#);
+    for j in &list {
+        let mut sub = format!(r#"<span class="addr">{}</span>"#, esc(s(j, "plane")));
+        if let Some(t) = j["joined"].as_i64() {
+            let _ = write!(sub, " · joined {}", esc(&crate::views::ago(t * 1000, now)));
+        }
+        let code = match j["code"].as_str() {
+            Some(c) => format!(
+                r#"<p class="row-sub">Read-back code: <strong class="guest-code">{}</strong>. Read it out when its admin asks, before they promote this fleet.</p>"#,
+                esc(c)
+            ),
+            None => String::new(),
+        };
+        let _ = write!(
+            o,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} <span class="tag">{}</span></p><p class="row-sub">{sub}</p>{code}</div></div>"#,
+            tile("link", "accent"),
+            esc(s(j, "name")),
+            esc(match s(j, "state") {
+                "active" => "guest",
+                other => other,
+            })
         );
     }
     o.push_str("</div></section>");

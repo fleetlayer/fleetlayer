@@ -112,7 +112,8 @@ there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plan
   one. A control plane taken over can file requests, delay them or withhold them, but can't promote without the
   person's device, change what the device shows, or replay an approval; one together with the sign-in service still
   can't, since neither can add a key to node.yaml. The person still has to check that the guest is the one they mean:
-  the read-back code, which the guest's operator sees on their own signer, is for that. Guests under 30 minutes old
+  the read-back code, which the guest's operator sees on their own fleet (its control plane works it out from the
+  join's transcript, as its signer does), is for that. Guests under 30 minutes old
   aren't promoted this way, and at most three a day are. Link proofs are signed only for confirmed planes and those entries (a guest or collaborator
   only accepted, a plane joined as a guest only dialled; guests within their own limits, 4 an hour each and 100 in
   all, collaborators 12 an hour each and 40 in all), each counted only once the entry checks out, and the limits are

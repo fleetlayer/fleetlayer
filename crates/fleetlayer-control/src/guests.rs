@@ -1855,8 +1855,8 @@ mod tests {
 
         let (name, plane) = connect(&b.db, kb.as_ref(), t, &link, None, "amber", true, "admin").await.unwrap();
         assert_eq!((name.as_str(), plane.as_str()), ("cigen", ka.id().as_str()));
-        let la = crate::peers::list(&a.db, t, false).await.unwrap();
-        let lb = crate::peers::list(&b.db, t, false).await.unwrap();
+        let la = crate::peers::list(&a.db, t, false, Some(&ka.id())).await.unwrap();
+        let lb = crate::peers::list(&b.db, t, false, Some(&kb.id())).await.unwrap();
         assert_eq!(
             (la[0].name.as_str(), la[0].trust.as_str(), la[0].door.as_deref(), la[0].state.as_str()),
             ("guest-amber", "guest", Some("cigen"), "active")
@@ -1878,6 +1878,18 @@ mod tests {
         let ta: String = sqlx::query_scalar("SELECT transcript FROM peers").fetch_one(&a.db).await.unwrap();
         let tb: String = sqlx::query_scalar("SELECT transcript FROM peers").fetch_one(&b.db).await.unwrap();
         assert_eq!(ta, tb);
+        // Both control planes show the join's read-back code, the same three words, as the signers' own code.
+        let code = la[0].code.clone().expect("the inviter's code");
+        assert_eq!(code.split(' ').count(), plane::guest::CODE_WORDS);
+        assert_eq!(lb[0].code.as_deref(), Some(code.as_str()), "the guest's control plane shows the same words");
+        let t32 = crate::peers::unb64_32(&ta, "transcript").unwrap();
+        assert_eq!(code, plane::guest::code(&ka.id(), &kb.id(), &t32));
+        let joined = crate::interviews::joined_planes(&b.db, t, Some(&kb.id())).await;
+        assert_eq!((joined[0].name.as_str(), joined[0].code.as_deref()), ("cigen", Some(code.as_str())));
+        let guests = crate::interviews::candidates(&a.db, t, false, Some(&ka.id())).await;
+        assert_eq!(guests[0].code.as_deref(), Some(code.as_str()));
+        assert!(crate::interviews::candidates_text(&guests, "tok").contains(&format!("read-back code: {code}")));
+        assert_eq!(crate::interviews::joined_planes(&b.db, t, None).await[0].code, None, "no plane ID, no code");
 
         // Joined already: refused here before dialling.
         let e = connect(&b.db, kb.as_ref(), t, &link, Some("again"), "", true, "admin").await.unwrap_err();
@@ -1948,7 +1960,7 @@ mod tests {
 
         // 48 hours on, joined planes are gone.
         expire(&c.db, now() + GUEST_SECS).await.unwrap();
-        assert!(crate::peers::list(&c.db, t, false).await.unwrap().is_empty());
+        assert!(crate::peers::list(&c.db, t, false, None).await.unwrap().is_empty());
     }
 
     /// Messages with a guest over a real link: it writes only to `interview@<door>`, which reaches its own interviewer

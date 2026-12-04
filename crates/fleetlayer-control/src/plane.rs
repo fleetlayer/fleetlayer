@@ -32,6 +32,11 @@ fn signer() -> Option<&'static (String, String, String)> {
     SIGNER.get().and_then(|s| s.as_ref())
 }
 
+/// This plane's ID, from `plane_signer` in control.yaml, when it has one.
+pub fn own_id() -> Option<&'static str> {
+    signer().map(|(_, _, id)| id.as_str())
+}
+
 /// The node the plane signer runs on (`plane_signer` in control.yaml), when there is one.
 pub fn signer_node() -> Option<String> {
     signer().map(|(node, _, _)| node.clone())

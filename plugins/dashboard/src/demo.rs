@@ -764,22 +764,25 @@ fn trend(now: i64) -> Value {
 }
 
 /// Made-up guests at the demo fleet's door, timed from the frozen clock: one being interviewed with two notes, one
-/// waiting for its interview, and one declined.
+/// waiting for its interview, and one declined; and a fleet the demo fleet joined as a guest.
 pub fn guests() -> Value {
     let s = now_ms() / 1000;
     json!({"guests": [
         {"name": "guest-harbor", "plane": "fp_k7wq2nbx4tzm6ahc3rydve5pfg", "door": "intake", "joined": s - 38 * 60, "state": "interviewing", "msgsIn": 14,
-         "interview": {"node": "interviews", "session": "g7a1"},
+         "code": "orbit lantern velvet", "interview": {"node": "interviews", "session": "g7a1"},
          "msgsOut": 13, "lastMessage": s - 3 * 60,
          "notes": {"count": 2, "latest": s - 6 * 60, "writtenFromGuestInput": [
             {"outsideData": true, "at": s - 25 * 60, "text": "Runs a small team of four agents for a bookkeeping firm. Wants to hand reviews to agents outside their fleet."},
             {"outsideData": true, "at": s - 6 * 60, "text": "Asked whether a guest can see sessions here. Told no: only this interview."}]}},
         {"name": "guest-quill", "plane": "fp_m3ztr6qd2hwk7bnae4xcvs5yjp", "door": "intake", "joined": s - 2 * 60, "state": "waiting", "msgsIn": 1, "msgsOut": 0,
-         "lastMessage": s - 2 * 60, "notes": {"count": 0}},
+         "code": "maple tunnel echo", "lastMessage": s - 2 * 60, "notes": {"count": 0}},
         {"name": "guest-moss", "door": "intake", "joined": s - 26 * 3600, "state": "declined",
          "reason": "its interview was quiet for an hour", "msgsIn": 3, "msgsOut": 3, "lastMessage": s - 25 * 3600,
          "notes": {"count": 1, "latest": s - 25 * 3600, "writtenFromGuestInput": [
             {"outsideData": true, "at": s - 25 * 3600, "text": "Said hello and stopped answering."}]}}
+    ], "joined": [
+        {"name": "northwind", "plane": "fp_q2vb7mhxk4tn9ewa3zcrd6ysfj", "joined": s - 50 * 60, "state": "active",
+         "code": "copper island ribbon"}
     ]})
 }
 
@@ -913,7 +916,14 @@ mod tests {
         assert!(!o.contains(r#"<details class="guest-notes" open>"#), "{o}");
         let open = crate::admin::guests(&super::guests(), &f, super::now_ms(), Some("guest-harbor"));
         assert_eq!(open.matches(r#"<details class="guest-notes" open>"#).count(), 1, "{open}");
+        // The inviter's side: each guest's read-back code in its Promote fold; the guest's side: the fleets it joined.
+        assert!(o.contains("Read-back code: <strong class=\"guest-code\">orbit lantern velvet</strong>"));
+        assert!(o.contains("Fleets you joined as a guest") && o.contains("copper island ribbon"));
         let none = crate::admin::guests(&serde_json::json!({"guests": []}), &f, super::now_ms(), None);
+        assert!(!none.contains("Fleets you joined as a guest"), "nothing joined, no section");
+        let only_joined = serde_json::json!({"guests": [], "joined": super::guests()["joined"]});
+        let page = crate::admin::guests(&only_joined, &f, super::now_ms(), None);
+        assert!(page.contains("No guests yet") && page.contains("copper island ribbon"), "shown with no guests too");
         assert!(none.contains("No guests yet"), "{none}");
         // A note's text is escaped: it's the guest's words, never markup.
         let evil = serde_json::json!({"guests": [{"name": "guest-x", "door": "d", "state": "interviewing",

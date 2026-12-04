@@ -546,6 +546,45 @@ pub struct Candidate {
     /// The latest promotion asked from a device (sc-9359): `{status, outcome, approval, at}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub promotion: Option<serde_json::Value>,
+    /// The join's read-back code (`peers::read_back`): the guest's operator reads theirs out to match it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// A plane this one joined as a guest, by its door (sc-9375): its name here, its ID, when, its state here (`active`,
+/// `suspended`) and the join's read-back code, which this plane's operator reads out to the inviter's admin before a
+/// promotion.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinedPlane {
+    pub name: String,
+    pub plane: String,
+    pub joined: i64,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// The planes this one joined as a guest and hasn't left, newest first, with their codes when this plane's ID
+/// (`own`) is known.
+pub async fn joined_planes(db: &Db, tenant: &str, own: Option<&str>) -> Vec<JoinedPlane> {
+    let rows: Vec<(String, String, i64, String, String)> = sqlx::query_as(
+        "SELECT name, plane_id, created_at, state, COALESCE(transcript, '') FROM peers
+         WHERE tenant = ? AND trust = 'joined' AND state != 'removed' ORDER BY created_at DESC, id DESC",
+    )
+    .bind(tenant)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|(name, plane, joined, state, transcript)| JoinedPlane {
+            code: own.and_then(|own| crate::peers::read_back(own, &plane, "joined", None, &transcript)),
+            name,
+            plane,
+            joined,
+            state,
+        })
+        .collect()
 }
 
 /// Where a guest's interview runs: its node and session ID.
@@ -569,10 +608,10 @@ pub struct CandidateNotes {
 
 /// The guests (`peer list --guests`): active and declining ones, and those declined in the last week, newest first.
 /// Note texts only `with_notes`.
-pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidate> {
+pub async fn candidates(db: &Db, tenant: &str, with_notes: bool, own: Option<&str>) -> Vec<Candidate> {
     let rows = sqlx::query(
         "SELECT name, plane_id, COALESCE(door, ''), created_at, state, COALESCE(interview_state, ''), decline_reason,
-                trust, interview_node, interview_session
+                trust, interview_node, interview_session, COALESCE(transcript, '')
          FROM peers WHERE tenant = ? AND (trust = 'guest' OR (trust = 'collaborator' AND door IS NOT NULL))
            AND (state != 'removed' OR updated_at > ?)
          ORDER BY created_at DESC, id DESC",
@@ -588,6 +627,8 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
         let (state, interview, reason): (String, String, Option<String>) = (r.get(4), r.get(5), r.get(6));
         let trust: String = r.get(7);
         let (at_node, at_session): (Option<String>, Option<String>) = (r.get(8), r.get(9));
+        let transcript: String = r.get(10);
+        let code = own.and_then(|own| crate::peers::read_back(own, &plane, &trust, Some(&door), &transcript));
         let state = match (state.as_str(), interview.as_str()) {
             ("active", _) if trust == "collaborator" => "promoted",
             ("active", "running") => "interviewing",
@@ -641,6 +682,7 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
                 _ => None,
             },
             promotion: crate::promotions::latest(db, tenant, &plane).await,
+            code,
         });
     }
     out
@@ -670,6 +712,9 @@ pub fn candidates_text(list: &[Candidate], token: &str) -> String {
             c.msgs_out,
             c.state
         ));
+        if let Some(code) = &c.code {
+            out.push_str(&format!("{:<24} read-back code: {code}\n", ""));
+        }
         if let Some(i) = &c.interview {
             out.push_str(&format!("{:<24} interview session {} on {}\n", "", i.session, i.node));
         }
@@ -873,7 +918,7 @@ mod tests {
         .unwrap();
         // The interview's session, once the node said which (both guests: only the one being interviewed shows it).
         sqlx::query("UPDATE peers SET interview_session = 's1'").execute(&a.db).await.unwrap();
-        let got = candidates(&a.db, t, false).await;
+        let got = candidates(&a.db, t, false, None).await;
         assert_eq!(got.len(), 2);
         let amber = got.iter().find(|c| c.name == "guest-amber").unwrap();
         assert_eq!((amber.state.as_str(), amber.msgs_in, amber.msgs_out), ("interviewing", 2, 1));
@@ -892,7 +937,7 @@ mod tests {
         );
         assert_eq!(birch.interview, None, "only while it's being interviewed");
         assert!(candidates_text(&got, "tok9").contains("interview session s1 on intake-1"));
-        let with = candidates(&a.db, t, true).await;
+        let with = candidates(&a.db, t, true, None).await;
         let amber = with.iter().find(|c| c.name == "guest-amber").unwrap();
         let v = serde_json::to_value(amber).unwrap();
         assert_eq!(

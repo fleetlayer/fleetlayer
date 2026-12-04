@@ -2633,7 +2633,8 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   text itself. Allowed device keys are pinned in the signer's node.yaml by ID and fingerprint (`fleetlayer-plane-signer
   approvers add` prints the entry; nothing rewrites node.yaml, so its comments stay). The sign-in service is consulted
   only to revoke. The text carries a read-back code both planes compute from the join transcript, so the person can
-  check with the guest's operator that it's the right guest. Footguns: the signer's role needs egress to the sign-in
+  check with the guest's operator that it's the right guest: each control plane works the code out from the join
+  transcript it keeps, so the operator reads it off their own Guests page or `peer list` (sc-9375). Footguns: the signer's role needs egress to the sign-in
   service where egress is enforced; a private sign-in service needs `ca_file`; the node must restart to read a new key.
 - **Where it lives now:** `plugins/plane-signer/src/promote.rs`, `crates/fleetlayer-control/src/promotions.rs`,
   `docs/connected-fleets.md` (Promoting a guest), `docs/plane-identity.md`.
