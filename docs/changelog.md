@@ -68,6 +68,10 @@ Most releases need only the installer or a node's own update. These need more, o
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it.
+- **A handoff takes the old session's subscriptions and watches along** (sc-9357): once the new session has started,
+  each subscription (with its filters) and live watch kept by the old session's tab, name or session ID becomes the new
+  session's, so its `--branch`, `--pr` and `--commit` subscriptions don't point at a session that's gone. One the new
+  session isn't allowed to hold stays with the old one, and `fleetlayer session handoff` names it.
 - **Fixed: a channel's fallback session got GitHub events it doesn't take** when a watch had heard them, or a
   subscriber that may not read them: a green run on another repository's pull request branch reached a coordinator.
   The fallback now takes GitHub's and CircleCI's events only when CI failed on a default branch, whatever else heard

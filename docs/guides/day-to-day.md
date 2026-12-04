@@ -293,7 +293,8 @@ session close <tab>@laptop; it can be resumed later by its session ID).
 
 It names only nodes you may start on, emptiest first. Closing loses nothing: note the session ID (`fleetlayer
 sessions --json`), close it, and `fleetlayer session resume <session-id>` brings it back, here or `--on` another node.
-Work that should carry on elsewhere moves with `fleetlayer session handoff --to <node>`. The dashboard's Machines page
+Work that should carry on elsewhere moves with `fleetlayer session handoff --to <node>`, which takes the session's
+subscriptions and watches along. The dashboard's Machines page
 shows each node's sessions against its cap ("28 of 30 sessions", "full" with why on hover) and each machine's swap.
 
 **Hear about it before it's full.** A capacity watch with `channel: alerts` sends one event when swap has stayed high,

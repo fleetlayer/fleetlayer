@@ -1011,7 +1011,7 @@ checked under the tabs it had.
 
 `fleetlayer session handoff [<from>] --to <node> [--note …]` moves a session's work to a new session: `node/session_handoff`
 `{from?, to, note?, tab?, cwd?, harness?, prompt?, model?, effort?, manager?, why?, caller?}` → `{handoff, node, tab, address,
-sessionId, promptError}`. `from` defaults to the calling session, `tab` to the old session's, `cwd` to the old
+sessionId, promptError, moved?}`. `from` defaults to the calling session, `tab` to the old session's, `cwd` to the old
 session's folder when it's on this node. The node makes the handoff's ID (`h` and 16 hex digits) and writes the new
 session's first prompt: who it takes over from, the note (or, past 2,000 characters, `fleetlayer session handoff-note
 <id>` to read it) and how to read the old transcript (`fleetlayer transcript <from> --tail … --types user,assistant`),
@@ -1020,7 +1020,11 @@ rendered as a message from the caller. It goes through the control plane even to
 keeps the note (64 KB at most, with well-known secret formats redacted: GitHub, AWS, Slack, Stripe, OpenAI, Anthropic
 and Google keys, private keys, JSON web tokens…) for 30 days (`handoff_days:` in `control.yaml`), and starts the
 session as `link/session_start` does. Only the old session itself, on its own node, hands off without `read` on it. The
-old session keeps running.
+old session keeps running. Once the new session has started, the old one's subscriptions (filters, and a `--start`'s
+folder replaced by the handoff's `cwd`) and live watches move to it, whether they were kept by its tab, its name or its
+session ID: `moved` `{subscriptions, watches, kept}` says how many, and `kept` names each one the policy doesn't let
+the new session hold (`subscribe` on its channel), left with the old session. One the new session already had isn't
+doubled.
 
 `node/handoff_get` `{id, why?, caller?}` (`fleetlayer session handoff-note`) → `{id, from, fromSessionId?, to,
 toSessionId?, note?, by, createdAt}`: for the session the work went to, or a caller with `read` on the one it came from.

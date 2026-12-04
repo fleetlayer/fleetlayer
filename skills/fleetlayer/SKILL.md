@@ -377,8 +377,10 @@ and reports who moved, closed or stayed (`--only <tab,…|project:<name>>` moves
 (`fleetlayer subscribe capacity`).
 
 To move your work to another machine (or someone else's, if you may read it), hand it off. The new session starts
-with your note and how to read your transcript, and the fleet links the two. You keep running: close yourself (or ask
-the person) once it has taken over.
+with your note and how to read your transcript, and the fleet links the two. Your subscriptions (`--branch`, `--pr`,
+`--commit`, a repository's) and watches move to it, so it hears your CI, reviews and alerts from then on; any the new
+session isn't allowed to hold stay yours and the handoff names them. You keep running: close yourself (or ask the
+person) once it has taken over.
 
 ```sh
 fleetlayer session handoff --to server --note "Where things stand, what's next, what to watch out for"

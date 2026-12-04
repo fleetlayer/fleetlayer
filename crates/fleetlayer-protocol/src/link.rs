@@ -1469,6 +1469,20 @@ pub struct HandoffStarted {
     pub handoff: String,
     #[serde(flatten)]
     pub started: SessionStarted,
+    /// The old session's subscriptions and watches now the new session's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<ListenersMoved>,
+}
+
+/// What a handoff moved from the old session to the new one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenersMoved {
+    pub subscriptions: u32,
+    pub watches: u32,
+    /// Those the new session may not hold (`<channel>` or `<channel> <subject>`, and why), left with the old one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 /// `link/handoff_get`

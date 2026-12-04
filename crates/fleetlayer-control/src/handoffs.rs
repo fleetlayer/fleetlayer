@@ -155,6 +155,7 @@ pub async fn start(
             RpcError::internal(e)
         });
     }
+    let cwd = h.start.spec.cwd.clone();
     match crate::route::start_session_via(app, tenant, from_node, h.start, "handoff").await {
         Ok(started) => {
             let to = format!("{}@{}", started.tab, started.node);
@@ -166,6 +167,18 @@ pub async fn start(
                 .execute(&app.db)
                 .await
                 .map_err(RpcError::internal)?;
+            // The new session takes over what the old one listened for: its --branch, --pr and --commit
+            // subscriptions and its watches, kept by the old <tab>@<node> (or its session ID) and otherwise dead once
+            // it closes.
+            let mut olds = vec![from.clone(), format!("{from_name}@{from_node_name}")];
+            olds.extend(from_session_id.iter().map(|id| format!("{id}@{from_node_name}")));
+            let moved = match move_listeners(app, tenant, &olds, &to, cwd.as_deref()).await {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    tracing::warn!(handoff = %h.id, "moving {from}'s subscriptions to {to}: {e}");
+                    None
+                }
+            };
             // A switch replaces the old session in its own tab: the new one keeps its usage tier and its parent, so
             // pausing still applies and whoever started the work still hears when it's done.
             if h.switch
@@ -190,7 +203,7 @@ pub async fn start(
                 }
                 crate::pausing::switched(app, tenant, from_node_name, old, &to).await;
             }
-            Ok(l::HandoffStarted { handoff: h.id, started })
+            Ok(l::HandoffStarted { handoff: h.id, started, moved })
         }
         Err(e) => {
             let _ = sqlx::query("DELETE FROM handoffs WHERE tenant = ? AND id = ?")
@@ -201,6 +214,90 @@ pub async fn start(
             Err(e)
         }
     }
+}
+
+/// Move the subscriptions and live watches of the targets `olds` (one session's names) to `to`, each that `to` may
+/// hold (the policy's `subscribe` on its channel); the rest stay and are named in `kept`. A subscription `to` already
+/// has is dropped from the old target. A subscription that starts its session starts it in `cwd` when the handoff named
+/// one: the old folder may not exist on the new node.
+pub async fn move_listeners(
+    app: &App,
+    tenant: &str,
+    olds: &[String],
+    to: &str,
+    cwd: Option<&str>,
+) -> anyhow::Result<l::ListenersMoved> {
+    let olds: Vec<&String> = olds.iter().filter(|o| o.as_str() != to).collect();
+    let mut out = l::ListenersMoved::default();
+    if olds.is_empty() {
+        return Ok(out);
+    }
+    let olds = serde_json::to_string(&olds)?;
+    let may = async |channel: &str| -> Result<(), String> {
+        crate::mentions::may_subscribe(app, tenant, to, channel).await.map_err(|e| e.message)?;
+        crate::authz::check(app, tenant, to, "subscribe", &format!("channel:{channel}")).await.map_err(|e| e.message)
+    };
+    let name = |channel: &str, subject: Option<&str>| match subject {
+        Some(s) => format!("{channel} {s}"),
+        None => channel.to_string(),
+    };
+    let subs = sqlx::query(
+        "SELECT id, channel, subject, start FROM subscriptions WHERE tenant = ?
+         AND target IN (SELECT value FROM json_each(?)) ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(&olds)
+    .fetch_all(&app.db)
+    .await?;
+    for r in subs {
+        let (id, channel, subject): (i64, String, Option<String>) = (r.get("id"), r.get("channel"), r.get("subject"));
+        if let Err(why) = may(&channel).await {
+            out.kept.push(format!("{}: {why}", name(&channel, subject.as_deref())));
+            continue;
+        }
+        let starts: bool = r.get("start");
+        let moved = sqlx::query(
+            "UPDATE OR IGNORE subscriptions SET target = ?, start_cwd = CASE WHEN ? AND ? IS NOT NULL THEN ? ELSE start_cwd END
+             WHERE id = ?",
+        )
+        .bind(to)
+        .bind(starts)
+        .bind(cwd)
+        .bind(cwd)
+        .bind(id)
+        .execute(&app.db)
+        .await?;
+        if moved.rows_affected() == 0 {
+            // `to` already subscribes to it: the old one's copy goes.
+            sqlx::query("DELETE FROM subscriptions WHERE id = ?").bind(id).execute(&app.db).await?;
+        }
+        out.subscriptions += 1;
+    }
+    let watches = sqlx::query(
+        "SELECT id, channel, subject FROM watches WHERE tenant = ? AND target IN (SELECT value FROM json_each(?))
+         AND expires_at > ? ORDER BY created_at",
+    )
+    .bind(tenant)
+    .bind(&olds)
+    .bind(db::now_ms())
+    .fetch_all(&app.db)
+    .await?;
+    for r in watches {
+        let (id, channel, subject): (String, String, Option<String>) =
+            (r.get("id"), r.get("channel"), r.get("subject"));
+        if let Err(why) = may(&channel).await {
+            out.kept.push(format!("watch on {}: {why}", name(&channel, subject.as_deref())));
+            continue;
+        }
+        sqlx::query("UPDATE watches SET target = ? WHERE tenant = ? AND id = ?")
+            .bind(to)
+            .bind(tenant)
+            .bind(&id)
+            .execute(&app.db)
+            .await?;
+        out.watches += 1;
+    }
+    Ok(out)
 }
 
 /// One handoff, for the session it went to or a caller who may read the session it came from.
@@ -339,6 +436,96 @@ mod tests {
         assert!(clean.contains("[REDACTED a GitHub token]") && clean.contains("[REDACTED a private key]"), "{clean}");
         assert!(clean.ends_with("The PR is #42."), "{clean}");
         assert_eq!(redact_note("Tests pass; deploy next.").1, 0);
+    }
+
+    /// A handoff moves the old session's subscriptions (filters and all) and live watches to the new session, under
+    /// any of the old session's names; one the new session already has isn't doubled; one the policy doesn't let it
+    /// hold stays with the old session and is named (sc-9357).
+    #[tokio::test]
+    async fn a_handoff_moves_subscriptions_and_watches_the_new_session_may_hold() {
+        let app = App {
+            db: crate::db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: None,
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        };
+        for node in ["laptop", "server"] {
+            db::enrol(&app.db, "default", node).await.unwrap();
+        }
+        crate::people::agent_admit(&app.db, "default", "api@server", "admin").await.unwrap();
+        crate::authz::store(
+            &app.db,
+            "default",
+            "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: api@server, can: subscribe, to: \"channel:errors\" }\n",
+        )
+        .await
+        .unwrap();
+        let sub = |channel: &str, subject: &str, target: &str| db::Subscription {
+            channel: channel.into(),
+            subject: Some(subject.into()),
+            target: target.into(),
+            ..Default::default()
+        };
+        let branch = db::Subscription {
+            failures: true,
+            actions: vec!["opened".into()],
+            start: Some(db::StartWith { cwd: Some("/Users/me/api".into()), ..Default::default() }),
+            ..sub("ci", "o/api@fix", "api@laptop")
+        };
+        db::subscribe(&app.db, "default", &branch).await.unwrap();
+        db::subscribe(&app.db, "default", &sub("ci", "o/api#12", "1a2b3c4d-0000-0000-0000-000000000000@laptop"))
+            .await
+            .unwrap();
+        db::subscribe(&app.db, "default", &sub("ci", "o/api", "api@laptop")).await.unwrap();
+        db::subscribe(&app.db, "default", &sub("ci", "o/api", "api@server")).await.unwrap();
+        db::subscribe(&app.db, "default", &sub("errors", "api", "api@laptop")).await.unwrap();
+        db::subscribe(&app.db, "default", &sub("ci", "o/other", "web@laptop")).await.unwrap();
+        let w = l::WatchRequest {
+            channel: "ci".into(),
+            subject: Some("o/api@main".into()),
+            kinds: vec![],
+            target: "api@laptop".into(),
+            note: None,
+            for_secs: None,
+        };
+        crate::watches::add(&app, "default", &w).await.unwrap();
+
+        let olds = ["api@laptop".to_string(), "1a2b3c4d-0000-0000-0000-000000000000@laptop".to_string()];
+        let m = move_listeners(&app, "default", &olds, "api@server", Some("/srv/api")).await.unwrap();
+        assert_eq!((m.subscriptions, m.watches), (3, 1), "{m:?}");
+        assert_eq!(m.kept.len(), 1, "{m:?}");
+        assert!(m.kept[0].starts_with("errors api: "), "{m:?}");
+
+        let all = db::subscriptions(&app.db, "default").await.unwrap();
+        let of = |t: &str| {
+            let mut v: Vec<String> = all
+                .iter()
+                .filter(|s| s.target == t)
+                .map(|s| format!("{} {}", s.channel, s.subject.clone().unwrap_or_default()))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(of("api@server"), ["ci o/api", "ci o/api#12", "ci o/api@fix"]);
+        assert_eq!(of("api@laptop"), ["errors api"], "what it may not hold stays");
+        assert_eq!(of("web@laptop"), ["ci o/other"], "another session's are untouched");
+        let fix = all.iter().find(|s| s.subject.as_deref() == Some("o/api@fix")).unwrap();
+        assert!(fix.failures && fix.actions == ["opened"], "filters move with it: {fix:?}");
+        assert_eq!(fix.start.as_ref().and_then(|s| s.cwd.as_deref()), Some("/srv/api"), "it starts in the new folder");
+        let e = fleetlayer_protocol::ext::Event {
+            channel: "ci".into(),
+            kind: "github.workflow_run".into(),
+            subject: Some("o/api@main".into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: "CI".into(),
+            body: serde_json::json!({}),
+        };
+        let fired = crate::watches::matching(&app.db, "default", &e).await.unwrap();
+        assert_eq!(fired.iter().map(|f| f.target.as_str()).collect::<Vec<_>>(), ["api@server"]);
     }
 
     /// A handoff older than the retention is forgotten, note and all.

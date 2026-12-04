@@ -591,7 +591,8 @@ enum SessionCommand {
     /// Move a session's work to a new session, usually on another node: `fleetlayer session handoff --to server
     /// --note "…"` hands off the session you're in. The new session's first prompt carries the note (or where to read
     /// a long one) and how to read the old transcript; the fleet links old and new. The old session keeps running:
-    /// close it when you're done. With --json: `{handoff, node, tab, address, sessionId, promptError}`.
+    /// close it when you're done. Your subscriptions and watches move to the new session. With --json: `{handoff, node,
+    /// tab, address, sessionId, promptError, moved: {subscriptions, watches, kept}}`.
     Handoff {
         /// The session whose work moves: `<tab>@<node>`, a tab on this node, or a session ID. Default: the session
         /// you're in.
@@ -3140,6 +3141,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 );
                 if let Some(e) = v["promptError"].as_str() {
                     println!("  The first prompt didn't go in: {e}");
+                }
+                let m = &v["moved"];
+                let (subs, watches) = (m["subscriptions"].as_u64().unwrap_or(0), m["watches"].as_u64().unwrap_or(0));
+                if subs + watches > 0 {
+                    println!("  It took over your {subs} subscription(s) and {watches} watch(es).");
+                }
+                for k in m["kept"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    println!("  Not moved (still yours): {k}");
                 }
             }
         }

@@ -2420,6 +2420,16 @@ surprise them, so the coordinator's recommended command names its actions instea
 Dependabot's pull requests; a project that triages them names the noisy bot with `--skip-author`. Where it lives:
 the same files, and the recommended command in the fleetlayer skill and `docs/guides/ci-results.md`.
 
+## Subscriptions left behind when sessions move machines
+
+Eleven sessions were handed off to another machine in one day (4 Dec 2026), and every `--branch`, `--pr` and
+`--commit` subscription stayed with the old `<tab>@<node>`, so CI, reviews and comments went to sessions that had
+closed, and the new sessions heard nothing (or only through a watch). Solved (sc-9357): a handoff moves the old
+session's subscriptions and live watches to the new session once it has started, under any name the old one went by
+(tab, name, session ID), checked against the policy; any the new session may not hold stay and are named. Where it
+lives: `crates/fleetlayer-control/src/handoffs.rs` (`move_listeners`), `docs/protocol.md` (Handoffs), the fleetlayer
+skill. Handoffs before this change don't move anything: subscribe again from the new session.
+
 ## Telling a draft from Claude Code's grey suggestion before closing a session
 
 An agent tidying up checked each tab for unsent text with a plain `herdr agent read` and kept two finished sessions
