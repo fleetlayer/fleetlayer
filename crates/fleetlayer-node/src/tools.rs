@@ -2034,7 +2034,11 @@ fn sweep_markers(dir: &std::path::Path, live: &std::collections::HashSet<String>
     }
 }
 
-fn sweep_markers_before(dir: &std::path::Path, live: &std::collections::HashSet<String>, started: std::time::SystemTime) {
+fn sweep_markers_before(
+    dir: &std::path::Path,
+    live: &std::collections::HashSet<String>,
+    started: std::time::SystemTime,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut removed = 0u32;
     for e in entries.flatten() {
@@ -3113,7 +3117,13 @@ mod liveness_tests {
     fn a_previous_runs_bridge_markers_are_swept_and_live_ones_stay() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        for f in ["browser.bridge-aaaa.ready", "browser.bridge-aaaa.events", "browser.bridge-bbbb.ready", "browser.mcp-cache.json", "browser.bridge.log"] {
+        for f in [
+            "browser.bridge-aaaa.ready",
+            "browser.bridge-aaaa.events",
+            "browser.bridge-bbbb.ready",
+            "browser.mcp-cache.json",
+            "browser.bridge.log",
+        ] {
             std::fs::write(d.join(f), "").unwrap();
         }
         let started = std::time::SystemTime::now() + Duration::from_secs(60);
