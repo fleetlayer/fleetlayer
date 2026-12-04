@@ -170,6 +170,12 @@ const sizeLabel: Record<Size, string> = { desktop: "Desktop", phone: "Phone" };
       `.g-img[data-size="${gallery.dataset.size}"][data-theme="${gallery.dataset.theme}"]`,
     );
     view.dataset.size = gallery.dataset.size;
+    // One screen's worth (a phone at most about 2.4 times as tall as wide, a desktop shorter than it is wide, or a
+    // window) fits the dialog; a taller full-page capture scrolls.
+    const tall = img ? Number(img.getAttribute("height")) / Number(img.getAttribute("width")) : 0;
+    const fit = !!img && (img.dataset.window !== undefined || tall <= (gallery.dataset.size === "phone" ? 2.4 : 0.8));
+    if (fit) view.dataset.fit = "";
+    else delete view.dataset.fit;
     view.replaceChildren();
     if (img) {
       const big = img.cloneNode() as HTMLImageElement;

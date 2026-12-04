@@ -1625,7 +1625,7 @@ main > section {
   text-align: center;
 }
 
-/* The full-size view: the screen's whole page, scrolled inside the dialog. */
+/* The full-size view: the screen's whole page inside the dialog. */
 .g-box {
   width: min(100vw - 2 * var(--space-md), 92rem);
   max-height: calc(100dvh - 2 * var(--space-md));
@@ -1668,6 +1668,22 @@ main > section {
 }
 .g-box__view[data-size="phone"] img {
   max-width: min(100%, 390px);
+}
+/* A shot of one screen (a phone's, a window) fits the dialog whole; a full-page capture scrolls. */
+.g-box:has(.g-box__view[data-fit]) {
+  height: calc(100dvh - 2 * var(--space-md));
+}
+.g-box__view[data-fit] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.g-box__view[data-fit] img {
+  width: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
 }
 
 /* The hero's link to them, under the dashboard's bottom right. */
