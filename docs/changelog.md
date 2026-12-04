@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
   lists it under **Fleets you joined as a guest** on its Guests page, with the join's three-word read-back code, and
   `fleetlayer-control peer list` shows the code beside each guest join, on both sides. The inviter's Guests page shows
   each guest's code in its Promote fold, so the two can be compared before promoting.
+- **No false alarm for a lease's continuation.** A lease that runs into its TTL is no longer a health problem when its
+  holder already holds another lease of the same kind (it took a continuation for the same work); its history still
+  says it expired.
 - **Claude Code's usage-limit menu is a prompt** (sc-9372). "You've hit your weekly limit", with its choice of stopping or
   waiting for the reset, shows as a question you can answer from the session's page or `fleetlayer session answer`,
   with the limit and when it resets. A resumed session that reopens on that menu, stale once the account rotator has

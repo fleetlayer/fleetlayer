@@ -839,6 +839,29 @@ async fn a_lease_past_its_ttl_is_a_problem() {
 }
 
 #[tokio::test]
+async fn a_lease_past_its_ttl_isnt_a_problem_when_its_holder_holds_a_newer_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": [
+        {"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}}]});
+    let a = authority(dir.path(), fake.clone()).await;
+    let sock = a.paths.socket();
+    let args = json!({"kind": "build-server", "reason": "cargo test for leases"});
+    let r = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
+    let old = r["lease"]["id"].as_u64().unwrap();
+    // The same work goes on under a continuation lease, taken before the first runs out.
+    let args = json!({"kind": "build-server", "reason": "cargo test for leases, continued"});
+    let r = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
+    let new = r["lease"]["id"].as_u64().unwrap();
+    a.engine.lock().await.state.leases.get_mut(&old).unwrap().expires_at = Some(Timestamp::now() - mins(1));
+    a.round().await;
+    a.round().await;
+    assert!(a.engine.lock().await.get(new).is_some_and(|l| l.phase == crate::engine::Phase::Held));
+    let last = fake.statuses.lock().unwrap().last().cloned().flatten().unwrap_or_default();
+    assert!(!last.contains("ran into its TTL"), "{last}");
+}
+
+#[tokio::test]
 async fn an_end_event_the_node_couldnt_send_is_kept_and_sent_later() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(Fake::default());

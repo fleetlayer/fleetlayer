@@ -560,7 +560,8 @@ checkout's name, as without a pool.
   tier, slots, held, waiting, down}], waiting, overflowAfterSecs, description}`. `fleetlayer readings lease.kind`
   reads them anywhere in the fleet.
 - **Status** (`_fleetlayer.dev/plugin/status`), a problem when a lease ran into its TTL in the last 30 minutes (a
-  holder that forgot to release), a kind's queue is stuck (its first in line waited past `stuck_after`), the settings
+  holder that forgot to release; not when that holder already holds another lease of the same kind, a continuation
+  for the same work), a kind's queue is stuck (its first in line waited past `stuck_after`), the settings
   can't be read, the readings `admit` needs can't be read, the fleet can't be read for 5 minutes, or its loop hasn't finished a round for 3 minutes. A problem
   turns the node's health and heartbeat red, so the node's own monitoring catches it.
 - **Log**: every start and end, with the whole lease, in `log.jsonl` in its state directory (cut to its newest half

@@ -1096,12 +1096,19 @@ impl Engine {
         Some(Change::Ended { ended, was_held, last_of_key })
     }
 
-    /// Leases that ran into their TTL lately (the problem monitoring hears about).
+    /// Leases that ran into their TTL lately (the problem monitoring hears about). One whose holder already holds
+    /// another lease of the same kind isn't: it took a continuation for the same work, so nothing is stranded (the
+    /// lease's history still says it expired).
     pub fn recently_expired(&self, now: Timestamp) -> Vec<&Ended> {
         self.state
             .ended
             .iter()
             .filter(|e| e.why == EndReason::Expired && e.ended_at + EXPIRED_PROBLEM_FOR > now)
+            .filter(|e| {
+                !self.state.leases.values().any(|l| {
+                    l.id != e.lease.id && l.phase == Phase::Held && l.kind == e.lease.kind && l.holder == e.lease.holder
+                })
+            })
             .collect()
     }
 
