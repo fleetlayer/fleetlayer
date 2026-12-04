@@ -1,0 +1,441 @@
+//! fleetlayer-machines: machines for agents, rented on demand. A profile names a server type, where it may run, the
+//! node it becomes and how long it may live; an agent asks for one through the machines tool and gets a box with a
+//! Fleetlayer node on it, linked to the control plane, owned by the profile's team and shared with the agent. Pausing
+//! snapshots it and deletes the server, so a paused machine costs only its snapshot (`docs/plugins/machines.md`).
+//!
+//! It runs as a plugin on a provisioner node: a node on a Unix user of its own, with no agent sessions and no harness,
+//! named in the policy's `provisioners:`. It holds the provider's token (root on every box it makes), so nothing else
+//! may run beside it. Agents reach it through a tool the node shares, `fleetlayer-machines serve --caller {caller}`,
+//! so every call goes through the control plane's access policy, its approvals and its audit log.
+//!
+//! Its config section in `node.yaml` (all optional):
+//! - `settings`: profiles, accounts and limits (default `~/.config/fleetlayer/machines.yaml`).
+//! - `state_dir`: its state (default `~/.local/state/fleetlayer/machines`).
+//! - `name`: its name in node.yaml (default `machines`).
+//! - `ssh_key`: the provisioner's SSH key for its boxes (default `~/.ssh/fleetlayer-machines`, made when missing).
+
+mod boxes;
+mod engine;
+mod hetzner;
+mod local;
+mod provider;
+mod serve;
+mod settings;
+mod store;
+#[cfg(test)]
+mod tests;
+mod transport;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use clap::{Parser, Subcommand};
+use fleetlayer_plugin::{Handler, Peer, answer, params};
+use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeRequest, InitializeResponse};
+use fleetlayer_protocol::ext::{
+    self, Event, MessageSend, NodeMeta, PluginMeta, PluginStatusReport, Reading, Roles, meta_key,
+};
+use fleetlayer_protocol::link::{NodeProvision, NodeProvisionEnd, NodeProvisioned};
+use fleetlayer_protocol::rpc::RpcError;
+use jiff::Timestamp;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use crate::engine::{Authority, Paths, RealWorld};
+
+#[derive(Parser, Debug)]
+#[command(name = "fleetlayer-machines", version = fleetlayer_protocol::build::VERSION_LINE, about = "Machines for agents, rented on demand")]
+struct Args {
+    /// The provisioner's state directory (default ~/.local/state/fleetlayer/machines).
+    #[arg(long, global = true)]
+    state_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// The MCP server the provisioner's node shares as a tool: `args: [serve, --caller, "{caller}"]`.
+    Serve {
+        /// `<tab>@<node>` of the caller, as the control plane recorded it (`-@<node>` for a script).
+        #[arg(long, allow_hyphen_values = true)]
+        caller: String,
+    },
+    /// Every machine, what it costs, and anything at the provider with no record here.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// One machine and its steps.
+    Show { name: String },
+    /// Pause a machine (the provisioner's admin): drained first by whoever uses it.
+    Pause {
+        name: String,
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        accept_leftover_secrets: bool,
+    },
+    /// Destroy a machine, its server and its snapshot (the provisioner's admin).
+    Destroy {
+        name: String,
+        #[arg(long)]
+        keep_snapshot: bool,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Compare with the provider now, and list what it has that no machine uses.
+    Reconcile,
+    /// Remove the leftovers the last reconcile found: unused addresses, keys and firewalls, and the snapshots named.
+    Cleanup {
+        #[arg(long = "snapshot")]
+        snapshots: Vec<String>,
+    },
+    /// The provisioner's health: settings, the provider, the last reconcile.
+    Status,
+    /// Read a settings file (default ~/.config/fleetlayer/machines.yaml) and print its profiles.
+    Check { file: Option<PathBuf> },
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    settings: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
+    name: Option<String>,
+    ssh_key: Option<PathBuf>,
+}
+
+fn expand(home: &Path, p: PathBuf) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => home.join(rest),
+        Err(_) => p,
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn default_settings(home: &Path) -> PathBuf {
+    home.join(".config/fleetlayer/machines.yaml")
+}
+
+pub fn default_state_dir(home: &Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/machines")
+}
+
+struct ToNode(Peer);
+
+const NODE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn words(e: RpcError) -> String {
+    e.message
+}
+
+#[async_trait]
+impl engine::Node for ToNode {
+    async fn provision(&self, req: &NodeProvision) -> Result<NodeProvisioned, String> {
+        self.0.request_within(ext::method::NODE_PROVISION, req, NODE_TIMEOUT).await.map_err(words)
+    }
+
+    async fn suspend(&self, name: &str) -> Result<(), String> {
+        let req = NodeProvisionEnd { name: name.into() };
+        self.0
+            .request_within::<_, Value>(ext::method::NODE_SUSPEND, &req, NODE_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(words)
+    }
+
+    async fn deprovision(&self, name: &str) -> Result<(), String> {
+        let req = NodeProvisionEnd { name: name.into() };
+        self.0
+            .request_within::<_, Value>(ext::method::NODE_DEPROVISION, &req, NODE_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(words)
+    }
+
+    async fn fleet(&self) -> Result<Value, String> {
+        self.0.request_within(ext::method::FLEET_QUERY, &json!({}), NODE_TIMEOUT).await.map_err(words)
+    }
+
+    async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String> {
+        let r: Value = self
+            .0
+            .request_within(ext::method::READING_SUBSCRIBE, &json!({"kinds": kinds}), NODE_TIMEOUT)
+            .await
+            .map_err(words)?;
+        Ok(r["readings"].as_array().cloned().unwrap_or_default())
+    }
+
+    async fn publish(&self, event: Event) -> Result<(), String> {
+        self.0
+            .request_within::<_, Value>(ext::method::EVENT_PUBLISH, &event, NODE_TIMEOUT)
+            .await
+            .map(|_| ())
+            .map_err(words)
+    }
+
+    async fn send(&self, to: &str, text: &str) -> Result<(), String> {
+        let m = MessageSend {
+            to: to.into(),
+            text: text.into(),
+            untrusted: false,
+            subkind: Some("machines".into()),
+            refuse_if_blocked: false,
+            repeat_key: None,
+        };
+        self.0.request_within::<_, Value>(ext::method::MESSAGE_SEND, &m, NODE_TIMEOUT).await.map(|_| ()).map_err(words)
+    }
+
+    fn readings(&self, readings: Vec<Reading>) {
+        if !readings.is_empty() {
+            self.0.notify(ext::method::READING_PUBLISH, &json!({"readings": readings}));
+        }
+    }
+
+    fn status(&self, problem: Option<String>, detail: Value) {
+        self.0.notify(ext::method::PLUGIN_STATUS, &PluginStatusReport { problem, detail });
+    }
+}
+
+#[derive(Default)]
+struct Plugin {
+    started: Mutex<bool>,
+}
+
+struct Shared(Arc<Plugin>);
+
+#[async_trait]
+impl Handler for Shared {
+    async fn request(&self, peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
+        match method {
+            acp::method::INITIALIZE => {
+                let req: InitializeRequest = params(p)?;
+                let node: NodeMeta = ext::get_meta(req.client_capabilities.meta.as_ref(), meta_key::NODE)
+                    .map_err(RpcError::invalid_params)?
+                    .ok_or_else(|| RpcError::refused("fleetlayer-machines runs under a Fleetlayer node"))?;
+                let home = PathBuf::from(&node.home);
+                let config: Config = match &node.config {
+                    Value::Null => Config::default(),
+                    c => serde_json::from_value(c.clone()).map_err(RpcError::invalid_params)?,
+                };
+                let paths = Paths {
+                    settings: config.settings.map_or_else(|| default_settings(&home), |p| expand(&home, p)),
+                    state_dir: config.state_dir.map_or_else(|| default_state_dir(&home), |p| expand(&home, p)),
+                    home: home.clone(),
+                };
+                let ssh_key =
+                    config.ssh_key.map_or_else(|| home.join(".ssh/fleetlayer-machines"), |p| expand(&home, p));
+                let me = format!("plugin:{}@{}", config.name.as_deref().unwrap_or("machines"), node.node);
+                let mut started = self.0.started.lock().await;
+                if !*started {
+                    let ssh_public = ensure_ssh_key(&ssh_key).await.map_err(RpcError::internal)?;
+                    let world = Arc::new(RealWorld { ssh_key });
+                    let authority = Authority::open(
+                        paths,
+                        me,
+                        node.node.clone(),
+                        Arc::new(ToNode(peer.clone())),
+                        world,
+                        ssh_public,
+                    )
+                    .map_err(RpcError::internal)?;
+                    let listener = bind(&authority.socket()).map_err(RpcError::internal)?;
+                    *started = true;
+                    start(authority, listener, peer.clone());
+                }
+                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                answer(&InitializeResponse {
+                    protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
+                    agent_capabilities: Capabilities {
+                        meta: Some(ext::meta_with(meta_key::PLUGIN, &meta)),
+                        ..Default::default()
+                    },
+                    agent_info: Some(Implementation {
+                        name: "fleetlayer-machines".into(),
+                        title: Some("Machines".into()),
+                        version: env!("CARGO_PKG_VERSION").into(),
+                    }),
+                    auth_methods: vec![],
+                })
+            }
+            ext::method::PING => Ok(json!({})),
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+}
+
+/// The provisioner's SSH key for its boxes, made when missing: its public half.
+async fn ensure_ssh_key(path: &Path) -> anyhow::Result<String> {
+    let public = path.with_extension("pub");
+    if !path.exists() {
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        let out = tokio::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "fleetlayer-machines", "-f"])
+            .arg(path)
+            .output()
+            .await?;
+        anyhow::ensure!(out.status.success(), "ssh-keygen: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    Ok(std::fs::read_to_string(&public)?.trim().to_string())
+}
+
+/// The socket the shim and the admin commands use: only this Unix user may connect.
+fn bind(path: &Path) -> anyhow::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        anyhow::bail!(
+            "{} is in use: is another fleetlayer-machines running with this state directory?",
+            path.display()
+        );
+    }
+    let _ = std::fs::remove_file(path);
+    let listener = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+fn start(authority: Arc<Authority>, listener: tokio::net::UnixListener, peer: Peer) {
+    tokio::spawn(authority.clone().serve(listener));
+    let a = authority.clone();
+    let closed = peer.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        while !closed.is_closed() {
+            a.round().await;
+            tokio::time::sleep(engine::ROUND).await;
+        }
+    });
+    // A round that never finishes (a provider call that hangs) is reported from here.
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            if peer.is_closed() {
+                return;
+            }
+            let last = *authority.last_round.lock().await;
+            if let Some(t) = last
+                && Timestamp::now().duration_since(t).as_secs() > 300
+            {
+                peer.notify(
+                    ext::method::PLUGIN_STATUS,
+                    &PluginStatusReport {
+                        problem: Some(format!("no round has finished since {t}")),
+                        detail: json!({}),
+                    },
+                );
+            }
+        }
+    });
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    let home = home();
+    let state_dir = args.state_dir.clone().map_or_else(|| default_state_dir(&home), |p| expand(&home, p));
+    let socket = state_dir.join("machines.sock");
+    let ask = |op: &'static str, a: Value| {
+        let socket = socket.clone();
+        async move { serve::ask(&socket, op, None, None, a, |p| eprintln!("{p}")).await }
+    };
+    let print = |v: &Value| println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    match args.command {
+        None => {
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+                )
+                .init();
+            fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(Plugin::default())))).await;
+            Ok(())
+        }
+        Some(Command::Serve { caller }) => serve::run(socket, caller).await,
+        Some(Command::List { json }) => {
+            let v = ask("list", json!({})).await?;
+            if json {
+                print(&v);
+            } else {
+                print!("{}", serve::list_text(&v));
+            }
+            Ok(())
+        }
+        Some(Command::Show { name }) => {
+            print(&ask("show", json!({"name": name})).await?);
+            Ok(())
+        }
+        Some(Command::Pause { name, force, accept_leftover_secrets }) => {
+            let a =
+                json!({"name": name, "force": force, "acceptLeftoverSecrets": accept_leftover_secrets, "wait": true});
+            print(&ask("pause", a).await?);
+            Ok(())
+        }
+        Some(Command::Destroy { name, keep_snapshot, force }) => {
+            print(
+                &ask("destroy", json!({"name": name, "keepSnapshot": keep_snapshot, "force": force, "wait": true}))
+                    .await?,
+            );
+            Ok(())
+        }
+        Some(Command::Reconcile) => {
+            print!("{}", serve::list_text(&ask("reconcile", json!({})).await?));
+            Ok(())
+        }
+        Some(Command::Cleanup { snapshots }) => {
+            print(&ask("cleanup", json!({"snapshots": snapshots})).await?);
+            Ok(())
+        }
+        Some(Command::Status) => {
+            print(&ask("status", json!({})).await?);
+            Ok(())
+        }
+        Some(Command::Check { file }) => check(&file.unwrap_or_else(|| default_settings(&home)), &home),
+    }
+}
+
+fn check(file: &Path, home: &Path) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+    let s = settings::parse(&text, home).map_err(|e| anyhow::anyhow!("{}:\n{e}", file.display()))?;
+    println!(
+        "{}: {} profiles, at most {} machines, {:.2} {} a month",
+        file.display(),
+        s.profiles.len(),
+        s.limits.machines,
+        s.limits.month.limit,
+        s.limits.month.currency
+    );
+    for p in s.profiles.values() {
+        println!(
+            "  {}: {} in {}, nodes {}, team {}, at most {}, lifetime {} (at most {})",
+            p.name,
+            p.server_type,
+            p.locations.join("/"),
+            p.node.name,
+            p.node.team,
+            p.max,
+            settings::words(p.lifetime),
+            settings::words(p.max_lifetime)
+        );
+    }
+    for (name, a) in &s.accounts {
+        if let Some(f) = &a.token_file
+            && let Err(e) = engine::read_token(f)
+        {
+            println!("  account {name}: {e}");
+        }
+    }
+    Ok(())
+}

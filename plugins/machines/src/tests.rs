@@ -1,0 +1,346 @@
+//! The provisioner end to end with the `local` provider (servers are folders, commands run in them) and a fake node:
+//! create, pause, resume and destroy, and the refusals before anything is rented.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use fleetlayer_protocol::ext::{Event, Reading};
+use fleetlayer_protocol::link::{NodeProvision, NodeProvisioned};
+use serde_json::{Value, json};
+
+use crate::engine::{self, Authority, Paths, World};
+use crate::provider::Provider;
+use crate::settings;
+use crate::transport::Transport;
+
+#[derive(Default)]
+struct FakeNode {
+    provisions: Mutex<Vec<NodeProvision>>,
+    suspended: Mutex<Vec<String>>,
+    removed: Mutex<Vec<String>>,
+    events: Mutex<Vec<Event>>,
+    sessions: Mutex<Vec<Value>>,
+    status: Mutex<Option<Option<String>>>,
+    refuse: Mutex<Option<String>>,
+}
+
+#[async_trait]
+impl engine::Node for FakeNode {
+    async fn provision(&self, req: &NodeProvision) -> Result<NodeProvisioned, String> {
+        if let Some(e) = self.refuse.lock().unwrap().clone() {
+            return Err(e);
+        }
+        self.provisions.lock().unwrap().push(req.clone());
+        Ok(NodeProvisioned {
+            node: req.name.clone(),
+            owner: "team:infra".into(),
+            requested_by: Some("ci@agents".into()),
+            join_token: req.join_token.then(|| "flj_test".to_string()),
+            expires_at: None,
+        })
+    }
+
+    async fn suspend(&self, name: &str) -> Result<(), String> {
+        self.suspended.lock().unwrap().push(name.into());
+        Ok(())
+    }
+
+    async fn deprovision(&self, name: &str) -> Result<(), String> {
+        self.removed.lock().unwrap().push(name.into());
+        Ok(())
+    }
+
+    async fn fleet(&self) -> Result<Value, String> {
+        let nodes: Vec<Value> = self
+            .provisions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|p| p.join_token)
+            .map(|p| json!({"name": p.name, "online": true}))
+            .collect();
+        Ok(json!({"nodes": nodes, "sessions": *self.sessions.lock().unwrap()}))
+    }
+
+    async fn latest(&self, _kinds: &[&str]) -> Result<Vec<Value>, String> {
+        Ok(vec![])
+    }
+
+    async fn publish(&self, event: Event) -> Result<(), String> {
+        self.events.lock().unwrap().push(event);
+        Ok(())
+    }
+
+    async fn send(&self, _to: &str, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn readings(&self, _readings: Vec<Reading>) {}
+
+    fn status(&self, problem: Option<String>, _detail: Value) {
+        *self.status.lock().unwrap() = Some(problem);
+    }
+}
+
+struct LocalWorld;
+
+impl World for LocalWorld {
+    fn provider(&self, a: &settings::Account) -> Result<Arc<dyn Provider>, String> {
+        Ok(Arc::new(crate::local::LocalProvider::new(a.root.clone().ok_or("no root")?)))
+    }
+
+    fn transport(&self, _a: &settings::Account) -> Arc<dyn Transport> {
+        Arc::new(crate::transport::Local)
+    }
+}
+
+struct Setup {
+    dir: tempfile::TempDir,
+    node: Arc<FakeNode>,
+    a: Arc<Authority>,
+}
+
+impl Setup {
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("root")
+    }
+
+    /// The folders of the servers there are now.
+    fn servers(&self) -> Vec<PathBuf> {
+        dirs(&self.root().join("servers"))
+    }
+
+    fn images(&self) -> Vec<PathBuf> {
+        dirs(&self.root().join("images"))
+    }
+}
+
+fn dirs(d: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(d).map(|e| e.flatten().map(|e| e.path()).collect()).unwrap_or_default()
+}
+
+/// A release tarball with a stand-in node (it waits a little and leaves) and CLI (every check passes).
+fn tarball(dir: &Path) -> (PathBuf, String) {
+    let v = dir.join("rel/v0.0.0-test");
+    std::fs::create_dir_all(&v).unwrap();
+    for (name, body) in [("fleetlayer-node", "#!/bin/sh\nsleep 3\n"), ("fleetlayer", "#!/bin/sh\nexit 0\n")] {
+        let f = v.join(name);
+        std::fs::write(&f, body).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = dir.join("rel.tgz");
+    let ok = std::process::Command::new("tar")
+        .arg("-czf")
+        .arg(&out)
+        .arg("-C")
+        .arg(dir.join("rel"))
+        .arg("v0.0.0-test")
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    use sha2::Digest;
+    let sum = hex::encode(sha2::Sha256::digest(std::fs::read(&out).unwrap()));
+    (out, sum)
+}
+
+fn setup(extra: &str, limit: f64) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let (tgz, sum) = tarball(dir.path());
+    std::fs::write(
+        dir.path().join("node.yaml"),
+        "control:\n  url: wss://control.example/v1/link\n  token_file: ~/.config/fleetlayer/node-token\nplugins: []\n",
+    )
+    .unwrap();
+    let settings = format!(
+        "accounts:\n  here: {{ provider: local, root: {root} }}\nprofiles:\n  build:\n    account: here\n    type: small\n    \
+         location: here\n    node: {{ name: \"build-{{n}}\", team: infra, template: {tpl} }}\n    max: 2\n    \
+         install: {{ tarball: {tgz}, sha256: {sum} }}\n{extra}limits:\n  month: {{ limit: {limit} }}\n",
+        root = dir.path().join("root").display(),
+        tpl = dir.path().join("node.yaml").display(),
+        tgz = tgz.display(),
+    );
+    std::fs::write(dir.path().join("machines.yaml"), settings).unwrap();
+    let node = Arc::new(FakeNode::default());
+    let paths = Paths {
+        settings: dir.path().join("machines.yaml"),
+        state_dir: dir.path().join("state"),
+        home: dir.path().to_path_buf(),
+    };
+    let a = Authority::open(
+        paths,
+        "plugin:machines@prov".into(),
+        "prov".into(),
+        node.clone(),
+        Arc::new(LocalWorld),
+        "ssh-ed25519 AAAAtest prov".into(),
+    )
+    .unwrap();
+    Setup { dir, node, a }
+}
+
+/// Wait until the machine reaches `state` (or fails, which fails the test).
+async fn until(a: &Arc<Authority>, name: &str, state: &str) -> Value {
+    for _ in 0..600 {
+        match a.show(name).await {
+            Ok(v) if v["state"] == state && v["busy"] == false => return v,
+            Ok(v) if v["state"] == "failed" => panic!("{name} failed: {v:#}"),
+            Err(e) if state == "destroyed" && e.contains("no machine") => return json!({}),
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{name} never became {state}: {:#?}", a.show(name).await)
+}
+
+fn read(p: PathBuf) -> String {
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+#[tokio::test]
+async fn a_machine_is_made_paused_resumed_and_destroyed() {
+    let t = setup("", 50.0);
+    let v = t.a.create("build", Some("ci@agents"), Some("gc_create"), "the test suite", None).await.unwrap();
+    assert_eq!(v["name"], "build-1");
+    let v = until(&t.a, "build-1", "ready").await;
+    assert_eq!(v["requestedBy"], "ci@agents");
+
+    // The node was reserved citing the call, then given a join token bound to the key placed on the box.
+    let p = t.node.provisions.lock().unwrap().clone();
+    assert_eq!((p[0].call.as_deref(), p[0].join_token), (Some("gc_create"), false));
+    assert!(p[1].join_token && p[1].call.is_none());
+    let public = p[1].public_key.clone().unwrap();
+    let servers = t.servers();
+    assert_eq!(servers.len(), 1);
+    let home = servers[0].join("home");
+    let key = read(home.join(".config/fleetlayer/node-key"));
+    assert!(key.contains(&public) && key.contains("AGE-SECRET-KEY-"));
+    assert_eq!(read(home.join(".config/fleetlayer/node-token")).trim(), "flj_test");
+    assert!(read(home.join(".config/fleetlayer/node.yaml")).contains("name: build-1"));
+    assert!(!read(servers[0].join("user-data")).contains("flj_"), "no credential in the user data");
+    assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.created"));
+
+    // Paused: a snapshot without the node's keys or token, and no server.
+    t.a.pause("build-1", false, false, "the test").await.unwrap();
+    until(&t.a, "build-1", "paused").await;
+    assert!(t.servers().is_empty());
+    let images = t.images();
+    assert_eq!(images.len(), 1);
+    let ihome = images[0].join("home/.config/fleetlayer");
+    assert!(
+        !ihome.join("node-key").exists() && !ihome.join("node-token").exists(),
+        "the keys came off before the snapshot"
+    );
+    assert!(ihome.join("node.yaml").exists());
+    assert_eq!(*t.node.suspended.lock().unwrap(), ["build-1"]);
+
+    // Resumed as the same node: the same key back, a join citing the resume's call, the old snapshot gone.
+    t.a.resume("build-1", Some("ci@agents"), Some("gc_resume"), "more tests", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let p = t.node.provisions.lock().unwrap().clone();
+    assert_eq!((p[2].call.as_deref(), p[2].public_key.as_deref()), (Some("gc_resume"), Some(public.as_str())));
+    let servers = t.servers();
+    assert_eq!(read(servers[0].join("home/.config/fleetlayer/node-key")), key);
+    assert!(t.images().is_empty(), "the snapshot it came from is deleted once it's ready");
+
+    // Destroyed: no server, no snapshot, no node, no kept key.
+    t.a.destroy("build-1", false, false).await.unwrap();
+    until(&t.a, "build-1", "destroyed").await;
+    assert!(t.servers().is_empty() && t.images().is_empty());
+    assert_eq!(*t.node.removed.lock().unwrap(), ["build-1"]);
+    assert!(dirs(&t.dir.path().join("state/keys")).is_empty());
+    assert!(t.a.list().await.unwrap()["machines"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn refusals_come_before_anything_is_rented() {
+    let t = setup("", 50.0);
+    let e = t.a.create("build", Some("ci@agents"), None, "x", None).await.unwrap_err();
+    assert!(e.contains("machines tool"), "{e}");
+    let e = t.a.create("nope", Some("ci@agents"), Some("gc"), "x", None).await.unwrap_err();
+    assert!(e.contains("no profile nope"), "{e}");
+    let e = t.a.create("build", Some("ci@agents"), Some("gc"), " ", None).await.unwrap_err();
+    assert!(e.contains("--reason"), "{e}");
+
+    // The control plane refusing the node leaves no record and no server.
+    *t.node.refuse.lock().unwrap() = Some("that call was already used".into());
+    let e = t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap_err();
+    assert!(e.contains("already used"), "{e}");
+    assert!(t.servers().is_empty());
+    assert!(t.a.list().await.unwrap()["machines"].as_array().unwrap().is_empty());
+
+    // The month's limit: 12 started hours at 0.01 is past 0.05.
+    let t = setup("", 0.05);
+    let e = t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap_err();
+    assert!(e.contains("limit"), "{e}");
+    assert!(t.node.provisions.lock().unwrap().is_empty() && t.servers().is_empty());
+}
+
+#[tokio::test]
+async fn a_profile_stops_at_its_max_and_a_busy_machine_wont_pause() {
+    let t = setup("", 50.0);
+    for _ in 0..2 {
+        let v = t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+        until(&t.a, v["name"].as_str().unwrap(), "ready").await;
+    }
+    let e = t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap_err();
+    assert!(e.contains("most machines"), "{e}");
+
+    *t.node.sessions.lock().unwrap() = vec![json!({"node": "build-2", "meta": {"tab": "worker"}})];
+    let e = t.a.pause("build-2", false, false, "x").await.unwrap_err();
+    assert!(e.contains("worker") && e.contains("fleetlayer node drain build-2"), "{e}");
+
+    // An extension stops at the profile's most.
+    let v = t.a.extend("build-1", "100h").await.unwrap();
+    assert_eq!(v["capped"], true);
+    assert!(t.a.extend("build-1", "1h").await.unwrap_err().contains("max_lifetime"));
+}
+
+#[tokio::test]
+async fn the_round_reports_unknown_servers_and_problems() {
+    let t = setup("", 50.0);
+    // A server labelled as this fleet's, with no record here: reported, left alone.
+    let p = crate::local::LocalProvider::new(t.root());
+    let spec = crate::provider::ServerSpec {
+        name: "stray".into(),
+        server_type: "small".into(),
+        location: "here".into(),
+        image: "debian-13".into(),
+        labels: crate::provider::machine_labels("prov", "m-gone", "build"),
+        user_data: None,
+        ssh_key: None,
+        firewall: None,
+        ipv4: true,
+        ipv6: false,
+    };
+    p.create(&spec).await.unwrap();
+    t.a.round().await;
+    assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.unknown"));
+    assert_eq!(t.servers().len(), 1, "an unknown server is never deleted");
+    assert_eq!(*t.node.status.lock().unwrap(), Some(None));
+
+    // Sessions on the provisioner's own node are a problem: agents beside it could read the token.
+    *t.node.sessions.lock().unwrap() = vec![json!({"node": "prov", "meta": {"tab": "oops"}})];
+    t.a.round().await;
+    let problem = t.node.status.lock().unwrap().clone().flatten().unwrap();
+    assert!(problem.contains("hosts agent sessions"), "{problem}");
+
+    // Settings that don't load are a problem too.
+    std::fs::write(t.dir.path().join("machines.yaml"), "profiles: [").unwrap();
+    t.a.round().await;
+    assert!(t.node.status.lock().unwrap().clone().flatten().is_some());
+}
+
+#[test]
+fn a_token_file_others_can_read_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("t");
+    std::fs::write(&f, "# hetzner\nHCLOUD_TOKEN=\"abc123\"\n").unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(engine::read_token(&f).unwrap_err().contains("chmod 600"));
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(engine::read_token(&f).unwrap(), "abc123");
+}

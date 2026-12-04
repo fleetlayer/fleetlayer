@@ -1,0 +1,2062 @@
+//! The provisioner: every machine's record, the steps that make, pause, resume and destroy it, the limits on what it
+//! may spend, and a round every 30 seconds that applies lifetimes, reconciles with the provider every five minutes,
+//! and publishes readings, events and the plugin's status.
+//!
+//! The plugin decides nothing on its own but the limits. Each create and resume arrives through the shared tool,
+//! after the control plane allowed the call (and asked the person where the policy says so), with the call's ID,
+//! which the plugin cites to get the machine's node (`link/node_provision`).
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use fleetlayer_protocol::ext::{Event, Reading};
+use fleetlayer_protocol::link::{NodeProvision, NodeProvisioned};
+use jiff::{SignedDuration, Timestamp};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast};
+
+use crate::boxes;
+use crate::provider::{self, ErrorKind, ImageStatus, Provider, ServerSpec, ServerStatus};
+use crate::settings::{self, AtLimit, Install, PauseMode, Profile, Settings};
+use crate::store::{self, Kept, Machine, State, Store};
+use crate::transport::{BoxAddr, Transport};
+
+/// The events' channel.
+pub const CHANNEL: &str = "machines";
+pub const ROUND: Duration = Duration::from_secs(30);
+const RECONCILE_EVERY: SignedDuration = SignedDuration::from_mins(5);
+/// How long a box may take to come up, be reachable, link, and pass its ready checks.
+const BOOT_WAIT: Duration = Duration::from_secs(600);
+const LINK_WAIT: Duration = Duration::from_secs(600);
+const READY_WAIT: Duration = Duration::from_secs(900);
+const POLL: Duration = Duration::from_secs(5);
+/// A box with no linked node this long after it was ready is orphaned; paused after as long again.
+const ORPHAN_AFTER: SignedDuration = SignedDuration::from_mins(15);
+const ORPHAN_PAUSE_AFTER: SignedDuration = SignedDuration::from_mins(45);
+/// The caller is told this long before a machine's lifetime ends.
+const LIFETIME_WARNING: SignedDuration = SignedDuration::from_hours(1);
+
+/// What the plugin asks of its node.
+#[async_trait]
+pub trait Node: Send + Sync {
+    async fn provision(&self, req: &NodeProvision) -> Result<NodeProvisioned, String>;
+    async fn suspend(&self, name: &str) -> Result<(), String>;
+    async fn deprovision(&self, name: &str) -> Result<(), String>;
+    async fn fleet(&self) -> Result<Value, String>;
+    /// The newest readings of `kinds`.
+    async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String>;
+    async fn publish(&self, event: Event) -> Result<(), String>;
+    async fn send(&self, to: &str, text: &str) -> Result<(), String>;
+    fn readings(&self, readings: Vec<Reading>);
+    fn status(&self, problem: Option<String>, detail: Value);
+}
+
+pub struct Paths {
+    pub settings: PathBuf,
+    pub state_dir: PathBuf,
+    pub home: PathBuf,
+}
+
+/// How the plugin reaches providers and boxes: real ones, or a test's.
+pub trait World: Send + Sync {
+    fn provider(&self, account: &settings::Account) -> Result<Arc<dyn Provider>, String>;
+    fn transport(&self, account: &settings::Account) -> Arc<dyn Transport>;
+}
+
+/// The real world: Hetzner over HTTPS with the account's token, local folders, SSH.
+pub struct RealWorld {
+    pub ssh_key: PathBuf,
+}
+
+impl World for RealWorld {
+    fn provider(&self, a: &settings::Account) -> Result<Arc<dyn Provider>, String> {
+        match a.provider {
+            settings::ProviderKind::Hetzner => {
+                let file = a.token_file.as_ref().ok_or("no token_file")?;
+                Ok(Arc::new(crate::hetzner::Hetzner::new(read_token(file)?)))
+            }
+            settings::ProviderKind::Local => {
+                Ok(Arc::new(crate::local::LocalProvider::new(a.root.clone().ok_or("no root")?)))
+            }
+        }
+    }
+
+    fn transport(&self, a: &settings::Account) -> Arc<dyn Transport> {
+        match a.provider {
+            settings::ProviderKind::Local => Arc::new(crate::transport::Local),
+            _ => Arc::new(crate::transport::Ssh { key: self.ssh_key.clone(), admin: crate::transport::ADMIN.into() }),
+        }
+    }
+}
+
+/// The token in a token file: the file's only line, or the value of `HCLOUD_TOKEN=`. Refuses a file others can read.
+pub fn read_token(file: &std::path::Path) -> Result<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(file).map_err(|e| format!("the token file {}: {e}", file.display()))?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(format!("the token file {} can be read by others: chmod 600 it", file.display()));
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| format!("the token file {}: {e}", file.display()))?;
+    let token = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.strip_prefix("export ").unwrap_or(l))
+        .map(|l| l.strip_prefix("HCLOUD_TOKEN=").unwrap_or(l).trim_matches('"').trim_matches('\''))
+        .next()
+        .unwrap_or("")
+        .to_string();
+    if token.is_empty() || token.contains(char::is_whitespace) {
+        return Err(format!("the token file {} holds no token", file.display()));
+    }
+    Ok(token)
+}
+
+/// A step that didn't work: whether to try it again, and why, in words.
+#[derive(Debug)]
+pub struct Fail {
+    pub retry: bool,
+    pub why: String,
+}
+
+impl Fail {
+    fn stop(why: impl Into<String>) -> Fail {
+        Fail { retry: false, why: why.into() }
+    }
+
+    fn again(why: impl Into<String>) -> Fail {
+        Fail { retry: true, why: why.into() }
+    }
+}
+
+impl From<provider::ProviderError> for Fail {
+    fn from(e: provider::ProviderError) -> Fail {
+        Fail { retry: matches!(e.kind, ErrorKind::RateLimited | ErrorKind::Transient), why: e.message }
+    }
+}
+
+#[derive(Default)]
+struct Health {
+    provider_failing_since: Option<Timestamp>,
+    provider_error: Option<String>,
+    token_refused: Option<String>,
+    last_reconcile: Option<Timestamp>,
+    reconcile_started: Option<Timestamp>,
+    settings_error: Option<String>,
+    sessions_here: bool,
+    unknown: Vec<String>,
+    leftovers: Vec<Value>,
+}
+
+pub struct Authority {
+    paths: Paths,
+    me: String,
+    node_name: String,
+    node: Arc<dyn Node>,
+    world: Arc<dyn World>,
+    store: Store,
+    machines: Mutex<BTreeMap<String, Machine>>,
+    busy: std::sync::Mutex<HashSet<String>>,
+    health: Mutex<Health>,
+    /// Progress lines, by machine name, for callers waiting on one.
+    progress: broadcast::Sender<(String, String)>,
+    /// The provisioner's own key for sealing machines' node keys, and its SSH public key.
+    seal: age::x25519::Identity,
+    ssh_public: String,
+    pub last_round: Mutex<Option<Timestamp>>,
+}
+
+/// One answer to a request on the socket.
+pub type Answer = Result<Value, String>;
+
+impl Authority {
+    pub fn open(
+        paths: Paths,
+        me: String,
+        node_name: String,
+        node: Arc<dyn Node>,
+        world: Arc<dyn World>,
+        ssh_public: String,
+    ) -> anyhow::Result<Arc<Authority>> {
+        std::fs::create_dir_all(&paths.state_dir)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&paths.state_dir, std::fs::Permissions::from_mode(0o700))?;
+        let store = Store::open(&paths.state_dir)?;
+        let machines = store.load()?;
+        let seal = load_or_make_seal(&paths.state_dir.join("seal-key"))?;
+        let (progress, _) = broadcast::channel(256);
+        Ok(Arc::new(Authority {
+            paths,
+            me,
+            node_name,
+            node,
+            world,
+            store,
+            machines: Mutex::new(machines),
+            busy: Default::default(),
+            health: Default::default(),
+            progress,
+            seal,
+            ssh_public,
+            last_round: Mutex::new(None),
+        }))
+    }
+
+    pub fn settings(&self) -> Result<Settings, String> {
+        let text = std::fs::read_to_string(&self.paths.settings)
+            .map_err(|e| format!("the settings file {}: {e}", self.paths.settings.display()))?;
+        settings::parse(&text, &self.paths.home).map_err(|e| format!("{}:\n{e}", self.paths.settings.display()))
+    }
+
+    fn fleet_name(&self, s: &Settings) -> String {
+        s.fleet.clone().unwrap_or_else(|| self.node_name.clone())
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<(String, String)> {
+        self.progress.subscribe()
+    }
+
+    fn say(&self, name: &str, line: impl Into<String>) {
+        let _ = self.progress.send((name.to_string(), line.into()));
+    }
+
+    /// Take a machine for one operation; None when another is under way on it.
+    fn claim(self: &Arc<Self>, name: &str) -> Option<Claim> {
+        let mut b = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        b.insert(name.to_string()).then(|| Claim { a: self.clone(), name: name.to_string() })
+    }
+
+    fn is_busy(&self, name: &str) -> bool {
+        self.busy.lock().unwrap_or_else(|e| e.into_inner()).contains(name)
+    }
+
+    async fn get(&self, name: &str) -> Option<Machine> {
+        self.machines.lock().await.get(name).cloned()
+    }
+
+    /// Change a machine's record and save it.
+    async fn update(&self, name: &str, f: impl FnOnce(&mut Machine)) -> Option<Machine> {
+        let mut all = self.machines.lock().await;
+        let m = all.get_mut(name)?;
+        f(m);
+        if let Err(e) = self.store.save(m) {
+            tracing::error!(machine = %name, "saving its record: {e}");
+        }
+        Some(m.clone())
+    }
+
+    async fn publish(&self, kind: &str, m: &Machine, summary: String, extra: Value) {
+        let mut body = json!({"name": m.name, "id": m.id, "profile": m.profile, "state": m.state.word(),
+            "requestedBy": m.requested_by});
+        if let (Some(b), Some(e)) = (body.as_object_mut(), extra.as_object()) {
+            b.extend(e.clone());
+        }
+        let event = Event {
+            channel: CHANNEL.into(),
+            kind: kind.into(),
+            subject: Some(m.name.clone()),
+            at: Timestamp::now(),
+            dedupe_key: None,
+            summary,
+            body,
+        };
+        if let Err(e) = self.node.publish(event).await {
+            tracing::warn!(machine = %m.name, "publishing {kind}: {e}");
+        }
+    }
+
+    async fn tell(&self, m: &Machine, text: &str) {
+        let Some(to) = m.requested_by.as_deref().filter(|c| !c.starts_with("-@")) else { return };
+        if let Err(e) = self.node.send(to, text).await {
+            tracing::info!(machine = %m.name, to, "telling the caller: {e}");
+        }
+    }
+
+    // ------------------------------------------------------------------ limits and spend
+
+    /// This month's spend so far, and what it comes to if every running machine runs to the end of its lifetime.
+    async fn spend(&self, account: &str, now: Timestamp) -> (f64, f64) {
+        let (start, end) = store::month(now);
+        let all = self.machines.lock().await;
+        let mut ended = self.store.ended_since(start);
+        ended.retain(|m| m.account == account);
+        let mut spent = 0.0;
+        let mut projected = 0.0;
+        for m in all.values().filter(|m| m.account == account).chain(ended.iter()) {
+            spent += m.cost_between(start, now);
+            projected += m.cost_between(start, now);
+            if m.runs.last().is_some_and(|r| r.to.is_none()) {
+                let until = m.lifetime_ends_at.min(end).max(now);
+                projected += m.hourly() * store::started_hours(until.duration_since(now));
+            }
+            if let Some(k) = m.snapshots.last().filter(|k| k.to.is_none()) {
+                projected += (end.as_second() - now.as_second()) as f64 / (30.0 * 86_400.0) * k.gb * k.gb_month;
+            }
+        }
+        (spent, projected)
+    }
+
+    /// Whether one more machine at `hourly` for `lifetime` keeps the month under its limit; the refusal in words
+    /// otherwise.
+    async fn check_spend(
+        &self,
+        s: &Settings,
+        account: &str,
+        hourly: f64,
+        lifetime: SignedDuration,
+    ) -> Result<(), String> {
+        let now = Timestamp::now();
+        let (spent, projected) = self.spend(account, now).await;
+        let (_, end) = store::month(now);
+        let hours = store::started_hours(lifetime.min(end.duration_since(now)));
+        let would = projected + hourly * hours;
+        let l = &s.limits.month;
+        if would > l.limit {
+            return Err(format!(
+                "that would take this month's machines past their limit: {:.2} spent so far, {:.2} if everything \
+                 running runs out its lifetime, and this machine would add up to {:.2} ({hours} hours at {:.4}); the \
+                 limit is {:.2} {} (limits.month in machines.yaml)",
+                spent,
+                projected,
+                hourly * hours,
+                hourly,
+                l.limit,
+                l.currency
+            ));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ requests
+
+    pub async fn profiles(&self) -> Answer {
+        let s = self.settings()?;
+        let all = self.machines.lock().await;
+        let list: Vec<Value> = s
+            .profiles
+            .values()
+            .map(|p| {
+                let used = all.values().filter(|m| m.profile == p.name).count();
+                json!({"name": p.name, "description": p.description, "type": p.server_type, "locations": p.locations,
+                    "max": p.max, "used": used, "lifetime": settings::words(p.lifetime),
+                    "maxLifetime": settings::words(p.max_lifetime)})
+            })
+            .collect();
+        Ok(json!({"profiles": list, "machines": {"max": s.limits.machines, "used": all.len()},
+            "month": {"limit": s.limits.month.limit, "currency": s.limits.month.currency}}))
+    }
+
+    /// `create <profile>`: checks, the node reserved (citing `call`), the record written; the rest runs on. Answers
+    /// the machine's name and state at once.
+    pub async fn create(
+        self: &Arc<Self>,
+        profile: &str,
+        caller: Option<&str>,
+        call: Option<&str>,
+        reason: &str,
+        lifetime: Option<&str>,
+    ) -> Answer {
+        let s = self.settings()?;
+        let p = s.profiles.get(profile).ok_or_else(|| {
+            format!(
+                "no profile {profile}: the profiles are {}",
+                s.profiles.keys().cloned().collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        let call = call.ok_or(
+            "a machine is made only for a call the control plane allowed: call this through the machines tool \
+             (fleetlayer machines create)",
+        )?;
+        if reason.trim().is_empty() {
+            return Err("say what it's for: --reason".into());
+        }
+        let lifetime = match lifetime {
+            Some(l) => settings::parse_duration(l)?.min(p.max_lifetime),
+            None => p.lifetime,
+        };
+        let account = s.accounts.get(&p.account).ok_or("the profile's account is missing")?;
+        let prov = self.world.provider(account)?;
+        let (name, id) = {
+            let all = self.machines.lock().await;
+            let of_profile = all.values().filter(|m| m.profile == p.name).count() as u32;
+            if of_profile >= p.max {
+                return Err(format!(
+                    "profile {} has its most machines ({}, running or paused): pause or destroy one first ({})",
+                    p.name,
+                    p.max,
+                    all.values()
+                        .filter(|m| m.profile == p.name)
+                        .map(|m| m.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            if all.len() as u32 >= s.limits.machines {
+                return Err(format!("this provisioner has its most machines ({}, limits.machines)", s.limits.machines));
+            }
+            let n = (1..).find(|n| !all.contains_key(&p.node_name(*n))).unwrap_or(1);
+            (p.node_name(n), new_id())
+        };
+        let info = prov.server_type(&p.server_type).await.map_err(|e| e.message)?;
+        let location = p.locations.iter().find(|l| info.available.contains(l)).cloned().ok_or_else(|| {
+            format!(
+                "{} can't be ordered in {} now (it can in: {}): add a location to the profile or pick another type",
+                p.server_type,
+                p.locations.join(", "),
+                if info.available.is_empty() { "nowhere".into() } else { info.available.join(", ") }
+            )
+        })?;
+        let hourly = info.hourly.get(&location).copied().unwrap_or(0.0) + if p.ipv4 { info.ipv4_hourly } else { 0.0 };
+        self.check_spend(&s, &p.account, hourly, lifetime).await?;
+        let now = Timestamp::now();
+        let m = Machine {
+            id,
+            name: name.clone(),
+            profile: p.name.clone(),
+            account: p.account.clone(),
+            state: State::Reserving,
+            step: String::new(),
+            server_id: None,
+            address: None,
+            image_id: None,
+            pending_image: None,
+            server_type: p.server_type.clone(),
+            location,
+            public_key: None,
+            requested_by: caller.map(str::to_string),
+            reason: reason.chars().take(300).collect(),
+            currency: info.currency.clone(),
+            created_at: now,
+            started_at: now,
+            lifetime_ends_at: now + lifetime,
+            ready_at: None,
+            paused_at: None,
+            problem: None,
+            runs: vec![],
+            snapshots: vec![],
+            snapshot_secs: None,
+            told: Default::default(),
+            steps: vec![],
+        };
+        // The record before anything is made, under a claim so the round leaves it alone.
+        let Some(claim) = self.claim(&name) else { return Err(format!("{name} is busy")) };
+        {
+            let mut all = self.machines.lock().await;
+            self.store.save(&m).map_err(|e| format!("saving the record: {e}"))?;
+            all.insert(name.clone(), m.clone());
+        }
+        let reserved = self
+            .node
+            .provision(&NodeProvision {
+                name: name.clone(),
+                profile: Some(p.name.clone()),
+                call: Some(call.to_string()),
+                join_token: false,
+                public_key: None,
+            })
+            .await;
+        let reserved = match reserved {
+            Ok(r) => r,
+            Err(e) => {
+                let mut all = self.machines.lock().await;
+                if let Some(m) = all.remove(&name) {
+                    let _ = self.store.end(&m);
+                }
+                return Err(format!("the control plane refused the machine's node: {e}"));
+            }
+        };
+        let m = self
+            .update(&name, |m| {
+                m.state = State::Creating;
+                m.step = "server".into();
+                m.requested_by = reserved.requested_by.clone();
+                m.note(format!("node {name} reserved, owned by {}", reserved.owner));
+            })
+            .await
+            .ok_or("the record vanished")?;
+        self.publish(
+            "machine.created",
+            &m,
+            format!(
+                "{name} ({}, {}) is being made for {}",
+                p.name,
+                p.server_type,
+                m.requested_by.as_deref().unwrap_or("the provisioner")
+            ),
+            json!({"reason": m.reason, "hourly": hourly, "currency": m.currency}),
+        )
+        .await;
+        let a = self.clone();
+        tokio::spawn(async move {
+            a.drive(claim).await;
+        });
+        Ok(self.show_one(&m, &s))
+    }
+
+    /// Run a machine's steps from where its record says, until it's ready, paused or failed.
+    async fn drive(self: Arc<Self>, claim: Claim) {
+        let name = claim.name.clone();
+        loop {
+            let Some(m) = self.get(&name).await else { return };
+            if !matches!(m.state, State::Creating | State::Resuming | State::Pausing | State::Destroying) {
+                return;
+            }
+            let mut tries = 0;
+            let result = loop {
+                let r = self.step(&m).await;
+                match r {
+                    Err(f) if f.retry && tries < 5 => {
+                        tries += 1;
+                        self.say(&name, format!("{}: {} (trying again)", m.step, f.why));
+                        tokio::time::sleep(POLL * (1 << tries)).await;
+                    }
+                    other => break other,
+                }
+            };
+            match result {
+                Ok(next) => {
+                    let m = self.update(&name, |m| next(m)).await;
+                    if m.is_none() {
+                        return;
+                    }
+                }
+                Err(f) => {
+                    self.failed(&m, &f.why).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn failed(&self, m: &Machine, why: &str) {
+        let at = m.step.clone();
+        let failed_state = match m.state {
+            // A pause that failed leaves the machine as it is: running, or off and still billed.
+            State::Pausing | State::Destroying | State::Resuming | State::Creating => State::Failed,
+            s => s,
+        };
+        let Some(m) = self
+            .update(&m.name, |x| {
+                x.state = failed_state;
+                x.problem = Some(format!("{} at {at}: {why}", m.state.word()));
+                x.note(format!("failed at {at}: {why}"));
+            })
+            .await
+        else {
+            return;
+        };
+        self.say(&m.name, format!("failed at {at}: {why}"));
+        self.publish(
+            "machine.failed",
+            &m,
+            format!("{} failed at {at}: {why}", m.name),
+            json!({"step": at, "why": why}),
+        )
+        .await;
+        self.tell(
+            &m,
+            &format!("Machine {} failed at {at}: {why}. `fleetlayer machines show {}` has its steps.", m.name, m.name),
+        )
+        .await;
+    }
+
+    /// One step: what to change in the record when it's done.
+    async fn step(&self, m: &Machine) -> Result<Box<dyn FnOnce(&mut Machine) + Send>, Fail> {
+        let s = self.settings().map_err(Fail::again)?;
+        let p = s
+            .profiles
+            .get(&m.profile)
+            .cloned()
+            .ok_or_else(|| Fail::stop(format!("profile {} is gone from the settings", m.profile)))?;
+        let account = s.accounts.get(&m.account).ok_or_else(|| Fail::stop("its account is gone from the settings"))?;
+        let prov = self.world.provider(account).map_err(Fail::stop)?;
+        let tr = self.world.transport(account);
+        let fleet = self.fleet_name(&s);
+        let resuming = m.state == State::Resuming;
+        self.say(&m.name, format!("{}: {}", m.state.word(), m.step));
+        match (m.state, m.step.as_str()) {
+            (State::Creating | State::Resuming, "server") => {
+                self.make_server(m, &p, &fleet, prov.as_ref(), resuming).await
+            }
+            (State::Creating | State::Resuming, "boot") => {
+                let id = m.server_id.clone().ok_or_else(|| Fail::stop("no server"))?;
+                let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+                loop {
+                    match prov.get(&id).await? {
+                        Some(sv) if sv.status == ServerStatus::Running && sv.address().is_some() => {
+                            let addr = sv.address().unwrap_or_default().to_string();
+                            return Ok(Box::new(move |m: &mut Machine| {
+                                m.address = Some(addr.clone());
+                                m.step = "ssh".into();
+                                m.note(format!("server running at {addr}"));
+                            }));
+                        }
+                        Some(_) => {}
+                        None => return Err(Fail::stop("the server is gone")),
+                    }
+                    if tokio::time::Instant::now() > deadline {
+                        return Err(Fail::stop("the server didn't start within 10 minutes"));
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+            }
+            (State::Creating | State::Resuming, "ssh") => {
+                let to = self.addr(m, &p)?;
+                let deadline = tokio::time::Instant::now() + BOOT_WAIT;
+                loop {
+                    match tr.run(&to, boxes::WAIT_BOOT, b"", Duration::from_secs(600)).await {
+                        Ok(o) if o.ok() => break,
+                        Ok(o) => {
+                            return Err(Fail::stop(format!("the box didn't finish setting itself up: {}", o.why())));
+                        }
+                        Err(e) if tokio::time::Instant::now() > deadline => {
+                            return Err(Fail::stop(format!("couldn't reach the box over SSH within 10 minutes: {e}")));
+                        }
+                        Err(_) => tokio::time::sleep(POLL).await,
+                    }
+                }
+                if resuming {
+                    // Its own host key came back with its snapshot, and is pinned already.
+                    return Ok(next_step("keys", "reachable over SSH"));
+                }
+                // The box makes its own host key; the one in the provider's copy of the user data stops mattering.
+                let o = tr.run(&to, boxes::NEW_HOST_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("making the box's own host key: {}", o.why())));
+                }
+                let key = o.stdout.lines().next().unwrap_or("").trim().to_string();
+                if key != "local" {
+                    if !key.starts_with("ssh-ed25519 ") {
+                        return Err(Fail::stop("the box's new host key wasn't readable"));
+                    }
+                    let host = m.address.clone().unwrap_or_default();
+                    store::write_atomic(&to.known_hosts, format!("{host} {key}\n").as_bytes())
+                        .map_err(|e| Fail::stop(e.to_string()))?;
+                }
+                Ok(next_step("install", "reachable over SSH, with a host key of its own"))
+            }
+            (State::Creating, "install") => {
+                let to = self.addr(m, &p)?;
+                let info = prov.server_type(&m.server_type).await?;
+                let tarball =
+                    release_tarball(&p.install, &info.architecture, &self.paths.home).await.map_err(Fail::stop)?;
+                let o = tr.run(&to, boxes::INSTALL, &tarball, Duration::from_secs(600)).await.map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("installing Fleetlayer on the box: {}", o.why())));
+                }
+                let version = o.stdout.lines().last().unwrap_or("").trim().to_string();
+                let template = std::fs::read_to_string(&p.node.template)
+                    .map_err(|e| Fail::stop(format!("the node template {}: {e}", p.node.template.display())))?;
+                let (yaml, _, _) = boxes::node_yaml(&template, &m.name).map_err(Fail::stop)?;
+                let o = tr
+                    .run(
+                        &to,
+                        &boxes::write_file("~/.config/fleetlayer/node.yaml"),
+                        yaml.as_bytes(),
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    .map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("writing node.yaml: {}", o.why())));
+                }
+                Ok(next_step("keys", format!("Fleetlayer {version} installed")))
+            }
+            (State::Creating | State::Resuming, "keys") => {
+                let to = self.addr(m, &p)?;
+                let (key_file, public) = self.node_key(m, resuming).map_err(Fail::stop)?;
+                let o = tr
+                    .run(
+                        &to,
+                        &boxes::write_file("~/.config/fleetlayer/node-key"),
+                        key_file.as_bytes(),
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    .map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("placing the node's key: {}", o.why())));
+                }
+                if let Some(pq) = self.unseal(&m.id, "pq").map_err(Fail::stop)? {
+                    let o = tr
+                        .run(
+                            &to,
+                            &boxes::write_file("~/.config/fleetlayer/node-pq-key"),
+                            pq.as_bytes(),
+                            Duration::from_secs(60),
+                        )
+                        .await
+                        .map_err(Fail::again)?;
+                    if !o.ok() {
+                        return Err(Fail::stop(format!("placing the node's post-quantum key: {}", o.why())));
+                    }
+                }
+                Ok(Box::new(move |m: &mut Machine| {
+                    m.public_key = Some(public.clone());
+                    m.step = "join".into();
+                    m.note("the node's key placed");
+                }))
+            }
+            (State::Creating | State::Resuming, "join") => {
+                let to = self.addr(m, &p)?;
+                let public = m.public_key.clone().ok_or_else(|| Fail::stop("no node key"))?;
+                let template = std::fs::read_to_string(&p.node.template)
+                    .map_err(|e| Fail::stop(format!("the node template {}: {e}", p.node.template.display())))?;
+                let (_, _, token_rel) = boxes::node_yaml(&template, &m.name).map_err(Fail::stop)?;
+                // A resume cites the call that asked for it; a first join needs none.
+                let call = if resuming { self.pending_call(&m.name).await } else { None };
+                let got = self
+                    .node
+                    .provision(&NodeProvision {
+                        name: m.name.clone(),
+                        profile: None,
+                        call,
+                        join_token: true,
+                        public_key: Some(public),
+                    })
+                    .await
+                    .map_err(|e| Fail::stop(format!("the control plane refused a join token: {e}")))?;
+                let token = got.join_token.ok_or_else(|| Fail::stop("the control plane sent no join token"))?;
+                let o = tr
+                    .run(&to, &boxes::write_file(&token_rel), format!("{token}\n").as_bytes(), Duration::from_secs(60))
+                    .await
+                    .map_err(Fail::again)?;
+                drop(token);
+                if !o.ok() {
+                    return Err(Fail::stop(format!("placing the join token: {}", o.why())));
+                }
+                let o = tr.run(&to, boxes::START_NODE, b"", Duration::from_secs(120)).await.map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("starting the node: {}", o.why())));
+                }
+                Ok(next_step("linked", "join token placed, node started"))
+            }
+            (State::Creating | State::Resuming, "linked") => {
+                let deadline = tokio::time::Instant::now() + LINK_WAIT;
+                loop {
+                    if self.online(&m.name).await.unwrap_or(false) {
+                        return Ok(next_step("setup", "its node linked to the control plane"));
+                    }
+                    if tokio::time::Instant::now() > deadline {
+                        return Err(Fail::stop(
+                            "its node didn't link within 10 minutes: check that the box can reach the control plane's \
+                             address in the node template (or use reach: tunnel)",
+                        ));
+                    }
+                    tokio::time::sleep(POLL).await;
+                }
+            }
+            (State::Creating | State::Resuming, "setup") => {
+                let to = self.addr(m, &p)?;
+                for script in &p.setup {
+                    let text = std::fs::read(script)
+                        .map_err(|e| Fail::stop(format!("the setup script {}: {e}", script.display())))?;
+                    self.say(&m.name, format!("setup: {}", script.display()));
+                    let o =
+                        tr.run(&to, "$FL_AS bash -s", &text, Duration::from_secs(3600)).await.map_err(Fail::again)?;
+                    if !o.ok() {
+                        return Err(Fail::stop(format!("the setup script {}: {}", script.display(), o.why())));
+                    }
+                }
+                Ok(next_step("ready", format!("{} setup scripts ran", p.setup.len())))
+            }
+            (State::Creating | State::Resuming, "ready") => {
+                let deadline = tokio::time::Instant::now() + READY_WAIT;
+                loop {
+                    let waiting = self.not_ready(&m.name, &p.ready).await;
+                    if waiting.is_empty() {
+                        break;
+                    }
+                    if tokio::time::Instant::now() > deadline {
+                        return Err(Fail::stop(format!(
+                            "its ready checks didn't pass in 15 minutes: {}",
+                            waiting.join("; ")
+                        )));
+                    }
+                    tokio::time::sleep(POLL * 2).await;
+                }
+                let old_image = if resuming { m.image_id.clone() } else { None };
+                if let Some(img) = &old_image {
+                    // The snapshot it came from has done its job.
+                    if let Err(e) = prov.delete_image(img).await {
+                        tracing::warn!(machine = %m.name, "deleting its old snapshot {img}: {e} (the reconcile tries again)");
+                    }
+                }
+                Ok(Box::new(move |m: &mut Machine| {
+                    let now = Timestamp::now();
+                    m.state = State::Ready;
+                    m.step = String::new();
+                    m.ready_at = Some(now);
+                    m.problem = None;
+                    if old_image.is_some() {
+                        m.image_id = None;
+                        if let Some(k) = m.snapshots.last_mut().filter(|k| k.to.is_none()) {
+                            k.to = Some(now);
+                        }
+                    }
+                    m.note("ready");
+                }))
+            }
+            (State::Pausing, _) => self.pause_step(m, &p, prov.as_ref(), tr.as_ref()).await,
+            (State::Destroying, _) => self.destroy_step(m, prov.as_ref()).await,
+            (state, step) => Err(Fail::stop(format!("nothing to do at {} {step}", state.word()))),
+        }
+    }
+
+    fn addr(&self, m: &Machine, p: &Profile) -> Result<BoxAddr, Fail> {
+        Ok(BoxAddr {
+            host: m.address.clone().ok_or_else(|| Fail::stop("no address"))?,
+            known_hosts: self.store.known_hosts(&m.id),
+            user: p.user.clone(),
+        })
+    }
+
+    async fn make_server(
+        &self,
+        m: &Machine,
+        p: &Profile,
+        fleet: &str,
+        prov: &dyn Provider,
+        resuming: bool,
+    ) -> Result<Box<dyn FnOnce(&mut Machine) + Send>, Fail> {
+        let labels = provider::machine_labels(fleet, &m.id, &p.name);
+        // One made before a crash, recorded or not: adopted by its label.
+        if let Some(sv) = prov.servers(&labels).await?.into_iter().next() {
+            let id = sv.id.clone();
+            return Ok(Box::new(move |m: &mut Machine| {
+                m.server_id = Some(id.clone());
+                m.step = "boot".into();
+                m.note(format!("server {id} found by its label"));
+            }));
+        }
+        let fleet_labels = provider::fleet_labels(fleet);
+        let ssh_key = prov.ensure_ssh_key(&format!("fleetlayer-{fleet}"), &self.ssh_public, &fleet_labels).await?;
+        let firewall = prov.ensure_firewall(&format!("fleetlayer-{fleet}"), &fleet_labels).await?;
+        let (image, user_data) = if resuming {
+            let img = m.image_id.clone().ok_or_else(|| Fail::stop("a paused machine with no snapshot"))?;
+            // Only ever restored as the machine it came from: it carries that machine's host key.
+            let image = prov.image(&img).await?.ok_or_else(|| Fail::stop(format!("its snapshot {img} is gone")))?;
+            if image.labels.get(provider::MACHINE_LABEL) != Some(&m.id)
+                || image.labels.get(provider::FLEET_LABEL).map(String::as_str) != Some(fleet)
+            {
+                return Err(Fail::stop(format!("snapshot {img} isn't this machine's (its labels don't match)")));
+            }
+            (img, None)
+        } else {
+            let (host_private, host_public) =
+                boxes::ssh_keypair(&m.name).await.map_err(|e| Fail::stop(e.to_string()))?;
+            let ud = boxes::cloud_init(&p.user, &self.ssh_public, &host_private, &host_public);
+            (p.image.clone(), Some((ud, host_public)))
+        };
+        let info = prov.server_type(&m.server_type).await?;
+        let mut locations: Vec<String> = std::iter::once(m.location.clone())
+            .chain(p.locations.iter().cloned())
+            .filter(|l| info.available.contains(l))
+            .collect();
+        locations.dedup();
+        if resuming {
+            // A snapshot lives in one location's network zone; stay where it was.
+            locations.retain(|l| *l == m.location);
+        }
+        if locations.is_empty() {
+            return Err(Fail::stop(format!("{} can't be ordered in {} now", m.server_type, p.locations.join(", "))));
+        }
+        let mut last = String::new();
+        for loc in locations {
+            let spec = ServerSpec {
+                name: m.name.clone(),
+                server_type: m.server_type.clone(),
+                location: loc.clone(),
+                image: image.clone(),
+                labels: labels.clone(),
+                user_data: user_data.as_ref().map(|(u, _)| u.clone()),
+                ssh_key: Some(ssh_key.clone()),
+                firewall: Some(firewall.clone()),
+                ipv4: p.ipv4,
+                ipv6: p.ipv6 || !p.ipv4,
+            };
+            match prov.create(&spec).await {
+                Ok(sv) => {
+                    let hourly =
+                        info.hourly.get(&loc).copied().unwrap_or(0.0) + if p.ipv4 { info.ipv4_hourly } else { 0.0 };
+                    let host_public = user_data.as_ref().map(|(_, h)| h.clone());
+                    let kh = self.store.known_hosts(&m.id);
+                    let addr = sv.address().map(str::to_string);
+                    if let (Some(h), Some(a)) = (&host_public, &addr) {
+                        store::write_atomic(&kh, format!("{a} {h}\n").as_bytes())
+                            .map_err(|e| Fail::stop(e.to_string()))?;
+                    }
+                    if let (None, Some(a)) = (&host_public, &addr) {
+                        // A resume: the same host key, at a new address.
+                        if let Ok(old) = std::fs::read_to_string(&kh)
+                            && let Some(key) = old.split_once(' ').map(|(_, k)| k.trim().to_string())
+                        {
+                            store::write_atomic(&kh, format!("{a} {key}\n").as_bytes())
+                                .map_err(|e| Fail::stop(e.to_string()))?;
+                        }
+                    }
+                    let id = sv.id.clone();
+                    return Ok(Box::new(move |m: &mut Machine| {
+                        let now = Timestamp::now();
+                        m.server_id = Some(id.clone());
+                        m.location = loc.clone();
+                        m.start_run(hourly, now);
+                        m.step = "boot".into();
+                        m.note(format!("server {id} made in {loc}"));
+                    }));
+                }
+                Err(e) if e.kind == ErrorKind::Unavailable => {
+                    last = e.message;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(Fail::stop(format!("no location had room for {}: {last}", m.server_type)))
+    }
+
+    /// The node's key file for a machine, and its public key: made and sealed on its first create, unsealed on a
+    /// resume.
+    fn node_key(&self, m: &Machine, resuming: bool) -> Result<(String, String), String> {
+        use age::secrecy::ExposeSecret;
+        if let Some(text) = self.unseal(&m.id, "key")? {
+            let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap_or_default();
+            let id: age::x25519::Identity = line.trim().parse().map_err(|_| "its sealed node key is unreadable")?;
+            return Ok((text, id.to_public().to_string()));
+        }
+        if resuming {
+            return Err("its node key wasn't kept: it can't be resumed as the same node".into());
+        }
+        #[allow(deprecated)]
+        let id = age::x25519::Identity::generate();
+        let public = id.to_public().to_string();
+        let text =
+            format!("# fleetlayer node key (age X25519). Public: {public}\n{}\n", id.to_string().expose_secret());
+        self.seal_to_disk(&m.id, "key", &text)?;
+        Ok((text, public))
+    }
+
+    fn sealed_path(&self, id: &str, what: &str) -> PathBuf {
+        self.paths.state_dir.join("keys").join(format!("{id}.{what}.age"))
+    }
+
+    fn seal_to_disk(&self, id: &str, what: &str, text: &str) -> Result<(), String> {
+        use std::io::Write;
+        let mut out = vec![];
+        let r = self.seal.to_public();
+        let enc =
+            age::Encryptor::with_recipients(std::iter::once(&r as &dyn age::Recipient)).map_err(|e| e.to_string())?;
+        let mut w = enc.wrap_output(&mut out).map_err(|e| e.to_string())?;
+        w.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        w.finish().map_err(|e| e.to_string())?;
+        let path = self.sealed_path(id, what);
+        if let Some(d) = path.parent() {
+            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+        }
+        store::write_atomic(&path, &out).map_err(|e| e.to_string())
+    }
+
+    fn unseal(&self, id: &str, what: &str) -> Result<Option<String>, String> {
+        use std::io::Read;
+        let Ok(bytes) = std::fs::read(self.sealed_path(id, what)) else { return Ok(None) };
+        let dec = age::Decryptor::new(&bytes[..]).map_err(|e| e.to_string())?;
+        let mut r = dec.decrypt(std::iter::once(&self.seal as &dyn age::Identity)).map_err(|e| e.to_string())?;
+        let mut s = String::new();
+        r.read_to_string(&mut s).map_err(|e| e.to_string())?;
+        Ok(Some(s))
+    }
+
+    fn forget_keys(&self, id: &str) {
+        for what in ["key", "pq"] {
+            let _ = std::fs::remove_file(self.sealed_path(id, what));
+        }
+    }
+
+    /// Whether `name`'s node is linked now.
+    async fn online(&self, name: &str) -> Result<bool, String> {
+        let f = self.node.fleet().await?;
+        Ok(f["nodes"].as_array().into_iter().flatten().any(|n| n["name"] == name && n["online"] == true))
+    }
+
+    /// Sessions running on `name`'s node.
+    async fn sessions_on(&self, name: &str) -> Result<Vec<String>, String> {
+        let f = self.node.fleet().await?;
+        Ok(f["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["node"] == name && s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true))
+            .map(|s| s["meta"]["tab"].as_str().unwrap_or("?").to_string())
+            .collect())
+    }
+
+    /// The profile's ready checks that don't pass yet on `name`'s node, in words.
+    async fn not_ready(&self, name: &str, checks: &[String]) -> Vec<String> {
+        if checks.is_empty() {
+            return vec![];
+        }
+        let readings = match self.node.latest(&["node.status"]).await {
+            Ok(r) => r,
+            Err(e) => return vec![format!("couldn't read its status: {e}")],
+        };
+        let Some(r) = readings.iter().find(|r| r["key"] == name) else {
+            return vec!["its node hasn't reported its status yet".into()];
+        };
+        checks
+            .iter()
+            .filter_map(|c| {
+                let p = r["data"]["plugins"].as_array().into_iter().flatten().find(|p| p["name"] == c.as_str());
+                match p {
+                    None => Some(format!("{c}: not on the node")),
+                    Some(p) if p["state"] != "running" => Some(format!("{c}: {}", p["state"].as_str().unwrap_or("?"))),
+                    Some(p) if !p["problem"].is_null() => {
+                        Some(format!("{c}: {}", p["problem"].as_str().unwrap_or("?")))
+                    }
+                    Some(_) => None,
+                }
+            })
+            .collect()
+    }
+
+    // ------------------------------------------------------------------ pause, resume, extend, destroy
+
+    /// The calls cited for resumes, by machine name, until the resume's join cites one.
+    async fn pending_call(&self, name: &str) -> Option<String> {
+        let path = self.paths.state_dir.join("calls").join(name);
+        let c = std::fs::read_to_string(&path).ok();
+        let _ = std::fs::remove_file(&path);
+        c.map(|c| c.trim().to_string())
+    }
+
+    pub async fn pause(self: &Arc<Self>, name: &str, force: bool, accept_leftovers: bool, why: &str) -> Answer {
+        let m = self.get(name).await.ok_or_else(|| format!("no machine called {name}"))?;
+        if m.state != State::Ready && !(m.state == State::Failed && m.has_server()) {
+            return Err(format!("{name} is {}: only a running machine pauses", m.state.word()));
+        }
+        let s = self.settings()?;
+        let p = s.profiles.get(&m.profile).ok_or("its profile is gone")?;
+        if p.pause.mode == PauseMode::Destroy {
+            return self.destroy(name, false, force).await;
+        }
+        // Never under work: whoever uses it drains it first, which moves or closes its sessions.
+        let sessions = self.sessions_on(name).await.unwrap_or_default();
+        if !sessions.is_empty() && !force {
+            return Err(format!(
+                "{name} has sessions running ({}): drain it first (fleetlayer node drain {name} --wait {}), or pause \
+                 with force",
+                sessions.join(", "),
+                settings::words(p.drain_timeout)
+            ));
+        }
+        let Some(claim) = self.claim(name) else { return Err(format!("{name} is busy")) };
+        let m = self
+            .update(name, |m| {
+                m.state = State::Pausing;
+                m.step = if accept_leftovers { "clean".into() } else { "scan".into() };
+                m.note(format!("pausing: {why}"));
+            })
+            .await
+            .ok_or("the record vanished")?;
+        let a = self.clone();
+        tokio::spawn(async move { a.drive(claim).await });
+        Ok(self.show_one(&m, &s))
+    }
+
+    async fn pause_step(
+        &self,
+        m: &Machine,
+        p: &Profile,
+        prov: &dyn Provider,
+        tr: &dyn Transport,
+    ) -> Result<Box<dyn FnOnce(&mut Machine) + Send>, Fail> {
+        let template = std::fs::read_to_string(&p.node.template).unwrap_or_default();
+        let token_rel =
+            boxes::node_yaml(&template, &m.name).map(|(_, _, t)| t).unwrap_or("~/.config/fleetlayer/node-token".into());
+        match m.step.as_str() {
+            "scan" => {
+                let to = self.addr(m, p)?;
+                let o = tr.run(&to, boxes::SCAN, b"", Duration::from_secs(600)).await.map_err(Fail::again)?;
+                if o.status == 1 {
+                    // Never the values: the scan names files and references.
+                    let what: String = o.stdout.lines().chain(o.stderr.lines()).take(20).collect::<Vec<_>>().join("\n");
+                    return Err(Fail::stop(format!(
+                        "delivered secrets are left in files on the box, so its snapshot would keep them:\n{what}\nRemove \
+                         them and pause again, or pause with --accept-leftover-secrets"
+                    )));
+                }
+                if !o.ok() {
+                    return Err(Fail::stop(format!("scanning for leftover secrets: {}", o.why())));
+                }
+                Ok(next_step("clean", "no delivered secrets left in files"))
+            }
+            "clean" => {
+                let to = self.addr(m, p)?;
+                let o = tr.run(&to, boxes::STOP_NODE, b"", Duration::from_secs(120)).await.map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("stopping the node: {}", o.why())));
+                }
+                // The post-quantum key the node made on the box comes off too, sealed here; the classical one is kept
+                // sealed since the machine was made.
+                let o = tr
+                    .run(&to, &boxes::take_pq_key(&token_rel), b"", Duration::from_secs(300))
+                    .await
+                    .map_err(Fail::again)?;
+                if !o.ok() {
+                    return Err(Fail::stop(format!("taking the node's keys off: {}", o.why())));
+                }
+                let pq = o.stdout.lines().next().unwrap_or("").trim().to_string();
+                if !pq.is_empty() {
+                    use base64::Engine as _;
+                    let text = base64::engine::general_purpose::STANDARD
+                        .decode(&pq)
+                        .map_err(|_| Fail::stop("the post-quantum key came back unreadable"))?;
+                    self.seal_to_disk(&m.id, "pq", &String::from_utf8_lossy(&text)).map_err(Fail::stop)?;
+                }
+                Ok(next_step("suspend", "node stopped, keys and token off the box, disk trimmed"))
+            }
+            "suspend" => {
+                self.node.suspend(&m.name).await.map_err(|e| Fail::again(format!("suspending its node: {e}")))?;
+                let id = m.server_id.clone().ok_or_else(|| Fail::stop("no server"))?;
+                prov.power_off(&id).await?;
+                Ok(next_step("snapshot", "its node suspended, the server powered off"))
+            }
+            "snapshot" => {
+                let id = m.server_id.clone().ok_or_else(|| Fail::stop("no server"))?;
+                let s = self.settings().map_err(Fail::again)?;
+                let labels = provider::machine_labels(&self.fleet_name(&s), &m.id, &m.profile);
+                let img = match &m.pending_image {
+                    Some(i) => i.clone(),
+                    None => {
+                        let image = prov.snapshot(&id, &format!("fleetlayer machine {}", m.name), &labels).await?;
+                        let i = image.id.clone();
+                        self.update(&m.name, |m| m.pending_image = Some(i.clone())).await;
+                        i
+                    }
+                };
+                let started = Timestamp::now();
+                let limit = Duration::from_secs((m.snapshot_secs.unwrap_or(300) as u64 * 2).max(600));
+                let deadline = tokio::time::Instant::now() + limit;
+                let info = prov.server_type(&m.server_type).await.ok();
+                loop {
+                    match prov.image(&img).await? {
+                        Some(i) if i.status == ImageStatus::Available => {
+                            let gb = i.size_gb.unwrap_or(0.0);
+                            let secs = Timestamp::now().duration_since(started).as_secs();
+                            let gb_month = info.map_or(0.0, |i| i.snapshot_gb_month);
+                            return Ok(Box::new(move |m: &mut Machine| {
+                                m.image_id = Some(img.clone());
+                                m.pending_image = None;
+                                m.snapshot_secs = Some(secs);
+                                m.snapshots.push(Kept { from: Timestamp::now(), to: None, gb, gb_month });
+                                m.step = "delete".into();
+                                m.note(format!("snapshot {img} ({gb:.1} GB) in {secs}s"));
+                            }));
+                        }
+                        Some(i) if i.status == ImageStatus::Creating => {}
+                        _ => {
+                            return Err(Fail::stop(format!(
+                                "snapshot {img} failed: the server stays, powered off (and billed)"
+                            )));
+                        }
+                    }
+                    if tokio::time::Instant::now() > deadline {
+                        return Err(Fail::stop(format!(
+                            "snapshot {img} didn't finish within {}s: the server stays, powered off (and billed)",
+                            limit.as_secs()
+                        )));
+                    }
+                    tokio::time::sleep(POLL * 2).await;
+                }
+            }
+            "delete" => {
+                if let Some(id) = &m.server_id {
+                    prov.delete(id).await?;
+                }
+                Ok(Box::new(|m: &mut Machine| {
+                    let now = Timestamp::now();
+                    m.end_run(now);
+                    m.server_id = None;
+                    m.address = None;
+                    m.state = State::Paused;
+                    m.step = String::new();
+                    m.paused_at = Some(now);
+                    m.ready_at = None;
+                    m.note("paused: a snapshot, no server");
+                }))
+            }
+            other => Err(Fail::stop(format!("no pause step {other}"))),
+        }
+    }
+
+    pub async fn resume(
+        self: &Arc<Self>,
+        name: &str,
+        caller: Option<&str>,
+        call: Option<&str>,
+        reason: &str,
+        lifetime: Option<&str>,
+    ) -> Answer {
+        let m = self.get(name).await.ok_or_else(|| format!("no machine called {name}"))?;
+        if m.state != State::Paused {
+            return Err(format!("{name} is {}: only a paused machine resumes", m.state.word()));
+        }
+        let call = call.ok_or("a machine resumes only for a call the control plane allowed: use the machines tool")?;
+        let s = self.settings()?;
+        let p = s.profiles.get(&m.profile).ok_or("its profile is gone")?;
+        let lifetime = match lifetime {
+            Some(l) => settings::parse_duration(l)?.min(p.max_lifetime),
+            None => p.lifetime,
+        };
+        let account = s.accounts.get(&m.account).ok_or("its account is gone")?;
+        let prov = self.world.provider(account)?;
+        let info = prov.server_type(&m.server_type).await.map_err(|e| e.message)?;
+        let hourly = info.hourly.get(&m.location).copied().unwrap_or(0.0) + if p.ipv4 { info.ipv4_hourly } else { 0.0 };
+        self.check_spend(&s, &m.account, hourly, lifetime).await?;
+        let Some(claim) = self.claim(name) else { return Err(format!("{name} is busy")) };
+        let calls = self.paths.state_dir.join("calls");
+        std::fs::create_dir_all(&calls).map_err(|e| e.to_string())?;
+        store::write_atomic(&calls.join(name), call.as_bytes()).map_err(|e| e.to_string())?;
+        let caller = caller.map(str::to_string);
+        let reason = reason.to_string();
+        let m = self
+            .update(name, move |m| {
+                let now = Timestamp::now();
+                m.state = State::Resuming;
+                m.step = "server".into();
+                m.started_at = now;
+                m.lifetime_ends_at = now + lifetime;
+                m.told.clear();
+                if caller.is_some() {
+                    m.requested_by = caller;
+                }
+                m.note(format!("resuming: {reason}"));
+            })
+            .await
+            .ok_or("the record vanished")?;
+        self.publish("machine.resumed", &m, format!("{name} is resuming"), json!({})).await;
+        let a = self.clone();
+        tokio::spawn(async move { a.drive(claim).await });
+        Ok(self.show_one(&m, &s))
+    }
+
+    pub async fn extend(&self, name: &str, by: &str) -> Answer {
+        let by = settings::parse_duration(by)?;
+        let s = self.settings()?;
+        let m = self.get(name).await.ok_or_else(|| format!("no machine called {name}"))?;
+        let p = s.profiles.get(&m.profile).ok_or("its profile is gone")?;
+        let most = m.started_at + p.max_lifetime;
+        let want = m.lifetime_ends_at.max(Timestamp::now()) + by;
+        let until = want.min(most);
+        if until <= m.lifetime_ends_at {
+            return Err(format!(
+                "{name} already runs to its most ({} from its start, max_lifetime): pause and resume it to start again",
+                settings::words(p.max_lifetime)
+            ));
+        }
+        let m = self
+            .update(name, |m| {
+                m.lifetime_ends_at = until;
+                m.told.remove("lifetime-warning");
+                m.note(format!("lifetime extended to {until}"));
+            })
+            .await
+            .ok_or("the record vanished")?;
+        Ok(json!({"name": name, "lifetimeEndsAt": m.lifetime_ends_at, "capped": want > most}))
+    }
+
+    pub async fn destroy(self: &Arc<Self>, name: &str, keep_snapshot: bool, force: bool) -> Answer {
+        let m = self.get(name).await.ok_or_else(|| format!("no machine called {name}"))?;
+        if !force && m.has_server() {
+            let sessions = self.sessions_on(name).await.unwrap_or_default();
+            if !sessions.is_empty() {
+                return Err(format!(
+                    "{name} has sessions running ({}): close them first, or destroy with --force",
+                    sessions.join(", ")
+                ));
+            }
+        }
+        let Some(claim) = self.claim(name) else { return Err(format!("{name} is busy")) };
+        let m = self
+            .update(name, |m| {
+                m.state = State::Destroying;
+                m.step = if keep_snapshot { "keep".into() } else { "all".into() };
+                m.note("destroying");
+            })
+            .await
+            .ok_or("the record vanished")?;
+        let a = self.clone();
+        tokio::spawn(async move { a.drive(claim).await });
+        Ok(json!({"name": m.name, "state": "destroying"}))
+    }
+
+    async fn destroy_step(
+        &self,
+        m: &Machine,
+        prov: &dyn Provider,
+    ) -> Result<Box<dyn FnOnce(&mut Machine) + Send>, Fail> {
+        if let Some(id) = &m.server_id {
+            prov.delete(id).await?;
+        }
+        if m.step != "keep" {
+            for img in m.image_id.iter().chain(m.pending_image.iter()) {
+                prov.delete_image(img).await?;
+            }
+        }
+        self.node.deprovision(&m.name).await.map_err(|e| Fail::again(format!("removing its node: {e}")))?;
+        self.forget_keys(&m.id);
+        let mut ended = m.clone();
+        let now = Timestamp::now();
+        ended.end_run(now);
+        if let Some(k) = ended.snapshots.last_mut().filter(|k| k.to.is_none())
+            && m.step != "keep"
+        {
+            k.to = Some(now);
+        }
+        ended.note("destroyed");
+        {
+            let mut all = self.machines.lock().await;
+            all.remove(&m.name);
+            if let Err(e) = self.store.end(&ended) {
+                tracing::warn!(machine = %m.name, "moving its record to ended/: {e}");
+            }
+        }
+        self.publish(
+            "machine.destroyed",
+            &ended,
+            format!("{} destroyed", m.name),
+            json!({"keptSnapshot": m.step == "keep"}),
+        )
+        .await;
+        self.say(&m.name, "destroyed");
+        // The record is gone: `drive` stops when it can't find it.
+        Ok(Box::new(|_| {}))
+    }
+
+    // ------------------------------------------------------------------ list and show
+
+    fn show_one(&self, m: &Machine, s: &Settings) -> Value {
+        let now = Timestamp::now();
+        let (start, _) = store::month(now);
+        let p = s.profiles.get(&m.profile);
+        json!({
+            "name": m.name, "id": m.id, "profile": m.profile, "state": m.state.word(), "step": m.step,
+            "node": m.name, "type": m.server_type, "location": m.location, "address": m.address,
+            "requestedBy": m.requested_by, "reason": m.reason,
+            "createdAt": m.created_at, "startedAt": m.started_at, "readyAt": m.ready_at, "pausedAt": m.paused_at,
+            "lifetimeEndsAt": m.lifetime_ends_at,
+            "maxLifetimeAt": p.map(|p| m.started_at + p.max_lifetime),
+            "hourly": m.hourly(), "currency": m.currency,
+            "costSoFar": store::cents(m.cost_between(m.created_at, now)),
+            "costThisMonth": store::cents(m.cost_between(start, now)),
+            "snapshotGb": m.snapshots.last().filter(|k| k.to.is_none()).map(|k| k.gb),
+            "problem": m.problem, "busy": self.is_busy(&m.name),
+        })
+    }
+
+    pub async fn list(&self) -> Answer {
+        let s = self.settings()?;
+        let all: Vec<Machine> = self.machines.lock().await.values().cloned().collect();
+        let now = Timestamp::now();
+        let mut months = vec![];
+        for a in s.accounts.keys() {
+            let (spent, projected) = self.spend(a, now).await;
+            months.push(json!({"account": a, "spent": store::cents(spent), "projected": store::cents(projected)}));
+        }
+        let h = self.health.lock().await;
+        Ok(json!({
+            "machines": all.iter().map(|m| self.show_one(m, &s)).collect::<Vec<_>>(),
+            "month": {"limit": s.limits.month.limit, "currency": s.limits.month.currency, "accounts": months},
+            "unknown": h.unknown, "leftovers": h.leftovers,
+        }))
+    }
+
+    pub async fn show(&self, name: &str) -> Answer {
+        let s = self.settings()?;
+        let m = self.get(name).await.ok_or_else(|| format!("no machine called {name}"))?;
+        let mut v = self.show_one(&m, &s);
+        v["steps"] = json!(m.steps);
+        Ok(v)
+    }
+
+    pub async fn status(&self) -> Answer {
+        let h = self.health.lock().await;
+        let s = self.settings();
+        Ok(json!({
+            "node": self.node_name, "me": self.me,
+            "settings": self.paths.settings, "settingsProblem": s.as_ref().err(),
+            "accounts": s.as_ref().map(|s| s.accounts.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "providerProblem": h.provider_error, "tokenRefused": h.token_refused,
+            "lastReconcile": h.last_reconcile,
+            "sessionsOnThisNode": h.sessions_here,
+            "warning": "The provider's token is root on every machine this provisioner makes: whoever reads it can rent \
+                servers on the account, read any machine's disk, or delete them all. Keep it on this Unix user alone.",
+        }))
+    }
+
+    // ------------------------------------------------------------------ the round
+
+    pub async fn round(self: &Arc<Self>) {
+        let now = Timestamp::now();
+        *self.last_round.lock().await = Some(now);
+        let s = match self.settings() {
+            Ok(s) => {
+                self.health.lock().await.settings_error = None;
+                s
+            }
+            Err(e) => {
+                self.health.lock().await.settings_error = Some(e);
+                self.report().await;
+                return;
+            }
+        };
+        // Records left mid-step by a restart carry on.
+        let names: Vec<(String, State)> =
+            self.machines.lock().await.values().map(|m| (m.name.clone(), m.state)).collect();
+        for (name, state) in &names {
+            if matches!(state, State::Creating | State::Resuming | State::Pausing | State::Destroying)
+                && let Some(claim) = self.claim(name)
+            {
+                let a = self.clone();
+                tokio::spawn(async move { a.drive(claim).await });
+            }
+            if *state == State::Reserving && !self.is_busy(name) {
+                // A crash between the record and the reservation: nothing was made at the provider yet, but the node
+                // may have been reserved. The reconcile leaves the name with the control plane; the record goes.
+                let mut all = self.machines.lock().await;
+                if let Some(m) = all.remove(name) {
+                    let _ = self.store.end(&m);
+                }
+            }
+        }
+        self.lifetimes(&s, now).await;
+        self.limit(&s, now).await;
+        let due = self.health.lock().await.last_reconcile.is_none_or(|t| now.duration_since(t) >= RECONCILE_EVERY);
+        if due {
+            self.reconcile(&s).await;
+        }
+        self.publish_readings(&s, now).await;
+        self.report().await;
+    }
+
+    /// Machines whose lifetime ended are paused (their caller told an hour before); orphaned boxes are reported and
+    /// paused.
+    async fn lifetimes(self: &Arc<Self>, s: &Settings, now: Timestamp) {
+        let all: Vec<Machine> = self.machines.lock().await.values().cloned().collect();
+        for m in all.iter().filter(|m| m.state == State::Ready && !self.is_busy(&m.name)) {
+            if now >= m.lifetime_ends_at {
+                let _ = self.pause(&m.name, true, false, "its lifetime ended").await;
+                continue;
+            }
+            if m.lifetime_ends_at.duration_since(now) <= LIFETIME_WARNING && !m.told.contains_key("lifetime-warning") {
+                self.tell(m, &format!(
+                    "Machine {} pauses at {} (its lifetime ends). `fleetlayer machines extend {} --for 2h` keeps it longer.",
+                    m.name, m.lifetime_ends_at, m.name
+                ))
+                .await;
+                self.update(&m.name, |m| {
+                    m.told.insert("lifetime-warning".into(), now);
+                })
+                .await;
+            }
+            // A box whose node isn't linked costs money and nobody can use it.
+            if let Some(ready) = m.ready_at
+                && now.duration_since(ready) > ORPHAN_AFTER
+                && !self.online(&m.name).await.unwrap_or(true)
+            {
+                let since = *m.told.get("orphaned").unwrap_or(&now);
+                if !m.told.contains_key("orphaned") {
+                    self.publish(
+                        "machine.orphaned",
+                        m,
+                        format!("{}'s node isn't linked: it costs money and nobody can use it", m.name),
+                        json!({}),
+                    )
+                    .await;
+                    self.update(&m.name, |m| {
+                        m.told.insert("orphaned".into(), now);
+                    })
+                    .await;
+                } else if now.duration_since(since) > ORPHAN_PAUSE_AFTER - ORPHAN_AFTER {
+                    let _ = self.pause(&m.name, true, true, "its node stayed unlinked").await;
+                }
+            } else if m.told.contains_key("orphaned") {
+                self.update(&m.name, |m| {
+                    m.told.remove("orphaned");
+                })
+                .await;
+            }
+        }
+        // Paused machines whose snapshots have been kept as long as the profile allows.
+        for m in all.iter().filter(|m| m.state == State::Paused && !self.is_busy(&m.name)) {
+            if let (Some(p), Some(at)) = (s.profiles.get(&m.profile), m.paused_at)
+                && let Some(after) = p.destroy_after
+                && now.duration_since(at) >= after
+            {
+                let _ = self.destroy(&m.name, false, true).await;
+            }
+        }
+    }
+
+    /// The month's limit reached: `pause` pauses every running machine; both modes refuse new ones (in `create`).
+    async fn limit(self: &Arc<Self>, s: &Settings, now: Timestamp) {
+        for account in s.accounts.keys() {
+            let (spent, _) = self.spend(account, now).await;
+            if spent < s.limits.month.limit {
+                continue;
+            }
+            let running: Vec<Machine> = self
+                .machines
+                .lock()
+                .await
+                .values()
+                .filter(|m| &m.account == account && m.state == State::Ready)
+                .cloned()
+                .collect();
+            for m in running {
+                if !m.told.contains_key("limit") {
+                    self.publish(
+                        "machine.limit",
+                        &m,
+                        format!(
+                            "this month's machines reached their limit ({:.2} {})",
+                            s.limits.month.limit, s.limits.month.currency
+                        ),
+                        json!({"spent": store::cents(spent)}),
+                    )
+                    .await;
+                    self.update(&m.name, |m| {
+                        m.told.insert("limit".into(), now);
+                    })
+                    .await;
+                }
+                if s.limits.month.at_limit == AtLimit::Pause && !self.is_busy(&m.name) {
+                    let _ = self.pause(&m.name, true, true, "the month's limit was reached").await;
+                }
+            }
+        }
+    }
+
+    /// Compare records with what the provider has: adopt, alert, list leftovers.
+    pub async fn reconcile(self: &Arc<Self>, s: &Settings) {
+        let fleet = self.fleet_name(s);
+        let labels = provider::fleet_labels(&fleet);
+        self.health.lock().await.reconcile_started = Some(Timestamp::now());
+        let mut unknown = vec![];
+        let mut leftovers = vec![];
+        let mut failure: Option<provider::ProviderError> = None;
+        for (name, account) in &s.accounts {
+            let prov = match self.world.provider(account) {
+                Ok(p) => p,
+                Err(e) => {
+                    failure = Some(provider::ProviderError::new(ErrorKind::Auth, e));
+                    continue;
+                }
+            };
+            let servers = match prov.servers(&labels).await {
+                Ok(v) => v,
+                Err(e) => {
+                    failure = Some(e);
+                    continue;
+                }
+            };
+            let records: Vec<Machine> =
+                self.machines.lock().await.values().filter(|m| &m.account == name).cloned().collect();
+            for sv in &servers {
+                let mid = sv.labels.get(provider::MACHINE_LABEL).cloned().unwrap_or_default();
+                match records.iter().find(|m| m.id == mid) {
+                    Some(m) if m.server_id.as_deref() == Some(&sv.id) => {
+                        // Traffic past 80% of what's included.
+                        if let (Some(out), Some(inc)) = (sv.outgoing_traffic, sv.included_traffic)
+                            && inc > 0
+                            && out * 10 >= inc * 8
+                            && !m.told.contains_key("traffic")
+                        {
+                            self.publish(
+                                "machine.traffic",
+                                m,
+                                format!("{} has sent {}% of its included traffic", m.name, out * 100 / inc),
+                                json!({"outgoing": out, "included": inc}),
+                            )
+                            .await;
+                            let now = Timestamp::now();
+                            self.update(&m.name, |m| {
+                                m.told.insert("traffic".into(), now);
+                            })
+                            .await;
+                        }
+                    }
+                    Some(m) if m.server_id.is_none() && !self.is_busy(&m.name) => {
+                        // Made just before a crash: the record says so by its ID.
+                        let id = sv.id.clone();
+                        self.update(&m.name, |m| {
+                            m.server_id = Some(id.clone());
+                            m.note(format!("server {id} adopted by its label"));
+                        })
+                        .await;
+                    }
+                    Some(_) => {}
+                    None => unknown.push(format!(
+                        "{} ({}, {})",
+                        sv.name,
+                        sv.id,
+                        if mid.is_empty() { "no machine label".into() } else { mid }
+                    )),
+                }
+            }
+            // A machine whose server is gone behind our back.
+            for m in records.iter().filter(|m| m.state == State::Ready && !self.is_busy(&m.name)) {
+                if let Some(id) = &m.server_id
+                    && !servers.iter().any(|sv| &sv.id == id)
+                {
+                    let id = id.clone();
+                    self.update(&m.name, |m| {
+                        m.end_run(Timestamp::now());
+                        m.server_id = None;
+                        m.state = State::Failed;
+                        m.problem = Some(format!("its server {id} is gone (deleted outside Fleetlayer)"));
+                    })
+                    .await;
+                    if let Some(m) = self.get(&m.name).await {
+                        self.publish(
+                            "machine.failed",
+                            &m,
+                            format!("{}'s server is gone, deleted outside Fleetlayer", m.name),
+                            json!({}),
+                        )
+                        .await;
+                    }
+                }
+            }
+            // Snapshots, keys, firewalls and addresses that no machine uses.
+            if let Ok(images) = prov.images(&labels).await {
+                for i in images {
+                    let used = records
+                        .iter()
+                        .any(|m| m.image_id.as_deref() == Some(&i.id) || m.pending_image.as_deref() == Some(&i.id));
+                    if !used {
+                        leftovers.push(json!({"kind": "snapshot", "id": i.id, "account": name, "gb": i.size_gb,
+                            "machine": i.labels.get(provider::MACHINE_LABEL)}));
+                    }
+                }
+            }
+            if let Ok(res) = prov.resources(&labels).await {
+                let machines_running = !servers.is_empty();
+                for r in res {
+                    let unused = match r.kind {
+                        "primary ip" => !r.attached,
+                        "ssh key" | "firewall" => !machines_running && records.is_empty(),
+                        _ => false,
+                    };
+                    if unused {
+                        leftovers.push(json!({"kind": r.kind, "id": r.id, "name": r.name, "account": name}));
+                    }
+                }
+            }
+        }
+        let mut h = self.health.lock().await;
+        let now = Timestamp::now();
+        match failure {
+            Some(e) => {
+                if e.kind == ErrorKind::Auth {
+                    h.token_refused = Some(e.message.clone());
+                }
+                h.provider_failing_since.get_or_insert(now);
+                h.provider_error = Some(e.message);
+            }
+            None => {
+                h.provider_failing_since = None;
+                h.provider_error = None;
+                h.token_refused = None;
+                h.last_reconcile = Some(now);
+            }
+        }
+        let new_unknown: Vec<String> = unknown.iter().filter(|u| !h.unknown.contains(u)).cloned().collect();
+        h.unknown = unknown;
+        h.leftovers = leftovers;
+        drop(h);
+        for u in new_unknown {
+            let event = Event {
+                channel: CHANNEL.into(),
+                kind: "machine.unknown".into(),
+                subject: None,
+                at: now,
+                dedupe_key: Some(format!("unknown/{u}")),
+                summary: format!(
+                    "a server labelled as this fleet's has no record here: {u}. Nothing was done to it: decide whether to delete it at the provider"
+                ),
+                body: json!({"server": u}),
+            };
+            let _ = self.node.publish(event).await;
+        }
+    }
+
+    /// Remove leftovers: primary IPs, keys and firewalls; snapshots only when named.
+    pub async fn cleanup(&self, snapshots: &[String]) -> Answer {
+        let s = self.settings()?;
+        let leftovers = self.health.lock().await.leftovers.clone();
+        let mut removed = vec![];
+        for l in &leftovers {
+            let Some(account) = l["account"].as_str().and_then(|a| s.accounts.get(a)) else { continue };
+            let prov = self.world.provider(account)?;
+            let id = l["id"].as_str().unwrap_or("").to_string();
+            let r = match l["kind"].as_str() {
+                Some("snapshot") if snapshots.contains(&id) => prov.delete_image(&id).await,
+                Some("snapshot") => continue,
+                Some(kind) => {
+                    let kind: &'static str = match kind {
+                        "primary ip" => "primary ip",
+                        "ssh key" => "ssh key",
+                        _ => "firewall",
+                    };
+                    prov.delete_resource(&provider::Resource {
+                        kind,
+                        id: id.clone(),
+                        name: String::new(),
+                        labels: Default::default(),
+                        attached: false,
+                    })
+                    .await
+                }
+                None => continue,
+            };
+            r.map_err(|e| e.message)?;
+            removed.push(l.clone());
+        }
+        Ok(json!({"removed": removed}))
+    }
+
+    async fn publish_readings(&self, s: &Settings, now: Timestamp) {
+        let all: Vec<Machine> = self.machines.lock().await.values().cloned().collect();
+        let mut readings: Vec<Reading> = all
+            .iter()
+            .map(|m| Reading {
+                kind: "machine.status".into(),
+                key: m.name.clone(),
+                at: now,
+                node: None,
+                data: self.show_one(m, s),
+            })
+            .collect();
+        let (first, next) = store::month(now);
+        for a in s.accounts.keys() {
+            let (spent, projected) = self.spend(a, now).await;
+            readings.push(Reading {
+                kind: "spend.month".into(),
+                key: format!("machines/{a}"),
+                at: now,
+                node: None,
+                data: json!({"provider": "machines", "account": a, "label": format!("Machines ({a})"),
+                    "category": "machines", "tags": ["machines"], "currency": s.limits.month.currency,
+                    "spent": store::cents(spent), "forecast": store::cents(projected), "source": "estimate",
+                    "periodStart": first, "periodEnd": next, "every": ROUND.as_secs(), "budget": s.limits.month.limit}),
+            });
+        }
+        self.node.readings(readings);
+    }
+
+    /// The plugin's status: a problem when the provider has failed for 10 minutes, the token is refused, the
+    /// settings don't load, a reconcile hasn't completed in 15 minutes, or this node hosts sessions.
+    pub async fn report(&self) {
+        let now = Timestamp::now();
+        let sessions_here = self.sessions_on(&self.node_name).await.map(|s| !s.is_empty()).unwrap_or(false);
+        let mut h = self.health.lock().await;
+        h.sessions_here = sessions_here;
+        let problem = if let Some(e) = &h.settings_error {
+            Some(e.lines().take(3).collect::<Vec<_>>().join(" "))
+        } else if h.sessions_here {
+            Some(format!(
+                "{} hosts agent sessions: a provisioner runs as a Unix user of its own, since any agent beside it could \
+                 read the provider's token",
+                self.node_name
+            ))
+        } else if let Some(t) = &h.token_refused {
+            Some(t.clone())
+        } else if let Some(since) =
+            h.provider_failing_since.filter(|t| now.duration_since(*t) >= SignedDuration::from_mins(10))
+        {
+            Some(format!("the provider has failed since {since}: {}", h.provider_error.clone().unwrap_or_default()))
+        } else if h.last_reconcile.is_some_and(|t| now.duration_since(t) >= SignedDuration::from_mins(15))
+            || (h.last_reconcile.is_none()
+                && h.reconcile_started.is_some_and(|t| now.duration_since(t) >= SignedDuration::from_mins(15)))
+        {
+            Some("no reconcile has completed in 15 minutes".into())
+        } else {
+            None
+        };
+        let all = self.machines.lock().await;
+        let count = |st: State| all.values().filter(|m| m.state == st).count();
+        let detail = json!({"ready": count(State::Ready), "paused": count(State::Paused), "failed": count(State::Failed),
+            "lastReconcile": h.last_reconcile, "unknown": h.unknown.len(), "leftovers": h.leftovers.len()});
+        self.node.status(problem, detail);
+    }
+}
+
+/// An operation's hold on one machine, given back when it ends.
+pub struct Claim {
+    a: Arc<Authority>,
+    name: String,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.a.busy.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.name);
+    }
+}
+
+fn next_step(step: &'static str, note: impl Into<String>) -> Box<dyn FnOnce(&mut Machine) + Send> {
+    let note = note.into();
+    Box::new(move |m: &mut Machine| {
+        m.step = step.into();
+        m.note(note);
+    })
+}
+
+fn new_id() -> String {
+    let mut b = [0u8; 6];
+    let seed = format!("{}{}", Timestamp::now().as_nanosecond(), std::process::id());
+    use sha2::Digest;
+    let h = sha2::Sha256::digest(seed.as_bytes());
+    b.copy_from_slice(&h[..6]);
+    format!("m-{}", hex::encode(b))
+}
+
+fn load_or_make_seal(path: &std::path::Path) -> anyhow::Result<age::x25519::Identity> {
+    use age::secrecy::ExposeSecret;
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap_or_default();
+        return line.trim().parse().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()));
+    }
+    #[allow(deprecated)]
+    let id = age::x25519::Identity::generate();
+    store::write_atomic(path, format!("{}\n", id.to_string().expose_secret()).as_bytes())?;
+    Ok(id)
+}
+
+/// The release tarball a box gets: this provisioner's own installed release (`install: self`, when the box's
+/// platform is this one's), or a tarball the profile names, checked against its SHA-256.
+pub async fn release_tarball(install: &Install, architecture: &str, home: &std::path::Path) -> Result<Vec<u8>, String> {
+    match install {
+        Install::Tarball { tarball, sha256 } => {
+            let bytes = std::fs::read(tarball).map_err(|e| format!("the tarball {}: {e}", tarball.display()))?;
+            use sha2::Digest;
+            let got = hex::encode(sha2::Sha256::digest(&bytes));
+            if !got.eq_ignore_ascii_case(sha256) {
+                return Err(format!(
+                    "the tarball {} doesn't match its sha256 in the profile (it's {got})",
+                    tarball.display()
+                ));
+            }
+            Ok(bytes)
+        }
+        Install::Word(_) => {
+            let want = if architecture == "arm" { "aarch64" } else { "x86_64" };
+            if std::env::consts::OS != "linux" || std::env::consts::ARCH != want {
+                return Err(format!(
+                    "install: self copies this machine's own Fleetlayer, but it's {} {} and the box is linux {want}: \
+                     give the profile install: {{tarball, sha256}}, the release tarball for linux {want}",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ));
+            }
+            let lib = home.join(".local/lib/fleetlayer");
+            let version = std::fs::read_to_string(lib.join("VERSION")).map_err(|_| {
+                "install: self needs Fleetlayer installed by install.sh here (~/.local/lib/fleetlayer/VERSION)"
+                    .to_string()
+            })?;
+            let version = version.trim();
+            let dir = lib.join("versions").join(version);
+            if !dir.join("fleetlayer-node").is_file() {
+                return Err(format!("{} has no fleetlayer-node", dir.display()));
+            }
+            let out = tokio::process::Command::new("tar")
+                .arg("-czf")
+                .arg("-")
+                .arg("-C")
+                .arg(lib.join("versions"))
+                .arg(version)
+                .output()
+                .await
+                .map_err(|e| format!("packing the release: {e}"))?;
+            if !out.status.success() {
+                return Err(format!("packing the release: {}", String::from_utf8_lossy(&out.stderr)));
+            }
+            Ok(out.stdout)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- the socket
+
+impl Authority {
+    pub fn socket(&self) -> PathBuf {
+        self.paths.state_dir.join("machines.sock")
+    }
+
+    pub async fn serve(self: Arc<Self>, listener: tokio::net::UnixListener) {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { continue };
+            let me = self.clone();
+            tokio::spawn(async move { me.connection(stream).await });
+        }
+    }
+
+    async fn connection(self: Arc<Self>, stream: tokio::net::UnixStream) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (r, mut w) = stream.into_split();
+        let mut r = BufReader::new(r);
+        let mut line = String::new();
+        if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let me = self.clone();
+        let work = tokio::spawn(async move { me.handle(&line, tx).await });
+        tokio::pin!(work);
+        let answer = loop {
+            tokio::select! {
+                Some(p) = rx.recv() => {
+                    let _ = w.write_all((json!({"progress": p}).to_string() + "\n").as_bytes()).await;
+                }
+                res = &mut work => break res.unwrap_or_else(|e| Err(format!("internal error: {e}"))),
+            }
+        };
+        let l = match answer {
+            Ok(v) => json!({"result": v}),
+            Err(e) => json!({"error": e}),
+        };
+        let _ = w.write_all((l.to_string() + "\n").as_bytes()).await;
+    }
+
+    /// One request: `{op, caller?, call?, args}`. The shim sets `caller` from the control plane's record of the
+    /// connection and `call` from the allowed call's ID; the admin commands on this machine set neither.
+    pub async fn handle(self: Arc<Self>, line: &str, progress: tokio::sync::mpsc::UnboundedSender<String>) -> Answer {
+        #[derive(serde::Deserialize)]
+        struct Req {
+            op: String,
+            caller: Option<String>,
+            call: Option<String>,
+            #[serde(default)]
+            args: Value,
+        }
+        let req: Req = serde_json::from_str(line).map_err(|e| format!("unreadable request: {e}"))?;
+        let a = &req.args;
+        let s = |k: &str| a[k].as_str().map(str::to_string);
+        let name = || s("name").ok_or_else(|| "give the machine's name".to_string());
+        let wait = a["wait"].as_bool().unwrap_or(false);
+        let reason = s("reason").unwrap_or_default();
+        match req.op.as_str() {
+            "profiles" => self.profiles().await,
+            "list" => self.list().await,
+            "show" => self.show(&name()?).await,
+            "status" => self.status().await,
+            "create" => {
+                let profile = s("profile").ok_or("give the profile")?;
+                let rx = self.subscribe();
+                let v = self
+                    .create(&profile, req.caller.as_deref(), req.call.as_deref(), &reason, s("lifetime").as_deref())
+                    .await?;
+                if !wait {
+                    return Ok(v);
+                }
+                let n = v["name"].as_str().unwrap_or("").to_string();
+                self.wait_for(&n, rx, &progress, &[State::Ready, State::Failed]).await
+            }
+            "resume" => {
+                let n = name()?;
+                let rx = self.subscribe();
+                let v = self
+                    .resume(&n, req.caller.as_deref(), req.call.as_deref(), &reason, s("lifetime").as_deref())
+                    .await?;
+                if !wait {
+                    return Ok(v);
+                }
+                self.wait_for(&n, rx, &progress, &[State::Ready, State::Failed]).await
+            }
+            "pause" => {
+                let n = name()?;
+                let rx = self.subscribe();
+                let force = a["force"].as_bool().unwrap_or(false);
+                let leftovers = a["acceptLeftoverSecrets"].as_bool().unwrap_or(false);
+                let why = if reason.is_empty() {
+                    format!("asked by {}", req.caller.as_deref().unwrap_or("its admin"))
+                } else {
+                    reason
+                };
+                let v = self.pause(&n, force, leftovers, &why).await?;
+                if !wait {
+                    return Ok(v);
+                }
+                self.wait_for(&n, rx, &progress, &[State::Paused, State::Failed, State::Ready]).await
+            }
+            "extend" => self.extend(&name()?, &s("for").ok_or("give how long: for")?).await,
+            "destroy" => {
+                let n = name()?;
+                let rx = self.subscribe();
+                let v = self
+                    .destroy(&n, a["keepSnapshot"].as_bool().unwrap_or(false), a["force"].as_bool().unwrap_or(false))
+                    .await?;
+                if !wait {
+                    return Ok(v);
+                }
+                self.wait_for(&n, rx, &progress, &[State::Failed]).await
+            }
+            "cleanup" => {
+                if req.caller.is_some() {
+                    return Err("cleanup is for the provisioner's admin, on its machine".into());
+                }
+                let snaps: Vec<String> = a["snapshots"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                self.cleanup(&snaps).await
+            }
+            "reconcile" => {
+                let st = self.settings()?;
+                self.reconcile(&st).await;
+                self.list().await
+            }
+            other => Err(format!("no operation {other}")),
+        }
+    }
+
+    /// Pass on a machine's progress lines until it reaches one of `until` (or is gone: destroyed). Its record, or
+    /// `{name, state: destroyed}`.
+    async fn wait_for(
+        &self,
+        name: &str,
+        mut rx: broadcast::Receiver<(String, String)>,
+        progress: &tokio::sync::mpsc::UnboundedSender<String>,
+        until: &[State],
+    ) -> Answer {
+        let s = self.settings()?;
+        loop {
+            match self.get(name).await {
+                None => return Ok(json!({"name": name, "state": "destroyed"})),
+                Some(m) if until.contains(&m.state) && !self.is_busy(name) => {
+                    let v = self.show_one(&m, &s);
+                    return if m.state == State::Failed {
+                        Err(m.problem.unwrap_or_else(|| format!("{name} failed")))
+                    } else {
+                        Ok(v)
+                    };
+                }
+                Some(_) => {}
+            }
+            match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
+                Ok(Ok((n, line))) if n == name => {
+                    if progress.send(line).is_err() {
+                        // The caller went away; the machine carries on.
+                        return Ok(json!({"name": name}));
+                    }
+                }
+                Ok(Err(broadcast::error::RecvError::Closed)) => return Err("the provisioner is stopping".into()),
+                _ => {}
+            }
+        }
+    }
+}

@@ -1,0 +1,33 @@
+[package]
+name = "fleetlayer-machines"
+description = "fleetlayer-machines: machines on demand for agents, rented from a cloud provider on the person's own account, paused to a snapshot when idle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+fleetlayer-protocol.workspace = true
+fleetlayer-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+async-trait = "0.1.92"
+yaml_serde = "0.10.7"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+age = { version = "=0.13.0", default-features = false, features = ["armor"] }
+base64 = "0.23.1"
+hex = "0.4"
+sha2 = "0.11"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

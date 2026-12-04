@@ -1,0 +1,246 @@
+//! What runs on a box: the cloud-init it boots with, and the scripts the provisioner runs over SSH at each step.
+//!
+//! cloud-init holds no Fleetlayer credential. It makes two users: `fl-admin` (the provisioner's SSH key, passwordless
+//! sudo, the only user SSH lets in) and the agent user (the node and its sessions run as it, no sudo, no SSH). It
+//! installs the SSH host key the provisioner made, so the first connection is checked (no trust on first use), turns
+//! root and password logins off, and hardens what a snapshot will hold: no swap, the journal in memory, discard on.
+//! Fleetlayer itself, the node's key, its node.yaml and its join token arrive later, each over its own SSH command.
+
+use serde_json::Value;
+
+/// cloud-init for a new box.
+pub fn cloud_init(user: &str, admin_key: &str, host_private: &str, host_public: &str) -> String {
+    let host_private: String = host_private.trim_end().lines().map(|l| format!("    {l}\n")).collect();
+    format!(
+        r#"#cloud-config
+users:
+  - name: {admin}
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - {admin_key}
+  - name: {user}
+    shell: /bin/bash
+    lock_passwd: true
+disable_root: true
+ssh_pwauth: false
+ssh_deletekeys: true
+ssh_keys:
+  ed25519_private: |
+{host_private}  ed25519_public: {host_public}
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-fleetlayer.conf
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      AllowUsers {admin}
+      AllowAgentForwarding no
+      AllowTcpForwarding remote
+  - path: /etc/systemd/journald.conf.d/10-fleetlayer.conf
+    content: |
+      [Journal]
+      Storage=volatile
+runcmd:
+  - [loginctl, enable-linger, {user}]
+  - [swapoff, -a]
+  - [sed, -i, '/\sswap\s/d', /etc/fstab]
+  - [systemctl, enable, --now, fstrim.timer]
+  - [systemctl, restart, ssh]
+"#,
+        admin = crate::transport::ADMIN,
+    )
+}
+
+/// Wait for cloud-init to finish (a box) or nothing (a local folder).
+pub const WAIT_BOOT: &str = r#"
+if command -v cloud-init >/dev/null 2>&1 && [ -n "$FL_ROOT" ]; then
+  $FL_ROOT cloud-init status --wait >/dev/null || { $FL_ROOT cloud-init status --long >&2; exit 1; }
+fi
+echo booted
+"#;
+
+/// Replace the SSH host key with one the box makes itself, and print its public half: the key that sat in the
+/// provider's copy of the user data stops mattering. sshd reloads after the key is read.
+pub const NEW_HOST_KEY: &str = r#"
+if [ -n "$FL_ROOT" ]; then
+  $FL_ROOT rm -f /etc/ssh/ssh_host_*
+  $FL_ROOT ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+  cat /etc/ssh/ssh_host_ed25519_key.pub
+  ($FL_ROOT systemctl reload ssh || $FL_ROOT systemctl reload sshd) >/dev/null 2>&1 &
+else
+  echo "local"
+fi
+"#;
+
+/// Install Fleetlayer from a release tarball on standard input, as the agent user, the way install.sh lays it out
+/// (`~/.local/lib/fleetlayer/versions/<version>/`, each binary copied beside the live one and renamed over it,
+/// symlinks in `~/.local/bin`).
+pub const INSTALL: &str = r#"
+tmp=$($FL_AS mktemp -d)
+$FL_AS tar -xzf - -C "$tmp"
+$FL_AS bash -c '
+set -eu
+tmp=$1
+src=$(find "$tmp" -maxdepth 2 -name fleetlayer-node -type f -printf "%h\n" | head -1)
+[ -n "$src" ] || { echo "the tarball has no fleetlayer-node" >&2; exit 1; }
+version=$(basename "$src")
+lib="$HOME/.local/lib/fleetlayer"
+mkdir -p "$lib/versions" "$HOME/.local/bin"
+rm -rf "$lib/versions/$version"
+mv "$src" "$lib/versions/$version"
+for f in "$lib/versions/$version"/fleetlayer*; do
+  b=$(basename "$f")
+  [ -f "$f" ] || continue
+  cp -p "$f" "$lib/.$b.new" && mv -f "$lib/.$b.new" "$lib/$b"
+  ln -sfn "$lib/$b" "$HOME/.local/bin/$b"
+done
+if [ -d "$lib/versions/$version/skills" ]; then rm -rf "$lib/skills"; cp -R "$lib/versions/$version/skills" "$lib/skills"; fi
+printf "%s\n" "$version" > "$lib/VERSION"
+rm -rf "$tmp"
+echo "$version"
+' _ "$tmp"
+"#;
+
+/// Write standard input to a file of the agent user's (mode 0600, renamed into place). `$1` is its path under the
+/// user's home.
+pub fn write_file(rel: &str) -> String {
+    let rel = rel.trim_start_matches("~/").replace('\'', "");
+    format!(
+        r#"
+$FL_AS bash -c 'set -eu; umask 077; f="$HOME/{rel}"; mkdir -p "$(dirname "$f")"; cat > "$f.tmp"; mv "$f.tmp" "$f"'
+"#
+    )
+}
+
+/// Start the node: its user service on a box (lingering, so it runs with nobody logged in), or a process in the
+/// folder locally.
+pub const START_NODE: &str = r#"
+if [ -n "$FL_ROOT" ]; then
+  uid=$(id -u "$FL_USER")
+  $FL_AS env XDG_RUNTIME_DIR=/run/user/$uid "$FL_HOME/.local/bin/fleetlayer-node" install >/dev/null
+else
+  nohup "$FL_HOME/.local/bin/fleetlayer-node" run >"$FL_HOME/node.log" 2>&1 &
+  echo $! > "$FL_HOME/node.pid"
+fi
+echo started
+"#;
+
+/// Stop the node.
+pub const STOP_NODE: &str = r#"
+if [ -n "$FL_ROOT" ]; then
+  uid=$(id -u "$FL_USER")
+  $FL_AS env XDG_RUNTIME_DIR=/run/user/$uid systemctl --user stop fleetlayer-node.service fleetlayer-keeper.service 2>/dev/null || true
+elif [ -f "$FL_HOME/node.pid" ]; then
+  kill "$(cat "$FL_HOME/node.pid")" 2>/dev/null || true
+  rm -f "$FL_HOME/node.pid"
+fi
+echo stopped
+"#;
+
+/// Look for delivered secrets left in files (the node's own registry, by reference, never values): exit 1 and name
+/// them when any are found. Runs while the node is still up.
+pub const SCAN: &str = r#"
+dirs="$FL_HOME"
+for d in /tmp /var/tmp; do [ -d "$d" ] && dirs="$dirs $d"; done
+$FL_AS "$FL_HOME/.local/bin/fleetlayer" secrets scrub --check $dirs
+"#;
+
+/// Take the node's keys off the box before its snapshot: print its post-quantum key (base64; an empty line when it
+/// has none), then wipe both keys and the node's token, and trim the disk so deleted blocks aren't in the snapshot.
+/// The classical key needs no copy: the provisioner has kept it sealed since the machine was made.
+pub fn take_pq_key(token_rel: &str) -> String {
+    let token_rel = token_rel.trim_start_matches("~/").replace('\'', "");
+    format!(
+        r#"
+$FL_AS bash -c 'set -eu; d="$HOME/.config/fleetlayer"; if [ -f "$d/node-pq-key" ]; then base64 -w0 "$d/node-pq-key"; fi; echo; for f in "$d/node-key" "$d/node-pq-key" "$HOME/{token_rel}"; do [ -f "$f" ] && (shred -u "$f" 2>/dev/null || rm -f "$f"); done; true'
+if [ -n "$FL_ROOT" ]; then $FL_ROOT fstrim -a >/dev/null 2>&1 || true; sync; fi
+"#
+    )
+}
+
+/// The node.yaml a box gets: the profile's template with `{name}` filled in, and the node's name set. Answers the
+/// text, the control plane's link URL and the token file (relative to the user's home), which the template must set.
+pub fn node_yaml(template: &str, name: &str) -> Result<(String, String, String), String> {
+    let text = template.replace("{name}", name);
+    let mut v: Value = yaml_serde::from_str(&text).map_err(|e| format!("the node template: {e}"))?;
+    let url = v["control"]["url"].as_str().ok_or("the node template sets no control.url")?.to_string();
+    let token = v["control"]["token_file"].as_str().ok_or("the node template sets no control.token_file")?.to_string();
+    if !token.starts_with("~/") {
+        return Err(format!("control.token_file {token:?} must be under the box user's home (~/...)"));
+    }
+    if v["name"].as_str().is_some_and(|n| n != name) {
+        return Err(format!(
+            "the node template names the node {:?}: use name: \"{{name}}\" or leave it out",
+            v["name"]
+        ));
+    }
+    v["name"] = Value::String(name.to_string());
+    let out = yaml_serde::to_string(&v).map_err(|e| e.to_string())?;
+    Ok((out, url, token))
+}
+
+/// Make an ed25519 SSH key pair with ssh-keygen: (private, public).
+pub async fn ssh_keypair(comment: &str) -> anyhow::Result<(String, String)> {
+    let dir = std::env::temp_dir().join(format!(
+        "fl-machines-{}-{}",
+        std::process::id(),
+        jiff::Timestamp::now().as_nanosecond()
+    ));
+    std::fs::create_dir_all(&dir)?;
+    let key = dir.join("k");
+    let out = tokio::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f"])
+        .arg(&key)
+        .output()
+        .await?;
+    let result = (|| {
+        anyhow::ensure!(out.status.success(), "ssh-keygen failed: {}", String::from_utf8_lossy(&out.stderr));
+        Ok((std::fs::read_to_string(&key)?, std::fs::read_to_string(key.with_extension("pub"))?.trim().to_string()))
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_init_holds_no_fleetlayer_credential_and_locks_ssh_down() {
+        let c = cloud_init(
+            "agent",
+            "ssh-ed25519 AAAAadmin prov",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n",
+            "ssh-ed25519 AAAAhost",
+        );
+        let v: Value = yaml_serde::from_str(&c).unwrap();
+        assert_eq!(v["users"][0]["name"], "fl-admin");
+        assert_eq!(v["users"][1]["name"], "agent");
+        assert!(v["users"][1].get("sudo").is_none(), "the agents' user has no sudo");
+        assert!(v["ssh_keys"]["ed25519_private"].as_str().unwrap().contains("abc\n"));
+        assert!(c.contains("AllowUsers fl-admin") && c.contains("PermitRootLogin no"));
+        assert!(!c.contains("flj_") && !c.contains("AGE-SECRET-KEY"));
+        assert!(c.starts_with("#cloud-config\n"));
+    }
+
+    #[test]
+    fn the_node_template_is_filled_and_checked() {
+        let t =
+            "control:\n  url: wss://c.example/v1/link\n  token_file: ~/.config/fleetlayer/node-token\nplugins: []\n";
+        let (y, url, tok) = node_yaml(t, "build-1").unwrap();
+        assert!(y.contains("name: build-1"), "{y}");
+        assert_eq!((url.as_str(), tok.as_str()), ("wss://c.example/v1/link", "~/.config/fleetlayer/node-token"));
+        assert!(node_yaml("plugins: []\n", "b").is_err());
+        assert!(node_yaml(&t.replace("~/.config", "/etc"), "b").unwrap_err().contains("home"));
+        assert!(node_yaml(&format!("name: other\n{t}"), "b").unwrap_err().contains("{name}"));
+        assert!(node_yaml(&format!("name: \"{{name}}\"\n{t}"), "b").is_ok());
+    }
+
+    #[test]
+    fn paths_in_scripts_cant_break_out_of_their_quotes() {
+        assert!(!write_file("~/a'b").contains("a'b"));
+        assert!(!take_pq_key("~/x'y").contains("x'y"));
+    }
+}
