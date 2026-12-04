@@ -23,6 +23,7 @@ const pages = [
   ["access", "/access"],
   ["capacity", "/capacity"],
   ["usage", "/usage"],
+  ["guests", "/guests"],
 ];
 const widths = [
   [1440, 900],

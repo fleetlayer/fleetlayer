@@ -2650,6 +2650,8 @@ async fn serve(
         .route("/v1/token", get(api::get_token))
         .route("/v1/people", get(api::get_people))
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
+        .route("/v1/guests", get(api::get_guests))
+        .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
         .route("/v1/policy", get(api::get_policy))
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/nodes/ownerless", get(api::get_ownerless))

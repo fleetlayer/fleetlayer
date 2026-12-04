@@ -15,7 +15,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
 Sessions, Managers, Events, Access), the fleet (Machines, Capacity, Usage, Services, Graph, Readings) and its admin (People,
-Teams, Rules).
+Teams, Rules, Guests).
 
 - **Overview**: four numbers (machines online, sessions, what's waiting on you, problems), a list of what needs you
   (an agent waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin),
@@ -79,6 +79,11 @@ Teams, Rules).
 - **Rules**: the access policy in force, as sentences (who may never, may only, may do what to what), the agent roles
   and which of them are off until someone starts a timed window, and the policy file itself. Rules are changed in that file, kept
   in git where the agents it limits can't change it, and applied with `fleetlayer-control acl apply`.
+- **Guests**: planes that came in by one of your public doors ([connected fleets](connected-fleets.md)) in the last
+  week: each one's door, when it joined, messages each way, its state (waiting, interviewing, declining or declined,
+  with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once
+  opened, shown in a box marked as outside data. **Decline** (with an optional message the guest is told) ends a
+  guest's interview; it needs no fresh passkey, since it only takes access away. Only the fleet's admins see the page.
 
 People, Teams and Rules show to the fleet's admins, and to anyone the policy allows `admin` on `service:dashboard`
 (which is for using the dashboard); only the fleet's admins change people. The control plane checks that on every
@@ -286,7 +291,8 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 And for the People, Teams and Rules pages, as the signed-in person (`Fleetlayer-Person`, with the delegate token):
 `GET /v1/people`, `POST /v1/people/<action>` (`invite`, `invite_revoke`, `member_role`, `member_remove`, `team_add`,
 `team_remove`, `team_member`) and `GET /v1/policy`. They answer only for the tenant's admins, people the policy allows
-`admin` on `service:dashboard` (read only), or the admin token.
+`admin` on `service:dashboard` (read only), or the admin token. The Guests page reads `GET /v1/guests` and declines with
+`POST /v1/guests/<name>/decline {message?}`, for the tenant's admins only.
 
 Each node publishes a **`node.status`** reading every minute while it's linked: its health (the same judgement as its
 heartbeat) and each plugin's name, state, version, roles, restarts and problem, never a plugin's output, command line or

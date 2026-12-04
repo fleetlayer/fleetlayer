@@ -333,6 +333,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/teams", get(page_teams))
         .route("/rules", get(page_rules))
         .route("/_/people/{action}", post(people_change))
+        .route("/guests", get(page_guests))
+        .route("/_/guests/{name}/decline", post(guest_decline))
         .fallback(not_found)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
@@ -430,6 +432,7 @@ enum Page {
     People,
     Teams,
     Rules,
+    Guests,
 }
 
 const NAV: &[(Page, &str, &str)] = &[
@@ -447,6 +450,7 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::People, "/people", "People"),
     (Page::Teams, "/teams", "Teams"),
     (Page::Rules, "/rules", "Rules"),
+    (Page::Guests, "/guests", "Guests"),
 ];
 
 /// The sidebar: the pages in groups (a group's heading, then its pages), each with its icon.
@@ -472,7 +476,15 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
             (Page::Readings, "database"),
         ],
     ),
-    ("Admin", &[(Page::People, "users"), (Page::Teams, "users-group"), (Page::Rules, "scale")]),
+    (
+        "Admin",
+        &[
+            (Page::People, "users"),
+            (Page::Teams, "users-group"),
+            (Page::Rules, "scale"),
+            (Page::Guests, "message-question"),
+        ],
+    ),
 ];
 
 #[derive(Deserialize, Default)]
@@ -654,6 +666,10 @@ async fn page_rules(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Rules).await
 }
 
+async fn page_guests(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Guests).await
+}
+
 async fn page_readings(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Readings).await
 }
@@ -721,7 +737,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         Page::Access => views::access(&snap, &c),
         Page::Graph => views::graph(&snap, &c),
         Page::Readings => views::readings(&snap, &c),
-        Page::People | Page::Teams | Page::Rules => {
+        Page::People | Page::Teams | Page::Rules | Page::Guests => {
             // An invite just made: its code, kept for this session, shown once and never put in an address.
             let invite =
                 if which == Page::People && q.fragment.is_none() { app.take_flash(&v.csrf).await } else { None };
@@ -1204,9 +1220,17 @@ fn demo_policy() -> Value {
 /// login key's holder (through the admin token).
 async fn admin_page(app: &App, v: &Viewer, which: Page, invite: Option<&str>, here: &str) -> String {
     let title = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, _, t)| *t).unwrap_or("People");
-    let path = if which == Page::Rules { "/v1/policy" } else { "/v1/people" };
+    let path = match which {
+        Page::Rules => "/v1/policy",
+        Page::Guests => "/v1/guests",
+        _ => "/v1/people",
+    };
     let got = match &app.source {
-        Source::Demo(_) => Ok(if which == Page::Rules { demo_policy() } else { demo_people() }),
+        Source::Demo(_) => Ok(match which {
+            Page::Rules => demo_policy(),
+            Page::Guests => crate::demo::guests(),
+            _ => demo_people(),
+        }),
         Source::Control(c) => c.get_for(path, app.acting_as(v)).await,
     };
     let data = match got {
@@ -1218,6 +1242,7 @@ async fn admin_page(app: &App, v: &Viewer, which: Page, invite: Option<&str>, he
     match which {
         Page::Teams => crate::admin::teams(&data, &f),
         Page::Rules => crate::admin::rules(&data),
+        Page::Guests => crate::admin::guests(&data, &f, crate::views::now_ms()),
         _ => {
             let link = invite.map(|code| match &app.issuer {
                 Some(i) => {
@@ -1295,6 +1320,46 @@ async fn people_change(
             back(to, "Done.")
         }
         Err(e) => back(to, &failed_words(&e)),
+    }
+}
+
+#[derive(Deserialize)]
+struct DeclineForm {
+    csrf: String,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// `POST /_/guests/<name>/decline`: decline a guest, by the control plane as this person. Narrowing, so no fresh
+/// passkey; the control plane lets only the tenant's admins.
+async fn guest_decline(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath(name): UrlPath<String>,
+    Form(f): Form<DeclineForm>,
+) -> Response {
+    let v = match actor(&app, &headers, &f.csrf).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let message = f.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    let done = match &app.source {
+        Source::Demo(_) => Ok(serde_json::json!({"declined": name})),
+        Source::Control(c) => {
+            let path =
+                format!("/v1/guests/{}/decline", form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>());
+            c.post_for(&path, &serde_json::json!({"message": message}), app.acting_as(&v)).await
+        }
+    };
+    match done {
+        Ok(_) => {
+            tracing::info!(who = %v.label(), guest = %name, "declined a guest from the dashboard");
+            back(
+                Some("/guests"),
+                &format!("{name} is declined: it's told, and its interview ends within a few seconds."),
+            )
+        }
+        Err(e) => back(Some("/guests"), &failed_words(&e)),
     }
 }
 

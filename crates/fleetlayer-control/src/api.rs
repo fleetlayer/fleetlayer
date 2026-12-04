@@ -1715,6 +1715,51 @@ pub async fn get_people(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiR
     ))
 }
 
+/// The tenant's admins only (the admin token, or a delegate token for one), for the guests' endpoints.
+async fn guests_admin(app: &App, headers: &HeaderMap, target: &str) -> Result<String, (StatusCode, String)> {
+    let actor = people_actor(app, headers, target).await?;
+    if !actor.tenant_admin {
+        let why = "only the tenant's admins see and decline guests".to_string();
+        audit_refusal(app, &actor.by, target, why.clone()).await;
+        return Err((StatusCode::FORBIDDEN, why));
+    }
+    Ok(actor.by)
+}
+
+/// `GET /v1/guests`: the guests at doors (`peer list --guests --notes --json`), for the dashboard's Guests page.
+/// Notes are under `writtenFromGuestInput`, each `{outsideData: true, at, text}`: the reader frames them.
+pub async fn get_guests(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    guests_admin(&app, &headers, "guests").await?;
+    Ok(Json(json!({"guests": crate::interviews::candidates(&app.db, DEFAULT_TENANT, true).await})))
+}
+
+#[derive(serde::Deserialize, Default)]
+pub struct DeclineBody {
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+/// `POST /v1/guests/<name>/decline` `{message?}`: decline a guest, as `peer guests decline` does. Narrowing, so no
+/// passkey; recorded as the person who did it.
+pub async fn post_guest_decline(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Json(b): Json<DeclineBody>,
+) -> ApiResult {
+    let by = guests_admin(&app, &headers, &format!("guests/{name}/decline")).await?;
+    let message = b.message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    if message.is_some_and(|m| m.chars().count() > 500) {
+        return Err((StatusCode::BAD_REQUEST, "a parting message is at most 500 characters".into()));
+    }
+    let why = format!("declined by {by}");
+    let g = crate::interviews::Guest::Name(&name);
+    if !crate::interviews::decline(&app.db, DEFAULT_TENANT, g, &why, message, &by).await {
+        return Err((StatusCode::NOT_FOUND, format!("{name} isn't an active guest")));
+    }
+    Ok(Json(json!({"declined": name})))
+}
+
 /// `POST /v1/people/<action>` (`invite`, `invite_revoke`, `member_role`, `member_remove`, `team_add`, `team_remove`,
 /// `team_member`) with the change's fields: made with the same functions as the command line and recorded as the
 /// person who made it. An invite answers `{code}`.
@@ -3342,6 +3387,53 @@ mod tests {
         let decided: Vec<String> =
             sqlx::query_scalar("SELECT kind FROM events WHERE kind = 'access.decided'").fetch_all(db).await.unwrap();
         assert!(!decided.is_empty(), "answers are announced");
+    }
+
+    /// Guests are seen and declined only by the tenant's admins, with no passkey (narrowing), recorded as them.
+    #[tokio::test]
+    async fn guests_are_seen_and_declined_by_admins_only() {
+        let app = app().await;
+        let db = &app.db;
+        let mut ids = vec![];
+        for (handle, role) in [("sam", "admin"), ("lee", "member")] {
+            let i = crate::people::NewInvite { handle, role, teams: &[], person: None };
+            let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+            let r = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: handle });
+            ids.push(r.await.unwrap().person);
+        }
+        sqlx::query(
+            "INSERT INTO peers (tenant, name, plane_id, role, state, history, card, transcript, created_by, created_at,
+                                updated_at, trust, door)
+             VALUES ('default', 'guest-amber', 'fp_a', 'inviter', 'active', '[]', '{}', '', 'guest', 0, 0, 'guest', 'cigen')",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        let token = db::add_token(db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let as_ = |person: &str| {
+            let mut h = bearer(&token);
+            h.insert(PERSON_HEADER, person.parse().unwrap());
+            h
+        };
+        let decline = |m: &str| Json(DeclineBody { message: Some(m.into()) });
+        let path = |a: &str| axum::extract::Path(a.to_string());
+        let e = get_guests(State(app.clone()), as_(&ids[1])).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+        let Json(v) = get_guests(State(app.clone()), as_(&ids[0])).await.unwrap();
+        assert_eq!(v["guests"][0]["name"], "guest-amber");
+        let e = post_guest_decline(State(app.clone()), as_(&ids[1]), path("guest-amber"), decline("no")).await;
+        assert_eq!(e.unwrap_err().0, StatusCode::FORBIDDEN);
+        let long = "x".repeat(501);
+        let e = post_guest_decline(State(app.clone()), as_(&ids[0]), path("guest-amber"), decline(&long)).await;
+        assert_eq!(e.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let _ = post_guest_decline(State(app.clone()), as_(&ids[0]), path("guest-amber"), decline("Not now"))
+            .await
+            .unwrap();
+        let (state, reason): (String, String) =
+            sqlx::query_as("SELECT state, decline_reason FROM peers").fetch_one(db).await.unwrap();
+        assert_eq!((state.as_str(), reason.as_str()), ("declining", "declined by person:sam (via dashboard)"));
+        let e = post_guest_decline(State(app.clone()), as_(&ids[0]), path("guest-amber"), decline("")).await;
+        assert_eq!(e.unwrap_err().0, StatusCode::NOT_FOUND, "once");
     }
 
     #[tokio::test]

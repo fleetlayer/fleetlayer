@@ -763,6 +763,25 @@ fn trend(now: i64) -> Value {
     })
 }
 
+/// Made-up guests at the demo fleet's door, timed from the frozen clock: one being interviewed with two notes, one
+/// waiting for its interview, and one declined.
+pub fn guests() -> Value {
+    let s = now_ms() / 1000;
+    json!({"guests": [
+        {"name": "guest-harbor", "door": "intake", "joined": s - 38 * 60, "state": "interviewing", "msgsIn": 14,
+         "msgsOut": 13, "lastMessage": s - 3 * 60,
+         "notes": {"count": 2, "latest": s - 6 * 60, "writtenFromGuestInput": [
+            {"outsideData": true, "at": s - 25 * 60, "text": "Runs a small team of four agents for a bookkeeping firm. Wants to hand reviews to agents outside their fleet."},
+            {"outsideData": true, "at": s - 6 * 60, "text": "Asked whether a guest can see sessions here. Told no: only this interview."}]}},
+        {"name": "guest-quill", "door": "intake", "joined": s - 2 * 60, "state": "waiting", "msgsIn": 1, "msgsOut": 0,
+         "lastMessage": s - 2 * 60, "notes": {"count": 0}},
+        {"name": "guest-moss", "door": "intake", "joined": s - 26 * 3600, "state": "declined",
+         "reason": "its interview was quiet for an hour", "msgsIn": 3, "msgsOut": 3, "lastMessage": s - 25 * 3600,
+         "notes": {"count": 1, "latest": s - 25 * 3600, "writtenFromGuestInput": [
+            {"outsideData": true, "at": s - 25 * 3600, "text": "Said hello and stopped answering."}]}}
+    ]})
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -869,5 +888,23 @@ mod tests {
         assert_eq!(html.matches("<svg").count(), 3, "{html}");
         assert!(html.contains("runs out in"), "{html}");
         assert!(crate::trend::account_extra(s.usage_trend.as_ref(), "claude", "account-3").contains("trend-spark"));
+    }
+
+    /// The Guests page: each guest with its state, notes only inside a box marked as outside data, and Decline only
+    /// for a guest still interviewing or waiting.
+    #[test]
+    fn guests_show_notes_as_outside_data_and_decline_for_live_ones() {
+        let f = crate::admin::Forms { csrf: "t", here: "/guests" };
+        let o = crate::admin::guests(&super::guests(), &f, super::now_ms());
+        assert!(o.contains("guest-harbor") && o.contains(">interviewing</span>"), "{o}");
+        assert!(o.contains("2 notes</summary><div class=\"outside-data\""), "{o}");
+        assert_eq!(o.matches("/decline\"").count(), 2, "harbor and quill, not the declined moss: {o}");
+        assert!(o.contains("its interview was quiet for an hour"), "{o}");
+        let none = crate::admin::guests(&serde_json::json!({"guests": []}), &f, super::now_ms());
+        assert!(none.contains("No guests yet"), "{none}");
+        // A note's text is escaped: it's the guest's words, never markup.
+        let evil = serde_json::json!({"guests": [{"name": "guest-x", "door": "d", "state": "interviewing",
+            "notes": {"count": 1, "writtenFromGuestInput": [{"outsideData": true, "at": 0, "text": "<script>x</script>"}]}}]});
+        assert!(!crate::admin::guests(&evil, &f, super::now_ms()).contains("<script>"));
     }
 }

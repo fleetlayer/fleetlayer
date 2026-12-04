@@ -54,6 +54,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Candidates in the CLI** (sc-9183, step 3): `fleetlayer-control peer list --guests` shows each guest of the last
   week (door, joined, messages each way, notes' count and latest, state). `--notes` adds the notes' text framed as
   outside data; `--json` gives them as `{outsideData: true, text}` under `writtenFromGuestInput`.
+- **The dashboard's Guests page** (sc-9183, step 3): the guests at your doors for the fleet's admins, with each one's
+  state, messages and notes (folded away, in a box marked as outside data), and Decline with an optional message
+  (`GET /v1/guests`, `POST /v1/guests/<name>/decline`).
 - **Guest interviews' guards** (sc-9183, step 3): a reply or note that looks like it holds a credential (a key or token
   in a well-known format, a 1Password or OpenBao reference) or a private hostname or address is withheld, and the owner
   told on `access` (`peer.interview_withheld`, with what kind, never the text). An interview ends after 60 answers, or

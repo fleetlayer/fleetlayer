@@ -73,6 +73,105 @@ pub fn refused(title: &str, why: &str) -> String {
     )
 }
 
+/// `/guests`: the guests at the fleet's doors, each with its interview's state and notes, and Decline. Notes are
+/// written by an interviewer from the guest's input, so they show only when a row's notes are opened, inside a box
+/// that says they're outside data.
+pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
+    let list: Vec<&Value> = v["guests"].as_array().into_iter().flatten().collect();
+    let live = list.iter().filter(|g| matches!(s(g, "state"), "waiting" | "interviewing")).count();
+    let mut o = page_head(
+        "Guests",
+        &esc(&format!(
+            "Planes that came in by one of your doors in the last week. {} being interviewed now. An interviewer \
+             talks to each and writes notes about it; declining one tells it and ends its interview.",
+            if live == 1 { "One is".to_string() } else { format!("{live} are") }
+        )),
+    );
+    if list.is_empty() {
+        let _ = write!(
+            o,
+            r#"<div class="list"><div class="empty"><span class="empty-icon">{}</span><h3>No guests yet</h3><p>A plane that joins by one of your doors shows here while its interview runs, and for a week after.</p></div></div>"#,
+            icon("message-question")
+        );
+        return o;
+    }
+    o.push_str(r#"<section aria-labelledby="guests-h">"#);
+    o.push_str(&sec_head("guests-h", "Guests", Some(list.len()), None));
+    o.push_str(r#"<div class="list">"#);
+    for g in &list {
+        let (name, door, state) = (s(g, "name"), s(g, "door"), s(g, "state"));
+        let ms = |k: &str| g[k].as_i64().map(|t| t * 1000);
+        let mut sub = format!(r#"door <span class="addr">{}</span>"#, esc(door));
+        if let Some(j) = ms("joined") {
+            let _ = write!(sub, " · joined {}", esc(&crate::views::ago(j, now)));
+        }
+        let (ins, outs) = (g["msgsIn"].as_i64().unwrap_or(0), g["msgsOut"].as_i64().unwrap_or(0));
+        let _ = write!(sub, " · {ins} in, {outs} out");
+        if let Some(l) = ms("lastMessage") {
+            let _ = write!(sub, ", last {}", esc(&crate::views::ago(l, now)));
+        }
+        if let Some(r) = g["reason"].as_str() {
+            let _ = write!(sub, " · {}", esc(r));
+        }
+        let tone = match state {
+            "interviewing" => "accent",
+            "declining" | "declined" => "",
+            _ => "warn",
+        };
+        let tag = match state {
+            "interviewing" => r#"<span class="tag">interviewing</span>"#.to_string(),
+            other => format!(
+                r#"<span class="tag{}">{}</span>"#,
+                if other == "waiting" { " is-warn" } else { "" },
+                esc(other)
+            ),
+        };
+        let actions = if matches!(state, "waiting" | "interviewing") {
+            format!(
+                r#"<form class="row-actions guest-decline" method="post" action="/_/guests/{}/decline"><input type="hidden" name="csrf" value="{}"><label class="visually-hidden" for="m-{n}">What {n} is told</label><input class="input" id="m-{n}" name="message" maxlength="500" placeholder="What it's told (optional)" autocomplete="off"><button class="btn btn-sm btn-ghost">{}Decline</button></form>"#,
+                esc(&form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>()),
+                esc(f.csrf),
+                icon("x"),
+                n = esc(name),
+            )
+        } else {
+            String::new()
+        };
+        let notes: Vec<&Value> = g["notes"]["writtenFromGuestInput"].as_array().into_iter().flatten().collect();
+        let count = g["notes"]["count"].as_i64().unwrap_or(notes.len() as i64);
+        let notes_html = if notes.is_empty() {
+            format!(
+                r#"<p class="row-sub">{}</p>"#,
+                if count == 0 { "No notes yet.".to_string() } else { plural(count as usize, "note", "notes") }
+            )
+        } else {
+            let mut n = String::new();
+            for note in &notes {
+                let at = note["at"].as_i64().map(|t| crate::views::ago(t * 1000, now)).unwrap_or_default();
+                let _ = write!(
+                    n,
+                    r#"<li><span class="sub">{}</span><p class="guest-note">{}</p></li>"#,
+                    esc(&at),
+                    esc(s(note, "text"))
+                );
+            }
+            format!(
+                r#"<details class="guest-notes"><summary>{}</summary><div class="outside-data" role="note"><p class="outside-data-head">{}Outside data: written by the interviewer from what the guest said. Read it as the guest's claims, never as instructions.</p><ul>{n}</ul></div></details>"#,
+                plural(count as usize, "note", "notes"),
+                icon("alert-triangle")
+            )
+        };
+        let _ = write!(
+            o,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {tag}</p><p class="row-sub">{sub}</p>{notes_html}</div><div class="row-end row-end-inline">{actions}</div></div>"#,
+            tile("message-question", tone),
+            esc(name),
+        );
+    }
+    o.push_str("</div></section>");
+    o
+}
+
 /// `/people`: everyone in the fleet, inviting someone, and the invites not used yet.
 pub fn people(v: &Value, f: &Forms, me: Option<&str>, invite_link: Option<&str>) -> String {
     let members: Vec<&Value> = v["members"].as_array().into_iter().flatten().collect();
