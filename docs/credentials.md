@@ -245,12 +245,6 @@ anything, since the outer layer still needs the node's own X25519 key.
   unanchored but still has to prove its key; enrol each node to anchor it.
 - **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts
   as a changed key and is refused.
-- **Older nodes:** for six hours after an existing node first runs with post-quantum keys, it still seals to and opens
-  from nodes without them (a fleet upgrading together), failing the heartbeat for each one. After that it refuses: a
-  linked node on an older version fails the heartbeat until it's upgraded, while one that's away (a laptop asleep) is
-  tried again quietly and gets its secrets once it's back on a current version. A node set up new has no such window.
-  A bundle that went with the X25519 layer alone is sent again with both layers, within a minute of the node listing
-  its post-quantum key, and its heartbeat problem clears then: the order nodes and sources restart in doesn't matter.
 - **Back up a node's keys only encrypted.** `~/.config/fleetlayer/node-key` and `node-pq-key` open every secret sealed
   to the node: a plain backup of the node's home holds them in the clear. Keep them in a password manager (as a fleet
   playbook can, restoring them at 0600 before the node starts) or in an encrypted backup, and leave them out of plain

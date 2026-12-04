@@ -273,8 +273,6 @@ pkill -f 'bin/[f]leetlayer-node'
   `fleetlayer-node install` again.
 - **"the control plane knows this node as …"**: `name:` in node.yaml doesn't match the name you enrolled. Set it to
   the name in the message.
-- **The node keeps running an old version after an upgrade**: its service file names a versioned path. Run
-  `fleetlayer-node install` again.
 - **A command from a new release isn't found**: see "New binaries in a release" above.
 - **"another node is already running on <socket> (pid N)"** (after the node has waited 10 seconds): a
   node already serves that socket, usually the real one while you start a second by hand. Stop it first, or give the

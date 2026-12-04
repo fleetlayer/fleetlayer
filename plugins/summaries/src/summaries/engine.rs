@@ -74,8 +74,10 @@ pub enum Accounts {
     /// The rotator's coordinator socket (or the node's, serving the same API). Claude Code's own login without one.
     Coordinator(PathBuf),
     /// A fixed answer, for tests: None means every account is spent.
+    #[cfg(test)]
     Fixed(Option<Account>),
     /// Several accounts, for tests: the first that isn't limited.
+    #[cfg(test)]
     List(Vec<Account>),
 }
 
@@ -85,7 +87,9 @@ impl Accounts {
             Accounts::Coordinator(socket) => {
                 accounts::pick(socket, Timestamp::now(), limited).await.map_err(|e| e.to_string())
             }
+            #[cfg(test)]
             Accounts::Fixed(a) => Ok(a.clone().filter(|a| !limited.get(&a.id).is_some_and(|t| *t > Timestamp::now()))),
+            #[cfg(test)]
             Accounts::List(list) => {
                 Ok(list.iter().find(|a| !limited.get(&a.id).is_some_and(|t| *t > Timestamp::now())).cloned())
             }

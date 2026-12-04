@@ -111,25 +111,11 @@ pub struct Request {
     pub agent_detail: Option<String>,
 }
 
-/// The bytes a device signs to decide `r`. Every field on a line of its own, each a length and the value, so no value
-/// can pass for another field; the detail by its SHA-256 (the app hashes the very text it showed). None when a field
-/// has a line break, which a stored request never has (targets and subjects are checked on the way in).
-pub fn decision_bytes(r: &Request, approve: bool) -> Option<Vec<u8>> {
-    // One definition, shared with the sign-in service, which checks these signatures itself (OpenBao approvals).
-    fleetlayer_secrets::workload::decision_bytes(
-        &r.id,
-        approve,
-        &r.from,
-        &r.verb,
-        &r.to,
-        r.detail.as_deref(),
-        r.hold_ms,
-        r.created_at,
-    )
-}
-
-/// [`decision_bytes`] bound to the fleet (v2, sc-8761): the tenant and the sign-in service's issuer, which the device
-/// takes from its own pairing record.
+/// The bytes a device signs to decide `r` (v2, sc-8761). Every field on a line of its own, each a length and the
+/// value, so no value can pass for another field; the detail by its SHA-256 (the app hashes the very text it showed);
+/// bound to the fleet by the tenant and the sign-in service's issuer, which the device takes from its own pairing
+/// record. None when a field has a line break, which a stored request never has (targets and subjects are checked on
+/// the way in). One definition, shared with the sign-in service, which checks these signatures itself.
 pub fn decision_bytes_v2(tenant: &str, issuer: Option<&str>, r: &Request, approve: bool) -> Option<Vec<u8>> {
     fleetlayer_secrets::workload::decision_bytes_v2(
         tenant,
@@ -587,16 +573,6 @@ async fn active(app: &App, tenant: &str, id: &str, owner: Option<&str>) -> Resul
     Ok((k, pid, as_admin))
 }
 
-/// When an active key starts deciding (milliseconds), or None for a key with no cool-off.
-async fn usable_at(db: &Db, tenant: &str, id: &str) -> Result<Option<i64>, String> {
-    sqlx::query_scalar("SELECT usable_at FROM approver_keys WHERE tenant = ? AND id = ?")
-        .bind(tenant)
-        .bind(id)
-        .fetch_one(db)
-        .await
-        .map_err(|e| e.to_string())
-}
-
 fn header<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty())
 }
@@ -646,23 +622,11 @@ pub async fn check_decision(
 ) -> Result<(Key, String, bool), String> {
     let key_id = header(headers, KEY_HEADER).ok_or("no approver key")?;
     let (k, pid, as_admin) = active(app, tenant, key_id, r.owner.as_deref()).await?;
-    // A key enrolled with a later start (keys from before the first key's cool-off was removed) approves from then.
-    if approve && usable_at(&app.db, tenant, key_id).await?.is_some_and(|u| u > now_ms()) {
-        return Err(format!("approver key {key_id} doesn't approve yet (refusing works now)"));
-    }
-    // v2 binds the fleet (this tenant, this install's sign-in issuer); v1 is accepted until the apps that sign it are
-    // gone (sc-8761's follow-up drops it).
+    // Bound to the fleet: this tenant, this install's sign-in issuer.
     let issuer = crate::api::signin_issuer();
-    let v2 = decision_bytes_v2(tenant, issuer.as_deref(), r, approve);
-    let v1 = decision_bytes(r, approve);
-    if v1.is_none() && v2.is_none() {
-        return Err("this request can't be signed".into());
-    }
+    let msg = decision_bytes_v2(tenant, issuer.as_deref(), r, approve).ok_or("this request can't be signed")?;
     let sig = signature(headers)?;
-    let ok = [v2, v1]
-        .into_iter()
-        .flatten()
-        .any(|msg| verify(&k.sign_key, &msg, &sig) || (!approve && verify(&k.read_key, &msg, &sig)));
+    let ok = verify(&k.sign_key, &msg, &sig) || (!approve && verify(&k.read_key, &msg, &sig));
     if !ok {
         return Err(format!(
             "approver key {key_id}'s signature doesn't match request {} as it stands: it was signed for another \
@@ -697,10 +661,15 @@ mod tests {
 
     #[test]
     fn decision_bytes_cover_every_field() {
-        let base = decision_bytes(&req(), true).unwrap();
+        let base = decision_bytes_v2("default", None, &req(), true).unwrap();
         let text = String::from_utf8(base.clone()).unwrap();
-        assert!(text.starts_with("fleetlayer approval decision v1\nid 4:ap_1\ndecision 7:approve\n"), "{text}");
-        assert_ne!(base, decision_bytes(&req(), false).unwrap(), "the decision");
+        assert!(
+            text.starts_with(
+                "fleetlayer approval decision v2\nid 4:ap_1\ntenant 7:default\nissuer 1:-\ndecision 7:approve\n"
+            ),
+            "{text}"
+        );
+        assert_ne!(base, decision_bytes_v2("default", None, &req(), false).unwrap(), "the decision");
         for change in [
             |r: &mut Request| r.id = "ap_2".into(),
             |r: &mut Request| r.from = "other@agents".into(),
@@ -713,11 +682,11 @@ mod tests {
         ] {
             let mut r = req();
             change(&mut r);
-            assert_ne!(base, decision_bytes(&r, true).unwrap());
+            assert_ne!(base, decision_bytes_v2("default", None, &r, true).unwrap());
         }
         let mut r = req();
         r.from = "a\nb".into();
-        assert!(decision_bytes(&r, true).is_none(), "no line breaks");
+        assert!(decision_bytes_v2("default", None, &r, true).is_none(), "no line breaks");
     }
 
     /// The vector the Swift apps test against byte for byte (FleetlayerCore): change it only with them.
@@ -758,18 +727,6 @@ mod tests {
             decision_bytes_v2("default", Some("https://other.example.com"), &r, true).unwrap(),
             "the issuer"
         );
-        let b = decision_bytes(&r, true).unwrap();
-        assert_eq!(
-            String::from_utf8(b.clone()).unwrap(),
-            "fleetlayer approval decision v1\nid 8:ap_test1\ndecision 7:approve\nfrom 12:infra é@mac\nverb 4:call\n\
-             to 37:tool:1password/reveal/abc@secrets#def\n\
-             detail-sha256 64:e43d6f66cc5796f4581b5c9b7ee754f17fa715ff0bee2f5d1e9ca1bdfe9364f3\nhold-ms 1:0\n\
-             created-at 13:1796000000000\n"
-        );
-        assert_eq!(
-            hex::encode(sha2::Sha256::digest(&b)),
-            "2711969a90fe120216d61cde1b5cdbf22fdd21917e586be7ba21e5e5683ce7f8"
-        );
         assert_eq!(
             hex::encode(sha2::Sha256::digest(read_bytes("apk_k1", "ap_test1", 1_796_000_000_123))),
             "d8df2416541c80f35095904e40ac8981e8b12e1a6173ce23ffd26694008b0736"
@@ -787,10 +744,10 @@ mod tests {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&public);
         assert_eq!(parse_public(&b64).unwrap(), public);
         assert!(parse_public("AAAA").is_err());
-        let msg = decision_bytes(&req(), true).unwrap();
+        let msg = decision_bytes_v2("default", None, &req(), true).unwrap();
         let sig = pair.sign(&rng, &msg).unwrap();
         assert!(verify(&public, &msg, sig.as_ref()));
-        assert!(!verify(&public, &decision_bytes(&req(), false).unwrap(), sig.as_ref()));
+        assert!(!verify(&public, &decision_bytes_v2("default", None, &req(), false).unwrap(), sig.as_ref()));
         assert_eq!(fingerprint(&public).len(), 39);
     }
 

@@ -160,10 +160,6 @@ impl Control {
         if status.is_success() {
             return serde_json::from_str(&text).map_err(|e| format!("the control plane's answer: {e}"));
         }
-        if status == reqwest::StatusCode::NOT_FOUND {
-            // A control plane from before invite_check: let the redeem decide.
-            return Ok(json!({}));
-        }
         Err(if text.trim().is_empty() {
             format!("the control plane answered {status}")
         } else {
@@ -205,7 +201,7 @@ impl Control {
         let v = self
             .post("/v1/signin/workload_check", json!({"tenant": tenant, "node": node, "aud": aud}))
             .await?
-            .ok_or_else(|| anyhow::anyhow!("this control plane doesn't answer workload checks (it's older)"))?;
+            .ok_or_else(|| anyhow::anyhow!("the control plane has no /v1/signin/workload_check"))?;
         let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
         Ok(if v["allowed"] == true {
             WorkloadCheck::Allowed { slug: s("tenantSlug"), enrolment: s("enrolment") }
@@ -238,17 +234,16 @@ impl Control {
         }
     }
 
-    /// The person just used their passkey (signing in, or making one with an invite): the control plane keeps the time,
-    /// for changes to people that need a recent one.
     /// Add a device for someone who has just signed in: its ID and its token, which acts as them at the control
     /// plane and is passed on to the device once.
     /// `sid`: the browser's sign-in session that said yes with its passkey (as its ID tokens' `sid` claim): the control
     /// plane keeps it on the device, so the device's passkey freshness is that session's (sc-9087).
     pub async fn device(&self, tenant: &str, person: &str, label: &str, sid: &str) -> anyhow::Result<(String, String)> {
         let body = json!({"tenant": tenant, "person": person, "label": label, "sid": sid});
-        let v = self.post("/v1/signin/device", body).await?.ok_or_else(|| {
-            anyhow::anyhow!("this control plane doesn't add devices (it's older than the sign-in service)")
-        })?;
+        let v = self
+            .post("/v1/signin/device", body)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the control plane has no /v1/signin/device"))?;
         match (v["id"].as_str(), v["token"].as_str()) {
             (Some(id), Some(token)) => Ok((id.to_string(), token.to_string())),
             _ => anyhow::bail!("the control plane's answer has no device"),
@@ -258,9 +253,10 @@ impl Control {
     /// Whether a device could be added for them now, for the tenant they're signing in for: `Err` says why not.
     pub async fn device_addable(&self, tenant: &str, person: &str) -> anyhow::Result<()> {
         let body = json!({"tenant": tenant, "person": person, "label": "Phone", "dry": true});
-        self.post("/v1/signin/device", body).await?.map(|_| ()).ok_or_else(|| {
-            anyhow::anyhow!("this control plane doesn't add devices (it's older than the sign-in service)")
-        })
+        self.post("/v1/signin/device", body)
+            .await?
+            .map(|_| ())
+            .ok_or_else(|| anyhow::anyhow!("the control plane has no /v1/signin/device"))
     }
 
     /// `held`: the passkey doesn't vouch here (`People::vouches`: added through an invite and not approved by the
@@ -299,8 +295,6 @@ impl Control {
         Ok(v)
     }
 
-    /// Tell the control plane `person` just passed a fresh passkey check for `approval`. `Err` carries the control
-    /// plane's own reason when it refuses (not an admin, not pending...).
     /// Enrol an approver key as the person's device, with the device token the control plane just gave it
     /// (`POST /v1/approver_keys`, as the device itself would): `{id, request, fleet, …}`.
     pub async fn enrol_as_device(

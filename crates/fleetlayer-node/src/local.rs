@@ -426,18 +426,9 @@ impl Local {
             // of this Unix user could read the key itself, so this gives nothing new; values never leave this node.
             "node/secrets_open" => {
                 let sealed = p["sealed"].as_str().ok_or_else(|| RpcError::invalid_params("sealed"))?;
-                let (items, nested) = crate::sync::open(node, sealed)
+                // Both layers, or refused: a copy with the X25519 layer alone doesn't open.
+                let items = crate::sync::open(node, sealed)
                     .map_err(|e| RpcError::refused(format!("opening it with this node's keys: {e}")))?;
-                if !nested
-                    && !crate::pq::in_grace(
-                        &node.home.join(".local/state/fleetlayer"),
-                        jiff::Timestamp::now().as_second(),
-                    )
-                {
-                    return Err(RpcError::refused(
-                        "it came with the X25519 layer alone, and this node takes secrets only with its post-quantum layer",
-                    ));
-                }
                 answer(&json!({"items": items}))
             }
             // Values a run of this Unix user got without delivery (asked each time): redacted from what the node sends
@@ -691,13 +682,7 @@ impl Local {
                     caller,
                     justification: p["why"].as_str().map(str::to_string),
                 };
-                peer.request::<_, Value>(l::method::SESSION_TIER, &req).await.map_err(|e| {
-                    if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                        RpcError::refused("the control plane is older than this node and has no usage tiers: update it")
-                    } else {
-                        e
-                    }
-                })
+                peer.request::<_, Value>(l::method::SESSION_TIER, &req).await
             }
             "node/role_activate" | "node/role_deactivate" | "node/role_list" => {
                 let c =
@@ -710,15 +695,6 @@ impl Local {
                     ))
                 })?;
                 let role = || p["role"].as_str().map(str::to_string).ok_or_else(|| RpcError::invalid_params("role"));
-                let older = |e: RpcError| {
-                    if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                        RpcError::refused(
-                            "the control plane is older than this node and has no role windows: update it",
-                        )
-                    } else {
-                        e
-                    }
-                };
                 match method {
                     "node/role_activate" => {
                         let req = l::RoleActivate {
@@ -727,16 +703,13 @@ impl Local {
                             caller,
                             justification: p["why"].as_str().map(str::to_string),
                         };
-                        peer.request::<_, Value>(l::method::ROLE_ACTIVATE, &req).await.map_err(older)
+                        peer.request::<_, Value>(l::method::ROLE_ACTIVATE, &req).await
                     }
                     "node/role_deactivate" => {
                         let req = l::RoleDeactivate { role: role()?, caller };
-                        peer.request::<_, Value>(l::method::ROLE_DEACTIVATE, &req).await.map_err(older)
+                        peer.request::<_, Value>(l::method::ROLE_DEACTIVATE, &req).await
                     }
-                    _ => peer
-                        .request::<_, Value>(l::method::ROLE_WINDOWS, &l::RoleWindowsRequest { caller })
-                        .await
-                        .map_err(older),
+                    _ => peer.request::<_, Value>(l::method::ROLE_WINDOWS, &l::RoleWindowsRequest { caller }).await,
                 }
             }
             "node/host_ask" => {

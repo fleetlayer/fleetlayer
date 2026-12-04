@@ -576,13 +576,9 @@ async fn node_call(method: &str, params: Value) -> anyhow::Result<Value> {
     })?;
     let (r, w) = stream.into_split();
     let (peer, _task) = fleetlayer_plugin::connect(r, w, Arc::new(NoRequests));
-    peer.request_within::<_, Value>(method, &params, Duration::from_secs(20)).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            anyhow::anyhow!("your Fleetlayer node is older than this command (no {method}): update it")
-        } else {
-            anyhow::anyhow!("{}", e.message)
-        }
-    })
+    peer.request_within::<_, Value>(method, &params, Duration::from_secs(20))
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.message))
 }
 
 async fn proxy_note(proxy: &str, host: &str) -> anyhow::Result<Value> {

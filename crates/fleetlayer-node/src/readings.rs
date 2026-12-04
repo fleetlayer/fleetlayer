@@ -71,13 +71,7 @@ pub async fn latest(node: &Node, p: &Value) -> Result<Value, RpcError> {
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    peer.request(l::READING_LATEST, &json!({"kinds": kinds})).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::not_here("the control plane is older than 0.3.4, which lists readings: update it")
-        } else {
-            e
-        }
-    })
+    peer.request(l::READING_LATEST, &json!({"kinds": kinds})).await
 }
 
 /// After linking: renew the subscription, and pass the newest readings to the plugins that want them.

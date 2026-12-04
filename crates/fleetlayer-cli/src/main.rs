@@ -3427,18 +3427,18 @@ mod me_tests {
     }
 
     #[test]
-    fn a_node_too_old_to_report_tools_is_named_on_the_tools_line() {
-        let t = me(json!([]), json!(["nathans-mac is too old to say (v0.3.8)"]));
-        assert!(t.contains("Shared tools: none reported; nathans-mac is too old to say (v0.3.8).\n"), "{t}");
+    fn a_node_that_cant_report_tools_is_named_on_the_tools_line() {
+        let t = me(json!([]), json!(["nathans-mac hasn't been online"]));
+        assert!(t.contains("Shared tools: none reported; nathans-mac hasn't been online.\n"), "{t}");
         assert!(!t.contains("none you may use"), "{t}");
         let t = me(json!([]), json!([]));
         assert!(t.contains("Shared tools: none you may use.\n"), "{t}");
         let t = me(
             json!([{"name": "browser@laptop", "node": "laptop", "state": "allowed"}]),
-            json!(["nathans-mac is too old to say (v0.3.8)"]),
+            json!(["nathans-mac hasn't been online"]),
         );
         assert!(t.contains("  browser@laptop: allowed\n"), "{t}");
-        assert!(t.contains("Not reported, so not listed: nathans-mac is too old to say (v0.3.8).\n"), "{t}");
+        assert!(t.contains("Not reported, so not listed: nathans-mac hasn't been online.\n"), "{t}");
     }
 
     #[test]

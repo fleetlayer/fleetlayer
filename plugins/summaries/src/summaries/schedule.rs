@@ -72,14 +72,12 @@ impl Scheduler {
         Scheduler { limits, sessions: HashMap::new(), in_flight: 0 }
     }
 
-    pub fn status(&self, session: &str) -> Option<Status> {
-        self.sessions.get(session).and_then(|e| e.status)
-    }
-
+    #[cfg(test)]
     pub fn pending(&self, session: &str) -> Option<Instant> {
         self.sessions.get(session).and_then(|e| e.due)
     }
 
+    #[cfg(test)]
     pub fn in_flight(&self) -> usize {
         self.in_flight
     }
@@ -206,12 +204,6 @@ impl Scheduler {
             .filter(|(_, e)| e.status.is_some_and(Status::is_running))
             .map(|(id, _)| id.clone())
             .collect()
-    }
-
-    pub fn forget(&mut self, session: &str) {
-        if self.sessions.get(session).is_some_and(|e| !e.running) {
-            self.sessions.remove(session);
-        }
     }
 }
 

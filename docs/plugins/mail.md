@@ -164,8 +164,8 @@ last line points to Notifications on the dashboard's Access page.
 | `routes` | Email |
 |---|---|
 | lists `email` | Sent. |
-| `["default"]` (they never chose) | Held for a minute, and sent only if the Slack plugin didn't tell them (no `people.delivered` with route `slack` and result `sent` for the same event). With no Slack plugin, or no Slack user for them, the email goes after the minute. |
-| anything else, or no `routes` (an older control plane) | None. |
+| `["default"]` (they never chose), or no `routes` | Held for a minute, and sent only if the Slack plugin didn't tell them (no `people.delivered` with route `slack` and result `sent` for the same event). With no Slack plugin, or no Slack user for them, the email goes after the minute. |
+| anything else | None. |
 
 **One a minute.** At most one of these emails per person and kind (shares, mentions) a minute. More within the minute
 wait for the next email, which counts them ("Sam shared a page with you, and 2 more shares"): none is dropped. An

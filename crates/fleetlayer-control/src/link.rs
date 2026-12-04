@@ -117,7 +117,7 @@ impl Links {
     /// Tell every linked node the control plane now answers at `url`, holding `proof` (`link/moved`). How many were
     /// told.
     pub async fn tell_moved(&self, url: &str, proof: &str) -> usize {
-        let m = l::Moved { url: url.to_string(), proof: Some(proof.to_string()) };
+        let m = l::Moved { url: url.to_string(), proof: proof.to_string() };
         let nodes = self.nodes.lock().await;
         nodes.values().filter(|c| c.peer.notify(l::method::MOVED, &m)).count()
     }
@@ -716,21 +716,18 @@ impl Handler for FromNode {
                         h.protocol
                     )));
                 }
-                if let Some(key) = &h.public_key {
-                    db::check_key(&app.db, tenant, &self.node, key)
-                        .await
-                        .map_err(RpcError::internal)?
-                        .map_err(RpcError::refused)?;
+                db::check_key(&app.db, tenant, &self.node, &h.public_key)
+                    .await
+                    .map_err(RpcError::internal)?
+                    .map_err(RpcError::refused)?;
+                let key = &h.pq_public_key;
+                if !key.starts_with("age1pq1") || key.len() > 4096 {
+                    return Err(RpcError::invalid_params("pqPublicKey isn't an age post-quantum recipient"));
                 }
-                if let Some(key) = &h.pq_public_key {
-                    if !key.starts_with("age1pq1") || key.len() > 4096 {
-                        return Err(RpcError::invalid_params("pqPublicKey isn't an age post-quantum recipient"));
-                    }
-                    db::check_pq_key(&app.db, tenant, &self.node, key)
-                        .await
-                        .map_err(RpcError::internal)?
-                        .map_err(RpcError::refused)?;
-                }
+                db::check_pq_key(&app.db, tenant, &self.node, key)
+                    .await
+                    .map_err(RpcError::internal)?
+                    .map_err(RpcError::refused)?;
                 db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;

@@ -125,7 +125,7 @@ slot_helper() {
 # kill). A helper of another kind (.dev-slot) takes a slot per remote command instead, as below.
 case "$cmd" in sync | clean | android-fetch) ;; *)
   slot=$(slot_helper)
-  # (An older helper, or a fleetlayer CLI without `lease run`, takes the per-command slots below instead.)
+  # (A helper without `can-run` takes the per-command slots below instead.)
   if [ -n "$slot" ] && [ -z "${FLEETLAYER_DEV_SLOT_HELD:-}" ] && "$slot" can-run 2> /dev/null; then
     export FLEETLAYER_DEV_SLOT_HELD=1 FLEETLAYER_DEV_SLOT_CLASS=$class
     # From the pool when there's one: the host is picked again inside, from the member it gave.

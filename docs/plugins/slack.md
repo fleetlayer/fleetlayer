@@ -272,9 +272,9 @@ published as `people.delivered` on the `notices` channel (`sent`, `no_slack_user
 `eventId`), so a notice nobody received shows in `fleetlayer events notices`, and the [mail
 plugin](mail.md#shares-and-mentions) emails someone the bot couldn't reach. The bot follows each person's choice
 (`routes` on the event, from the dashboard's Notifications): it tells them when their routes for the kind name `slack`
-or they never chose (`default`), and not when they chose email only or nothing. An event without `routes`, from an
-older control plane, is told as before. An app made before v0.4.25 needs the scopes `im:write` and
-`users:read.email`: add them in the app's OAuth settings and reinstall it.
+or they never chose (`default`), and not when they chose email only or nothing. An event without `routes` counts as
+`default`. Telling people needs the scopes `im:write` and `users:read.email`; if the app lacks them, add them in its
+OAuth settings and reinstall it.
 
 ## The app: why a plain bot
 

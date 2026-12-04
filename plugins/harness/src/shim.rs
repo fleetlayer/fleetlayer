@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(seen[0].turn.as_ref().unwrap()["cause"], "person");
         assert!(
             seen[1].prompt.is_none() && seen[1].queued.is_none() && seen[1].turn.is_none(),
-            "an older shim says neither"
+            "a state without them says neither"
         );
         let gone = Registration { socket: d.path().join("none.sock"), ..reg };
         assert!(matches!(deliver(&gone, "s1", "hi").await, Err(DeliverError::NoChannel(_))));

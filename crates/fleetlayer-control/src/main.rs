@@ -74,8 +74,7 @@ use crate::db::{DEFAULT_TENANT, Db, Subscription};
 #[derive(Parser)]
 #[command(name = "fleetlayer-control", version = fleetlayer_protocol::build::VERSION_LINE, about = "Fleetlayer's control plane")]
 struct Cli {
-    /// The SQLite database. Default: `./fleetlayer-control.db` if there is one (older setups), else
-    /// `~/.local/state/fleetlayer/control/control.db`, where `fleetlayer up` puts it.
+    /// The SQLite database. Default: `~/.local/state/fleetlayer/control/control.db`, where `fleetlayer up` puts it.
     #[arg(long, global = true, env = "FLEETLAYER_CONTROL_DB")]
     db: Option<PathBuf>,
     /// The settings file (`control.yaml`, below): the database and what `serve` would otherwise take as flags. A flag
@@ -1018,7 +1017,7 @@ async fn main() -> anyhow::Result<()> {
         Some(p) => Some(p.clone()),
         None => {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-            let path = default_db(std::path::Path::new("fleetlayer-control.db"), &home);
+            let path = default_db(&home);
             if acl_test && !path.exists() {
                 None
             } else {
@@ -2782,10 +2781,9 @@ async fn shutdown_signal() {
     }
 }
 
-/// The database to use when none is named: `./fleetlayer-control.db` when it exists, else the one `fleetlayer up`
-/// makes.
-fn default_db(cwd_db: &std::path::Path, home: &std::path::Path) -> PathBuf {
-    if cwd_db.exists() { cwd_db.to_path_buf() } else { home.join(".local/state/fleetlayer/control/control.db") }
+/// The database to use when none is named: the one `fleetlayer up` makes.
+fn default_db(home: &std::path::Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/control/control.db")
 }
 
 /// Commands that only read the database. They open it without migrating or writing, so they never take the write
@@ -2838,18 +2836,6 @@ fn read_signing_secret(path: &std::path::Path) -> anyhow::Result<String> {
     let s = s.trim().to_string();
     anyhow::ensure!(!s.is_empty(), "{} is empty", path.display());
     Ok(s)
-}
-
-#[cfg(test)]
-mod default_db_tests {
-    #[test]
-    fn an_existing_local_database_wins_else_the_one_up_makes() {
-        let d = tempfile::tempdir().unwrap();
-        let local = d.path().join("fleetlayer-control.db");
-        assert_eq!(super::default_db(&local, d.path()), d.path().join(".local/state/fleetlayer/control/control.db"));
-        std::fs::write(&local, "").unwrap();
-        assert_eq!(super::default_db(&local, d.path()), local);
-    }
 }
 
 /// The `fleetlayer-control …` commands skills tell agents to run (`plugins/signin/skill`), checked against this command

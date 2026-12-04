@@ -200,7 +200,7 @@ account, keyed `<provider>/<account>`, from a node of its own that only the peop
 heading (optional), `budget` the period's limit (optional), `tags` its purposes (`agents`, `ci`, `production`...),
 `every` how often it's read, in seconds. A `spend.index` reading from the same node (`{accounts: [keys], budgets:
 [{tag, monthly, currency}]}`) says which accounts count now and each tag's budget. The Usage page filters spend by
-tag (`/usage?tag=ci`; an old `/capacity?tag=` link goes there), skips
+tag (`/usage?tag=ci`), skips
 figures from an earlier month, and marks a figure not read for twice its interval as possibly out of date.
 [`fleetlayer-spend`](plugins/spend.md) publishes all of it. Sums only: never invoices, card details or tokens.
 

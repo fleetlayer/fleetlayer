@@ -56,16 +56,7 @@ pub async fn act(
                 SessionAction::Say { .. } | SessionAction::Withdraw { .. } => unreachable!("refused above"),
             };
             let req = SessionActRequest { node: t.into(), session: name.into(), action, caller, justification: why };
-            peer.request_within(method, &req, Duration::from_secs(40)).await.map_err(|e| {
-                if e.code == code::METHOD_NOT_FOUND {
-                    RpcError::refused(format!(
-                        "the control plane is older than this node and can't {} sessions on other nodes: update it",
-                        req.action.verb()
-                    ))
-                } else {
-                    e
-                }
-            })
+            peer.request_within(method, &req, Duration::from_secs(40)).await
         }
         _ => here(node, name, action, &caller).await,
     }
@@ -1003,15 +994,7 @@ async fn unqueue(
             format!("{name} has more than {UNQUEUE_MOST} messages queued, so nothing was taken out"),
         );
     }
-    let pictures =
-        // `Picture:` / `Pictures:` since 63d6f17; the older `Picture (kept for N days):` may still wait in a queue.
-        |t: &str| {
-            t.lines().any(|l| {
-                matches!(l.trim_end(), "Picture:" | "Pictures:")
-                    || l.starts_with("Picture (kept for ")
-                    || l.starts_with("Pictures (kept for ")
-            })
-        };
+    let pictures = |t: &str| t.lines().any(|l| matches!(l.trim_end(), "Picture:" | "Pictures:"));
     if mine.iter().any(|(_, t)| pictures(t)) {
         return refuse("has_pictures", format!("a queued message in {name} has pictures, so nothing was taken out"));
     }

@@ -420,7 +420,7 @@ async fn unhealthy(kind: &Kind, req: &HealthRequest) -> Option<String> {
             };
             let p = s["plugins"].as_array().into_iter().flatten().find(|p| p["name"] == name.as_str());
             let Some(p) = p else { return Some(format!("the node here hasn't loaded {name}")) };
-            let state = p["state"]["state"].as_str().or(p["state"].as_str()).unwrap_or("");
+            let state = p["state"].as_str().unwrap_or("");
             if state != "running" {
                 return Some(format!(
                     "{name} is {state} here{}",

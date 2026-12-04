@@ -3215,33 +3215,25 @@ mod tests {
         let r = crate::approvers::request(db, DEFAULT_TENANT, "ap_tool").await.unwrap().unwrap();
         let mut other = r.clone();
         other.hold_ms = 0;
+        let issuer = signin_issuer();
+        let v2 = |req: &crate::approvers::Request, approve: bool| {
+            crate::approvers::decision_bytes_v2(DEFAULT_TENANT, issuer.as_deref(), req, approve).unwrap()
+        };
         for (k, req) in [(&read, &r), (&sign, &other)] {
-            let h = signed(k, &crate::approvers::decision_bytes(req, true).unwrap(), None);
+            let h = signed(k, &v2(req, true), None);
             let err = post_approval(State(app.clone()), h, path("ap_tool"), body(true)).await.unwrap_err();
             assert_eq!(err.0, StatusCode::FORBIDDEN, "{}", err.1);
         }
-        // v2 (sc-8761): bound to the fleet. Signed for another tenant, or another install's sign-in service, it
-        // decides nothing here; for this one it does (the apps sign v2; v1, below for enrolments, still counts).
-        let issuer = signin_issuer();
+        // Bound to the fleet (sc-8761): signed for another tenant, or another install's sign-in service, it decides
+        // nothing here; for this one it does.
         for (tenant, iss) in [("other", issuer.as_deref()), (DEFAULT_TENANT, Some("https://elsewhere.example"))] {
-            let v2 = crate::approvers::decision_bytes_v2(tenant, iss, &r, true).unwrap();
-            let err = post_approval(State(app.clone()), signed(&sign, &v2, None), path("ap_tool"), body(true))
+            let elsewhere = crate::approvers::decision_bytes_v2(tenant, iss, &r, true).unwrap();
+            let err = post_approval(State(app.clone()), signed(&sign, &elsewhere, None), path("ap_tool"), body(true))
                 .await
                 .unwrap_err();
             assert_eq!(err.0, StatusCode::FORBIDDEN, "{tenant}: {}", err.1);
         }
-        let v2 = crate::approvers::decision_bytes_v2(DEFAULT_TENANT, issuer.as_deref(), &r, true).unwrap();
-        let h = signed(&sign, &v2, None);
-        // A key with a later start (one enrolled while first keys still cooled off) approves from then, not before.
-        sqlx::query("UPDATE approver_keys SET usable_at = ? WHERE id = ?")
-            .bind(crate::db::now_ms() + 60_000)
-            .bind(&key)
-            .execute(db)
-            .await
-            .unwrap();
-        let err = post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await.unwrap_err();
-        assert!(err.1.contains("doesn't approve yet"), "a later start: {}", err.1);
-        sqlx::query("UPDATE approver_keys SET usable_at = 0 WHERE id = ?").bind(&key).execute(db).await.unwrap();
+        let h = signed(&sign, &v2(&r, true), None);
         let with_for = Json(ApprovalBody { approve: true, hold: Some("1h".into()) });
         assert!(post_approval(State(app.clone()), h.clone(), path("ap_tool"), with_for).await.is_err(), "no `for`");
         let _ = post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await.unwrap();
@@ -3311,7 +3303,7 @@ mod tests {
         assert_eq!(status(second.request.clone()).await.unwrap(), "pending");
         assert!(crate::approvers::problems(db).await.is_empty());
         let enrol_req = crate::approvers::request(db, DEFAULT_TENANT, &second.request).await.unwrap().unwrap();
-        let h = signed(&sign, &crate::approvers::decision_bytes(&enrol_req, true).unwrap(), None);
+        let h = signed(&sign, &v2(&enrol_req, true), None);
         let Json(v) = post_approval(State(app.clone()), h, path(&second.request), body(true)).await.unwrap();
         assert_eq!(v["enrolled"], second.id.as_str());
         let k2 = crate::approvers::get(db, DEFAULT_TENANT, &second.id).await.unwrap().unwrap();
@@ -3347,7 +3339,7 @@ mod tests {
         pending(&app, "ap_two", "call", "tool:1password/reveal/cd@secrets#h2").await;
         let r2 = crate::approvers::request(db, DEFAULT_TENANT, "ap_two").await.unwrap().unwrap();
         crate::approvers::remove(db, DEFAULT_TENANT, &key).await.unwrap();
-        let h = signed(&read, &crate::approvers::decision_bytes(&r2, false).unwrap(), None);
+        let h = signed(&read, &v2(&r2, false), None);
         assert!(post_approval(State(app.clone()), h, path("ap_two"), body(false)).await.is_err(), "removed");
         let decided: Vec<String> =
             sqlx::query_scalar("SELECT kind FROM events WHERE kind = 'access.decided'").fetch_all(db).await.unwrap();
@@ -3375,7 +3367,7 @@ mod tests {
             h
         };
         let used = |person: String, sid: String, held: bool| async move {
-            let r = crate::people::PasskeyReport { person: &person, sid: Some(&sid), held, passkey: None };
+            let r = crate::people::PasskeyReport { person: &person, sid: &sid, held, passkey: None };
             crate::people::passkey_used(db, &r).await.unwrap()
         };
         let change = |handle: &str| Json(crate::people::Change { handle: Some(handle.into()), ..Default::default() });

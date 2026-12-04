@@ -892,10 +892,11 @@ async fn approved(peer: &Peer, node: &str, s: &Share, target: &str, why: &str) -
     // Look first, so an approval for one read is spent only by the read itself.
     let looked = call(true).await?;
     if !looked.allowed {
-        if looked.reason.contains("waiting for the person") {
+        if looked.pending.is_some() {
             return Ok(false);
         }
-        if !looked.reason.contains("not asked yet") {
+        // Only a look that found nobody has asked yet goes on to ask; the person's no or the policy's is final.
+        if looked.refused.is_some() || !looked.not_asked {
             return Err(looked.reason);
         }
     }
@@ -903,7 +904,7 @@ async fn approved(peer: &Peer, node: &str, s: &Share, target: &str, why: &str) -
     if d.allowed {
         return Ok(true);
     }
-    if d.reason.contains("approv") && !d.reason.contains("refused") { Ok(false) } else { Err(d.reason) }
+    if d.pending.is_some() && d.refused.is_none() { Ok(false) } else { Err(d.reason) }
 }
 
 /// The `browser` source: reads the signed-in Chrome only when a target is due (it asked, its first delivery, or the

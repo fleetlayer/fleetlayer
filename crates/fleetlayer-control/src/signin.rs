@@ -304,12 +304,9 @@ pub struct PasskeyRequest {
     #[serde(default)]
     held: bool,
     /// The SHA-256 hex of its credential ID (64 characters), for the audit.
-    #[serde(default)]
-    passkey: Option<String>,
-    /// The sign-in session that used it (the `sid` its ID tokens carry: 32 hex characters). Absent (an older
-    /// sign-in service): the use is kept, but counts for no session.
-    #[serde(default)]
-    sid: Option<String>,
+    passkey: String,
+    /// The sign-in session that used it (the `sid` its ID tokens carry: 32 hex characters).
+    sid: String,
 }
 
 /// `POST /v1/signin/passkey {person, held, passkey, sid}`: the person just used their passkey in the sign-in session
@@ -318,21 +315,17 @@ pub struct PasskeyRequest {
 /// the last use in a session wins.
 pub async fn post_passkey(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PasskeyRequest>) -> ApiResult {
     guard(&app, &headers).await?;
-    if r.sid.as_deref().is_some_and(|s| !crate::people::valid_sid(s)) {
+    if !crate::people::valid_sid(&r.sid) {
         return Err(bad("sid is the sign-in session's ID: 32 hex characters"));
     }
-    if r.passkey.as_deref().is_some_and(|p| p.len() != 64 || !p.bytes().all(|b| b.is_ascii_hexdigit())) {
+    if r.passkey.len() != 64 || !r.passkey.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad("passkey is the SHA-256 hex of the credential ID: 64 hex characters"));
     }
     if !crate::people::signs_in(&app.db, &r.person).await.map_err(internal)? {
         return Err((StatusCode::FORBIDDEN, format!("{} never signs in", r.person)));
     }
-    let report = crate::people::PasskeyReport {
-        person: &r.person,
-        sid: r.sid.as_deref(),
-        held: r.held,
-        passkey: r.passkey.as_deref(),
-    };
+    let report =
+        crate::people::PasskeyReport { person: &r.person, sid: &r.sid, held: r.held, passkey: Some(&r.passkey) };
     crate::people::passkey_used(&app.db, &report).await.map_err(internal)?;
     Ok(Json(json!({})))
 }
@@ -486,7 +479,7 @@ pub async fn post_approver_key(
     guard(&app, &headers).await?;
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
     let tenant = fleet.tenant(&r.tenant).ok_or((StatusCode::NOT_FOUND, format!("no tenant {}", r.tenant)))?;
-    // No such key is an answer (`none`), never a 404: a 404 from a proxy or an older control plane mustn't read as
+    // No such key is an answer (`none`), never a 404: a 404 from a proxy mustn't read as
     // "gone" at the sign-in service, which unpins on it.
     match crate::approvers::get(&app.db, &tenant.id, &r.key).await.map_err(internal)? {
         Some(k) => Ok(Json(serde_json::json!({"status": k.status, "person": k.person}))),
@@ -800,12 +793,11 @@ mod tests {
         assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Fresh);
         report(json!({"person": a, "held": true, "passkey": pk, "sid": sid})).await;
         assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Held, "the last use in the session wins");
-        // An older sign-in service: no sid (nor held, nor passkey). Kept, but it counts for no session.
-        report(json!({"person": a})).await;
-        assert_eq!(fresh().await.unwrap(), people::PasskeyUse::Held, "session {sid} untouched");
-        assert_eq!(people::passkey_fresh(&app.db, &a, None).await.unwrap(), people::PasskeyUse::NotInSession);
-        // A malformed sid or passkey is refused.
-        for body in [json!({"person": a, "sid": "abc"}), json!({"person": a, "sid": sid, "passkey": "xyz"})] {
+        // A report without its sid or passkey isn't read; a malformed one is refused.
+        assert!(serde_json::from_value::<PasskeyRequest>(json!({"person": a})).is_err());
+        for body in
+            [json!({"person": a, "sid": "abc", "passkey": pk}), json!({"person": a, "sid": sid, "passkey": "xyz"})]
+        {
             let r: PasskeyRequest = serde_json::from_value(body).unwrap();
             let e = post_passkey(State(app.clone()), bearer(&t), Json(r)).await.unwrap_err();
             assert_eq!(e.0, StatusCode::BAD_REQUEST, "{}", e.1);

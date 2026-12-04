@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::audit::{Line, Log};
 use crate::hosts::{Target, is_private};
 use crate::settings::{Mode, Role, Settings};
-use crate::state::{Approved, Pending, State, approval_id};
+use crate::state::{Approved, Pending, State};
 
 /// The control plane's answer to "may this role connect to this host?".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -472,10 +472,10 @@ impl AskResult {
 pub fn answer_from(d: &fleetlayer_protocol::link::AccessDecision) -> Answer {
     if d.allowed {
         Answer::Allowed
-    } else if d.reason.contains("not asked yet") {
+    } else if d.not_asked {
         Answer::NotAsked
-    } else if d.reason.contains("waiting for the person to approve") {
-        Answer::Waiting(approval_id(&d.reason))
+    } else if let Some(id) = &d.pending {
+        Answer::Waiting(Some(id.clone()))
     } else {
         Answer::Refused(d.reason.clone())
     }

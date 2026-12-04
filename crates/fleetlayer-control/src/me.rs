@@ -11,10 +11,6 @@ use fleetlayer_protocol::rpc::RpcError;
 use crate::App;
 use crate::authz::Dry;
 
-/// The first version whose nodes report what they share. Its first release candidates (rc.1 to rc.3) came before it
-/// and report nothing: online, they simply list no tools.
-const REPORTS_TOOLS: (u64, u64, u64) = (0, 3, 9);
-
 pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result<Me, RpcError> {
     let who = format!("{caller}@{node}");
     let me = format!("-@{node}");
@@ -27,23 +23,23 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
     // Nodes this one may see at all, as the fleet view decides. A node it may not read can still share a tool or a
     // command it may use: those are listed too, when the policy allows them outright (an ask or a refusal there would
     // name a node it isn't shown).
-    let mut visible: Vec<(String, Option<String>)> = vec![];
+    let mut visible: Vec<String> = vec![];
     let mut hidden: Vec<String> = vec![];
     for n in fleet["nodes"].as_array().into_iter().flatten() {
         let name = n["name"].as_str().unwrap_or_default().to_string();
         if name == node || crate::authz::may_read(app, tenant, &me, &format!("-@{name}")).await {
-            visible.push((name, n["version"].as_str().map(String::from)));
+            visible.push(name);
         } else {
             hidden.push(name);
         }
     }
     let sharing: Vec<(&String, bool)> =
-        visible.iter().map(|(n, _)| (n, true)).chain(hidden.iter().map(|n| (n, false))).collect();
+        visible.iter().map(|n| (n, true)).chain(hidden.iter().map(|n| (n, false))).collect();
 
     // Sessions on other nodes: the ones it may message, and how many it may not.
     for s in fleet["sessions"].as_array().into_iter().flatten() {
         let on = s["node"].as_str().unwrap_or_default();
-        if on == node || !s["ended"].is_null() || !visible.iter().any(|(n, _)| n == on) {
+        if on == node || !s["ended"].is_null() || !visible.iter().any(|n| n == on) {
             continue;
         }
         let name = s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default();
@@ -141,7 +137,7 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
     // matches it). Approvals are per tab, so none is looked up.
     let harnesses = app.links.harnesses.lock().await.clone();
     let harnesses_of = |n: &str| harnesses.get(&(tenant.to_string(), n.to_string())).cloned().unwrap_or_default();
-    for (name, _version) in &visible {
+    for name in &visible {
         if name == node {
             out.start.push(MeTarget {
                 name: name.clone(),
@@ -165,18 +161,9 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
     }
 
     // Nodes that can't say what they share.
-    for (name, version) in &visible {
-        if tools.contains_key(&(tenant.to_string(), name.clone())) {
-            continue;
-        }
-        match version.as_deref().and_then(parse_version) {
-            Some(v) if v < REPORTS_TOOLS => {
-                out.unknown.push(format!("{name} is too old to say (v{})", version.as_deref().unwrap_or("?")))
-            }
-            _ if !online.contains(name) => {
-                out.unknown.push(format!("{name} hasn't been online since the control plane started"))
-            }
-            _ => {}
+    for name in &visible {
+        if !tools.contains_key(&(tenant.to_string(), name.clone())) && !online.contains(name) {
+            out.unknown.push(format!("{name} hasn't been online since the control plane started"));
         }
     }
 
@@ -227,26 +214,9 @@ fn approver(owner: &str) -> String {
     if owner.is_empty() { "an admin".into() } else { crate::sensitive::owner_words(owner) }
 }
 
-/// `0.3.9`, `0.3.9-rc.3` or `v0.3.10` as numbers; a pre-release counts as its release.
-pub(crate) fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
-    let v = v.trim_start_matches('v');
-    let core = v.split(['-', '+']).next()?;
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-    Some((parts.next()??, parts.next()??, parts.next()??))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn versions_compare_as_numbers() {
-        assert_eq!(parse_version("0.3.9-rc.3"), Some((0, 3, 9)));
-        assert_eq!(parse_version("v0.3.10"), Some((0, 3, 10)));
-        assert!(parse_version("0.3.8").unwrap() < REPORTS_TOOLS);
-        assert!(parse_version("0.3.10-rc.1").unwrap() >= REPORTS_TOOLS);
-        assert_eq!(parse_version("dev"), None);
-    }
 
     #[test]
     fn refused_targets_are_left_out_and_the_rest_say_their_state() {
@@ -395,14 +365,5 @@ mod tests {
             me.commands.iter().map(|c| (c.target.name.as_str(), c.target.state.as_str())).collect();
         assert_eq!(names, [("approve@laptop", "allowed")], "deploy is denied, so it isn't named");
         assert_eq!(counts(&app).await, (0, 0));
-    }
-
-    #[tokio::test]
-    async fn an_old_node_is_named_as_unknown() {
-        let app = fleet().await;
-        crate::db::node_seen(&app.db, "default", "server", "m", "u", "0.3.8", None).await.unwrap();
-        app.links.tools.lock().await.clear();
-        let me = answer(&app, "default", "laptop", "planning").await.unwrap();
-        assert!(me.unknown.iter().any(|u| u == "server is too old to say (v0.3.8)"), "{:?}", me.unknown);
     }
 }

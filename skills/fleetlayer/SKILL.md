@@ -44,7 +44,7 @@ fleetlayer me
 It says who you are (`<tab>@<node>`), which sessions you may message, whether your messages arrive as outside data, each
 shared tool you may use (with its folders, whether your first use still asks your person, and the line that adds it),
 the pages spaces you may push to, the nodes you may start sessions on, and your subscriptions. Asking files no approval
-request. What a rule refuses you isn't listed. From v0.3.9; on an older node, ask your person what's shared.
+request. What a rule refuses you isn't listed.
 
 ## See who's there and what they're doing
 
@@ -162,7 +162,7 @@ A picture the person sends from their phone arrives with their message as an att
 read) and as a file in `~/.local/state/fleetlayer/inbox/<your session ID>/`, kept 30 days. Copy anything worth keeping
 somewhere it lasts, and tell them where.
 
-## Show the person an image (after v0.4.12)
+## Show the person an image
 
 A person reading your session in Fleetlayer's phone app sees an image when a line of your message is only a Markdown
 image with an absolute path (or one under `~/`):
@@ -277,7 +277,7 @@ fleetlayer unwatch w_3f9c…
   …": the watch has ended, so act on it then.
 - A watch is for the session that sets it. For every event on a channel, subscribe instead.
 
-## Start or resume a session (from v0.3.9)
+## Start or resume a session
 
 ```sh
 fleetlayer session start --tab review --cwd /srv/app --prompt "Review the open PR on branch x"   # this node
@@ -367,7 +367,7 @@ To watch a session's terminal: `fleetlayer attach review@server --observe` (Ctrl
 type into it, which also asks first; prefer a message. A session with no terminal (an ACP agent) opens as a chat instead: its
 conversation, a line for messages, `/pick <n>` for its prompt, `/stop`, `/now`, `/quit`.
 
-## A session that's waiting on the person (from v0.3.10)
+## A session that's waiting on the person
 
 A Claude Code or pi session blocked on a question, a permission prompt or a plan shows it in `fleetlayer sessions
 --json` as `meta.prompt` (`id`, `kind`, the questions and numbered options; for a permission prompt the tool and

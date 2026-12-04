@@ -73,10 +73,3 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()?;
     std::fs::rename(&tmp, path)
 }
-
-/// The approval request ID in a refusal ("waiting for the person to approve request ap_…").
-pub fn approval_id(text: &str) -> Option<String> {
-    let at = text.find("ap_")?;
-    let id: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
-    (id.len() > 3).then_some(id)
-}

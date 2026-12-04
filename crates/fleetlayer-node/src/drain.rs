@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use fleetlayer_protocol::ext::From;
 use fleetlayer_protocol::link as l;
-use fleetlayer_protocol::rpc::{RpcError, code};
+use fleetlayer_protocol::rpc::RpcError;
 use serde_json::{Value, json};
 
 use crate::Node;
@@ -49,13 +49,7 @@ pub async fn run(node: &Node, caller: &str, from: From, ask: Ask) -> Result<Valu
     let whole = ask.only.is_empty();
     let req =
         json!({"node": target, "undo": ask.undo, "to": ask.to, "only": ask.only, "why": ask.why, "caller": caller});
-    let v: Value = peer.request(l::method::NODE_DRAIN, &req).await.map_err(|e| {
-        if e.code == code::METHOD_NOT_FOUND {
-            RpcError::not_here("the control plane is older than this node and can't drain nodes: update it")
-        } else {
-            e
-        }
-    })?;
+    let v: Value = peer.request(l::method::NODE_DRAIN, &req).await?;
     if ask.undo {
         return Ok(v);
     }

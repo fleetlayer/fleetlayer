@@ -17,8 +17,8 @@
 //! `every_minutes`). Applying makes the target directory match: every file written, and files this plugin wrote for an
 //! earlier version but missing now removed. A file it didn't write (listed in `.fleetlayer-file-sync.json`, its record
 //! of what it wrote) is never touched. Files are text, at most 1 MB each and 20 MB a set, and keep their executable
-//! bit. A symbolic link pointing inside the directory is made as the same link on the target (a node too old for links
-//! writes a copy of the file instead); one pointing outside, to nothing or to a hidden file is never followed. Anything
+//! bit. A symbolic link pointing inside the directory is made as the same link on the target; one pointing outside, to
+//! nothing or to a hidden file is never followed. Anything
 //! left out (not text, such a link, a socket) is a warning in the log and listed in the `file-sync.set` reading (`{set,
 //! files, skipped, version, publishedAt}`, every check). A target that doesn't get a version is retried and reported by
 //! the node (`sync.status` readings), so set it up with the targets upgraded first.
@@ -44,8 +44,6 @@ const MAX_FILE: u64 = 1024 * 1024;
 const MAX_SET: u64 = 20 * 1024 * 1024;
 /// The record of the files this plugin wrote into a target folder.
 const RECORD: &str = ".fleetlayer-file-sync.json";
-/// Its name before the plugin was renamed from `files`: read when the new one is missing, removed once replaced.
-const OLD_RECORD: &str = ".fleetlayer-files.json";
 
 #[derive(Debug, Clone, Deserialize)]
 struct Publish {
@@ -94,9 +92,9 @@ struct Read {
 }
 
 /// Every text file and symbolic link under `dir`, by relative path (`/`-separated), skipping dot-files and the record.
-/// A file keeps its executable bit. A link is carried as a link when it points inside `dir`, with the content of the
-/// file it points to as well (so a node too old to make links writes a working copy); one pointing outside `dir`, to
-/// nothing, or to a hidden file is skipped, never followed. Anything skipped is listed with the reason.
+/// A file keeps its executable bit. A link is carried as a link, with no content, when it points inside `dir`; one
+/// pointing outside `dir`, to nothing, or to a hidden file is skipped, never followed. Anything skipped is listed with
+/// the reason.
 fn read_set(dir: &Path) -> anyhow::Result<Read> {
     let mut out = Read::default();
     let root = std::fs::canonicalize(dir)?;
@@ -116,15 +114,9 @@ fn read_set(dir: &Path) -> anyhow::Result<Read> {
             } else if ft.is_symlink() {
                 match link_inside(&root, &e.path(), &rel) {
                     Err(why) => out.skipped.push(format!("{rel} ({why})")),
-                    Ok((link, resolved)) => {
-                        let content = match std::fs::metadata(&resolved) {
-                            Ok(m) if m.is_file() && m.len() <= MAX_FILE => {
-                                total += m.len();
-                                std::fs::read_to_string(&resolved).unwrap_or_default()
-                            }
-                            _ => String::new(),
-                        };
-                        out.items.insert(rel.clone(), SyncItem { name: rel, content, mode: None, link: Some(link) });
+                    Ok(link) => {
+                        let item = SyncItem { name: rel.clone(), content: String::new(), mode: None, link: Some(link) };
+                        out.items.insert(rel, item);
                     }
                 }
             } else if ft.is_file() {
@@ -156,9 +148,9 @@ fn executable_mode(meta: &std::fs::Metadata) -> Option<u32> {
     (mode & 0o111 != 0).then_some(mode)
 }
 
-/// The link at `path` (`rel` inside the set), as a relative link to where it really points, and that place, when it's
-/// inside `root` (canonical) and not hidden; else why not.
-fn link_inside(root: &Path, path: &Path, rel: &str) -> Result<(String, PathBuf), &'static str> {
+/// The link at `path` (`rel` inside the set), as a relative link to where it really points, when that's inside `root`
+/// (canonical) and not hidden; else why not.
+fn link_inside(root: &Path, path: &Path, rel: &str) -> Result<String, &'static str> {
     let resolved = std::fs::canonicalize(path).map_err(|_| "a link to nothing")?;
     let inside = resolved.strip_prefix(root).map_err(|_| "a link outside the folder")?;
     let inside = inside.to_string_lossy().replace('\\', "/");
@@ -166,7 +158,7 @@ fn link_inside(root: &Path, path: &Path, rel: &str) -> Result<(String, PathBuf),
         return Err("a link to a hidden file or the folder itself");
     }
     let depth = rel.matches('/').count();
-    Ok((format!("{}{inside}", "../".repeat(depth)), resolved))
+    Ok(format!("{}{inside}", "../".repeat(depth)))
 }
 
 fn digest(set: &BTreeMap<String, SyncItem>) -> String {
@@ -233,12 +225,8 @@ fn apply_set(dir: &Path, items: &[SyncItem]) -> anyhow::Result<(usize, usize)> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dir)?;
     let record_path = dir.join(RECORD);
-    let old_record = dir.join(OLD_RECORD);
-    let before: BTreeSet<String> = std::fs::read(&record_path)
-        .or_else(|_| std::fs::read(&old_record))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let before: BTreeSet<String> =
+        std::fs::read(&record_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut now = BTreeSet::new();
     for item in items {
         anyhow::ensure!(safe(&item.name), "refusing the path {:?}", item.name);
@@ -278,7 +266,6 @@ fn apply_set(dir: &Path, items: &[SyncItem]) -> anyhow::Result<(usize, usize)> {
         }
     }
     std::fs::write(&record_path, serde_json::to_vec_pretty(&now)?)?;
-    let _ = std::fs::remove_file(&old_record);
     Ok((now.len(), removed))
 }
 
@@ -456,17 +443,6 @@ mod tests {
     }
 
     #[test]
-    fn a_target_written_before_the_rename_keeps_updating() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("SKILL.md"), "old").unwrap();
-        std::fs::write(d.path().join(OLD_RECORD), r#"["SKILL.md"]"#).unwrap();
-        apply_set(d.path(), &[item("SKILL.md", "new")]).unwrap();
-        assert_eq!(std::fs::read_to_string(d.path().join("SKILL.md")).unwrap(), "new");
-        assert!(d.path().join(RECORD).exists());
-        assert!(!d.path().join(OLD_RECORD).exists());
-    }
-
-    #[test]
     fn a_set_reads_back_and_its_digest_follows_content() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("s")).unwrap();
@@ -501,7 +477,7 @@ mod tests {
             ["blob (not text)", "dangling (a link to nothing)", "leak (a link outside the folder)"]
         );
         let alias = &read.items["alias.md"];
-        assert_eq!((alias.link.as_deref(), alias.content.as_str()), (Some("tool/SKILL.md"), "skill"));
+        assert_eq!((alias.link.as_deref(), alias.content.as_str()), (Some("tool/SKILL.md"), ""), "a link, no copy");
         assert_eq!(read.items["abs.md"].link.as_deref(), Some("tool/SKILL.md"), "absolute links become relative");
         assert_eq!(read.items["tool/bin/up"].link.as_deref(), Some("../../tool"));
         assert_eq!(read.items["tool/bin/run"].mode, Some(0o755));

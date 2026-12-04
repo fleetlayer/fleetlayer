@@ -35,8 +35,8 @@ pub struct Session {
     /// back a harness it lost is worth a warning.
     #[serde(skip)]
     pub merged: bool,
-    /// What its harness plugin says this session supports, when it says so per session (a pi still running an older
-    /// shim): narrower than its role's `capabilities`, which it then replaces.
+    /// What its harness plugin says this session supports, when it says so per session: narrower than its role's
+    /// `capabilities`, which it then replaces.
     #[serde(skip)]
     pub declared: Option<ext::SessionCapabilities>,
 }
@@ -1880,7 +1880,7 @@ mod tests {
         let r = Registry::default();
         r.replace("herdr", Role::Manager, vec![pane_named()]).await;
         assert!(r.replace("claude-code", Role::Harness, vec![claude_code()]).await.is_empty(), "first listing");
-        // A merged record that lost the harness's half (as an older node's merge did) gets it back, and says so.
+        // A merged record that lost the harness's half gets it back, and says so.
         let r = Registry::default();
         r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
         r.replace("herdr", Role::Manager, vec![pane()]).await;

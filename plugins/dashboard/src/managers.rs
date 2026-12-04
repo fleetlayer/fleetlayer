@@ -26,8 +26,6 @@ pub fn sessions_link(manager: &str, node: Option<&str>) -> String {
     href
 }
 
-/// What `manager` holds, per node: the plugin as the node reports it (None when it doesn't: an older node, an offline
-/// one, or one the viewer sees only through a shared session) and the live sessions on it.
 /// A manager's name as its makers write it (Rex), the plugin's own name otherwise (herdr, tmux).
 fn display(name: &str) -> &str {
     match name {
@@ -36,6 +34,8 @@ fn display(name: &str) -> &str {
     }
 }
 
+/// What a manager holds on a node: the plugin as the node reports it (None when it doesn't: an offline node, or one the
+/// viewer sees only through a shared session) and the live sessions on it.
 struct Row<'a> {
     plugin: Option<&'a PluginState>,
     sessions: usize,

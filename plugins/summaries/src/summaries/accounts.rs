@@ -128,11 +128,13 @@ fn dechunk(mut body: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// None when every account is spent.
+#[cfg(test)]
 pub fn choose(state: &Value, now: Timestamp) -> Option<Account> {
     choose_skipping(state, now, &BTreeMap::new())
 }
 
-/// [`choose`], leaving out the accounts in `limited` until the time given for each (they answered with a usage limit).
+/// The account a call should use, leaving out the accounts in `limited` until the time given for each (they answered
+/// with a usage limit). None when every account is spent.
 pub fn choose_skipping(state: &Value, now: Timestamp, limited: &BTreeMap<String, Timestamp>) -> Option<Account> {
     let mut usable = Vec::new();
     for a in state.get("accounts").and_then(Value::as_array).into_iter().flatten() {

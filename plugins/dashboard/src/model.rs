@@ -1,5 +1,5 @@
-//! What the dashboard shows, read from the control plane's API in one go (`Snapshot`), and typed loosely: a field a
-//! newer or older control plane leaves out is a default, never an error.
+//! What the dashboard shows, read from the control plane's API in one go (`Snapshot`), and typed loosely: a field
+//! the control plane leaves out is a default, never an error.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -224,8 +224,8 @@ impl Event {
 #[serde(rename_all = "camelCase", default)]
 pub struct Approval {
     pub id: String,
-    /// The request in plain words, from access control (a control plane before 0.4.2 sends none).
-    pub line: Option<String>,
+    /// The request in plain words, from access control.
+    pub line: String,
     pub from: String,
     pub verb: String,
     pub to: String,
@@ -241,12 +241,8 @@ pub struct Approval {
     #[serde(default)]
     pub strong: bool,
     /// Whether the viewer may decide it: only the fleet's admins do; anyone else sees their own requests, read-only.
-    #[serde(default = "yes")]
+    /// Left out, it's no.
     pub may_decide: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -257,8 +253,7 @@ pub struct WindowRole {
     pub ends_at: Option<i64>,
     pub id: Option<String>,
     pub longest_ms: i64,
-    /// Whether the viewer may close it: the fleet's admins (an older control plane says nothing: as before).
-    #[serde(default = "yes")]
+    /// Whether the viewer may close it: the fleet's admins. Left out, it's no.
     pub may_close: bool,
 }
 
@@ -568,17 +563,18 @@ impl Snapshot {
         out.into_values().collect()
     }
 
-    /// Add `/v1/links`'s answer (an older control plane without it: no links).
     /// What a signed-in person who isn't one of the dashboard's admins sees: no machines nobody owns. Their requests,
     /// role windows and approver keys are the control plane's answer for them already (only their own, read-only).
     pub fn for_non_admin(&self) -> Snapshot {
-        Snapshot { ownerless: vec![], ..self.clone() }
+        let mut s = Snapshot { ownerless: vec![], ..self.clone() };
+        s.errors.remove("machines nobody owns");
+        s
     }
 
+    /// Add `/v1/links`'s answer.
     pub fn with_links(mut self, links: Result<Value, Failed>) -> Snapshot {
         match links {
             Ok(v) => self.links = serde_json::from_value(v["links"].clone()).unwrap_or_default(),
-            Err(Failed::Missing(_)) => {}
             Err(e) => {
                 self.errors.insert("links", e.to_string());
             }
@@ -589,7 +585,6 @@ impl Snapshot {
     pub fn with_approver_keys(mut self, keys: Result<Value, Failed>) -> Snapshot {
         match keys {
             Ok(v) => self.approver_keys = serde_json::from_value(v["keys"].clone()).unwrap_or_default(),
-            Err(Failed::Missing(_)) => {}
             Err(e) => {
                 self.errors.insert("approver keys", e.to_string());
             }
@@ -600,7 +595,7 @@ impl Snapshot {
     pub fn with_notifications(mut self, n: Option<Result<Value, Failed>>) -> Snapshot {
         match n {
             Some(Ok(v)) => self.notifications = serde_json::from_value(v).ok(),
-            None | Some(Err(Failed::Missing(_))) => {}
+            None => {}
             Some(Err(e)) => {
                 self.errors.insert("notification settings", e.to_string());
             }
@@ -641,8 +636,6 @@ impl Snapshot {
                     errors.insert(part, format!("{part}: {e}"));
                     vec![]
                 }),
-                // An older control plane without the endpoint: just nothing to show.
-                Err(Failed::Missing(_)) if matches!(part, "readings" | "tools") => vec![],
                 Err(e) => {
                     errors.insert(part, e.to_string());
                     vec![]
@@ -729,9 +722,11 @@ impl Cache {
                     .with_links(shared.links)
                     .with_approver_keys(keys)
                     .with_notifications(notify);
-                // An older control plane without the route: nothing to say.
-                if let Ok(v) = &shared.ownerless {
-                    s.ownerless = serde_json::from_value(v["nodes"].clone()).unwrap_or_default();
+                match &shared.ownerless {
+                    Ok(v) => s.ownerless = serde_json::from_value(v["nodes"].clone()).unwrap_or_default(),
+                    Err(e) => {
+                        s.errors.insert("machines nobody owns", e.to_string());
+                    }
                 }
                 if person.is_some() {
                     // A tool is shared by a node: shown only where the control plane showed the node to them.
@@ -793,7 +788,7 @@ mod tests {
                  "data": {"healthy": false, "problem": "plugin herdr is restarting", "plugins": [
                     {"name": "herdr", "enabled": true, "state": "restarting", "reason": "exited"}]}},
                 {"kind": "plugin.status", "key": "cookies", "node": "laptop", "at": "t", "data": {"problem": "no access"}}]})),
-            Err(Failed::Missing("old".into())),
+            Ok(json!({"tools": []})),
         );
         assert!(s.errors.is_empty(), "{:?}", s.errors);
         assert_eq!(s.nodes[0].status.as_ref().unwrap().plugins[0].health(), "warn");
@@ -847,6 +842,14 @@ mod tests {
         assert_eq!(get("fleetlayer").plugin.as_deref(), Some("gateway"));
         let names: Vec<&str> = all.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["deck", "fleetlayer", "grafana", "hub", "pages", "signin", "wiki"]);
+    }
+
+    #[test]
+    fn a_request_or_window_that_doesn_t_say_who_may_act_is_read_only() {
+        let a: Approval = serde_json::from_value(json!({"id": "a1", "status": "pending"})).unwrap();
+        assert!(!a.may_decide);
+        let w: WindowRole = serde_json::from_value(json!({"role": "ops", "state": "open"})).unwrap();
+        assert!(!w.may_close);
     }
 
     #[test]

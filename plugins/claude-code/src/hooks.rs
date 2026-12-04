@@ -56,9 +56,6 @@ const EVENTS: &[(&str, Option<&str>)] = &[
     ("SessionEnd", None),
 ];
 
-/// Events this plugin listened to in earlier versions: installing takes its entries out of them.
-const RETIRED: &[&str] = &["PermissionRequest"];
-
 /// The socket the plugin listens on and the hook writes to: `$FLEETLAYER_CLAUDE_HOOKS_SOCKET`, else under
 /// `$XDG_RUNTIME_DIR`, else `~/.local/state/fleetlayer/`.
 pub fn socket_path(home: &Path) -> PathBuf {
@@ -117,11 +114,6 @@ fn edit(settings: &Path, want: Option<&str>) -> Result<bool, String> {
     let root = after.as_object_mut().ok_or_else(|| format!("{} isn't a JSON object", path.display()))?;
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
     let hooks = hooks.as_object_mut().ok_or_else(|| format!("hooks in {} isn't an object", path.display()))?;
-    for event in RETIRED {
-        if let Some(list) = hooks.get_mut(*event).and_then(Value::as_array_mut) {
-            list.retain(|e| !ours(e));
-        }
-    }
     for (event, matcher) in EVENTS {
         let list = hooks.entry(*event).or_insert_with(|| Value::Array(vec![]));
         let list = list.as_array_mut().ok_or_else(|| format!("hooks.{event} in {} isn't a list", path.display()))?;
@@ -336,35 +328,6 @@ impl Tracker {
                     tool_use_id: None,
                 });
                 w.tool_use = tool_use.map(str::to_string);
-            }
-            // Sessions started before this plugin stopped installing PermissionRequest still have that hook until they
-            // restart: their prompts arrive as before, matched to their call by tool and input.
-            "PermissionRequest" => {
-                // A question or a plan already showing is that same dialog.
-                let same = w.prompt.as_ref().is_some_and(|p| p.kind != PromptKind::Permission)
-                    && matches!(tool, "AskUserQuestion" | "ExitPlanMode");
-                if !same {
-                    w.prompt = Some(BlockedPrompt {
-                        id: made_up_id(&session, v, now),
-                        kind: PromptKind::Permission,
-                        at: now,
-                        source: "hook".into(),
-                        questions: vec![],
-                        tool: Some(PromptTool {
-                            name: tool.to_string(),
-                            input: capped(&v["tool_input"]),
-                            ..Default::default()
-                        }),
-                        plan: None,
-                        options: vec![],
-                        options_from: None,
-                        asked_by: None,
-                        warning: None,
-                        tool_use_id: None,
-                    });
-                    w.tool_use = tool_use.map(str::to_string);
-                    w.call = tool_use.is_none().then(|| (tool.to_string(), v["tool_input"].clone()));
-                }
             }
             // "Claude needs your permission" (2.1.333; "… to use Bash" names the tool): a permission dialog has shown for
             // 6 seconds. It's about one of the calls started and not finished (of that tool, when named); with one, the
@@ -717,8 +680,7 @@ mod tests {
         assert_eq!((p.id.as_str(), p.kind, p.source.as_str()), ("toolu_1", PromptKind::Question, "hook"));
         assert_eq!(p.questions[0].options[1], PromptOption { n: 2, label: "Blue".into(), description: None });
         assert_eq!((p.questions[0].other, p.questions[1].multi_select), (Some(3), true));
-        // Its own permission request is the same dialog; another tool's PostToolUse doesn't clear it.
-        assert_eq!(t.event(&ev("PermissionRequest", json!({"tool_name": "AskUserQuestion"})), now), None);
+        // Another tool's PostToolUse doesn't clear it.
         assert_eq!(t.event(&ev("PostToolUse", json!({"tool_name": "Read", "tool_use_id": "toolu_0"})), now), None);
         assert!(
             t.event(&ev("PostToolUse", json!({"tool_name": "AskUserQuestion", "tool_use_id": "toolu_1"})), now)
@@ -728,33 +690,9 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_prompt_and_a_plan_clear_when_answered() {
+    fn a_plan_clears_when_the_turn_ends() {
         let mut t = Tracker::default();
         let now = Timestamp::now();
-        let ask = ev("PermissionRequest", json!({"tool_name": "Bash", "tool_input": {"command": "touch x"}}));
-        t.event(&ask, now);
-        let p = t.get("s1").unwrap().prompt.clone().unwrap();
-        assert_eq!(p.kind, PromptKind::Permission);
-        assert!(p.id.starts_with("p-"));
-        assert_eq!(p.tool.unwrap().input["command"], "touch x");
-        // The hook carries the call's input, as Claude Code's does: the same tool and input clear it.
-        t.event(
-            &ev(
-                "PostToolUse",
-                json!({"tool_name": "Bash", "tool_use_id": "toolu_9", "tool_input": {"command": "touch x"}}),
-            ),
-            now,
-        );
-        assert_eq!(t.get("s1").unwrap().prompt, None);
-        // A second request for the same command is a new prompt with a new ID.
-        t.event(&ask, now);
-        let first = t.get("s1").unwrap().prompt.clone().unwrap().id;
-        t.event(&ev("PermissionDenied", json!({"tool_name": "Bash", "tool_input": {"command": "touch x"}})), now);
-        t.event(&ask, now + jiff::SignedDuration::from_secs(1));
-        assert_ne!(t.get("s1").unwrap().prompt.clone().unwrap().id, first);
-        t.event(&ev("UserPromptSubmit", json!({"prompt": "no"})), now);
-        assert_eq!(t.get("s1").unwrap().prompt, None);
-
         let plan = ev(
             "PreToolUse",
             json!({"tool_name": "ExitPlanMode", "tool_use_id": "toolu_p", "tool_input": {"plan": "1. Do it"}}),
@@ -811,34 +749,6 @@ mod tests {
         assert!(uninstall(&p).unwrap());
         let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(v, theirs, "back to exactly what it was");
-    }
-
-    /// An install over an older one takes out its PermissionRequest hook (which switches off Claude Code's
-    /// CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS), leaving anyone else's.
-    #[test]
-    fn installing_takes_out_the_old_permission_request_hook() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("settings.json");
-        let cmd = command(Path::new("/opt/fl/fleetlayer-claude-code"), Path::new("/home/a"));
-        let old = json!({"hooks": {"PermissionRequest": [
-            {"matcher": "*", "hooks": [{"type": "command", "command": cmd, "async": true, "timeout": 5}]},
-            {"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/their-approver"}]}
-        ]}});
-        std::fs::write(&p, serde_json::to_vec(&old).unwrap()).unwrap();
-        assert!(install(&p, &cmd).unwrap());
-        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        let left = v["hooks"]["PermissionRequest"].as_array().unwrap();
-        assert_eq!((left.len(), &left[0]["hooks"][0]["command"]), (1, &json!("/usr/local/bin/their-approver")));
-        // Only ours: without theirs, the event goes altogether.
-        std::fs::write(
-            &p,
-            serde_json::to_vec(&json!({"hooks": {"PermissionRequest": [old["hooks"]["PermissionRequest"][0]]}}))
-                .unwrap(),
-        )
-        .unwrap();
-        install(&p, &cmd).unwrap();
-        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-        assert!(v["hooks"].get("PermissionRequest").is_none());
     }
 
     fn pre(id: &str, cmd: &str, agent: Option<&str>) -> Value {
@@ -1097,129 +1007,5 @@ mod tests {
         assert_eq!(c["truncated"], true);
         assert!(c.to_string().len() <= TOOL_INPUT_MAX);
         assert_eq!(capped(&json!({"command": "ls"})), json!({"command": "ls"}));
-    }
-
-    /// A permission prompt's hook names no tool call (Claude Code 2.1.332): it keeps the tool and input for the
-    /// follower to match, then is watched by that call, and its result (dismissed with Esc) clears it. A subagent's
-    /// prompt keeps its `agent_id`.
-    #[test]
-    fn a_permission_prompt_without_its_call_is_matched_then_cleared_by_the_result() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let input = json!({"command": "touch sub.txt", "description": "d"});
-        let ask = json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": input, "agent_id": "a1", "agent_type": "general-purpose"});
-        assert_eq!(t.event(&ask, now).as_deref(), Some("s"));
-        assert!(t.watched().is_empty(), "no call to watch yet");
-        let (name, got, prompt, at, _) = t.unmatched()["s"].clone();
-        assert_eq!((name.as_str(), &got, at), ("Bash", &input, now));
-        assert_eq!(t.agents().get("s").map(String::as_str), Some("a1"));
-        assert!(!t.matched("s", "toolu_9", "p-other"), "only for the prompt the match was made for");
-        assert!(t.matched("s", "toolu_9", &prompt));
-        assert!(!t.matched("s", "toolu_8", &prompt), "once");
-        assert!(t.unmatched().is_empty());
-        assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_9"));
-        assert!(t.answered("s", "toolu_9"));
-        assert!(t.get("s").unwrap().prompt.is_none());
-        assert!(t.agents().is_empty());
-    }
-
-    /// A newer prompt replaced the one a poll matched: the match isn't taken for it.
-    #[test]
-    fn a_match_made_for_a_replaced_prompt_is_not_taken() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let ask = |cmd: &str| {
-            json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": {"command": cmd}})
-        };
-        t.event(&ask("touch a"), now);
-        let (_, _, first, _, _) = t.unmatched()["s"].clone();
-        t.event(&ask("touch b"), now + jiff::SignedDuration::from_secs(1));
-        assert!(!t.matched("s", "toolu_a", &first));
-        assert!(t.get("s").unwrap().prompt.is_some() && t.watched().is_empty());
-    }
-
-    /// Only the prompt's own call clears it: another subagent's call of the same tool (allowed without asking), or
-    /// the same tool with other input, never does.
-    #[test]
-    fn a_permission_prompt_is_cleared_only_by_its_own_call() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let input = json!({"command": "touch sub.txt"});
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": input, "agent_id": "a1"}),
-            now,
-        );
-        let post = |agent: &str, tool_use: Option<&str>, cmd: &str| {
-            let mut v = json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-                "tool_input": {"command": cmd}, "agent_id": agent});
-            if let Some(id) = tool_use {
-                v["tool_use_id"] = json!(id);
-            }
-            v
-        };
-        t.event(&post("a2", Some("toolu_other"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_some(), "another subagent's call");
-        t.event(&post("a1", None, "ls"), now);
-        assert!(t.get("s").unwrap().prompt.is_some(), "other input");
-        // Matched to its call: only that call's id clears it.
-        let (_, _, prompt, _, _) = t.unmatched()["s"].clone();
-        assert!(t.matched("s", "toolu_9", &prompt));
-        t.event(&post("a1", Some("toolu_8"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_some(), "an identical call, but not this one");
-        t.event(&post("a1", Some("toolu_9"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_none());
-        // Not matched yet: the same agent, tool and input clear it.
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": input, "agent_id": "a1"}),
-            now,
-        );
-        t.event(&post("a1", Some("toolu_10"), "touch sub.txt"), now);
-        assert!(t.get("s").unwrap().prompt.is_none());
-    }
-
-    /// A permission prompt carries the calls a hook said finished before it was raised: never its own call.
-    #[test]
-    fn a_permission_prompt_carries_the_calls_that_finished_before_it() {
-        let now = Timestamp::now();
-        let mut t = Tracker::default();
-        let post = |id: &str| {
-            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_use_id": id, "tool_input": {"command": "cargo test"}, "agent_id": "a1"})
-        };
-        t.event(&post("toolu_1"), now);
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": {"command": "cargo test"}, "agent_id": "a1"}),
-            now + jiff::SignedDuration::from_secs(1),
-        );
-        assert_eq!(t.unmatched()["s"].4, ["toolu_1"]);
-    }
-
-    /// Finished calls are kept for an hour (however many), then let go.
-    #[test]
-    fn finished_calls_are_kept_for_an_hour() {
-        let t0 = Timestamp::now();
-        let mut t = Tracker::default();
-        let post = |id: &str| {
-            json!({"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash",
-            "tool_use_id": id, "tool_input": {"command": "x"}})
-        };
-        t.event(&post("toolu_old"), t0);
-        for n in 0..200 {
-            t.event(&post(&format!("toolu_{n}")), t0 + jiff::SignedDuration::from_mins(30));
-        }
-        t.event(&post("toolu_new"), t0 + jiff::SignedDuration::from_mins(61));
-        t.event(
-            &json!({"session_id": "s", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
-            "tool_input": {"command": "y"}}),
-            t0 + jiff::SignedDuration::from_mins(62),
-        );
-        let finished = &t.unmatched()["s"].4;
-        assert_eq!(finished.len(), 201, "the 200 from half an hour in, and the newest");
-        assert!(!finished.contains(&"toolu_old".to_string()));
     }
 }

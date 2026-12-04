@@ -166,13 +166,10 @@ async fn fetch(p: &Provider, socket: &std::path::Path) -> Result<(String, Vec<Va
     let status: Value =
         peer.request("node/status", &json!({})).await.map_err(|e| fail("NodeError", e.message.clone()))?;
     let here = status["node"].as_str().unwrap_or_default().to_string();
-    let v: Value = peer.request("node/readings", &json!({"kinds": p.kinds()})).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            fail("NodeTooOld", "this Fleetlayer node is older than 0.3.4, which lists readings: update it")
-        } else {
-            fail("NodeError", e.message.clone())
-        }
-    })?;
+    let v: Value = peer
+        .request("node/readings", &json!({"kinds": p.kinds()}))
+        .await
+        .map_err(|e| fail("NodeError", e.message.clone()))?;
     Ok((here, v["readings"].as_array().cloned().unwrap_or_default()))
 }
 
@@ -254,13 +251,9 @@ pub fn list(p: &Provider, readings: &[Value], here: &str, _now: jiff::Timestamp)
     let age_by = p.token_age.map(|k| newest(readings, k, None)).unwrap_or_default();
 
     let mut rows: Vec<(u64, Value)> = vec![];
-    let mut unnumbered = 0;
     for (key, a) in &accounts {
         let d = &a["data"];
-        let Some(number) = d["number"].as_u64().filter(|n| *n > 0) else {
-            unnumbered += 1;
-            continue;
-        };
+        let Some(number) = d["number"].as_u64().filter(|n| *n > 0) else { continue };
         if rows.iter().any(|(n, _)| *n == number) {
             continue;
         }
@@ -293,9 +286,6 @@ pub fn list(p: &Provider, readings: &[Value], here: &str, _now: jiff::Timestamp)
             }
         }
         rows.push((number, row));
-    }
-    if rows.is_empty() && unnumbered > 0 {
-        return Err(fail("HubTooOld", "the hub's readings carry no account numbers; update the hub's Fleetlayer"));
     }
     rows.sort_by_key(|(n, _)| *n);
     Ok(json!({

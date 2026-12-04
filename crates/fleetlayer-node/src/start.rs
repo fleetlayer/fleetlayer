@@ -84,17 +84,7 @@ pub async fn open(
         caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
         justification: why,
     };
-    peer.request_within(l::method::SESSION_START, &req, REMOTE_TIMEOUT).await.map_err(|e| {
-        if e.code == code::METHOD_NOT_FOUND {
-            RpcError::refused(format!(
-                "the control plane is older than this node and can't start sessions on other nodes: update it to \
-                 Fleetlayer {} or later",
-                env!("CARGO_PKG_VERSION")
-            ))
-        } else {
-            e
-        }
-    })
+    peer.request_within(l::method::SESSION_START, &req, REMOTE_TIMEOUT).await
 }
 
 /// Before a start or resume on this node itself: refused when its `capacity:` limits say it's full. The control plane
@@ -106,7 +96,7 @@ async fn room_here(node: &Arc<Node>, caller: &str) -> Result<(), RpcError> {
         match peer.request_within::<_, Value>(l::method::ROOM_CHECK, &json!({"caller": caller}), secs(10)).await {
             Ok(_) => return Ok(()),
             Err(e) if e.code == code::REFUSED => return Err(e),
-            // An older control plane, or one that didn't answer: the cap is still checked here.
+            // A control plane that didn't answer: the cap is still checked here.
             Err(e) if node.capacity.is_empty() => {
                 tracing::debug!("checking this node's room with the control plane: {}", e.message);
                 return Ok(());

@@ -17,7 +17,7 @@ pub struct Control {
 pub enum Failed {
     /// The token doesn't allow it (403), or isn't accepted (401).
     Refused(String),
-    /// Not there (404): an older control plane without this endpoint, or a request already decided.
+    /// Not there (404): a request already decided, or a path the control plane doesn't have.
     Missing(String),
     /// Couldn't reach it, or it failed.
     Down(String),

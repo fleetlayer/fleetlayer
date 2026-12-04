@@ -224,9 +224,6 @@ pub async fn push_to(app: &App, tenant: &str, node: &str) {
     let now = now_ms();
     let (applied, error) = match r {
         Ok(a) => (a["applied"].as_i64(), None),
-        Err(e) if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND => {
-            (None, Some("the node is too old to write fleet instructions: update it".to_string()))
-        }
         Err(e) => (None, Some(e.message)),
     };
     if let Some(e) = &error {
@@ -475,13 +472,13 @@ mod tests {
         tick(&app).await.unwrap();
         let a = applied(&app.db, "default").await.unwrap();
         assert_eq!(a[0].1, 0);
-        assert!(a[0].3.as_deref().unwrap().contains("too old"));
+        assert!(a[0].3.as_deref().unwrap().contains("unknown method"));
         assert!(problems(&app).await.is_empty(), "not within the hour");
         sqlx::query("UPDATE instruction_versions SET at = at - 2 * 3600000").execute(&app.db).await.unwrap();
         let p = problems(&app).await;
         assert_eq!(p.len(), 1);
         assert!(
-            p[0].contains("node old hasn't written fleet instructions version 1") && p[0].contains("too old"),
+            p[0].contains("node old hasn't written fleet instructions version 1") && p[0].contains("unknown method"),
             "{p:?}"
         );
     }

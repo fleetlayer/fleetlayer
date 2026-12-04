@@ -160,7 +160,4 @@ fn failures_are_claude_swap_errors() {
     assert_eq!(e.kind, "NoAccounts");
     assert_eq!(e.json()["schemaVersion"], 1);
     assert!(e.json()["error"]["message"].is_string());
-    let old = vec![json!({"kind": "claude.signin_age", "key": "u1", "node": "hub", "at": at(0),
-        "data": {"email": "a@example.com", "daysLeft": 3, "warn": false}})];
-    assert_eq!(list(&CLAUDE, &old, "mac", jiff::Timestamp::now()).unwrap_err().kind, "HubTooOld");
 }

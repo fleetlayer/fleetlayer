@@ -122,10 +122,10 @@ fn only_people_with_an_address_as_they_chose() {
     assert_eq!(p.take(3, &shared(alex(json!({"toId": ""}))), SOURCE), Took::Skip("names no person"));
     let other = json!({"channel": "people", "kind": "person.poked", "body": alex(json!({}))});
     assert_eq!(p.take(4, &other, SOURCE), Took::Skip("a kind that sends no email"));
-    // Routes: none (an older control plane: Slack's), Slack only or nothing chosen, email, the default.
+    // Routes: none (as the default), Slack only or nothing chosen, email, the default.
     let mut no_routes = alex(json!({}));
     no_routes.as_object_mut().unwrap().remove("routes");
-    assert_eq!(p.take(5, &shared(no_routes), SOURCE), Took::Skip("no routes: Slack's"));
+    assert!(email(p.take(5, &shared(no_routes), SOURCE)).fallback);
     for r in [json!(["slack"]), json!([])] {
         let t = p.take(6, &shared(alex(json!({"routes": r}))), SOURCE);
         assert_eq!(t, Took::Skip("the person chose not to hear this by email"));

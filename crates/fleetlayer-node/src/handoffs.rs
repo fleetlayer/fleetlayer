@@ -5,7 +5,7 @@
 use std::hash::{BuildHasher, Hasher};
 
 use fleetlayer_protocol::link::{self as l, HandoffStarted, SessionHandoff, SessionStart, StartSpec};
-use fleetlayer_protocol::rpc::{RpcError, code};
+use fleetlayer_protocol::rpc::RpcError;
 
 use crate::Node;
 use crate::sessions::Session;
@@ -108,17 +108,7 @@ pub async fn send(
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!("{} isn't linked to a control plane now, and handoffs go through it", node.name))
     })?;
-    peer.request_within(l::method::SESSION_HANDOFF, &req, crate::start::REMOTE_TIMEOUT).await.map_err(|e| {
-        if e.code == code::METHOD_NOT_FOUND {
-            RpcError::refused(format!(
-                "the control plane is older than this node and can't hand sessions off: update it to Fleetlayer {} \
-                 or later",
-                env!("CARGO_PKG_VERSION")
-            ))
-        } else {
-            e
-        }
-    })
+    peer.request_within(l::method::SESSION_HANDOFF, &req, crate::start::REMOTE_TIMEOUT).await
 }
 
 /// One handoff, with its note, for `caller` (the session it went to, or one that may read where it came from).

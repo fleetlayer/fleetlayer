@@ -6,8 +6,7 @@
 //!   they name), of a type a page shows, inside the page's folder. Files the page doesn't refer to aren't served,
 //!   whatever their name.
 //! - `GET /s/_/pages.css` and `/s/_/icon.svg`: the rendered page's style, under the share prefix so a tunnel or proxy
-//!   that passes only `/s/*` (and `/healthz`) still styles the page (`_` is never a token). The older
-//!   `/_/assets/pages.css` and `/_/assets/icon.svg` answer too.
+//!   that passes only `/s/*` (and `/healthz`) still styles the page (`_` is never a token).
 //! - `GET /healthz`: 200 while the spaces and the shares file can be read, else 503, with no details.
 //!
 //! No sign-in, chat, apps, space or page lists, other folders or directory listings. An unknown, expired or revoked
@@ -100,7 +99,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let path = req.uri().path().to_string();
     match path.as_str() {
         "/healthz" => return healthz(&app),
-        "/s/_/pages.css" | "/s/_/icon.svg" | "/_/assets/pages.css" | "/_/assets/icon.svg" => {
+        "/s/_/pages.css" | "/s/_/icon.svg" => {
             return web::asset(axum::extract::Path(path.rsplit('/').next().unwrap_or_default().to_string())).await;
         }
         _ => {}
@@ -575,8 +574,7 @@ mod tests {
         let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
         assert!(csp.starts_with("sandbox ") && csp.contains("script-src 'none'"), "{csp}");
         assert_eq!(get(&app, &format!("{at}notes.txt")).await.status(), StatusCode::OK);
-        assert_eq!(get(&app, "/_/assets/pages.css").await.status(), StatusCode::OK);
-        assert_eq!(get(&app, "/_/assets/pages.js").await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(&app, "/_/assets/pages.css").await.status(), StatusCode::NOT_FOUND, "the private site's path");
         // The style under the share prefix, which the page links to: a tunnel passing only /s/* still styles it.
         assert_eq!(get(&app, "/s/_/pages.css").await.status(), StatusCode::OK);
         assert_eq!(get(&app, "/s/_/icon.svg").await.status(), StatusCode::OK);

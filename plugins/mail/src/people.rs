@@ -7,8 +7,8 @@
 //! - **Only people, and only as they chose.** An event needs the person's ID (`toId`) and a verified address. Its
 //!   `routes` (the person's choice for the kind, kept by the control plane) decide: `email` listed, it's sent;
 //!   `default` (they never chose), it's held for a minute and sent only if Slack didn't tell them (no `people.delivered`
-//!   with route `slack` and result `sent` for the same event on `notices`); neither, or no `routes` at all (an older
-//!   control plane, whose notices were Slack's), nothing.
+//!   with route `slack` and result `sent` for the same event on `notices`), and so is an event with no `routes`;
+//!   neither listed, nothing.
 //! - **One a minute.** At most one email per person and kind a minute: more in that minute wait for the next email and
 //!   are counted in it ("and 2 more"), never dropped.
 //! - **No address:** `mail.no_address` once per person, and `people.delivered` with result `no_address`.
@@ -165,8 +165,8 @@ impl People {
         };
         let to = body["to"].as_str().filter(|t| t.starts_with("person:")).unwrap_or("person:?").to_string();
         let fallback = match body["routes"].as_array() {
-            // A control plane before per-person routes: its notices were Slack's.
-            None => return Took::Skip("no routes: Slack's"),
+            // No routes: nothing chosen, as `default`.
+            None => true,
             Some(r) if r.iter().any(|x| x == "email") => false,
             Some(r) if r.iter().any(|x| x == "default") => true,
             Some(_) => return Took::Skip("the person chose not to hear this by email"),

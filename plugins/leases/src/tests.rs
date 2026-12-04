@@ -750,12 +750,10 @@ async fn an_approved_claim_starts_and_ends_with_events() {
     *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": [
         {"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}},
     ]});
+    let waiting = |reason: &str| AccessDecision { pending: Some("r1".into()), ..decision(false, reason) };
     *fake.decisions.lock().unwrap() = vec![
-        decision(
-            false,
-            "plugin:leases@server needs its person's approval to write ...: waiting for the person to approve request r1. Try again",
-        ),
-        decision(false, "waiting for the person to approve request r1"),
+        waiting("plugin:leases@server needs its person's approval to write ...: waiting for the person to approve"),
+        waiting("waiting for the person to approve request r1"),
         decision(true, "allowed"),
     ];
     let a = authority(dir.path(), fake.clone()).await;
@@ -904,7 +902,7 @@ fn payload_patterns_match_whole_values_and_hidden_characters_are_refused() {
 }
 
 #[test]
-fn approval_answers_are_read_from_their_fields_and_from_older_wording() {
+fn approval_answers_are_read_from_their_fields_never_their_wording() {
     use crate::runner::{Decided, decided};
     let d = |pending: Option<&str>, refused: Option<&str>, not_asked: bool, reason: &str| AccessDecision {
         allowed: false,
@@ -920,18 +918,11 @@ fn approval_answers_are_read_from_their_fields_and_from_older_wording() {
         Decided::Refused
     );
     assert_eq!(decided(&d(None, None, true, "")), Decided::NotAsked);
-    // An older control plane: words only.
     assert_eq!(
-        decided(&d(
-            None,
-            None,
-            false,
-            "x needs its person's approval to write y: waiting for the person to approve request ap_9. Try again"
-        )),
-        Decided::Pending("ap_9".into())
+        decided(&d(None, None, false, "waiting for the person to approve request ap_9. Try again")),
+        Decided::Refused,
+        "words alone say nothing"
     );
-    assert_eq!(decided(&d(None, None, false, "not asked yet: -@x's own node files the request")), Decided::NotAsked);
-    assert_eq!(decided(&d(None, None, false, "refused by the access policy")), Decided::Refused);
 }
 
 #[tokio::test]
@@ -1229,9 +1220,6 @@ fn approval_waits_and_withdrawn_twins_dont_count_and_old_state_files_load() {
     assert_eq!(e.state.waits.len(), 1);
     e.withdraw(&s, c, "another kind it asked for started first", t0() + mins(5));
     assert!(e.state.waits.is_empty());
-    // A state file from before waits were kept still loads.
-    let old: State = serde_json::from_value(json!({"epoch": "x", "nextId": 3, "leases": {}})).unwrap();
-    assert!(old.waits.is_empty());
 }
 
 fn script_wait(pid: u32, key: Option<&str>) -> Request {

@@ -133,7 +133,7 @@ turns into each session's [`capabilities`](#what-a-session-can-do-capabilities):
 harness by name.
 
 A plugin may also put `capabilities` on a session in its own list or updates, narrower than its role's, when one
-agent process can do less than the rest (a pi still running an older extension): the node then uses that for the
+agent process can do less than the rest (a pi whose dialogs its extension couldn't take over): the node then uses that for the
 session. `say: true` and `answer: true` in the role mean the plugin takes a person's words and prompt answers through
 the agent's own API, so neither needs a session manager that types:
 
@@ -304,8 +304,7 @@ Stop button, pictures with a message, Edit on a queued message) instead of assum
 | `mcp` | A session the node starts or resumes gets Fleetlayer's MCP tools ([MCP tools](mcp.md)). |
 
 An absent member, or `false`, means not supported. A node always sends `capabilities`, `{}` when nothing beyond
-reading the session works; a session without it comes from a node older than v0.4.22, and an app falls back to what it
-did before for it.
+reading the session works.
 
 The node works it out, and replaces anything a plugin put there: what the session's harness plugin declares its agent
 supports (`capabilities` in its `harness` role, below), less what its session manager can't do (nothing typed, answered
@@ -413,7 +412,7 @@ file; `hooks: false` in its config takes them out): `PreToolUse` for every tool 
 `permission_prompt`, then `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `UserPromptSubmit`, `Stop` (with its
 `background_tasks`), `SubagentStop` (a subagent's calls and prompt end with it) and `SessionEnd` to clear. Never a `PermissionRequest` hook: Claude Code switches
 `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS` off in any session where one is configured, and nothing Fleetlayer
-installs may switch off an option the person enabled (an upgrade takes out the hook older versions installed). Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
+installs may switch off an option the person enabled. Each runs the plugin's own binary by a path that doesn't depend on the session's PATH (`"$HOME"/'.local/bin/fleetlayer-claude-code' hook` under the home folder, so a settings file shared between machines works on each; the absolute path elsewhere), asynchronously: it passes the event to the plugin's socket and exits
 0 with no output, so it never holds Claude up or changes what it does.
 
 **Permission prompts** are seen two ways, in every permission mode (default, auto, plan, and bypass where a dangerous
@@ -442,9 +441,7 @@ tool call (answered, or rejected with "The user doesn't want to proceed with thi
 then. Only the prompt's own call clears it, never another subagent's call of the same tool. `UserPromptSubmit` and
 `Stop` clear the main agent's prompt, never a subagent's: a background or fork agent can still be asking after the main
 agent's turn ended. A subagent's prompt is followed in the subagent's own transcript,
-`<session>/subagents/agent-<agent_id>.jsonl`, where its call and result are written. A session started before the
-plugin stopped installing `PermissionRequest` keeps that hook until it restarts: its prompts are matched to their call
-by tool and input in the transcript, as before.
+`<session>/subagents/agent-<agent_id>.jsonl`, where its call and result are written.
 
 **Answering.** `fleetlayer session answer <session> --prompt <id> --pick N …` asks its node with
 `node/session_answer` `{to, prompt, answers, why?}` (a plugin: `_fleetlayer.dev/session/answer`, grant
@@ -548,12 +545,12 @@ or `gone` when they'd left the box already). The control plane records each of t
 again), so none is sent twice. 409 `unknown` when the node no longer knows the message (it restarted since): it may
 still be queued.
 
-**Pictures with what's said (from v0.4.15).** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
+**Pictures with what's said.** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
 is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the
 person's own device only, and `text`
 may then be empty. What a picture is comes from its first bytes, never from `mediaType`. The control plane checks all
-of this and sends nothing to a session whose `capabilities.say.pictures` is missing (a node older than v0.4.22 sends
-no capabilities at all), which would type the text and drop the pictures; the audit
+of this and sends nothing to a session whose `capabilities.say.pictures` is missing, which would type the text and drop the
+pictures; the audit
 log records each picture's type and size, never its bytes. On the link they ride in `SessionAction::Say.images`.
 The node writes each picture to the session's inbox (`~/.local/state/fleetlayer/inbox/<session id>/`, folders 0700,
 files 0600, never written through a symbolic link), never as it came: it's decoded as the type its first bytes say,
@@ -753,7 +750,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   screen but may still move `next`. A person's devices read 240 pages a minute at most (429 past that).
   `kinds=user,assistant` keeps only those kinds; `agentId` reads a subagent's transcript. `epoch` names the
   transcript (from its first line): when it differs from the one an app's saved items came with, the file was
-  replaced and the app drops them. 503 when the node is offline; 403 from a node too old to make items. The
+  replaced and the app drops them. 503 when the node is offline. The
   session is named by its tab or its ID, never by an unnamed session's address (`@…`). One limit: OpenCode's
   transcript is a copy the harness plugin writes again as a message grows, so its offsets aren't stable while a
   turn runs; an app following an OpenCode session reads its last page again instead of asking for what came since.
@@ -769,7 +766,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   finished and hasn't grown for a while (`updatedAt`) was most likely stopped. Each one's conversation is the
   session's timeline with `agentId`. Empty for a harness with no subagents (Claude Code's and Codex's plugins list them,
   through `_fleetlayer.dev/harness/subagents` `{sessionId, words?}` → `{subagents}`, `words` being the most
-  characters of a description the node wants); 409 when the session's node is too old.
+  characters of a description the node wants).
 - `GET /v1/sessions/image?to=…&at=<offset>&path=<path>[&agentId=…][&offset=N]` → `{sessionId, type, size, offset,
   next, data}`: an image an agent shows. A line of an assistant's message that is only a Markdown image with an
   absolute path (or one under `~/`), `![caption](/path/to/shot.png)`, outside a code fence, is an image to a client: it reads the file
@@ -779,8 +776,7 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
   `fleetlayer-image/<type>`). The node reads the record at `at` itself and serves only a path that a message there
   shows; only a plain file (never through a link at the end of the path, a pipe or a device), at most 20 MiB, and
   only PNG, JPEG, GIF or WebP by its first bytes (`type`), never SVG. Redaction can't read pixels: an image goes
-  out as it is. 404 when nothing there shows that path or it isn't such an image; 409 when the session's node is
-  too old; 429 past 512 MiB of images a minute for one person (a call that fails counts as 1 MiB). Only a person's
+  out as it is. 404 when nothing there shows that path or it isn't such an image; 429 past 512 MiB of images a minute for one person (a call that fails counts as 1 MiB). Only a person's
   device reads images: `image` in an agent's or a plugin's transcript read is refused. The path must be in the
   message as the agent wrote it and as redaction left it; the node logs each path it serves.
 - `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their
@@ -1321,10 +1317,8 @@ changed key, and a post-quantum key that's missing once it was pinned. Before an
 target **proves** it holds its post-quantum key: the source sends a probe (`SyncPublishSealed.probe`: a challenge and
 both names, sealed with both layers, checked by access control as the bundle is; for an offline target the bundle is owed, so the source probes again when it's back), and
 the target answers `{proof}` with a hash over the names, its key's fingerprint and the challenge, which the control
-plane passes back (`TargetResult.proof`). A target with no post-quantum key gets the X25519 layer alone only during the
-six hours after the source first ran with post-quantum keys, and that fails the source's heartbeat for an hour; a
-target that gets such a copy raises a `sync.pq` reading and refuses one after its own six hours. A target unproven six
-hours after its key was pinned fails the heartbeat too ([Post-quantum sealing](credentials.md#post-quantum-sealing)).
+plane passes back (`TargetResult.proof`). Nothing is sealed to a target without a post-quantum key. A target unproven
+six hours after its key was pinned fails the heartbeat too ([Post-quantum sealing](credentials.md#post-quantum-sealing)).
 
 ### Bundles
 
@@ -1382,8 +1376,7 @@ never does.**
   loads) is a separate check the plugin runs on its own schedule and reports as a reading (section 9).
 - What the items hold is the plugin's own business; each plugin documents its bundle's format (for example
   `docs/plugins/claude-auth-manager.md`). An item is `{name, content}`, with two optional fields for plugins that copy
-  files: `mode` (Unix permission bits) and `link` (a symbolic link's relative target). A node older than those fields
-  ignores them, so a plugin that sends a link also puts the linked file's text in `content`.
+  files: `mode` (Unix permission bits) and `link` (a symbolic link's relative target).
 
 ### Secrets a target writes: the registry, and forgetting
 

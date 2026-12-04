@@ -166,7 +166,7 @@ dashboard's Notifications or with `PUT /v1/me/notifications` ([protocol](protoco
 or `[]` for neither: each notifier delivers only when its own route is listed. `["default"]` means they never chose:
 one route, Slack where it reaches them, else email (the [Slack plugin](plugins/slack.md) tells them as usual, and the
 [mail plugin](plugins/mail.md#shares-and-mentions) waits a minute and emails only if Slack didn't). An event without
-`routes` (from an older control plane) is Slack's alone. The Slack plugin sends a direct message and publishes
+`routes` counts as `["default"]`. The Slack plugin sends a direct message and publishes
 `people.delivered` on the `notices` channel (`{to, kind, where, route, result, eventId}`, `result` one of `sent`,
 `no_slack_user`, `failed`, and `eventId` the `people` event's ID); the mail plugin publishes the same with `route:
 "email"` and `result` `sent`, `failed` or `no_address`. `people` is the control plane's own: nothing else may publish there, and only a notifier

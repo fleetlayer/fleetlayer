@@ -1549,7 +1549,7 @@ pub enum Decided {
     Refused,
 }
 
-/// Read a decision that isn't `allowed`: from its fields (control planes from v0.4.0), else from its wording.
+/// Read a decision that isn't `allowed`, from its fields.
 pub fn decided(d: &AccessDecision) -> Decided {
     if let Some(r) = &d.pending {
         return Decided::Pending(r.clone());
@@ -1558,14 +1558,6 @@ pub fn decided(d: &AccessDecision) -> Decided {
         return Decided::Refused;
     }
     if d.not_asked {
-        return Decided::NotAsked;
-    }
-    // An older control plane says it only in words.
-    if let Some(rest) = d.reason.split("waiting for the person to approve request ").nth(1) {
-        let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').collect();
-        return Decided::Pending(id);
-    }
-    if d.reason.contains("not asked yet") {
         return Decided::NotAsked;
     }
     Decided::Refused

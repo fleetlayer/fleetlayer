@@ -244,10 +244,9 @@ pub fn addr(a: &str) -> String {
     }
 }
 
-/// An approval request's title: access control's plain-words line, or one built from its terms.
+/// An approval request's title: access control's plain-words line, with its terms on hover.
 fn ask_title(a: &crate::model::Approval) -> String {
-    let line = a.line.clone().unwrap_or_else(|| fleetlayer_protocol::plain::ask_line(&a.from, &a.verb, &a.to));
-    format!(r#"<span title="{}">{}</span>"#, esc(&format!("{} {} {}", a.from, a.verb, a.to)), esc(&line))
+    format!(r#"<span title="{}">{}</span>"#, esc(&format!("{} {} {}", a.from, a.verb, a.to)), esc(&a.line))
 }
 
 fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {

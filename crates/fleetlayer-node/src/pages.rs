@@ -135,13 +135,7 @@ pub async fn share(node: &Node, p: Value, caller: String) -> Result<Value, RpcEr
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    peer.request_within(l::method::SHARE, &req, Duration::from_secs(30)).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused("the control plane is too old to share pages or sessions: update it")
-        } else {
-            e
-        }
-    })
+    peer.request_within(l::method::SHARE, &req, Duration::from_secs(30)).await
 }
 
 /// A session as the control plane takes it: `session:<id>@<node>` and `<name>@<node>` as they are, a bare name (a tab
@@ -183,13 +177,7 @@ pub async fn chat(
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
     let req = PagesChat { space: space.into(), folder: folder.into(), caller, text, justification: why };
-    peer.request_within(l::method::PAGES_CHAT, &req, Duration::from_secs(30)).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused("the control plane is too old for page chat: update it")
-        } else {
-            e
-        }
-    })
+    peer.request_within(l::method::PAGES_CHAT, &req, Duration::from_secs(30)).await
 }
 
 // ---------------------------------------------------------------- pushing, on the CLI's node
@@ -248,12 +236,6 @@ async fn open(
     let open =
         PagesOpen { space: req.pages, name: req.name, caller, new: req.new, date: req.date, justification: req.why };
     let opened: ToolOpened =
-        peer.request_within(l::method::PAGES_OPEN, &open, Duration::from_secs(30)).await.map_err(|e| {
-            if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                "the control plane is too old for pages push: update it".to_string()
-            } else {
-                e.message
-            }
-        })?;
+        peer.request_within(l::method::PAGES_OPEN, &open, Duration::from_secs(30)).await.map_err(|e| e.message)?;
     crate::tools::connect_stream(node, &opened.stream_id, "use").await.map_err(|e| e.to_string())
 }

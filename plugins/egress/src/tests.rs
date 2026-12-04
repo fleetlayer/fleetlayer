@@ -490,19 +490,16 @@ fn whys_are_one_line_and_long_enough() {
     assert!(crate::check_why("too short").is_err());
     let looked =
         |reason: &str| fleetlayer_protocol::link::AccessDecision { reason: reason.into(), ..Default::default() };
-    assert_eq!(
-        crate::engine::answer_from(&looked("not asked yet: -@x's own node files the request")),
-        Answer::NotAsked
-    );
+    let not_asked = fleetlayer_protocol::link::AccessDecision { not_asked: true, ..looked("not asked yet") };
+    assert_eq!(crate::engine::answer_from(&not_asked), Answer::NotAsked);
+    let pending = fleetlayer_protocol::link::AccessDecision { pending: Some("ap_7".into()), ..looked("waiting") };
+    assert_eq!(crate::engine::answer_from(&pending), Answer::Waiting(Some("ap_7".into())));
     assert_eq!(
         crate::engine::answer_from(&looked("waiting for the person to approve request ap_7")),
-        Answer::Waiting(Some("ap_7".into()))
+        Answer::Refused("waiting for the person to approve request ap_7".into()),
+        "the words alone say nothing"
     );
     assert!(crate::check_why("two lines\nof text, long enough").is_err());
-    assert_eq!(
-        crate::state::approval_id("waiting for the person to approve request ap_01ABC. Try"),
-        Some("ap_01ABC".into())
-    );
 }
 
 // From the review of 9e4b441: each of these failed before its fix.

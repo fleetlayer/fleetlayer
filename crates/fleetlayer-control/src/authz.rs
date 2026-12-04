@@ -670,7 +670,15 @@ pub async fn sync_check(
         Ok(()) => {
             fleetlayer_protocol::link::AccessDecision { allowed: true, reason: "allowed".into(), ..Default::default() }
         }
-        Err(e) => fleetlayer_protocol::link::AccessDecision { reason: e.message, ..Default::default() },
+        // Not allowed: the request it's waiting on, or the one the person refused, as fields beside the words.
+        Err(e) => {
+            let (pending, refused) = match dry(app, home, &req.who, "sync", &req.to).await {
+                Dry::Ask { pending: Some(id), .. } => (Some(id), None),
+                Dry::Refused { request, .. } => (None, Some(request)),
+                _ => (None, None),
+            };
+            fleetlayer_protocol::link::AccessDecision { reason: e.message, pending, refused, ..Default::default() }
+        }
     })
 }
 

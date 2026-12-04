@@ -843,9 +843,7 @@ pub async fn get_subagents(
     Query(q): Query<SubagentsQuery>,
 ) -> ApiResult {
     let who = transcript_reader(&app, &headers).await?;
-    // A node that doesn't know `subagents` reads the transcript instead: asked for one line, and never passed on.
-    let range =
-        fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
+    let range = fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), ..Default::default() };
     let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
         .await
         .map_err(crate::api::rpc_status)?;
@@ -853,10 +851,10 @@ pub async fn get_subagents(
 }
 
 /// A node's answer about a session's subagents as the device gets it: the newest first, by when each began or, for
-/// one whose start isn't known, when it last grew. 409 for a node that answered with something else.
+/// one whose start isn't known, when it last grew. 502 for a node that answered with something else.
 fn subagents_answer(to: &str, chunk: &fleetlayer_protocol::link::TranscriptChunk) -> ApiResult {
     if chunk.format != fleetlayer_protocol::link::TRANSCRIPT_SUBAGENTS {
-        return Err((StatusCode::CONFLICT, format!("{to}'s node is too old to list subagents: update it")));
+        return Err((StatusCode::BAD_GATEWAY, format!("{to}'s node sent something other than its subagents")));
     }
     let mut subagents = chunk_items(chunk)?;
     // Times as instants: two ways of writing the same moment sort as one.
@@ -956,8 +954,8 @@ fn image_refund(person: &str, bytes: u64, reserved_ms: i64) {
 /// `GET /v1/sessions/image?to=<tab>@<node>&at=<offset>&path=<path>[&agentId=…][&offset=N]`: an image an assistant's
 /// message shows on a line of its own (`![caption](path)`), a piece at a time. `{sessionId, type, size, offset, next,
 /// data}` with `data` in base64; read on while `next < size`. Checked as the person's `read`, as the timeline is.
-/// 404 when no message at `at` shows that path or it isn't an image the node will show; 409 when the session's node
-/// is too old; 429 past the person's allowance for the minute.
+/// 404 when no message at `at` shows that path or it isn't an image the node will show; 429 past the person's
+/// allowance for the minute.
 pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ImageQuery>) -> ApiResult {
     use fleetlayer_protocol::link as l;
     let who = transcript_reader(&app, &headers).await?;
@@ -991,7 +989,7 @@ pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
     answer.map(|(_, json)| json)
 }
 
-/// A node's answer about an image as the device gets it, with how many bytes it carries. 409 for a node that
+/// A node's answer about an image as the device gets it, with how many bytes it carries. 502 for a node that
 /// answered with something else; a first piece whose bytes aren't the type it claims is refused.
 fn image_answer(
     to: &str,
@@ -1001,7 +999,7 @@ fn image_answer(
     use base64::Engine;
     use fleetlayer_protocol::link as l;
     let Some(kind) = chunk.format.strip_prefix(l::TRANSCRIPT_IMAGE) else {
-        return Err((StatusCode::CONFLICT, format!("{to}'s node is too old to show images: update it")));
+        return Err((StatusCode::BAD_GATEWAY, format!("{to}'s node sent something other than an image")));
     };
     let bad = |why: &str| (StatusCode::BAD_GATEWAY, format!("{to}'s node sent {why}"));
     let bytes = base64::engine::general_purpose::STANDARD.decode(&chunk.data).map_err(internal)?;
@@ -1857,7 +1855,7 @@ mod tests {
         h.insert(crate::api::SID_HEADER, sid.parse().unwrap());
         assert_eq!(crate::api::acting_sid(&app, &h).await.unwrap(), None);
         // A fresh passkey in that session counts for the device that has it, and for no other.
-        let r = crate::people::PasskeyReport { person: &sam, sid: Some(sid), held: false, passkey: None };
+        let r = crate::people::PasskeyReport { person: &sam, sid, held: false, passkey: None };
         crate::people::passkey_used(&app.db, &r).await.unwrap();
         let fresh = |t: String| {
             let app = app.clone();
@@ -1893,9 +1891,9 @@ mod tests {
         );
         // A later piece has no first bytes to check.
         assert!(image_answer("api@laptop", 10, &chunk("fleetlayer-image/png", 10, &[1, 2, 3])).is_ok());
-        // A node from before images answers with its transcript: none of it is passed on.
-        let old = image_answer("api@laptop", 0, &chunk("claude-jsonl", 0, b"{\"type\":\"user\"}")).unwrap_err();
-        assert!(old.0 == StatusCode::CONFLICT && !old.1.contains("user"), "{}", old.1);
+        // An answer in another format: none of it is passed on.
+        let other = image_answer("api@laptop", 0, &chunk("claude-jsonl", 0, b"{\"type\":\"user\"}")).unwrap_err();
+        assert!(other.0 == StatusCode::BAD_GATEWAY && !other.1.contains("user"), "{}", other.1);
         // Not a type that's shown, bytes that aren't the type claimed, a piece from somewhere else.
         for (format, asked, offset, bytes) in [
             ("fleetlayer-image/svg", 0, 0, &b"<svg/>"[..]),
@@ -1950,10 +1948,10 @@ mod tests {
         // One with no start sorts by when it last grew; one with no time at all comes last.
         assert_eq!(ids, ["a2", "a3", "a1", "a4"]);
         assert_eq!(v["sessionId"], "s1");
-        // A node from before the listing reads the transcript instead: none of it is passed on.
+        // An answer in another format: none of it is passed on.
         let e = subagents_answer("api@laptop", &chunk("claude-jsonl", "{\"type\":\"user\"}\n")).unwrap_err();
-        assert_eq!(e.0, StatusCode::CONFLICT);
-        assert!(e.1.contains("too old") && !e.1.contains("user"), "{}", e.1);
+        assert_eq!(e.0, StatusCode::BAD_GATEWAY);
+        assert!(e.1.contains("something other") && !e.1.contains("user"), "{}", e.1);
     }
 
     #[test]

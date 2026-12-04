@@ -339,8 +339,8 @@ protects Fleetlayer is your passkey, Touch ID and Face ID: the requests that mat
 The guard protects against agents on other machines and other Unix users, which reach your browser only through the
 shared tool.
 
-It works only through the bridge. A connection that reached Chrome without it (an older node, or an opener that
-couldn't start it) is already reported as a problem in `fleetlayer status`. The guard is in the agents' path only: you
+It works only through the bridge. A connection that reached Chrome without it (an opener that couldn't start it) is
+already reported as a problem in `fleetlayer status`. The guard is in the agents' path only: you
 use those pages in the same Chrome as always.
 
 Two settings on the tool, in `node.yaml`:
@@ -409,15 +409,14 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
   Fleetlayer pings every 30 seconds, so any proxy idle timeout above that works. Traefik's default (180 seconds) is
   fine.
 - **Agents' tabs still take the tab you're in:** `--background` is missing from the tool's `args:`, or Playwright
-  MCP, its extension or Chrome is older than the versions above. A node from before the release that added the bridge
-  opens each connection's first tab in front too.
+  MCP, its extension or Chrome is older than the versions above.
 - **Clicks time out ("waiting for element to be visible, enabled and stable") or typed text goes missing:** the tab is
   hidden and the bridge isn't on the connection. `PLAYWRIGHT_MCP_EXECUTABLE_PATH` must name
   `~/.local/state/fleetlayer/open-chrome`; the bridge's log says whether the extension connected through it.
 - **`browser_focus` answers that the connection "didn't go through Fleetlayer's browser bridge":** the same cause.
 - **An agent's tab "has been closed" a few seconds after it typed into a form,** and the tab is still there in your
-  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). From the release
-  after v0.4.25 the bridge gets such a tab back once the frame goes, and the agent carries on; only one whose frame
+  browser: another extension put a frame in the tab, and Chrome detached the debugger (see above). The bridge
+  gets such a tab back once the frame goes, and the agent carries on; only one whose frame
   stays (an extension that keeps a panel in the page) is lost. For such an extension, turn it off on that site, or
   set its site access to "On click".
 - **Your password manager offers nothing in an agent's tab:** that's the default. Click in the page once (or have

@@ -226,8 +226,6 @@ impl App {
                     self.trends.lock().await.insert(key, (std::time::Instant::now(), t.clone()));
                     mine.usage_trend = Some(t);
                 }
-                // A control plane older than the trend: nothing to show yet, nothing wrong.
-                Err(crate::control::Failed::Missing(_)) => {}
                 Err(e) => {
                     mine.errors.insert("usage trend", e.to_string());
                 }
@@ -687,13 +685,6 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     if !filters.is_empty() {
         here = format!("{path}?{}", filters.join("&"));
         refresh = format!("{path}?fragment=1&{}", filters.join("&"));
-    }
-    // Spend moved from Capacity to Usage: an old link with a tag lands on the same list.
-    if which == Page::Capacity
-        && let Some(t) = &q.tag
-    {
-        let t: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
-        return Redirect::to(&format!("/usage?tag={t}")).into_response();
     }
     if let Some(t) = q.tag.as_deref().filter(|_| which == Page::Usage) {
         let t: String = form_urlencoded::byte_serialize(t.as_bytes()).collect();
@@ -1518,13 +1509,12 @@ async fn confirm(
     }
     // Anything but a window: the request as access control words it, with the agent's own text.
     if !a.to.starts_with("window:") {
-        let line = a.line.clone().unwrap_or_else(|| format!("{} {} {}", a.from, a.verb, a.to));
         return simple(
             StatusCode::OK,
             "Approve this request?",
             &format!(
                 r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/access"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/access">Not now</a>"#,
-                esc(&line),
+                esc(&a.line),
                 a.detail.as_deref().map(|d| format!(r#"<p class="why">{}</p>"#, esc(d))).unwrap_or_default(),
                 esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
                 esc(&v.csrf),
@@ -2164,11 +2154,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_old_capacity_spend_link_lands_on_usage() {
+    async fn spend_is_on_usage_not_capacity() {
         let app = demo();
-        let (status, h, _) = get(&app, "/capacity?tag=ci", None).await;
-        assert_eq!(status, StatusCode::SEE_OTHER);
-        assert_eq!(h["location"], "/usage?tag=ci");
         let (_, _, body) = get(&app, "/usage?tag=ci", None).await;
         assert!(
             body.contains("Hetzner build server") && body.contains(r#"data-refresh="/usage?fragment=1&amp;tag=ci""#),
@@ -2363,12 +2350,15 @@ mod tests {
                     // Kim isn't an admin: the control plane answers with her own request, read-only.
                     if person(&h).as_deref() == Some("p_kim") {
                         return axum::Json(serde_json::json!({"approvals": [
-                            {"id": "ap_kim", "from": "k@kims-laptop", "verb": "use_tool", "to": "tool:kim@n", "status": "pending",
-                             "createdAt": 1, "mayDecide": false}]}));
+                            {"id": "ap_kim", "line": "k@kims-laptop asks to use tool:kim@n", "from": "k@kims-laptop",
+                             "verb": "use_tool", "to": "tool:kim@n", "status": "pending", "createdAt": 1,
+                             "mayDecide": false}]}));
                     }
                     axum::Json(serde_json::json!({"approvals": [
-                        {"id": "ap_tool", "from": "a@n", "verb": "use_tool", "to": "tool:b@n", "status": "pending", "createdAt": 1},
-                        {"id": "ap_win", "from": "a@n", "verb": "activate", "to": "window:ops", "status": "pending", "createdAt": 1}]}))
+                        {"id": "ap_tool", "line": "a@n asks to use tool:b@n", "from": "a@n", "verb": "use_tool",
+                         "to": "tool:b@n", "status": "pending", "createdAt": 1, "mayDecide": true},
+                        {"id": "ap_win", "line": "a@n asks to open the ops window", "from": "a@n", "verb": "activate",
+                         "to": "window:ops", "status": "pending", "createdAt": 1, "mayDecide": true}]}))
                 }),
             )
             .route(

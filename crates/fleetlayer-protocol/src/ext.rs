@@ -101,7 +101,6 @@ pub mod method {
     /// Node → the plane signer plugin: `{}` → `{peers: [{peer, state, transcript}]}`, the signer's own list of joined
     /// planes (`pending` or `confirmed`).
     pub const PLANE_PEERS: &str = "_fleetlayer.dev/plane/peers";
-    pub const EVENT_HEARTBEAT: &str = "_fleetlayer.dev/event/heartbeat";
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";
     pub const SYNC_PUBLISH: &str = "_fleetlayer.dev/sync/publish";
@@ -365,8 +364,8 @@ pub struct HarnessRole {
 
 /// `meta.capabilities`: what Fleetlayer can do with a session now, its agent, its session manager and its node taken
 /// together, so an app offers only what would be carried out. Never what a given caller may do: the access policy
-/// still decides that per caller. A node always sets it (`{}` when nothing beyond reading the session works); a
-/// session without it comes from a node older than this field. An absent member, or `false`, means not supported.
+/// still decides that per caller. A node always sets it (`{}` when nothing beyond reading the session works). An
+/// absent member, or `false`, means not supported.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionCapabilities {
@@ -1439,7 +1438,7 @@ pub struct SyncItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
     /// A symbolic link's target (relative, inside the bundle's folder), for a plugin that carries links; `content` is
-    /// then empty. A node older than this field ignores it.
+    /// then empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
 }

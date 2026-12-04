@@ -131,8 +131,9 @@ pub struct Workload {
     enrolments: Mutex<Windows>,
     /// When the last sealing-key bindings came, overall and per source address.
     bindings_posted: Mutex<Windows>,
-    /// Approver devices' public keys, pinned when their person confirmed the fingerprints here (`/stepup/match`), by
-    /// the key's ID: what an approval's device signature is checked with, never the control plane's copy.
+    /// Approver devices' public keys, pinned when their person confirmed the fingerprints with their passkey here
+    /// (`/stepup`), by the key's ID: what an approval's device signature is checked with, never the control plane's
+    /// copy.
     approvers: Mutex<BTreeMap<String, ApproverPin>>,
     approvers_file: PathBuf,
     /// Approvals a person confirmed with their passkey here (`/stepup`), with the SHA-256 of the detail they saw.
@@ -562,7 +563,7 @@ pub(crate) async fn current_pin(app: &App, w: &Workload, key: &str) -> Result<Op
     }
 }
 
-/// `GET /workload/approver_keys/<key>`: an approver key its person confirmed here (`/stepup/match`) that still counts
+/// `GET /workload/approver_keys/<key>`: an approver key its person confirmed here (`/stepup`) that still counts
 /// ([`current_pin`]): `{key, tenant, person, signKey}`, or 404 (never pinned, removed, or its person gone). A node
 /// checks a change to its person's own instruction file against this, never against the control plane's copy
 /// (sc-8682). Public keys only; the IDs are random.
@@ -816,7 +817,7 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     let enrolment = match app.control.workload_check(&m.tenant, &e.node, None).await {
         Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) if !enrolment.is_empty() => enrolment,
         Ok(crate::control::WorkloadCheck::Allowed { .. }) => {
-            return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node: it may be older");
+            return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node");
         }
         Ok(crate::control::WorkloadCheck::NotEnrolled(why) | crate::control::WorkloadCheck::Refused(why)) => {
             return bad(StatusCode::FORBIDDEN, why);
@@ -898,7 +899,7 @@ pub async fn token(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
             slug
         }
         Ok(crate::control::WorkloadCheck::Allowed { enrolment, .. }) if enrolment.is_empty() => {
-            return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node: it may be older");
+            return bad(StatusCode::FORBIDDEN, "the control plane named no enrolment for the node");
         }
         Ok(crate::control::WorkloadCheck::Allowed { .. }) => {
             w.unpin(&req.kid, Some(&pin.enrolment), "the node was enrolled again").await;
@@ -1135,9 +1136,8 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
             let pinned = current_pin(app, w, key).await?;
             pinned.filter(|p| p.tenant == pin.tenant).filter(|p| {
                 let hold = view["holdMs"].as_i64().unwrap_or(0);
-                // v2 binds the key's own fleet and this service's issuer (sc-8761); v1 until the apps that sign it
-                // are gone.
-                let v2 = wl::decision_bytes_v2(
+                // v2 binds the key's own fleet and this service's issuer (sc-8761).
+                let msg = wl::decision_bytes_v2(
                     &p.tenant,
                     Some(&app.settings.issuer),
                     &a.id,
@@ -1149,10 +1149,9 @@ async fn check_approval(app: &App, w: &Workload, pin: &Pinned, a: &wl::Approved)
                     hold,
                     created,
                 );
-                let v1 = wl::decision_bytes(&a.id, true, &from, "read", &target, Some(&detail), hold, created);
                 let b64 = |x: &str| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, x).ok();
-                match (b64(&p.sign_key), b64(sig)) {
-                    (Some(k), Some(sg)) => [v2, v1].into_iter().flatten().any(|m| p256_verify(&k, &m, &sg)),
+                match (b64(&p.sign_key), b64(sig), msg) {
+                    (Some(k), Some(sg), Some(m)) => p256_verify(&k, &m, &sg),
                     _ => false,
                 }
             })

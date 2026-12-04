@@ -27,9 +27,7 @@ pub struct Share {
     /// Who shared it: `person:<handle>`, or the person's ID.
     pub by: String,
     /// The sharer's ID (the sign-in's `sub`) and tenant: whose `share` on the page keeps the link alive.
-    #[serde(default)]
     pub sub: String,
-    #[serde(default)]
     pub tenant: String,
     /// When, in seconds since 1970.
     pub at: i64,
@@ -174,23 +172,12 @@ impl Shares {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => anyhow::bail!("reading {}: {e}", path.display()),
         };
-        // Links from before shares named their sharer's ID: never re-checked, and made with an older hash, so they open
-        // nothing. Drop them rather than show the page as shared.
-        let (list, old): (Vec<Share>, Vec<Share>) = list.into_iter().partition(|s| !s.sub.is_empty());
-        let shares = Shares {
+        Ok(Shares {
             path,
             log: state.join("shares.log"),
             base_url: base_url.trim_end_matches('/').to_string(),
             list: Mutex::new(list),
-        };
-        if !old.is_empty() {
-            let kept = shares.list.lock().unwrap().clone();
-            shares.save(&kept)?;
-            for o in &old {
-                shares.record("unshare", o, "a link from before sharers were recorded");
-            }
-        }
-        Ok(shares)
+        })
     }
 
     /// Stops the links that `keep` says no (their folder is gone, their sharer lost the right), recorded `by` that.
@@ -340,19 +327,6 @@ mod tests {
         std::os::unix::fs::symlink(other.path().join("x.json"), d.path().join("shares.json")).unwrap();
         std::fs::write(other.path().join("x.json"), r#"{"shares":[]}"#).unwrap();
         assert!(Shares::open(d.path(), "https://share.example.com").is_err());
-    }
-
-    #[test]
-    fn links_without_a_sharer_s_id_are_dropped_when_the_store_opens() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::write(
-            d.path().join("shares.json"),
-            r#"{"shares":[{"id":"a","hash":"h","space":"personal","folder":"p","by":"person:alice","at":1}]}"#,
-        )
-        .unwrap();
-        let s = Shares::open(d.path(), "https://share.example.com").unwrap();
-        assert!(s.for_page("personal", "p").is_none());
-        assert!(!std::fs::read_to_string(d.path().join("shares.json")).unwrap().contains(r#""id": "a""#));
     }
 
     #[cfg(unix)]

@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn only_a_session_they_may_share_has_a_pane() {
         assert!(Sharing::from_answers(&json!({"shares": [], "may_share": false}), None).is_none());
-        assert!(Sharing::from_answers(&json!({"shares": []}), None).is_none(), "an older answer");
+        assert!(Sharing::from_answers(&json!({"shares": []}), None).is_none(), "an answer without may_share");
         let s = Sharing::from_answers(
             &json!({"shares": [{"id": "sh1"}], "may_share": true}),
             Some(&json!({"people": [{"handle": "sam", "name": "Sam Rivera"}], "teams": ["qa"]})),

@@ -499,16 +499,19 @@ pub fn inspect(here: &Here, kind: &Kind, announced: &[Value]) -> anyhow::Result<
             let key = here.layout.config.join("node-key");
             anyhow::ensure!(key.exists(), "this node has no key yet ({}); start it once first", key.display());
             i.state.push(key);
-            // Its post-quantum key moves with it too (nodes from before it have none until they next start).
+            // Its post-quantum key moves with it too: a node makes one when it starts.
             let pq = here.layout.config.join("node-pq-key");
-            if pq.exists() {
-                i.state.push(pq);
-            }
+            anyhow::ensure!(
+                pq.exists(),
+                "this node has no post-quantum key yet ({}); start it once first",
+                pq.display()
+            );
+            i.state.push(pq);
             if let Some(t) = v["control"]["token_file"].as_str().map(|s| here.expand(s)).filter(|p| p.exists()) {
                 i.state.push(t);
             }
             let st = here.home.join(".local/state/fleetlayer");
-            for f in ["known-keys.json", "applied.json", "pq-since", "tools"] {
+            for f in ["known-keys.json", "applied.json", "tools"] {
                 if st.join(f).exists() {
                     i.state.push(st.join(f));
                 }

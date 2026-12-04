@@ -437,9 +437,6 @@ async fn read_own(app: &App, tenant: &str, at: &str) -> Result<l::OwnFile, RpcEr
     match r {
         Ok(f) if f.name == name => Ok(f),
         Ok(_) => Err(refused(format!("{node} answered for another file than {name}"))),
-        Err(e) if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND => {
-            Err(refused(format!("{node} is too old to change a person's own file: update it")))
-        }
         Err(e) => Err(refused(e.message)),
     }
 }
@@ -964,8 +961,8 @@ mod tests {
         let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap();
         let public = key.public_key().as_ref().to_vec();
-        let real = crate::approvers::decision_bytes(&stored, true).unwrap();
-        let other = crate::approvers::decision_bytes(&shown_elsewhere, true).unwrap();
+        let real = crate::approvers::decision_bytes_v2("default", None, &stored, true).unwrap();
+        let other = crate::approvers::decision_bytes_v2("default", None, &shown_elsewhere, true).unwrap();
         assert_ne!(real, other);
         let sig = key.sign(&rng, &other).unwrap();
         assert!(!crate::approvers::verify(&public, &real, sig.as_ref()), "signed for other text");

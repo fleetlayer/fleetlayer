@@ -16,10 +16,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **From v0.4.24 or earlier, with the pi or Codex plugin:** add `grants: [reading.publish]` to their entries in
   node.yaml, so their accounts' usage reaches the usage views. Without it nothing breaks; the node drops the readings
   and the plugin's status says why.
-- **From v0.3.12 or earlier to anything newer:** each release used to live in a folder of its own. The first newer node
-  to start moves itself to one fixed path (`~/.local/lib/fleetlayer/`) and restarts once. On a Mac, that move is a new
-  path, so macOS asks once more for the permissions you gave the node (Files and Folders, Local Network); after that,
-  upgrades keep them. Before this, macOS asked again after every upgrade.
+- **From v0.3.12 or earlier:** each release used to live in a folder of its own, and nothing moves such an install any
+  more. Install afresh with the installer, which puts every binary at one fixed path (`~/.local/lib/fleetlayer/`).
+- **Every node, the control plane and the sign-in service upgrade together to the release after v0.4.27**, which
+  removes the code that kept older versions working (below). A node still on an older version gets no secrets until
+  it's upgraded, and a machine that had the Claude Code plugin before 1 December 2026 should have no Fleetlayer
+  `PermissionRequest` hook left in `~/.claude/settings.json` (it switches off Claude Code's
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`).
 - **From v0.3.8 or earlier:** sync approvals held for 30 days whether used or not, and a refused version waited for
   the folder to change. Upgrade the source, the targets and the control plane together. Targets older than v0.3.9 write
   synced files without their executable bit, so scripts in a synced skill won't run there until the target is upgraded.
@@ -39,6 +42,31 @@ Most releases need only the installer or a node's own update. These need more, o
   takes the node's keys off, snapshots and deletes the server; resuming brings the same node back. Lifetimes with an
   hour's warning, a monthly spending limit (refuse or pause), spend readings, events on `machines`, a reconcile every
   five minutes, and a `local` provider for trying it out. Docs: plugins/machines.
+- **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
+  files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you
+  might notice:
+  - Secrets go only to nodes with a post-quantum key, always sealed with both layers: the six-hour grace after an
+    upgrade, X25519-only copies and the `pq-since` file are gone, and a node refuses a copy without the post-quantum
+    layer.
+  - Approval decisions are signed v2 only (bound to the fleet); the control plane and the sign-in service no longer
+    accept v1 signatures. The approver keys' cool-off check, which could no longer apply, is gone too.
+  - A node that doesn't know a method now returns its own error: the "too old, update it" translations in the node,
+    the control plane, the CLI and the plugins are gone, as is `fleetlayer me`'s "too old to say (vX)". The phone's
+    image and subagent routes answer 502 for a node that sends another format.
+  - `fleetlayer-control` no longer uses `./fleetlayer-control.db` when it finds one: give `--db`, or it uses
+    `~/.local/state/fleetlayer/control/control.db`.
+  - The installer and the node no longer move an install from the folder-per-release layout of v0.3.12 and earlier.
+  - The sign-in service: a key folder without `keys/state.json` is an error; the step-up's separate "Do these match"
+    page is gone (the step-up page shows the fingerprints itself); a passkey report must name its sign-in session.
+  - The dashboard no longer treats a missing approval permission as allowed, and shows the control plane's errors
+    where it used to show empty lists; `/capacity?tag=` no longer redirects to Usage.
+  - Pages refuses a share record without its sharer's ID instead of dropping it, and no longer serves
+    `/_/assets/pages.css` or `/_/assets/icon.svg`.
+  - File sync no longer reads `.fleetlayer-files.json`, and a synced link no longer carries a copy of its file.
+  - The mail and Slack plugins treat a mention without `routes` as the default route; the leases, cookies and egress
+    plugins read access decisions from their fields, never their wording.
+  - The Claude Code plugin no longer takes out the `PermissionRequest` hook versions before 1 December 2026 installed.
+  - Hello and `link/moved` messages must carry the node's keys and the move's proof.
 
 - **A group you set in herdr stays put** (sc-9141 fix): the herdr plugin only changes a pane's group when it set that
   group itself or the pane has none, reading the pane's group fresh before each change, so a group set by hand

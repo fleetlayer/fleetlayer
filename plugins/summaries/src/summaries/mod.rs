@@ -21,9 +21,6 @@
 //! - `schedule`: the idle trigger, the gap, one pending summary per session, the concurrency limit;
 //! - `catchup`, `import`, `state`.
 
-// The import and some helpers are used only by tests until the plugin offers them.
-#![allow(dead_code)]
-
 pub mod accounts;
 pub mod call;
 pub mod catchup;

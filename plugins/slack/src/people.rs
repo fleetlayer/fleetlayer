@@ -6,8 +6,8 @@
 //! (`users.lookupByEmail`, scope `users:read.email`). How each delivery went is logged and published as
 //! `people.delivered` on the `notices` channel (`sent`, `no_slack_user` or `failed`, with the event's `eventId`), so
 //! a notice nobody received shows, and the mail plugin emails someone Slack couldn't reach. Each event's `routes` (the
-//! person's choice) says whether Slack tells them at all: `slack` or `default` listed, or no `routes` (an older
-//! control plane).
+//! person's choice) says whether Slack tells them at all: `slack` or `default` listed, or no `routes` (nothing
+//! chosen, as `default`).
 
 use std::time::Duration;
 
@@ -122,8 +122,8 @@ fn escape(s: &str) -> String {
 }
 
 /// Whether the person wants this notice by Slack: their `routes` for its kind name `slack`, or `default` (they never
-/// chose: Slack tells them, and email only stands in when Slack can't). An event without `routes` (from a control plane
-/// before per-person settings) is Slack's, as it always was.
+/// chose: Slack tells them, and email only stands in when Slack can't). An event without `routes` is taken as
+/// `default`.
 pub fn wanted(body: &Value) -> bool {
     match body["routes"].as_array() {
         None => true,
@@ -244,10 +244,10 @@ mod tests {
         );
     }
 
-    /// Slack tells the person when their routes name it or they never chose; an event from before routes is Slack's.
+    /// Slack tells the person when their routes name it or they never chose; an event without routes is the default.
     #[test]
     fn slack_follows_the_persons_routes() {
-        assert!(wanted(&json!({"to": "person:sam"})), "no routes: Slack, as before");
+        assert!(wanted(&json!({"to": "person:sam"})), "no routes: the default");
         assert!(wanted(&json!({"routes": ["default"]})));
         assert!(wanted(&json!({"routes": ["slack", "email"]})));
         assert!(!wanted(&json!({"routes": ["email"]})));

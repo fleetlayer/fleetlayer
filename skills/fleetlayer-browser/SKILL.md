@@ -108,7 +108,7 @@ or passkey)", and an earlier ordinary approval doesn't count.
   person once rather than retrying in a loop; the next call works normally once the machine is back. For pages that
   are slow on purpose, add `--call-timeout 300` after the target in the MCP server's command.
 - **"browser@laptop can't be reached now" or "went away during this call":** the other machine is asleep or its node
-  is restarting. The tool stays loaded in your session (from v0.4.0): try again later and the next call reconnects by
+  is restarting. The tool stays loaded in your session: try again later and the next call reconnects by
   itself. Don't restart your session for it. A session started while the machine slept still has the tools, as long as
   this machine reached it once before.
 - **No browser tools at all:** your session started before the browser was added to this machine's MCP settings

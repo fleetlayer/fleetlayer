@@ -2413,7 +2413,7 @@ mod tests {
 
     /// `person` used their passkey in the sign-in session `sid`.
     async fn used(app: &App, person: &str, sid: &str, held: bool) {
-        let r = people::PasskeyReport { person, sid: Some(sid), held, passkey: None };
+        let r = people::PasskeyReport { person, sid, held, passkey: None };
         people::passkey_used(&app.db, &r).await.unwrap();
     }
 

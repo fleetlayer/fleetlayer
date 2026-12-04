@@ -223,12 +223,11 @@ enrolment's answer (`POST /v1/approver_keys`) carries `fleet: {id, name, issuer}
 and `GET /v1/approvals/<id>` carries the same `fleet`, which the app only compares with its copy. A mismatch, or no
 `fleet` at all, is refused before anything is signed. A key enrolled before v2 saves its fleet once from `GET
 /v1/approver_keys` (also `fleet`), the next time its app reaches the control plane. The control plane and the
-sign-in service still accept v1 (the same lines without `tenant` and `issuer`, headed `v1`) until the apps that
-signed it are gone.
+sign-in service accept only v2.
 
 A decision takes no `for`: it holds for what the request asked. `404` means someone answered first. `403` means the
 signature doesn't match the request as it stands, or the key isn't active. The control plane's tests hold a worked
-example of both versions (`approvers.rs`, `canonical_bytes_match_the_shared_test_vector`), and the apps' tests check
+example (`approvers.rs`, `canonical_bytes_match_the_shared_test_vector`), and the apps' tests check
 the same vector (`ApprovalTests`, `VectorTests`).
 
 Enrolling (`POST /v1/approver_keys` with the device's own token) files an `enroll` request on
@@ -236,7 +235,6 @@ Enrolling (`POST /v1/approver_keys` with the device's own token) files an `enrol
 - the person's passkey on that request at the sign-in service's `/stepup?tenant=<fleet ID>&approval=<id>` page, which
   shows the key's name and fingerprints: its button is "They match: confirm with passkey", so the passkey is also the
   person's word that they match. "They don't match" there refuses it without a passkey.
-- (A page opened from an older link, without the fingerprints, is followed by "These match" on `/stepup/match`.)
 
 `POST /v1/approvals/<id>` refuses to approve an enrolment, whatever the token, the admin token included. It may still
 refuse one. Until it's approved the key decides nothing, and a pending key lapses after 15 minutes. When the person already

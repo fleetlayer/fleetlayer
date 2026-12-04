@@ -401,13 +401,7 @@ async fn serve_start(
         t.spec.prompt = Some(mark_untrusted(app, tenant, &caller, text).await);
     }
     let serve = l::SessionServe { spec: t.spec, caller };
-    server.request_within(l::method::SESSION_SERVE, &serve, START_TIMEOUT).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused(format!("node {} is too old to start sessions: update it", t.node))
-        } else {
-            e
-        }
-    })
+    server.request_within(l::method::SESSION_SERVE, &serve, START_TIMEOUT).await
 }
 
 /// Close, answer or type a command into a session on another node for a caller on `from_node`, after `close`,
@@ -635,16 +629,12 @@ pub async fn speaker_of(app: &App, tenant: &str, node: &str, text: &str) -> Opti
 }
 
 /// Why the session `name` (its ID, else a running session's tab) among a node's `sessions` can't take pictures with
-/// a say, if it can't: its node says so in `meta.capabilities`, and a node that sends no capabilities is older than
-/// pictures. None when no such session is reported.
+/// a say, if it can't: its node says so in `meta.capabilities`. None when no such session is reported.
 fn no_pictures(sessions: &[serde_json::Value], name: &str) -> Option<String> {
     let by_id = sessions.iter().find(|s| s["sessionId"].as_str() == Some(name));
     let s =
         by_id.or_else(|| sessions.iter().find(|s| s["ended"].is_null() && s["meta"]["tab"].as_str() == Some(name)))?;
     let caps = &s["meta"]["capabilities"];
-    if caps.is_null() {
-        return Some("is on a node too old to take pictures (update it)".into());
-    }
     if caps["say"]["pictures"].is_object() {
         return None;
     }
@@ -942,22 +932,11 @@ async fn serve_act(
     node: &str,
     action: l::SessionAction,
 ) -> Result<l::SessionActed, RpcError> {
-    let verb = match &action {
-        l::SessionAction::Interrupt => "interrupt",
-        l::SessionAction::SendNow => "send now in",
-        _ => action.verb(),
-    };
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
     let serve = l::SessionActServe { session: session.into(), action, caller: caller.into() };
 
-    server.request_within(l::method::SESSION_ACT_SERVE, &serve, Duration::from_secs(35)).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused(format!("node {node} is too old to {verb} sessions: update it"))
-        } else {
-            e
-        }
-    })
+    server.request_within(l::method::SESSION_ACT_SERVE, &serve, Duration::from_secs(35)).await
 }
 
 /// Part of a session's transcript on another node, for a caller on `from_node`, after `read` on `<session>@<node>`.
@@ -982,13 +961,7 @@ pub async fn read_transcript(
         .await
         .ok_or_else(|| RpcError::not_here(format!("node {} is offline", r.node)))?;
     let serve = l::TranscriptServe { session: shared.unwrap_or(r.session), range: r.range, caller };
-    server.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40)).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused(format!("node {} is too old to read transcripts: update it", r.node))
-        } else {
-            e
-        }
-    })
+    server.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40)).await
 }
 
 /// Part of a session's transcript for a person on their own device (`GET /v1/sessions/timeline` and `/record`):
@@ -1023,9 +996,6 @@ pub async fn read_transcript_as_person(
         .request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40))
         .await
         .map_err(|e| match e.code {
-            code::METHOD_NOT_FOUND => {
-                RpcError::refused(format!("node {node} is too old to read transcripts: update it"))
-            }
             // The node's own words name other sessions (a wrong name gets the tabs that contain it).
             code::NO_SUCH => RpcError::new(code::NO_SUCH, format!("no session {target}")),
             _ => e,
@@ -1037,9 +1007,9 @@ pub async fn read_transcript_as_person(
     if !crate::authz::may_names(app, tenant, person, "read", &names, false).await {
         return Err(RpcError::refused(format!("{person} may not read {target}")));
     }
-    // A node from before timelines ignores the request for one and sends the transcript's own lines.
+    // Never the transcript's own lines where a timeline was asked for.
     if timeline && chunk.format != l::TRANSCRIPT_TIMELINE {
-        return Err(RpcError::refused(format!("node {node} is too old to show a session's timeline: update it")));
+        return Err(RpcError::internal(format!("node {node} sent its transcript in another format than a timeline")));
     }
     Ok(chunk)
 }
@@ -1079,16 +1049,8 @@ pub async fn search_node_as(
     let limit = query.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
     let query = l::TranscriptQuery { limit: Some(l::TRANSCRIPT_SEARCH_MAX), ..query };
     let serve = l::TranscriptSearchServe { query, caller: who.to_string() };
-    let mut found: l::TranscriptHits = server
-        .request_within(l::method::TRANSCRIPT_SEARCH_SERVE, &serve, Duration::from_secs(40))
-        .await
-        .map_err(|e| {
-            if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                RpcError::refused(format!("node {node} is too old to search its transcripts: update it"))
-            } else {
-                e
-            }
-        })?;
+    let mut found: l::TranscriptHits =
+        server.request_within(l::method::TRANSCRIPT_SEARCH_SERVE, &serve, Duration::from_secs(40)).await?;
     let mut decided: std::collections::HashMap<(String, Option<String>), bool> = Default::default();
     let mut kept = vec![];
     for h in std::mem::take(&mut found.hits) {
@@ -1119,7 +1081,6 @@ pub async fn search_node_as(
         kept.iter().map(|h| (h.session_id.as_str(), h.agent_id.as_deref())).collect();
     found.searched = transcripts.len() as u64;
     found.hits = kept;
-    found.hidden = 0;
     found.node = node.to_string();
     Ok(found)
 }
@@ -2873,16 +2834,7 @@ mod tests {
             let before = home.served.lock().await.len();
             // A session the node hasn't reported is left to the node, which checks the same.
             let review = |caps: Value| json!({"sessionId": "id-r", "ended": null, "meta": {"tab": "review", "harness": "codex", "capabilities": caps}});
-            // A node that sends no capabilities is older than pictures.
-            crate::db::replace_sessions(&app.db, "default", "home", &[review(Value::Null)]).await.unwrap();
-            let e = say_as_person(&app, "default", "person:nathan", "review@home", "look", None, vec![png(100)])
-                .await
-                .unwrap_err();
-            assert!(e.message.contains("too old to take pictures"), "{}", e.message);
-            assert_eq!(home.served.lock().await.len(), before, "nothing reaches a node that would drop the pictures");
-            // A harness that doesn't take them, however new its node.
-            let set = sqlx::query("UPDATE nodes SET version = '9.9.9' WHERE tenant = 'default' AND name = 'home'");
-            assert_eq!(set.execute(&app.db).await.unwrap().rows_affected(), 1);
+            // A harness that doesn't take them.
             crate::db::replace_sessions(
                 &app.db,
                 "default",
@@ -3136,7 +3088,7 @@ mod tests {
             let found = search_transcripts(&app, "default", "laptop", search(1)).await.unwrap();
             let tabs: Vec<_> = found.hits.iter().map(|h| h.tab.as_deref()).collect();
             // How many transcripts the node looked through isn't passed on: only what's kept is counted.
-            assert_eq!((tabs, found.hidden, found.searched, found.partial), (vec![Some("review")], 0, 1, false));
+            assert_eq!((tabs, found.searched, found.partial), (vec![Some("review")], 1, false));
             assert_eq!(home.served.lock().await[0]["caller"], "planning@laptop");
             assert_eq!(home.served.lock().await[0]["text"], "sc-1");
             assert_eq!(home.served.lock().await[0]["limit"], 500, "the node is asked for its most, then filtered");

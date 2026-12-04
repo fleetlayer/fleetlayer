@@ -48,15 +48,6 @@ if [ -e "$lib/skills" ]; then mv "$lib/skills" "$lib/.skills.old"; fi
 if [ -d "$lib/.skills.new" ]; then mv "$lib/.skills.new" "$lib/skills"; fi
 rm -rf "$lib/.skills.old"
 printf '%s\n' "$version" > "$lib/.VERSION.new" && mv -f "$lib/.VERSION.new" "$lib/VERSION"
-# Release folders from the layout before v0.3.13 (one folder per release) move under versions/.
-for old in "$lib"/*/; do
-  old=${old%/}
-  case "$(basename "$old")" in versions | skills) continue ;; esac
-  if [ ! -L "$old" ] && [ -f "$old/fleetlayer-node" ]; then
-    rm -rf "$lib/versions/$(basename "$old")"
-    mv "$old" "$lib/versions/"
-  fi
-done
 # Keep this release and the newest other one. (Release tags are plain names, so listing them with ls is safe.)
 # shellcheck disable=SC2010
 ls -1t "$lib/versions" | grep -vx "$version" | tail -n +2 | while IFS= read -r v; do rm -rf "${lib:?}/versions/$v"; done

@@ -100,9 +100,7 @@ impl mirror::Reader for NodeReader {
             "why": "copying the transcript for a herdr client's conversation view (herdr-fleet)"});
         let v: Value =
             self.0.request_within(ext::method::TRANSCRIPT_READ, &p, Duration::from_secs(60)).await.map_err(|e| {
-                if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                    mirror::ReadError::NotGranted("this node is too old to read transcripts".into())
-                } else if e.message.contains("isn't granted") {
+                if e.message.contains("isn't granted") {
                     mirror::ReadError::NotGranted(e.message)
                 } else if refused_by_policy(&e.message) {
                     mirror::ReadError::Refused(e.message)

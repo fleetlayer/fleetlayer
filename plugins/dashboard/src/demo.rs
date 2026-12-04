@@ -418,12 +418,15 @@ impl Demo {
 
         let approvals = json!({"approvals": [
             {"id": "ap_7d21", "from": "billing-bugfix@workers", "verb": "use_tool", "to": "browser@laptop", "status": "pending",
+             "line": fleetlayer_protocol::plain::ask_line("billing-bugfix@workers", "use_tool", "browser@laptop"),
              "createdAt": now - 5 * min, "expiresAt": now + 55 * min,
-             "detail": "Open the staging admin page to check the fixed invoice totals", "once": false},
+             "detail": "Open the staging admin page to check the fixed invoice totals", "once": false,
+             "mayDecide": true},
         ]});
         let windows = json!({"roles": [
-            {"role": "ops-admin", "state": "open", "endsAt": now + 38 * min, "id": "w_19", "longestMs": 2 * hour},
-            {"role": "db-admin", "state": "off", "longestMs": hour},
+            {"role": "ops-admin", "state": "open", "endsAt": now + 38 * min, "id": "w_19", "longestMs": 2 * hour,
+             "mayClose": true},
+            {"role": "db-admin", "state": "off", "longestMs": hour, "mayClose": true},
         ], "windows": [
             {"id": "w_19", "role": "ops-admin", "requestedBy": "deploy@edge", "openedAt": now - 22 * min, "endsAt": now + 38 * min},
             {"id": "w_18", "role": "db-admin", "requestedBy": "billing-bugfix@workers", "openedAt": now - day - 3 * hour,

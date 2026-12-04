@@ -1084,13 +1084,7 @@ pub async fn search(
                 .await
                 .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
             let req = l::TranscriptSearch { node: n.into(), query, caller };
-            peer.request_within(l::method::TRANSCRIPT_SEARCH, &req, Duration::from_secs(45)).await.map_err(|e| {
-                if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-                    RpcError::refused("the control plane is too old to search transcripts on other nodes: update it")
-                } else {
-                    e
-                }
-            })
+            peer.request_within(l::method::TRANSCRIPT_SEARCH, &req, Duration::from_secs(45)).await
         }
     }
 }
@@ -1104,13 +1098,7 @@ pub async fn search_all(node: &Node, query: l::TranscriptQuery, caller: String) 
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
     let req = l::TranscriptSearchAll { query, caller };
-    peer.request_within(l::method::TRANSCRIPT_SEARCH_ALL, &req, Duration::from_secs(50)).await.map_err(|e| {
-        if e.code == fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND {
-            RpcError::refused("the control plane is too old to search every node at once: update it, or use --on")
-        } else {
-            e
-        }
-    })
+    peer.request_within(l::method::TRANSCRIPT_SEARCH_ALL, &req, Duration::from_secs(50)).await
 }
 
 /// Look through `files`, newest first, for `text` whatever its case: at most one hit a line, `per` in one file and

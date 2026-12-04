@@ -61,15 +61,15 @@ const MOVED_TRY_FOR: Duration = Duration::from_secs(3600);
 
 /// Whether the node follows a `link/moved` from `current` to `new`: a `ws://` or `wss://` link URL, never from
 /// `wss://` down to plain `ws://`, and with a proof to check.
-pub fn follows_move(current: &str, new: &str, proof: Option<&str>) -> Result<(), &'static str> {
+pub fn follows_move(current: &str, new: &str, proof: &str) -> Result<(), &'static str> {
     if !(new.starts_with("ws://") || new.starts_with("wss://")) {
         return Err("not a ws:// or wss:// address");
     }
     if current.starts_with("wss://") && new.starts_with("ws://") {
         return Err("it would drop TLS (wss:// to ws://)");
     }
-    if proof.is_none_or(|p| p.len() < 32 || !p.bytes().all(|b| b.is_ascii_hexdigit())) {
-        return Err("it carries no proof to check the new address against");
+    if proof.len() < 32 || !proof.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("its proof isn't a nonce to check the new address against");
     }
     Ok(())
 }
@@ -308,8 +308,8 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         commit: fleetlayer_protocol::build::commit().map(String::from),
         machine: node.machine.clone(),
         user: node.user.clone(),
-        public_key: Some(node.public_key.clone()),
-        pq_public_key: Some(node.pq_public_key.clone()),
+        public_key: node.public_key.clone(),
+        pq_public_key: node.pq_public_key.clone(),
         windows: node.windows.watched(),
         capacity: Some(node.capacity.clone()).filter(|c| !c.is_empty()),
     };
@@ -529,12 +529,11 @@ impl Handler for FromControl {
                 return;
             };
             let current = self.node.link.url().await.or_else(|| self.node.control.as_ref().map(|c| c.url.clone()));
-            match follows_move(current.as_deref().unwrap_or(""), &m.url, m.proof.as_deref()) {
+            match follows_move(current.as_deref().unwrap_or(""), &m.url, &m.proof) {
                 Ok(()) => {
                     tracing::info!(url = %m.url, "the control plane is moving; trying its new address once it shows the move's proof");
-                    let proof = m.proof.unwrap_or_default();
                     *self.node.link.moved_to.lock().await =
-                        Some(Moving { url: m.url, proof, since: std::time::Instant::now() });
+                        Some(Moving { url: m.url, proof: m.proof, since: std::time::Instant::now() });
                 }
                 Err(why) => tracing::warn!(url = %m.url, "ignored link/moved: {why}"),
             }
@@ -640,13 +639,13 @@ mod tests {
     #[test]
     fn a_move_is_followed_only_with_a_proof_and_never_down_to_plain_ws() {
         let proof = "ab".repeat(24);
-        assert!(follows_move("ws://127.0.0.1:7600/v1/link", "ws://10.0.0.5:7600/v1/link", Some(&proof)).is_ok());
-        assert!(follows_move("ws://127.0.0.1:7600/v1/link", "wss://c.example/v1/link", Some(&proof)).is_ok());
-        assert!(follows_move("wss://c.example/v1/link", "ws://10.0.0.5:7600/v1/link", Some(&proof)).is_err());
-        assert!(follows_move("ws://a/v1/link", "http://b/v1/link", Some(&proof)).is_err());
-        assert!(follows_move("ws://a/v1/link", "ws://b/v1/link", None).is_err());
-        assert!(follows_move("ws://a/v1/link", "ws://b/v1/link", Some("short")).is_err());
-        assert!(follows_move("ws://a/v1/link", "ws://b/v1/link", Some(&"z&x=".repeat(12))).is_err(), "hex only");
+        assert!(follows_move("ws://127.0.0.1:7600/v1/link", "ws://10.0.0.5:7600/v1/link", &proof).is_ok());
+        assert!(follows_move("ws://127.0.0.1:7600/v1/link", "wss://c.example/v1/link", &proof).is_ok());
+        assert!(follows_move("wss://c.example/v1/link", "ws://10.0.0.5:7600/v1/link", &proof).is_err());
+        assert!(follows_move("ws://a/v1/link", "http://b/v1/link", &proof).is_err());
+        assert!(follows_move("ws://a/v1/link", "ws://b/v1/link", "").is_err());
+        assert!(follows_move("ws://a/v1/link", "ws://b/v1/link", "short").is_err());
+        assert!(follows_move("ws://a/v1/link", "ws://b/v1/link", &"z&x=".repeat(12)).is_err(), "hex only");
         assert_eq!(web_base("wss://c.example/v1/link"), "https://c.example");
         assert_eq!(web_base("ws://10.0.0.5:7600/v1/link"), "http://10.0.0.5:7600");
     }

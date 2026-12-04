@@ -372,12 +372,12 @@ pub struct Hello {
     pub user: String,
     /// The node's age X25519 public key (`age1…`), for secrets sealed to it. The control plane keeps the first one it
     /// sees and refuses a different one until the node is enrolled again.
-    #[serde(default, rename = "publicKey", skip_serializing_if = "Option::is_none")]
-    pub public_key: Option<String>,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
     /// The node's age post-quantum public key (`age1pq1…`, hybrid ML-KEM-768 + X25519), which secrets are sealed to
     /// inside the X25519 layer. Kept the same way: the first one seen, a different one refused.
-    #[serde(default, rename = "pqPublicKey", skip_serializing_if = "Option::is_none")]
-    pub pq_public_key: Option<String>,
+    #[serde(rename = "pqPublicKey")]
+    pub pq_public_key: String,
     /// Roles whose windows this node watches (its config's `windows:`), to run hooks when one opens or closes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
@@ -392,8 +392,7 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Moved {
     pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub proof: Option<String>,
+    pub proof: String,
 }
 
 /// A new node token for the node to keep (`method::TOKEN_ROTATE`). Never logged.
@@ -957,13 +956,13 @@ pub struct AccessDecision {
     pub rules: Vec<String>,
     /// One line for a person to read.
     pub reason: String,
-    /// Waiting for the person: the approval request's ID (from v0.4.0; older control planes say it only in `reason`).
+    /// Waiting for the person: the approval request's ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
-    /// The person refused it: the approval request's ID (from v0.4.0, answered to a `peek`).
+    /// The person refused it: the approval request's ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
-    /// A `peek` found it needs the person and nobody has asked yet (from v0.4.0).
+    /// A `peek` found it needs the person and nobody has asked yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_asked: bool,
 }
@@ -1128,7 +1127,7 @@ pub struct StartSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Notify>,
     /// The session manager plugin that opens its tab (`herdr`, `rex`, `tmux`), by its name in the node's node.yaml.
-    /// Default: the node's first session manager that can open sessions. A node older than v0.4.28 ignores it.
+    /// Default: the node's first session manager that can open sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<String>,
 }
@@ -1367,10 +1366,6 @@ pub struct TranscriptHits {
     /// ranked).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub indexing: bool,
-    /// Always 0: hits in sessions the caller may not read are left out without saying how many (a count would tell
-    /// which sessions hold the text). Kept for older readers.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub hidden: u64,
 }
 
 /// One line of a transcript that holds the text, with the text around it (secrets delivered to the node redacted).
@@ -1559,7 +1554,7 @@ pub struct Me {
     /// node is always there (`allowed`), others say `allowed` or `ask`. Refused ones are left out.
     #[serde(default)]
     pub start: Vec<MeTarget>,
-    /// Nodes it can see that can't say what they share, one sentence each: `laptop is too old to say (v0.3.8)`.
+    /// Nodes it can see that can't say what they share, one sentence each: `laptop hasn't been online since the control plane started`.
     #[serde(default)]
     pub unknown: Vec<String>,
     /// Its subscriptions: `channel` or `channel (subject)`.
@@ -1978,8 +1973,7 @@ pub struct ImageAsk {
 
 /// The start of the `format` of a chunk read with `image`, followed by the image's type as its first bytes say
 /// (`fleetlayer-image/png`, `/jpeg`, `/gif`, `/webp`): `data` is the image's bytes from `offset`, `size` its whole
-/// length and `next` where the following read starts. A node that doesn't know `image` answers with the transcript
-/// in its own format.
+/// length and `next` where the following read starts.
 pub const TRANSCRIPT_IMAGE: &str = "fleetlayer-image/";
 
 /// The most of an image one read returns, and the longest image shown at all.
@@ -2030,13 +2024,12 @@ pub fn image_type(head: &[u8]) -> Option<&'static str> {
 }
 
 /// The `format` of a chunk read with `subagents`: `data` is one subagent a line (`crate::ext::Subagent`), in no
-/// order. A node that doesn't know `subagents` answers with the transcript in its own format.
+/// order.
 pub const TRANSCRIPT_SUBAGENTS: &str = "fleetlayer-subagents";
 
 /// The `format` of a chunk read with `timeline`: `data` is one item a line, `{id, kind, at?, text?, cut?, from?,
 /// tool?: {id?, name?, summary?}, error?, images?}`. An item's `id` is `<its record's byte offset>.<its place in the
-/// record>`, stable while the transcript only grows. A node that doesn't know `timeline` answers in the transcript's
-/// own format.
+/// record>`, stable while the transcript only grows.
 pub const TRANSCRIPT_TIMELINE: &str = "fleetlayer-timeline";
 
 /// The most a transcript read returns at once.

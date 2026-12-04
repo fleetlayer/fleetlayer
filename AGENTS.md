@@ -155,8 +155,7 @@ before pushing: it fails on a number used twice, a gap, or a new migration numbe
 that's on main: deployed databases have applied it by its number. CI runs the same check, and a test in
 `fleetlayer-control` checks the numbering.
 
-After pushing, run `fleetlayer subscribe ci --commit` in your checkout (with a CLI older than v0.3.9:
-`fleetlayer subscribe ci --subject fleetlayer/fleetlayer@$(git rev-parse HEAD)`). Each workflow's result for your
+After pushing, run `fleetlayer subscribe ci --commit` in your checkout. Each workflow's result for your
 commit, success or failure, arrives as a message within seconds of the run ending, and the subscription ends by
 itself; if none has come within 45 minutes (`--within` changes it), you're told so, and then check once with `gh run
 watch <id> --interval 60` (never shorter). Don't poll, and never loop over `gh run list`: every session shares one GitHub API limit (5,000

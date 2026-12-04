@@ -2008,72 +2008,6 @@ async fn a_step_up_shows_the_request_checks_a_fresh_passkey_and_tells_the_contro
     assert!(!events.iter().any(|e| e.contains("ap_shift")), "{events:?}");
 }
 
-/// "Do these match your device?" shows fingerprints worked out here from the keys, and "These match" pins the key
-/// that page showed; a key ID pinned once keeps its key.
-#[tokio::test]
-async fn the_match_page_pins_the_key_it_showed() {
-    let seen = Arc::new(Mutex::new(Seen::default()));
-    let control = control_plane(seen.clone()).await;
-    let dir = tempfile::tempdir().unwrap();
-    let mut a = app(dir.path(), &control);
-    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
-    Arc::get_mut(&mut a).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![aud]).unwrap());
-    let mut key = SoftPasskey::new(true);
-    let cookie = register(&a, &mut key).await;
-    let print = |k: &str| {
-        fleetlayer_secrets::workload::approver_fingerprint(
-            &base64::engine::general_purpose::STANDARD.decode(k).unwrap(),
-        )
-    };
-    // sc-9080: "These match" pins a device, so it needs a passkey from the last ten minutes. A session last verified
-    // twenty minutes ago gets a page that can only refuse.
-    {
-        let mut sessions = a.store.sessions.lock().await;
-        for s in sessions.sessions.values_mut() {
-            s.verified_at -= 20 * 60 * 1000;
-        }
-    }
-    let stale = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
-    let t = stale.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
-    let body = json!({"tenant": "acme", "approval": "ap_enrol", "matches": true, "ticket": t}).to_string();
-    let r = call(&a, "POST", "/stepup/match", Some(&cookie), Some(Body::from(body)), "application/json").await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
-    assert!(
-        a.workload.as_ref().unwrap().can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_ok(),
-        "nothing pinned"
-    );
-    assert_eq!(sign_in_with(&a, &mut key, Some(&cookie)).await.status, StatusCode::OK);
-    let r = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert!(r.text.contains(&print(ENROL_KEYS[0].0)) && r.text.contains(&print(ENROL_KEYS[0].1)), "{}", r.text);
-    assert!(!r.text.contains("made up"), "never the control plane's fingerprints: {}", r.text);
-    assert!(r.text.contains("Acme (t_acme)"), "{}", r.text);
-    assert_eq!(print(ENROL_KEYS[0].0).len(), 39, "128 bits, in fours");
-    let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
-    let post = |ticket: String, approval: &'static str| {
-        let a = a.clone();
-        let cookie = cookie.clone();
-        async move {
-            let body = json!({"tenant": "acme", "approval": approval, "matches": true, "ticket": ticket}).to_string();
-            call(&a, "POST", "/stepup/match", Some(&cookie), Some(Body::from(body)), "application/json").await
-        }
-    };
-    // Without the page's ticket, or with another approval's: refused.
-    assert_eq!(post("made-up".into(), "ap_enrol").await.status, StatusCode::BAD_REQUEST);
-    let r = post(ticket.clone(), "ap_enrol").await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let w = a.workload.as_ref().unwrap();
-    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[0].0).await.is_ok());
-    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_err(), "pinned to the key shown");
-    // The ticket is used up.
-    assert_eq!(post(ticket, "ap_enrol").await.status, StatusCode::BAD_REQUEST);
-    // The same key ID with another key: refused before the control plane hears "these match".
-    let r = call(&a, "GET", "/stepup/match?tenant=acme&approval=ap_enrol_again", Some(&cookie), None, "").await;
-    let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
-    let r = post(ticket, "ap_enrol_again").await;
-    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
-}
-
 /// An enrolment's step-up page shows the device's fingerprints, worked out here from its keys, and its one passkey
 /// button is the person's "they match": the device is enrolled and the key the page showed is pinned, with no second
 /// page. "They don't match" needs no passkey, and can't be turned into a yes.
@@ -2109,6 +2043,18 @@ async fn an_enrolment_is_one_passkey_on_the_page_that_shows_its_fingerprints() {
         }
     };
     assert_eq!(post(true).await.status, StatusCode::BAD_REQUEST, "a yes needs the passkey");
+    // The ticket is used up.
+    assert_eq!(post(false).await.status, StatusCode::BAD_REQUEST);
+    // From a fresh page: refused, with no passkey.
+    let r = call(&a, "GET", "/stepup?tenant=acme&approval=ap_enrol", Some(&cookie), None, "").await;
+    let ticket = r.text.split("\"ticket\":\"").nth(1).and_then(|s| s.split('"').next()).unwrap().to_string();
+    let body = json!({"tenant": "acme", "approval": "ap_enrol", "matches": false, "ticket": ticket});
+    let r =
+        call(&a, "POST", "/stepup/match", Some(&cookie), Some(Body::from(body.to_string())), "application/json").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.body["redirect"], "/stepup/refused");
+    let w = a.workload.as_ref().unwrap();
+    assert!(w.can_pin_approver("apk_9", "t_acme", ENROL_KEYS[1].0).await.is_ok(), "nothing pinned");
 
     // The passkey: enrolled at once, the key pinned, and back to the app.
     let r = step_up(&a, &cookie, &mut key, "ap_enrol", "ai.fleetlayer.mobile:/stepup").await;
@@ -2557,26 +2503,22 @@ async fn an_approved_token_needs_the_persons_yes_checked_here() {
     let pkey = PKey::from_ec_key(device).unwrap();
     let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     // The phone and Mac apps sign v2, bound to the fleet they paired with (sc-8761): this service's issuer and the
-    // key's tenant. The old request stays v1, which is still accepted until the follow-up drops it.
+    // key's tenant.
     let issuer = app.settings.issuer.clone();
     let sign = |id: &str, created: i64| {
         let (target, detail) = (ask.target("t_acme", "agents"), ask.detail("t_acme", "agents"));
-        let msg = if id == "ap_ask_old" {
-            wl::decision_bytes(id, true, "-@agents", "read", &target, Some(&detail), 0, created)
-        } else {
-            wl::decision_bytes_v2(
-                "t_acme",
-                Some(&issuer),
-                id,
-                true,
-                "-@agents",
-                "read",
-                &target,
-                Some(&detail),
-                0,
-                created,
-            )
-        }
+        let msg = wl::decision_bytes_v2(
+            "t_acme",
+            Some(&issuer),
+            id,
+            true,
+            "-@agents",
+            "read",
+            &target,
+            Some(&detail),
+            0,
+            created,
+        )
         .unwrap();
         let mut signer = Signer::new(MessageDigest::sha256(), &pkey).unwrap();
         signer.update(&msg).unwrap();

@@ -4,7 +4,7 @@
 #
 #   fleetlayer-dev-slot run <reason> -- <command>   waits for a slot, runs the command, releases it when the command
 #                                                  ends however it ends (fleetlayer lease run); on-dev uses this
-#   fleetlayer-dev-slot can-run   succeeds when run works here (the fleetlayer CLI has `lease run`)
+#   fleetlayer-dev-slot can-run   succeeds when run works here (the fleetlayer CLI is on PATH)
 #   fleetlayer-dev-slot acquire <reason>   waits for a slot, prints the lease's ID
 #   fleetlayer-dev-slot release <id>
 #
@@ -17,17 +17,15 @@ kind=${FLEETLAYER_DEV_SLOT_KIND:-${FLEETLAYER_DEV_SLOT_RESOURCE:-build-server}}
 [ "${FLEETLAYER_DEV_SLOT_CLASS:-heavy}" = light ] && kind="${kind}-light"
 FLEETLAYER_LEASE_PID=${FLEETLAYER_LEASE_PID:-$PPID}
 export FLEETLAYER_LEASE_PID
-# FLEETLAYER_DEV_SLOT_PRIORITY=1 asks to go ahead of every waiter (sc-8636), when the CLI has --priority; the
-# authority grants it only to callers in its priority list. Older CLIs: no flag.
+# FLEETLAYER_DEV_SLOT_PRIORITY=1 asks to go ahead of every waiter (sc-8636); the authority grants it only to
+# callers in its priority list.
 priority=()
-if [ "${FLEETLAYER_DEV_SLOT_PRIORITY:-}" = 1 ] && fleetlayer lease acquire --help 2> /dev/null | grep -q -- --priority; then
-  priority=(--priority)
-fi
+[ "${FLEETLAYER_DEV_SLOT_PRIORITY:-}" = 1 ] && priority=(--priority)
 # Pool members this caller can't use (on-dev: no .dev-host line for them), left out of the pool.
 exclude=()
 for x in ${FLEETLAYER_DEV_SLOT_EXCLUDE:-}; do exclude+=(--exclude "$x"); done
 case "${1:-}" in
-  # Whether `run` works here: this helper has it, and so does the fleetlayer CLI on PATH (0.4.22 and later).
+  # Whether `run` works here: the fleetlayer CLI is on PATH.
   can-run) exec fleetlayer lease run --help > /dev/null 2>&1 ;;
   run)
     reason=${2:?give a reason}

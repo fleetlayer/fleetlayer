@@ -142,18 +142,14 @@ impl Kind {
         }
     }
 
-    /// What one agent process supports when it's less than [`Kind::capabilities`]: a pi still running a shim from
-    /// before say and answer (no `ui` in its registration) takes neither, and one whose dialogs the shim couldn't
-    /// take over (`unwrappable`) shows their prompts without answering them.
+    /// What one agent process supports when it's less than [`Kind::capabilities`]: a pi whose dialogs the shim
+    /// couldn't take over (`unwrappable`) shows their prompts without answering them.
     fn narrowed(self, reg: &shim::Registration) -> Option<ext::SessionCapabilities> {
         // `headless`: pi without a UI (print or JSON mode) shows no dialogs to answer.
         if self != Kind::Pi || matches!(reg.ui.as_deref(), Some("wrapped" | "headless")) {
             return None;
         }
         let mut c = self.capabilities();
-        if reg.ui.is_none() {
-            c.say = None;
-        }
         if let Some(p) = c.prompts.as_mut() {
             p.answer = None;
         }
@@ -343,12 +339,10 @@ impl Plugin {
             let done = self.codex.say(&r.session_id, &r.text, &images, r.message_id.as_deref()).await;
             return done.map(|done| ext::HarnessSaid { done }).map_err(RpcError::refused);
         }
-        let reg = self.shim_for(&r.session_id, r.address.as_deref())?;
-        if reg.ui.is_none() {
-            return Err(RpcError::refused(
-                "this pi process runs Fleetlayer's older extension, which takes no message as the person: restart pi",
-            ));
+        if self.kind == Kind::Opencode {
+            return Err(RpcError::refused("OpenCode takes no message as the person"));
         }
+        let reg = self.shim_for(&r.session_id, r.address.as_deref())?;
         let images: Vec<(String, String)> = r.images.iter().map(|i| (i.path.clone(), i.media_type.clone())).collect();
         match shim::say(&reg, &r.session_id, &r.text, &images, r.message_id.as_deref()).await {
             Ok(done) => Ok(ext::HarnessSaid { done }),
@@ -1712,8 +1706,6 @@ mod tests {
         assert_eq!(Kind::Pi.narrowed(&reg(Some("headless"))), None);
         let unwrappable = Kind::Pi.narrowed(&reg(Some("unwrappable"))).unwrap();
         assert!(unwrappable.say.is_some() && unwrappable.prompts.unwrap().answer.is_none(), "shown, not answered");
-        let older = Kind::Pi.narrowed(&reg(None)).unwrap();
-        assert!(older.say.is_none() && older.prompts.unwrap().answer.is_none(), "an older shim takes neither");
         assert_eq!(Kind::Opencode.narrowed(&reg(None)), None);
         assert!(Kind::Opencode.capabilities().say.is_none());
     }

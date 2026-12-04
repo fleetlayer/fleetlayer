@@ -65,7 +65,7 @@ same problem with the block inside `AGENTS.md`, which can't be left out of the s
 The control plane keeps this text as it is, readable to whoever runs it, like your policy. Put no secrets in it.
 
 A node still behind an hour after a version was set, while it's online, shows on the control plane's `/healthz` with
-the reason (a node too old to write instructions says so: update it).
+the reason.
 
 ### Proposing a change
 

@@ -464,7 +464,7 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/stepup/start", post(crate::stepup::start))
         .route("/stepup/finish", post(crate::stepup::finish))
         .route("/stepup/done", get(crate::stepup::done))
-        .route("/stepup/match", get(crate::stepup::match_page).post(crate::stepup::match_post))
+        .route("/stepup/match", post(crate::stepup::match_post))
         .route("/stepup/enrolled", get(crate::stepup::enrolled))
         .route("/stepup/refused", get(crate::stepup::refused))
         .route("/invite", get(invite_page))

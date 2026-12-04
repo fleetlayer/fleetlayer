@@ -220,9 +220,8 @@ managers, machines that sleep.
   had the permission was not asked. So it takes both: sign the builds, and keep the binary at one path across
   upgrades (replace the files in a fixed folder; a symlink to a versioned folder doesn't count). From v0.3.13
   `install.sh` and the node's update do that: live binaries in `~/.local/lib/fleetlayer/`, each replaced by a rename,
-  releases kept under `versions/<tag>/` for going back, and an older install moves itself once (its old folder
-  becomes a link to the live one, so a service file that names it still starts). Proved with two signed builds of v0.3.13 on a Mac: allowed once, replaced in place by the installer, no second
-  prompt; an old-layout install moved itself under launchd and restarted at the new path. Each path a program ran
+  and releases kept under `versions/<tag>/` for going back. Proved with two signed builds of v0.3.13 on a Mac: allowed
+  once, replaced in place by the installer, no second prompt. Each path a program ran
   from leaves its own row under Files and Folders, all with the same name, and the prompt can come when the tool
   starts, before any read of the protected folder. Untested: an app bundle, which macOS knows by bundle
   ID. For the signing: an explicit `--identifier` per binary (the linker's default,
@@ -251,10 +250,6 @@ managers, machines that sleep.
   `scripts/browser-mcp/`, and `docs/services/agents-vm.md` ("Browser tunnel").
   Written: `docs/guides/browser.md` (the bridge it describes was replaced by Fleetlayer's shared tools; the macOS
   profile part is there).
-- **After upgrading by hand, rerun `fleetlayer-node install` if the service runs a versioned path.** Since 26 Nov the
-  installer writes the `PATH` symlink (`~/.local/bin/fleetlayer-node`) when it points at the running binary, so
-  swapping symlinks reaches the service; older installs wrote the versioned path and kept running the old binary.
-  Written: `docs/guides/node-services.md`.
 - **Proxies close idle WebSockets.** Traefik 3.4's default entrypoint idleTimeout is 180 s, and a shared tool's stream
   (a browser session between tasks) can sit idle much longer. Fleetlayer's nodes ping their stream sockets every 30 s,
   and the control plane pings each node's link every 30 s. If you put another proxy in front of a control plane, check its idle timeout is longer than
@@ -581,9 +576,8 @@ managers, machines that sleep.
   `fleetlayer up` on a Mac needs no throwaway macOS user. Where it lives: `crates/fleetlayer-protocol/src/local.rs`,
   `docs/guides/laptop.md` (Advanced). Written: `docs/guides/laptop.md`.
 - **`fleetlayer-control` admin commands used `./fleetlayer-control.db` unless told otherwise** (fixed in v0.3.8). Run
-  from the wrong folder, `node add` or `acl apply` quietly made a new, empty database. Since v0.3.8, with no `--db` it
-  uses `./fleetlayer-control.db` if that exists, else the one `fleetlayer up` makes
-  (`~/.local/state/fleetlayer/control/control.db`), and admin commands refuse to create a database at a path nobody
+  from the wrong folder, `node add` or `acl apply` quietly made a new, empty database. With no `--db` it now uses the
+  one `fleetlayer up` makes (`~/.local/state/fleetlayer/control/control.db`), and admin commands refuse to create a database at a path nobody
   named. Where it lives: `crates/fleetlayer-control/src/main.rs`; the guides leave out `--db` on a laptop.
   Written: `docs/guides/control-plane-container.md`.
 - **Moving sign-in without breaking passkeys.** A passkey belongs to the domain it was made for (the relying party
@@ -973,7 +967,7 @@ managers, machines that sleep.
   asks again once per target), reading kinds (`file-sync.set`), `tool:<name>@<node>` rules and MCP commands
   (`fleetlayer mcp shared-folders@laptop`), and the macOS signing identifier (`dev.fleetlayer.shared-folders`, so a
   privacy permission is asked for again). What must not change silently: files a plugin left on disk to recognise its
-  own work (the sync record now `.fleetlayer-file-sync.json`, reading the old `.fleetlayer-files.json` once).
+  own work (the sync record is now `.fleetlayer-file-sync.json`).
   Written: `docs/guides/make-it-yours.md`.
 - **Fleetlayer with Rex.** Rex (Superlogical) is a terminal and session manager with a self-describing server API, so
   it gets a session-manager plugin like herdr's. What took finding out, all from Rex's public docs and a real server:
@@ -1214,8 +1208,7 @@ managers, machines that sleep.
   but a UI with its own back door drifts from what agents and scripts can do. The dashboard reads and acts only
   through the control plane's API with its own token, checks each person against the policy on every page (so access
   taken away ends within a minute), and keeps no state, so it moves like any plugin. Footguns: a read token shows
-  approvals but can't decide them (give it an admin token to approve from the dashboard); nodes older than 0.4 don't
-  publish `node.status`, so their plugins show as unknown; restarting it signs everyone out. Where it lives:
+  approvals but can't decide them (give it an admin token to approve from the dashboard); restarting it signs everyone out. Where it lives:
   `docs/dashboard.md`, `plugins/dashboard/`. To write: a guide that adds it to a running fleet, with the screenshot.
   Written: `docs/dashboard.md`.
 - **Alerts in a chat room your agents act on.** Monitors (Alertmanager, Gatus) usually post to a chat room people
@@ -2247,16 +2240,6 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   never chose. Emails carry nothing from the page (it may be private), so a page's title never reaches a mailbox.
   Written: `docs/plugins/mail.md` (Shares and mentions), `docs/guides/working-with-your-team.md`; to write: a guide on
   choosing how a team is told.
-- **Upgrading a plane to a release that adds a key type: restart targets before sources.** v0.4.27 gave every node a
-  post-quantum key (`node-pq-key`, made on first start). A playbook that restarted the Claude hub before the node it
-  seals to made the hub seal once with X25519 alone ("the target has no post-quantum key"), and the hub's heartbeat
-  failed until it was restarted after the node had its key. Here the bundle carried no accounts, but it could have.
-  Restart the nodes that receive sealed bundles first, then the sources (the Claude hub, the 1Password source); back
-  `node-pq-key` up encrypted like `node-key`. The hub also needs the `reading.subscribe` grant from v0.4.27. Where it
-  lives: docs/credentials.md (PQ keys), docs/plugins/claude-auth-manager.md, the release notes' "Read before
-  upgrading". Fixed at the source in sc-9118 (after v0.4.27): a bundle sealed X25519-only is sent again with both
-  layers within a minute of the target listing its post-quantum key, and the heartbeat clears, so from the next
-  release the restart order no longer matters.
 - **Grouping ~50 sessions by project, in herdr and everywhere else.** One flat list of agent tabs stops being
   scannable. Solved (sc-9141): each node's `projects:` maps folder patterns to projects; the node sets every session's
   `meta.project` (first match, else `Other`), sends it to session managers whose role says `groups`, and keeps a

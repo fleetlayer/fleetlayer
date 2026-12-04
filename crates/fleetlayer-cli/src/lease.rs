@@ -812,7 +812,7 @@ fn transient(e: &anyhow::Error) -> bool {
         "isn't running",
         "Connection reset",
         "Broken pipe",
-        // The control plane, or the proxy in front of it, restarting (a node before 0.4.2 doesn't retry these).
+        // The control plane, or the proxy in front of it, restarting for longer than the node retries.
         "502 Bad Gateway",
         "503 Service Unavailable",
         "504 Gateway Timeout",
@@ -1066,7 +1066,7 @@ mod tests {
 
     #[test]
     fn a_503_on_the_way_to_the_authority_is_tried_again() {
-        // What a node before 0.4.2 answered when the control plane's proxy was restarting (28 Nov 2026).
+        // What a node answers when the control plane's proxy restarts for longer than it retries.
         let t = |m: &str| transient(&anyhow::anyhow!("{m}"));
         assert!(t("leases@agents: HTTP error: 503 Service Unavailable"));
         assert!(t("leases@agents: HTTP error: 502 Bad Gateway"));

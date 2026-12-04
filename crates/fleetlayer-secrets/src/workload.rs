@@ -322,27 +322,12 @@ pub fn sha256_hex(s: &str) -> String {
     Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The bytes an approver device signs to decide a request (the control plane's `approvers::decision_bytes`): every
-/// field on a line of its own, each a length and the value, the detail by its SHA-256. None when a field has a line
-/// break.
-#[allow(clippy::too_many_arguments)]
-pub fn decision_bytes(
-    id: &str,
-    approve: bool,
-    from: &str,
-    verb: &str,
-    to: &str,
-    detail: Option<&str>,
-    hold_ms: i64,
-    created_at: i64,
-) -> Option<Vec<u8>> {
-    decision_lines(None, id, approve, from, verb, to, detail, hold_ms, created_at)
-}
-
-/// The bytes an approver device signs to decide a request, bound to its fleet (sc-8761): v1's lines with the tenant's
-/// ID and the sign-in service's issuer after the request's ID, so a signature means this decision in this fleet of
-/// this install, and verifies nowhere else. The device takes both from its own pairing record, never from the request.
-/// `issuer` without a trailing `/`; `-` when the fleet has no sign-in service.
+/// The bytes an approver device signs to decide a request (the control plane's `approvers::decision_bytes_v2`), bound
+/// to its fleet (sc-8761): every field on a line of its own, each a length and the value, the detail by its SHA-256,
+/// with the tenant's ID and the sign-in service's issuer after the request's ID, so a signature means this decision in
+/// this fleet of this install, and verifies nowhere else. The device takes both from its own pairing record, never from
+/// the request. `issuer` without a trailing `/`; `-` when the fleet has no sign-in service. None when a field has a
+/// line break or the tenant is empty.
 #[allow(clippy::too_many_arguments)]
 pub fn decision_bytes_v2(
     tenant: &str,
@@ -356,36 +341,14 @@ pub fn decision_bytes_v2(
     hold_ms: i64,
     created_at: i64,
 ) -> Option<Vec<u8>> {
-    decision_lines(Some((tenant, issuer)), id, approve, from, verb, to, detail, hold_ms, created_at)
-}
-
-/// An issuer as decision bytes carry it: without trailing `/`s, `-` for none.
-pub fn issuer_line(issuer: Option<&str>) -> String {
-    issuer.map(|i| i.trim().trim_end_matches('/')).filter(|i| !i.is_empty()).unwrap_or("-").to_string()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn decision_lines(
-    fleet: Option<(&str, Option<&str>)>,
-    id: &str,
-    approve: bool,
-    from: &str,
-    verb: &str,
-    to: &str,
-    detail: Option<&str>,
-    hold_ms: i64,
-    created_at: i64,
-) -> Option<Vec<u8>> {
-    let detail = detail.map(sha256_hex).unwrap_or("-".into());
-    let mut fields = vec![("id", id.to_string())];
-    if let Some((tenant, issuer)) = fleet {
-        if tenant.is_empty() {
-            return None;
-        }
-        fields.push(("tenant", tenant.to_string()));
-        fields.push(("issuer", issuer_line(issuer)));
+    if tenant.is_empty() {
+        return None;
     }
-    fields.extend([
+    let detail = detail.map(sha256_hex).unwrap_or("-".into());
+    let fields = [
+        ("id", id.to_string()),
+        ("tenant", tenant.to_string()),
+        ("issuer", issuer_line(issuer)),
         ("decision", if approve { "approve" } else { "refuse" }.to_string()),
         ("from", from.to_string()),
         ("verb", verb.to_string()),
@@ -393,9 +356,8 @@ fn decision_lines(
         ("detail-sha256", detail),
         ("hold-ms", hold_ms.to_string()),
         ("created-at", created_at.to_string()),
-    ]);
-    let version = if fleet.is_some() { "v2" } else { "v1" };
-    let mut out = format!("fleetlayer approval decision {version}\n");
+    ];
+    let mut out = "fleetlayer approval decision v2\n".to_string();
     for (k, v) in fields {
         if v.contains('\n') || v.contains('\r') {
             return None;
@@ -403,6 +365,11 @@ fn decision_lines(
         out.push_str(&format!("{k} {}:{v}\n", v.len()));
     }
     Some(out.into_bytes())
+}
+
+/// An issuer as decision bytes carry it: without trailing `/`s, `-` for none.
+pub fn issuer_line(issuer: Option<&str>) -> String {
+    issuer.map(|i| i.trim().trim_end_matches('/')).filter(|i| !i.is_empty()).unwrap_or("-").to_string()
 }
 
 #[cfg(test)]

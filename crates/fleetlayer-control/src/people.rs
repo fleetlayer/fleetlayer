@@ -423,8 +423,8 @@ pub fn valid_sid(sid: &str) -> bool {
 pub struct PasskeyReport<'a> {
     /// The person's ID.
     pub person: &'a str,
-    /// The sign-in session that used it. None (an older sign-in service): kept, but it matches no session.
-    pub sid: Option<&'a str>,
+    /// The sign-in session that used it.
+    pub sid: &'a str,
     /// The passkey waits for the operator's approval on the sign-in machine (an invite added it): never counts.
     pub held: bool,
     /// The SHA-256 hex of its credential ID, for the audit.
@@ -440,7 +440,7 @@ pub async fn passkey_used(db: &Db, r: &PasskeyReport<'_>) -> anyhow::Result<()> 
          ON CONFLICT (person, sid) DO UPDATE SET held = excluded.held, passkey = excluded.passkey, at = excluded.at",
     )
     .bind(r.person)
-    .bind(r.sid.unwrap_or_default())
+    .bind(r.sid)
     .bind(r.held)
     .bind(r.passkey)
     .bind(now)
@@ -1476,7 +1476,7 @@ mod tests {
     const SID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const SID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    fn used(sid: Option<&str>, held: bool) -> PasskeyReport<'_> {
+    fn used(sid: &str, held: bool) -> PasskeyReport<'_> {
         PasskeyReport { person: "p_sam", sid, held, passkey: Some("ab12") }
     }
 
@@ -1485,14 +1485,14 @@ mod tests {
     #[tokio::test]
     async fn a_fresh_passkey_counts_only_in_its_own_session() {
         let db = open_memory().await.unwrap();
-        passkey_used(&db, &used(Some(SID_A), false)).await.unwrap();
+        passkey_used(&db, &used(SID_A, false)).await.unwrap();
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_A)).await.unwrap(), PasskeyUse::Fresh);
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_B)).await.unwrap(), PasskeyUse::NotInSession, "the attack");
         assert_eq!(passkey_fresh(&db, "p_sam", None).await.unwrap(), PasskeyUse::NotInSession, "no session named");
         assert_eq!(passkey_fresh(&db, "p_sam", Some("x")).await.unwrap(), PasskeyUse::NotInSession, "not a sid");
         assert_eq!(passkey_fresh(&db, "p_kim", Some(SID_A)).await.unwrap(), PasskeyUse::NotInSession, "another person");
         // Session B's own held use leaves A fresh, and B held.
-        passkey_used(&db, &used(Some(SID_B), true)).await.unwrap();
+        passkey_used(&db, &used(SID_B, true)).await.unwrap();
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_A)).await.unwrap(), PasskeyUse::Fresh);
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_B)).await.unwrap(), PasskeyUse::Held);
     }
@@ -1501,31 +1501,19 @@ mod tests {
     #[tokio::test]
     async fn a_held_passkey_use_is_never_fresh_and_the_last_use_in_a_session_wins() {
         let db = open_memory().await.unwrap();
-        passkey_used(&db, &used(Some(SID_A), true)).await.unwrap();
+        passkey_used(&db, &used(SID_A, true)).await.unwrap();
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_A)).await.unwrap(), PasskeyUse::Held, "however recent");
-        passkey_used(&db, &used(Some(SID_A), false)).await.unwrap();
+        passkey_used(&db, &used(SID_A, false)).await.unwrap();
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_A)).await.unwrap(), PasskeyUse::Fresh, "approved after held");
-        passkey_used(&db, &used(Some(SID_A), true)).await.unwrap();
+        passkey_used(&db, &used(SID_A, true)).await.unwrap();
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_A)).await.unwrap(), PasskeyUse::Held, "held after fresh");
-        passkey_used(&db, &used(Some(SID_A), false)).await.unwrap();
+        passkey_used(&db, &used(SID_A, false)).await.unwrap();
         sqlx::query("UPDATE passkey_uses SET at = ? WHERE person = 'p_sam'")
             .bind(now_ms() - PASSKEY_FRESH_MS - 60_000)
             .execute(&db)
             .await
             .unwrap();
         assert_eq!(passkey_fresh(&db, "p_sam", Some(SID_A)).await.unwrap(), PasskeyUse::Stale, "too long ago");
-    }
-
-    /// A report without a session (an older sign-in service) is kept for the audit but counts for no session.
-    #[tokio::test]
-    async fn a_passkey_report_without_a_session_never_counts() {
-        let db = open_memory().await.unwrap();
-        passkey_used(&db, &used(None, false)).await.unwrap();
-        let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM passkey_uses").fetch_one(&db).await.unwrap();
-        assert_eq!(kept, 1);
-        for sid in [None, Some(""), Some(SID_A)] {
-            assert_eq!(passkey_fresh(&db, "p_sam", sid).await.unwrap(), PasskeyUse::NotInSession, "{sid:?}");
-        }
     }
 
     /// `fleetlayer up` enrols nodes before anyone signs up: the first person to sign up owns every node without an
