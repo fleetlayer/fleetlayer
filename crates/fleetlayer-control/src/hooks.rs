@@ -628,6 +628,21 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option
             db::SUBSCRIPTION_KINDS_MAX
         )));
     }
+    let action_ok = |a: &str| !a.is_empty() && a.len() <= 50 && a.chars().all(|c| c.is_ascii_lowercase() || c == '_');
+    if s.actions.len() > db::SUBSCRIPTION_KINDS_MAX || s.actions.iter().any(|a| !action_ok(a)) {
+        return Err(RpcError::invalid_params(format!(
+            "actions: at most {}, each 1 to 50 lowercase letters and _ (opened, created, submitted)",
+            db::SUBSCRIPTION_KINDS_MAX
+        )));
+    }
+    let login_ok =
+        |l: &str| !l.is_empty() && l.len() <= 100 && l.chars().all(|c| c.is_ascii_alphanumeric() || "-_[]".contains(c));
+    if s.skip_authors.len() > db::SUBSCRIPTION_KINDS_MAX || s.skip_authors.iter().any(|l| !login_ok(l)) {
+        return Err(RpcError::invalid_params(format!(
+            "skip authors: at most {}, each a GitHub login (letters, digits, - and _, or a bot's name[bot])",
+            db::SUBSCRIPTION_KINDS_MAX
+        )));
+    }
     if let Some(subject) = s.subject.as_deref().filter(|x| short_sha_subject(x)) {
         return Err(RpcError::invalid_params(format!(
             "{subject} names a commit by a short sha, which no event matches: subscribe with the full sha \
@@ -943,6 +958,21 @@ fn github_body(kind: &str, j: &Value) -> Value {
     }
     if let Some(m) = j.pointer("/pull_request/merged").and_then(Value::as_bool) {
         out.insert("merged".into(), json!(m));
+    }
+    // Whoever acted, when it isn't the author (someone editing another's comment), and whether either is a bot, for
+    // `fleetlayer subscribe --skip-author` and `--skip-bots`
+    let author =
+        ["/review/user", "/comment/user", "/sender"].iter().find_map(|p| j.pointer(p).filter(|u| u.is_object()));
+    let sender = j.pointer("/sender").filter(|u| u.is_object());
+    let login = |u: &Value| u.get("login").and_then(Value::as_str).map(str::to_string);
+    if let Some(who) = sender.and_then(login).filter(|w| author.and_then(login).as_ref() != Some(w)) {
+        out.insert("sender".into(), json!(who));
+    }
+    let bot = |u: &Value| {
+        u.get("type").and_then(Value::as_str) == Some("Bot") || login(u).is_some_and(|l| l.ends_with("[bot]"))
+    };
+    if author.into_iter().chain(sender).any(bot) {
+        out.insert("bot".into(), json!(true));
     }
     Value::Object(out)
 }
@@ -2185,6 +2215,56 @@ mod tests {
             let talk = to("talk");
             assert_eq!(talk.len(), 1, "{talk:?}");
             assert!(talk[0].contains("github.issues"), "{}", talk[0]);
+        }
+
+        /// The coordinator's quieter repository subscription (sc-9351): with --skip-bots a bot's comment and its edits
+        /// don't come while a person's comment does; with --actions opened,closed a push to an open pull request
+        /// (synchronize) and an edit don't, an opening does, and CI results still come whatever their action.
+        /// Subscribing again replaces the filters.
+        #[tokio::test]
+        async fn actions_and_skip_bots_quiet_a_repository_subscription() {
+            let (app, inbox, ep) = fleet().await;
+            let repo = "fleetlayer/fleetlayer";
+            let quiet = Subscription {
+                actions: vec!["opened".into(), "closed".into(), "created".into()],
+                skip_bots: true,
+                skip_authors: vec!["Noisy-Person".into()],
+                ..subscription(repo, "coord@laptop")
+            };
+            subscribe(&app, "default", &quiet, None).await.unwrap();
+            subscribe(&app, "default", &subscription(repo, "all@laptop"), None).await.unwrap();
+            let comment = |action: &str, login: &str, kind: &str| {
+                json!({"action": action, "repository": {"full_name": repo},
+                    "sender": {"login": login, "type": kind},
+                    "issue": {"number": 12, "title": "Fix the login form", "pull_request": {"url": "https://x"}},
+                    "comment": {"user": {"login": login, "type": kind}, "body": "Build 41: 3 snapshots changed",
+                        "html_url": "https://github.com/fleetlayer/fleetlayer/pull/12#issuecomment-1"}})
+            };
+            gh(&app, &ep, "issue_comment", "b1", comment("created", "visual-bot[bot]", "Bot")).await;
+            gh(&app, &ep, "issue_comment", "b2", comment("edited", "visual-bot[bot]", "Bot")).await;
+            gh(&app, &ep, "issue_comment", "b3", comment("created", "a-ci-app", "Bot")).await;
+            gh(&app, &ep, "issue_comment", "b4", comment("created", "noisy-person", "User")).await;
+            gh(&app, &ep, "issue_comment", "h1", comment("created", "carol", "User")).await;
+            gh(&app, &ep, "issue_comment", "h2", comment("edited", "carol", "User")).await;
+            gh(&app, &ep, "pull_request", "s1", pr_event("synchronize", false)).await;
+            gh(&app, &ep, "pull_request", "o1", pr_event("opened", false)).await;
+            gh(&app, &ep, "workflow_run", "w1", run("CI", 1, "completed", Some("failure"))).await;
+            let got = taken(&inbox).await;
+            let to = |t: &str| got.iter().filter(|g| g.0 == t).map(|g| g.1.clone()).collect::<Vec<_>>();
+            assert_eq!(to("all").len(), 9, "an unfiltered subscription hears everything: {:?}", to("all"));
+            let coord = to("coord");
+            assert_eq!(coord.len(), 3, "carol's comment, the opening and the failed run: {coord:?}");
+            assert!(coord[0].contains("Comment by carol"), "{}", coord[0]);
+            assert!(coord[1].contains("PR #12 opened"), "{}", coord[1]);
+            assert!(coord[2].contains("CI failure"), "{}", coord[2]);
+
+            // Subscribing again replaces the filters: edits come now, bots' too.
+            subscribe(&app, "default", &subscription(repo, "coord@laptop"), None).await.unwrap();
+            let listed = db::subscriptions(&app.db, "default").await.unwrap();
+            let coord = listed.iter().find(|s| s.target == "coord@laptop").unwrap();
+            assert!(coord.actions.is_empty() && !coord.skip_bots && coord.skip_authors.is_empty(), "{coord:?}");
+            gh(&app, &ep, "issue_comment", "b5", comment("edited", "visual-bot[bot]", "Bot")).await;
+            assert_eq!(taken(&inbox).await.iter().filter(|g| g.0 == "coord").count(), 1);
         }
 
         #[tokio::test]

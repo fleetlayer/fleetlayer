@@ -856,6 +856,18 @@ struct SubscribeArgs {
     /// didn't start; other kinds of event as they come.
     #[arg(long)]
     failures: bool,
+    /// Only events with these GitHub actions (repeat it, or separate with commas): opened, closed, reopened, created,
+    /// submitted... An event without an action, and a CI result, still comes. Leaving out edited and synchronize
+    /// drops comment edits and every push to an open pull request.
+    #[arg(long = "actions", value_delimiter = ',')]
+    actions: Vec<String>,
+    /// No event a bot did or wrote (a GitHub user of type Bot, or a login ending in [bot]): its comments, their edits,
+    /// its pull requests. CI results still come.
+    #[arg(long)]
+    skip_bots: bool,
+    /// No event this GitHub login did or wrote (repeat it, or separate with commas). CI results still come.
+    #[arg(long = "skip-author", value_delimiter = ',')]
+    skip_authors: Vec<String>,
 }
 
 #[derive(clap::Args)]
@@ -2579,7 +2591,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 .transpose()
                 .map_err(|e| anyhow::anyhow!(e))?;
             let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
-                "start": start, "within": within, "kinds": a.kinds, "failures": a.failures});
+                "start": start, "within": within, "kinds": a.kinds, "failures": a.failures, "actions": a.actions,
+                "skipBots": a.skip_bots, "skipAuthors": a.skip_authors});
             let v: Value = peer.request(method, &args).await?;
             if cli.json {
                 println!("{v}");
@@ -2624,6 +2637,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 if s["failures"].as_bool() == Some(true) {
                     println!("    CI results only when they failed");
+                }
+                let list = |k: &str| -> Vec<&str> {
+                    s[k].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+                };
+                if !list("actions").is_empty() {
+                    println!("    only actions {}", list("actions").join(", "));
+                }
+                if s["skipBots"].as_bool() == Some(true) {
+                    println!("    nothing by bots");
+                }
+                if !list("skipAuthors").is_empty() {
+                    println!("    nothing by {}", list("skipAuthors").join(", "));
                 }
                 let w = &s["start"];
                 if !w.is_null() {

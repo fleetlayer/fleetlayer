@@ -181,14 +181,25 @@ opened or commented on, with the start of what was written:
 fleetlayer subscribe ci --subject your-org/your-repo
 ```
 
-That's a lot: each merge to main brings one message per workflow. A session that answers issues and triages pull
-requests usually wants those and only failed CI, so it narrows the subscription with `--kind` (only those kinds of
-event) and `--failures` (CI results only when they failed, timed out or didn't start; other kinds as they come):
+That's a lot: each merge to main brings one message per workflow, every push to an open pull request brings one
+(`synchronize`), and a bot that edits its own comment on each build brings one per edit. A session that answers issues
+and triages pull requests usually wants what people say and only failed CI, so it narrows the subscription:
 
 ```sh
-fleetlayer subscribe ci --subject your-org/your-repo --failures \
-  --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run
+fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
+  --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run \
+  --actions opened,closed,reopened,created,submitted
 ```
+
+- `--kind`: only those kinds of event.
+- `--failures`: CI results only when they failed, timed out or didn't start; other kinds as they come.
+- `--actions`: only events with those GitHub actions, so edits (`edited`) and pushes to a pull request
+  (`synchronize`) stay out while openings, closes, new comments and submitted reviews come. An event without an
+  action still comes, and CI results go by `--failures` alone.
+- `--skip-bots`: nothing a bot did or wrote (a GitHub user of type Bot, or a login ending in `[bot]`): its comments
+  and their edits, and its pull requests. CI results still come, even for a bot's push. A project that wants to hear
+  Dependabot's pull requests leaves it out and names the noisy one with `--skip-author <login>` instead (repeat it,
+  or a comma list; case ignored).
 
 A project's coordinator, the session that looks after it, sets this up itself as soon as it takes the role, for each
 repository the project owns: the `fleetlayer` skill tells agents to, so nobody has to remind them. It keeps
@@ -196,7 +207,8 @@ repository the project owns: the `fleetlayer` skill tells agents to, so nobody h
 anything that waits for green (merge when CI passes) uses `--commit --within` or `fleetlayer watch ci --subject
 your-org/your-repo@<branch> --kind github.workflow_run --for 30m`.
 
-Subscribing again to the same subject replaces the filters, and `fleetlayer subscriptions` shows them. GitHub Actions'
+Subscribing again to the same subject replaces all its filters (one left out is cleared), and `fleetlayer
+subscriptions` shows them. GitHub Actions'
 own check suites never reach a subscriber, filtered or not: the workflow runs they're made of already have.
 
 Subscriptions are kept by `<tab>@<node>`, so they survive restarts.

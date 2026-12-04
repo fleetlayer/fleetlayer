@@ -2401,6 +2401,17 @@ failed, so `--failures` drops it; `cancelled` isn't a failure either (on the def
 taking over). Where it lives: `crates/fleetlayer-control/src/db.rs` (`Subscription::wants`), `docs/guides/ci-results.md`,
 `docs/events.md`, the fleetlayer skill.
 
+Then a bot on a repository edited its own pull request comment on every build, and each edit came as a
+`github.issue_comment`, with every push to an open pull request as a `github.pull_request` (`synchronize`): dozens of
+messages an hour, so the coordinator dropped both kinds and lost people's comments too (4 Dec 2026). Solved
+(sc-9351): `--actions` (only those GitHub actions; an event without one, and CI results, unaffected), `--skip-bots`
+(the author or sender is of type Bot or its login ends in `[bot]`, marked as `bot` in the event's details) and
+`--skip-author <login>`. Edits and `synchronize` weren't made opt-in by default: a branch's or a PR's own subscription
+(`--branch`, `--pr`) may want them, and a filter that changes what existing subscriptions hear without asking would
+surprise them, so the coordinator's recommended command names its actions instead. Footgun: `--skip-bots` also drops
+Dependabot's pull requests; a project that triages them names the noisy bot with `--skip-author`. Where it lives:
+the same files, and the recommended command in the fleetlayer skill and `docs/guides/ci-results.md`.
+
 ## Telling a draft from Claude Code's grey suggestion before closing a session
 
 An agent tidying up checked each tab for unsent text with a plain `herdr agent read` and kept two finished sessions

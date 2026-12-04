@@ -63,6 +63,13 @@ Most releases need only the installer or a node's own update. These need more, o
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it.
+- **Quieter repository subscriptions** (sc-9351): `fleetlayer subscribe --actions <actions>` keeps only events with
+  those GitHub actions (`opened,closed,reopened,created,submitted` leaves out comment edits and every push to an open
+  pull request), `--skip-bots` drops what a bot did or wrote (its comments, their edits, its pull requests), and
+  `--skip-author <login>` what one login did or wrote. An event without an action and a CI result aren't affected:
+  CI goes by `--failures`. Kept with the subscription like `--kind` and `--failures`, replaced by subscribing again,
+  listed by `fleetlayer subscriptions`. GitHub events' details now say `bot: true` when a bot wrote or did it, and
+  `sender` when whoever acted isn't the author. The coordinator's recommended subscription uses both.
 - **Filters on a subscription** (sc-9345): `fleetlayer subscribe --kind <kinds>` keeps only those kinds of event, and
   `--failures` keeps CI results (GitHub workflow runs, check suites and runs, commit statuses, CircleCI) only when they
   failed, timed out or didn't start, so a repository's own session hears issues, pull requests, reviews and failures

@@ -651,28 +651,75 @@ pub struct Subscription {
     /// (`fleetlayer subscribe --failures`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failures: bool,
+    /// Only events with these GitHub actions (`opened`, `created`); empty: every action. An event without an action,
+    /// and a CI result, isn't affected (`fleetlayer subscribe --actions`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<String>,
+    /// No event a bot acted on or wrote; CI results still come (`fleetlayer subscribe --skip-bots`).
+    #[serde(default, rename = "skipBots", skip_serializing_if = "std::ops::Not::not")]
+    pub skip_bots: bool,
+    /// No event these GitHub logins acted on or wrote, case ignored; CI results still come
+    /// (`fleetlayer subscribe --skip-author`).
+    #[serde(default, rename = "skipAuthors", skip_serializing_if = "Vec::is_empty")]
+    pub skip_authors: Vec<String>,
 }
 
-/// How many kinds a subscription may name.
+/// How many kinds, actions or skipped authors a subscription may name, each.
 pub const SUBSCRIPTION_KINDS_MAX: usize = 20;
 
 impl Subscription {
     /// Whether this subscription takes `e`, as far as its filters go (its subject is matched elsewhere). A check suite
     /// or check run GitHub Actions reports is never delivered: the workflow runs it's made of already are.
     pub fn wants(&self, e: &fleetlayer_protocol::ext::Event) -> bool {
-        wants(&self.kinds, self.failures, e)
+        if repeats_runs(e) {
+            return false;
+        }
+        if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k == &e.kind) {
+            return false;
+        }
+        let ci = ci_result(e);
+        if self.failures && ci.is_some_and(|failed| !failed) {
+            return false;
+        }
+        if ci.is_some() {
+            // CI results go by --failures alone: a run's action is its progress, and a bot's push still breaks main.
+            return true;
+        }
+        let s = |k: &str| e.body.get(k).and_then(serde_json::Value::as_str);
+        if !self.actions.is_empty() && s("action").is_some_and(|a| !self.actions.iter().any(|x| x == a)) {
+            return false;
+        }
+        if self.skip_bots && e.body.get("bot").and_then(serde_json::Value::as_bool) == Some(true) {
+            return false;
+        }
+        let by = [s("author"), s("sender")];
+        !self.skip_authors.iter().any(|skip| by.iter().flatten().any(|who| who.eq_ignore_ascii_case(skip)))
     }
-}
 
-/// [`Subscription::wants`] from a subscription's filters.
-pub fn wants(kinds: &[String], failures: bool, e: &fleetlayer_protocol::ext::Event) -> bool {
-    if repeats_runs(e) {
-        return false;
+    /// Only the filters of a subscription row (its channel, subject and target left empty).
+    fn filters_of(r: &sqlx::sqlite::SqliteRow) -> Subscription {
+        Subscription {
+            kinds: list_of(r, "kinds"),
+            failures: r.get("failures"),
+            actions: list_of(r, "actions"),
+            skip_bots: r.get("skip_bots"),
+            skip_authors: list_of(r, "skip_authors"),
+            ..Default::default()
+        }
     }
-    if !kinds.is_empty() && !kinds.iter().any(|k| k == &e.kind) {
-        return false;
+
+    /// This subscription with `r`'s filters.
+    fn with_filters(self, r: &sqlx::sqlite::SqliteRow) -> Subscription {
+        let f = Subscription::filters_of(r);
+        Subscription {
+            kinds: f.kinds,
+            failures: f.failures,
+            actions: f.actions,
+            skip_bots: f.skip_bots,
+            skip_authors: f.skip_authors,
+            ..self
+        }
     }
-    !(failures && ci_result(e).is_some_and(|failed| !failed))
 }
 
 /// A check suite or check run that GitHub Actions reports: the workflow runs of the same commit say the same thing,
@@ -733,15 +780,20 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
         None => (false, None, None),
     };
     let kinds = serde_json::to_string(&s.kinds)?;
+    let actions = serde_json::to_string(&s.actions)?;
+    let skip_authors = serde_json::to_string(&s.skip_authors)?;
     let updated = sqlx::query(
-        "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?, kinds = ?, failures = ?
-         WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
+        "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?, kinds = ?, failures = ?, actions = ?,
+         skip_bots = ?, skip_authors = ? WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
     )
     .bind(start)
     .bind(cwd)
     .bind(harness)
     .bind(&kinds)
     .bind(s.failures)
+    .bind(&actions)
+    .bind(s.skip_bots)
+    .bind(&skip_authors)
     .bind(tenant)
     .bind(&s.channel)
     .bind(&s.subject)
@@ -753,7 +805,8 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     }
     sqlx::query(
         "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
-         start_harness, kinds, failures) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         start_harness, kinds, failures, actions, skip_bots, skip_authors)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
@@ -765,6 +818,9 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(harness)
     .bind(&kinds)
     .bind(s.failures)
+    .bind(&actions)
+    .bind(s.skip_bots)
+    .bind(&skip_authors)
     .execute(db)
     .await?;
     Ok(())
@@ -967,7 +1023,7 @@ pub async fn start_ended(db: &Db, id: i64, error: Option<&str>) -> anyhow::Resul
 pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, Subscription)>> {
     let rows = sqlx::query(
         "SELECT tenant, channel, subject, target, start, start_cwd, start_harness, starts, last_start_at,
-         last_start_error, last_start_error_at, kinds, failures FROM subscriptions
+         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
          WHERE start = 1 AND last_start_error IS NOT NULL AND last_start_error_at >= ?",
     )
     .bind(since)
@@ -983,9 +1039,9 @@ pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, S
                     subject: r.get("subject"),
                     target: r.get("target"),
                     start: start_with(r),
-                    kinds: kinds_of(r),
-                    failures: r.get("failures"),
-                },
+                    ..Default::default()
+                }
+                .with_filters(r),
             )
         })
         .collect())
@@ -1005,27 +1061,30 @@ pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Res
 pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscription>> {
     let rows = sqlx::query(
         "SELECT channel, subject, target, start, start_cwd, start_harness, starts, last_start_at, last_start_error,
-         last_start_error_at, kinds, failures FROM subscriptions WHERE tenant = ? ORDER BY channel, target",
+         last_start_error_at, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions WHERE tenant = ?
+         ORDER BY channel, target",
     )
     .bind(tenant)
     .fetch_all(db)
     .await?;
     Ok(rows
         .iter()
-        .map(|r| Subscription {
-            channel: r.get("channel"),
-            subject: r.get("subject"),
-            target: r.get("target"),
-            start: start_with(r),
-            kinds: kinds_of(r),
-            failures: r.get("failures"),
+        .map(|r| {
+            Subscription {
+                channel: r.get("channel"),
+                subject: r.get("subject"),
+                target: r.get("target"),
+                start: start_with(r),
+                ..Default::default()
+            }
+            .with_filters(r)
         })
         .collect())
 }
 
-/// A subscription row's kinds (`[]` when the column holds anything else).
-fn kinds_of(r: &sqlx::sqlite::SqliteRow) -> Vec<String> {
-    serde_json::from_str(&r.get::<String, _>("kinds")).unwrap_or_default()
+/// A subscription row's list in `column` (kinds, actions, skip_authors; `[]` when it holds anything else).
+fn list_of(r: &sqlx::sqlite::SqliteRow, column: &str) -> Vec<String> {
+    serde_json::from_str(&r.get::<String, _>(column)).unwrap_or_default()
 }
 
 /// The targets event `e` goes to when it matches any of `subjects` (a GitHub workflow run matches its branch and its
@@ -1054,7 +1113,7 @@ pub async fn targets(
     subject: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
     let rows = sqlx::query(
-        "SELECT target, kinds, failures FROM subscriptions WHERE tenant = ? AND channel = ?
+        "SELECT target, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions WHERE tenant = ? AND channel = ?
          AND (subject IS NULL OR subject = ?) ORDER BY target",
     )
     .bind(tenant)
@@ -1063,7 +1122,7 @@ pub async fn targets(
     .fetch_all(db)
     .await?;
     let mut out: Vec<String> =
-        rows.iter().filter(|r| wants(&kinds_of(r), r.get("failures"), e)).map(|r| r.get("target")).collect();
+        rows.iter().filter(|r| Subscription::filters_of(r).wants(e)).map(|r| r.get("target")).collect();
     out.dedup();
     Ok(out)
 }
@@ -2010,6 +2069,46 @@ mod tests {
         let whole = Subscription { subject: None, ..repo("talk@n", &[], false) };
         subscribe(&db, DEFAULT_TENANT, &whole).await.unwrap();
         assert_eq!(to(&issue).await, ["all@n", "fails@n", "talk@n"]);
+    }
+
+    /// `--actions`, `--skip-bots` and `--skip-author` (sc-9351): only the actions named, nothing by a bot or a
+    /// skipped login (as author or as whoever acted), an event without an action kept, CI results untouched by all
+    /// three; kept, listed and replaced like the other filters.
+    #[tokio::test]
+    async fn actions_bots_and_authors_filter_what_a_subscription_hears() {
+        let db = open_memory().await.unwrap();
+        let quiet = Subscription {
+            channel: "ci".into(),
+            subject: Some("o/r".into()),
+            target: "coord@n".into(),
+            actions: vec!["opened".into(), "created".into()],
+            skip_bots: true,
+            skip_authors: vec!["dana".into()],
+            ..Default::default()
+        };
+        subscribe(&db, DEFAULT_TENANT, &quiet).await.unwrap();
+        let hears = async |kind: &str, body: serde_json::Value| {
+            !targets(&db, DEFAULT_TENANT, &ev(kind, body), Some("o/r")).await.unwrap().is_empty()
+        };
+        assert!(hears("github.issue_comment", json!({"action": "created", "author": "carol"})).await);
+        assert!(!hears("github.issue_comment", json!({"action": "edited", "author": "carol"})).await);
+        assert!(!hears("github.pull_request", json!({"action": "synchronize", "author": "carol"})).await);
+        assert!(!hears("github.issue_comment", json!({"action": "created", "author": "b[bot]", "bot": true})).await);
+        assert!(!hears("github.issues", json!({"action": "opened", "author": "DANA"})).await, "case ignored");
+        assert!(!hears("github.issue_comment", json!({"action": "created", "author": "e", "sender": "dana"})).await);
+        assert!(hears("github.push", json!({"author": "carol"})).await, "no action: kept");
+        let bot_failed = json!({"action": "completed", "conclusion": "failure", "author": "b[bot]", "bot": true});
+        assert!(hears("github.workflow_run", bot_failed).await, "CI results go by --failures alone");
+        assert!(hears("circleci.job-completed", json!({"status": "failed"})).await);
+        let listed = subscriptions(&db, DEFAULT_TENANT).await.unwrap();
+        assert_eq!(listed[0].actions, ["opened", "created"]);
+        assert!(listed[0].skip_bots);
+        assert_eq!(listed[0].skip_authors, ["dana"]);
+        let json = serde_json::to_value(&listed[0]).unwrap();
+        assert_eq!(json["skipBots"], true, "{json}");
+        subscribe(&db, DEFAULT_TENANT, &Subscription { actions: vec![], skip_bots: false, ..quiet }).await.unwrap();
+        assert!(hears("github.issue_comment", json!({"action": "edited", "author": "b[bot]", "bot": true})).await);
+        assert!(!hears("github.issues", json!({"action": "opened", "author": "dana"})).await, "skip_authors kept");
     }
 
     #[tokio::test]

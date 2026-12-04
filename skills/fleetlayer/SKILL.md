@@ -191,9 +191,11 @@ fleetlayer subscribe ci --commit --within 20m                # ...and tells you 
 fleetlayer subscribe ci --branch                             # the checked-out branch: CI, and its PR's reviews,
                                                              # comments, merge and close (until you unsubscribe)
 fleetlayer subscribe ci --pr 123                             # one PR's reviews and comments (ends when it closes)
-fleetlayer subscribe ci --subject your-org/your-repo --failures \
-  --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run
-                                                             # a repository you look after: only those kinds, and
+fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
+  --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run \
+  --actions opened,closed,reopened,created,submitted
+                                                             # a repository you look after: only those kinds and
+                                                             # actions (no edits or pushes to PRs), nothing by bots,
                                                              # CI results only when they failed
 fleetlayer subscriptions
 fleetlayer unsubscribe infrastructure-alerts
@@ -202,9 +204,12 @@ fleetlayer unsubscribe infrastructure-alerts
 - **A project's coordinator subscribes to its repository itself.** When you become the main session for a project
   (its coordinator: you answer its issues, triage its pull requests, look after its CI), subscribe to each repository
   it owns with the filtered command above, without waiting to be asked, and check it with `fleetlayer subscriptions`
-  (look for its kinds and failures). Keep `--commit` for your own pushes: the filtered subscription doesn't bring green
-  runs, so anything that waits for green (a merge step) uses `--commit --within` or `fleetlayer watch ci`, never
-  polling. Subscribing again to the same subject replaces the filters.
+  (look for its kinds, actions, failures and "nothing by bots"). If you set it up before `--actions` and
+  `--skip-bots` existed, run the command again: it replaces the old filters. A project whose bot pull requests you
+  triage (Dependabot's) drops `--skip-bots` and names the noisy bot with `--skip-author <login>`. Keep `--commit` for
+  your own pushes: the filtered subscription doesn't bring green runs, so anything that waits for green (a merge step)
+  uses `--commit --within` or `fleetlayer watch ci`, never polling. Subscribing again to the same subject replaces all
+  its filters.
 - **A session that should come back for its events** (it owns a project's errors, a branch's CI):
   `fleetlayer subscribe errors --subject <project> --start --cwd <folder>`. An event that comes while it isn't running
   starts it (resumes its newest session in that folder, or starts a fresh one there) with the event as its first

@@ -202,6 +202,15 @@ struct SubscribeArgs {
     /// CI results only when they failed (`--failures`).
     #[serde(default)]
     failures: bool,
+    /// Only events with these GitHub actions (`--actions`).
+    #[serde(default)]
+    actions: Vec<String>,
+    /// Nothing by bots (`--skip-bots`).
+    #[serde(default, rename = "skipBots")]
+    skip_bots: bool,
+    /// Nothing by these logins (`--skip-author`).
+    #[serde(default, rename = "skipAuthors")]
+    skip_authors: Vec<String>,
 }
 
 impl Local {
@@ -321,7 +330,8 @@ impl Local {
                         (
                             m,
                             json!({"channel": s.channel, "subject": s.subject, "target": target, "start": start,
-                            "within": s.within, "kinds": s.kinds, "failures": s.failures}),
+                            "within": s.within, "kinds": s.kinds, "failures": s.failures, "actions": s.actions,
+                            "skipBots": s.skip_bots, "skipAuthors": s.skip_authors}),
                         )
                     }
                 };
