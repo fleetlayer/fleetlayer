@@ -2480,7 +2480,9 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
 - **Starting rented boxes for waiting builds:** a start spends money unattended, so the machines plugin's `wake:` is
   off unless a profile asks, waits for a request to have waited a while (one short wait doesn't start a box), backs
   off after a failed start, and makes each start a call to its own tool so the policy decides and the control plane
-  audits it. Footgun: the plane cites `wake/<profile>` only for a node that has never joined, so a paused machine is
+  audits it. Footgun: any node can publish on a shared channel like `capacity`, a rented box included, so a plugin
+  that acts on events (and spends money on them) checks each delivery's `source` (set by the control plane: `fleetlayer
+  capacity`, `<plugin> on <node>`), in live deliveries and missed ones alike, never the event's own body. Footgun: the plane cites `wake/<profile>` only for a node that has never joined, so a paused machine is
   woken through its `resume/<name>` call instead, and the policy needs a rule for each.
 - **Where the knowledge lives:** `docs/plugins/machines.md` ("Idle machines", "Machines as lease kinds"),
   `docs/guides/elastic-capacity.md`.

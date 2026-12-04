@@ -60,6 +60,9 @@ pub trait Node: Send + Sync {
     /// Start a machine for a lease kind's queue through this provisioner's own tool, as its node, so the control plane
     /// checks and audits the call like anyone's: resume `name` if it's paused, else make machine `kind`'s.
     async fn wake(&self, profile: &str, name: Option<&str>, kind: &str, reason: &str) -> Result<(), String>;
+    /// The leases authority a profile's `lease.at` means, as `<tool>@<node>`: the one this node may use when it's
+    /// left out.
+    async fn lease_authority(&self, at: Option<&str>) -> Result<String, String>;
     /// The newest readings of `kinds`.
     async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String>;
     async fn publish(&self, event: Event) -> Result<(), String>;
@@ -204,7 +207,12 @@ pub struct Authority {
     tunnels: std::sync::Mutex<std::collections::HashMap<String, Tunnel>>,
     /// Lease kinds people are waiting for (`wake: { on: lease.queue }`), by kind.
     wakes: std::sync::Mutex<HashMap<String, Waiting>>,
+    /// Leases authorities found, by the `lease.at` that names them.
+    authorities: std::sync::Mutex<HashMap<Option<String>, String>>,
 }
+
+/// The source the control plane gives its own capacity events (`node.idle`): no node or plugin can publish under it.
+pub const PLANE_CAPACITY: &str = "fleetlayer capacity";
 
 /// A lease kind whose queue has tripped: since when someone has waited, and the starts tried for it.
 #[derive(Debug, Clone)]
@@ -294,6 +302,7 @@ impl Authority {
             last_round: Mutex::new(None),
             tunnels: Default::default(),
             wakes: Default::default(),
+            authorities: Default::default(),
         }))
     }
 
@@ -2101,12 +2110,41 @@ impl Authority {
 
     /// A `node.idle` event from the control plane (the `capacity` channel): marks the machine whose node it is idle,
     /// or busy again. Only for profiles with `idle: { pause_after: node.idle }`.
-    pub async fn on_event(&self, e: &Event) {
+    /// Whether a lease event came from the leases authority a profile names: `<plugin> on <node>`, which only that
+    /// node's plugin can publish under (any node may publish on the capacity channel).
+    async fn published_by_leases(&self, p: &settings::Profile, source: &str) -> bool {
+        let at = p.lease.as_ref().and_then(|l| l.at.clone());
+        let known = self.authorities.lock().unwrap().get(&at).cloned();
+        let authority = match known {
+            Some(a) => a,
+            None => match self.node.lease_authority(at.as_deref()).await {
+                Ok(a) => {
+                    self.authorities.lock().unwrap().insert(at, a.clone());
+                    a
+                }
+                Err(e) => {
+                    tracing::warn!("finding the leases authority: {e}");
+                    return false;
+                }
+            },
+        };
+        let Some((tool, node)) = authority.rsplit_once('@') else { return false };
+        source == format!("{tool} on {node}")
+    }
+
+    /// A capacity event, with who published it (the delivery's source, never the event's own say): `node.idle` only
+    /// from the control plane, `lease.*` only from the profile's leases authority. Any node can publish on the
+    /// channel, a rented box included, so anything else is dropped.
+    pub async fn on_event(&self, e: &Event, source: &str) {
         if e.channel != "capacity" {
             return;
         }
+        if e.kind == "node.idle" && source != PLANE_CAPACITY {
+            tracing::warn!(source, "dropped a node.idle that the control plane didn't publish");
+            return;
+        }
         if e.kind == "lease.queue" {
-            self.on_queue(e);
+            self.on_queue(e, source).await;
             return;
         }
         let (signal, idle) = match (e.kind.as_str(), e.body["state"].as_str()) {
@@ -2120,6 +2158,13 @@ impl Authority {
             return;
         };
         let Ok(s) = self.settings() else { return };
+        if signal == settings::IdleSignal::LeaseIdle {
+            let Some(p) = s.profiles.values().find(|p| p.number_for_kind(subject).is_some()) else { return };
+            if !self.published_by_leases(p, source).await {
+                tracing::warn!(source, kind = subject, "dropped a lease.idle its leases authority didn't publish");
+                return;
+            }
+        }
         let since = e.body["since"].as_str().and_then(|t| t.parse::<Timestamp>().ok()).unwrap_or(e.at);
         let mut all = self.machines.lock().await;
         // A node.idle names the machine's node (its name); a lease.idle names its lease kind.
@@ -2150,10 +2195,14 @@ impl Authority {
 
     /// A lease kind's `lease.queue`: noted while it's tripped (since when the oldest request has waited), forgotten
     /// once it clears. Only kinds of a profile with `wake:` count.
-    fn on_queue(&self, e: &Event) {
+    async fn on_queue(&self, e: &Event, source: &str) {
         let Some(kind) = e.body["kind"].as_str().or(e.subject.as_deref()) else { return };
         let Ok(s) = self.settings() else { return };
-        if !s.profiles.values().any(|p| p.wake.is_some() && p.number_for_kind(kind).is_some()) {
+        let Some(p) = s.profiles.values().find(|p| p.wake.is_some() && p.number_for_kind(kind).is_some()) else {
+            return;
+        };
+        if !self.published_by_leases(p, source).await {
+            tracing::warn!(source, kind, "dropped a lease.queue its leases authority didn't publish");
             return;
         }
         let mut wakes = self.wakes.lock().unwrap();

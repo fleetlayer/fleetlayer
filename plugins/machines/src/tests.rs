@@ -108,6 +108,10 @@ impl engine::Node for FakeNode {
         }
     }
 
+    async fn lease_authority(&self, at: Option<&str>) -> Result<String, String> {
+        Ok(at.map_or("leases@prov".into(), |a| if a.contains('@') { a.into() } else { format!("leases@{a}") }))
+    }
+
     async fn lease_held(&self, _at: Option<&str>, kind: &str) -> Result<usize, String> {
         Ok(self.held.lock().unwrap().get(kind).copied().unwrap_or(0))
     }
@@ -628,18 +632,18 @@ async fn an_idle_machine_is_paused_unless_its_node_gets_busy_again() {
     until(&t.a, "build-1", "ready").await;
 
     // Idle, then busy again before the round: it runs on.
-    t.a.on_event(&idle_event("build-1", "idle")).await;
-    t.a.on_event(&idle_event("build-1", "busy")).await;
+    t.a.on_event(&idle_event("build-1", "idle"), engine::PLANE_CAPACITY).await;
+    t.a.on_event(&idle_event("build-1", "busy"), engine::PLANE_CAPACITY).await;
     t.a.round().await;
     assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
 
     // Another node's idleness, or another channel's event, changes nothing.
-    t.a.on_event(&idle_event("other-1", "idle")).await;
+    t.a.on_event(&idle_event("other-1", "idle"), engine::PLANE_CAPACITY).await;
     t.a.round().await;
     assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
 
     // Idle and left so: the round pauses it (the local provider doesn't bill by the hour, so at once).
-    t.a.on_event(&idle_event("build-1", "idle")).await;
+    t.a.on_event(&idle_event("build-1", "idle"), engine::PLANE_CAPACITY).await;
     t.a.round().await;
     until(&t.a, "build-1", "paused").await;
     assert_eq!(*t.node.drains.lock().unwrap(), [("build-1".to_string(), false)], "drained first");
@@ -724,14 +728,14 @@ async fn a_lease_kind_left_idle_pauses_its_machine() {
         body: json!({"kind": kind, "state": state}),
     };
     // Another kind's idleness, or a node.idle, changes nothing; tripped then cleared runs on.
-    t.a.on_event(&lease_idle("rented-build-2", "tripped")).await;
-    t.a.on_event(&idle_event("build-1", "idle")).await;
-    t.a.on_event(&lease_idle("rented-build-1", "tripped")).await;
-    t.a.on_event(&lease_idle("rented-build-1", "cleared")).await;
+    t.a.on_event(&lease_idle("rented-build-2", "tripped"), "leases on prov").await;
+    t.a.on_event(&idle_event("build-1", "idle"), engine::PLANE_CAPACITY).await;
+    t.a.on_event(&lease_idle("rented-build-1", "tripped"), "leases on prov").await;
+    t.a.on_event(&lease_idle("rented-build-1", "cleared"), "leases on prov").await;
     t.a.round().await;
     assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
 
-    t.a.on_event(&lease_idle("rented-build-1", "tripped")).await;
+    t.a.on_event(&lease_idle("rented-build-1", "tripped"), "leases on prov").await;
     t.a.round().await;
     until(&t.a, "build-1", "paused").await;
 }
@@ -777,7 +781,7 @@ const WAKE: &str = "    lease: { kinds: [rented-build-1, rented-build-2, rented-
 #[tokio::test]
 async fn no_machine_is_started_for_a_queue_unless_the_profile_asks() {
     let t = setup("    lease: { kinds: [rented-build-1, rented-build-2] }\n", 50.0);
-    t.a.on_event(&queue_event("rented-build-1", "tripped", 3600)).await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 3600), "leases on prov").await;
     t.a.round().await;
     assert!(t.node.wakes.lock().unwrap().is_empty());
 }
@@ -786,13 +790,13 @@ async fn no_machine_is_started_for_a_queue_unless_the_profile_asks() {
 async fn a_machine_is_started_once_leases_have_waited_long_enough_and_only_within_its_max() {
     let t = setup(WAKE, 50.0);
     // A short wait starts nothing; a kind past the profile's max (2) never does.
-    t.a.on_event(&queue_event("rented-build-2", "tripped", 120)).await;
-    t.a.on_event(&queue_event("rented-build-3", "tripped", 3600)).await;
+    t.a.on_event(&queue_event("rented-build-2", "tripped", 120), "leases on prov").await;
+    t.a.on_event(&queue_event("rented-build-3", "tripped", 3600), "leases on prov").await;
     t.a.round().await;
     assert!(t.node.wakes.lock().unwrap().is_empty());
     // Cleared: forgotten, even once it would have been long enough.
-    t.a.on_event(&queue_event("rented-build-2", "cleared", 0)).await;
-    t.a.on_event(&queue_event("rented-build-1", "tripped", 400)).await;
+    t.a.on_event(&queue_event("rented-build-2", "cleared", 0), "leases on prov").await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 400), "leases on prov").await;
     t.a.round().await;
     assert_eq!(*t.node.wakes.lock().unwrap(), [("build".to_string(), None, "rented-build-1".to_string())]);
     let ev = t.node.events.lock().unwrap().iter().find(|e| e.kind == "machine.wake").cloned().unwrap();
@@ -810,7 +814,7 @@ async fn a_machine_is_started_once_leases_have_waited_long_enough_and_only_withi
 async fn a_start_that_fails_backs_off_and_shows_in_the_status() {
     let t = setup(WAKE, 50.0);
     *t.node.wake_fails.lock().unwrap() = Some("refused: the policy doesn't allow it".into());
-    t.a.on_event(&queue_event("rented-build-1", "tripped", 600)).await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 600), "leases on prov").await;
     t.a.round().await;
     t.a.round().await;
     assert_eq!(t.node.wakes.lock().unwrap().len(), 1, "tried once, then waits out its back-off");
@@ -826,7 +830,7 @@ async fn a_paused_machine_is_resumed_for_its_queue_and_a_running_one_left_alone(
     let t = setup(WAKE, 50.0);
     t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
     until(&t.a, "build-1", "ready").await;
-    t.a.on_event(&queue_event("rented-build-1", "tripped", 600)).await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 600), "leases on prov").await;
     t.a.round().await;
     assert!(t.node.wakes.lock().unwrap().is_empty(), "running: nothing to start");
     t.a.pause("build-1", false, false, "x").await.unwrap();
@@ -853,4 +857,61 @@ async fn only_the_provisioner_may_call_wake_and_it_makes_its_kinds_machine() {
     assert_eq!(v["name"], "build-2", "the kind's own machine, not the lowest free number");
     until(&t.a, "build-2", "ready").await;
     assert_eq!(t.node.provisions.lock().unwrap()[0].call.as_deref(), Some("gc_wake"));
+}
+
+#[tokio::test]
+async fn capacity_events_count_only_from_who_may_publish_them() {
+    // Any node may publish on the capacity channel, a rented box included: only the control plane's node.idle and
+    // the leases authority's lease events count.
+    let t = setup(
+        "    lease: { kinds: [rented-build-1, rented-build-2] }\n    idle: { pause_after: lease.idle }\n    wake: { on: lease.queue }\n",
+        50.0,
+    );
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 3600), "node build-2").await;
+    t.a.on_event(&queue_event("rented-build-1", "tripped", 3600), "leases on build-2").await;
+    t.a.round().await;
+    assert!(t.node.wakes.lock().unwrap().is_empty(), "a forged lease.queue spends nothing");
+
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let lease_idle = |state: &str| fleetlayer_protocol::ext::Event {
+        channel: "capacity".into(),
+        kind: "lease.idle".into(),
+        subject: Some("rented-build-1".into()),
+        at: Timestamp::now(),
+        dedupe_key: None,
+        summary: state.into(),
+        body: json!({"kind": "rented-build-1", "state": state}),
+    };
+    t.a.on_event(&lease_idle("tripped"), "node build-1").await;
+    t.a.round().await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready", "a forged lease.idle pauses nothing");
+
+    // A forged clear can't keep it running either: the real idle pauses it.
+    t.a.on_event(&lease_idle("tripped"), "leases on prov").await;
+    t.a.on_event(&lease_idle("cleared"), "matrix on build-1").await;
+    t.a.round().await;
+    until(&t.a, "build-1", "paused").await;
+}
+
+#[tokio::test]
+async fn a_node_idle_counts_only_from_the_control_plane() {
+    let t = setup("    idle: { pause_after: node.idle }\n", 50.0);
+    std::fs::write(
+        t.dir.path().join("node.yaml"),
+        "control:\n  url: wss://control.example/v1/link\n  token_file: ~/.config/fleetlayer/node-token\ncapacity:\n  idle_after: 30m\nplugins: []\n",
+    )
+    .unwrap();
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    // The box itself, or a plugin, saying it's idle: ignored.
+    t.a.on_event(&idle_event("build-1", "idle"), "node build-1").await;
+    t.a.on_event(&idle_event("build-1", "idle"), "capacity on build-1").await;
+    t.a.round().await;
+    assert_eq!(t.a.show("build-1").await.unwrap()["state"], "ready");
+    // A forged busy doesn't undo the plane's idle.
+    t.a.on_event(&idle_event("build-1", "idle"), engine::PLANE_CAPACITY).await;
+    t.a.on_event(&idle_event("build-1", "busy"), "node build-1").await;
+    t.a.round().await;
+    until(&t.a, "build-1", "paused").await;
 }

@@ -230,6 +230,29 @@ impl engine::Node for ToNode {
         fleetlayer_cli(&args).await.map(|_| ())
     }
 
+    async fn lease_authority(&self, at: Option<&str>) -> Result<String, String> {
+        match at {
+            Some(a) if a.contains('@') => return Ok(a.to_string()),
+            Some(node) => return Ok(format!("leases@{node}")),
+            None => {}
+        }
+        let out = fleetlayer_cli(&["--json".to_string(), "me".into()]).await?;
+        let v: Value = serde_json::from_str(&out).map_err(|e| format!("fleetlayer me answered oddly: {e}"))?;
+        let found: Vec<String> = v["me"]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str())
+            .filter(|n| n.starts_with("leases@"))
+            .map(str::to_string)
+            .collect();
+        match &found[..] {
+            [one] => Ok(one.clone()),
+            [] => Err("this node may use no leases tool: share one with it, or name it in lease.at".into()),
+            many => Err(format!("several leases tools ({}): name one in lease.at", many.join(", "))),
+        }
+    }
+
     async fn lease_held(&self, at: Option<&str>, kind: &str) -> Result<usize, String> {
         let mut args = vec!["--json".to_string(), "lease".into(), "list".into(), "--kind".into(), kind.into()];
         args.extend(at.into_iter().flat_map(|a| ["--at".to_string(), a.to_string()]));
@@ -347,7 +370,7 @@ impl Handler for Shared {
             ext::method::EVENT_DELIVER => {
                 let d: EventDelivery = params(p)?;
                 if let Some(a) = self.0.authority.get() {
-                    a.on_event(&d.event).await;
+                    a.on_event(&d.event, &d.source).await;
                 }
                 Ok(json!({}))
             }
@@ -548,10 +571,12 @@ async fn hear_idle(authority: Arc<Authority>, peer: Peer) {
                 let missed: Result<Value, RpcError> =
                     peer.request_within(ext::method::EVENT_MISSED, &json!({"channel": "capacity"}), NODE_TIMEOUT).await;
                 if let Ok(m) = missed {
-                    for e in m["events"].as_array().into_iter().flatten() {
-                        let e = e.get("event").unwrap_or(e);
+                    for row in m["events"].as_array().into_iter().flatten() {
+                        // Who published it is the row's source, set by the control plane, as in a delivery.
+                        let source = row["source"].as_str().unwrap_or("").to_string();
+                        let e = row.get("event").unwrap_or(row);
                         if let Ok(e) = serde_json::from_value::<Event>(e.clone()) {
-                            authority.on_event(&e).await;
+                            authority.on_event(&e, &source).await;
                         }
                     }
                 }

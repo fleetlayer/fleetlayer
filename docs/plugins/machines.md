@@ -193,6 +193,9 @@ What it does:
   marked up again and the machine runs on, with the reason in `show`), because a machine is never paused under a
   lease. `pause-force` goes ahead regardless.
 - **Destroy**: the kind is marked down.
+- Lease events count only from the leases authority (the one `lease.at` names, or the one leases tool the
+  provisioner may use), and `node.idle` only from the control plane: any node may publish on the `capacity` channel,
+  a rented box included, so the plugin checks who published each one and drops the rest.
 - With `idle: { pause_after: lease.idle }`, the kind's `lease.idle` (on its signals channel, `capacity` unless you
   changed it) makes the machine idle and its `lease.idle` clearing makes it busy again, with the same billed-hour
   timing as `node.idle`.
