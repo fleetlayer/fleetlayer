@@ -24,13 +24,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: site-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # On the job, not the workflow: a run started by a screenshots workflow that was cancelled or failed is skipped by
+    # the `if` above before it joins the group, so it can't cancel a build that's running. (At the workflow's level it
+    # did: several screenshots workflows end close together, and the skipped ones cancelled the real build.)
+    concurrency:
+      group: site-${{ github.ref }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:

@@ -2456,6 +2456,10 @@ lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-resul
     `curl` health wait; Chromium itself resolves every `*.localhost` name to loopback, so the script needs no hosts file.
   - `scripts/on-dev` runs cargo with `-q`, so a check that passes prints nothing; and a binary fetched back from a
     pool of build hosts may be an old one from another host, so take the newest.
+  - A site that reads VisualCI's gallery at build time shows only approved shots, but a rebuild triggered by the
+    screenshots workflow runs before anyone approves them: rebuild once more after approving.
+  - With `workflow_run` triggers and `concurrency: cancel-in-progress`, put the concurrency on the job, below its `if`:
+    at the workflow's level a run that will be skipped (its upstream was cancelled) still cancels the build in progress.
   Where it lives: each crate's `demo.rs`, `scripts/screenshots/`, `.github/workflows/screenshots.yml`, `visualci.yml`.
 
 ## Rented machines left running when nobody uses them

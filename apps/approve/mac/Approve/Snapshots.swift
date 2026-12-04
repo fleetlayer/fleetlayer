@@ -10,7 +10,7 @@
     ///
     /// Writes `<dir>/<screen>-<light|dark>.png` at twice the window's size, title bar included.
     @MainActor final class Snapshots: NSObject, NSApplicationDelegate {
-        /// 3 December 2026, 14:41 UTC: every "asked" line reads the same on every run.
+        /// 2 December 2026, 14:41 UTC: every "asked" line reads the same on every run.
         static let moment = Date(timeIntervalSince1970: 1_796_222_460)
         static let fleet = ApproverFleet(id: "t1", name: "Sam's fleet", issuer: "https://signin.example.com")
 
