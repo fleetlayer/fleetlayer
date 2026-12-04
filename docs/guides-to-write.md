@@ -2427,6 +2427,17 @@ surprise them, so the coordinator's recommended command names its actions instea
 Dependabot's pull requests; a project that triages them names the noisy bot with `--skip-author`. Where it lives:
 the same files, and the recommended command in the fleetlayer skill and `docs/guides/ci-results.md`.
 
+## A commit's CI result that never reached its session
+
+A session subscribed with `fleetlayer subscribe ci --commit` heard two other apps' check suites for its commit but
+never the workflow run's "CI success", which was in the channel log; its subscription was gone (4 Dec 2026). The
+result had come while the control plane restarted for a deploy, so its delivery failed, and the commit's last result
+ended every subscription to it, delivered or not: no result and no "no result came" notice. Check suites weren't the
+cause (they reach a commit's subscribers but never end them). Solved: a subscription the last result didn't reach stays,
+and the deadline loop tries the result again each minute while the subscription's wait lasts (`hooks.rs`,
+`retry_results`; `db::end_commit_subscriptions`). Footgun for whoever investigates: `fleetlayer events` without
+`--peek` marks what it shows as read, so ask for `--peek` before anyone reads the evidence.
+
 ## Subscriptions left behind when sessions move machines
 
 Eleven sessions were handed off to another machine in one day (4 Dec 2026), and every `--branch`, `--pr` and

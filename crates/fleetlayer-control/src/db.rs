@@ -1490,6 +1490,73 @@ pub async fn commit_state(
     Ok((pending, done))
 }
 
+/// End the subscriptions to a commit whose runs all completed: each is removed, except those of `keep` (targets its
+/// last result didn't reach), which get the deadline `retry_at` instead. Answers the targets removed.
+pub async fn end_commit_subscriptions(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+    keep: &[String],
+    retry_at: i64,
+) -> anyhow::Result<Vec<String>> {
+    let keep = serde_json::to_string(keep)?;
+    sqlx::query(
+        "UPDATE subscriptions SET expires_at = ? WHERE tenant = ? AND channel = ? AND subject = ?
+         AND target IN (SELECT value FROM json_each(?))",
+    )
+    .bind(retry_at)
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .bind(&keep)
+    .execute(db)
+    .await?;
+    let rows = sqlx::query(
+        "DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject = ?
+         AND target NOT IN (SELECT value FROM json_each(?)) RETURNING target",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .bind(&keep)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| r.get(0)).collect())
+}
+
+/// Of the events `ids`, those whose delivery to `target` failed and never got through since: `(id, at)`.
+pub async fn undelivered(db: &Db, tenant: &str, target: &str, ids: &[i64]) -> anyhow::Result<Vec<(i64, i64)>> {
+    let rows = sqlx::query(
+        "SELECT e.id, e.at FROM events e WHERE e.tenant = ? AND e.id IN (SELECT value FROM json_each(?))
+           AND EXISTS (SELECT 1 FROM json_each(e.deliveries) d WHERE json_extract(d.value, '$.target') = ?)
+           AND NOT EXISTS (SELECT 1 FROM json_each(e.deliveries) d WHERE json_extract(d.value, '$.target') = ?
+                           AND json_extract(d.value, '$.ok'))
+         ORDER BY e.id",
+    )
+    .bind(tenant)
+    .bind(serde_json::to_string(ids)?)
+    .bind(target)
+    .bind(target)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
+}
+
+/// Record that event `id` reached `target` after all (a later try): its delivery says ok, with no error.
+pub async fn mark_delivered(db: &Db, id: i64, target: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE events SET deliveries = (SELECT json_group_array(CASE WHEN json_extract(d.value, '$.target') = ?
+             THEN json_remove(json_set(d.value, '$.ok', json('true')), '$.error') ELSE json(d.value) END)
+           FROM json_each(events.deliveries) d) WHERE id = ?",
+    )
+    .bind(target)
+    .bind(id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Remove every subscription to `subject` on `channel`: the targets it had.
 pub async fn drop_subject(db: &Db, tenant: &str, channel: &str, subject: &str) -> anyhow::Result<Vec<String>> {
     let rows =

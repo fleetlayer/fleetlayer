@@ -99,6 +99,10 @@ Most releases need only the installer or a node's own update. These need more, o
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it.
+- **Fixed: a `--commit` subscription could end without its result**: when the commit's last run completed, every
+  subscription to the commit ended, even for a session the result hadn't reached (its node's link down for a moment,
+  the control plane restarting), so that session heard neither the result nor that none came. Such a subscription now
+  stays, and the result is tried again every minute while its wait lasts; it ends once the result gets through.
 - **A handoff takes the old session's subscriptions and watches along** (sc-9357): once the new session has started,
   each subscription (with its filters) and live watch kept by the old session's tab, name or session ID becomes the new
   session's, so its `--branch`, `--pr` and `--commit` subscriptions don't point at a session that's gone. One the new

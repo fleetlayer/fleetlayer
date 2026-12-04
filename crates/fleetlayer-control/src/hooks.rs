@@ -375,16 +375,18 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
     // A result nobody waits for and the fallback doesn't take (a success, another branch's) is only stored, for a
     // subscription that comes later.
     let published = if !fallback_takes(&event) && !heard(&app, &tenant, &event, &reaches).await {
-        db::add_event(&app.db, &tenant, &event, &source).await.map_err(|e| e.to_string())
+        db::add_event(&app.db, &tenant, &event, &source).await.map(|id| (id, vec![])).map_err(|e| e.to_string())
     } else {
         crate::route::publish_matching(&app, &tenant, event, &source, &reaches)
             .await
-            .map(|(id, _)| id)
+            .map(|(id, r)| (id, r.deliveries.into_iter().filter(|d| !d.ok).map(|d| d.target).collect::<Vec<_>>()))
             .map_err(|e| e.to_string())
     };
-    let id = match published {
-        Ok(Some(id)) => id,
-        Ok(None) => return,
+    // The targets this result didn't reach (offline, or the control plane restarting): their subscriptions stay, and
+    // the deadline loop tries the result again ([`expire_commit_subscriptions`]).
+    let (id, missed) = match published {
+        Ok((Some(id), missed)) => (id, missed),
+        Ok((None, _)) => return,
         Err(e) => {
             tracing::warn!("publishing a webhook event: {e}");
             return;
@@ -399,7 +401,8 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
             db::set_commit_deadlines(&app.db, &tenant, channel, &commit, at).await?;
             Ok(vec![])
         } else if pending.is_empty() {
-            db::drop_subject(&app.db, &tenant, channel, &commit).await
+            let retry_at = db::now_ms() + COMMIT_RETRY_SECS * 1000;
+            db::end_commit_subscriptions(&app.db, &tenant, channel, &commit, &missed, retry_at).await
         } else {
             Ok(vec![])
         }
@@ -563,6 +566,9 @@ fn circleci_run_id(uuid: &str) -> Option<i64> {
     (hex.len() == 15).then(|| i64::from_str_radix(&hex, 16).ok().map(|n| -n - 1)).flatten()
 }
 
+/// How soon a commit subscription whose last result didn't reach its session tries that result again.
+pub const COMMIT_RETRY_SECS: i64 = 60;
+
 /// How long a commit's subscriptions still wait after a CircleCI workflow's result: the pipeline's other workflows
 /// usually finish within it. CircleCI says nothing when a workflow starts, so nothing is known to be pending.
 pub const CIRCLECI_SETTLE_SECS: i64 = 15 * 60;
@@ -687,6 +693,47 @@ pub async fn run_deadlines(app: Arc<App>) {
     }
 }
 
+/// Deliver again to `target` the results in `done` (event IDs) whose delivery to it failed, marking each that gets
+/// through. While one still fails and the oldest is younger than the subscription's wait (`within`, seconds), the
+/// subscription comes back with a deadline [`COMMIT_RETRY_SECS`] away, to try again.
+#[allow(clippy::too_many_arguments)]
+async fn retry_results(
+    app: &App,
+    tenant: &str,
+    channel: &str,
+    subject: &str,
+    target: &str,
+    done: &[i64],
+    within: i64,
+    now: i64,
+) -> anyhow::Result<()> {
+    let mut oldest_failing: Option<i64> = None;
+    for (id, at) in db::undelivered(&app.db, tenant, target, done).await? {
+        let Some((e, source)) = db::event(&app.db, id).await? else { continue };
+        let r = crate::route::deliver_event(app, tenant, id, &e, &source, target.to_string()).await;
+        if r.ok {
+            db::mark_delivered(&app.db, id, target).await?;
+            tracing::info!(%subject, %target, "a commit's result reached its session on a later try");
+        } else {
+            oldest_failing = Some(oldest_failing.map_or(at, |o: i64| o.min(at)));
+        }
+    }
+    let within_ms = within.max(COMMIT_RETRY_SECS) * 1000;
+    if let Some(at) = oldest_failing
+        && now - at < within_ms
+    {
+        let s = Subscription {
+            channel: channel.into(),
+            subject: Some(subject.into()),
+            target: target.into(),
+            ..Default::default()
+        };
+        db::subscribe(&app.db, tenant, &s).await?;
+        db::set_commit_deadline(&app.db, tenant, &s, now + COMMIT_RETRY_SECS * 1000, within as u64).await?;
+    }
+    Ok(())
+}
+
 /// End the commit subscriptions past their deadline at `now` (ms). One whose runs had all completed (it waited only
 /// for a re-run) ends quietly; any other tells its session that no result came, so it checks for itself instead of
 /// waiting on a result that was lost (GitHub doesn't retry a delivery that failed, as during a control-plane
@@ -702,7 +749,15 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
             // Not one run of the commit was heard while a session waited for it.
             db::note_delivery_miss(&app.db, &tenant, &channel, repo, sha).await?;
         }
-        if (pending.is_empty() && !done.is_empty()) || target.starts_with("plugin:") {
+        if pending.is_empty() && !done.is_empty() {
+            // Every run completed: what it waited for is the results, so any that didn't reach the session go again
+            // now, and keep going while it's within its wait; then it ends quietly.
+            if !target.starts_with("plugin:") {
+                retry_results(app, &tenant, &channel, &subject, &target, &done, within, now).await?;
+            }
+            continue;
+        }
+        if target.starts_with("plugin:") {
             continue;
         }
         let d = fleetlayer_protocol::link::DeliverRequest {
@@ -1800,12 +1855,17 @@ mod tests {
         #[derive(Default)]
         struct Inbox {
             got: AsyncMutex<Vec<(String, String)>>,
+            /// Refuse every delivery, as a node that's linked but whose session can't take it.
+            refuse: std::sync::atomic::AtomicBool,
         }
 
         #[async_trait]
         impl Handler for Inbox {
             async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
                 assert_eq!(method, fleetlayer_protocol::link::method::DELIVER);
+                if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(RpcError::internal("the session isn't taking messages now"));
+                }
                 self.got.lock().await.push((p["name"].as_str().unwrap().into(), p["text"].as_str().unwrap().into()));
                 Ok(json!({"via": "harness_channel"}))
             }
@@ -1944,6 +2004,76 @@ mod tests {
             assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0, "nothing to tell");
             assert!(taken(&inbox).await.is_empty());
             assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
+        }
+
+        /// Other apps' check suites for the commit completing first (a runner's, a review app's) reach a commit
+        /// subscription but don't end it: only the commit's workflow runs do, so the run that comes after them is
+        /// delivered too.
+        #[tokio::test]
+        async fn other_apps_check_suites_first_dont_end_a_commit_subscription() {
+            let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
+            for (i, (slug, conclusion)) in
+                [("blacksmith-sh", "skipped"), ("visualci-com", "success")].iter().enumerate()
+            {
+                let suite = json!({"action": "completed", "repository": {"full_name": "fleetlayer/fleetlayer"},
+                    "check_suite": {"head_branch": "main", "head_sha": SHA, "conclusion": conclusion,
+                        "app": {"slug": slug}}});
+                gh(&app, &ep, "check_suite", &format!("s{i}"), suite).await;
+            }
+            assert_eq!(taken(&inbox).await.len(), 2, "both suites heard");
+            assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 1, "still waiting");
+            hook(&app, &ep, "w1", run("CI", 1, "completed", Some("success"))).await;
+            let got = taken(&inbox).await;
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].1.contains("CI success"), "{}", got[0].1);
+            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty(), "ended by the run");
+        }
+
+        /// A commit's last result that doesn't reach its session (the control plane restarting, the node away) doesn't
+        /// end the session's subscription: it's tried again each minute while the subscription's wait lasts, and the
+        /// subscription ends once it gets through. Another session that got it is done at once.
+        #[tokio::test]
+        async fn a_last_result_that_misses_its_session_is_tried_again() {
+            let (app, inbox, ep) = fleet().await;
+            subscribe(&app, "default", &sub("pusher@laptop"), None).await.unwrap();
+            subscribe(&app, "default", &sub("other@laptop"), None).await.unwrap();
+            hook(&app, &ep, "r1", run("CI", 1, "requested", None)).await;
+            inbox.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+            hook(&app, &ep, "r2", run("CI", 1, "completed", Some("success"))).await;
+            assert!(taken(&inbox).await.is_empty(), "neither got it");
+            let left = db::subscriptions(&app.db, "default").await.unwrap();
+            assert_eq!(left.len(), 2, "both stay, to be tried again: {left:?}");
+
+            // Still refused a minute later: tried, kept for another try, nothing told.
+            let t1 = db::now_ms() + COMMIT_RETRY_SECS * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, t1).await.unwrap(), 0);
+            assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 2);
+
+            // Back: the result arrives, once each, and the subscriptions end.
+            inbox.refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+            let t2 = t1 + COMMIT_RETRY_SECS * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, t2).await.unwrap(), 0);
+            let mut got = taken(&inbox).await;
+            got.sort();
+            assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["other", "pusher"], "{got:?}");
+            assert!(got[0].1.contains("CI success"), "{}", got[0].1);
+            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
+            let t3 = t2 + COMMIT_RETRY_SECS * 1000 + 1000;
+            assert_eq!(expire_commit_subscriptions(&app, t3).await.unwrap(), 0);
+            assert!(taken(&inbox).await.is_empty(), "not sent twice");
+            let missed = db::missed_events(&app.db, "default", "pusher@laptop", None, false, true, 10).await.unwrap();
+            assert!(missed.is_empty(), "it got through, so it isn't missed: {missed:?}");
+
+            // One that never gets back stops being tried once its wait is over.
+            subscribe(&app, "default", &sub("gone@laptop"), None).await.unwrap();
+            inbox.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+            hook(&app, &ep, "r3", rerun("CI", 1, 2, "requested", None)).await;
+            hook(&app, &ep, "r4", rerun("CI", 1, 2, "completed", Some("failure"))).await;
+            assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 1);
+            let after_wait = db::now_ms() + COMMIT_WITHIN_SECS as i64 * 1000 + 1000;
+            expire_commit_subscriptions(&app, after_wait).await.unwrap();
+            assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty(), "given up after its wait");
         }
 
         /// A re-run's attempt.

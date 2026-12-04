@@ -112,8 +112,11 @@ The last line is the agent's node asking GitHub once, just before the message re
 public repository, or with that machine's own `gh` sign-in for a private one (the control plane holds no credentials,
 so it can't). Without either, it says GitHub couldn't be asked. It's one request per subscription, never a loop.
 
-That covers every way a result goes missing: a delivery GitHub sent while the control plane was restarting (GitHub
-gets an error and never retries), a webhook that was switched off, a workflow that never reports.
+That covers every way a result goes missing before it reaches Fleetlayer: a delivery GitHub sent while the control
+plane was restarting (GitHub gets an error and never retries), a webhook that was switched off, a workflow that never
+reports. A result Fleetlayer has but couldn't hand to the agent (its machine's link was down for a moment, or the
+control plane was restarting) is tried again every minute for as long as the subscription would have waited, and the
+subscription ends only once the commit's last result has reached the agent.
 
 `--commit` reads the repository from the remote you push to (the branch's `pushRemote`, `remote.pushDefault`, the
 branch's upstream, else `origin`, so a fork's checkout names the fork; `--remote <name>` picks one) and the commit
