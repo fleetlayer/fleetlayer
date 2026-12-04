@@ -2,11 +2,16 @@
 // Starlight's footer, with the licence under it.
 import Default from "@astrojs/starlight/components/Footer.astro";
 import { repo } from "../../site.config.mjs";
+import { loadPosts } from "../../scripts/blog.mjs";
+
+// The blog's link, once a post is published.
+const hasBlog = (await loadPosts()).length > 0;
 ---
 
 <Default><slot /></Default>
 <p class="licence">
   Fleetlayer is open source under the <a href={`${repo}/blob/main/LICENSE`}>Apache License 2.0</a>.
+  {hasBlog && <>{" "}Read the <a href="/blog/">blog</a>.</>}
 </p>
 
 <style>

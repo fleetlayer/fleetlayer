@@ -9,6 +9,7 @@ npm ci
 npm run dev      # http://localhost:4321
 npm run build    # dist/
 npm run check    # fails on broken internal links
+npm test         # the blog's rules
 ```
 
 - **A new doc** goes in `docs/` as plain Markdown starting with a `# Title` line (no frontmatter), and gets a line in
@@ -17,6 +18,16 @@ npm run check    # fails on broken internal links
 - **Every page is also Markdown** at its address plus `.md`, and `/llms.txt` and `/llms-full.txt` list and hold them
   all (`scripts/sync-docs.mjs`).
 - **The homepage** is `src/pages/index.astro`, and its Markdown twin for agents is `src/homepage.md`: change both.
+- **The blog**: `src/content/blog/<slug>.md` is the post at `/blog/<slug>/` (the file name is its address: lowercase
+  words and hyphens). Front matter: `title`, `description` (one or two sentences, shown on /blog/, in the feed and in
+  llms.txt), `date` (`YYYY-MM-DD`) and `author` are required; `image` names a PNG or JPG in the post's folder for its
+  link preview (the site's banner otherwise). Images and files go in `src/content/blog/<slug>/` and are linked by name
+  (`![The session list](sessions.webp)`). `draft: true` keeps a post off the site: `npm run dev` shows drafts, and so
+  does a build with `FLEETLAYER_BLOG_DRAFTS=1`. A published post with `[TODO` in it fails the build, so a fact still
+  to check keeps it a draft. The build adds the post's Markdown copy (`/blog/<slug>.md`), the Atom feed
+  (`/blog/feed.xml`), its line in llms.txt and the sitemap. With no published posts there's no /blog/ and no footer
+  link. Link docs by their site address (`/docs/guides/laptop/`); the product pages (`/phone/`) have no Markdown copy,
+  so the link check refuses them in a post. Rules: `scripts/blog.mjs`.
 - **Deploys**: `.github/workflows/site.yml` builds and checks on every pull request and push, and deploys pushes to
   main to Cloudflare Workers (static assets, `wrangler.jsonc`).
 - One script from outside: Plausible's privacy-friendly analytics (no cookies), on every page. No other trackers or

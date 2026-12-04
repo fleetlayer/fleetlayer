@@ -7,14 +7,17 @@
 //   public/docs/<slug>.md             the page as Markdown, links pointing at the other .md copies
 //   public/llms.txt                   an index of every page (llmstxt.org), at the site's root by convention
 //   public/llms-full.txt              every page in one file
+//   public/blog/<slug>/               a blog post's folder (its images); the posts' pages, Markdown copies and feed
+//                                     are Astro routes in src/pages/blog/ (rules in scripts/blog.mjs)
 //
 // Run before `astro dev` and `astro build` (package.json does it). Generated files are gitignored.
 
-import { readFile, writeFile, mkdir, rm, readdir } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rm, readdir, cp, stat } from "node:fs/promises";
 import { dirname, join, relative, resolve, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { site as SITE, pages as PAGES, repo as REPO, docsBase as BASE } from "../site.config.mjs";
 import { directoryPages } from "./directory-pages.mjs";
+import { loadPosts, blogDir, postMarkdown } from "./blog.mjs";
 import { renderMermaidSVG } from "beautiful-mermaid";
 
 const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -226,6 +229,25 @@ async function main() {
     g.docs.push(doc);
   }
   groups.push({ name: "Plugin directory entries", docs: children });
+  // The blog: each post that ships gets its folder copied next to its page, and a line in llms.txt. A broken post (a
+  // missing field, a [TODO] in a published one) fails here, before Astro builds anything.
+  const posts = await loadPosts();
+  for (const post of posts) {
+    const folder = join(blogDir, post.slug);
+    if (await stat(folder).then(() => true, () => false)) {
+      await cp(folder, join(publicRoot, "blog", post.slug), { recursive: true });
+    }
+  }
+  const blog = posts.length
+    ? [
+        "",
+        "## Blog",
+        "",
+        `Notes from the people building Fleetlayer, newest first: ${SITE.url}/blog.md`,
+        "",
+        ...posts.map((p) => `- [${p.title}](${SITE.url}${postMarkdown(p)}) (${p.date}): ${p.description}`),
+      ]
+    : [];
   const homepage = toMarkdownLinks(await readFile(join(siteDir, "src/homepage.md"), "utf8"));
   // An uptime check expects llms.txt to start with "# Fleetlayer": tell the homeserver session before changing it.
   const index = [
@@ -246,6 +268,7 @@ async function main() {
       "",
       ...g.docs.map((d) => `- [${d.title}](${mdUrl(d.slug)})${d.description ? `: ${d.description}` : ""}`),
     ]),
+    ...blog,
     "",
   ].join("\n");
   await writeFile(join(publicRoot, "llms.txt"), index);
@@ -279,7 +302,7 @@ async function main() {
   const full = [head, homepage.trim(), ...core.flatMap((g) => g.docs.map(section))].join("\n\n---\n\n");
   await writeFile(join(publicRoot, "llms-full.txt"), full + "\n");
 
-  console.log(`sync-docs: ${docs.length + children.length} pages`);
+  console.log(`sync-docs: ${docs.length + children.length} pages, ${posts.length} blog post(s)`);
 }
 
 main().catch((err) => {

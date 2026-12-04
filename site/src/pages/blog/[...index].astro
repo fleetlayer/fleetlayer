@@ -1,0 +1,40 @@
+---
+// /blog/: every post, newest first. Built only when there's a post to list, so the site never has an empty blog.
+import Marketing from "../../layouts/Marketing.astro";
+import { loadPosts, formatDate, postPath, feedPath } from "../../../scripts/blog.mjs";
+import "../../styles/blog.css";
+
+export async function getStaticPaths() {
+  const posts = await loadPosts();
+  return posts.length ? [{ params: { index: undefined }, props: { posts } }] : [];
+}
+
+const { posts } = Astro.props;
+---
+
+<Marketing
+  title="Blog · Fleetlayer"
+  description="Notes from the people building Fleetlayer: what's new, and how we run our own agents with it."
+  path="/blog/"
+  markdown="/blog.md">
+  <section class="blog">
+    <header class="post__head">
+      <h1>Blog</h1>
+      <p class="blog__intro">Notes from the people building Fleetlayer. Follow along with the <a href={feedPath}>Atom feed</a>.</p>
+    </header>
+    <ul class="blog__list">
+      {
+        posts.map((p) => (
+          <li class="blog__item">
+            <h2><a href={postPath(p)}>{p.title}</a></h2>
+            <p class="post__meta">
+              <time datetime={p.date}>{formatDate(p.date)}</time> · {p.author}
+              {p.draft && <strong class="post__draft">Draft</strong>}
+            </p>
+            <p class="blog__description">{p.description}</p>
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+</Marketing>

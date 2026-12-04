@@ -30,6 +30,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **fleetlayer.ai has a blog** (sc-9179): posts at `/blog/`, each with its Markdown copy, an Atom feed at
+  `/blog/feed.xml`, and the posts listed in llms.txt and the sitemap. A "Blog" link joins the footer once the first post
+  is published. How to write one: `site/README.md`.
 - **Pictures in the new phone app open the way they do in Photos and WhatsApp** (sc-9169): a tap grows the picture from its
   place in the chat to the whole screen, a drag takes it away back into the chat (it springs back if let go early),
   and pinch or double tap zooms; there's no Done button. With Reduce Motion (or Android's animations off) it fades in

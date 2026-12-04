@@ -1,6 +1,14 @@
 import { defineConfig } from "astro/config";
 import starlight from "@astrojs/starlight";
 import { site, pages, repo, docsBase } from "./site.config.mjs";
+import { satteri } from "@astrojs/markdown-satteri";
+import { loadPosts, blogFilesPlugin, feedPath } from "./scripts/blog.mjs";
+
+// The blog's Atom feed, named in every docs page's head once there's a post (the marketing pages add it themselves).
+const posts = await loadPosts();
+const feedLink = posts.length
+  ? [{ tag: "link", attrs: { rel: "alternate", type: "application/atom+xml", title: "Fleetlayer blog", href: feedPath } }]
+  : [];
 
 // Sidebar groups in the order site.config.mjs lists them. Advanced starts collapsed.
 const groups = [];
@@ -13,6 +21,8 @@ for (const p of pages) {
 export default defineConfig({
   site: site.url,
   trailingSlash: "always",
+  // A blog post's relative images and links point at its folder, /blog/<slug>/ (scripts/blog.mjs).
+  markdown: { processor: satteri({ mdastPlugins: [blogFilesPlugin] }) },
   integrations: [
     starlight({
       title: site.title,
@@ -32,6 +42,7 @@ export default defineConfig({
         { tag: "meta", attrs: { name: "twitter:card", content: "summary_large_image" } },
         { tag: "meta", attrs: { name: "twitter:image", content: "https://fleetlayer.ai/og.png" } },
         { tag: "script", attrs: { async: true, src: "https://pa.docspring.com/js/pa-uqEecMZ-VpxrX9c2zdVKv.js" } },
+        ...feedLink,
         {
           tag: "script",
           content:

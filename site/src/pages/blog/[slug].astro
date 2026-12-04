@@ -1,0 +1,41 @@
+---
+// A blog post: src/content/blog/<slug>.md at /blog/<slug>/. Which posts ship is scripts/blog.mjs's call.
+import { getEntry, render } from "astro:content";
+import Marketing from "../../layouts/Marketing.astro";
+import { loadPosts, formatDate, postMarkdown, postImage, feedPath } from "../../../scripts/blog.mjs";
+import "../../styles/blog.css";
+
+export async function getStaticPaths() {
+  return (await loadPosts()).map((post) => ({ params: { slug: post.slug }, props: { post } }));
+}
+
+const { post } = Astro.props;
+const entry = await getEntry("blog", post.slug);
+if (!entry) throw new Error(`src/content/blog/${post.slug}.md isn't in the blog collection`);
+const { Content } = await render(entry);
+---
+
+<Marketing
+  title={`${post.title} · Fleetlayer blog`}
+  description={post.description}
+  path={`/blog/${post.slug}/`}
+  markdown={postMarkdown(post)}
+  image={postImage(post)}
+  published={post.date}>
+  <article class="post">
+    <header class="post__head">
+      <p class="post__kicker"><a href="/blog/">Blog</a></p>
+      <h1>{post.title}</h1>
+      <p class="post__meta">
+        <time datetime={post.date}>{formatDate(post.date)}</time> · {post.author}
+        {post.draft && <strong class="post__draft">Draft</strong>}
+      </p>
+    </header>
+    <div class="prose">
+      <Content />
+    </div>
+    <footer class="post__foot">
+      <a href="/blog/">More posts</a> · <a href={feedPath}>Atom feed</a> · <a href={postMarkdown(post)}>This post as Markdown</a>
+    </footer>
+  </article>
+</Marketing>
