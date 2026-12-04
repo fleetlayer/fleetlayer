@@ -257,7 +257,7 @@ steps: the server, its boot, SSH, Fleetlayer, the node's key, the join, the link
 checks. A step that fails in passing (a rate limit, the provider's hiccup) is tried again; one that fails for good
 leaves the machine `failed`, with its steps in `show` and the caller told.
 
-**A failed machine never keeps billing for long, and never loses a disk that was in use.** An hour after it failed
+**A failed machine is put right without losing a disk that was in use.** An hour after it failed
 (or at the end of its lifetime, if that's sooner), unless someone acted first, the round puts it right by what it was
 doing: a pause is tried again from the step it failed at (its disk or its snapshot is still there), a resume goes back
 to paused from its snapshot (the new server deleted, its node suspended again), a destroy is tried again, and only a
@@ -265,6 +265,13 @@ failed create (nothing on it yet) is destroyed. Each failure is an event and a m
 machine, and the plugin's status shows a problem while a failed machine still holds a server two hours on. With
 `at_limit: pause` this happens at once when the month's limit is reached. Destroying deletes every server and snapshot
 carrying the machine's label, recorded or not, and a snapshot that failed is deleted rather than left billing.
+
+A pause that keeps failing on the box bills until it succeeds, so a forced one (a lifetime or max_lifetime ending, the
+month's limit, `pause-force`) whose steps on the box have failed twice goes on without them: its node is suspended (its
+token stops working), the server powered off, snapshotted and deleted. Its keys and token weren't wiped first, so the
+snapshot may hold them: `show` says so (`keysInSnapshot`), and a resume replaces them. A pause nobody forced is only
+tried again; its lifetime ends it. The keys are wiped as root, so nothing the agents' user does to its own files stops
+that step.
 
 **Pause** drains the machine first: each session on it is asked to push its work and move to a node with room, or
 close, for up to the profile's `drain_timeout` (30 minutes by default). A session still there afterwards, or delivered

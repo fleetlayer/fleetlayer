@@ -181,13 +181,18 @@ $FL_AS bash -c 'f="$HOME/.config/fleetlayer/node-pq-key"; if [ -f "$f" ]; then b
 "#;
 
 /// Wipe the node's keys and token from the box before its snapshot, and trim the disk so deleted blocks aren't in it.
+/// As root, so nothing the agents' user does to its files (a read-only folder, a full disk of its own) can stop it;
+/// `rm`, since `shred` means nothing on a copy-on-write or trimmed disk and the trim takes the blocks anyway.
 /// The provisioner keeps the classical key sealed since the machine was made, and the post-quantum one from
 /// [`READ_PQ_KEY`].
 pub fn wipe_keys(token_rel: &str) -> String {
     let token_rel = token_rel.trim_start_matches("~/").replace('\'', "");
     format!(
         r#"
-$FL_AS bash -c 'set -eu; d="$HOME/.config/fleetlayer"; for f in "$d/node-key" "$d/node-pq-key" "$HOME/{token_rel}"; do [ -f "$f" ] && (shred -u "$f" 2>/dev/null || rm -f "$f"); done; true'
+set -e
+d="$FL_HOME/.config/fleetlayer"
+$FL_ROOT rm -f -- "$d/node-key" "$d/node-pq-key" "$FL_HOME/{token_rel}"
+set +e
 if [ -n "$FL_ROOT" ]; then $FL_ROOT fstrim -a >/dev/null 2>&1 || true; sync; fi
 echo wiped
 "#

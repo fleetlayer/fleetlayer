@@ -134,6 +134,10 @@ pub struct Machine {
     /// Since when its node has been idle, as the control plane's `node.idle` said (profiles with `idle:` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_since: Option<Timestamp>,
+    /// How many times a pause has failed since it last paused or resumed: a forced pause that keeps failing goes on
+    /// without the box's own steps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pause_failures: u32,
     /// The port its tunnel's listener had on the provisioner (`reach: tunnel`), taken again after a restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tunnel_port: Option<u16>,
@@ -298,6 +302,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[cfg(test)]

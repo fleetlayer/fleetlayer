@@ -915,3 +915,46 @@ async fn a_node_idle_counts_only_from_the_control_plane() {
     t.a.round().await;
     until(&t.a, "build-1", "paused").await;
 }
+
+#[tokio::test]
+async fn a_forced_pause_the_box_keeps_breaking_goes_on_without_it() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", Some("2s")).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    // Something on the box makes its keys impossible to wipe (here the token file is a folder).
+    let token = t.servers()[0].join("home/.config/fleetlayer/node-token");
+    std::fs::remove_file(&token).unwrap();
+    std::fs::create_dir_all(token.join("x")).unwrap();
+    // Its lifetime ends: the forced pause fails at the wipe, and once more when it's tried again.
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    t.a.round().await;
+    let v = until_state(&t.a, "build-1", "failed").await;
+    assert!(v["problem"].as_str().unwrap().contains("wip"), "{v:#}");
+    t.a.round().await;
+    until_state(&t.a, "build-1", "failed").await;
+    assert_eq!(t.servers().len(), 1);
+    // Then it goes on without the box's steps: suspended, snapshotted and deleted, with the snapshot marked.
+    t.a.round().await;
+    let v = until(&t.a, "build-1", "paused").await;
+    assert!(t.servers().is_empty(), "no server left billing");
+    assert_eq!(v["keysInSnapshot"], true, "{v:#}");
+    assert_eq!(*t.node.suspended.lock().unwrap(), ["build-1"], "its node's token stopped working first");
+}
+
+#[tokio::test]
+async fn a_pause_nobody_forced_never_skips_the_box() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    let token = t.servers()[0].join("home/.config/fleetlayer/node-token");
+    std::fs::remove_file(&token).unwrap();
+    std::fs::create_dir_all(token.join("x")).unwrap();
+    t.a.pause("build-1", false, false, "x").await.unwrap();
+    until_state(&t.a, "build-1", "failed").await;
+    for _ in 0..3 {
+        t.a.force_recover("build-1").await;
+        until_state(&t.a, "build-1", "failed").await;
+    }
+    assert_eq!(t.servers().len(), 1, "its disk is kept: nobody forced it");
+    assert_eq!(t.a.show("build-1").await.unwrap()["keysInSnapshot"], false);
+}

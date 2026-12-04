@@ -223,6 +223,17 @@ struct Waiting {
     last_error: Option<String>,
 }
 
+/// A forced pause (a lifetime, the month's limit, pause-force) whose steps on the box have failed this often goes on
+/// without them: a box that breaks its own pause (or its user's files) can't keep itself running and billed.
+const MUST_PAUSE_TRIES: u32 = 2;
+
+/// Whether a failed forced pause should skip the box's own steps (drain, scan, clean, wipe) when it's tried again.
+fn skips_the_box(m: &Machine) -> bool {
+    m.told.contains_key("pause-force")
+        && m.pause_failures >= MUST_PAUSE_TRIES
+        && matches!(m.step.as_str(), "drain" | "scan" | "clean" | "wipe")
+}
+
 /// A start that failed is tried again after this, doubling each time, at most [`WAKE_BACKOFF_MAX`].
 const WAKE_BACKOFF: SignedDuration = SignedDuration::from_mins(10);
 const WAKE_BACKOFF_MAX: SignedDuration = SignedDuration::from_hours(4);
@@ -696,6 +707,7 @@ impl Authority {
             planned_hourly: Some(hourly),
             tunnel_port: None,
             idle_since: None,
+            pause_failures: 0,
             told: Default::default(),
             steps: vec![],
         };
@@ -813,6 +825,9 @@ impl Authority {
         let from = m.state;
         let Some(m) = self
             .update(&m.name, |x| {
+                if from == State::Pausing && failed_state == State::Failed {
+                    x.pause_failures += 1;
+                }
                 x.state = failed_state;
                 x.problem = Some(format!("{} at {at}: {why}", from.word()));
                 if failed_state == State::Failed {
@@ -886,6 +901,15 @@ impl Authority {
                 let Some(m) = self
                     .update(name, |m| {
                         m.state = state;
+                        if state == State::Pausing && skips_the_box(m) {
+                            m.step = "suspend".into();
+                            m.told.insert("keys-in-snapshot".into(), Timestamp::now());
+                            m.note(format!(
+                                "the box's own steps failed {} times: going on without them (its node suspended, \
+                                 then powered off and snapshotted, so the snapshot may hold its keys and token)",
+                                m.pause_failures
+                            ));
+                        }
                         m.note(format!("trying again from {}: {why}", m.step));
                     })
                     .await
@@ -1773,7 +1797,13 @@ impl Authority {
                     m.step = String::new();
                     m.paused_at = Some(now);
                     m.ready_at = None;
-                    m.note("paused: a snapshot, no server");
+                    m.pause_failures = 0;
+                    m.note(if m.told.contains_key("keys-in-snapshot") {
+                        "paused: a snapshot (which may hold its node's keys and token: its box's own steps failed), no \
+                         server"
+                    } else {
+                        "paused: a snapshot, no server"
+                    });
                 }))
             }
             other => Err(Fail::stop(format!("no pause step {other}"))),
@@ -1826,6 +1856,7 @@ impl Authority {
                 m.lifetime_ends_at = now + lifetime;
                 m.planned_hourly = Some(hourly);
                 m.told.clear();
+                m.pause_failures = 0;
                 if caller.is_some() {
                     m.requested_by = caller;
                 }
@@ -1991,6 +2022,7 @@ impl Authority {
             "costThisMonth": store::cents(m.cost_between(start, now)),
             "snapshotGb": m.snapshots.last().filter(|k| k.to.is_none()).map(|k| k.gb),
             "problem": m.problem, "busy": self.is_busy(&m.name),
+            "keysInSnapshot": m.told.contains_key("keys-in-snapshot"),
         })
     }
 
@@ -2094,6 +2126,12 @@ impl Authority {
     }
 
     /// Tests: move a mark back in time, as if it had been set `by` earlier.
+    /// Put a failed machine right now, as the round would once its hour is up.
+    #[cfg(test)]
+    pub async fn force_recover(self: &Arc<Self>, name: &str) {
+        self.recover(name, "the test").await;
+    }
+
     #[cfg(test)]
     pub async fn age_mark(&self, name: &str, key: &str, by: SignedDuration) {
         self.update(name, |m| {
