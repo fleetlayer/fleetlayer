@@ -1,8 +1,8 @@
 ---
-// Product page: the iPhone app. Claims only what's in the TestFlight build (from the fleetlayer mobile session).
+// Product page: the iPhone app. Claims only what's in the App Store build (from the fleetlayer mobile session).
 import Marketing from "../layouts/Marketing.astro";
 import Shot from "../components/Shot.astro";
-import { testflight } from "../../site.config.mjs";
+import { appStore } from "../../site.config.mjs";
 ---
 
 <Marketing
@@ -15,11 +15,11 @@ import { testflight } from "../../site.config.mjs";
       Leave your desk and your agents keep working. The app shows which ones need you and what they did while you were
       away, and you can answer them from anywhere.
     </p>
-    <div class="actions" id="testflight">
-      <a class="btn btn--primary" href={testflight}>Join the beta on TestFlight</a>
+    <div class="actions" id="get">
+      <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
       <a class="btn btn--quiet" href="/#start">Set up Fleetlayer first</a>
     </div>
-    <p class="works">The beta is open to anyone, through TestFlight. It connects to your own Fleetlayer.</p>
+    <p class="works">Free. It connects to your own Fleetlayer.</p>
   </section>
 
   <section class="rows">
@@ -102,9 +102,9 @@ import { testflight } from "../../site.config.mjs";
     <div class="p-cta__inner">
       <div>
         <h2>Try the app</h2>
-        <p>The beta is open to anyone, through TestFlight. Notifications and an Android app are coming next.</p>
+        <p>Free on the App Store. Notifications and an Android app are coming next.</p>
       </div>
-      <a class="btn btn--primary" href={testflight}>Join the beta</a>
+      <a class="btn btn--primary" href={appStore}>Get the app</a>
     </div>
   </section>
 </Marketing>

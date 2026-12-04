@@ -30,6 +30,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The iPhone app is on the App Store** (free, [Fleetlayer](https://apps.apple.com/app/fleetlayer/id6841242922)), in place of the TestFlight beta; the homepage
+  and the app's page link to it.
 - **Sessions grouped by project** (sc-9141). List your projects in a node's `projects:`, each with folder patterns
   (`~/code/visualci*`), and every session gets a `project`: the first whose folders hold its folder, else `Other`. The
   dashboard's Sessions page groups by project in that order (**By state** for the old grouping); the herdr plugin shows

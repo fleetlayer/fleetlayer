@@ -1,8 +1,8 @@
 // What the site publishes from docs/, in sidebar order. A doc not listed here (or in `unpublished`) gets a warning
 // at build time, so a new doc isn't forgotten.
 export const repo = "https://github.com/fleetlayer/fleetlayer";
-// The iPhone app's public TestFlight link (the homepage and /phone/ link to it).
-export const testflight = "https://testflight.apple.com/join/jPK8GZss";
+// The iPhone app on the App Store (the homepage and /phone/ link to it).
+export const appStore = "https://apps.apple.com/app/fleetlayer/id6841242922";
 
 // Every docs page is published under /docs/ (fleetlayer.ai's root is for the product). The repo's docs/ folder and its
 // relative links don't change: docs/guides/laptop.md is /docs/guides/laptop/ and /docs/guides/laptop.md.

@@ -4,7 +4,7 @@
 import Marketing from "../layouts/Marketing.astro";
 import Shot from "../components/Shot.astro";
 import { visualci } from "../gallery";
-import { site, testflight } from "../../site.config.mjs";
+import { site, appStore } from "../../site.config.mjs";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
 ---
@@ -271,10 +271,10 @@ const title = "Fleetlayer: manage your AI agents across every machine";
         </p>
         <p>Messages you send while an agent works wait their turn, and you can still edit or withdraw them.</p>
         <div class="actions">
-          <a class="btn btn--light" href={testflight}>Join the beta on TestFlight</a>
+          <a class="btn btn--light" href={appStore}>Get it on the App Store</a>
           <a class="btn btn--ghost" href="/phone/">More about the app</a>
         </div>
-        <p class="phone-band__note">The beta is open to anyone with an iPhone.</p>
+        <p class="phone-band__note">Free. It connects to your own Fleetlayer.</p>
         <p class="phone-band__note phone-band__note--next">Android coming soon.</p>
       </div>
       <div class="fan">
