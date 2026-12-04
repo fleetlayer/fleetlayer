@@ -7,6 +7,7 @@ import cocoapods.Sentry.SentryOptions
 import cocoapods.Sentry.SentryUser
 import io.sentry.kotlin.multiplatform.Sentry
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSProcessInfo
 
 /** sentry-cocoa, set up as the iPhone app's `CrashReports.start` sets it up. */
 @OptIn(ExperimentalForeignApi::class)
@@ -21,7 +22,9 @@ internal actual object CrashReporter {
                 // which the SDK takes for the system killing it (FLEETLAYER-IOS-2): release builds keep the check.
                 options.setEnableWatchdogTerminationTracking(false)
             } else {
-                options.setEnvironment("production")
+                // Only phones people use count as production: a test on the simulator mustn't bury their crashes.
+                val simulator = NSProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != null
+                options.setEnvironment(if (simulator) "simulator" else "production")
             }
             options.setSendDefaultPii(false)
             options.setMaxBreadcrumbs(0u)

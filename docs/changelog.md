@@ -376,7 +376,14 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   session carries its status mark, in your colours, and a Filter box narrows the list by name or machine. iPhone
   and Android, in the Kotlin Multiplatform app.
 - **A tap on a screen's title scrolls back to the top** in the new phone app, as a tap on the status bar does in other
-  iPhone apps: on every tab and pushed screen, and in a conversation to the oldest of what's loaded.
+  iPhone apps: on every tab and pushed screen, and in a conversation to the oldest of what's loaded (it no longer
+  jumps back down to the newest message on the way).
+- **The Android app is ready for Google Play** (sc-9398): its ID is now `ai.fleetlayer.app`, the iPhone app's, and
+  `scripts/on-dev kmp release` builds the bundle on the build server, unsigned, with `scripts/android-release` signing
+  it on the Mac with the upload key from 1Password, so no signing key reaches the build server. Its crash reports reach
+  Sentry like the iPhone's. A test build on Android's emulator or the iPhone simulator reports as environment
+  `emulator` or `simulator`, so only phones people use count as `production`. The approving page names the phone's own
+  check ("your fingerprint or face" on Android, not Face ID), and the privacy page covers Android.
 - **Pictures in the new phone app open the way they do in Photos and WhatsApp** (sc-9169): a tap grows the picture from its
   place in the chat to the whole screen, a drag takes it away back into the chat (it springs back if let go early),
   and pinch or double tap zooms; there's no Done button. With Reduce Motion (or Android's animations off) it fades in

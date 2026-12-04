@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Signs the Android app's release for Google Play on this Mac, with the upload key from 1Password, so no signing key
+# ever reaches the build server:
+#
+#   SENTRY_DSN=… scripts/on-dev kmp release   # builds out/fleetlayer-release-unsigned.{aab,apk} on the build server
+#   scripts/android-release                   # signs them: out/fleetlayer-release.aab (upload it) and .apk (try it)
+#
+# The key and its password: the 1Password items named below ($FLEETLAYER_UPLOAD_KEYSTORE and
+# $FLEETLAYER_UPLOAD_KEY_PASSWORD override them, for anyone else's). Google Play holds the key that signs what people
+# install (Play App Signing); this one only proves an upload is ours, and Play can replace it if it's lost.
+# docs/guides/android-release.md is the whole release.
+set -euo pipefail
+cd "$(dirname "$0")/../apps/mobile/out"
+keystore_item=${FLEETLAYER_UPLOAD_KEYSTORE:-op://Employee/fleetlayer-android-upload-keystore}
+password_ref=${FLEETLAYER_UPLOAD_KEY_PASSWORD:-op://Employee/fleetlayer-android-upload-key-password/password}
+java_home=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home}
+sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+apksigner=$(ls -d "$sdk"/build-tools/*/apksigner | sort -V | tail -1)
+
+for f in fleetlayer-release-unsigned.aab fleetlayer-release-unsigned.apk; do
+  [ -f "$f" ] || { echo "No $f: build it first (SENTRY_DSN=… scripts/on-dev kmp release)." >&2; exit 1; }
+done
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+op document get "${keystore_item#op://*/}" --vault "$(echo "$keystore_item" | cut -d/ -f3)" --out-file "$work/upload.jks" --force > /dev/null
+export STORE_PASS
+STORE_PASS=$(op read "$password_ref")
+
+cp fleetlayer-release-unsigned.aab "$work/release.aab"
+"$java_home/bin/jarsigner" -keystore "$work/upload.jks" -storepass:env STORE_PASS -sigalg SHA256withRSA -digestalg SHA-256 \
+  "$work/release.aab" upload > /dev/null
+mv "$work/release.aab" fleetlayer-release.aab
+
+"$(dirname "$apksigner")/zipalign" -f -p 4 fleetlayer-release-unsigned.apk "$work/aligned.apk"
+JAVA_HOME=$java_home "$apksigner" sign --ks "$work/upload.jks" --ks-pass env:STORE_PASS --ks-key-alias upload \
+  --out fleetlayer-release.apk "$work/aligned.apk"
+
+"$java_home/bin/jarsigner" -verify fleetlayer-release.aab > /dev/null && echo "Signed: $PWD/fleetlayer-release.aab (upload this)"
+JAVA_HOME=$java_home "$apksigner" verify fleetlayer-release.apk && echo "Signed: $PWD/fleetlayer-release.apk (install it on an emulator to try it)"

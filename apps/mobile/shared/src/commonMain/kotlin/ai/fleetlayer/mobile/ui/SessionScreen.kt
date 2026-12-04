@@ -128,8 +128,8 @@ private fun Conversation(session: Session, back: () -> Unit) {
                 val conversation = chats.conversation(session, agent)
                 val entries = chats.entries(session, agent)
                 val state = rememberLazyListState()
-                ScrollsToOldest(state)
                 val follow = rememberFollowing(state, entries, jump, reveal, still = model.settings.still)
+                ScrollsToOldest(state) { follow.pinned = false }
                 val lit = rememberGlow(reveal)
                 ChatList(entries, state, top, lit, Modifier.fillMaxSize()) { entry ->
                     EntryView(entry, session, agent, user, conversation) { looking = it }
@@ -222,7 +222,10 @@ private fun Conversation(session: Session, back: () -> Unit) {
 
 /** Where the reader is in the list, and whether the list follows the newest message. */
 private class Following {
-    /** The reader is at the bottom, so the list keeps them there as it grows. Only their own finger changes it. */
+    /**
+     * The reader is at the bottom, so the list keeps them there as it grows. Only their finger, or a tap on the title,
+     * changes it.
+     */
     var pinned by mutableStateOf(true)
 
     /** More than a screenful or so above the newest: somewhere worth a way back from. */

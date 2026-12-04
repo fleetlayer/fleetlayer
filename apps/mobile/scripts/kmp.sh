@@ -2,6 +2,7 @@
 # The Kotlin Multiplatform build's JVM and Android parts, in the container (../docker/Dockerfile), from apps/mobile:
 #   kmp.sh test      the shared tests on the JVM and Android's host
 #   kmp.sh android   the Android app's debug APK, left in out/fleetlayer-kmp-debug.apk
+#   kmp.sh release   the Android app's release for Google Play, unsigned: out/fleetlayer-release-unsigned.{aab,apk}
 #   kmp.sh screenshots   the Android app's screens from its made-up fleet, drawn on the JVM (androidApp's
 #                        ScreenshotsTest), left in out/screenshots/<screen>-<light|dark>.png
 #   kmp.sh <tasks>   any other Gradle tasks
@@ -18,6 +19,14 @@ case "${1:-test}" in
     mkdir -p out
     cp androidApp/build/outputs/apk/debug/androidApp-debug.apk out/fleetlayer-kmp-debug.apk
     ls -l out/fleetlayer-kmp-debug.apk ;;
+  # The release for Google Play, unsigned: the bundle and an APK of the same build to try on an emulator first.
+  # SENTRY_DSN (passed in by scripts/on-dev) is what lets its crash reports reach Sentry.
+  release) shift
+    gradle :androidApp:bundleRelease :androidApp:assembleRelease "$@"
+    mkdir -p out
+    cp androidApp/build/outputs/bundle/release/androidApp-release.aab out/fleetlayer-release-unsigned.aab
+    cp androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk out/fleetlayer-release-unsigned.apk
+    ls -l out/fleetlayer-release-unsigned.* ;;
   screenshots) shift
     rm -rf out/screenshots
     mkdir -p out/screenshots

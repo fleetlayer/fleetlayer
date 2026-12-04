@@ -450,7 +450,7 @@ fun ApproverSettings(back: () -> Unit) {
                     }
                 }
             } else {
-                FormSection(footer = "When an agent needs your say-so, approve it here with Face ID.") {
+                FormSection(footer = "When an agent needs your say-so, approve it here with $presenceCheck.") {
                     row { ButtonRow(it, "Set up", enabled = approvals != null && !busy) { scope.launch { approvals?.setUp() } } }
                 }
             }

@@ -9,8 +9,10 @@ android {
     // Compose 1.13 needs API 37.1 or later: 37.2.
     compileSdk { version = release(libs.versions.android.compileSdk.get().toInt()) { minorApiLevel = 2 } }
     defaultConfig {
-        // The same ID as the Android app it replaces (apps/mobile/android).
-        applicationId = "ai.fleetlayer.mobile"
+        // The iPhone app's ID, the one Google Play lists it under (it can't change once published). The address the
+        // sign-in page comes back to keeps its own scheme (`ai.fleetlayer.mobile:/`, AndroidManifest.xml), shared
+        // with the iPhone app.
+        applicationId = "ai.fleetlayer.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.compileSdk.get().toInt()
         versionCode = 2
@@ -19,6 +21,9 @@ android {
         // the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
         manifestPlaceholders["sentryDsn"] = providers.environmentVariable("SENTRY_DSN").orElse("").get()
     }
+    // The release is built unsigned (scripts/kmp.sh release) and signed on the Mac with the upload key from 1Password
+    // (scripts/android-release): no signing key reaches the build server.
+    buildTypes { release { isMinifyEnabled = false } }
     buildFeatures { compose = true }
     // The screenshots' test (src/test, ScreenshotsTest) draws the app with Robolectric, which needs the app's resources.
     testOptions {

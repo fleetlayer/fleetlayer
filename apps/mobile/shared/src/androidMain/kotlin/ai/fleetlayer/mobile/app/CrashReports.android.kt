@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.app
 
+import android.os.Build
 import io.sentry.SentryEvent
 import io.sentry.android.core.SentryAndroidOptions
 import io.sentry.kotlin.multiplatform.Sentry
@@ -16,7 +17,8 @@ internal actual object CrashReporter {
         Sentry.initWithPlatformOptions { options: SentryAndroidOptions ->
             options.dsn = dsn
             options.release = release
-            options.environment = if (debug) "debug" else "production"
+            // Only phones people use count as production: a test on an emulator mustn't bury their crashes.
+            options.environment = if (debug) "debug" else if (emulator()) "emulator" else "production"
             options.isSendDefaultPii = false
             options.maxBreadcrumbs = 0
             options.isEnableActivityLifecycleBreadcrumbs = false
@@ -39,6 +41,10 @@ internal actual object CrashReporter {
     }
 
     actual fun close() = Sentry.close()
+
+    /** Android's emulator (its virtual hardware is ranchu, goldfish before it), not a phone. */
+    private fun emulator(): Boolean =
+        Build.HARDWARE in setOf("ranchu", "goldfish") || Build.FINGERPRINT.startsWith("generic") || Build.PRODUCT.startsWith("sdk_")
 
     actual fun enabled(): Boolean = Sentry.isEnabled()
 

@@ -1,13 +1,14 @@
 # Privacy: the Fleetlayer phone app
 
-The Fleetlayer app for iPhone shows and steers the agent sessions on your own fleet. It talks to servers you run.
+The Fleetlayer app for iPhone and Android shows and steers the agent sessions on your own fleet. It talks to servers you run.
 The only thing it sends us is a report when it crashes, and you can turn that off.
 
 ## What we collect
 
 Crash reports, unless you turn them off under Settings, "Send crash reports". When the app crashes, it sends DocSpring,
 Inc., which publishes the app, a report through [Sentry](https://sentry.io): where in the app's code it crashed, the
-app's version, the iPhone model, its iOS version and language setting, and how much memory it had. A report never
+app's version, the phone's model, its iOS or Android version, language setting and time zone, and how much memory
+and storage it had. A report never
 carries your fleet's address, session names, what your sessions say, the messages you send, your name or email, or
 anything that identifies you or your phone, and Sentry is set not to keep the IP address a report came from. We use
 the reports only to find and fix crashes, and Sentry keeps them for up to 90 days.
@@ -27,8 +28,10 @@ app talks to.
 
 ## What stays on the phone
 
-- The device token your fleet gave the phone, in the iOS Keychain.
-- If you set up approving from the phone: two keys in the Secure Enclave, which never leave it.
+- The device token your fleet gave the phone: in the iOS Keychain on an iPhone, and on Android in a file encrypted
+  with a key in the phone's Android Keystore.
+- If you set up approving from the phone: two keys in the Secure Enclave on an iPhone, or in the Android Keystore's
+  secure hardware, which never leave it.
 - Recent conversations, your settings, and messages still to be sent, in the app's own files. Deleting the app removes
   them.
 - Pictures you choose or take are sent only to the session you send them to. The camera is used only when you take
@@ -37,13 +40,17 @@ app talks to.
   folder and a Keychain group that only Fleetlayer and its share extension can read. Pictures you share go only to
   the session you pick. The sessions you open are offered in iOS's share sheet, from suggestions iOS keeps on the
   phone; signing out of a fleet deletes them.
-- Face ID is handled by iOS. The app learns only whether it succeeded.
+- On Android, sharing works the same way: the names of your sessions stay in the app's own files, and the sessions
+  you open are offered in Android's share sheet as shortcuts kept on the phone.
+- Face ID, and your fingerprint or face on Android, are handled by the phone's system. The app learns only whether
+  the check succeeded.
 
-## TestFlight and the App Store
+## The App Store, TestFlight and Google Play
 
 Apple collects crash reports and usage figures from people who agree to share them, and shows them to us. If you send
 feedback through TestFlight, we receive what you write, your screenshot and your email address. Apple's privacy
-policy covers that.
+policy covers that. Google Play likewise shows us install counts and crash and performance figures from phones whose
+owners share them with Google, under Google's privacy policy.
 
 ## Removing your data
 
@@ -54,4 +61,4 @@ revoke it. There is no account with us to delete.
 
 hello@fleetlayer.ai
 
-Last changed: 3 December 2026.
+Last changed: 5 December 2026.

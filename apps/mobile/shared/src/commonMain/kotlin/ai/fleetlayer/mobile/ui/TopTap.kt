@@ -52,9 +52,13 @@ fun ScrollsToTop(list: LazyListState) = Registers(list) { list.animateScrollToIt
 @Composable
 fun ScrollsToTop(scroll: ScrollState) = Registers(scroll) { scroll.animateScrollTo(0) }
 
-/** A list drawn bottom up (a transcript): its top is the oldest of what's held, the last item. */
+/**
+ * A list drawn bottom up (a transcript): its top is the oldest of what's held, the last item. [leave] runs first, so
+ * a list that follows its newest item stops (older history loading on the way up would pull it back down).
+ */
 @Composable
-fun ScrollsToOldest(list: LazyListState) = Registers(list) {
+fun ScrollsToOldest(list: LazyListState, leave: () -> Unit = {}) = Registers(list) {
+    leave()
     val last = list.layoutInfo.totalItemsCount - 1
     if (last >= 0) list.animateScrollToItem(last)
 }

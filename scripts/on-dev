@@ -22,10 +22,11 @@
 #       (then apps/mobile/android-core/scripts/android-device.sh runs the Kotlin test on an emulator or a phone)
 #   scripts/on-dev android-app   the Android app's debug APK (apps/mobile/android), then android-fetch brings it back
 #   scripts/on-dev android-essentials   what the core uses that FoundationEssentials alone doesn't have
-#   scripts/on-dev kmp [test|android|<gradle tasks>]   the Kotlin Multiplatform app's JVM and Android parts (apps/mobile,
+#   scripts/on-dev kmp [test|android|release|<gradle tasks>]   the Kotlin Multiplatform app's JVM and Android parts (apps/mobile,
 #       its scripts/kmp.sh), in a container built from apps/mobile/docker/Dockerfile at the versions in kmp-versions.env:
 #       `test` (the default) runs the shared tests on the JVM and Android's host, `android` builds the debug APK and
-#       copies it back to apps/mobile/out/, `screenshots` draws the Android tab's screens (apps/mobile/out/screenshots/). Its iOS parts build on a Mac (Kotlin/Native for iOS needs Xcode).
+#       copies it back to apps/mobile/out/, `release` the unsigned release for Google Play (with $SENTRY_DSN if set;
+#       scripts/android-release signs it), `screenshots` draws the Android tab's screens (apps/mobile/out/screenshots/). Its iOS parts build on a Mac (Kotlin/Native for iOS needs Xcode).
 #   scripts/on-dev sync     only copy the checkout there
 #   scripts/on-dev clean    delete this checkout's copy and target/ there
 #
@@ -244,9 +245,16 @@ case $cmd in
     versions=$(sed -n 's/^\([A-Z_]*=.*\)$/--build-arg \1/p' "$dir/apps/mobile/kmp-versions.env")
     # shellcheck disable=SC2086
     run docker build -q $versions -t fleetlayer-kmp apps/mobile/docker
-    run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
+    # SENTRY_DSN, when set here, goes into the build (where its crash reports go). It isn't a secret (every copy of the
+    # app carries it), only kept out of the repository.
+    dsn_opt=()
+    [ -n "${SENTRY_DSN:-}" ] && dsn_opt=(-e "SENTRY_DSN=$SENTRY_DSN")
+    run docker run --rm --memory 6g --cpus 8 $docker_opts "${dsn_opt[@]}" -v "$remote/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh "$@"
     if [ "${1:-}" = android ]; then
       mkdir -p "$dir/apps/mobile/out" && rsync -a "$host:$remote/apps/mobile/out/fleetlayer-kmp-debug.apk" "$dir/apps/mobile/out/"
+    fi
+    if [ "${1:-}" = release ]; then
+      mkdir -p "$dir/apps/mobile/out" && rsync -a "$host:$remote/apps/mobile/out/fleetlayer-release-unsigned."{aab,apk} "$dir/apps/mobile/out/"
     fi
     if [ "${1:-}" = screenshots ]; then
       mkdir -p "$dir/apps/mobile/out" && rsync -a --delete "$host:$remote/apps/mobile/out/screenshots/" "$dir/apps/mobile/out/screenshots/"
