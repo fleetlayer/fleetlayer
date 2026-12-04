@@ -577,9 +577,9 @@ mod tests {
         let fold =
             o.find(r#"<details class="cap-offline"><summary>Offline for over a day: 2</summary>"#).expect("folded");
         let (above, below) = o.split_at(fold);
-        assert!(above.contains("<h3>mini</h3>") && above.contains("No figures since 3 h ago"), "{above}");
+        assert!(above.contains("<h3>desk-mac</h3>") && above.contains("No figures since 3 h ago"), "{above}");
         assert!(below.find("<h3>rented-2</h3>").unwrap() < below.find("<h3>pi</h3>").unwrap(), "{below}");
-        assert!(!below.contains("<h3>mini</h3>"));
+        assert!(!below.contains("<h3>desk-mac</h3>"));
         // Only machines and queues: accounts and spend are on the Usage page.
         assert!(!o.contains("AI subscriptions") && !o.contains("Spend this month") && !o.contains("7 days"), "{o}");
         assert!(!o.contains('\u{2014}'), "no em dashes");

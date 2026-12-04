@@ -544,7 +544,7 @@ impl Demo {
                 "power": {"onBattery": true, "batteryPct": 64.0},
                 "state": "ok", "reasons": [], "boundaries": [], "sampledEvery": 15}}),
             // Silent for a few hours: shown in place, as offline. Silent for days: folded under "Offline".
-            json!({"kind": "capacity.host", "key": "mini", "node": "mini", "at": iso(now - 3 * hour), "data": {
+            json!({"kind": "capacity.host", "key": "desk-mac", "node": "desk-mac", "at": iso(now - 3 * hour), "data": {
                 "os": "macos", "cpus": 8, "cpuPct": 4.0, "load1": 0.6, "memTotal": 16u64 * gib, "memAvailable": 9u64 * gib,
                 "memLimitedBy": "host", "swapTotal": 0, "swapUsed": 0, "pressure": {}, "macPressure": "normal",
                 "disks": [], "power": {"onBattery": false, "batteryPct": null},
