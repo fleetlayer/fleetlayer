@@ -58,6 +58,13 @@ Secure Enclave keys live in the app's own keychain access group, which needs the
 and that entitlement needs a provisioning profile in the bundle. Automatic signing with a development team makes one
 for your own Mac. A build for other Macs needs a Developer ID profile for the bundle ID.
 
+A Debug build takes pictures of its windows from made-up requests, light and dark, for VisualCI and
+fleetlayer.ai/screenshots (`.github/workflows/approve.yml` does this on every change):
+
+```sh
+TZ=UTC "build/Build/Products/Debug/Fleetlayer Approve.app/Contents/MacOS/fleetlayer-approve" --snapshots shots
+```
+
 ## Trying it without a control plane
 
 Not tested by CI: the keys need a real Secure Enclave and a finger. To try the app by hand, run a stand-in server on

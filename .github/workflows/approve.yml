@@ -1,19 +1,26 @@
 name: Approve (macOS)
 
 # Fleetlayer Approve for the Mac and the approver-keys package it shares with the iPhone app. A workflow of its own,
-# run only when that code changes: GitHub's hosted macOS runners are often short.
+# run only when that code changes: GitHub's hosted macOS runners are often short. It also takes pictures of the app's
+# windows (`--snapshots`, made-up requests at a fixed moment, light and dark) and sends them to VisualCI as their own
+# suite (`--name mac`, check "VisualCI: mac"); a changed window never fails this, it waits for review. Approved shots
+# on main are published in the gallery (visualci.yml, group "Mac approver") for fleetlayer.ai/screenshots/.
 on:
   push:
     branches: [main]
     paths:
       - "apps/approve/**"
       - "apps/mobile/core/**"
+      - "visualci.yml"
       - ".github/workflows/approve.yml"
   pull_request:
     paths:
       - "apps/approve/**"
       - "apps/mobile/core/**"
+      - "visualci.yml"
       - ".github/workflows/approve.yml"
+  # On demand (`gh workflow run approve.yml`): new pictures, for new baselines when VisualCI's have gone.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,8 +33,13 @@ jobs:
   approve:
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
       # The Xcode the app is built with on a Mac (27.2), or the runner's newest when it doesn't have that one. The
       # code says its actor isolation itself, so an older compiler reads it the same way.
       - run: |
@@ -45,3 +57,27 @@ jobs:
           xcodebuild -project FleetlayerApprove.xcodeproj -scheme FleetlayerApprove -configuration Debug \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
         working-directory: apps/approve/mac
+      # Pictures of the windows, from the Debug build just made. macOS draws a little differently from one version to
+      # the next, so its major version is part of VisualCI's platform: a new one starts its own baselines.
+      - name: Take the pictures
+        timeout-minutes: 5
+        run: |
+          TZ=UTC "apps/approve/mac/build/Build/Products/Debug/Fleetlayer Approve.app/Contents/MacOS/fleetlayer-approve" \
+            --snapshots screenshots/mac
+          ls screenshots/mac
+          echo "PLATFORM=macos-$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_ENV"
+      - name: Send them to VisualCI
+        if: always() && env.VISUALCI_TOKEN != '' && hashFiles('screenshots/mac/*.png') != ''
+        timeout-minutes: 5
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          export VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name mac)
+          "$RUNNER_TEMP/visualci" upload --platform "$PLATFORM" --prefix mac/ screenshots/mac
+          "$RUNNER_TEMP/visualci" build finalize
+      - name: Keep them with the run
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-screenshots
+          path: screenshots/mac
+          if-no-files-found: ignore

@@ -280,7 +280,7 @@ enum Pairing {
     /// A key that isn't confirmed within this long has lapsed at the control plane: setting up starts over.
     static let lapse: TimeInterval = 15 * 60
 
-    private(set) var paired = Paired.load()
+    private(set) var paired: Paired?
     var address = ""
     #if DEBUG
         nonisolated(unsafe) static var trying: String?
@@ -291,6 +291,20 @@ enum Pairing {
     private(set) var signingIn: (sign: String, read: String)?
     /// The person said the fingerprints don't match while the sign-in page was open.
     private var mismatched = false
+
+    /// A Mac as set up already, never read or changed: the pictures of the app (`Snapshots.swift`).
+    private var still = false
+
+    init() {
+        paired = Paired.load()
+    }
+
+    #if DEBUG
+        init(still paired: Paired?) {
+            self.paired = paired
+            still = true
+        }
+    #endif
 
     static let notAdded = "This Mac wasn't added, because the fingerprints didn't match. If you didn't start this, tell whoever looks after your fleet."
     private let keys = ApproverKeys()
@@ -392,7 +406,7 @@ enum Pairing {
     /// While the key waits: the first signed read the control plane takes says it counts now. A key that lapsed
     /// (15 minutes unconfirmed) or was removed (the fingerprints didn't match, or it was taken away) is dropped.
     func follow() async {
-        while !Task.isCancelled {
+        while !Task.isCancelled, !still {
             if let mac = paired, let key = mac.key, let client = client(mac) {
                 do {
                     _ = try await Approver(client, keys: keys, keyID: key, fleet: mac.fleet).pending()

@@ -2,7 +2,7 @@
 // the approved shots on main, each at a stable URL that updates when a change is approved. Read at build time, so the
 // page itself needs nothing from VisualCI but the images. https://visualci.com/docs/gallery/
 //
-// A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`) or at the top
+// A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the top
 // (the dashboard's, from scripts/screenshots/take.mjs, and the pages site's, `pages-…`, from pages.mjs). Light and dark, desktop and phone, are separate shots.
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
@@ -73,9 +73,16 @@ const KNOWN: Record<string, [string, string]> = {
   "ios/settings": ["Settings", "Themes, icons, sizes, and approving from the phone."],
   "ios/approval": ["An approval", "What an agent asks to do, approved with Face ID."],
   "ios/proposal": ["A proposal", "An agent proposes a change to its rules: read it in its own words before you decide."],
+  // Fleetlayer Approve for the Mac's, under mac/.
+  "mac/approval": ["An approval", "A secret an agent asks for, the command it runs and why, approved with Touch ID."],
+  "mac/proposal": ["A proposal", "An agent proposes a change to the fleet's instructions: its reason, then the change."],
+  "mac/enrol": ["A new device", "Another of your devices asks to approve as you: check its fingerprints first."],
+  "mac/setup": ["Setting up", "Type your fleet's address, then sign in with your passkey."],
+  "mac/confirm": ["Confirming this Mac", "The two fingerprints the sign-in page shows too, before your passkey adds the Mac."],
+  "mac/ready": ["Ready", "Set up: approval requests open a window of their own."],
 };
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
-const GROUPS = ["Web", "iPhone", "Pages"];
+const GROUPS = ["Web", "iPhone", "Android", "Mac approver", "Pages"];
 const ORDER = Object.keys(KNOWN);
 
 const SHOT = /^(?<screen>.+?)-(?<theme>light|dark)(?:-(?<width>\d+))?$/;

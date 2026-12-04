@@ -22,10 +22,24 @@ import SwiftUI
         (self.id, self.approver, self.host) = (id, approver, host)
     }
 
+    /// A request already fetched, that's never read again or decided: the pictures of the app (`Snapshots.swift`).
+    private var still = false
+
+    #if DEBUG
+        init(still answer: ApprovalAnswer, fleet: ApproverFleet) {
+            let base = URL(string: "https://fleet.example.com")!
+            id = answer.request.id
+            host = base.host() ?? ""
+            shown = answer
+            still = true
+            approver = Approver(Client(URLSessionTransport(base: base, token: nil)), keyID: "apk_demo", fleet: fleet)
+        }
+    #endif
+
     /// Reads the request now and every two seconds: the first answer anywhere wins, and this window goes when the
     /// request is no longer waiting.
     func follow() async {
-        while !Task.isCancelled {
+        while !Task.isCancelled, !still {
             await read()
             try? await Task.sleep(for: .seconds(2))
         }
@@ -193,7 +207,11 @@ private struct Fingerprints: View {
 
 /// Shown when the app is opened by hand: setting this Mac up, and how it's set up.
 struct SetupWindow: View {
-    @State private var model = SetupModel()
+    @State private var model: SetupModel
+
+    init(model: SetupModel = SetupModel()) {
+        _model = State(initialValue: model)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {

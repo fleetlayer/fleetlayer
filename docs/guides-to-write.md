@@ -2388,3 +2388,19 @@ webhook existed, with only workflow runs, so everything else agents waited on ha
 endpoint on its own channel never reached `subscribe ci --commit`; a subscription to a short sha matched nothing,
 quietly; listing an organisation's webhooks needs the `admin:org_hook` scope, which an agent's `gh` sign-in usually
 lacks. Where it lives: `docs/guides/github-rate-limit.md`, `docs/guides/ci-results.md`, the fleetlayer skill.
+
+## Screenshots of a Mac app's windows in CI, without a display or Touch ID
+
+- **What it is:** a menu-bar-less Mac app (an approval prompt behind Touch ID) has no simulator to drive like an iPhone
+  app, its window only opens for a real request fetched from a server, and its Touch ID view needs a sensor the CI
+  runner doesn't have.
+- **How it was solved:** a development-only `--snapshots <dir>` mode draws the app's own views from made-up requests
+  in real offscreen-sized windows (light and dark through `window.appearance`), waits for them to lay out, and copies
+  the window's frame view, title bar included, with `cacheDisplay(in:to:)` into a bitmap at twice the size. No
+  screen-recording permission is needed, unlike `CGWindowListCreateImage` or `screencapture`. The models get a
+  "still" initializer that never fetches or signs, and with no Touch ID prompt waiting the window shows its Approve
+  button. Footguns: a SwiftUI `TimelineView` hands its views the real date, so a relative time ("2 minutes ago")
+  changes every run unless the view reads the app's fixed clock; the date line depends on the time zone, so the job
+  sets `TZ=UTC`; macOS draws differently between major versions, so the version goes in VisualCI's platform.
+- **Where the knowledge lives:** `apps/approve/mac/Approve/Snapshots.swift`, `.github/workflows/approve.yml`.
+

@@ -7,6 +7,7 @@ import Foundation
 //
 //   fleetlayer-approve                    set this Mac up, or show how it's set up
 //   fleetlayer-approve --approval <id>    show that request
+//   fleetlayer-approve --snapshots <dir>  development builds: pictures of the windows from made-up requests
 //
 // It's given only a request's ID. What it shows and signs is what the control plane answers for that ID.
 // Exit codes: 0 decided here, 1 closed without an answer, 2 bad arguments, 3 answered elsewhere, 4 not set up,
@@ -41,6 +42,10 @@ case nil:
         guard arguments.count == 2 else { stop("--try takes an address", 2) }
         SetupModel.trying = arguments[1]
         Prompt.run(nil)
+    case "--snapshots":
+        // Development builds only: pictures of the windows, from made-up requests, into the folder given.
+        guard arguments.count == 2 else { stop("--snapshots takes a folder", 2) }
+        Snapshots.run(to: URL(fileURLWithPath: arguments[1]))
 #endif
 default:
     stop("usage: fleetlayer-approve [--approval <id>]", 2)

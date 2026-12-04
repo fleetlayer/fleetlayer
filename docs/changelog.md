@@ -43,6 +43,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The Mac approver on [fleetlayer.ai/screenshots](https://fleetlayer.ai/screenshots/)** (sc-9282): Fleetlayer
+  Approve's windows (a secret asked for, a proposed change to the fleet's instructions, a new device, and setting the
+  Mac up), light and dark, from made-up requests at a fixed moment. Development builds take them with
+  `fleetlayer-approve --snapshots <dir>`, and the Approve (macOS) workflow sends them to VisualCI as the `mac` suite.
+  Every request's "asked" line now counts from the app's fixed moment in pictures, on the phone too.
+
 - **The Claude hub is now the AI auth hub, and claude-auth-manager is `ai-auth`** (sc-9248): it signs in Claude and
   Codex accounts, and more providers to come. The plugin, its binary (`fleetlayer-ai-auth`), its bundles
   (`ai-auth/tokens`, `ai-auth/codex`), its state folders, the hub's gateway name, login file and pages, and the
