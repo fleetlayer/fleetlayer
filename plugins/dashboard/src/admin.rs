@@ -78,13 +78,17 @@ pub fn refused(title: &str, why: &str) -> String {
 /// that says they're outside data.
 pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
     let list: Vec<&Value> = v["guests"].as_array().into_iter().flatten().collect();
-    let live = list.iter().filter(|g| matches!(s(g, "state"), "waiting" | "interviewing")).count();
+    let now_in = list.iter().filter(|g| s(g, "state") == "interviewing").count();
     let mut o = page_head(
         "Guests",
         &esc(&format!(
             "Planes that came in by one of your doors in the last week. {} being interviewed now. An interviewer \
              talks to each and writes notes about it; declining one tells it and ends its interview.",
-            if live == 1 { "One is".to_string() } else { format!("{live} are") }
+            match now_in {
+                0 => "None is".to_string(),
+                1 => "One is".to_string(),
+                n => format!("{n} are"),
+            }
         )),
     );
     if list.is_empty() {

@@ -374,8 +374,12 @@ select.input { appearance: auto; }
 .policy-text { margin: 0; padding: var(--space-sm) var(--space-md); overflow-x: auto; font-size: var(--text-xs); line-height: 1.6; }
 /* Guests (admin.rs guests): a guest's notes are outside data, shown in a box that says so, only when opened. */
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.guest-decline { align-items: center; }
-.guest-decline .input { width: 15rem; max-width: 100%; }
+.guest-decline { align-items: center; min-width: 0; }
+.guest-decline .input { width: 15rem; min-width: 0; }
+@media (max-width: 40rem) {
+  .guest-decline { width: 100%; }
+  .guest-decline .input { flex: 1 1 auto; width: auto; }
+}
 .guest-notes { margin-top: var(--space-3xs); }
 .guest-notes > summary { cursor: pointer; width: fit-content; font-size: var(--text-sm); color: var(--color-ink-2); }
 .guest-notes > summary:hover { color: var(--color-ink); }

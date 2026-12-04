@@ -897,6 +897,7 @@ mod tests {
         let f = crate::admin::Forms { csrf: "t", here: "/guests" };
         let o = crate::admin::guests(&super::guests(), &f, super::now_ms());
         assert!(o.contains("guest-harbor") && o.contains(">interviewing</span>"), "{o}");
+        assert!(o.contains("One is being interviewed now"), "the waiting guest isn't counted: {o}");
         assert!(o.contains("2 notes</summary><div class=\"outside-data\""), "{o}");
         assert_eq!(o.matches("/decline\"").count(), 2, "harbor and quill, not the declined moss: {o}");
         assert!(o.contains("its interview was quiet for an hour"), "{o}");
