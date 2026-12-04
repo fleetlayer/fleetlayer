@@ -21,7 +21,9 @@ Teams, Rules).
   (an agent waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin),
   every machine with its nodes, sessions and plugins, the newest events and the sessions working now.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
-  plugins and their state, its problems, and the tools it shares and with whom.
+  plugins and their state, its problems, and the tools it shares and with whom. Each machine's swap in use, and each
+  node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
+  its limits refuse new ones ([Keep a machine out of swap](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
 - **Capacity**: how much room the machines have. Each machine's CPU, memory, swap, fullest disk and pressure, in one
   state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix users
   inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease queue now:

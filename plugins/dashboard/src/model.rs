@@ -30,6 +30,9 @@ pub struct Node {
     /// Listed only because a session on it is shared with the viewer, who may not see the node itself: its name is all
     /// the control plane says of it (sc-9065). [`Snapshot::from_parts`] leaves these out of `nodes`.
     pub shared: bool,
+    /// Its `capacity:` limits from node.yaml, when it sets any: `{limits: {maxSessions, maxSwap, memoryPressure},
+    /// sessions, full}`, `full` saying why it has no room for another session (the control plane's `room.rs`).
+    pub capacity: Option<serde_json::Value>,
     #[serde(skip)]
     pub status: Option<NodeStatus>,
 }

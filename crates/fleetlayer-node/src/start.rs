@@ -59,6 +59,7 @@ pub async fn open(
         let (notify, prompted, via) =
             (spec.notify, spec.prompt.is_some(), if spec.resume.is_some() { "resume" } else { "start" });
         let from = caller.map(|c| format!("{}@{}", c.tab().unwrap_or(&c.session_id), node.name));
+        room_here(node, caller.and_then(Session::tab).unwrap_or("-")).await?;
         let started = here(node, spec, from.as_deref()).await?;
         // Who started it, for the control plane to record (starts through it are recorded there).
         if let Some(peer) = node.link.peer().await {
@@ -94,6 +95,28 @@ pub async fn open(
             e
         }
     })
+}
+
+/// Before a start or resume on this node itself: refused when its `capacity:` limits say it's full. The control plane
+/// decides (it has the machine's capacity reading and the fleet's other nodes, to name those with room); without a
+/// link, only the session cap is checked, here.
+async fn room_here(node: &Arc<Node>, caller: &str) -> Result<(), RpcError> {
+    if node.capacity.is_empty() {
+        return Ok(());
+    }
+    if let Some(peer) = node.link.peer().await {
+        match peer.request_within::<_, Value>(l::method::ROOM_CHECK, &json!({"caller": caller}), secs(10)).await {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code == code::REFUSED => return Err(e),
+            // An older control plane, or one that didn't answer: the cap is still checked here.
+            Err(e) => tracing::info!("checking this node's room with the control plane: {}", e.message),
+        }
+    }
+    let sessions = node.registry.all().await.iter().filter(|s| s.ended.is_none()).count();
+    match fleetlayer_protocol::room::full(&node.capacity, sessions, None) {
+        Some(why) => Err(RpcError::refused(fleetlayer_protocol::room::refusal(&node.name, &why, None))),
+        None => Ok(()),
+    }
 }
 
 /// The turn a start's first prompt begins: `detail: "start"`, from the session or person that started it.

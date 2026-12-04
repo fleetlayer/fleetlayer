@@ -394,13 +394,29 @@ pub async fn fleet(app: &App, tenant: &str) -> anyhow::Result<Value> {
 /// The fleet, with each session's latest summary when `summaries` is set.
 pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Result<Value> {
     let online = app.links.online(tenant).await;
+    // Each linked node's room (`room.rs`), for nodes whose node.yaml sets `capacity:`.
+    let any_limits = app.links.capacity.lock().await.keys().any(|(t, _)| t == tenant);
+    let rooms: std::collections::HashMap<String, Value> = if any_limits {
+        crate::room::table(app, tenant)
+            .await?
+            .into_iter()
+            .filter(|r| !r.limits.is_empty())
+            .map(|r| (r.node.clone(), crate::room::listing(&r)))
+            .collect()
+    } else {
+        Default::default()
+    };
     let nodes: Vec<Value> = db::nodes(&app.db, tenant)
         .await?
         .into_iter()
         .map(|n| {
             let linked = online.contains(&n.name);
+            let room = rooms.get(&n.name).cloned();
             let mut v = serde_json::to_value(n).unwrap_or_default();
             v["online"] = json!(linked);
+            if let Some(r) = room {
+                v["capacity"] = r;
+            }
             v
         })
         .collect();

@@ -550,6 +550,9 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detai
             meta.push(os_word(os).to_string());
         }
         meta.push(plural(nodes.len(), "node", "nodes"));
+        if let Some(swap) = machine_swap(s, machine, nodes, now) {
+            meta.push(swap);
+        }
         let _ = write!(
             o,
             r#"<div class="mgroup{}"><div class="mhead">{d}<h3>{}</h3><span class="mmeta">{}</span><span class="mstate">{word}</span></div>"#,
@@ -564,6 +567,32 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detai
     }
     o.push_str("</div>");
     o
+}
+
+/// The machine's swap in use, from its fresh `capacity.host` reading (keyed by the machine's name, or published by one
+/// of its nodes).
+fn machine_swap(s: &Snapshot, machine: &str, nodes: &[&Node], now: i64) -> Option<String> {
+    let r = crate::capacity::newest(s, "capacity.host")
+        .into_iter()
+        .filter(|r| !crate::capacity::is_stale(r, now))
+        .find(|r| r.key == machine || nodes.iter().any(|n| n.name == r.node))?;
+    let used = r.data["swapUsed"].as_u64()?;
+    Some(if used == 0 { "no swap used".into() } else { format!("{} in swap", crate::capacity::bytes(used as f64)) })
+}
+
+/// A node's sessions against its `capacity.max_sessions`, and whether it's full (with why, on hover).
+fn cap_words(n: &Node, count: usize) -> (String, String) {
+    let cap = n.capacity.as_ref();
+    let max = cap.and_then(|c| c["limits"]["maxSessions"].as_u64());
+    let words = match max {
+        Some(m) => format!("{count} of {m} sessions"),
+        None => plural(count, "session", "sessions"),
+    };
+    let full = cap
+        .and_then(|c| c["full"].as_str())
+        .map(|why| format!(r#" <span class="tag is-warn" title="{}">full</span>"#, esc(why)))
+        .unwrap_or_default();
+    (words, full)
 }
 
 fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
@@ -587,8 +616,14 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
     let working = sessions.iter().filter(|x| x.status() == "working").count();
     let blocked = sessions.iter().filter(|x| x.status() == "blocked").count();
     let mut sess = String::from(r#"<div class="n-sess">"#);
+    let (cap_count, full) = cap_words(n, sessions.len());
     if sessions.is_empty() {
-        sess.push_str(r#"<span class="sub">No sessions</span>"#);
+        let none = if n.capacity.as_ref().is_some_and(|c| c["limits"]["maxSessions"].is_u64()) {
+            cap_count.clone()
+        } else {
+            "No sessions".into()
+        };
+        let _ = write!(sess, r#"<span class="sub">{}</span>{full}"#, esc(&none));
     } else {
         let mut sorted = sessions.clone();
         sorted.sort_by_key(|x| match x.status() {
@@ -601,14 +636,14 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         for x in &sorted {
             let _ = write!(sess, r#"<i class="seg-{}"></i>"#, esc(x.status()));
         }
-        let mut words = vec![plural(sessions.len(), "session", "sessions")];
+        let mut words = vec![cap_count];
         if working > 0 {
             words.push(format!("{working} working"));
         }
         if blocked > 0 {
             words.push(format!("{blocked} waiting"));
         }
-        let _ = write!(sess, r#"</span><span class="sub">{}</span>"#, esc(&words.join(", ")));
+        let _ = write!(sess, r#"</span><span class="sub">{}</span>{full}"#, esc(&words.join(", ")));
     }
     sess.push_str("</div>");
 

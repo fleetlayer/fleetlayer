@@ -84,6 +84,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // `share` on `page:<space>/<folder>`, or on the session shared (`shares::from_session`).
     (m::SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
+    // About the asking node's own room only; the nodes it names are those the caller may start on (`room::check`).
+    (m::ROOM_CHECK, None),
     // `start` on the new session, and `read` on the old one when someone else hands it off (`handoffs::start`).
     (m::SESSION_HANDOFF, Some("start")),
     // The session the work went to, or `read` on the one it came from (`handoffs::get`).
@@ -2618,6 +2620,7 @@ mod tests {
             m::PAGES_CHAT,
             m::SHARE,
             m::SESSION_START,
+            m::ROOM_CHECK,
             m::SESSION_HANDOFF,
             m::HANDOFF_GET,
             m::SESSION_CLOSE,

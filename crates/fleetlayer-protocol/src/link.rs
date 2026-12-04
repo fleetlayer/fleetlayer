@@ -124,6 +124,9 @@ pub mod method {
     /// Node → control plane: start or resume a session on another node, after `start` on `<tab>@<node>`.
     /// `SessionStart` → `SessionStarted`.
     pub const SESSION_START: &str = "link/session_start";
+    /// Node → control plane, before a start or resume on the node itself: `{caller}` (a tab or `-`). Refused, naming
+    /// nodes with room, when the node's `capacity:` limits say it's full (`crate::room`); `{}` otherwise.
+    pub const ROOM_CHECK: &str = "link/room_check";
     /// Control plane → node: start or resume one of its sessions for a caller. `SessionServe` → `SessionStarted`.
     pub const SESSION_SERVE: &str = "link/session_serve";
     /// Node → control plane (notification): a session this node started or resumed itself for one of its sessions or
@@ -367,6 +370,10 @@ pub struct Hello {
     /// Roles whose windows this node watches (its config's `windows:`), to run hooks when one opens or closes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
+    /// Its `capacity:` limits (`crate::room`), when node.yaml sets any: the control plane refuses a start, resume or
+    /// handoff onto it while it's full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<crate::room::Limits>,
 }
 
 /// `link/moved`: the control plane's new link URL (`wss://…/v1/link`), and the proof the new address must hold

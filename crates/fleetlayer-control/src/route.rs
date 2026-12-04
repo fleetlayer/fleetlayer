@@ -247,8 +247,9 @@ async fn start_checked(
     // A resume may not name its tab: the policy sees the session ID in its place.
     let name = t.spec.tab.clone().or(t.spec.resume.clone()).unwrap_or_default();
     let target = format!("{name}@{}", t.node);
-    // A start past its limits is refused before anything is asked or an approval spent.
+    // A start past its limits, or onto a full node, is refused before anything is asked or an approval spent.
     crate::authz::start_limit_check(app, tenant, &caller, &target).await?;
+    crate::room::check(app, tenant, &caller, &t.node).await?;
     let to_spend = check_start(app, tenant, &caller, &target, &t, bound).await?;
     let record = crate::authz::reserve_start(app, tenant, &caller, &target).await?;
     if !crate::approvals::spend_all(&app.db, tenant, &to_spend).await.map_err(RpcError::internal)? {
@@ -1995,6 +1996,70 @@ mod tests {
             assert!(e.message.contains("emoji"), "the refusal says why an emoji tab is refused: {}", e.message);
             let e = start_session(&app, "default", "laptop", req("plan\u{2066}ning", "ok")).await.unwrap_err();
             assert!(e.message.contains("caller"), "{}", e.message);
+        }
+
+        /// A start onto a node at its `capacity:` cap, or with its machine deep in swap, is refused before the node
+        /// hears of it, naming the nodes with room (sc-9199); a node with no limits is never checked.
+        #[tokio::test]
+        async fn a_start_onto_a_full_node_is_refused_naming_nodes_with_room() {
+            let (app, home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            crate::db::enrol(&app.db, "default", "build").await.unwrap();
+            crate::people::agent_admit(&app.db, "default", "*@build", "admin").await.unwrap();
+            let _build = link(&app, "build").await;
+            for (n, m) in [("home", "home"), ("build", "build-box")] {
+                crate::db::node_seen(&app.db, "default", n, m, "u", "0.1.0", None).await.unwrap();
+                app.links.harnesses.lock().await.insert(
+                    ("default".into(), n.into()),
+                    vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
+                );
+            }
+            let ended = json!({"sessionId": "gone", "ended": {"at": "2026-12-04T00:00:00Z"}});
+            crate::db::upsert_session(&app.db, "default", "home", &ended).await.unwrap();
+            for id in ["s1", "s2"] {
+                crate::db::upsert_session(&app.db, "default", "home", &json!({"sessionId": id, "meta": {"tab": id}}))
+                    .await
+                    .unwrap();
+            }
+            let caps = |l: fleetlayer_protocol::room::Limits| {
+                let app = app.clone();
+                async move { app.links.capacity.lock().await.insert(("default".into(), "home".into()), l) }
+            };
+            caps(fleetlayer_protocol::room::Limits { max_sessions: Some(2), ..Default::default() }).await;
+            let e = start_session(&app, "default", "laptop", req("planning", "third")).await.unwrap_err();
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::REFUSED);
+            assert!(
+                e.message.starts_with("home has no room for another session: 2 of its 2 sessions are open"),
+                "{}",
+                e.message
+            );
+            assert!(
+                e.message.contains("Nodes with room: build (0 sessions)") && e.message.contains("--on build"),
+                "{}",
+                e.message
+            );
+            assert!(home.served.lock().await.is_empty(), "the node never heard of it");
+            // The fleet listing says so, for the dashboard.
+            let fleet = crate::api::fleet(&app, "default").await.unwrap();
+            let h = fleet["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "home").unwrap().clone();
+            assert_eq!(h["capacity"]["limits"]["maxSessions"], 2);
+            assert!(h["capacity"]["full"].as_str().unwrap().contains("2 of its 2"));
+
+            // The memory floor: room by count, but the machine is deep in swap.
+            let gb = 1u64 << 30;
+            caps(fleetlayer_protocol::room::Limits { max_swap: Some(8 * gb), ..Default::default() }).await;
+            let reading =
+                json!({"kind": "capacity.host", "key": "home", "data": {"swapUsed": 17 * gb, "publishEvery": 60}});
+            crate::readings::publish(&app, "default", "home", vec![reading]).await.unwrap();
+            let e = start_session(&app, "default", "laptop", req("planning", "third")).await.unwrap_err();
+            assert!(e.message.contains("17.0 GB in swap, over 8.0 GB (capacity.max_swap)"), "{}", e.message);
+            // A local start asks the same.
+            let e = crate::room::check(&app, "default", "-@home", "home").await.unwrap_err();
+            assert!(e.message.contains("in swap"), "{}", e.message);
+
+            // No limits: never checked.
+            app.links.capacity.lock().await.clear();
+            start_session(&app, "default", "laptop", req("planning", "third")).await.unwrap();
         }
 
         #[tokio::test]

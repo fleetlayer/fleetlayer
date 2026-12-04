@@ -322,6 +322,14 @@ don't poll it, sleep, or set a watch for its end. `--notify blocked` also tells 
 what it did with `fleetlayer transcript <tab>@<node>`, if the policy lets you. `fleetlayer fleet --tree` shows who
 started whom. A policy that keeps it from messaging you drops the notice; then use `fleetlayer watch --session`.
 
+**"<node> has no room for another session".** That node's `capacity:` limits say it's full: too many sessions, or its
+machine is deep in swap or under memory pressure. Don't retry it there, and don't start the agent another way to get
+round it. Pick one of the nodes the refusal names (`--on <node>` for a start or resume, `--to <node>` for a handoff),
+or close a finished session on the full node first: note its session ID (`fleetlayer sessions --json`), then
+`fleetlayer session close <tab>@<node>`; `fleetlayer session resume <session-id>` brings it back later, on any node.
+Close only sessions that are done (yours, or ones the person said may go), never one that's working or waiting on the
+person. When no node has room, tell the person.
+
 To move your work to another machine (or someone else's, if you may read it), hand it off. The new session starts
 with your note and how to read your transcript, and the fleet links the two. You keep running: close yourself (or ask
 the person) once it has taken over.

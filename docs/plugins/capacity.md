@@ -1,7 +1,8 @@
 # fleetlayer-capacity
 
 How much room each machine has, so nothing runs out of memory, swaps itself solid, pegs its CPU until everything
-freezes or fills a disk, and so idle machines can take more work.
+freezes or fills a disk, and so idle machines can take more work. A node's `capacity:` limits read its figures to
+refuse new sessions on a machine that's full ([Keep a machine out of swap](../guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
 
 It's a node plugin that ships with Fleetlayer as `fleetlayer-capacity`. Every 15 seconds it looks at the machine it
 runs on:
@@ -132,7 +133,8 @@ plugins:
 ```
 
 - **Metrics** (percent unless said): `cpu` (busy), `load` (the one-minute load per CPU), `memory_available`,
-  `swap_used`, `cpu_pressure`, `memory_pressure` and `io_pressure` (pressure stall, some, the 60-second figure;
+  `swap_used`, `swap_used_gb` (GB in swap, the one to watch on a Mac, whose swap total follows what's in use),
+  `cpu_pressure`, `memory_pressure` and `io_pressure` (pressure stall, some, the 60-second figure;
   Linux), `disk_free`, and `state` (`above: busy` trips while the machine is strained or critical). A figure the
   machine doesn't report (pressure on a Mac, a mount that's gone) changes nothing.
 - **`for` and `clear_after`** take minutes, hours or days (`30m`, `1h`, `1d`). A watch trips once its figure has been
@@ -143,10 +145,15 @@ plugins:
   towards "busy", since pausing a box someone's about to build on is the costly mistake. A lease starting clears a
   tripped watch.
 - **The event:** `capacity.watch` on the `capacity` channel (`channel:` for another), subject `<machine>/<watch>`,
-  body `{watch, machine, node, metric, op, threshold, state: tripped|cleared, value, since, unlessLease}`. The node
+  body `{watch, machine, node, metric, op, threshold, state: tripped|cleared, value, since, unlessLease, note}`. The node
   needs `event.publish` in the plugin's grants, and the policy must let `plugin:capacity@<node>` `publish` on the
   channel. A session hears it by subscribing (`fleetlayer subscribe capacity --subject build-1/idle --start`) or as
   the channel's fallback session ([Events](../events.md#capacity-signals-capacity)).
+- **`note`** (one line, at most 500 characters) is added to a trip's summary and the event's body (`note`): what to
+  do about it, for whoever reads the alert.
+- **A swap alert** for a machine that runs agent sessions: `metric: swap_used_gb`, `above: 6`, `for: 10m`, `channel:
+  alerts`, with a `note` on closing finished sessions. Pair it with the node's `capacity:` limits, which refuse new
+  sessions on a full node ([Keep a machine out of swap](../guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
 - **Restarts:** what has tripped, and any event the node hasn't taken yet, is kept in `watches.json` in `state_dir`,
   so a restart neither trips a watch again nor loses an event (the next look sends it). How long a figure has been
   past its threshold starts again after a restart: an idle watch trips an hour after the plugin is back, not sooner.

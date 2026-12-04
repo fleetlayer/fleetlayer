@@ -826,7 +826,11 @@ prompt?, resume?, model?, effort?, manager?, notify?, on?, why?, wait?, caller?}
 promptDelivered}`, plus `{reply, replyStatus}` with `wait` (`true` or seconds): the caller's node waits for the turn
 to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
-`<tab>@<node>`. The node that runs the session then:
+`<tab>@<node>`. A node whose `node.yaml` sets `capacity:` limits is refused while it's full, before anything is asked
+or an approval spent: the control plane decides, from the limits the node sent in `link/hello`, its sessions and its
+machine's `capacity.host` reading, and names the nodes the caller may start on that have room. A start on the node
+itself asks it first (`link/room_check` `{caller}`; without a link, only the session cap is checked). The node that
+runs the session then:
 
 1. refuses a tab name a running session has, and a `resume` of a session that's running;
 2. for a resume, finds the folder and harness in its registry, else asks the harness plugins
@@ -1544,7 +1548,7 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
 
 - One outbound **WebSocket** per node to the control plane (so it works behind NAT, with no inbound port), carrying
   JSON-RPC. The node sends its token as `Authorization: Bearer` when it connects, then `link/hello` with its protocol
-  and version, machine, user, public key and the windows it watches.
+  and version, machine, user, public key, the windows it watches and its `capacity:` limits.
 - Up: session snapshots and changes, events, readings, sealed bundles and their status, summaries.
 - Down: messages to deliver, sealed bundles, readings it subscribed to, requests to start, close, answer or type into
   a session.

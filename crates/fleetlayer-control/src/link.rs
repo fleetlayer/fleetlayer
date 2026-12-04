@@ -52,6 +52,8 @@ pub struct Links {
     pub commands: Mutex<HashMap<(String, String), Vec<l::CommandInfo>>>,
     /// Each node's harnesses (from its tools announcement), for `me`'s list of where a session may start.
     pub harnesses: Mutex<HashMap<(String, String), Vec<l::HarnessInfo>>>,
+    /// Each node's `capacity:` limits, by (tenant, node), from its `link/hello` (`room.rs`).
+    pub capacity: Mutex<HashMap<(String, String), fleetlayer_protocol::room::Limits>>,
     next: AtomicU64,
     /// True once the control plane is shutting down: links and streams close with "restarting" so nodes reconnect.
     closing: tokio::sync::watch::Sender<bool>,
@@ -646,6 +648,14 @@ impl Handler for FromNode {
                 db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;
+                {
+                    let mut caps = app.links.capacity.lock().await;
+                    let key = (tenant.to_string(), self.node.clone());
+                    match h.capacity.clone().filter(|c| !c.is_empty() && c.check().is_ok()) {
+                        Some(c) => caps.insert(key, c),
+                        None => caps.remove(&key),
+                    };
+                }
                 // Bundles owed to or by this node while one side was offline: ask each source that's online to seal
                 // a fresh copy for each target that's online.
                 let (app2, tenant2, me) = (app.clone(), tenant.to_string(), self.node.clone());
@@ -1066,6 +1076,14 @@ impl Handler for FromNode {
                     }
                 }
                 Ok(serde_json::json!({"sessions": sessions}))
+            }
+            l::method::ROOM_CHECK => {
+                let caller = p.get("caller").and_then(Value::as_str).unwrap_or("-");
+                if caller.contains('@') || caller.chars().any(char::is_control) || caller.len() > 128 {
+                    return Err(RpcError::invalid_params("caller is a tab or -"));
+                }
+                crate::room::check(app, tenant, &format!("{caller}@{}", self.node), &self.node).await?;
+                Ok(json!({}))
             }
             l::method::FLEET => {
                 // `{"summaries": false}` leaves them out: a plugin polling for status changes needs only the sessions.

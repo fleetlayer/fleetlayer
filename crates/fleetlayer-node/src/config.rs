@@ -10,6 +10,10 @@
 //!   claude: { args: [--permission-mode, acceptEdits] }
 //! session_commands: [/compact, /clear]   # what `fleetlayer session command` may type (the default)
 //! blocked_messages: refuse               # a message to a session waiting on its person: refuse (default) or queue
+//! capacity:              # refuse a start, resume or handoff onto this node when it's full (all off unless set)
+//!   max_sessions: 30
+//!   max_swap: 8G         # the machine's swap, from the capacity plugin's reading
+//!   memory_pressure: critical
 //! projects:              # group sessions by their folder, first match wins; the rest are "Other"
 //!   - { name: VisualCI, folders: ["~/code/visualci*"] }
 //! plugins:
@@ -68,6 +72,10 @@ pub struct NodeConfig {
     /// queue, as before). A sender can always queue one on purpose (`--queue`).
     #[serde(default)]
     pub blocked_messages: BlockedMessages,
+    /// When this node is full (`fleetlayer_protocol::room`): a cap on its sessions and a memory floor read from its
+    /// machine's `capacity.host` reading. A start, resume or handoff onto a full node is refused, naming nodes with room.
+    #[serde(default)]
+    pub capacity: CapacityConfig,
     /// Report the node's health to a monitor (a Gatus external endpoint, say).
     pub heartbeat: Option<HeartbeatConfig>,
     /// Tools this node shares with sessions on other nodes (`crate::tools`).
@@ -126,6 +134,38 @@ pub struct OwnInstructionsConfig {
     pub person: String,
     /// Their fleet's tenant ID: their device's key must be pinned for that tenant.
     pub tenant: String,
+}
+
+/// `capacity:` in node.yaml, all off unless set.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CapacityConfig {
+    /// At most this many sessions on this node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sessions: Option<u32>,
+    /// No new session while the machine has more than this in swap (`8G`, `512M`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_swap: Option<String>,
+    /// No new session while the machine's memory pressure is this or worse: `warn` or `critical`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_pressure: Option<String>,
+}
+
+impl CapacityConfig {
+    /// The limits, checked: a mistake says which setting.
+    pub fn limits(&self) -> Result<fleetlayer_protocol::room::Limits, String> {
+        let max_swap = match &self.max_swap {
+            Some(s) => Some(fleetlayer_protocol::room::parse_size(s).map_err(|e| format!("capacity.max_swap: {e}"))?),
+            None => None,
+        };
+        let l = fleetlayer_protocol::room::Limits {
+            max_sessions: self.max_sessions,
+            max_swap,
+            memory_pressure: self.memory_pressure.clone(),
+        };
+        l.check()?;
+        Ok(l)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -249,6 +289,7 @@ impl NodeConfig {
                 if let Some(h) = &c.heartbeat {
                     reqwest::Url::parse(&h.url).map_err(|e| anyhow::anyhow!("heartbeat url {}: {e}", h.url))?;
                 }
+                c.capacity.limits().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
                 for t in &c.tools {
                     t.check().map_err(|e| anyhow::anyhow!("{}: tool {}: {e}", path.display(), t.name))?;
                 }

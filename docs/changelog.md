@@ -30,6 +30,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A node can say when it's full** (sc-9199). `capacity:` in node.yaml takes `max_sessions`, `max_swap` (`8G`) and
+  `memory_pressure` (`warn` or `critical`, read from the capacity plugin's reading), all off unless set. A start,
+  resume or handoff onto a full node, from anywhere, the node's own shell included, is refused before anything is
+  asked, naming the nodes you may start on that have room (`--on <node>`) and how to close a finished session. The
+  dashboard's Machines page shows each node's sessions against its cap, "full" with why, and each machine's swap.
+  Capacity watches gain `swap_used_gb` (GB in swap, the figure that means something on a Mac) and `note:` (what to do,
+  in the alert): with `channel: alerts`, a swap alert. Guide: [Keep a machine out of swap](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor).
 - **fleetlayer.ai has a blog** (sc-9179): posts at `/blog/`, each with its Markdown copy, an Atom feed at
   `/blog/feed.xml`, and the posts listed in llms.txt and the sitemap. A "Blog" link joins the footer once the first post
   is published. How to write one: `site/README.md`.

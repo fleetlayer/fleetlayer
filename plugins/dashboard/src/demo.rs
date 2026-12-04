@@ -305,6 +305,14 @@ impl Demo {
             };
             x["meta"]["project"] = json!(project);
         }
+        // Capacity limits (node.yaml's `capacity:`): the laptop has room; the agent box is at its cap.
+        let mut nodes = nodes;
+        let live_on = |n: &str| sessions.iter().filter(|x| x["node"] == n && x["ended"].is_null()).count();
+        let (on_laptop, on_workers) = (live_on("laptop"), live_on("workers"));
+        nodes[0]["capacity"] = json!({"limits": {"maxSessions": 12, "maxSwap": 8 * gib, "memoryPressure": "critical"},
+            "sessions": on_laptop, "full": null});
+        nodes[2]["capacity"] = json!({"limits": {"maxSessions": on_workers}, "sessions": on_workers,
+            "full": format!("{on_workers} of its {on_workers} sessions are open (capacity.max_sessions)")});
         let fleet = json!({"nodes": nodes, "sessions": sessions});
 
         let ev = |id: i64,
@@ -776,6 +784,23 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(render(), first);
         }
+    }
+
+    /// Machines shows each node's sessions against its cap, a full node marked with why, and each machine's swap.
+    #[test]
+    fn machines_show_sessions_against_the_cap_and_swap() {
+        let s = super::Demo::new().snapshot();
+        let c =
+            crate::views::Ctx { can_act: true, csrf: "t", now: super::now_ms(), stepup: &|_: &str| None, here: "/" };
+        let o = crate::views::machines(&s, &c);
+        let laptop = s.sessions_on("laptop").len();
+        assert!(o.contains(&format!("{laptop} of 12 sessions")), "{o}");
+        assert!(
+            o.contains(r#"<span class="tag is-warn" title=""#) && o.contains("(capacity.max_sessions)\">full</span>"),
+            "{o}"
+        );
+        assert!(o.contains("no swap used"), "the laptop's reading: {o}");
+        assert!(o.contains("in swap"), "a machine with swap in use: {o}");
     }
 
     #[test]

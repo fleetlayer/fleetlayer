@@ -2284,3 +2284,17 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   handshake every hour), messages go both ways over it, and only the inviting plane needs `peer_address` (behind
   a Cloudflare tunnel or any TLS proxy). Written: `docs/connected-fleets.md` ("Set it up", "The link"); to write: the
   connected fleets guide with the inviting plane's tunnel setup (sc-9149).
+
+## Keeping a laptop full of agents out of swap
+
+Each Claude Code session holds a few hundred MB, and nothing stops agents starting more: a Mac with 48 sessions reached
+17.5 of 18.4 GB swap, and everything on it crawled. Two footguns on the way to a fix. A Mac's swap total grows and
+shrinks with what's in use, so "swap 95% used" is normal there and means nothing: judge it in GB, or against RAM.
+And a cap that only the node checks can't say where else to go, because only the control plane sees the whole fleet;
+it also has to cover every way a session appears (start, resume by ID, handoff, a subscription's start, a person's
+resume from a page), which all pass through one function on the control plane. Solved by `capacity:` in node.yaml
+(`max_sessions`, `max_swap`, `memory_pressure`), sent in the node's hello and checked by the control plane before a
+start (`crates/fleetlayer-control/src/room.rs`, the shared rules in `crates/fleetlayer-protocol/src/room.rs`), plus a
+`swap_used_gb` capacity watch on the alerts channel with a `note:` saying what to do. Where it lives:
+`docs/guides/day-to-day.md` ("Keep a machine out of swap"), `docs/plugins/capacity.md` (Watches), the fleetlayer skill.
+Written: `docs/guides/day-to-day.md`.

@@ -39,6 +39,7 @@ mod policy_files;
 mod proposals;
 mod readers;
 mod readings;
+mod room;
 mod route;
 mod secret_asks;
 mod security;

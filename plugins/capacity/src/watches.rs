@@ -44,6 +44,7 @@ pub struct RawWatch {
     mount: Option<String>,
     unless_lease: Option<RawUnlessLease>,
     channel: Option<String>,
+    note: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,6 +61,7 @@ pub enum Metric {
     Load,
     MemoryAvailable,
     SwapUsed,
+    SwapUsedGb,
     CpuPressure,
     MemoryPressure,
     IoPressure,
@@ -67,11 +69,12 @@ pub enum Metric {
     State,
 }
 
-const METRICS: [(&str, Metric); 9] = [
+const METRICS: [(&str, Metric); 10] = [
     ("cpu", Metric::Cpu),
     ("load", Metric::Load),
     ("memory_available", Metric::MemoryAvailable),
     ("swap_used", Metric::SwapUsed),
+    ("swap_used_gb", Metric::SwapUsedGb),
     ("cpu_pressure", Metric::CpuPressure),
     ("memory_pressure", Metric::MemoryPressure),
     ("io_pressure", Metric::IoPressure),
@@ -102,6 +105,8 @@ pub struct Watch {
     pub mount: Option<String>,
     pub unless_lease: Option<UnlessLease>,
     pub channel: String,
+    /// Said after a trip's summary: what to do about it (`close finished sessions: <guide>`).
+    pub note: Option<String>,
 }
 
 fn duration(s: &str, what: &str) -> Result<Duration, String> {
@@ -147,7 +152,7 @@ pub fn parse(raw: Vec<RawWatch>) -> Result<Vec<Watch>, String> {
             (_, Value::Number(n)) => {
                 n.as_f64().filter(|f| f.is_finite() && *f >= 0.0).ok_or_else(|| at("a number of 0 or more".into()))?
             }
-            _ => return Err(at("a number (percent; load per CPU for load)".into())),
+            _ => return Err(at("a number (percent; load per CPU for load; GB for swap_used_gb)".into())),
         };
         if w.mount.is_some() && metric != Metric::DiskFree {
             return Err(at("mount: is for disk_free".into()));
@@ -177,6 +182,12 @@ pub fn parse(raw: Vec<RawWatch>) -> Result<Vec<Watch>, String> {
         {
             return Err(at(format!("'{channel}' isn't a channel name")));
         }
+        let note = w.note.map(|n| n.trim().to_string()).filter(|n| !n.is_empty());
+        if let Some(n) = &note
+            && (n.len() > 500 || n.chars().any(char::is_control))
+        {
+            return Err(at("note: one line, at most 500 characters".into()));
+        }
         out.push(Watch {
             name,
             metric,
@@ -188,6 +199,7 @@ pub fn parse(raw: Vec<RawWatch>) -> Result<Vec<Watch>, String> {
             mount: w.mount,
             unless_lease,
             channel,
+            note,
         });
     }
     Ok(out)
@@ -205,6 +217,7 @@ impl Watch {
             }
             Metric::MemoryAvailable => pct(h.mem_available, h.mem_total),
             Metric::SwapUsed => Some(pct(h.swap_used, h.swap_total).unwrap_or(0.0)),
+            Metric::SwapUsedGb => Some(h.swap_used as f64 / (1u64 << 30) as f64),
             Metric::CpuPressure => h.pressure.cpu.map(|p| p.some60),
             Metric::MemoryPressure => h.pressure.memory.map(|p| p.some60),
             Metric::IoPressure => h.pressure.io.map(|p| p.some60),
@@ -229,6 +242,7 @@ impl Watch {
                 STATES.get(self.threshold as usize).unwrap_or(&"?")
             ),
             Metric::Load => format!("load {v:.2} per CPU ({side} {})", self.threshold),
+            Metric::SwapUsedGb => format!("swap {v:.1} GB used ({side} {} GB)", self.threshold),
             _ => format!("{} {v:.1}% ({side} {}%)", self.metric_name, self.threshold),
         }
     }
@@ -346,7 +360,11 @@ impl Watches {
             }
             let state = if st.tripped { "tripped" } else { "cleared" };
             let summary = if st.tripped {
-                format!("{}: {} for {} min", self.machine, w.words(v), elapsed(st.since) / 60)
+                let mut s = format!("{}: {} for {} min", self.machine, w.words(v), elapsed(st.since) / 60);
+                if let Some(n) = &w.note {
+                    s.push_str(&format!(". {n}"));
+                }
+                s
             } else if in_use {
                 format!(
                     "{}: {} cleared: a {} lease is in use",
@@ -378,6 +396,7 @@ impl Watches {
                     "value": v,
                     "since": st.since,
                     "unlessLease": w.unless_lease.as_ref().map(|u| &u.kind),
+                    "note": w.note,
                 }),
             });
             changed = true;
@@ -552,6 +571,35 @@ mod tests {
         let e = w.pending();
         assert_eq!((e.len(), e[0].body["state"].as_str()), (1, Some("cleared")));
         assert_eq!(w.summary()[0]["state"], "clear");
+    }
+
+    /// A swap alert: swap in GB (a Mac's swap total follows what's in use, so a percentage says nothing there), to the
+    /// alerts channel, with what to do in the summary.
+    #[test]
+    fn a_swap_watch_reads_gb_and_says_what_to_do() {
+        let note = "Close finished sessions (they resume by ID) or hand work to a node with room";
+        let ws = watches(json!([{"name": "swap", "metric": "swap_used_gb", "above": 8, "for": "10m",
+                                 "channel": "alerts", "note": note}]));
+        let mut h = host(10.0);
+        h.swap_total = 18 << 30;
+        h.swap_used = 17 << 30;
+        assert_eq!(ws[0].value(&h), Some(17.0));
+        let mut w = Watches::open(ws, "mac".into(), "mac".into(), None);
+        for m in 0..=10 {
+            w.look(&h, &[], t(m));
+        }
+        let e = w.pending();
+        assert_eq!((e.len(), e[0].channel.as_str()), (1, "alerts"));
+        assert_eq!(e[0].summary, format!("mac: swap 17.0 GB used (above 8 GB) for 10 min. {note}"));
+        assert_eq!(e[0].body["note"], note);
+        let bad = |n: &str| {
+            parse(
+                serde_json::from_value(json!([{"name": "a", "metric": "cpu", "above": 5, "for": "1h", "note": n}]))
+                    .unwrap(),
+            )
+        };
+        assert!(bad("two\nlines").unwrap_err().contains("note"));
+        assert!(bad("  ").unwrap()[0].note.is_none());
     }
 
     fn lease(at: Timestamp, node: &str, held: u64, waiting: u64) -> Value {

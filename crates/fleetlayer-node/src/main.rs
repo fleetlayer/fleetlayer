@@ -121,6 +121,8 @@ pub struct Node {
     pub session_commands: Vec<String>,
     /// `blocked_messages:` in node.yaml: refuse (default) or queue a message to a session waiting on its person.
     pub blocked_messages: config::BlockedMessages,
+    /// `capacity:` in node.yaml: when this node is full (`fleetlayer_protocol::room`).
+    pub capacity: fleetlayer_protocol::room::Limits,
     /// The node's own socket, for what it hands a session it starts (Codex's MCP server, which its daemon starts).
     pub socket: std::path::PathBuf,
     /// Sessions started here get Fleetlayer's own MCP tools (`mcp_server:` in node.yaml).
@@ -205,6 +207,7 @@ impl Node {
             harnesses: Default::default(),
             session_commands: config::default_session_commands(),
             blocked_messages: Default::default(),
+            capacity: Default::default(),
             socket: home.join("node.sock"),
             mcp_server: false,
             has_control: false,
@@ -381,6 +384,8 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         harnesses: cfg.harnesses.clone(),
         session_commands: cfg.session_commands.clone(),
         blocked_messages: cfg.blocked_messages,
+        // Checked when node.yaml was read.
+        capacity: cfg.capacity.limits().unwrap_or_default(),
         socket: cfg.socket(),
         mcp_server: cfg.mcp_server,
         has_control: cfg.control.is_some(),
