@@ -54,8 +54,12 @@ fn content(v: Result<Vec<Value>, String>) -> Value {
     }
 }
 
-fn as_text(v: &Value) -> Value {
-    json!({"type": "text", "text": serde_json::to_string_pretty(v).unwrap_or_default()})
+/// Messages people wrote, as text an agent reads: framed as outside data with a fresh token (every line prefixed, the
+/// warning before and after), so a message can't pass for Fleetlayer's lines or the end of the list (sc-9161).
+fn framed(v: &Value) -> Value {
+    let text = serde_json::to_string_pretty(v).unwrap_or_default();
+    let token = fleetlayer_protocol::ext::std_token();
+    json!({"type": "text", "text": fleetlayer_protocol::ext::framed_with(OUTSIDE_DATA, &text, &token)})
 }
 
 /// `history`'s `limit`: a number, or a number written as a string (`fleetlayer tools call … limit=10` sends every
@@ -77,7 +81,7 @@ pub fn limit_arg(v: &Value) -> Result<u64, String> {
 pub async fn call(dir: &Path, name: &str, args: &Value) -> Value {
     let str_arg = |k: &str| args[k].as_str().map(str::to_string);
     let out = match name {
-        "rooms" => socket::ask(dir, &json!({"op": "rooms"})).await.map(|v| vec![as_text(&json!({"rooms": v}))]),
+        "rooms" => socket::ask(dir, &json!({"op": "rooms"})).await.map(|v| vec![framed(&json!({"rooms": v}))]),
         "post" => match (str_arg("room"), str_arg("text")) {
             (Some(room), Some(text)) => socket::ask(
                 dir,
@@ -91,7 +95,7 @@ pub async fn call(dir: &Path, name: &str, args: &Value) -> Value {
         "history" => match str_arg("room") {
             Some(room) => match limit_arg(&args["limit"]) {
                 Ok(limit) => socket::ask(dir, &json!({"op": "history", "room": room, "limit": limit})).await.map(|v| {
-                    vec![json!({"type": "text", "text": OUTSIDE_DATA}), as_text(&json!({"messages": v}))]
+                    vec![framed(&json!({"messages": v}))]
                 }),
                 Err(e) => Err(e),
             },

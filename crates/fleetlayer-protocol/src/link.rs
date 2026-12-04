@@ -492,6 +492,10 @@ pub struct DeliverRequest {
     /// `SendRequest::repeat_key`; events carry their subscription's (`event:<channel>:<subject>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_key: Option<String>,
+    /// An event's text was framed as outside data by the control plane with this token
+    /// ([`crate::ext::frame`]): the node puts the marks in the delivery's `_meta`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_token: Option<String>,
 }
 
 /// A session paused for usage (`link/usage_paused`).

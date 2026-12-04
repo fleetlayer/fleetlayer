@@ -121,7 +121,7 @@ fn uuid_like() -> String {
 pub fn parts(d: &fleetlayer_protocol::ext::Deliver) -> (String, &str) {
     match &d.body {
         Some(body) => (fleetlayer_protocol::ext::sender_name(&d.from.label), body.as_str()),
-        None => (d.from.label.clone(), d.text.as_str()),
+        None => (fleetlayer_protocol::ext::one_line(&d.from.label), d.text.as_str()),
     }
 }
 
@@ -357,6 +357,7 @@ mod tests {
                 from: From { label: label.into(), ..Default::default() },
                 text,
                 body,
+                meta: None,
             }
         };
         let d = deliver(DeliveryKind::Message, "ci (laptop)", "green");

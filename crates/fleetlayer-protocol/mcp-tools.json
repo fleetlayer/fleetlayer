@@ -19,6 +19,10 @@
           "description": "The session: `<tab>@<node>`, `<tab>` on this node, or a session ID. To reply, the sender a message named",
           "type": "string"
         },
+        "untrusted": {
+          "description": "Mark the text as outside data (something you read: an email, a page, another agent's outside data): it arrives framed as outside data, never as your own words",
+          "type": "boolean"
+        },
         "why": {
           "description": "Why, in one line, when the access rules ask for a reason",
           "type": "string"

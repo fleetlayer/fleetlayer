@@ -31,7 +31,7 @@ pub fn describe(runs: &Value) -> String {
     let mut seen = std::collections::BTreeMap::new();
     for r in runs["workflow_runs"].as_array().into_iter().flatten() {
         let name: String =
-            r["name"].as_str().unwrap_or("a workflow").chars().filter(|c| !c.is_control()).take(60).collect();
+            fleetlayer_protocol::ext::one_line(r["name"].as_str().unwrap_or("a workflow")).chars().take(60).collect();
         let state = match (r["status"].as_str(), r["conclusion"].as_str()) {
             (Some("completed"), Some(c)) => c.to_string(),
             (Some(s), _) => s.replace('_', " "),
@@ -131,7 +131,7 @@ mod tests {
         ]});
         assert_eq!(
             describe(&runs),
-            "GitHub's own record, checked just now: CI: success, Site: success, macOS: in progress."
+            "GitHub's own record, checked just now: CI: success, Site\u{FFFD}: success, macOS: in progress."
         );
         assert!(describe(&json!({"workflow_runs": []})).starts_with("GitHub has no runs"));
     }

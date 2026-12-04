@@ -470,7 +470,11 @@ impl Handler for FromControl {
                     text.push_str("\n\n");
                     text.push_str(&crate::ci_check::summary(&repo, &sha).await);
                 }
-                let body = ext::message_body(&text, w);
+                // Outside data framed here with a fresh token, or an event framed by the control plane with its own.
+                let token = r.outside_token.clone().unwrap_or_else(crate::deliver::outside_token);
+                let body = ext::message_body(&text, w, &token);
+                let meta = (r.outside_token.is_some() || r.outside_data || r.untrusted_sender)
+                    .then(|| ext::outside_meta(&token));
                 // Only the control plane's own usage notices pass a usage hold: they come over this link, never from
                 // anything on this node.
                 let hold = crate::deliver::Hold {
@@ -483,7 +487,7 @@ impl Handler for FromControl {
                     queue: r.queue,
                     repeat_key: r.repeat_key,
                 };
-                let d = crate::deliver::build(&session, r.delivery_id, r.kind, marks, r.from, body);
+                let d = crate::deliver::build(&session, r.delivery_id, r.kind, marks, r.from, body, meta);
                 answer(&crate::deliver::deliver(&self.node, &session, &d, r.queue, hold).await?)
             }
             l::method::EVENT_DELIVER => {

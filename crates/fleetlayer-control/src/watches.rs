@@ -231,7 +231,11 @@ pub async fn take(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<Vec<F
 /// The line added to a fired watch's delivery.
 pub fn fired_line(f: &Fired) -> String {
     match &f.note {
-        Some(n) => format!("This was your watch {} (\"{n}\"): it has fired and ended.", f.id),
+        Some(n) => format!(
+            "This was your watch {} (\"{}\"): it has fired and ended.",
+            f.id,
+            fleetlayer_protocol::ext::one_line(n)
+        ),
         None => format!("This was your watch {}: it has fired and ended.", f.id),
     }
 }
@@ -282,6 +286,7 @@ pub async fn expire(app: &App) -> anyhow::Result<usize> {
             untrusted_sender: false,
             queue: true,
             repeat_key: Some(format!("watch:{id}")),
+            outside_token: None,
         };
         if let Err(e) = crate::route::deliver(app, &tenant, &target, d).await {
             tracing::info!(%target, watch = %id, "a watch's end couldn't be told: {}", e.message);
