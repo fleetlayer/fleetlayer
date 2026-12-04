@@ -48,7 +48,10 @@ Most releases need only the installer or a node's own update. These need more, o
   "presented a different post-quantum key". A join with a new key now clears that pin and the next link pins the new
   one; a join with the same key keeps it. The machines plugin also removes an old post-quantum key a snapshot may still
   hold when it has none to put back, so the node makes a new one.
-
+- **The Guests page links each interview** (sc-9358): a guest being interviewed has its interview session's node and ID
+  in `peer list --guests` (`interview` in `--json`, a line in the text) and `GET /v1/guests`, and its name on the
+  dashboard's Guests page opens that session. `/guests?notes=<guest>` opens with that guest's notes unfolded, which the
+  screenshots now cover.
 - **A control plane restart no longer fails shared commands and tools** (sc-9348). Checks of tool calls and command
   runs, and opens of shared tools, commands, terminals and pages, wait up to two minutes for the link to come back
   and ask again, then fail closed; a check the control plane answers alone is asked again when it stalls. The node

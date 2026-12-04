@@ -24,6 +24,8 @@ const pages = [
   ["capacity", "/capacity"],
   ["usage", "/usage"],
   ["guests", "/guests"],
+  // The same page with a guest's notes unfolded: the outside-data box (sc-9358).
+  ["guests-notes", "/guests?notes=guest-harbor"],
 ];
 const widths = [
   [1440, 900],

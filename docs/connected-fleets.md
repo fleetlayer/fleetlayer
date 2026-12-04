@@ -323,9 +323,10 @@ else running there stops the wipe: the node is then **stalled**, takes no guest,
 joined, messages each way in the last day and the latest's time, how many notes its interviewer wrote and when the
 latest was, and its state (waiting, interviewing, declining, or declined, with why). Notes are written from the guest's
 input, so they're outside data: only counts are shown unless you add `--notes`, which prints their text framed as
-outside data, and `--json` gives them under `writtenFromGuestInput` as `{outsideData: true, text}`. The dashboard's
+outside data, and `--json` gives them under `writtenFromGuestInput` as `{outsideData: true, text}`. A guest being
+interviewed also names its interview session and node (`interview` in `--json`), so you can watch it. The dashboard's
 **Guests** page shows the same, with each guest's notes folded away and marked as outside data, a Decline button, and
-the command that promotes it.
+the command that promotes it; the name of a guest being interviewed opens its interview session.
 
 ### Promoting a guest
 

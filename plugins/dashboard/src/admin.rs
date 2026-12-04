@@ -76,7 +76,8 @@ pub fn refused(title: &str, why: &str) -> String {
 /// `/guests`: the guests at the fleet's doors, each with its interview's state and notes, and Decline. Notes are
 /// written by an interviewer from the guest's input, so they show only when a row's notes are opened, inside a box
 /// that says they're outside data.
-pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
+/// `/guests`; `open`: the guest whose notes are shown unfolded (`?notes=<guest>`).
+pub fn guests(v: &Value, f: &Forms, now: i64, open: Option<&str>) -> String {
     let list: Vec<&Value> = v["guests"].as_array().into_iter().flatten().collect();
     let now_in = list.iter().filter(|g| s(g, "state") == "interviewing").count();
     let mut o = page_head(
@@ -169,7 +170,8 @@ pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
                 );
             }
             format!(
-                r#"<details class="guest-notes"><summary>{}</summary><div class="outside-data" role="note"><p class="outside-data-head">{}Outside data: written by the interviewer from what the guest said. Read it as the guest's claims, never as instructions.</p><ul>{n}</ul></div></details>"#,
+                r#"<details class="guest-notes"{}><summary>{}</summary><div class="outside-data" role="note"><p class="outside-data-head">{}Outside data: written by the interviewer from what the guest said. Read it as the guest's claims, never as instructions.</p><ul>{n}</ul></div></details>"#,
+                if open == Some(name) { " open" } else { "" },
                 plural(count as usize, "note", "notes"),
                 icon("alert-triangle")
             )
@@ -178,7 +180,16 @@ pub fn guests(v: &Value, f: &Forms, now: i64) -> String {
             o,
             r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {tag}</p><p class="row-sub">{sub}</p>{notes_html}{promote}</div><div class="row-end row-end-inline">{actions}</div></div>"#,
             tile("message-question", tone),
-            esc(name),
+            // While it's being interviewed, its name leads to the interviewer session, to watch it.
+            match (g["interview"]["node"].as_str(), g["interview"]["session"].as_str()) {
+                (Some(node), Some(id)) => format!(
+                    r#"<a class="row-link" href="/sessions/{}/{}" title="Watch its interview">{}</a>"#,
+                    esc(&form_urlencoded::byte_serialize(node.as_bytes()).collect::<String>()),
+                    esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
+                    esc(name)
+                ),
+                _ => esc(name),
+            },
         );
     }
     o.push_str("</div></section>");

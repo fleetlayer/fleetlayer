@@ -504,6 +504,9 @@ struct PageQuery {
     /// The Sessions page's grouping: `status` groups by state when sessions have projects (by project otherwise).
     #[serde(default)]
     by: Option<String>,
+    /// The Guests page with this guest's notes unfolded.
+    #[serde(default)]
+    notes: Option<String>,
 }
 
 fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
@@ -741,7 +744,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             // An invite just made: its code, kept for this session, shown once and never put in an address.
             let invite =
                 if which == Page::People && q.fragment.is_none() { app.take_flash(&v.csrf).await } else { None };
-            admin_page(&app, &v, which, invite.as_deref(), path).await
+            admin_page(&app, &v, which, invite.as_deref(), path, q.notes.as_deref()).await
         }
     };
     // The note about hidden machines belongs to the pages that list machines, not to Usage.
@@ -1218,7 +1221,14 @@ fn demo_policy() -> Value {
 
 /// Who the people pages act as, for the control plane: the signed-in person (through the delegate token), or the
 /// login key's holder (through the admin token).
-async fn admin_page(app: &App, v: &Viewer, which: Page, invite: Option<&str>, here: &str) -> String {
+async fn admin_page(
+    app: &App,
+    v: &Viewer,
+    which: Page,
+    invite: Option<&str>,
+    here: &str,
+    open_notes: Option<&str>,
+) -> String {
     let title = NAV.iter().find(|(p, _, _)| *p == which).map(|(_, _, t)| *t).unwrap_or("People");
     let path = match which {
         Page::Rules => "/v1/policy",
@@ -1242,7 +1252,7 @@ async fn admin_page(app: &App, v: &Viewer, which: Page, invite: Option<&str>, he
     match which {
         Page::Teams => crate::admin::teams(&data, &f),
         Page::Rules => crate::admin::rules(&data),
-        Page::Guests => crate::admin::guests(&data, &f, crate::views::now_ms()),
+        Page::Guests => crate::admin::guests(&data, &f, crate::views::now_ms(), open_notes),
         _ => {
             let link = invite.map(|code| match &app.issuer {
                 Some(i) => {

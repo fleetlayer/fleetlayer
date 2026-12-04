@@ -540,6 +540,16 @@ pub struct Candidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_message: Option<i64>,
     pub notes: CandidateNotes,
+    /// The interviewer session, while it's being interviewed: where to watch it (sc-9358).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interview: Option<CandidateInterview>,
+}
+
+/// Where a guest's interview runs: its node and session ID.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct CandidateInterview {
+    pub node: String,
+    pub session: String,
 }
 
 /// An interview's notes about a guest: written from the guest's input, so outside data.
@@ -559,7 +569,7 @@ pub struct CandidateNotes {
 pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidate> {
     let rows = sqlx::query(
         "SELECT name, plane_id, COALESCE(door, ''), created_at, state, COALESCE(interview_state, ''), decline_reason,
-                trust
+                trust, interview_node, interview_session
          FROM peers WHERE tenant = ? AND (trust = 'guest' OR (trust = 'collaborator' AND door IS NOT NULL))
            AND (state != 'removed' OR updated_at > ?)
          ORDER BY created_at DESC, id DESC",
@@ -574,6 +584,7 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
         let (name, plane, door, joined): (String, String, String, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
         let (state, interview, reason): (String, String, Option<String>) = (r.get(4), r.get(5), r.get(6));
         let trust: String = r.get(7);
+        let (at_node, at_session): (Option<String>, Option<String>) = (r.get(8), r.get(9));
         let state = match (state.as_str(), interview.as_str()) {
             ("active", _) if trust == "collaborator" => "promoted",
             ("active", "running") => "interviewing",
@@ -622,6 +633,10 @@ pub async fn candidates(db: &Db, tenant: &str, with_notes: bool) -> Vec<Candidat
             msgs_out,
             last_message: last,
             notes: CandidateNotes { count, latest, written_from_guest_input: texts },
+            interview: match (state, at_node, at_session) {
+                ("interviewing", Some(node), Some(session)) => Some(CandidateInterview { node, session }),
+                _ => None,
+            },
         });
     }
     out
@@ -651,6 +666,9 @@ pub fn candidates_text(list: &[Candidate], token: &str) -> String {
             c.msgs_out,
             c.state
         ));
+        if let Some(i) = &c.interview {
+            out.push_str(&format!("{:<24} interview session {} on {}\n", "", i.session, i.node));
+        }
         if !c.notes.written_from_guest_input.is_empty() {
             let text: Vec<String> = c
                 .notes
@@ -849,6 +867,8 @@ mod tests {
         .execute(&a.db)
         .await
         .unwrap();
+        // The interview's session, once the node said which (both guests: only the one being interviewed shows it).
+        sqlx::query("UPDATE peers SET interview_session = 's1'").execute(&a.db).await.unwrap();
         let got = candidates(&a.db, t, false).await;
         assert_eq!(got.len(), 2);
         let amber = got.iter().find(|c| c.name == "guest-amber").unwrap();
@@ -856,11 +876,18 @@ mod tests {
         assert_eq!((amber.notes.count, amber.notes.latest), (1, Some(at + 10)));
         assert!(amber.notes.written_from_guest_input.is_empty(), "no note text without --notes");
         assert_eq!(amber.reason, None);
+        assert_eq!(
+            amber.interview,
+            Some(CandidateInterview { node: "intake-1".into(), session: "s1".into() }),
+            "where to watch it"
+        );
         let birch = got.iter().find(|c| c.name == "guest-birch").unwrap();
         assert_eq!(
             (birch.state.as_str(), birch.reason.as_deref()),
             ("declined", Some("its interview was quiet for an hour"))
         );
+        assert_eq!(birch.interview, None, "only while it's being interviewed");
+        assert!(candidates_text(&got, "tok9").contains("interview session s1 on intake-1"));
         let with = candidates(&a.db, t, true).await;
         let amber = with.iter().find(|c| c.name == "guest-amber").unwrap();
         let v = serde_json::to_value(amber).unwrap();

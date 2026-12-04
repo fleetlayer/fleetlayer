@@ -84,7 +84,8 @@ Teams, Rules, Guests).
   with why) and its interviewer's notes. Notes are written from what the guest said, so they're folded away and, once
   opened, shown in a box marked as outside data. **Decline** (with an optional message the guest is told) ends a
   guest's interview; it needs no fresh passkey, since it only takes access away. **Promote** shows the plane signer's
-  command, since only the signer promotes. Only the fleet's admins see the page.
+  command, since only the signer promotes. The name of a guest being interviewed opens its interview session, to
+  watch it; `/guests?notes=<guest>` opens with that guest's notes unfolded. Only the fleet's admins see the page.
 
 People, Teams and Rules show to the fleet's admins, and to anyone the policy allows `admin` on `service:dashboard`
 (which is for using the dashboard); only the fleet's admins change people. The control plane checks that on every

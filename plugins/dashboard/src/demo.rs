@@ -769,6 +769,7 @@ pub fn guests() -> Value {
     let s = now_ms() / 1000;
     json!({"guests": [
         {"name": "guest-harbor", "plane": "fp_k7wq2nbx4tzm6ahc3rydve5pfg", "door": "intake", "joined": s - 38 * 60, "state": "interviewing", "msgsIn": 14,
+         "interview": {"node": "interviews", "session": "g7a1"},
          "msgsOut": 13, "lastMessage": s - 3 * 60,
          "notes": {"count": 2, "latest": s - 6 * 60, "writtenFromGuestInput": [
             {"outsideData": true, "at": s - 25 * 60, "text": "Runs a small team of four agents for a bookkeeping firm. Wants to hand reviews to agents outside their fleet."},
@@ -895,7 +896,7 @@ mod tests {
     #[test]
     fn guests_show_notes_as_outside_data_and_decline_for_live_ones() {
         let f = crate::admin::Forms { csrf: "t", here: "/guests" };
-        let o = crate::admin::guests(&super::guests(), &f, super::now_ms());
+        let o = crate::admin::guests(&super::guests(), &f, super::now_ms(), None);
         assert!(o.contains("guest-harbor") && o.contains(">interviewing</span>"), "{o}");
         assert!(o.contains("One is being interviewed now"), "the waiting guest isn't counted: {o}");
         assert!(o.contains("2 notes</summary><div class=\"outside-data\""), "{o}");
@@ -906,11 +907,17 @@ mod tests {
             "the signer's command: {o}"
         );
         assert_eq!(o.matches("<summary>Promote</summary>").count(), 2, "not for the declined guest: {o}");
-        let none = crate::admin::guests(&serde_json::json!({"guests": []}), &f, super::now_ms());
+        // The guest being interviewed links to its interview; notes stay folded unless asked for.
+        assert!(o.contains(r#"href="/sessions/interviews/g7a1" title="Watch its interview">guest-harbor</a>"#), "{o}");
+        assert!(!o.contains("guest-quill</a>"), "no interview, no link: {o}");
+        assert!(!o.contains(r#"<details class="guest-notes" open>"#), "{o}");
+        let open = crate::admin::guests(&super::guests(), &f, super::now_ms(), Some("guest-harbor"));
+        assert_eq!(open.matches(r#"<details class="guest-notes" open>"#).count(), 1, "{open}");
+        let none = crate::admin::guests(&serde_json::json!({"guests": []}), &f, super::now_ms(), None);
         assert!(none.contains("No guests yet"), "{none}");
         // A note's text is escaped: it's the guest's words, never markup.
         let evil = serde_json::json!({"guests": [{"name": "guest-x", "door": "d", "state": "interviewing",
             "notes": {"count": 1, "writtenFromGuestInput": [{"outsideData": true, "at": 0, "text": "<script>x</script>"}]}}]});
-        assert!(!crate::admin::guests(&evil, &f, super::now_ms()).contains("<script>"));
+        assert!(!crate::admin::guests(&evil, &f, super::now_ms(), None).contains("<script>"));
     }
 }
