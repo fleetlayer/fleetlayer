@@ -22,12 +22,14 @@ import ai.fleetlayer.mobile.core.Subagent
 import ai.fleetlayer.mobile.core.Timeline
 import ai.fleetlayer.mobile.core.TimelineRow
 import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.TurnEnd
 import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.core.Withdrawn
 import ai.fleetlayer.mobile.core.conversationRows
 import ai.fleetlayer.mobile.core.pair
 import ai.fleetlayer.mobile.core.sortedKeys
 import ai.fleetlayer.mobile.core.spoken
+import ai.fleetlayer.mobile.core.turnEnds
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +91,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
         data class Prompt(val prompt: BlockedPrompt) : Kind
 
         data object Working : Kind
+
+        /** Under a finished turn: when it ended. */
+        data class Done(val at: Instant) : Kind
 
         data object Older : Kind
     }
@@ -480,25 +485,35 @@ class Chats(
         return entries
     }
 
+    private fun done(end: TurnEnd) = ChatEntry("done-${end.answer}", ChatEntry.Kind.Done(end.at))
+
     private fun makeEntries(session: Session, agent: String?, conversation: Conversation): List<ChatEntry> {
         val items = conversation.timeline.items
         val open = conversation.open
         val all = settings().expandTools
         val out = mutableListOf<ChatEntry>()
+        val ends = turnEnds(items)
         if (conversation.timeline.hasOlder && items.isNotEmpty()) out += ChatEntry("older", ChatEntry.Kind.Older)
         if (agent != null) {
             // A subagent's conversation is only read: nothing is said in it from here.
-            conversationRows(items, open, all).mapTo(out) { ChatEntry(it.id, ChatEntry.Kind.Row(it)) }
+            for (row in conversationRows(items, open, all)) {
+                (row as? TimelineRow.Item)?.let { ends.before[it.item.id] }?.let { out += done(it) }
+                out += ChatEntry(row.id, ChatEntry.Kind.Row(row))
+            }
             return out
         }
         val now = clock()
         val mine = sent.filter { it.to == session.address }
         val pairs = pair(mine, items)
         for (row in conversationRows(items, open, all)) {
+            // A turn that finished before this message gets its time, as Claude Code's "done 12:25 PM".
+            (row as? TimelineRow.Item)?.let { ends.before[it.item.id] }?.let { out += done(it) }
             // The session's copy of a message sent from here keeps that message's place in the list.
             val id = (row as? TimelineRow.Item)?.let { pairs[it.item.id] }
             out += ChatEntry(if (id != null) "sent-$id" else row.id, ChatEntry.Kind.Row(row))
         }
+        // The newest turn is done once the session has stopped.
+        if (session.status == Status.IDLE || session.status == Status.DONE) ends.last?.let { out += done(it) }
         val shown = pairs.values.toSet()
         val pending = outbox.pending(session.address)
         val waiting = LinkedHashMap<String, OutboxMessage>()

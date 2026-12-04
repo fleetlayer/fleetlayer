@@ -12,6 +12,7 @@ import ai.fleetlayer.mobile.demo.DemoOptions
 import ai.fleetlayer.mobile.demo.DemoServer
 import ai.fleetlayer.mobile.demo.DemoTransport
 import ai.fleetlayer.mobile.ui.askedAt
+import ai.fleetlayer.mobile.ui.doneAgo
 import ai.fleetlayer.mobile.ui.englishRelativeLong
 import ai.fleetlayer.mobile.ui.firstCharacters
 import ai.fleetlayer.mobile.ui.oneDecimal
@@ -168,6 +169,9 @@ class SettingsTests {
         assertEquals("1 day ago", englishRelativeLong(now - 1.days, now, named = false))
         assertEquals("in 3 hours", englishRelativeLong(now + 3.hours, now, named = true))
         assertTrue(askedAt((now - 20.seconds).toEpochMilliseconds(), now).startsWith("Just now · "))
+        assertEquals("just now", doneAgo(now - 20.seconds, now))
+        assertEquals("2h ago", doneAgo(now - 2.hours - 5.minutes, now))
+        assertEquals("1w ago", doneAgo(now - 9.days, now))
         assertEquals("3.1", oneDecimal(3.06))
         assertEquals("0.0", oneDecimal(0.0))
     }

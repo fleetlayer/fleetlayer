@@ -4,6 +4,7 @@ import ai.fleetlayer.mobile.app.ChatEntry
 import ai.fleetlayer.mobile.app.Chats
 import ai.fleetlayer.mobile.app.Conversation
 import ai.fleetlayer.mobile.core.BlockedPrompt
+import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.MessagePart
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.PromptAnswer
@@ -53,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -134,12 +137,12 @@ fun ChatList(
         items(reversed, key = { it.id }, contentType = { it.kind::class.simpleName }) { entry ->
             // Tool lines and the working line belong together, so they sit closer than messages do.
             val gap = when (val kind = entry.kind) {
-                ChatEntry.Kind.Working -> 3.dp
+                ChatEntry.Kind.Working, is ChatEntry.Kind.Done -> 3.dp
                 is ChatEntry.Kind.Row -> if (kind.row is TimelineRow.Folded || kind.row is TimelineRow.Tool) 3.dp else 7.dp
                 else -> 7.dp
             }
-            // The working line sits right under what it follows.
-            val above = if (entry.kind == ChatEntry.Kind.Working) 0.dp else gap
+            // The working and done lines sit right under what they follow.
+            val above = if (entry.kind == ChatEntry.Kind.Working || entry.kind is ChatEntry.Kind.Done) 0.dp else gap
             val glow = if (lit?.first == entry.id) lit.second else 0f
             Box(
                 Modifier
@@ -179,6 +182,7 @@ fun EntryView(entry: ChatEntry, session: Session, agent: String?, user: String?,
         is ChatEntry.Kind.Queued -> QueuedView(session, kind.text, kind.last, kind.images, entry.sentID, chats)
         is ChatEntry.Kind.Prompt -> PromptView(session, kind.prompt, chats)
         ChatEntry.Kind.Working -> WorkingLine()
+        is ChatEntry.Kind.Done -> DoneLine(kind.at)
         ChatEntry.Kind.Older -> Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) {
             if (conversation.loadingOlder) Spinner()
         }
@@ -425,6 +429,18 @@ private fun Actions(id: String, send: String?, chats: Chats) {
  * Shown under the conversation while the agent works: a word with a light passing across it. A small movement, so
  * Reduce Motion leaves it running; the app's own "Disable all animations" and its pictures (`-frozen`) stop it.
  */
+/** Under a finished turn: when it ended, kept current while it's on screen. */
+@Composable
+private fun DoneLine(at: Instant) {
+    val now by produceState(DisplayClock.now) {
+        while (true) {
+            delay(30.seconds)
+            value = DisplayClock.now
+        }
+    }
+    Txt(doneAt(at, now), Type.caption.copy(fontFeatureSettings = "tnum"), colours.tertiary, Modifier.fillMaxWidth())
+}
+
 @Composable
 private fun WorkingLine() {
     val model = LocalModel.current

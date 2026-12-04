@@ -290,6 +290,34 @@ fun finalAnswers(items: List<TimelineItem>): Set<ItemID> {
     return finals
 }
 
+/** Where a finished turn ended: its last answer, and when that was said. */
+data class TurnEnd(val answer: ItemID, val at: Instant)
+
+/**
+ * Where each finished turn ended, for the line under it ("Done 2h ago (12:25 PM)"): `before`, by the ID of the message
+ * that starts the next turn, and `last`, the newest turn's end if it ends on an answer (finished only once the session
+ * is idle). A turn finishes on an answer: one that stops at a tool call or its result was still working when a message
+ * came in.
+ */
+data class TurnEnds(val before: Map<ItemID, TurnEnd>, val last: TurnEnd?)
+
+fun turnEnds(items: List<TimelineItem>): TurnEnds {
+    val before = HashMap<ItemID, TurnEnd>()
+    var ended: TurnEnd? = null
+    for (item in items) {
+        when (item.kind) {
+            TimelineItem.Kind.ASSISTANT -> ended = item.date?.let { TurnEnd(item.id, it) }
+            TimelineItem.Kind.TOOL, TimelineItem.Kind.RESULT -> ended = null
+            TimelineItem.Kind.USER, TimelineItem.Kind.PEER -> {
+                ended?.let { before[item.id] = it }
+                ended = null
+            }
+            else -> {}
+        }
+    }
+    return TurnEnds(before, ended)
+}
+
 /** The rows to show for `items` (sorted by ID). */
 fun rows(items: List<TimelineItem>, detail: RowDetail): List<TimelineRow> {
     val finals = finalAnswers(items)

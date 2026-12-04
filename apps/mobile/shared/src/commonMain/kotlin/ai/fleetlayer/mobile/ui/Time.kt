@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.ui
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Session
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Instant
 
 /**
@@ -39,6 +40,23 @@ internal fun englishRelativeShort(date: Instant, now: Instant): String {
     }
     return if (ago) "$amount ago" else "in $amount"
 }
+
+/**
+ * When a turn ended, under its last answer: how long ago, then the time ("Done 2h ago (12:25 PM)"), with the day once
+ * it isn't today ("Done 3d ago (Tue 9:41 AM)") and the date once it's a week or more ago.
+ */
+fun doneAt(at: Instant, now: Instant = DisplayClock.now): String {
+    val time = when {
+        sameDay(at, now) -> clockTime(at, weekday = false)
+        now - at < 6.days -> clockTime(at, weekday = true)
+        else -> dateAndTime(at)
+    }
+    return "Done ${doneAgo(at, now)} ($time)"
+}
+
+/** How long ago a turn ended, as Claude Code writes it: "just now", "2h ago". */
+internal fun doneAgo(at: Instant, now: Instant): String =
+    if (abs((now - at).inWholeSeconds) < 60) "just now" else englishRelativeShort(at, now)
 
 /** A paused session's line: that usage ran low, and when it carries on if the fleet can tell. */
 fun paused(pause: Session.UsagePause, now: Instant = DisplayClock.now): String {

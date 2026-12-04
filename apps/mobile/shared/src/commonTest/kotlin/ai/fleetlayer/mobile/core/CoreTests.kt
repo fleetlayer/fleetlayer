@@ -1147,3 +1147,25 @@ class DeliveryContractTest {
         assertEquals(listOf(2, 5, 10, 30, 60, 60, 60).map { it.seconds }, (0 until 7).map { backoff.next() })
     }
 }
+
+class TurnEndsTest {
+    @Test
+    fun aTurnIsDoneWhenItEndsOnAnAnswer() {
+        val items = listOf(
+            item("100.0", USER, "build it", at = "2026-12-01T09:00:00Z"),
+            item("110.0", TOOL, tool = "t1", at = "2026-12-01T09:00:05Z"),
+            item("120.0", RESULT, tool = "t1", at = "2026-12-01T09:00:09Z"),
+            item("130.0", ASSISTANT, "Built.", at = "2026-12-01T09:01:00Z"),
+            item("135.0", NOTICE, "compacted", at = "2026-12-01T09:01:30Z"),
+            item("140.0", USER, "and test it", at = "2026-12-01T09:30:00Z"),
+            item("150.0", TOOL, tool = "t2", at = "2026-12-01T09:30:05Z"),
+            // A message that came in while it worked: the turn before it wasn't done.
+            item("160.0", PEER, "CI passed", at = "2026-12-01T09:30:20Z"),
+            item("170.0", ASSISTANT, "Tests pass.", at = "2026-12-01T09:32:00Z"),
+        )
+        val ends = turnEnds(items)
+        assertEquals(mapOf(ItemID.parse("140.0")!! to TurnEnd(ItemID.parse("130.0")!!, Instant.parse("2026-12-01T09:01:00Z"))), ends.before)
+        assertEquals(TurnEnd(ItemID.parse("170.0")!!, Instant.parse("2026-12-01T09:32:00Z")), ends.last)
+        assertNull(turnEnds(items.take(7)).last)
+    }
+}

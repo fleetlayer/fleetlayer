@@ -379,6 +379,9 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   and the sessions you open show in the share sheet's top row (iOS's suggestions, Android's sharing shortcuts). Each
   session carries its status mark, in your colours, and a Filter box narrows the list by name or machine. iPhone
   and Android, in the Kotlin Multiplatform app.
+- **The phone app says when each turn finished**, as Claude Code's "done 12:25 PM" does: under a turn's last answer,
+  "Done 2h ago (12:25 PM)", with the day once it isn't today and the date once it's a week ago. The newest turn gets
+  it once the session is idle; a turn a message came into while it was still working doesn't.
 - **A tap on a screen's title scrolls back to the top** in the new phone app, as a tap on the status bar does in other
   iPhone apps: on every tab and pushed screen, and in a conversation to the oldest of what's loaded (it no longer
   jumps back down to the newest message on the way).
