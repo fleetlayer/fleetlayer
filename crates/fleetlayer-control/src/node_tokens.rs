@@ -272,13 +272,18 @@ pub async fn redeem_proven(
         freeze_enrolment(&mut tx, &tenant, &node).await?;
     }
     let token = format!("fln_{}", new_secret());
+    // A join with a new key brings a new post-quantum key too (sc-9362): the pin is dropped, and the node's next link
+    // pins the one it presents. A join with the same key (a machine resumed with its kept keys) keeps its pin. SET
+    // reads the row as it was, so `public_key` here is the key before this join.
     let replaced = sqlx::query(
-        "UPDATE nodes SET token_hash = ?, public_key = ?, enrolment = COALESCE(?, enrolment), pending_token_hash = NULL
+        "UPDATE nodes SET token_hash = ?, public_key = ?, enrolment = COALESCE(?, enrolment), pending_token_hash = NULL,
+           pq_public_key = CASE WHEN public_key = ? THEN pq_public_key ELSE NULL END
          WHERE tenant = ? AND name = ?",
     )
     .bind(hash(&token))
     .bind(public_key)
     .bind((!keep_enrolment).then(new_enrolment))
+    .bind(public_key)
     .bind(&tenant)
     .bind(&node)
     .execute(&mut *tx)

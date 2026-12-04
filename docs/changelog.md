@@ -43,12 +43,19 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A node that joins with a new key gets its new post-quantum key pinned** (sc-9362): a join token's trade dropped
+  the old classical key but kept the post-quantum one, so a machine resumed with fresh keys failed every link with
+  "presented a different post-quantum key". A join with a new key now clears that pin and the next link pins the new
+  one; a join with the same key keeps it. The machines plugin also removes an old post-quantum key a snapshot may still
+  hold when it has none to put back, so the node makes a new one.
+
 - **A control plane restart no longer fails shared commands and tools** (sc-9348). Checks of tool calls and command
   runs, and opens of shared tools, commands, terminals and pages, wait up to two minutes for the link to come back
   and ask again, then fail closed; a check the control plane answers alone is asked again when it stalls. The node
   relinks within 3 seconds of a restart (for two minutes after a working link closes), `fleetlayer run` opens a run
   again when its stream ended before the command started, and a run whose caller left while it was checked never
   starts. The CLI waits 180 seconds for an open's answer.
+
 - **Guests declined step by step, interviews wiped between guests** (sc-9183, step 3): a guest declined (`peer guests
   decline <guest> --message`, an hour of silence, its 48 hours, an interview's caps, an interview that couldn't start)
   stops being heard at once and is carried on a step at a time, each recorded so a crash resumes: told, its link

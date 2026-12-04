@@ -1222,6 +1222,14 @@ impl Authority {
                     if !o.ok() {
                         return Err(Fail::stop(format!("placing the node's post-quantum key: {}", o.why())));
                     }
+                } else {
+                    // None kept (a new machine, keep_key: false, or a new key after a snapshot that may hold the old
+                    // one): whatever the disk holds goes, so the node makes a new one when it starts (sc-9362).
+                    let o =
+                        tr.run(&to, boxes::FORGET_PQ_KEY, b"", Duration::from_secs(60)).await.map_err(Fail::again)?;
+                    if !o.ok() {
+                        return Err(Fail::stop(format!("removing an old post-quantum key: {}", o.why())));
+                    }
                 }
                 Ok(Box::new(move |m: &mut Machine| {
                     if m.public_key.as_ref().is_some_and(|k| *k != public) {

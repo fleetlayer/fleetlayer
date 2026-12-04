@@ -929,6 +929,8 @@ async fn a_forced_pause_the_box_keeps_breaking_goes_on_without_it() {
     let token = t.servers()[0].join("home/.config/fleetlayer/node-token");
     std::fs::remove_file(&token).unwrap();
     std::fs::create_dir_all(token.join("x")).unwrap();
+    // The node's post-quantum key, which the skipped wipe will leave in the snapshot.
+    std::fs::write(t.servers()[0].join("home/.config/fleetlayer/node-pq-key"), "old-pq").unwrap();
     // Its lifetime ends: the forced pause fails at the wipe, and once more when it's tried again.
     tokio::time::sleep(Duration::from_millis(2100)).await;
     t.a.round().await;
@@ -953,6 +955,11 @@ async fn a_forced_pause_the_box_keeps_breaking_goes_on_without_it() {
     let fresh = t.node.provisions.lock().unwrap().last().unwrap().public_key.clone().unwrap();
     assert_ne!(fresh, old);
     assert!(read(t.servers()[0].join("home/.config/fleetlayer/node-key")).contains(&fresh));
+    // The snapshot's old post-quantum key is gone too, so the node makes a new one (sc-9362).
+    assert!(
+        !t.servers()[0].join("home/.config/fleetlayer/node-pq-key").exists(),
+        "the old post-quantum key is removed"
+    );
     assert_eq!(t.a.show("build-1").await.unwrap()["keysInSnapshot"], false);
 }
 

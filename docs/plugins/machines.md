@@ -292,9 +292,11 @@ control plane (its token stops working, its key stays), powers off, snapshots, a
 the call you allowed, runs your setup scripts again, opens the node to sessions again (it was drained before its pause), and deletes the old
 snapshot once the machine is ready.
 
-**A fresh key at each resume.** With `pause: { keep_key: false }` in a profile, the provisioner keeps no copy of the
+**A fresh key at each resume.** With `pause: { keep_key: false }` in a profile (and after a pause that skipped the box,
+below), the resume gives the node a new key pair, both the classical and the post-quantum one, and the control plane
+pins the new ones at its join. With `keep_key: false`, the provisioner keeps no copy of the
 node's keys while the machine is paused (they're wiped off the box before its snapshot and deleted on the
-provisioner), and the resume gives the box a new key and joins with it. The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
+provisioner). The node keeps its name, team and sharing, but a join with a new key resets its enrolment, as any
 does: what was bound to the old key (sealed-secret pins, a confirmation of its key) starts again. Use it for boxes
 whose keys you don't want kept while they sleep.
 

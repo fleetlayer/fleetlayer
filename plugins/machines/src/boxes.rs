@@ -188,6 +188,13 @@ pub const READ_PQ_KEY: &str = r#"
 $FL_AS bash -c 'f="$HOME/.config/fleetlayer/node-pq-key"; if [ -f "$f" ]; then base64 -w0 "$f"; fi; echo'
 "#;
 
+/// Remove a post-quantum key the disk may still hold (a snapshot whose wipe was skipped), so the node makes a new one.
+pub const FORGET_PQ_KEY: &str = r#"
+set -e
+$FL_ROOT rm -f -- "$FL_HOME/.config/fleetlayer/node-pq-key"
+echo forgotten
+"#;
+
 /// Wipe the node's keys and token from the box before its snapshot, and trim the disk so deleted blocks aren't in it.
 /// As root, so nothing the agents' user does to its files (a read-only folder, a full disk of its own) can stop it;
 /// `rm`, since `shred` means nothing on a copy-on-write or trimmed disk and the trim takes the blocks anyway.

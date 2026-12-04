@@ -629,6 +629,9 @@ mod tests {
         let Redeemed::Joined(j) = join(db, &first, &id).await else { panic!("the machine's own key joins") };
         let enrolment = crate::node_tokens::enrolment(db, "default", "build-1").await.unwrap().unwrap();
         assert_eq!(crate::db::node_for_token(db, &j.token).await.unwrap().map(|n| n.1).as_deref(), Some("build-1"));
+        // Its first link pins its post-quantum key.
+        let pq = |k: &'static str| crate::db::check_pq_key(db, "default", "build-1", k);
+        assert!(pq("pq-first").await.unwrap().is_ok());
         // Paused: its token stops working.
         suspend(&app, "default", "machines", "build-1").await.unwrap();
         assert!(crate::db::node_for_token(db, &j.token).await.unwrap().is_none());
@@ -651,6 +654,9 @@ mod tests {
             panic!("the proof works")
         };
         assert_eq!(crate::node_tokens::enrolment(db, "default", "build-1").await.unwrap().unwrap(), enrolment);
+        // Back with its kept keys: the post-quantum pin holds too.
+        assert!(pq("pq-other").await.unwrap().is_err(), "the same key keeps its post-quantum pin");
+        assert!(pq("pq-first").await.unwrap().is_ok());
         // A wrong proof spends the token.
         let r = call(&app, "machines", "machines", "recipes@laptop", "resume/build-1").await;
         let third = provision(&app, "default", "machines", token_for("build-1", r, &key)).await.unwrap();
@@ -682,6 +688,9 @@ mod tests {
         let fourth = fourth.await.unwrap().join_token.unwrap();
         assert!(matches!(join(db, &fourth, &other).await, Redeemed::Joined(_)));
         assert_ne!(crate::node_tokens::enrolment(db, "default", "build-1").await.unwrap().unwrap(), enrolment);
+        // Its new post-quantum key is pinned at its next link (sc-9362: the old pin refused every link).
+        assert!(pq("pq-fresh").await.unwrap().is_ok(), "a new key brings a new post-quantum key");
+        assert!(pq("pq-first").await.unwrap().is_err(), "and the new one is pinned");
         // A wake of the profile can't bring back a machine that has joined: only a resume of it by name.
         let w = call(&app, "machines", "machines", "-@machines", "wake/build").await;
         let e = provision(&app, "default", "machines", token_for("build-1", w, &key)).await.unwrap_err();
