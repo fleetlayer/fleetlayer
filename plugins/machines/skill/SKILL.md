@@ -27,17 +27,16 @@ install, nothing more.
 When you're done:
 
 ```sh
-fleetlayer node drain build-1 --wait 30m   # sessions on it push their work and move or close
-fleetlayer machines pause build-1 --wait   # snapshot, server deleted: only the snapshot costs now
+fleetlayer machines pause build-1 --wait   # drained, snapshotted, server deleted: only the snapshot costs now
 ```
 
-`pause` refuses while sessions run on it, and while secrets delivered to it are left in files there (its snapshot
-would keep them): remove those files, or ask the person. `pause --force` and `--accept-leftover-secrets` use the
+`pause` drains it first: each session on it is asked to push its work and move to a node with room, or close. A
+session that's still there afterwards, or secrets delivered to it left in files there (its snapshot would keep them),
+stops the pause and the machine runs on: `show` says why. Close the session or remove the files, or ask the person. `pause --force` and `--accept-leftover-secrets` use the
 `pause-force` tool, which the person is asked about unless you own the machine.
 
 Later, `fleetlayer machines resume build-1 --reason "…" --wait` brings the same node back with its files (asked of the
-person too). It's still marked drained from before its pause: `fleetlayer node drain build-1 --undo` lets sessions
-start on it again. `fleetlayer machines destroy build-1` deletes it, its snapshot and its node, for good.
+person too), open to sessions again. `fleetlayer machines destroy build-1` deletes it, its snapshot and its node, for good.
 
 ## Lifetimes and limits
 

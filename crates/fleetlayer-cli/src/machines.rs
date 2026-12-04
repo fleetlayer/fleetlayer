@@ -51,11 +51,11 @@ pub enum MachinesCommand {
         #[command(flatten)]
         at: At,
     },
-    /// Snapshot a machine and delete its server: it then costs only its snapshot. Drain it first (`fleetlayer node
-    /// drain <name> --wait 30m`).
+    /// Drain a machine (its sessions asked to move or close), snapshot it and delete its server: it then costs only
+    /// its snapshot.
     Pause {
         name: String,
-        /// Pause even with sessions on it (the pause-force tool).
+        /// Pause even with sessions still on it after the drain (the pause-force tool).
         #[arg(long)]
         force: bool,
         /// Snapshot even when delivered secrets are left in files on it (the pause-force tool).

@@ -91,7 +91,7 @@ no load balancers, no containers.
    plugins:
      - name: machines
        command: fleetlayer-machines
-       grants: [node.provision, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
+       grants: [node.provision, node.drain, fleet.query, event.publish, message.send, reading.publish, reading.subscribe]
    tools:
      - name: machines
        command: fleetlayer-machines
@@ -107,7 +107,8 @@ no load balancers, no containers.
          destroy: ["/name"]
    ```
 
-6. **The policy**: name the provisioner and its profiles, with the same teams:
+6. **The policy**: name the provisioner and its profiles, with the same teams, and let the plugin drain its machines
+   before it pauses them (where your policy doesn't allow everything already):
 
    ```yaml
    provisioners:
@@ -115,6 +116,8 @@ no load balancers, no containers.
        max: 5
        profiles:
          build: { names: build-*, team: infra }
+   rules:
+     - { who: "plugin:machines@machines", can: close, to: "machine:machines/*" }
    ```
 
 Install Fleetlayer on the boxes either from the provisioner's own installation (`install: self`, the default, when the
@@ -129,8 +132,7 @@ fleetlayer machines create build --reason "full test run for the billing change"
 fleetlayer machines list                         # every machine, its state, what it's cost
 fleetlayer machines show build-1                 # one machine and its steps
 fleetlayer machines extend build-1 --for 2h      # keep it longer (up to max_lifetime)
-fleetlayer node drain build-1 --wait 30m         # move or close its sessions first
-fleetlayer machines pause build-1 --wait         # snapshot it, delete its server
+fleetlayer machines pause build-1 --wait         # drain it, snapshot it, delete its server
 fleetlayer machines resume build-1 --reason "more tests" --wait
 fleetlayer machines destroy build-1              # server, snapshot and node gone
 ```
@@ -146,20 +148,25 @@ steps: the server, its boot, SSH, Fleetlayer, the node's key, the join, the link
 checks. A step that fails in passing (a rate limit, the provider's hiccup) is tried again; one that fails for good
 leaves the machine `failed`, with its steps in `show` and the caller told.
 
-**A failed machine never keeps billing.** An hour after it failed (or at the end of its lifetime, if that's sooner),
-unless someone destroyed or paused it first, the round puts it right: a failed resume, or a pause whose snapshot
-finished, goes back to paused (its new server deleted, its snapshot kept); anything else is destroyed, keeping any
-snapshot it has. With `at_limit: pause` this happens at once when the month's limit is reached. Destroying deletes
-every server and snapshot carrying the machine's label, recorded or not.
+**A failed machine never keeps billing for long, and never loses a disk that was in use.** An hour after it failed
+(or at the end of its lifetime, if that's sooner), unless someone acted first, the round puts it right by what it was
+doing: a pause is tried again from the step it failed at (its disk or its snapshot is still there), a resume goes back
+to paused from its snapshot (the new server deleted, its node suspended again), a destroy is tried again, and only a
+failed create (nothing on it yet) is destroyed. Each failure is an event and a message to whoever asked for the
+machine, and the plugin's status shows a problem while a failed machine still holds a server two hours on. With
+`at_limit: pause` this happens at once when the month's limit is reached. Destroying deletes every server and snapshot
+carrying the machine's label, recorded or not, and a snapshot that failed is deleted rather than left billing.
 
-**Pause** refuses while sessions run on the machine (drain it first) and while delivered secrets are left in files
-there, since the snapshot would keep them (`pause-force` overrides either; the policy asks for it unless you own the
-machine). Then it stops the node, takes its keys and token off the box, trims the disk, suspends the node at the
+**Pause** drains the machine first: each session on it is asked to push its work and move to a node with room, or
+close, for up to the profile's `drain_timeout` (30 minutes by default). A session still there afterwards, or delivered
+secrets left in files on the box (its snapshot would keep them), stops the pause and the machine runs on, with the
+reason in `show` (`pause-force` goes ahead regardless; the policy asks for it unless you own the machine). Then it
+stops the node, takes its keys and token off the box, trims the disk, suspends the node at the
 control plane (its token stops working, its key stays), powers off, snapshots, and deletes the server.
 
 **Resume** makes a server from that snapshot in the same location, puts the node's keys back, gets a join token citing
-the call you allowed, runs your setup scripts again, and deletes the old snapshot once the machine is ready. A node you drained before its
-pause stays drained: `fleetlayer node drain build-1 --undo` opens it to sessions again.
+the call you allowed, runs your setup scripts again, opens the node to sessions again (it was drained before its pause), and deletes the old
+snapshot once the machine is ready.
 
 **Lifetimes.** A machine pauses itself when its lifetime ends; whoever asked for it hears an hour before. If that
 pause is refused (delivered secrets left in files on it), it's tried again each hour, and at its `max_lifetime` it's
@@ -176,7 +183,7 @@ other spending.
 
 - **Events** on the `machines` channel: `machine.created`, `machine.resumed`, `machine.failed`, `machine.destroyed`,
   `machine.orphaned` (its node isn't linked 15 minutes after it was ready: it's paused 30 minutes later),
-  `machine.limit`, `machine.recovered` (a failed machine paused back or destroyed), `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
+  `machine.limit`, `machine.recovered` (a failed machine tried again, paused back or destroyed), `machine.traffic` (80% of its included traffic) and `machine.unknown` (a server labelled as this
   fleet's with no record here: never touched).
 - **Readings**: `machine.status` per machine, `spend.month` per account.
 - **The plugin's status** shows a problem when the provider has failed for 10 minutes, the token is refused, the

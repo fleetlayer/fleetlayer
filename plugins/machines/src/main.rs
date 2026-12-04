@@ -71,7 +71,7 @@ enum Command {
     },
     /// One machine and its steps.
     Show { name: String },
-    /// Pause a machine (the provisioner's admin): drained first by whoever uses it.
+    /// Pause a machine (the provisioner's admin): drained first, then snapshotted.
     Pause {
         name: String,
         #[arg(long)]
@@ -158,6 +158,12 @@ impl engine::Node for ToNode {
             .await
             .map(|_| ())
             .map_err(words)
+    }
+
+    async fn drain(&self, name: &str, undo: bool, wait_secs: u64, why: &str) -> Result<Value, String> {
+        let req = json!({"node": name, "undo": undo, "why": why, "waitSecs": wait_secs});
+        let timeout = Duration::from_secs(wait_secs + 120);
+        self.0.request_within(ext::method::NODE_DRAIN, &req, timeout).await.map_err(words)
     }
 
     async fn fleet(&self) -> Result<Value, String> {

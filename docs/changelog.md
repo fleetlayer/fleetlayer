@@ -57,10 +57,12 @@ Most releases need only the installer or a node's own update. These need more, o
   the agent that asked. `fleetlayer machines profiles|create|list|show|pause|resume|extend|destroy`, and the same as
   MCP tools on the `machines` tool, with creates and resumes asked of you by default. Nothing secret goes into the
   provider's user data: Fleetlayer, the node's key and a join token bound to that key each arrive over SSH. Pausing
-  refuses while sessions run (drain first with `fleetlayer node drain`) or delivered secrets are left in files, then
-  takes the node's keys off, snapshots and deletes the server; resuming brings the same node back. Lifetimes with an
-  hour's warning, a monthly spending limit (refuse or pause), spend readings, events on `machines`, a reconcile every
-  five minutes, and a `local` provider for trying it out. Docs: plugins/machines.
+  drains the machine first (its sessions asked to move or close), stops if one stays or delivered secrets are left in
+  files, then takes the node's keys off, snapshots and deletes the server; resuming brings the same node back, open
+  to sessions again. A failed machine is put right after an hour (a pause tried again, a resume back to paused, a
+  create destroyed), never losing a disk in use. Lifetimes with an hour's warning, a monthly spending limit (refuse or
+  pause), spend readings, events on `machines`, a reconcile every five minutes, and a `local` provider for trying it
+  out. Docs: plugins/machines.
 - **Removed compatibility code** (sc-9250). Fleetlayer kept code so that older nodes, control planes, plugins, state
   files and names went on working while a fleet upgraded. All of it is gone; upgrade every part together. What you
   might notice:

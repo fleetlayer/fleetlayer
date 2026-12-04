@@ -2339,8 +2339,9 @@ and its setup: `docs/plugins/machines.md`. Footguns found building it, each hand
 - A snapshot carries the box's host key, so it's only ever restored as the machine it came from (checked by label).
 - `install: self` copies the provisioner's own release, so it works only when the box has the provisioner's
   platform: an arm box from an x86 provisioner needs `install: {tarball, sha256}`.
-- The drain mark (`fleetlayer node drain`) stays on a paused machine's node: undo it after a resume
-  (`fleetlayer node drain <name> --undo`) until the plugin does it.
+- A pause must never cut off an agent's work: the plugin drains the node first (`_fleetlayer.dev/node/drain`,
+  grant `node.drain`, plus a rule giving it `close` on `machine:<provisioner>/*`), and undoes the drain after a
+  resume, since the mark outlives the pause.
 To write: a short "rent a build machine" walkthrough for one person on Hetzner, from token to first session.
 
 ## Letting strangers' agents reach one of yours, without an invite each

@@ -24,6 +24,8 @@ struct FakeNode {
     sessions: Mutex<Vec<Value>>,
     status: Mutex<Option<Option<String>>>,
     refuse: Mutex<Option<String>>,
+    drains: Mutex<Vec<(String, bool)>>,
+    suspend_fails: Mutex<bool>,
 }
 
 #[async_trait]
@@ -43,6 +45,9 @@ impl engine::Node for FakeNode {
     }
 
     async fn suspend(&self, name: &str) -> Result<(), String> {
+        if *self.suspend_fails.lock().unwrap() {
+            return Err("the control plane isn't answering".into());
+        }
         self.suspended.lock().unwrap().push(name.into());
         Ok(())
     }
@@ -50,6 +55,20 @@ impl engine::Node for FakeNode {
     async fn deprovision(&self, name: &str) -> Result<(), String> {
         self.removed.lock().unwrap().push(name.into());
         Ok(())
+    }
+
+    async fn drain(&self, name: &str, undo: bool, _wait_secs: u64, _why: &str) -> Result<Value, String> {
+        self.drains.lock().unwrap().push((name.to_string(), undo));
+        // Sessions that won't move stay; the rest have gone.
+        let still: Vec<Value> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s["node"] == name)
+            .map(|s| json!({"tab": s["meta"]["tab"], "outcome": "still there"}))
+            .collect();
+        Ok(json!({"node": name, "drained": !undo, "sessions": if undo { vec![] } else { still }}))
     }
 
     async fn fleet(&self) -> Result<Value, String> {
@@ -178,6 +197,7 @@ fn setup(extra: &str, limit: f64) -> Setup {
         "ssh-ed25519 AAAAtest prov".into(),
     )
     .unwrap();
+    a.retry_ms.store(20, std::sync::atomic::Ordering::Relaxed);
     Setup { dir, node, a }
 }
 
@@ -235,6 +255,7 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     );
     assert!(ihome.join("node.yaml").exists());
     assert_eq!(*t.node.suspended.lock().unwrap(), ["build-1"]);
+    assert_eq!(*t.node.drains.lock().unwrap(), [("build-1".to_string(), false)], "drained before the pause");
 
     // Resumed as the same node: the same key back, a join citing the resume's call, the old snapshot gone.
     t.a.resume("build-1", Some("ci@agents"), Some("gc_resume"), "more tests", None).await.unwrap();
@@ -244,6 +265,7 @@ async fn a_machine_is_made_paused_resumed_and_destroyed() {
     let servers = t.servers();
     assert_eq!(read(servers[0].join("home/.config/fleetlayer/node-key")), key);
     assert!(t.images().is_empty(), "the snapshot it came from is deleted once it's ready");
+    assert_eq!(t.node.drains.lock().unwrap().last().cloned(), Some(("build-1".to_string(), true)), "undrained");
 
     // Destroyed: no server, no snapshot, no node, no kept key.
     t.a.destroy("build-1", false, false).await.unwrap();
@@ -288,9 +310,13 @@ async fn a_profile_stops_at_its_max_and_a_busy_machine_wont_pause() {
     let e = t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap_err();
     assert!(e.contains("most machines"), "{e}");
 
+    // A session that won't move stops the pause after the drain, and the machine runs on.
     *t.node.sessions.lock().unwrap() = vec![json!({"node": "build-2", "meta": {"tab": "worker"}})];
-    let e = t.a.pause("build-2", false, false, "x").await.unwrap_err();
-    assert!(e.contains("worker") && e.contains("fleetlayer node drain build-2"), "{e}");
+    t.a.pause("build-2", false, false, "x").await.unwrap();
+    let v = until(&t.a, "build-2", "ready").await;
+    assert!(v["problem"].as_str().unwrap().contains("worker"), "{v:#}");
+    assert_eq!(t.servers().len(), 2);
+    assert_eq!(t.node.drains.lock().unwrap().last().cloned(), Some(("build-2".to_string(), false)));
 
     // An extension stops at the profile's most.
     let v = t.a.extend("build-1", "100h").await.unwrap();
@@ -463,4 +489,30 @@ async fn a_machine_being_made_counts_against_the_month() {
     until(&t.a, "build-1", "ready").await;
     // Extending counts too: 12 more hours would pass the limit.
     assert!(t.a.extend("build-1", "12h").await.unwrap_err().contains("limit"));
+}
+
+#[tokio::test]
+async fn a_pause_that_fails_part_way_is_tried_again_never_destroyed() {
+    let t = setup("", 50.0);
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", Some("2s")).await.unwrap();
+    until(&t.a, "build-1", "ready").await;
+    // Its lifetime ends; the pause fails at suspend (the control plane away), after its keys came off the box.
+    *t.node.suspend_fails.lock().unwrap() = true;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    t.a.round().await;
+    let v = until_state(&t.a, "build-1", "failed").await;
+    assert!(v["problem"].as_str().unwrap().contains("suspend"), "{v:#}");
+    assert_eq!(t.servers().len(), 1, "its disk is kept");
+    // Still failing: tried again, still kept.
+    t.a.round().await;
+    until_state(&t.a, "build-1", "failed").await;
+    assert_eq!(t.servers().len(), 1);
+    assert!(t.node.removed.lock().unwrap().is_empty(), "never destroyed");
+    // The control plane is back: the pause carries on from where it stopped.
+    *t.node.suspend_fails.lock().unwrap() = false;
+    t.a.round().await;
+    until(&t.a, "build-1", "paused").await;
+    assert!(t.servers().is_empty());
+    assert_eq!(t.images().len(), 1);
+    assert!(t.node.events.lock().unwrap().iter().any(|e| e.kind == "machine.recovered"));
 }

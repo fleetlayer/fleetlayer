@@ -47,6 +47,9 @@ pub trait Node: Send + Sync {
     async fn provision(&self, req: &NodeProvision) -> Result<NodeProvisioned, String>;
     async fn suspend(&self, name: &str) -> Result<(), String>;
     async fn deprovision(&self, name: &str) -> Result<(), String>;
+    /// Drain `name`'s node (its sessions asked to move or close), waiting up to `wait_secs`; or with `undo`, open it to
+    /// sessions again. The report: `{sessions: [{tab, outcome: "moved to …" | "closed" | "still there"}]}`.
+    async fn drain(&self, name: &str, undo: bool, wait_secs: u64, why: &str) -> Result<Value, String>;
     async fn fleet(&self) -> Result<Value, String>;
     /// The newest readings of `kinds`.
     async fn latest(&self, kinds: &[&str]) -> Result<Vec<Value>, String>;
@@ -163,6 +166,8 @@ pub struct Authority {
     machines: Mutex<BTreeMap<String, Machine>>,
     busy: std::sync::Mutex<HashSet<String>>,
     admit: Mutex<()>,
+    /// The first wait before a step is tried again (doubling each time): `POLL`, shorter in tests.
+    pub(crate) retry_ms: std::sync::atomic::AtomicU64,
     health: Mutex<Health>,
     /// Progress lines, by machine name, for callers waiting on one.
     progress: broadcast::Sender<(String, String)>,
@@ -201,6 +206,7 @@ impl Authority {
             machines: Mutex::new(machines),
             busy: Default::default(),
             admit: Mutex::new(()),
+            retry_ms: std::sync::atomic::AtomicU64::new(POLL.as_millis() as u64),
             health: Default::default(),
             progress,
             seal,
@@ -524,7 +530,8 @@ impl Authority {
                     Err(f) if f.retry && tries < 5 => {
                         tries += 1;
                         self.say(&name, format!("{}: {} (trying again)", m.step, f.why));
-                        tokio::time::sleep(POLL * (1 << tries)).await;
+                        let base = Duration::from_millis(self.retry_ms.load(std::sync::atomic::Ordering::Relaxed));
+                        tokio::time::sleep(base * (1 << tries)).await;
                     }
                     other => break other,
                 }
@@ -548,7 +555,7 @@ impl Authority {
         let at = m.step.clone();
         let failed_state = match m.state {
             // A pause that stopped before anything changed on the box (leftover secrets found) leaves it running.
-            State::Pausing if m.step == "scan" => State::Ready,
+            State::Pausing if m.step == "scan" || m.step == "drain" => State::Ready,
             State::Pausing | State::Destroying | State::Resuming | State::Creating => State::Failed,
             s => s,
         };
@@ -575,14 +582,17 @@ impl Authority {
             json!({"step": at, "why": why}),
         )
         .await;
-        let after = if m.state == State::Failed {
-            format!(
-                " Unless it's destroyed or paused first, in {} it's {}.",
+        let after = match (m.state, self.recovery(&m)) {
+            (State::Failed, Some(r)) => format!(
+                " Unless someone acts first, in {} it's {}.",
                 settings::words(FAILED_GRACE),
-                if self.recovery(&m) == Recovery::Paused { "paused again from its snapshot" } else { "destroyed" }
-            )
-        } else {
-            String::new()
+                match r {
+                    Recovery::Paused => "paused again from its snapshot",
+                    Recovery::Retry(_) => "tried again from that step",
+                    Recovery::Destroy { .. } => "destroyed",
+                }
+            ),
+            _ => String::new(),
         };
         self.tell(
             &m,
@@ -594,38 +604,79 @@ impl Authority {
         .await;
     }
 
-    /// What putting a failed machine right does: back to paused when it still has its snapshot from before (a resume,
-    /// or a pause whose snapshot finished), otherwise destroyed, keeping any snapshot it has.
-    fn recovery(&self, m: &Machine) -> Recovery {
-        let snapshot_done = m.image_id.is_some() && m.pending_image.is_none();
-        match m.failed_from {
-            Some(State::Resuming | State::Pausing) if snapshot_done => Recovery::Paused,
-            Some(State::Destroying) if m.step == "keep" => Recovery::Destroy { keep: true },
-            Some(State::Destroying | State::Creating) => Recovery::Destroy { keep: false },
-            _ => Recovery::Destroy { keep: m.image_id.is_some() || m.pending_image.is_some() },
+    /// What putting a failed machine right does, by what it was doing. Never anything that loses a disk that was in
+    /// use: a pause is tried again from the step it failed at (its disk, or its snapshot, is still there), a resume goes
+    /// back to its snapshot, a destroy is tried again, and only a create (nothing on it yet) or a machine whose server
+    /// is gone is destroyed. A record from before failures were recorded is left alone (and reported).
+    fn recovery(&self, m: &Machine) -> Option<Recovery> {
+        match m.failed_from? {
+            State::Pausing => Some(Recovery::Retry(State::Pausing)),
+            State::Destroying => Some(Recovery::Retry(State::Destroying)),
+            State::Resuming if m.image_id.is_some() => Some(Recovery::Paused),
+            State::Creating => Some(Recovery::Destroy { keep: false }),
+            State::Ready if !m.has_server() => Some(Recovery::Destroy { keep: m.image_id.is_some() }),
+            _ => None,
         }
     }
 
-    /// Put a failed machine right, so it never keeps a server running and billed with nothing watching it.
-    async fn recover(self: &Arc<Self>, m: &Machine, why: &str) {
-        match self.recovery(m) {
+    /// Put a failed machine right, so it never keeps a server running and billed with nothing watching it. Takes the
+    /// machine first and reads its record again, so a pause or destroy someone started meanwhile wins.
+    async fn recover(self: &Arc<Self>, name: &str, why: &str) {
+        let Some(claim) = self.claim(name) else { return };
+        let Some(m) = self.get(name).await.filter(|m| m.state == State::Failed) else { return };
+        let Some(r) = self.recovery(&m) else { return };
+        let why = why.to_string();
+        match r {
+            Recovery::Retry(state) => {
+                let Some(m) = self
+                    .update(name, |m| {
+                        m.state = state;
+                        m.note(format!("trying again from {}: {why}", m.step));
+                    })
+                    .await
+                else {
+                    return;
+                };
+                self.publish(
+                    "machine.recovered",
+                    &m,
+                    format!("{} failed while {}: trying again from {}", m.name, state.word(), m.step),
+                    json!({"action": "retry", "step": m.step}),
+                )
+                .await;
+                let a = self.clone();
+                tokio::spawn(async move { a.drive(claim).await });
+            }
             Recovery::Destroy { keep } => {
-                if let Some(m) = self.update(&m.name, |m| m.note(format!("destroying: {why}"))).await {
-                    self.publish(
-                        "machine.recovered",
-                        &m,
-                        format!("{} failed and wasn't put right: destroying it ({why})", m.name),
-                        json!({"action": "destroy", "keepSnapshot": keep}),
-                    )
-                    .await;
-                }
-                let _ = self.destroy(&m.name, keep, true).await;
+                let Some(m) = self
+                    .update(name, |m| {
+                        m.state = State::Destroying;
+                        m.step = if keep { "keep".into() } else { "all".into() };
+                        m.note(format!("destroying: {why}"));
+                    })
+                    .await
+                else {
+                    return;
+                };
+                self.publish(
+                    "machine.recovered",
+                    &m,
+                    format!("{} failed and wasn't put right: destroying it", m.name),
+                    json!({"action": "destroy", "keepSnapshot": keep}),
+                )
+                .await;
+                let a = self.clone();
+                tokio::spawn(async move { a.drive(claim).await });
             }
             Recovery::Paused => {
-                let Some(_claim) = self.claim(&m.name) else { return };
                 let Ok(s) = self.settings() else { return };
                 let Some(account) = s.accounts.get(&m.account) else { return };
                 let Ok(prov) = self.world.provider(account) else { return };
+                // Its node may have joined before the resume failed: its token stops again, its key stays.
+                if let Err(e) = self.node.suspend(&m.name).await {
+                    tracing::warn!(machine = %m.name, "suspending its node to put it right: {e}");
+                    return;
+                }
                 let labels = provider::machine_labels(&self.fleet_name(&s), &m.id, &m.profile);
                 let mut servers: Vec<String> = match prov.servers(&labels).await {
                     Ok(v) => v.into_iter().map(|sv| sv.id).collect(),
@@ -643,9 +694,8 @@ impl Authority {
                         return;
                     }
                 }
-                let why = why.to_string();
                 if let Some(m) = self
-                    .update(&m.name, move |m| {
+                    .update(name, move |m| {
                         let now = Timestamp::now();
                         m.end_run(now);
                         m.server_id = None;
@@ -672,6 +722,7 @@ impl Authority {
                     )
                     .await;
                 }
+                drop(claim);
             }
         }
     }
@@ -931,6 +982,12 @@ impl Authority {
                         )));
                     }
                     tokio::time::sleep(POLL * 2).await;
+                }
+                if resuming {
+                    // Drained before its pause: open to sessions again.
+                    if let Err(e) = self.node.drain(&m.name, true, 0, "resumed").await {
+                        tracing::info!(machine = %m.name, "undoing its drain: {e}");
+                    }
                 }
                 let old_image = if resuming { m.image_id.clone() } else { None };
                 if let Some(img) = &old_image {
@@ -1197,21 +1254,22 @@ impl Authority {
         if p.pause.mode == PauseMode::Destroy {
             return self.destroy(name, false, force).await;
         }
-        // Never under work: whoever uses it drains it first, which moves or closes its sessions.
-        let sessions = self.sessions_on(name).await.unwrap_or_default();
-        if !sessions.is_empty() && !force {
-            return Err(format!(
-                "{name} has sessions running ({}): drain it first (fleetlayer node drain {name} --wait {}), or pause \
-                 with force",
-                sessions.join(", "),
-                settings::words(p.drain_timeout)
-            ));
-        }
+        // Never under work: the first step drains it, which asks each session there to push its work and move to a
+        // node with room, or close. Without force, a session still there afterwards stops the pause.
         let Some(claim) = self.claim(name) else { return Err(format!("{name} is busy")) };
         let m = self
             .update(name, |m| {
                 m.state = State::Pausing;
-                m.step = if accept_leftovers { "clean".into() } else { "scan".into() };
+                m.step = "drain".into();
+                m.told.remove("pause-force");
+                m.told.remove("pause-accept-leftovers");
+                let now = Timestamp::now();
+                if force {
+                    m.told.insert("pause-force".into(), now);
+                }
+                if accept_leftovers {
+                    m.told.insert("pause-accept-leftovers".into(), now);
+                }
                 m.note(format!("pausing: {why}"));
             })
             .await
@@ -1232,6 +1290,43 @@ impl Authority {
         let token_rel =
             boxes::node_yaml(&template, &m.name).map(|(_, _, t)| t).unwrap_or("~/.config/fleetlayer/node-token".into());
         match m.step.as_str() {
+            "drain" => {
+                let force = m.told.contains_key("pause-force");
+                let next = if m.told.contains_key("pause-accept-leftovers") { "clean" } else { "scan" };
+                let why = format!("{} is pausing", m.name);
+                let wait = p.drain_timeout.as_secs().max(0) as u64;
+                self.say(
+                    &m.name,
+                    format!("drain: asking its sessions to move or close (up to {})", settings::words(p.drain_timeout)),
+                );
+                let still: Vec<String> = match self.node.drain(&m.name, false, wait, &why).await {
+                    Ok(r) => r["sessions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|x| x["outcome"] == "still there")
+                        .map(|x| x["tab"].as_str().unwrap_or("?").to_string())
+                        .collect(),
+                    Err(e) if force => {
+                        return Ok(next_step(next, format!("couldn't drain it ({e}): pausing anyway, as forced")));
+                    }
+                    Err(e) => return Err(Fail::stop(format!("draining it: {e}"))),
+                };
+                if still.is_empty() {
+                    return Ok(next_step(next, "drained: no sessions left on it"));
+                }
+                if force {
+                    return Ok(next_step(
+                        next,
+                        format!("sessions still on it ({}): pausing anyway, as forced", still.join(", ")),
+                    ));
+                }
+                Err(Fail::stop(format!(
+                    "sessions are still on it after {} ({}): close them, or pause with force",
+                    settings::words(p.drain_timeout),
+                    still.join(", ")
+                )))
+            }
             "scan" => {
                 let to = self.addr(m, p)?;
                 let o = tr.run(&to, boxes::SCAN, b"", Duration::from_secs(600)).await.map_err(Fail::again)?;
@@ -1325,8 +1420,16 @@ impl Authority {
                         }
                         Some(i) if i.status == ImageStatus::Creating => {}
                         _ => {
+                            // A snapshot that failed is deleted and forgotten, so the pause's next try makes a new one
+                            // and nothing is left billing that no record tracks.
+                            if let Err(e) = prov.delete_image(&img).await {
+                                tracing::warn!(machine = %m.name, "deleting its failed snapshot {img}: {e}");
+                            } else {
+                                self.update(&m.name, |m| m.pending_image = None).await;
+                            }
                             return Err(Fail::stop(format!(
-                                "snapshot {img} failed: the server stays, powered off (and billed)"
+                                "snapshot {img} failed: the server stays, powered off (and billed), and the pause is \
+                                 tried again"
                             )));
                         }
                     }
@@ -1495,6 +1598,9 @@ impl Authority {
             })
             .await;
         }
+        // The record as it is now, with its run ended when the server went.
+        let fresh = self.get(&m.name).await.unwrap_or_else(|| m.clone());
+        let m = &fresh;
         if m.step != "keep" {
             let mut images: Vec<String> = prov.images(&labels).await?.into_iter().map(|i| i.id).collect();
             images.extend(m.image_id.iter().chain(m.pending_image.iter()).cloned());
@@ -1705,9 +1811,9 @@ impl Authority {
         }
         // Failed machines, put right once their grace period is over (or their lifetime has ended).
         for m in all.iter().filter(|m| m.state == State::Failed && !self.is_busy(&m.name)) {
-            let failed = m.failed_at.unwrap_or(m.started_at);
+            let Some(failed) = m.failed_at else { continue };
             if now.duration_since(failed) >= FAILED_GRACE || now >= m.lifetime_ends_at {
-                self.recover(m, "it failed and nobody put it right").await;
+                self.recover(&m.name, "it failed and nobody put it right").await;
             }
         }
         // Paused machines whose snapshots have been kept as long as the profile allows.
@@ -1755,7 +1861,7 @@ impl Authority {
             }
             if s.limits.month.at_limit == AtLimit::Pause && !self.is_busy(&m.name) {
                 if m.state == State::Failed {
-                    self.recover(&m, "the month's limit was reached").await;
+                    self.recover(&m.name, "the month's limit was reached").await;
                 } else {
                     let _ = self.pause(&m.name, true, true, "the month's limit was reached").await;
                 }
@@ -2021,6 +2127,22 @@ impl Authority {
             None
         };
         let all = self.machines.lock().await;
+        // A failed machine still holding a server, long after it failed: its putting right isn't working.
+        let stuck: Vec<String> = all
+            .values()
+            .filter(|m| m.state == State::Failed && m.has_server())
+            .filter(|m| m.failed_at.is_none_or(|t| now.duration_since(t) >= FAILED_GRACE * 2))
+            .map(|m| m.name.clone())
+            .collect();
+        let problem = problem.or_else(|| {
+            (!stuck.is_empty()).then(|| {
+                format!(
+                    "failed machines still have servers running and billed: {} (fleetlayer-machines show, then pause or \
+                     destroy)",
+                    stuck.join(", ")
+                )
+            })
+        });
         let count = |st: State| all.values().filter(|m| m.state == st).count();
         let detail = json!({"ready": count(State::Ready), "paused": count(State::Paused), "failed": count(State::Failed),
             "lastReconcile": h.last_reconcile, "unknown": h.unknown.len(), "leftovers": h.leftovers.len()});
@@ -2031,6 +2153,7 @@ impl Authority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Paused,
+    Retry(State),
     Destroy { keep: bool },
 }
 
