@@ -373,6 +373,10 @@ pub async fn move_listeners(
     Ok(out)
 }
 
+/// How long after a handoff to a sealed tab any session on the new session's node may read its note, while the plane
+/// doesn't know the new session's ID yet.
+const SEALED_NOTE_WINDOW_MS: i64 = 5 * 60 * 1000;
+
 /// One handoff, for the session it went to or a caller who may read the session it came from.
 pub async fn get(app: &App, tenant: &str, from_node: &str, g: l::HandoffGet) -> Result<l::Handoff, RpcError> {
     let caller = format!("{}@{from_node}", g.caller);
@@ -384,10 +388,16 @@ pub async fn get(app: &App, tenant: &str, from_node: &str, g: l::HandoffGet) -> 
     // By session ID once the start has answered with one; before that (the new session can ask before its start
     // returns, and a harness that never reports an ID leaves it unset) by its tab, on its own node only, which can
     // claim any of its sessions anyway.
+    // With names sealed the new session's tab isn't known here (`@<node>`): until its ID is, any of that node's
+    // sessions counts, for the first minutes only (sc-10056).
+    let sealed_window = || {
+        let made = h.created_at.parse::<jiff::Timestamp>().map(|t| t.as_millisecond()).unwrap_or(0);
+        h.to.starts_with('@') && db::now_ms() - made < SEALED_NOTE_WINDOW_MS
+    };
     let is_new_session = from_node == to_node
         && match h.to_session_id.as_deref() {
             Some(id) => crate::authz::caller_session(&g.caller, g.caller_session_id.as_deref()) == Some(id),
-            None => caller == h.to,
+            None => caller == h.to || sealed_window(),
         };
     if !is_new_session {
         crate::authz::check_why(app, tenant, &caller, "read", &h.from, g.justification.as_deref()).await?;
@@ -659,6 +669,46 @@ mod tests {
         };
         let fired = crate::watches::matching(&app.db, "default", &e).await.unwrap();
         assert_eq!(fired.iter().map(|f| f.target.as_str()).collect::<Vec<_>>(), ["api@server"]);
+    }
+
+    #[tokio::test]
+    async fn a_note_to_a_sealed_tab_is_read_from_its_node_only_in_the_first_minutes() {
+        let app = App {
+            db: db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: Default::default(),
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        };
+        db::enrol(&app.db, "default", "laptop").await.unwrap();
+        crate::people::agent_admit(&app.db, "default", "*@laptop", "admin").await.unwrap();
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
+        let old = db::now_ms() - SEALED_NOTE_WINDOW_MS - 1000;
+        for (id, at) in [("h0000000000000001", db::now_ms()), ("h0000000000000002", old)] {
+            sqlx::query(
+                "INSERT INTO handoffs (tenant, id, from_address, to_address, note, by_address, created_at)
+                 VALUES ('default', ?, 'u0@home', '@laptop', 'n', 'u0@home', ?)",
+            )
+            .bind(id)
+            .bind(at)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        }
+        let ask = |id: &str| l::HandoffGet {
+            id: id.into(),
+            caller: "u9".into(),
+            caller_session_id: Some("u9".into()),
+            justification: None,
+        };
+        // Just started, its ID not known yet: a session on its node reads it.
+        assert_eq!(get(&app, "default", "laptop", ask("h0000000000000001")).await.unwrap().note.as_deref(), Some("n"));
+        // From another node: never.
+        assert!(get(&app, "default", "home", ask("h0000000000000001")).await.is_err());
+        // Minutes later, with no ID ever: it needs read of the old session.
+        assert!(get(&app, "default", "laptop", ask("h0000000000000002")).await.is_err());
     }
 
     /// A handoff older than the retention is forgotten, note and all.

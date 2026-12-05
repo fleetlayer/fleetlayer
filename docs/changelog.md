@@ -172,6 +172,11 @@ Most releases need only the installer or a node's own update. These need more, o
   null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
+- **With sealed names, subscriptions start their session by ID** (sc-10056). A subscription for a session named by
+  its ID finds it running by that ID and resumes it by ID, under the tab its node knows it by; one that can't be
+  resumed starts fresh in a `sub-<id>` tab. A handoff's new session can read its note in the first minutes, before
+  the plane knows its ID. `fleetlayer subscribe` and `events` with a `--target` on another node are refused on the
+  node, before the name is sent (the plane refused them anyway).
 - **With sealed names, session reports carry no names in the clear** (sc-9581). A node sends its sessions' tab, title,
   folder and workspace only in their sealed directory entries, and leaves out the open link and resume command, which
   can carry them. A node whose fleet seals names shows no name for a session whose entry doesn't open, never one the

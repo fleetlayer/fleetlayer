@@ -861,10 +861,16 @@ impl Local {
 /// A `--target` that isn't a plugin: a plugin subscribes and reads what it missed itself, through its own connection
 /// (`_fleetlayer.dev/event/*`), never through a session's command.
 /// A target a person names (`--target`): one on this node, while names are sealed, goes by its session ID (sc-9581).
-/// One on another node goes as written: subscriptions don't take sealed addresses yet (sc-10056).
+/// One on another node is refused here: the control plane lets a node subscribe and read events only for its own
+/// sessions, and asking would show it the name.
 async fn wire_target(node: &Node, target: String) -> Result<String, RpcError> {
     let (name, at) = crate::deliver::parse_address(&target);
-    if at.is_some_and(|n| n != node.name) || !crate::sealed_names::on(node) {
+    if let Some(n) = at.filter(|n| *n != node.name) {
+        return Err(RpcError::refused(format!(
+            "{n} isn't this node: subscribe for its sessions, or read their events, on {n} itself"
+        )));
+    }
+    if !crate::sealed_names::on(node) {
         return Ok(target);
     }
     let s = crate::deliver::resolve(node, name).await?;

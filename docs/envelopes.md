@@ -163,10 +163,13 @@ the node it names and never an older one after a newer (remembered until that no
 - **What the plane can still see:** each session's ID, node, status and timing, and the terminal pane's address,
   which names nothing. A start's folder and prompt go in the clear (sc-10058). Transcript searches still carry names the plane
   reads; they move to sealed addresses in a later release.
-- **What doesn't work yet with names sealed:** a subscription that starts or resumes a session by its tab (the plane
-  can't match a session to a tab any more), interviews (the guest's tab isn't seen), the warning on a guest's share
-  about what the access policy lets it read, and suggested folders for a new session in the dashboard (sc-10056,
-  sc-10057); until then, keep `sealed_names` off where you rely on them.
+- **Subscriptions that start their session** (`fleetlayer subscribe --start`) work by session ID: a session that
+  subscribes itself is named by its ID, the plane finds it running by that ID, and resumes it by ID under the tab its
+  node knows it by. One its harness can't resume any more starts fresh in a tab named from its ID (`sub-1a2b3c4d`).
+  A handoff's new session may read its note from its node in the first minutes, before the plane knows its ID.
+- **What doesn't work yet with names sealed:** interviews (the guest's tab isn't seen), the warning on a guest's
+  share about what the access policy lets it read, and suggested folders for a new session in the dashboard
+  (sc-10057); until then, keep `sealed_names` off where you rely on them.
 
 ## The API
 

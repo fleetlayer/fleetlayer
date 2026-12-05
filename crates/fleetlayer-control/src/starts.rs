@@ -235,6 +235,8 @@ fn bound(p: &PendingStart, node: &str, tab: &str, spec: &l::StartSpec) -> (Strin
         None => p.sub.channel.clone(),
     };
     let how = match (&spec.resume, &spec.cwd) {
+        // Resumed under the tab its node knows it by (named by its ID, names sealed).
+        (Some(id), _) if spec.tab.is_none() => format!("resume session {id} on {node}"),
         (Some(id), _) => format!("resume session {id} as {tab} on {node}"),
         (None, Some(cwd)) => format!("start {tab} on {node} in {cwd}"),
         (None, None) => format!("start {tab} on {node}"),
@@ -391,10 +393,18 @@ async fn start(
         Some(want) => cwd.as_deref() == Some(want.as_str()),
         None => true,
     });
-    if let Some((id, _)) = resumable {
+    // A subscription a session set on itself while names are sealed names it by its session ID (sc-10056): it's
+    // resumed by that ID, under the tab its node knows it by, which the plane never sees.
+    let by_id = match resumable {
+        Some(_) => None,
+        None => by_session_id(app, &p.tenant, node, tab).await,
+    };
+    let named_by_id = by_id.is_some() || session_id_like(tab);
+    let resumable = resumable.map(|(id, _)| (id, Some(tab.to_string()))).or(by_id.map(|id| (id, None)));
+    if let Some((id, as_tab)) = resumable {
         let spec = l::StartSpec {
             resume: Some(id.clone()),
-            tab: Some(tab.to_string()),
+            tab: as_tab,
             prompt: Some(prompt.clone()),
             notify: Some(l::Notify::Off),
             ..Default::default()
@@ -416,16 +426,62 @@ async fn start(
             p.sub.target
         )));
     };
+    // A fresh start for a session named by its ID gets a tab of its own: the ID's start, never a name of the plane's.
+    let fresh = if named_by_id {
+        format!("sub-{}", tab.chars().take(8).collect::<String>())
+    } else {
+        tab.to_string()
+    };
     let spec = l::StartSpec {
-        tab: Some(tab.to_string()),
+        tab: Some(fresh.clone()),
         cwd: Some(cwd.clone()),
         harness: with.harness.clone(),
         prompt: Some(prompt),
         notify: Some(l::Notify::Off),
         ..Default::default()
     };
-    let b = bound(p, node, tab, &spec);
-    crate::route::start_for_subscription(app, &p.tenant, call(spec), b).await
+    let b = bound(p, node, &fresh, &spec);
+    let started = crate::route::start_for_subscription(app, &p.tenant, call(spec), b).await?;
+    // The session it named is gone: its subscriptions and watches follow the new one, by its ID, so the next event
+    // reaches it (or resumes it) rather than the old ID again.
+    if named_by_id && let Some(id) = &started.session_id {
+        let to = format!("{id}@{node}");
+        if let Err(e) = crate::handoffs::move_listeners(app, &p.tenant, std::slice::from_ref(&p.sub.target), &to, Some(cwd)).await {
+            tracing::warn!(from = %p.sub.target, %to, "moving a subscription to the session that replaced it: {e}");
+        }
+    }
+    Ok(started)
+}
+
+/// The session `name` names on `node` by its ID, when it's one: while names are sealed every subscription target is
+/// a session ID, and otherwise one the plane has seen there.
+async fn by_session_id(app: &App, tenant: &str, node: &str, name: &str) -> Option<String> {
+    if name.starts_with('@') || name.is_empty() {
+        return None;
+    }
+    let running = db::session_data(&app.db, tenant, node, name).await.ok().flatten().is_some();
+    // Sealed, a name shaped like a harness's ID is one: a tab named before sealing (no history here) stays a tab.
+    // One that ended is still in the names the plane recorded (without sealing).
+    let seen = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT 1 FROM session_names WHERE tenant = ? AND node = ? AND session_id = ? LIMIT 1",
+        )
+        .bind(tenant)
+        .bind(node)
+        .bind(name)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+    };
+    let sealed_id = crate::route::names_sealed() && session_id_like(name);
+    (running || sealed_id || seen().await).then(|| name.to_string())
+}
+
+/// A name shaped like a harness's session ID (a UUID), never a tab a person would choose.
+fn session_id_like(name: &str) -> bool {
+    name.len() == 36 && name.chars().all(|c| c.is_ascii_hexdigit() || c == '-') && name.matches('-').count() == 4
 }
 
 /// Whether a resume failed because the session can't be resumed (gone, unknown), not for a reason a fresh start shares.
@@ -674,6 +730,39 @@ mod tests {
         db::subscribe(&app.db, "default", &subscription(None)).await.unwrap();
         publish(&app, 1).await;
         assert_eq!(starts(&node, 1).await[0]["resume"], "anywhere");
+    }
+
+    #[tokio::test]
+    async fn a_session_subscribed_by_its_id_is_resumed_by_it_under_the_tab_its_node_knows() {
+        let (app, node) = fleet(AUTONOMOUS).await;
+        let id = "11111111-2222-4333-8444-555555555555";
+        db::upsert_session(&app.db, "default", "infra", &json!({"sessionId": id, "cwd": "/srv/talira", "meta": {"tab": "worker"}}))
+            .await
+            .unwrap();
+        db::remove_session(&app.db, "default", "infra", id).await.unwrap();
+        let sub = Subscription { target: format!("{id}@infra"), ..subscription(Some("/srv/talira")) };
+        db::subscribe(&app.db, "default", &sub).await.unwrap();
+        publish(&app, 1).await;
+        let got = starts(&node, 1).await;
+        assert_eq!(got[0]["resume"], id, "{got:?}");
+        assert!(got[0]["tab"].is_null(), "no tab of the plane's: its node knows its own: {got:?}");
+
+        // One its harness can't resume any more: a fresh one in the folder, in a tab named from the ID.
+        let (app, node) = fleet(AUTONOMOUS).await;
+        db::upsert_session(&app.db, "default", "infra", &json!({"sessionId": id, "cwd": "/srv/talira", "meta": {"tab": "worker"}}))
+            .await
+            .unwrap();
+        db::remove_session(&app.db, "default", "infra", id).await.unwrap();
+        node.gone.lock().await.push(id.into());
+        db::subscribe(&app.db, "default", &sub).await.unwrap();
+        publish(&app, 1).await;
+        let got = starts(&node, 1).await;
+        assert!(got[0]["resume"].is_null() && got[0]["cwd"] == "/srv/talira", "{got:?}");
+        assert_eq!(got[0]["tab"], "sub-11111111");
+        // Its subscription follows the session that replaced it, by its ID.
+        let targets: Vec<String> =
+            db::subscriptions(&app.db, "default").await.unwrap().into_iter().map(|s| s.target).collect();
+        assert_eq!(targets, ["new-session@infra"]);
     }
 
     #[test]
