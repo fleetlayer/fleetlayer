@@ -360,6 +360,9 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     let socket = cfg.socket();
     let tools_socket = socket.with_extension("tools.sock");
     let (local_listener, _socket_file) = socket::claim(&socket, socket::WAIT)?;
+    // This is the only node on the account now: finish an update a stopped node left half done, before any plugin
+    // starts from a mixed install (it exits for a restart when it finished one).
+    update::recover_at_start(&config::home());
     let (tools_listener, _tools_socket_file) = socket::claim(&tools_socket, socket::WAIT)?;
     let key = keys::load_or_create(&config::config_dir().join("node-key"))?;
     let pq = keys::load_or_create_pq(&config::config_dir().join("node-pq-key"))?;

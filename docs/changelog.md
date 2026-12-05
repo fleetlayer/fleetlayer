@@ -46,6 +46,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A waiting lease keeps its turn through an authority restart.** `fleetlayer lease acquire --wait` and `fleetlayer
   lease run` look again for up to ten minutes when no node shares the leases tool for a moment (its node redeploying),
   instead of failing with "no leases authority found" and sending the caller to the back of the line.
+- **An update never leaves a node with binaries from two releases.** The node copies every new binary beside the live
+  ones before it renames any into place, so a full disk changes nothing. A node stopped halfway through the renames
+  finishes them when it next starts, and restarts into the new release. Before, a failure part-way left a mix that
+  the node never repaired.
 - **The Architecture page keeps its layout while it refreshes.** Its live view fetched the default layout, so after a
   few seconds the page jumped from the one you picked (Access, say) back to Cloud.
 - **Nodes can install only signed releases.** With cosign installed, `update: {verify_signature: true}` in node.yaml

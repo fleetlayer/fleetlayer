@@ -147,8 +147,10 @@ its heartbeat ([Install only signed releases](../releasing.md#install-only-signe
 [changelog](../changelog.md#upgrading-from-an-older-release).
 
 **Where the files are, and going back.** The live binaries sit directly in `~/.local/lib/fleetlayer/`
-and keep the same paths from one release to the next: an upgrade copies each new binary beside the old one and renames
-it over it. `VERSION` there names the live release, and `versions/<tag>/` keeps the live release and the one before as
+and keep the same paths from one release to the next: an upgrade first copies every new binary beside the old one, and
+only once they're all copied renames them over the old ones. A copy that fails (a full disk) changes nothing, and a
+node stopped halfway through the renames (a crash, a reboot) finishes them when it next starts, so a node never runs a
+mix of two releases. `VERSION` there names the live release, and `versions/<tag>/` keeps the live release and the one before as
 they were unpacked. To go back, copy the binaries from `versions/<tag>/` over the live ones and restart the node (set
 `update: {mode: notify}` first, or it updates again). The fixed path is what lets macOS keep the permissions you gave the node
 across upgrades ([Releases and updates](../releasing.md)).

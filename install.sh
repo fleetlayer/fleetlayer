@@ -47,6 +47,10 @@ tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 lib="$HOME/.local/lib/fleetlayer"
 binaries="fleetlayer fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-control fleetlayer-gateway fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac"
 mkdir -p "$lib/versions" "$HOME/.local/bin"
+# A node's update left half done is replaced by this install: its journal and staged files go, or the node would
+# finish that older update over this one when it next starts.
+rm -f "${lib:?}/.activating" "${lib:?}/.activating.new" "${lib:?}"/.fleetlayer*.new
+rm -rf "${lib:?}/.skills.new" "${lib:?}/.skills.old"
 [ -f "$tmp/$name/fleetlayer-node" ] || { echo "fleetlayer: $name.tar.gz has no fleetlayer-node" >&2; exit 1; }
 rm -rf "${lib:?}/versions/$version"
 mv "$tmp/$name" "$lib/versions/$version"
@@ -58,7 +62,7 @@ for b in $binaries; do
   mv -f "$lib/.$b.new" "$lib/$b"
   ln -sfn "$lib/$b" "$HOME/.local/bin/$b"
 done
-rm -rf "$lib/.skills.new" "$lib/.skills.old"
+rm -rf "${lib:?}/.skills.new" "${lib:?}/.skills.old"
 if [ -d "$lib/versions/$version/skills" ]; then cp -R "$lib/versions/$version/skills" "$lib/.skills.new"; fi
 if [ -e "$lib/skills" ]; then mv "$lib/skills" "$lib/.skills.old"; fi
 if [ -d "$lib/.skills.new" ]; then mv "$lib/.skills.new" "$lib/skills"; fi

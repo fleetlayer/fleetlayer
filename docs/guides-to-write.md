@@ -2785,3 +2785,16 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   signature, and the RFC 6962 test vectors, are the first tests.
 - **Where it lives now:** `crates/fleetlayer-tlog`, `crates/fleetlayer-control/src/audit.rs`; `docs/access-control.md`
   ("The audit log").
+
+## Replacing a program's files in place without ever running a mix of two versions
+
+- **What it is:** a self-updater that copies and renames each new binary over the live one in turn leaves a mix of two
+  releases when a copy fails part-way (a full disk) or the process dies. After a restart, the new main binary thinks
+  it's current and never repairs the rest.
+- **How it was solved:** two phases with a journal. First stage every file beside the live one under a temporary name
+  (the step that needs space and can fail; on failure remove the staged files, and nothing live has changed). Then
+  write a journal naming the release, rename everything into place (renames on one disk need no space), write the
+  version file, and remove the journal. Each rename skips a staged file that's already gone, so committing twice is
+  safe, and a process that starts and finds the journal finishes the commit, then restarts.
+- **Where it lives now:** `crates/fleetlayer-node/src/update.rs` (`activate`, `recover`), `docs/guides/node-services.md`
+  (Updates).

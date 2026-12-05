@@ -123,9 +123,39 @@ fn set_problem(p: Option<String>) {
     *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = p;
 }
 
-/// Why updates are being refused, for the heartbeat and the node's status.
+/// Why an update a stopped node left half done couldn't be finished, until the node restarts.
+static RECOVER_PROBLEM: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Why updates are being refused or the install needs repair, for the heartbeat and the node's status.
 pub fn problem() -> Option<String> {
-    PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    let recover = RECOVER_PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let update = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match (recover, update) {
+        (Some(r), Some(u)) => Some(format!("{r}; {u}")),
+        (r, u) => r.or(u),
+    }
+}
+
+/// At the node's start, before its plugins: finish an activation a stopped process left under way (a crash, a reboot
+/// mid-update), then exit so the service manager starts every process from the one release. Only for an install the
+/// installer made.
+pub fn recover_at_start(home: &Path) {
+    if !self_installed(home) {
+        return;
+    }
+    match recover(&lib_dir(home), &home.join(".local/bin")) {
+        Ok(Some(tag)) => {
+            tracing::warn!(version = %tag, "finished an update a stopped node left half done; restarting into it");
+            std::process::exit(0);
+        }
+        Ok(None) => {}
+        Err(e) => {
+            tracing::error!("finishing an update a stopped node left half done: {e}");
+            *RECOVER_PROBLEM.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                "an update was left half done and couldn't be finished ({e}): rerun the installer to repair it"
+            ));
+        }
+    }
 }
 
 /// The identity a release's signature must name: the release workflow, run for that tag.
@@ -451,30 +481,98 @@ async fn install(
     Ok(activate(&lib, &dest, &release.tag_name, &home.join(".local/bin"))?)
 }
 
-/// Make the release unpacked in `release` (`<lib>/versions/<tag>/`) the live one: copy each binary into `lib` under a
-/// temporary name and rename it over the live file, so every binary keeps its path and is never half-written; swap
-/// the skills folder; write `VERSION`; point `bin`'s symlinks at the live binaries; keep the newest two releases
-/// under `versions/`.
+/// The journal of an activation under way: written once every new file is staged beside the live one, removed once
+/// they're all in place. A node that starts and finds it finishes the activation (`recover`).
+const JOURNAL: &str = ".activating";
+
+/// Make the release unpacked in `release` (`<lib>/versions/<tag>/`) the live one, never leaving a mix of two releases:
+///
+/// 1. Stage: copy every binary to `.<name>.new` and the skills to `.skills.new` beside the live ones. Copying is what
+///    a full disk or a killed process stops; if it fails, the staged files are removed and nothing live has changed.
+/// 2. Write the journal (`.activating`, naming the tag).
+/// 3. Commit: rename each staged file over the live one (a rename on the same disk needs no space), swap the skills,
+///    write `VERSION`, link the binaries into `bin`, and remove the journal.
+///
+/// If the process dies during the commit, the next node to start finds the journal and finishes it from the staged
+/// files (`recover`). Every binary keeps its path, so macOS keeps the permissions given to it.
 pub fn activate(lib: &Path, release: &Path, tag: &str, bin: &Path) -> anyhow::Result<()> {
     for b in BINARIES {
         anyhow::ensure!(release.join(b).is_file(), "the release has no {b}");
     }
+    // An earlier activation's journal: finish that one first, so this stage never overwrites files a journal names.
+    recover(lib, bin).map_err(|e| e.context("finishing an earlier update that was left half done"))?;
+    if let Err(e) = stage(lib, release) {
+        unstage(lib);
+        return Err(e.context("staging the new release beside the live one (nothing live has changed)"));
+    }
+    let tmp = lib.join(format!("{JOURNAL}.new"));
+    std::fs::write(&tmp, format!("{tag}\n"))?;
+    std::fs::rename(&tmp, lib.join(JOURNAL))?;
+    commit(lib, tag, bin)?;
+    prune_versions(&lib.join("versions"), tag);
+    Ok(())
+}
+
+/// Copy the release's binaries and skills beside the live ones, under temporary names.
+fn stage(lib: &Path, release: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(lib)?;
+    unstage(lib);
     for b in BINARIES {
-        let tmp = lib.join(format!(".{b}.new"));
-        let _ = std::fs::remove_file(&tmp);
-        std::fs::copy(release.join(b), &tmp)?;
-        std::fs::rename(&tmp, lib.join(b))?;
+        let staged = lib.join(format!(".{b}.new"));
+        std::fs::copy(release.join(b), &staged)?;
+        // On disk before the journal names it: after a power cut, a journal must never point at empty files.
+        std::fs::File::open(&staged)?.sync_all()?;
+    }
+    // A release without skills still replaces the live ones (with none), as the installer does.
+    let skills = lib.join(".skills.new");
+    if release.join("skills").is_dir() {
+        copy_dir(&release.join("skills"), &skills)?;
+    } else {
+        std::fs::create_dir_all(&skills)?;
+    }
+    sync_tree(&skills)?;
+    std::fs::File::open(lib)?.sync_all()?;
+    Ok(())
+}
+
+/// Flush a folder's files and the folder itself to disk.
+fn sync_tree(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_tree(&entry.path())?;
+        } else {
+            std::fs::File::open(entry.path())?.sync_all()?;
+        }
+    }
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Remove whatever a stage left: staged binaries and skills, an old journal's temporary file.
+fn unstage(lib: &Path) {
+    for b in BINARIES {
+        let _ = std::fs::remove_file(lib.join(format!(".{b}.new")));
+    }
+    let _ = std::fs::remove_dir_all(lib.join(".skills.new"));
+    let _ = std::fs::remove_dir_all(lib.join(".skills.old"));
+    let _ = std::fs::remove_file(lib.join(format!("{JOURNAL}.new")));
+}
+
+/// Put every staged file in place and remove the journal. A staged binary that's already gone was renamed into place
+/// by an earlier commit that didn't finish, so committing twice is safe.
+fn commit(lib: &Path, tag: &str, bin: &Path) -> anyhow::Result<()> {
+    for b in BINARIES {
+        let staged = lib.join(format!(".{b}.new"));
+        if staged.exists() {
+            std::fs::rename(&staged, lib.join(b))?;
+        }
     }
     let (skills, new, old) = (lib.join("skills"), lib.join(".skills.new"), lib.join(".skills.old"));
-    let _ = std::fs::remove_dir_all(&new);
-    let _ = std::fs::remove_dir_all(&old);
-    if release.join("skills").is_dir() {
-        copy_dir(&release.join("skills"), &new)?;
-    }
-    if skills.symlink_metadata().is_ok() {
-        std::fs::rename(&skills, &old)?;
-    }
     if new.is_dir() {
+        let _ = std::fs::remove_dir_all(&old);
+        if skills.symlink_metadata().is_ok() {
+            std::fs::rename(&skills, &old)?;
+        }
         std::fs::rename(&new, &skills)?;
     }
     let _ = std::fs::remove_dir_all(&old);
@@ -482,8 +580,23 @@ pub fn activate(lib: &Path, release: &Path, tag: &str, bin: &Path) -> anyhow::Re
     std::fs::write(&tmp, format!("{tag}\n"))?;
     std::fs::rename(&tmp, lib.join("VERSION"))?;
     link_binaries(lib, bin)?;
-    prune_versions(&lib.join("versions"), tag);
+    std::fs::remove_file(lib.join(JOURNAL))?;
     Ok(())
+}
+
+/// Finish an activation a stopped process left under way: the journal names its release, and the staged files are
+/// still beside the live ones. Returns the tag it finished, or None when there was nothing to do.
+pub fn recover(lib: &Path, bin: &Path) -> anyhow::Result<Option<String>> {
+    let journal = lib.join(JOURNAL);
+    let Ok(text) = std::fs::read_to_string(&journal) else { return Ok(None) };
+    let tag = text.trim().to_string();
+    anyhow::ensure!(
+        !tag.is_empty() && !tag.contains('/'),
+        "the activation journal {} names no release",
+        journal.display()
+    );
+    commit(lib, &tag, bin)?;
+    Ok(Some(tag))
 }
 
 /// Copy a folder of plain files and folders. Anything else in it (a symbolic link) is left out.
@@ -704,6 +817,79 @@ mod tests {
         assert!(activate(&lib, &lib.join("versions/v2"), "v2", &bin).is_err());
         assert_eq!(std::fs::read_to_string(lib.join("fleetlayer")).unwrap(), "v1");
         assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap(), "v1\n");
+    }
+
+    #[test]
+    fn a_stage_that_fails_changes_nothing_live() {
+        let d = tempfile::tempdir().unwrap();
+        let (lib, bin) = (d.path().join("lib"), d.path().join("bin"));
+        release(&lib.join("versions/v1"), "v1", Some("one"));
+        activate(&lib, &lib.join("versions/v1"), "v1", &bin).unwrap();
+        release(&lib.join("versions/v2"), "v2", Some("two"));
+        // A staged file that can't be written (as a full disk would stop it), after earlier ones were copied.
+        let last = BINARIES.last().unwrap();
+        std::fs::create_dir_all(lib.join(format!(".{last}.new")).join("in-the-way")).unwrap();
+        assert!(activate(&lib, &lib.join("versions/v2"), "v2", &bin).is_err());
+        for b in BINARIES {
+            assert_eq!(std::fs::read_to_string(lib.join(b)).unwrap(), "v1", "{b} is still v1");
+        }
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap(), "v1\n");
+        assert!(lib.join("skills/one").is_dir());
+        assert!(!lib.join(JOURNAL).exists());
+        assert!(!lib.join(".fleetlayer.new").exists(), "the staged copies are removed");
+    }
+
+    #[test]
+    fn a_commit_cut_short_is_finished_by_the_next_node() {
+        let d = tempfile::tempdir().unwrap();
+        let (lib, bin) = (d.path().join("lib"), d.path().join("bin"));
+        release(&lib.join("versions/v1"), "v1", Some("one"));
+        activate(&lib, &lib.join("versions/v1"), "v1", &bin).unwrap();
+        assert_eq!(recover(&lib, &bin).unwrap(), None, "nothing under way");
+        release(&lib.join("versions/v2"), "v2", Some("two"));
+        // What a process killed halfway through the commit leaves: staged, journalled, the first binaries renamed.
+        stage(&lib, &lib.join("versions/v2")).unwrap();
+        std::fs::write(lib.join(JOURNAL), "v2\n").unwrap();
+        for b in &BINARIES[..3] {
+            std::fs::rename(lib.join(format!(".{b}.new")), lib.join(b)).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(lib.join(BINARIES[0])).unwrap(), "v2");
+        assert_eq!(std::fs::read_to_string(lib.join(BINARIES[5])).unwrap(), "v1", "a mix, as the crash left it");
+        assert_eq!(recover(&lib, &bin).unwrap().as_deref(), Some("v2"));
+        for b in BINARIES {
+            assert_eq!(std::fs::read_to_string(lib.join(b)).unwrap(), "v2", "{b} is v2");
+        }
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap(), "v2\n");
+        assert!(lib.join("skills/two").is_dir() && !lib.join("skills/one").exists());
+        assert!(!lib.join(JOURNAL).exists());
+        assert_eq!(recover(&lib, &bin).unwrap(), None, "finished once");
+        let left: Vec<_> = std::fs::read_dir(&lib).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.iter().all(|n| !n.to_string_lossy().starts_with('.')), "no temporary file is left: {left:?}");
+    }
+
+    #[test]
+    fn a_new_update_finishes_a_journalled_one_before_staging_over_it() {
+        let d = tempfile::tempdir().unwrap();
+        let (lib, bin) = (d.path().join("lib"), d.path().join("bin"));
+        release(&lib.join("versions/v1"), "v1", Some("one"));
+        activate(&lib, &lib.join("versions/v1"), "v1", &bin).unwrap();
+        // v2's commit stopped after one rename, and the node carried on.
+        release(&lib.join("versions/v2"), "v2", Some("two"));
+        stage(&lib, &lib.join("versions/v2")).unwrap();
+        std::fs::write(lib.join(JOURNAL), "v2\n").unwrap();
+        std::fs::rename(lib.join(format!(".{}.new", BINARIES[0])), lib.join(BINARIES[0])).unwrap();
+        // v3 comes out: v2 is finished first, then v3 goes in whole.
+        release(&lib.join("versions/v3"), "v3", None);
+        activate(&lib, &lib.join("versions/v3"), "v3", &bin).unwrap();
+        for b in BINARIES {
+            assert_eq!(std::fs::read_to_string(lib.join(b)).unwrap(), "v3", "{b} is v3");
+        }
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap(), "v3\n");
+        assert!(!lib.join(JOURNAL).exists());
+        assert!(
+            lib.join("skills").is_dir() && std::fs::read_dir(lib.join("skills")).unwrap().next().is_none(),
+            "v3 ships no skills"
+        );
     }
 
     #[test]
