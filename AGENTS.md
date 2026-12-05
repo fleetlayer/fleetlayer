@@ -176,6 +176,8 @@ release's `skills/<name>/`, and the node installs them on every machine).
 ## Releases
 
 Deployers get one release per set of features: a version tag (`v0.2.0`) with release notes, not every build. Each
+tarball is checked before it's attested (`scripts/release/check-tarball`: every binary in release.yml's `BINARIES`, built
+for its target, the licence files and the skills, nothing else), so a new binary goes in that list. Each
 release can mean a backup and a rollout for them. A tag outside that rhythm only for an urgent security fix or a bug
 that breaks someone's work, and say which it is.
 

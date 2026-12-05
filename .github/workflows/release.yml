@@ -78,6 +78,11 @@ jobs:
           cp LICENSE NOTICE README.md "dist/$name/"
           scripts/collect-skills "dist/$name/skills"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+      # What's in it before anyone can download it: every binary, built for this target, the licence files and the
+      # skills, and nothing else.
+      - name: Check the tarball
+        shell: bash
+        run: scripts/release/check-tarball "dist/fleetlayer-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" "${{ matrix.target }}"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.tar.gz

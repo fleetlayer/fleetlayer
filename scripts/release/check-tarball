@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Checks a release tarball holds what it should and nothing else, before it's attested and uploaded (sc-9703):
+#   scripts/release/check-tarball <tarball> <target>      with the binaries in $BINARIES (release.yml's list)
+# - one top folder, named like the tarball (fleetlayer-<tag>-<target>);
+# - each binary in $BINARIES, executable, built for <target> (its architecture and ELF or Mach-O);
+# - LICENSE, NOTICE and README.md;
+# - skills/<name>/ folders, each with its SKILL.md;
+# - nothing else: no build leftovers (.d, .pdb, .dSYM), no stray binary, no empty file.
+set -euo pipefail
+tarball=${1:?usage: scripts/release/check-tarball <tarball> <target>}
+target=${2:?usage: scripts/release/check-tarball <tarball> <target>}
+: "${BINARIES:?BINARIES lists the binaries the tarball carries}"
+name=$(basename "$tarball" .tar.gz)
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp:?}"' EXIT
+tar -C "$tmp" -xzf "$tarball"
+
+problems=()
+top=$(ls -A "$tmp")
+[ "$top" = "$name" ] || problems+=("its top level is '$top', not one folder named $name")
+dir=$tmp/$name
+
+case $target in
+  x86_64-unknown-linux-*) want='ELF 64-bit.*x86-64' ;;
+  aarch64-unknown-linux-*) want='ELF 64-bit.*(aarch64|ARM aarch64)' ;;
+  x86_64-apple-darwin) want='Mach-O 64-bit.*x86_64' ;;
+  aarch64-apple-darwin) want='Mach-O 64-bit.*arm64' ;;
+  *) echo "check-tarball: no rule for the target $target" >&2; exit 2 ;;
+esac
+
+declare -A expected=([LICENSE]=1 [NOTICE]=1 [README.md]=1)
+for b in $BINARIES; do
+  expected[$b]=1
+  f=$dir/$b
+  if [ ! -f "$f" ]; then problems+=("$b is missing"); continue; fi
+  [ -x "$f" ] || problems+=("$b isn't executable")
+  file -b "$f" | grep -Eq "$want" || problems+=("$b isn't built for $target: $(file -b "$f" | cut -c1-80)")
+done
+for f in LICENSE NOTICE README.md; do [ -s "$dir/$f" ] || problems+=("$f is missing or empty"); done
+
+if [ -d "$dir/skills" ]; then
+  for s in "$dir"/skills/*/; do
+    [ -f "$s/SKILL.md" ] || problems+=("skills/$(basename "$s") has no SKILL.md")
+  done
+  [ -n "$(ls -A "$dir/skills")" ] || problems+=("skills/ is empty")
+else
+  problems+=("skills/ is missing")
+fi
+
+# Everything at the top level must be expected; skills/ is checked above.
+while IFS= read -r -d '' f; do
+  rel=${f#"$dir"/}
+  [ "$rel" = skills ] && continue
+  [ -n "${expected[$rel]:-}" ] || problems+=("$rel isn't part of a release")
+done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0)
+while IFS= read -r -d '' f; do
+  problems+=("${f#"$dir"/} is empty")
+done < <(find "$dir" -type f -empty -print0)
+
+if [ ${#problems[@]} -gt 0 ]; then
+  for p in "${problems[@]}"; do echo "check-tarball: $name: $p" >&2; done
+  exit 1
+fi
+echo "check-tarball: $name holds $(wc -w <<< "$BINARIES" | tr -d ' ') binaries for $target, the licence files and $(ls "$dir/skills" | wc -l | tr -d ' ') skills, and nothing else"
