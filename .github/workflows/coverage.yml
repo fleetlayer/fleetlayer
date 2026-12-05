@@ -42,7 +42,7 @@ jobs:
           FLEETLAYER_REQUIRE_TMUX: "1"
         run: |
           set -euo pipefail
-          eval "$(cargo llvm-cov show-env --export-prefix)"
+          eval "$(cargo llvm-cov show-env --sh)"
           cargo llvm-cov clean --workspace
           # Every program first, instrumented: the CLI's end-to-end tests start them (ci.yml).
           cargo build --locked --workspace --bins
@@ -50,7 +50,15 @@ jobs:
       - name: Check the floor
         run: |
           set -euo pipefail
-          eval "$(cargo llvm-cov show-env --export-prefix)"
+          eval "$(cargo llvm-cov show-env --sh)"
+          # A process killed while writing its profile at exit leaves a file llvm-profdata can't read, and one such file
+          # stops the whole merge ("no profile can be merged", 6 Dec 2026): drop those, and say how many.
+          profdata=$(find "$(rustc --print sysroot)" -name llvm-profdata -type f | head -n 1)
+          dropped=0
+          while IFS= read -r -d '' f; do
+            "$profdata" show "$f" > /dev/null 2>&1 || { rm -f "$f"; dropped=$((dropped + 1)); }
+          done < <(find target -name '*.profraw' -print0)
+          echo "Profiles dropped as unreadable: $dropped" | tee -a "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --summary-only | tail -n 80 | tee -a "$GITHUB_STEP_SUMMARY"
           cargo llvm-cov report --fail-under-lines "$FLOOR_LINES" > /dev/null ||
             { echo "::error::Line coverage is under the floor of ${FLOOR_LINES}%: add tests for the new code"; exit 1; }

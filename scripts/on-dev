@@ -285,9 +285,11 @@ case $cmd in
       cargo llvm-cov --version 2>/dev/null | grep -qx "cargo-llvm-cov 0.9.2" ||
         cargo install -q --locked cargo-llvm-cov@0.9.2 || exit
       cov() { cargo llvm-cov "$@"; }
-      eval "$(cov show-env --export-prefix)" && cov clean --workspace &&
+      eval "$(cov show-env --sh)" && cov clean --workspace &&
         cargo build -q --locked -j 8 --workspace --bins || exit
       cargo test -q --locked -j 8 --workspace --no-fail-fast "$@"; s=$?
+      profdata=$(find "$(rustc --print sysroot)" -name llvm-profdata -type f | head -n 1)
+      find target -name "*.profraw" -print0 | while IFS= read -r -d "" f; do "$profdata" show "$f" >/dev/null 2>&1 || rm -f "$f"; done
       mkdir -p target/llvm-cov && cov report --json --output-path target/llvm-cov/coverage.json && cov report --summary-only | tail -n 60
       exit $s' coverage "$@" ;;
   # Never .git: a worktree's .git is a file, and a .git folder on the host (empty or not) would be copied over it.
