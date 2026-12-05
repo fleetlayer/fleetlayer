@@ -76,7 +76,8 @@ removing those folders. Have your agent do it, or follow these steps on each mac
    does the same for the node. Both leave every file in place.
 
 3. **Revoke the machine** (if the control plane carries on without it). On the control plane:
-   `fleetlayer-control node remove <name>`. Its token stops working at once.
+   `fleetlayer-control node remove <name>`. Its token stops working at once, and a link it has open closes within
+   30 seconds.
 
 4. **Remove the files:**
 

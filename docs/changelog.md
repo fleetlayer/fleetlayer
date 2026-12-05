@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A node whose token is withdrawn loses its open link within 30 seconds**, however the token went: `node remove`,
+  `node rotate-token --print` or a person's removal, which run outside the control plane's process and never reached
+  the link, left it open until the node reconnected. The control plane now checks a linked node's token at every
+  ping.
 - **A node's leak alert reaches its watchers again.** When a node redacted a secret delivered to it from something
   leaving the machine, its `secrets.redacted` event was refused, since only the control plane publishes on
   `secrets`, so only the node's health and its reading said to rotate it. A node may now publish that one kind there,

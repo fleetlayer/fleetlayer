@@ -228,17 +228,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     }
     // The token may have been withdrawn (a suspension) between its check and the line above, which a kick then
     // missed: check it once more now that a kick reaches this link.
-    let still: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM nodes WHERE tenant = ? AND name = ? AND (token_hash = ? OR pending_token_hash = ?))",
-    )
-    .bind(&tenant)
-    .bind(&name)
-    .bind(&token_hash)
-    .bind(&token_hash)
-    .fetch_one(&app.db)
-    .await
-    .unwrap_or(false);
-    if !still {
+    if !token_still_valid(&app.db, &tenant, &name, &token_hash).await.unwrap_or(false) {
         kicked.notify_one();
     }
     app.links.fleet_touched();
@@ -247,15 +237,22 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     // Its sessions paused for usage, which replace the set it kept while away.
     crate::pausing::send_set(&app, &tenant, &name).await;
 
+    // Ends with true when the node's token was withdrawn without a kick reaching this link (`node remove`,
+    // `rotate-token`, a person's removal: commands that run in another process), false when the node stopped answering.
     let pinger = {
         let peer = peer.clone();
-        let (db, tenant, name) = (app.db.clone(), tenant.clone(), name.clone());
+        let (db, tenant, name, token_hash) = (app.db.clone(), tenant.clone(), name.clone(), token_hash.clone());
         tokio::spawn(async move {
             let mut missed = 0;
             let mut recorded = std::time::Instant::now();
             let mut dropped = 0;
             loop {
                 tokio::time::sleep(PING_EVERY).await;
+                // A revocation takes effect on an open link within one ping (sc-9592's revocation target).
+                // A database error isn't a withdrawal: a slow disk mustn't drop every link (the next ping asks again).
+                if !token_still_valid(&db, &tenant, &name, &token_hash).await.unwrap_or(true) {
+                    return true;
+                }
                 let now_dropped = peer.dropped_out();
                 if now_dropped > dropped {
                     tracing::warn!(node = %name, dropped = now_dropped - dropped, "readings for a node that reads slowly were dropped to keep its queue under its cap");
@@ -276,7 +273,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
                     Err(_) => {
                         missed += 1;
                         if missed >= MISSED_PINGS {
-                            return;
+                            return false;
                         }
                     }
                 }
@@ -285,8 +282,12 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     };
     let shutting_down = tokio::select! {
         _ = task => false,
-        _ = pinger => {
-            tracing::warn!(node = %name, "node missed {MISSED_PINGS} pings; dropping its link");
+        withdrawn = pinger => {
+            if withdrawn.unwrap_or(false) {
+                tracing::info!(node = %name, "closing the link of a node whose token was withdrawn");
+            } else {
+                tracing::warn!(node = %name, "node missed {MISSED_PINGS} pings; dropping its link");
+            }
             false
         }
         _ = app.links.closed() => true,
@@ -633,6 +634,24 @@ pub async fn sync_approved(app: Arc<App>) {
             }
         }
     }
+}
+
+/// Whether the token a node linked with still lets it link: its current token, or one a rotation under way gave it.
+pub(crate) async fn token_still_valid(
+    db: &crate::db::Db,
+    tenant: &str,
+    node: &str,
+    token_hash: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM nodes WHERE tenant = ? AND name = ? AND (token_hash = ? OR pending_token_hash = ?))",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(token_hash)
+    .bind(token_hash)
+    .fetch_one(db)
+    .await
 }
 
 /// `-@<source>` and `sync:<bundle>@<target>` → (source, bundle, target).
@@ -1631,6 +1650,28 @@ mod sync_tests {
         assert_eq!(dropped, 1);
         assert_eq!(drop_owed(&app.db, t, "laptop", "file-sync/c", &["vps".to_string()]).await.unwrap(), 0, "pi's");
         assert_eq!(super::owed(&app, t, "laptop").await.len(), 1);
+    }
+
+    /// What every ping of an open link asks (sc-9592): a token that's removed, rotated away or whose node is gone no
+    /// longer counts, whichever process withdrew it (`node remove` and `rotate-token` don't reach the link to kick it).
+    #[tokio::test]
+    async fn a_withdrawn_token_stops_counting_for_an_open_link() {
+        let db = crate::db::open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        let valid = |name: &'static str, token: String| {
+            let db = db.clone();
+            async move { token_still_valid(&db, t, name, &crate::db::hash(&token)).await.unwrap() }
+        };
+        let laptop = crate::db::enrol(&db, t, "laptop").await.unwrap();
+        assert!(valid("laptop", laptop.clone()).await);
+        assert!(!valid("server", laptop.clone()).await, "another node's name");
+        // Rotated now: the old token is gone, the new one counts.
+        let new = crate::node_tokens::rotate_now(&db, t, "laptop").await.unwrap();
+        assert!(!valid("laptop", laptop).await);
+        assert!(valid("laptop", new.clone()).await);
+        // The node removed.
+        crate::db::remove_node(&db, t, "laptop").await.unwrap();
+        assert!(!valid("laptop", new).await);
     }
 }
 
