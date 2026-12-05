@@ -4,6 +4,7 @@
 //! model with it.
 
 pub mod leases;
+pub mod peer_link;
 pub mod sync_folder;
 
 use std::collections::{HashMap, VecDeque};

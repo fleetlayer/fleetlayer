@@ -2,6 +2,7 @@
 //! the block to paste into the page.
 
 use fleetlayer_models::leases::{self, Guard, Leases, NO_STALE_WRITE};
+use fleetlayer_models::peer_link::{self, NO_FORK_PINNED, PeerLink};
 use fleetlayer_models::sync_folder::{Fixes, NO_WRITE_IS_LOST, SyncFolder, sequence_diagram, step_diagram};
 
 /// The Mermaid block named `name` in `page`.
@@ -30,10 +31,14 @@ fn the_internals_page_shows_the_models() {
     let stale = fleetlayer_models::shortest(&Leases { guard: Guard::Check, clock_may_lag: false }, NO_STALE_WRITE)
         .expect("a stale write");
 
+    // the shortest run in which keeping a card for its longer history pins a fork
+    let fork = fleetlayer_models::shortest(&PeerLink { keep_checks_pinned: false }, NO_FORK_PINNED).expect("a fork");
+
     let diagrams = [
         ("sync-folder-steps", step_diagram()),
         ("sync-folder-lost-merge", sequence_diagram(run)),
         ("leases-check-only", leases::sequence_diagram(stale)),
+        ("peer-link-fork", peer_link::sequence_diagram(fork)),
     ];
     for (name, diagram) in diagrams {
         assert_eq!(

@@ -163,3 +163,40 @@ number can't refuse.
 
 The model leaves out kinds with several slots, queues with priorities and pools, payloads, and approvals: none of
 them changes who holds a lock or which number it carries.
+
+## Connected fleets: a peer's key history only grows
+
+A plane connected to another ([Connected fleets](connected-fleets.md)) pins that peer's key history, and takes a card
+from it only if the card's history extends the pinned one. That's what stops someone holding one of the peer's old
+keys from presenting a history of their own (a fork) once the real one has moved past that key. Cards arrive in a
+handshake and over a live link when the peer refreshes its card. Each is checked against the peer's row as read when
+the handshake or the link started, and kept once the link's proof passes. The model
+(`crates/fleetlayer-models/src/peer_link.rs`) has two links (two handshakes can run at once, and a link lives an
+hour), a pinned history, and four cards the peer, or whoever holds its first key, can present: the genuine history
+`A, B` and a fork `A, C, D`.
+
+The rule it checks: **the pinned history only ever grows**, each one extending the last. The link kept a card whose
+history was simply longer than the pinned one, and the checker found a fork pinned on a single link, with no second
+handshake needed: the link checks each refreshed card against the history it read when it started, not the one
+pinned since.
+
+<!-- generated: peer-link-fork -->
+```mermaid
+sequenceDiagram
+    participant P as The peer, or a holder of its old key
+    participant L as This plane's link
+    participant R as The peer's row
+    L ->> R: link 1 reads the pinned history [A]
+    P ->> L: card [A, B] on link 1: extends [A], checks out
+    L ->> R: link 1 pins [A, B]
+    P ->> L: card [A, C, D] on link 1: extends [A], checks out
+    L ->> R: link 1 pins [A, C, D]
+    Note over P,R: a fork replaced the pinned history
+```
+<!-- end generated -->
+
+Now the link checks the card against the pinned history again as it keeps it, and writes only if the row hasn't
+changed in between; a card that doesn't extend the pinned history is refused and the link closes. With that, the
+checker finds no fork. The model leaves out the rest of the link (the encryption, the signers' proofs, backoff and the
+flap hold), which tests cover, and suspension, which closes the link and is checked again before any message is
+delivered.

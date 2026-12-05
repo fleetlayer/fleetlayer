@@ -1562,6 +1562,25 @@ pub(crate) mod tests {
         crate::peer_link::keep_card(&a.db, &peer, &old_signed, &old_card, now()).await.unwrap();
         assert_eq!(crate::peer_link::card_expires(&a.db, &kb.id()).await.unwrap(), kept);
 
+        // A card is checked against the row as its handshake or link read it, and the pinned history can move before
+        // the card is kept: one that doesn't extend the history pinned now is refused at keep, never pinned or kept
+        // (the peer link model's fork, crates/fleetlayer-models).
+        let (fresh_signed, mut fresh_card) = kb.card(now()).unwrap();
+        // The card carries two rotations; the pinned history is a fork one rotation long that the card doesn't extend
+        // (it rotated to another key). Being longer isn't enough to replace it.
+        let rotate = |seq: u64| plane::rotation(&kb.id(), &kb.g, &Key::generate().unwrap().public(), seq, now(), false);
+        fresh_card.history = vec![rotate(1), rotate(2)];
+        let history_sql = "SELECT history, card FROM peers WHERE plane_id = ?";
+        let (genuine, genuine_card): (String, String) =
+            sqlx::query_as(history_sql).bind(kb.id()).fetch_one(&a.db).await.unwrap();
+        let fork = serde_json::to_string(&vec![rotate(1)]).unwrap();
+        sqlx::query("UPDATE peers SET history = ? WHERE plane_id = ?").bind(&fork).bind(kb.id()).execute(&a.db).await.unwrap();
+        let refused = crate::peer_link::keep_card(&a.db, &peer, &fresh_signed, &fresh_card, now()).await;
+        assert!(refused.is_err_and(|e| e.contains("doesn't extend")));
+        let (pinned, card): (String, String) = sqlx::query_as(history_sql).bind(kb.id()).fetch_one(&a.db).await.unwrap();
+        assert_eq!((pinned, card), (fork, genuine_card), "neither the pinned history nor the kept card changes");
+        sqlx::query("UPDATE peers SET history = ? WHERE plane_id = ?").bind(&genuine).bind(kb.id()).execute(&a.db).await.unwrap();
+
         // Suspended on the inviter's side: the link closes, and the joiner can't link again while it lasts.
         set_state(&a.db, t, "beta", "suspended", Some("testing"), "admin").await.unwrap();
         eventually("the link closed", async || !a.links.peers.up(&kb.id()).await && !b.links.peers.up(&ka.id()).await)

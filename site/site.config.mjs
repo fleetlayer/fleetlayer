@@ -132,6 +132,6 @@ export const pages = [
   { file: "releasing", group: "Reference", label: "Releases and updates", description: "How releases and self-updates work, how to check a release, and how to sign your own." },
   { file: "protocol", group: "Reference", label: "Plugin protocol", description: "Write a plugin: the JSON-RPC protocol between a node and its plugins, roles, sealed bundles, readings and status." },
   { file: "app-privacy", group: "Reference", label: "Phone app privacy", description: "What the Fleetlayer phone app for iPhone and Android does with your data: it talks only to your own fleet, and sends its publisher nothing but crash reports, which you can turn off." },
-  { file: "internals", group: "Reference", label: "Internals: every ordering checked", description: "See how Fleetlayer's trickiest protocols are model-checked by trying every ordering of their steps, what the folder sync and lease models found, and the rules they check on every push." },
+  { file: "internals", group: "Reference", label: "Internals: every ordering checked", description: "See how Fleetlayer's trickiest protocols are model-checked by trying every ordering of their steps, what the models of folder sync, leases and the peer link found, and the rules they check on every push." },
   { file: "link", group: "Reference", label: "Node link", description: "Reference for the node's link to the control plane: the WebSocket, its messages and how a moved control plane is followed." },
 ];

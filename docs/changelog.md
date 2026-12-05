@@ -114,6 +114,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
   five-kind limit now applies only to a caller's own `--or`.
+- **A connected fleet's pinned key history can no longer be replaced by a fork.** A link checked each card the peer
+  sent against the key history it read when it started, and kept any longer one, so a card refreshed on a live link
+  (or kept by a second handshake) could pin a history that didn't extend the one pinned since: what someone holding
+  one of the peer's old keys would present. Now the history is checked again as the card is kept, and a card that
+  doesn't extend the pinned history is refused and closes the link, and the card kept for the peer (whose expiry
+  the link checks) is always one with the pinned history, never an older history's. A model of the link found it
+  ([Internals](internals.md#connected-fleets-a-peers-key-history-only-grows)).
 - **Folder sync no longer loses a write in an unlucky order.** A model of the folder mirror ([Internals](internals.md)),
   whose checker tries every ordering of two devices' steps and people's saves, found five ways a write could be lost,
   now fixed: a file is swapped into place in one step and what it displaced checked (a save made in between is kept as

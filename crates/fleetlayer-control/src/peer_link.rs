@@ -178,6 +178,12 @@ fn check_peer_card(peer: &Peer, signed: &Signed, at: i64) -> Result<plane::Card,
 
 /// Keep a card that checked out, once the link's proof has too: a longer history is pinned from now on, and the card
 /// replaces the kept one only if it's at least as new (an older genuine card can't be replayed to shorten the expiry).
+///
+/// The card was checked against the peer's row as read when its handshake or link started, and the pinned history can
+/// have moved since (another handshake, an earlier `peer/card` on the same link). So the history is checked again
+/// against the row as it is now, and written only if the row hasn't changed in between: a card whose history doesn't
+/// extend the pinned one is refused, never pinned because it's longer (the peer link model in
+/// `crates/fleetlayer-models`, "the pinned history only ever grows").
 pub(crate) async fn keep_card(
     db: &Db,
     peer: &Peer,
@@ -185,24 +191,51 @@ pub(crate) async fn keep_card(
     card: &plane::Card,
     at: i64,
 ) -> Result<(), String> {
-    let history = serde_json::to_string(&card.history).map_err(|e| e.to_string())?;
     let kept = serde_json::to_string(signed).map_err(|e| e.to_string())?;
-    sqlx::query(
-        "UPDATE peers SET history = CASE WHEN ? > json_array_length(history) THEN ? ELSE history END,
-                          card = CASE WHEN json_extract(card, '$.payload.issued') IS NULL
-                                        OR json_extract(card, '$.payload.issued') <= ? THEN ? ELSE card END,
-                          updated_at = ? WHERE plane_id = ? AND state = 'active'",
-    )
-    .bind(card.history.len() as i64)
-    .bind(&history)
-    .bind(card.issued)
-    .bind(&kept)
-    .bind(at)
-    .bind(&peer.plane)
-    .execute(db)
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    for _ in 0..5 {
+        let pinned: Option<String> =
+            sqlx::query_scalar("SELECT history FROM peers WHERE plane_id = ? AND state = 'active'")
+                .bind(&peer.plane)
+                .fetch_optional(db)
+                .await
+                .map_err(|e| e.to_string())?;
+        // not active (any more): nothing is kept, and the link closes on its next look at the row
+        let Some(pinned) = pinned else { return Ok(()) };
+        let current: Vec<Signed> = serde_json::from_str(&pinned).map_err(|e| e.to_string())?;
+        if !plane::extends(&current, &card.history) {
+            return Err(format!("{}'s card doesn't extend the key history pinned for it", peer.name));
+        }
+        // A card whose history is longer becomes the kept one, as its history is pinned. One with the pinned history
+        // replaces the kept card only if it's at least as new; one with an older history (a prefix of the pinned one)
+        // never does, so the kept card always carries the pinned history.
+        let grew = card.history.len() > current.len();
+        let same = !grew && plane::extends(&card.history, &current);
+        let history = if grew { serde_json::to_string(&card.history).map_err(|e| e.to_string())? } else { pinned.clone() };
+        let written = sqlx::query(
+            "UPDATE peers SET history = ?1,
+                              card = CASE WHEN ?2 THEN ?3
+                                          WHEN ?4 AND (json_extract(card, '$.payload.issued') IS NULL
+                                                       OR json_extract(card, '$.payload.issued') <= ?5) THEN ?3
+                                          ELSE card END,
+                              updated_at = ?6 WHERE plane_id = ?7 AND state = 'active' AND history = ?8",
+        )
+        .bind(&history)
+        .bind(grew)
+        .bind(&kept)
+        .bind(same)
+        .bind(card.issued)
+        .bind(at)
+        .bind(&peer.plane)
+        .bind(&pinned)
+        .execute(db)
+        .await
+        .map_err(|e| e.to_string())?;
+        if written.rows_affected() == 1 {
+            return Ok(());
+        }
+        // the row changed between the read and the write: look again
+    }
+    Err(format!("{}'s pinned history kept changing", peer.name))
 }
 
 /// The expiry of the card kept for a peer.
