@@ -94,15 +94,18 @@ jobs:
           tags: fleetlayer-kmp
           load: true
           cache-from: type=gha,scope=fleetlayer-kmp
-      # Gradle's downloads, shared with mobile.yml's (read only here: that workflow saves them). Robolectric's
-      # Android jar comes from Maven Central on the first run.
-      - uses: actions/cache/restore@v4
+      # Gradle's downloads, kept by this workflow under its own key: mobile.yml's cache lacks the screenshot tests'
+      # libraries (Robolectric, Roborazzi), and fetching them from Maven Central on every run got HTTP 429. A first
+      # run starts from mobile.yml's cache.
+      - uses: actions/cache@v4
         with:
           path: |
             apps/mobile/.gradle-home/caches
             apps/mobile/.gradle-home/wrapper
-          key: kmp-gradle-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: kmp-gradle-
+          key: kmp-gradle-shots-${{ hashFiles('apps/mobile/gradle/libs.versions.toml', 'apps/mobile/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            kmp-gradle-shots-
+            kmp-gradle-
       - name: Install VisualCI
         if: env.VISUALCI_TOKEN != ''
         timeout-minutes: 3
@@ -113,15 +116,22 @@ jobs:
         if: env.VISUALCI_TOKEN != ''
         timeout-minutes: 2
         run: echo "VISUALCI_BUILD_ID=$(visualci build create --name android)" >> "$GITHUB_ENV"
+      # A failed first try (Maven Central refusing a busy runner) runs once more after a pause.
       - name: Draw the pictures
+        id: draw
         timeout-minutes: 25
         run: |
-          docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh screenshots
+          shots() { docker run --rm -v "$PWD/apps/mobile:/w" -w /w fleetlayer-kmp scripts/kmp.sh screenshots; }
+          status=0
+          shots || { echo "::warning::Gradle failed; trying once more in a minute"; sleep 60; shots; } || status=$?
+          # The container writes Gradle's files as root; the cache step saves them only once they're the runner's.
           sudo chown -R "$(id -u):$(id -g)" apps/mobile/out apps/mobile/.gradle-home || true
+          exit $status
       # The platform names what draws them: Robolectric's Android version and the screen (ScreenshotsTest's @Config).
       # A new one starts its own baselines.
+      # Only pictures that were drawn: an empty folder after a failed build would fail here too and hide the cause.
       - name: Send them to VisualCI
-        if: always() && env.VISUALCI_BUILD_ID != ''
+        if: always() && env.VISUALCI_BUILD_ID != '' && steps.draw.outcome == 'success'
         timeout-minutes: 5
         run: |
           visualci upload --platform robolectric-34/w411dp-420dpi --prefix android/ apps/mobile/out/screenshots
