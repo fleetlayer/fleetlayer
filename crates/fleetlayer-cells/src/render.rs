@@ -66,6 +66,11 @@ pub const CONTROL_CONFIG_PATH: &str = "/data/control.yaml";
 pub const SIGNER_NODE_CONFIG_PATH: &str = "/tmp/node.yaml";
 /// In `cell-secrets`: the SHA-256 of the signer's join token (control adds the node with it).
 pub const SIGNER_JOIN_HASH_KEY: &str = "signer-join-hash";
+/// The cell's setup code's SHA-256, alone in a Secret of its own (`cell-setup`, key `setup-code-hash`): the provisioner
+/// replaces it when the account service asks for a new code, which it may do with no other Secret of the cell's.
+pub const SETUP_SECRET: &str = "cell-setup";
+pub const SETUP_DIR: &str = "/secrets/setup";
+pub const SETUP_CODE_HASH_KEY: &str = "setup-code-hash";
 /// In the Secret `signer`.
 pub const SIGNER_JOIN_KEY: &str = "join-token";
 
@@ -307,7 +312,7 @@ pub fn signer_node_config() -> String {
          control:\n  url: ws://control:{API_PORT}/v1/link\n  token_file: {SIGNER_HOME}/node-token\n\
          mcp_server: false\n\
          typing_fallback: false\n\
-         plugins:\n  - name: plane-signer\n    command: fleetlayer-plane-signer\n    grants: [plane.sign]\n"
+         plugins:\n  - name: plane-signer\n    command: fleetlayer-plane-signer\n    grants: [plane.sign]\n    config: {{ await_init: true }}\n"
     )
 }
 
@@ -317,6 +322,7 @@ pub fn control_config() -> String {
     format!(
         "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
          join_at_start:\n  - {{ node: {SIGNER}, token_hash_file: {CELL_SECRETS_DIR}/{SIGNER_JOIN_HASH_KEY} }}\n\
+         setup_code_hash_file: {SETUP_DIR}/{SETUP_CODE_HASH_KEY}\n\
          sealed_summaries: true\n"
     )
 }
@@ -419,6 +425,15 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
             .as_array_mut()
             .expect("env is a list")
             .push(json!({ "name": "FLEETLAYER_CONTROL_CONFIG", "value": CONTROL_CONFIG_PATH }));
+        // The setup code's hash, which the provisioner may replace: optional, so a cell made before it starts too.
+        spec["containers"][0]["volumeMounts"]
+            .as_array_mut()
+            .expect("mounts are a list")
+            .push(json!({ "name": "setup", "mountPath": SETUP_DIR, "readOnly": true }));
+        spec["volumes"]
+            .as_array_mut()
+            .expect("volumes are a list")
+            .push(json!({ "name": "setup", "secret": { "secretName": SETUP_SECRET, "optional": true } }));
     }
     if !node_selector.is_null() {
         spec["nodeSelector"] = node_selector;
@@ -684,7 +699,9 @@ mod tests {
         // The settings it's given: a node with one plugin, the signer, linking to its own cell's control plane.
         let node_yaml = signer_node_config();
         assert!(node_yaml.contains("ws://control:7600/v1/link") && node_yaml.contains("grants: [plane.sign]"));
+        assert!(node_yaml.contains("await_init: true"), "it waits for its owner's recovery key");
         assert!(control_config().contains("id: first") && control_config().contains("join_at_start"));
+        assert!(control_config().contains("setup_code_hash_file: /secrets/setup/setup-code-hash"));
     }
 
     #[test]

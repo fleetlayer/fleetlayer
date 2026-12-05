@@ -98,6 +98,16 @@ Most releases need only the installer or a node's own update. These need more, o
   ping, and closes a link whose token it can't check three pings running. A rotation the node confirms over its link
   keeps that link open. A person's removal now also withdraws a rotation's token and ends the rotation, and a
   rotation that `rotate-token --print` or a removal ended before it went out is no longer sent.
+- **A hosted cell's owner sets its plane up from the app.** `fleetlayer-cells create` and the provisioner's create
+  answer show the cell's setup code once. The owner's phone or Mac app sends it with the public half of a recovery key
+  derived from the root's recovery kit (`POST /v1/plane/init`), the cell's signer makes the plane's keys around it, and
+  the app makes the root with the same code, so nobody hosting the cell holds the recovery key. Until then the card
+  answers 503 `{"state": "waiting"}`. New control.yaml setting `setup_code_hash_file` (a setup code that lasts until the
+  root is made) and plane-signer setting `await_init`. See [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app).
+- **A control plane that restarts or moves keeps serving its plane's card.** It kept the card only in memory, so until
+  its plane signer answered again (a signer on a node that's down) `/healthz?strict` said the plane had no card, and a
+  hosted cell that failed over away from its signer's node counted as broken. The newest card is now kept in the
+  database and used again at start while it's current.
 - **A node's leak alert reaches its watchers again.** When a node redacted a secret delivered to it from something
   leaving the machine, its `secrets.redacted` event was refused, since only the control plane publishes on
   `secrets`, so only the node's health and its reading said to rotate it. A node may now publish that one kind there,
@@ -170,7 +180,7 @@ Most releases need only the installer or a node's own update. These need more, o
   its own volume and service account, admitted only as that release's signer pod. The cell's control plane gets
   settings of its own (`control.yaml`, from the release), adds the signer's node at start from a one-time join token
   (`join_at_start`), and pins the plane ID from the signer's first card (`plane_signer.id: first`, audited as
-  `plane.pin`). The plane's keys are made at the owner's first sign-in from the apps (still to come). See [Many
+  `plane.pin`). The plane's keys are made at the owner's first sign-in from the apps (below). See [Many
   control planes on one cluster](cells.md).
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The

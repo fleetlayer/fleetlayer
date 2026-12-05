@@ -113,6 +113,10 @@ pub mod method {
     pub const PLANE_LINK_PROOF: &str = "link/plane_link_proof";
     /// Control plane → node: the signer plugin's list of joined planes (`PlaneCard` → `{peers}`), same grant.
     pub const PLANE_PEERS: &str = "link/plane_peers";
+    /// Control plane → node: make the plane's keys in a signer that waits for its owner (a hosted cell), around the
+    /// recovery key's public half the owner's app sent (`PlaneInit` → `{plane}`), same grant. Asking again with the
+    /// same key answers the same plane; another key is refused.
+    pub const PLANE_INIT: &str = "link/plane_init";
     /// Node → control plane: a session posts a reply in a page's chat, or reads its history (`fleetlayer pages reply`,
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
@@ -1201,6 +1205,14 @@ pub const PAGES_REPLY_MAX: usize = 8000;
 #[serde(rename_all = "camelCase")]
 pub struct PlaneCard {
     pub plugin: String,
+}
+
+/// `link/plane_init`: the signer plugin, and the recovery key's public half (base64url, 32 bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaneInit {
+    pub plugin: String,
+    pub recovery_public: String,
 }
 
 /// `link/plane_join`: the signer plugin and the join step to pass it, as is.

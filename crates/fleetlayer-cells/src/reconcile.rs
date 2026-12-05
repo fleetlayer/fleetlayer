@@ -244,7 +244,14 @@ pub async fn observe(client: &Client, http: &reqwest::Client, ns: &str, generati
     if seen.ready {
         let url = format!("http://control.{ns}.svc:{}/healthz?strict", render::API_PORT);
         match http.get(&url).timeout(Duration::from_secs(5)).send().await {
-            Ok(r) if r.status().is_success() => seen.strict_healthy = Some(true),
+            Ok(r) if r.status().is_success() => {
+                seen.strict_healthy = Some(true);
+                if let Some(body) = capped_body(r, HEALTH_BODY_MAX).await
+                    && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body)
+                {
+                    seen.plane = Some(plan::PlaneSeen::from_health(&v));
+                }
+            }
             Ok(r) => {
                 // Only the code: the body is the cell's own text, and this goes to alerts that agents read.
                 seen.strict_healthy = Some(false);
@@ -260,6 +267,25 @@ pub async fn observe(client: &Client, http: &reqwest::Client, ns: &str, generati
         }
     }
     Ok(seen)
+}
+
+/// The most of a cell's `/healthz` answer read: the answer is the cell's own, so a cell taken over can't make the
+/// manager, which every cell shares, hold more.
+const HEALTH_BODY_MAX: usize = 64 * 1024;
+
+/// A body read chunk by chunk, None once it passes `max` (nothing more is read).
+async fn capped_body(mut r: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    if r.content_length().is_some_and(|n| n > max as u64) {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Ok(Some(chunk)) = r.chunk().await {
+        if body.len() + chunk.len() > max {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Some(body)
 }
 
 /// Why a pod isn't ready, in the cluster's words: a container's waiting or terminated reason, or the scheduler's.

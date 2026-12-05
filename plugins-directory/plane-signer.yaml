@@ -18,6 +18,7 @@ config: |
     - name: plane-signer
       command: fleetlayer-plane-signer
       grants: [plane.sign]
+      # config: { await_init: true }   # a hosted cell's signer: no keys until its owner's app sets the plane up
   # and in control.yaml: plane_signer: { node: <this node>, plugin: plane-signer }
 security: >-
   Runs on a node of its own Unix user: its key never leaves that user's state directory, and the control plane only

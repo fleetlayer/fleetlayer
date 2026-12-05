@@ -162,6 +162,10 @@ provisioner:
 EOF
 
 step "install the manager"
+# The cluster's DNS on the server too: on the agent, the failover below would take name lookups down with it, and the
+# manager couldn't reach any cell (a real cluster runs more than one CoreDNS replica).
+k patch deploy coredns -n kube-system -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"srv"}}}}}' >/dev/null
+k rollout status -n kube-system deploy/coredns --timeout=120s >/dev/null
 # The manager and the provisioner on the server, which the failover below keeps running: the agent is the node it
 # stops. Pinned before they're applied, since the provisioner's log volume stays on the node its first pod lands on.
 "$cells" install --config "$work/config.yaml" --image "$tools_ref" |
@@ -182,7 +186,9 @@ docker exec "$s3" sh -c 'echo "s3.bucket.create -name cells" | weed shell -maste
 printf e2e-key >"$work/key-id"
 printf e2e-secret >"$work/secret"
 "$cells" create acme --config "$work/config.yaml" --release 1.0.0 --node srv \
-  --replica-key-id-file "$work/key-id" --replica-secret-file "$work/secret" --sse-key-file "$work/sse-key"
+  --replica-key-id-file "$work/key-id" --replica-secret-file "$work/secret" --sse-key-file "$work/sse-key" |
+  tee "$work/create.out"
+setup_code=$(grep -o 'frs_[a-z2-7]*' "$work/create.out") || { echo "create showed no setup code"; exit 1; }
 [ -s "$work/sse-key" ] || { echo "create didn't write the replica's key"; exit 1; }
 
 cell=acme
@@ -235,14 +241,62 @@ signer_linked || {
 }
 echo "   the signer's node joined and linked"
 
-step "provisioner: cell globex from a signed request"
+# The owner's first sign-in from the app: it sends the recovery key's public half with the setup code, the signer makes
+# the plane's keys, and the card appears. Reached through a port-forward, as the cell's NetworkPolicy lets nothing in.
+cell_http() { # cell_http <method> <path> [<body>]: the answer's body; fails on an error status
+  docker exec -i "$srv" sh -s "$1" "$2" "${3:-}" <<'SH'
+kubectl port-forward -n cell-acme deploy/control 17600:7600 >/dev/null 2>&1 &
+pf=$!
+for _ in $(seq 1 20); do wget -q -O /dev/null http://127.0.0.1:17600/livez 2>/dev/null && break; sleep 0.5; done
+if [ "$1" = POST ]; then
+  wget -q -O- --header "Content-Type: application/json" --post-data "$3" "http://127.0.0.1:17600$2"
+else
+  wget -q -O- "http://127.0.0.1:17600$2"
+fi
+r=$?
+kill $pf
+exit $r
+SH
+}
+recovery_public() {
+  openssl genpkey -algorithm ed25519 2>/dev/null | openssl pkey -pubout -outform DER | tail -c 32 | base64 | tr '+/' '-_' | tr -d '='
+}
+init_body() { printf '{"setup_code":"%s","recovery_public":"%s"}' "$1" "$2"; }
+if cell_http GET /.well-known/fleetlayer-plane >/dev/null 2>&1; then echo "a card before its owner set the plane up"; exit 1; fi
+recovery=$(recovery_public)
+plane=$(cell_http POST /v1/plane/init "$(init_body "$setup_code" "$recovery")" | sed -n 's/.*"plane_id":"\([^"]*\)".*/\1/p')
+[ -n "$plane" ] || { echo "the plane's init answered no plane"; exit 1; }
+cell_http GET /.well-known/fleetlayer-plane | grep -q '"card"' || { echo "no card after the init"; exit 1; }
+again=$(cell_http POST /v1/plane/init "$(init_body "$setup_code" "$recovery")" | sed -n 's/.*"plane_id":"\([^"]*\)".*/\1/p')
+[ "$again" = "$plane" ] || { echo "asking again gave $again, not $plane"; exit 1; }
+if cell_http POST /v1/plane/init "$(init_body "$setup_code" "$(recovery_public)")" >/dev/null 2>&1; then
+  echo "another recovery key was taken"; exit 1
+fi
+if cell_http POST /v1/plane/init "$(init_body frs_wrong "$recovery")" >/dev/null 2>&1; then
+  echo "a wrong setup code was taken"; exit 1
+fi
+echo "   the owner's recovery key made plane $plane; again answers the same; another key and a wrong code refused"
 req() { "$cells" request "$1" "$prov$2" --key-id e2e --key-file "$work/request-key" ${3:+--body "$3"}; }
-req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}'
+# The account service hears of it through the provisioner (from the manager's health checks).
+for _ in $(seq 1 30); do req GET /v1/cells/acme | grep -q "\"plane_id\":\"$plane\"" && break; sleep 2; done
+req GET /v1/cells/acme | grep -q "\"plane_id\":\"$plane\"" || { req GET /v1/cells/acme; echo "the provisioner doesn't show plane $plane"; exit 1; }
+req GET /v1/cells/acme | grep -q '"waiting_for":null' || { req GET /v1/cells/acme; echo "acme still waits for its owner"; exit 1; }
+echo "   the provisioner shows plane $plane, no longer waiting"
+
+step "provisioner: cell globex from a signed request"
+req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' | tee "$work/globex.json"
+grep -q '"setup_code":"frs_' "$work/globex.json" || { echo "the create answer had no setup code"; exit 1; }
 cell=globex
 wait_for "globex running and healthy" 180 phase=Running healthy=true release=1.0.0 generation=1
 req GET /v1/cells/globex | grep -q '"state":"ready"' || { req GET /v1/cells/globex; echo "globex isn't ready"; exit 1; }
-req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' >/dev/null
-echo "   asking again answers the same"
+if req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' | grep -q setup_code; then
+  echo "asking again showed the setup code again"; exit 1
+fi
+echo "   asking again answers the same, without the setup code"
+req POST /v1/cells/globex/setup-code | grep -q '"setup_code":"frs_' || { echo "no new setup code"; exit 1; }
+for _ in $(seq 1 30); do req GET /v1/cells/globex | grep -q '"waiting_for":"owner"' && break; sleep 2; done
+req GET /v1/cells/globex | grep -q '"waiting_for":"owner"' || { req GET /v1/cells/globex; echo "globex isn't waiting for its owner"; exit 1; }
+echo "   a new setup code on request; the cell says it waits for its owner"
 if req POST /v1/cells '{"name":"globex","region":"test","plane":"someone-else"}' >/dev/null 2>&1; then
   echo "another plane got globex"; exit 1
 fi
@@ -265,6 +319,12 @@ step "move to agt"
 "$cells" move acme --to agt
 wait_for "running on agt, restored from generation 1" 180 phase=Running healthy=true node=agt generation=2
 has_nodes e2e-1
+# The plane stays the same plane: the pin came back with the database, and the signer didn't move.
+for _ in $(seq 1 30); do cell_http GET /.well-known/fleetlayer-plane 2>/dev/null | grep -q '"card"' && break; sleep 2; done
+cell_http GET /.well-known/fleetlayer-plane | grep -q '"card"' || { echo "no card after the move"; exit 1; }
+moved=$(cell_http POST /v1/plane/init "$(init_body "$setup_code" "$recovery")" | sed -n 's/.*"plane_id":"\([^"]*\)".*/\1/p')
+[ "$moved" = "$plane" ] || { echo "after the move the plane is $moved, not $plane"; exit 1; }
+echo "   still plane $plane"
 # keep_old_volumes_hours is 0 here: the first placement's volume goes once the cell is healthy on agt.
 # Only the database's claims count: the signer's (signer-state) stays wherever it is.
 data_claims() { k get pvc -n cell-acme --no-headers -o custom-columns=N:.metadata.name | grep -c '^data-'; }

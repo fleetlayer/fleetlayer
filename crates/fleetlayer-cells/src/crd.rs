@@ -102,6 +102,16 @@ pub struct CellStatus {
     pub last_check: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The plane's ID, once its owner's app set it up (from the cell's `/healthz`; only a well-formed `fp_` ID is
+    /// kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plane_id: Option<String>,
+    /// The plane's signer waits for its owner's app (no keys yet).
+    #[serde(default)]
+    pub plane_waiting: bool,
+    /// Its owner's app made the plane's root.
+    #[serde(default)]
+    pub plane_root: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]

@@ -431,16 +431,20 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
                      replica made with it: fine for one team's cells"
                 );
             }
-            match provision::create_cell(&client, &config, &key, &new, Some(sse_key)).await {
-                Ok(_) => {}
+            let setup_code = match provision::create_cell(&client, &config, &key, &new, Some(sse_key)).await {
+                Ok(c) => c.setup_code,
                 Err(provision::CreateError::Taken(why)) => bail!("{why}"),
                 Err(provision::CreateError::Other(e)) => return Err(e),
-            }
+            };
             println!(
                 "cell {name} created, streaming to {}/{}; `fleetlayer-cells show {name}` follows it starting",
                 config.bucket(&name),
                 config.prefix(&name)
             );
+            if let Some(code) = setup_code {
+                // Shown once: only its hash is kept. Its owner's app sets the plane up with it.
+                println!("setup code for its owner (shown once): {code}");
+            }
         }
         Cmd::Renew { config, replica_key_id_file, replica_secret_file } => {
             let config = Config::load(&config)?;

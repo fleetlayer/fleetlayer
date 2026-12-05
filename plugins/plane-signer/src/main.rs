@@ -350,6 +350,36 @@ fn init(dir: &Path, recovery_out: &Path) -> anyhow::Result<String> {
     Ok(id)
 }
 
+/// A signer waiting for its owner (`await_init`: a hosted cell, set up with nobody at its machine) makes the plane's
+/// keys when asked, around the recovery key's public half the owner's app sent: the owner keeps the private half, so
+/// nobody hosting the signer ever holds it. There's no self-revocation here (the recovery key replaces a stolen key
+/// anyway). Asking again with the same key answers the same plane, so an app that died midway can ask again; another
+/// key is refused (`Ok(Err(why))`).
+fn init_for_owner(dir: &Path, recovery_public: &[u8; 32]) -> anyhow::Result<Result<String, String>> {
+    private_dir(dir)?;
+    let _lock = lock(dir)?;
+    if keys_path(dir).exists() {
+        let k = load(dir)?;
+        return Ok(if k.recovery_hash == plane::recovery_hash_b64(recovery_public) {
+            Ok(k.id)
+        } else {
+            Err("this plane's keys were made already, around another recovery key".to_string())
+        });
+    }
+    let genesis = plane::Key::generate().map_err(|e| anyhow::anyhow!(e))?;
+    let id = plane::plane_id(&genesis.public(), recovery_public);
+    let k = Keys {
+        id: id.clone(),
+        genesis: plane::public_b64(&genesis.public()),
+        recovery_hash: plane::recovery_hash_b64(recovery_public),
+        seeds: vec![b64(&genesis.seed())],
+        history: vec![],
+    };
+    save(dir, &k)?;
+    log(dir, json!({"event": "init", "plane": id, "by": "owner's recovery key"}));
+    Ok(Ok(id))
+}
+
 fn current_keys(k: &Keys) -> anyhow::Result<Vec<plane::KeyState>> {
     let genesis = plane::public_from_b64(&k.genesis).map_err(|e| anyhow::anyhow!(e))?;
     let rh = {
@@ -971,6 +1001,8 @@ struct Signer {
     approvers: Mutex<Option<promote::Approvers>>,
     /// Promotions waiting for their approval.
     challenges: Mutex<promote::Challenges>,
+    /// Set to wait for its owner's recovery key (`await_init`).
+    await_init: std::sync::atomic::AtomicBool,
 }
 
 struct SignerHandler(Arc<Signer>);
@@ -987,6 +1019,10 @@ fn node_meta(p: Value) -> Result<NodeMeta, RpcError> {
 struct Config {
     state_dir: Option<PathBuf>,
     promote_approvers: Option<promote::Approvers>,
+    /// Start with no keys and make them when the control plane passes on the owner's recovery key
+    /// (`_fleetlayer.dev/plane/init`). Only for a signer nobody sets up by hand: a hosted cell's.
+    #[serde(default)]
+    await_init: bool,
 }
 
 fn default_dir(home: &Path) -> PathBuf {
@@ -1009,7 +1045,12 @@ impl Handler for SignerHandler {
                     v => serde_json::from_value(v.clone()).map_err(RpcError::invalid_params)?,
                 };
                 let dir = c.state_dir.as_deref().map_or_else(|| default_dir(&home), |d| expand(&home, d));
-                load(&dir).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                if c.await_init && !keys_path(&dir).exists() {
+                    tracing::info!("no keys yet: waiting for the owner's recovery key (await_init)");
+                } else {
+                    load(&dir).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+                }
+                self.0.await_init.store(c.await_init, std::sync::atomic::Ordering::SeqCst);
                 if let Some(a) = &c.promote_approvers {
                     a.check().map_err(RpcError::invalid_params)?;
                     let keys: Vec<&str> = a.keys.iter().map(|k| k.id.as_str()).collect();
@@ -1033,10 +1074,39 @@ impl Handler for SignerHandler {
                 })
             }
             ext::method::PING => Ok(json!({})),
+            ext::method::PLANE_INIT => {
+                if !self.0.await_init.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(RpcError::refused(
+                        "this signer is set up by hand (fleetlayer-plane-signer init): it takes no recovery key from \
+                         the control plane",
+                    ));
+                }
+                let Some(dir) = self.0.dir.lock().await.clone() else {
+                    return Err(RpcError::refused("the signer isn't set up"));
+                };
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Ask {
+                    recovery_public: String,
+                }
+                let ask: Ask = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
+                let recovery = plane::public_from_b64(&ask.recovery_public).map_err(RpcError::invalid_params)?;
+                let _held = self.0.dir.lock().await;
+                match init_for_owner(&dir, &recovery).map_err(|e| RpcError::internal(e.to_string()))? {
+                    Ok(id) => Ok(json!({"plane": id})),
+                    Err(why) => {
+                        log(&dir, json!({"event": "refused", "kind": "init", "why": why}));
+                        Err(RpcError::refused(why))
+                    }
+                }
+            }
             ext::method::PLANE_CARD => {
                 let Some(dir) = self.0.dir.lock().await.clone() else {
                     return Err(RpcError::refused("the signer isn't set up"));
                 };
+                if !keys_path(&dir).exists() {
+                    return Err(RpcError::refused("waiting for its owner: the plane has no keys yet"));
+                }
                 let at = now();
                 let _held = self.0.dir.lock().await;
                 if !allow(&dir, &[("card", CARDS_PER_HOUR)], at).map_err(|e| RpcError::internal(e.to_string()))? {
@@ -1350,6 +1420,24 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signer_waiting_for_its_owner_makes_keys_around_the_owners_recovery_key() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("signer");
+        let recovery = plane::Key::generate().unwrap();
+        let id = init_for_owner(&dir, &recovery.public()).unwrap().unwrap();
+        let k = load(&dir).unwrap();
+        assert_eq!(plane::plane_id(&plane::public_from_b64(&k.genesis).unwrap(), &recovery.public()), id);
+        assert!(card(&k, now()).is_ok(), "it signs its card from then on");
+        // Again with the same key (an app that died midway): the same plane, the same keys.
+        assert_eq!(init_for_owner(&dir, &recovery.public()).unwrap().unwrap(), id);
+        assert_eq!(load(&dir).unwrap().genesis, k.genesis);
+        // Another key: refused, and nothing changes.
+        let other = plane::Key::generate().unwrap();
+        assert!(init_for_owner(&dir, &other.public()).unwrap().is_err());
+        assert_eq!(load(&dir).unwrap().recovery_hash, k.recovery_hash);
+    }
 
     #[test]
     fn init_makes_keys_and_hands_out_the_recovery_once() {

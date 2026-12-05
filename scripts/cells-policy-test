@@ -168,6 +168,8 @@ variant controllabelled 'pod["metadata"]["labels"]["fleetlayer.dev/template"] = 
 refused "control's containers labelled signer" "$work/controllabelled.yaml" "approved release"
 variant controlstate 'spec["volumes"][0]["persistentVolumeClaim"]["claimName"] = "signer-state"'
 refused "the signer's volume in control's pod" "$work/controlstate.yaml" "signer-state"
+variant controlsetupsigner 'spec["volumes"][-1]["secret"]["secretName"] = "signer"'
+refused "the signer's Secret behind control's setup volume" "$work/controlsetupsigner.yaml" "signer-state"
 variant controlsigner 'spec["volumes"][3]["secret"]["secretName"] = "signer"'
 refused "the signer's Secret in control's pod" "$work/controlsigner.yaml" "signer-state"
 FROM=signer variant signermixed 'spec["containers"][0]["image"] = "registry.example/fleetlayer/node@sha256:" + "6"*64'
@@ -239,7 +241,7 @@ else
   pass "manager: can't bind roles"
 fi
 
-# The provisioner's service account: cells' namespaces, their two bindings and three Secrets, new Cells; nothing else.
+# The provisioner's service account: cells' namespaces, their two bindings and four Secrets, new Cells; nothing else.
 as=(--as=system:serviceaccount:fleetlayer-cells:provisioner)
 who=provisioner
 cat >"$work/ns-new.yaml" <<'EOF'
@@ -264,6 +266,7 @@ try denied "cluster-admin bound in cell-acme" create rolebinding m4 -n cell-acme
   --clusterrole=cluster-admin --serviceaccount=fleetlayer-cells:provisioner
 try allowed "cell-replica in cell-acme" create secret generic cell-replica -n cell-acme --from-literal=a=b
 try allowed "the Secret signer in cell-acme" create secret generic signer -n cell-acme --from-literal=a=b
+try allowed "the Secret cell-setup in cell-acme" create secret generic cell-setup -n cell-acme --from-literal=a=b
 try denied "another Secret in cell-acme" create secret generic other -n cell-acme --from-literal=a=b
 try denied "a Secret in default" create secret generic cell-replica -n default --from-literal=a=b
 try denied "a ConfigMap in cell-acme" create configmap x -n cell-acme
@@ -295,6 +298,8 @@ k create secret generic cell-replica -n cell-acme --from-literal=a=b >/dev/null
 try denied "changing the signer's Secret" patch secret signer -n cell-acme -p '{"stringData":{"join-token":"flj_mine"}}'
 try denied "changing cell-secrets" patch secret cell-secrets -n cell-acme -p '{"stringData":{"admin-token":"mine"}}'
 try allowed "renewing cell-replica" patch secret cell-replica -n cell-acme -p '{"stringData":{"a":"c"}}'
+k create secret generic cell-setup -n cell-acme --from-literal=setup-code-hash=x >/dev/null
+try allowed "a new setup code in cell-setup" patch secret cell-setup -n cell-acme -p '{"stringData":{"setup-code-hash":"y"}}'
 if k "${as[@]}" get secrets -n kube-system >/dev/null 2>&1; then fail "provisioner: can read other Secrets"; else pass "provisioner: can't read other Secrets"; fi
 if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "provisioner: can list a cell's Secrets"; else pass "provisioner: can't list a cell's Secrets"; fi
 if k "${as[@]}" delete namespace cell-acme --dry-run=server >/dev/null 2>&1; then

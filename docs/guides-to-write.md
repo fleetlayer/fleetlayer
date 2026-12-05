@@ -3357,3 +3357,19 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   to its own containers, service account and volumes.
 - **Where it lives now:** `docs/cells.md` (What it runs), `docs/plane-identity.md` (Set it up),
   `crates/fleetlayer-cells/src/render.rs`, `crates/fleetlayer-control/src/node_tokens.rs`.
+
+## Setting up a hosted tenant's signing key without the host ever holding its recovery key
+
+- **What it is:** a hosted control plane's identity has a recovery key that can replace every other key, so whoever
+  holds it owns the plane. If the host makes it, the host can take the plane over later. Sealing it to the customer's
+  device means a device step at sign-up, a sealed copy to keep and an extra code on the recovery kit.
+- **How it was solved:** the customer's app already makes a recovery kit (one seed, written down) for the plane's root.
+  It derives the plane signer's recovery key from the same seed (HKDF with its own label) and sends only the public
+  half with a setup code. The signer makes its first key around it and never holds the recovery key, the plane's ID
+  (a hash of both public keys) is pinned at once, and the same code then makes the root. The request is repeatable (an
+  app that crashed asks again and gets the same plane), another key is refused, and the setup code is made with the
+  tenant, shown once (only its hash is kept) and replaceable until the root exists. The account service learns the
+  plane's state from the manager's health checks, so the provisioner needs no network path or admin rights in each
+  tenant.
+- **Where it lives now:** `docs/plane-identity.md` (A plane set up by its owner's app), `docs/cells.md`,
+  `plugins/plane-signer/src/main.rs` (`init_for_owner`), `crates/fleetlayer-control/src/plane.rs` (`post_init`).

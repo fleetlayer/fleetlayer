@@ -105,6 +105,10 @@ pub mod method {
     /// Node → the plane signer plugin: `{}` → `{peers: [{peer, state, transcript}]}`, the signer's own list of joined
     /// planes (`pending` or `confirmed`).
     pub const PLANE_PEERS: &str = "_fleetlayer.dev/plane/peers";
+    /// Node → the plane signer plugin, only one set to wait for its owner (`await_init`): `{recovery_public}` →
+    /// `{plane}`, the plane's keys made around the recovery key's public half the owner holds the private half of.
+    /// The same key again answers the same plane; another is refused.
+    pub const PLANE_INIT: &str = "_fleetlayer.dev/plane/init";
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";
     pub const SYNC_PUBLISH: &str = "_fleetlayer.dev/sync/publish";

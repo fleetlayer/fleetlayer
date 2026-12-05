@@ -92,6 +92,33 @@ join_at_start:
   removed later, the same token doesn't bring it back. A missing file adds nothing (the control plane logs a warning
   and runs).
 
+### A plane set up by its owner's app
+
+On a hosted cell nobody runs `fleetlayer-plane-signer init`. The signer starts with no keys, set to wait for its
+owner (`config: { await_init: true }` on the plugin in its node.yaml), and the control plane has a standing setup code
+(`setup_code_hash_file`). Until the owner arrives, `/.well-known/fleetlayer-plane` answers 503 with
+`{"state": "waiting"}`. The owner's phone or Mac app then:
+
+1. Derives the plane's recovery key from the root's recovery kit (HKDF-SHA256 of the kit's seed, info
+   `fleetlayer-plane-signer-recovery/1`), so the one kit recovers both.
+2. Sends `POST /v1/plane/init` with `{"setup_code", "recovery_public"}` (the public half, base64url). The control
+   plane checks the code without using it up and passes the key to the signer, which makes the plane's first key
+   around it and keeps no recovery key at all. The answer is `{"plane_id"}`, which the app shows to compare with the
+   account page. The same code and key again answer the same plane (an app that died midway asks again); another key
+   gets 409, a wrong code 401.
+3. Makes the plane's [root](plane-root.md) with the same code, which uses it up. Once the plane has keys, its root
+   takes only the code that made them, even if the standing code is replaced later. The control plane records the code
+   before it asks the signer, so this holds when the app's connection drops midway too; asking again with another code
+   moves it only once the signer accepts that request's recovery key.
+
+Whoever holds the setup code first sets the plane up, so give it only to the owner. If someone else got there first
+(the app's init answers 409, or the plane ID it shows isn't the one the account page shows), the plane isn't the
+owner's: its signer volume is wiped and the cell set up again with a new code, by whoever runs the cell. There's no
+way to take over a plane someone else set up, by design.
+
+There's no self-revocation in this flow: the recovery key replaces a stolen key anyway. A signer set up by hand
+refuses `link/plane_init`.
+
 A proxy that routes by path must send `/.well-known/fleetlayer-plane` (and, for [connected
 fleets](connected-fleets.md), `/v1/peer`) to the control plane, not only `/.well-known/fleetlayer`: otherwise the card
 gets whatever the proxy serves there, such as a sign-in redirect.
@@ -112,7 +139,8 @@ Rotation is only ever a command on the signer's machine: the control plane can't
 
 - **The control plane never holds the key.** It asks the signer for a freshly signed card every hour, checks it, and
   serves the newest. The signer builds the card from its own keys and history, so a control plane taken over can't
-  make it say anything else.
+  make it say anything else. It keeps the newest in its database too, so after a restart or a move it serves that
+  card (checked again, while it's current: cards last a day) until the signer gives a fresh one.
 - **The signer signs only a few kinds of thing**, each rate limited, and writes every signature and refusal to its own
   log (`signer.log` in its state directory): cards (30 an hour) and the join proofs of [connected
   fleets](connected-fleets.md) (5 an hour). A join proof names the other plane, which the signer adds to its own list

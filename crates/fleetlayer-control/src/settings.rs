@@ -19,6 +19,8 @@
 //!                                        # id: first pins the ID of the first card that node gives (a new hosted cell)
 //! join_at_start:                         # optional: nodes added at start, if they don't exist yet, each with a
 //!   - { node: plane, token_hash_file: /secrets/plane-join }   # one-time join token (the file: its SHA-256, hex)
+//! setup_code_hash_file: /secrets/setup   # optional: a setup code that works until the root is made (the file: its
+//!                                        # SHA-256, hex), handed to the plane's owner by whoever made the plane
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
@@ -77,6 +79,7 @@ struct File {
     trouble_fallback: Option<String>,
     #[serde(default)]
     join_at_start: Vec<JoinAtStartFile>,
+    setup_code_hash_file: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,6 +188,9 @@ pub struct Settings {
     /// yet is added with that one-time join token (`crate::node_tokens::join_at_start`), so a node started beside a
     /// new control plane (a hosted cell's signer) can join with no command run here.
     pub join_at_start: Vec<(String, PathBuf)>,
+    /// `setup_code_hash_file`: a setup code made with the plane (a hosted cell's, by its provisioner), which works
+    /// until the root is made, beside the 30-minute ones the admin token asks for (`crate::plane_root`).
+    pub setup_code_hash_file: Option<PathBuf>,
 }
 
 fn home() -> PathBuf {
@@ -351,6 +357,7 @@ impl Settings {
                     Ok((j.node.clone(), expand(&j.token_hash_file)))
                 })
                 .collect::<anyhow::Result<_>>()?,
+            setup_code_hash_file: f.setup_code_hash_file.as_deref().map(expand),
         })
     }
 }

@@ -319,15 +319,14 @@ where
 
 /// Makes a cell, or finishes making one an earlier call started: its namespace, the manager's and the provisioner's
 /// access to it, its Secrets and the Cell. Nothing that exists is changed, so a retry can't replace a cell's keys.
-/// `sse_key` is the replica's encryption key to use if the cell has none yet (else a new one is made). Returns whether
-/// this call wrote the cell's replica Secret, and so whether `sse_key` is the cell's key.
+/// `sse_key` is the replica's encryption key to use if the cell has none yet (else a new one is made).
 pub async fn create_cell(
     client: &Client,
     config: &Config,
     key: &Key,
     new: &NewCell,
     sse_key: Option<String>,
-) -> Result<bool, CreateError> {
+) -> Result<Created, CreateError> {
     config::check_cell_name(&new.name)?;
     if config.release(&new.release).is_none() {
         return Err(anyhow!("release {} isn't one of the approved releases", new.release).into());
@@ -392,6 +391,16 @@ pub async fn create_cell(
         }))?;
         create_or_keep(&secrets, &cell_secrets).await?;
     }
+    // The plane's setup code: only its hash is kept, so only the call that writes it can answer it.
+    let mut setup_code = None;
+    if secrets.get_opt(render::SETUP_SECRET).await?.is_none() {
+        let code = new_setup_code();
+        match secrets.create(&PostParams::default(), &setup_secret(&code)?).await {
+            Ok(_) => setup_code = Some(code),
+            Err(e) if exists(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     let mut key_used = false;
     if secrets.get_opt(render::REPLICA_SECRET).await?.is_none() {
         let sse = sse_key.unwrap_or_else(|| STANDARD.encode(random_bytes(32)));
@@ -421,7 +430,79 @@ pub async fn create_cell(
     if plane_of(made.metadata.annotations.as_ref()) != new.plane {
         return Err(CreateError::Taken(format!("the cell {} was just made for another plane", new.name)));
     }
-    Ok(key_used)
+    Ok(Created { key_used, setup_code })
+}
+
+/// What [`create_cell`] did.
+pub struct Created {
+    /// It wrote the cell's replica Secret, so the `sse_key` given is the cell's key.
+    pub key_used: bool,
+    /// The plane's standing setup code, when this call made it (only its hash is kept): the owner's app sets the plane
+    /// up with it (`POST /v1/plane/init`, then the root).
+    pub setup_code: Option<String>,
+}
+
+/// A setup code as the control plane makes them (`frs_`, 20 random bytes in base32).
+fn new_setup_code() -> String {
+    format!("frs_{}", fleetlayer_plane::base32(&random_bytes(20)))
+}
+
+fn setup_secret(code: &str) -> anyhow::Result<Secret> {
+    Ok(serde_json::from_value(json!({
+        "metadata": { "name": render::SETUP_SECRET },
+        "stringData": { render::SETUP_CODE_HASH_KEY: hex::encode(Sha256::digest(code.as_bytes())) }
+    }))?)
+}
+
+/// A new setup code for a cell whose owner hasn't made its root yet, replacing the one before (lost, or never
+/// received). 409 once the root exists. The control plane reads the hash at each check, and a mounted Secret changes
+/// within a minute or so.
+async fn new_code(server: &Server, keyid: &str, name: &str) -> Response {
+    if config::check_cell_name(name).is_err() {
+        return answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" }));
+    }
+    let cells: Api<Cell> = Api::all(server.client.clone());
+    let cell = match cells.get_opt(name).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" })),
+        Err(e) => {
+            tracing::error!("reading cell {name}: {e}");
+            return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
+        }
+    };
+    if cell.status.as_ref().is_some_and(|s| s.plane_root) {
+        return answer(StatusCode::CONFLICT, json!({ "error": "this cell's plane is set up already: it has a root" }));
+    }
+    // Initialised: its root takes only the code the init used, so a new code would make nothing (and in other hands
+    // couldn't either). An owner who lost that code re-initialises with the same recovery key and a new code only
+    // through support.
+    if cell.status.as_ref().is_some_and(|s| s.plane_id.is_some()) {
+        return answer(
+            StatusCode::CONFLICT,
+            json!({ "error": "this cell's plane was initialised already: its root is made with the code that did it" }),
+        );
+    }
+    let code = new_setup_code();
+    let secrets: Api<Secret> = Api::namespaced(server.client.clone(), &namespace(name));
+    let written = match setup_secret(&code) {
+        Ok(secret) => match secrets.create(&PostParams::default(), &secret).await {
+            Err(e) if exists(&e) => secrets
+                .patch(render::SETUP_SECRET, &kube::api::PatchParams::default(), &kube::api::Patch::Merge(&secret))
+                .await
+                .map(|_| ()),
+            other => other.map(|_| ()),
+        },
+        Err(e) => {
+            tracing::error!("a setup code for {name}: {e}");
+            return answer(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "the setup code couldn't be made" }));
+        }
+    };
+    if let Err(e) = written {
+        tracing::error!("writing {name}'s setup code: {e}");
+        return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }));
+    }
+    let _ = server.log.append(json!({ "event": "setup-code", "cell": name, "key": keyid }));
+    answer(StatusCode::OK, json!({ "setup_code": code }))
 }
 
 fn replica_secret(
@@ -543,6 +624,9 @@ pub fn state(cell: &Cell) -> Value {
         "address": address,
         "release": if s.release.is_empty() { None } else { Some(s.release.clone()) },
         "updated_at": updated,
+        "plane_id": s.plane_id,
+        "waiting_for": s.plane_waiting.then_some("owner"),
+        "plane_root": s.plane_root,
     })
 }
 
@@ -615,6 +699,7 @@ pub async fn handle(server: Arc<Server>, method: Method, uri: Uri, headers: Head
                 }
             }
         }
+        (Method::POST, ["v1", "cells", name, "setup-code"]) => new_code(&server, &keyid, name).await,
         (Method::DELETE, ["v1", "cells", name]) => {
             let _ = server.log.append(json!({ "event": "refused", "request": "delete", "cell": name, "key": keyid }));
             answer(
@@ -669,15 +754,21 @@ async fn create(server: &Server, keyid: &str, body: &[u8]) -> Response {
     }
     let new = NewCell { name: req.name.clone(), release, node: None, storage: None, plane: Some(req.plane.clone()) };
     match create_cell(&server.client, &server.config, &server.key, &new, Some(sse_key)).await {
-        Ok(key_used) => {
+        Ok(Created { key_used, setup_code }) => {
             // Which sealed key is the cell's: the one in the create entry just before, or one from an earlier
-            // request (this was a retry).
-            let _ = server.log.append(json!({ "event": "created", "cell": req.name, "sse_key_used": key_used }));
+            // request (this was a retry). The setup code isn't logged: only the answer carries it.
+            let _ = server.log.append(json!({
+                "event": "created", "cell": req.name, "sse_key_used": key_used, "setup_code_made": setup_code.is_some()
+            }));
             let cells: Api<Cell> = Api::all(server.client.clone());
-            match cells.get_opt(&req.name).await {
-                Ok(Some(cell)) => answer(StatusCode::ACCEPTED, state(&cell)),
-                _ => answer(StatusCode::ACCEPTED, json!({ "name": req.name, "state": "creating" })),
+            let mut body = match cells.get_opt(&req.name).await {
+                Ok(Some(cell)) => state(&cell),
+                _ => json!({ "name": req.name, "state": "creating" }),
+            };
+            if let Some(code) = setup_code {
+                body["setup_code"] = json!(code);
             }
+            answer(StatusCode::ACCEPTED, body)
         }
         Err(CreateError::Taken(why)) => {
             let _ = server.log.append(json!({ "event": "refused", "request": "create", "cell": req.name, "why": why }));

@@ -29,6 +29,32 @@ pub struct Observed {
     pub old_pods: bool,
     /// Why it isn't healthy, when the cluster says (a pod's waiting reason, the health check's answer).
     pub problem: Option<String>,
+    /// The plane's state, from the health check's answer, when it gave one.
+    pub plane: Option<PlaneSeen>,
+}
+
+/// What a cell's `/healthz` says of its plane.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlaneSeen {
+    pub id: Option<String>,
+    pub waiting: bool,
+    pub root: bool,
+}
+
+impl PlaneSeen {
+    /// From the health check's JSON: an ID is kept only when it's shaped like one (the body is the cell's own text).
+    pub fn from_health(v: &serde_json::Value) -> PlaneSeen {
+        let id = v["plane"].as_str().filter(|p| {
+            p.len() == 29
+                && p.starts_with("fp_")
+                && p[3..].bytes().all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+        });
+        PlaneSeen {
+            id: id.map(str::to_string),
+            waiting: v["planeWaiting"].as_bool().unwrap_or(false),
+            root: v["planeRoot"].as_bool().unwrap_or(false),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +74,13 @@ pub fn decide(spec: &CellSpec, current: &CellStatus, seen: &Observed, config: &C
     let mut delete_volumes = Vec::new();
     s.node = seen.node.clone().or(s.node);
     s.last_check = Some(now.to_string());
+    if let Some(p) = &seen.plane {
+        // An ID, once seen, stays: a plane keeps its ID, and a check that answers none (a restart's first seconds)
+        // mustn't blank it.
+        s.plane_id = p.id.clone().or(s.plane_id.take());
+        s.plane_waiting = p.waiting && s.plane_id.is_none();
+        s.plane_root = p.root;
+    }
 
     // The health of the generation that's meant to run.
     let healthy = seen.ready && seen.strict_healthy == Some(true);

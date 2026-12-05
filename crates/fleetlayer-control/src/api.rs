@@ -2204,12 +2204,16 @@ pub async fn healthz(
     let warnings: Vec<String> =
         app.authz.file_warnings.lock().unwrap_or_else(|e| e.into_inner()).values().flatten().cloned().collect();
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
+    // The plane's ID (public anyway, on its card) and whether its owner made the root: what a hosted cell's manager
+    // reports to the account service, which can't reach the cell itself.
+    let plane_root = db_free && crate::plane_root::state(&app.db).await.is_ok_and(|s| s.is_some());
     Ok((
         status,
         Json(
             json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "statusWaiting": status_waiting,
             "revocation": crate::revocation::summary(&app),
-            "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit()}),
+            "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit(),
+            "plane": crate::plane::own_id(), "planeWaiting": crate::plane::waiting_for_owner(), "planeRoot": plane_root}),
         ),
     ))
 }

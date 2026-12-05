@@ -34,9 +34,13 @@ control plane never does. The two meet without anyone enrolling a node by hand:
 - The control plane takes the plane ID from the first card the signer sends and pins it (`plane_signer.id: first`).
   Until then the cell counts as healthy and waiting for setup.
 
-The signer starts with no keys: the plane's keys are made when the cell's owner first signs in from the phone or Mac
-app, which keeps the recovery key, so nobody hosting the cell ever holds it. (That step isn't built yet: until it is, a
-cell's signer waits.) The signer's volume isn't replicated: a cell that loses it loses the plane's keys, and its owner
+The signer starts with no keys. `create` (or the provisioner) makes the plane's **setup code** and shows it once:
+only its hash is kept, in a Secret of its own (`cell-setup`), which the provisioner replaces when asked for a new
+code. The cell's owner gives it to the phone or Mac app at their first sign-in,
+and the app derives the plane's recovery key from the root's recovery kit and sends only its public half with the code
+(`POST /v1/plane/init`, [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)). The signer makes the
+plane's keys around it, and the app makes the root with the same code. So nobody hosting the cell ever holds the
+recovery key. The signer's volume isn't replicated: a cell that loses it loses the plane's keys, and its owner
 replaces them with the recovery key ([Plane identity](plane-identity.md#what-a-plane-has)). The signer pod therefore stays on the node it
 first ran on, like any pod on a local volume; a move or failover moves only the control plane's pod.
 
@@ -209,8 +213,9 @@ To retire a release, move every cell off it, then remove it from `releases:` and
 The manager can't make cells: creating a namespace and writing Secrets are rights it doesn't have. The provisioner
 (`fleetlayer-cells provision`) does that on requests signed by an account service, so the account service never holds
 the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
-itself), its three Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
-three in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them). A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
+itself), its four Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
+four in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them) and
+its setup code (when the account service asks for a new one). A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
 
 ```yaml
 provisioner:
@@ -263,8 +268,9 @@ for trying it out.
 
 | Request | Answer |
 | --- | --- |
-| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. Asking again for the same name and plane gives the same answer, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `release` and `updated_at`, or 404. |
+| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state, plus `setup_code` in the answer that made the cell's Secrets: only its hash is kept, so keep it for the cell's owner. Asking again for the same name and plane gives the same answer without the code, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code"}`: a new setup code, replacing the one before (lost, or the first answer never arrived). The cell's control plane reads the new hash from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
 | `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
 
 ## Testing it

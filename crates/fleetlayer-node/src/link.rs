@@ -588,6 +588,7 @@ fn signer_node_allows(method: &str) -> bool {
             | l::method::PLANE_JOIN
             | l::method::PLANE_LINK_PROOF
             | l::method::PLANE_PEERS
+            | l::method::PLANE_INIT
             | l::method::TOKEN_ROTATE
     )
 }
@@ -621,6 +622,7 @@ impl Handler for FromControl {
             l::method::PLANE_JOIN => crate::plane::join(&self.node, params(p)?).await,
             l::method::PLANE_LINK_PROOF => crate::plane::link_proof(&self.node, params(p)?).await,
             l::method::PLANE_PEERS => crate::plane::peers(&self.node, params(p)?).await,
+            l::method::PLANE_INIT => crate::plane::init(&self.node, params(p)?).await,
             l::method::PAGES_CHAT_SERVE => crate::pages::chat_serve(&self.node, params(p)?).await,
             l::method::SESSION_SERVE => crate::start::serve(&self.node, params(p)?).await,
             l::method::SESSION_ACT_SERVE => crate::act::serve(&self.node, params(p)?).await,
@@ -813,6 +815,7 @@ mod tests {
             l::method::PLANE_JOIN,
             l::method::PLANE_LINK_PROOF,
             l::method::PLANE_PEERS,
+            l::method::PLANE_INIT,
             ext::method::PING,
             l::method::TOKEN_ROTATE,
         ] {

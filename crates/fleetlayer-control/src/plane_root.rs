@@ -6,7 +6,9 @@
 //! The one thing it decides is who may make version 1, since anyone who makes it first holds the root. That takes a
 //! setup code: the admin token asks for one (`POST /v1/plane/root/setup`), it lasts 30 minutes, works once, and
 //! there's no code once a root exists. On a plane someone else runs for you, they hand you the code; if they used it
-//! themselves first, your device's `init` fails, which is the sign something's wrong.
+//! themselves first, your device's `init` fails, which is the sign something's wrong. A plane made for someone else (a
+//! hosted cell) can also have a standing code from the start (`setup_code_hash_file`), which works the same way but
+//! until the root is made rather than for 30 minutes.
 
 use std::sync::Arc;
 
@@ -24,6 +26,51 @@ use crate::db::{DEFAULT_TENANT, Db};
 
 /// How long a setup code works.
 pub const SETUP_SECS: i64 = 30 * 60;
+
+/// Where the standing setup code's SHA-256 (hex) is (`setup_code_hash_file`). Read at each check, not once: whoever
+/// made the plane may replace it (a hosted cell's provisioner, when its owner lost the first), and a mounted Secret
+/// changes in place.
+static STANDING: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Set where the standing setup code's hash is, once at start.
+pub fn load_standing(file: Option<&std::path::Path>) -> anyhow::Result<()> {
+    if let Some(f) = file
+        && standing_hash(f).is_none()
+    {
+        tracing::warn!(file = %f.display(), "setup_code_hash_file: no SHA-256 there (yet), so no standing setup code");
+    }
+    let _ = STANDING.set(file.map(std::path::Path::to_path_buf));
+    Ok(())
+}
+
+fn standing_hash(f: &std::path::Path) -> Option<String> {
+    let h = std::fs::read_to_string(f).ok()?.trim().to_ascii_lowercase();
+    (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
+}
+
+fn standing_matches(code: &str) -> bool {
+    STANDING.get().and_then(|f| f.as_deref()).and_then(standing_hash).is_some_and(|h| h == crate::db::hash(code))
+}
+
+/// Whether `code` would make the root now (before it's made: a live 30-minute code or the standing one), without
+/// using it up. For the steps before the root that the same code allows (`POST /v1/plane/init`).
+pub async fn setup_code_ok(db: &Db, code: &str, at: i64) -> Result<bool, Refusal> {
+    if state(db).await.map_err(internal)?.is_some() {
+        return Ok(false);
+    }
+    if standing_matches(code) {
+        return Ok(true);
+    }
+    let live: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM plane_root_setup WHERE tenant = ? AND code_hash = ? AND expires_at > ?")
+            .bind(DEFAULT_TENANT)
+            .bind(crate::db::hash(code))
+            .bind(at)
+            .fetch_optional(db)
+            .await
+            .map_err(internal)?;
+    Ok(live.is_some())
+}
 /// A version's largest JSON body (16 admins with P-256 keys fit in a few kilobytes).
 pub const MAX_BODY: usize = 16 * 1024;
 
@@ -120,6 +167,23 @@ pub async fn accept(
         if versions.is_empty() { None } else { Some(root::replay(&versions, None, STORED).map_err(internal)?) };
     if before.is_none() {
         let code = code.ok_or((StatusCode::UNAUTHORIZED, "making a plane's root takes its setup code".to_string()))?;
+        // A plane its owner's app initialised (`POST /v1/plane/init`): only the code that init used, and that one even
+        // if it was replaced since (whoever initialised the plane holds it; a replacement made in between mustn't
+        // lock its owner out).
+        let bound: Option<String> = sqlx::query_scalar("SELECT code_hash FROM plane_init WHERE tenant = ?")
+            .bind(DEFAULT_TENANT)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(internal)?;
+        let bound_matches = bound.as_deref() == Some(crate::db::hash(code).as_str());
+        if bound.is_some() && !bound_matches {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "this plane was set up with another setup code: its root is made with that one (if you didn't set it \
+                 up, someone else did first: don't use this plane)"
+                    .into(),
+            ));
+        }
         let used = sqlx::query("DELETE FROM plane_root_setup WHERE tenant = ? AND code_hash = ? AND expires_at > ?")
             .bind(DEFAULT_TENANT)
             .bind(crate::db::hash(code))
@@ -127,7 +191,7 @@ pub async fn accept(
             .execute(&mut *tx)
             .await
             .map_err(internal)?;
-        if used.rows_affected() != 1 {
+        if used.rows_affected() != 1 && !standing_matches(code) && !bound_matches {
             return Err((StatusCode::FORBIDDEN, "that setup code is wrong, used or expired: ask for a new one".into()));
         }
     }
@@ -323,6 +387,52 @@ mod tests {
     fn first() -> Version {
         let (k, a) = ed(1);
         root::first(PLANE, &a, &Key::from_seed(&[9; 32]).public(), NOW).sign(&k)
+    }
+
+    /// The standing code (a hosted cell's, from its provisioner): no expiry, checked without being used up, and done
+    /// once the root is made. The only test that sets it (it's read once per process).
+    #[tokio::test]
+    async fn a_standing_setup_code_works_until_the_root_is_made() {
+        let db = crate::db::open_memory().await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("setup-code-hash");
+        let code = "frs_standingcodeforthetest";
+        std::fs::write(&file, format!("{}\n", crate::db::hash(code))).unwrap();
+        load_standing(Some(&file)).unwrap();
+        let late = NOW + 365 * 24 * 3600;
+        assert!(setup_code_ok(&db, code, late).await.unwrap(), "no expiry");
+        // Replaced (a new code for an owner who lost the first): the new one works, the old one doesn't.
+        let replaced = "frs_replacementcodeforthetest";
+        std::fs::write(&file, crate::db::hash(replaced)).unwrap();
+        assert!(!setup_code_ok(&db, code, NOW).await.unwrap());
+        assert!(setup_code_ok(&db, replaced, NOW).await.unwrap());
+        std::fs::write(&file, crate::db::hash(code)).unwrap();
+        assert!(setup_code_ok(&db, code, late).await.unwrap(), "checking doesn't use it up");
+        assert!(!setup_code_ok(&db, "frs_other", NOW).await.unwrap());
+        accept(&db, Some(PLANE), Some(code), &first(), NOW).await.unwrap();
+        assert!(!setup_code_ok(&db, code, NOW).await.unwrap(), "done once the root exists");
+    }
+
+    /// A plane its owner's app initialised takes its root only with the code that init used: another live code (a
+    /// replaced one, in someone else's hands) is refused.
+    #[tokio::test]
+    async fn an_initialised_plane_takes_its_root_only_with_the_init_code() {
+        let db = crate::db::open_memory().await.unwrap();
+        let (code, _) = new_setup_code(&db, NOW).await.unwrap();
+        let bind = async |code: &str| {
+            sqlx::query("INSERT OR REPLACE INTO plane_init (tenant, code_hash, updated_at) VALUES (?, ?, 0)")
+                .bind(DEFAULT_TENANT)
+                .bind(crate::db::hash(code))
+                .execute(&db)
+                .await
+                .unwrap();
+        };
+        bind("frs_theotherone").await;
+        assert_eq!(accept(&db, Some(PLANE), Some(&code), &first(), NOW).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        // The init's code works even once it's no longer a live code (a replacement was made after the init).
+        bind("frs_usedbytheinit").await;
+        assert_eq!(accept(&db, Some(PLANE), Some("frs_usedbytheinit"), &first(), NOW).await.unwrap().version, 1);
+        assert!(setup_code_ok(&db, &code, NOW).await.is_ok_and(|ok| !ok), "the other code is done too");
     }
 
     #[tokio::test]

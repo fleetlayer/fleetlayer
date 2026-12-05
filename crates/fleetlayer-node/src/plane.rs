@@ -14,6 +14,11 @@ pub async fn card(node: &Node, req: l::PlaneCard) -> Result<Value, RpcError> {
     ask(node, &req.plugin, ext::method::PLANE_CARD, serde_json::json!({})).await
 }
 
+/// Make the plane's keys, in a signer waiting for its owner, around the recovery key's public half.
+pub async fn init(node: &Node, req: l::PlaneInit) -> Result<Value, RpcError> {
+    ask(node, &req.plugin, ext::method::PLANE_INIT, serde_json::json!({"recoveryPublic": req.recovery_public})).await
+}
+
 /// One step of a join (federation stage 2), passed as is to the same plugin under the same grant.
 pub async fn join(node: &Node, req: l::PlaneJoin) -> Result<Value, RpcError> {
     ask(node, &req.plugin, ext::method::PLANE_JOIN, req.step).await

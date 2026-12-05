@@ -137,6 +137,7 @@ pub fn templates_policy() -> Value {
         || (v.name == 'replica' && has(v.secret) && v.secret.secretName == 'cell-replica' && !has(v.secret.items)) \
         || (v.name == 'cell-secrets' && has(v.secret) && v.secret.secretName == 'cell-secrets' \
             && !has(v.secret.items)) \
+        || (v.name == 'setup' && has(v.secret) && v.secret.secretName == 'cell-setup' && !has(v.secret.items)) \
         || (v.name == 'tmp' && has(v.emptyDir))))";
     json!({
         "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
@@ -317,26 +318,27 @@ pub fn provisioner_cluster_role() -> Value {
     })
 }
 
-/// Its rights inside one cell's namespace: that cell's three Secrets. Not listing, not deleting.
+/// Its rights inside one cell's namespace: that cell's four Secrets. Not listing, not deleting.
 pub fn provisioner_cell_role() -> Value {
     json!({
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
         "metadata": { "name": PROVISIONER_CELL_ROLE },
         "rules": [
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["get"],
-              "resourceNames": [crate::render::SECRETS, crate::render::REPLICA_SECRET, crate::render::SIGNER] },
-            // Only the replica's credentials change after a cell is made (renewed): the signer's join token and the
-            // control plane's Secret stay as they were written.
+              "resourceNames": [crate::render::SECRETS, crate::render::REPLICA_SECRET, crate::render::SIGNER,
+                                crate::render::SETUP_SECRET] },
+            // Only the replica's credentials (renewed) and the setup code (a new one for the account service) change
+            // after a cell is made: the signer's join token and the control plane's Secret stay as they were written.
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["patch"],
-              "resourceNames": [crate::render::REPLICA_SECRET] },
-            // RBAC can't limit a create by name: the provisioner's policy allows only those three.
+              "resourceNames": [crate::render::REPLICA_SECRET, crate::render::SETUP_SECRET] },
+            // RBAC can't limit a create by name: the provisioner's policy allows only those four.
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["create"] },
         ]
     })
 }
 
 /// What the provisioner may write: cells' namespaces with their labels, the two bindings each holds (to exactly the
-/// manager and the provisioner), the cell's three Secrets, and new Cells.
+/// manager and the provisioner), the cell's four Secrets, and new Cells.
 pub fn provisioner_policy(config: &Config) -> Value {
     let manager = format!(
         "object.roleRef.name == '{CELL_ROLE}' && object.subjects.size() == 1 \
@@ -361,7 +363,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
               && (({manager}) || ({provisioner}))) \
          : request.resource.resource == 'secrets' \
            ? (request.namespace.startsWith('{NAMESPACE_PREFIX}') \
-              && object.metadata.name in ['{s1}', '{s2}', '{s3}'] \
+              && object.metadata.name in ['{s1}', '{s2}', '{s3}', '{s4}'] \
               && (!has(object.type) || object.type == 'Opaque') \
               && (!has(object.immutable) || !object.immutable)) \
          : request.resource.resource == 'cells' \
@@ -375,6 +377,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
         s1 = crate::render::SECRETS,
         s2 = crate::render::REPLICA_SECRET,
         s3 = crate::render::SIGNER,
+        s4 = crate::render::SETUP_SECRET,
     );
     json!({
         "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",

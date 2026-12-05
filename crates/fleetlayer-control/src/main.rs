@@ -1146,6 +1146,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(devices::run(app.clone()));
             plane::load_pinned(&app.db).await?;
+            plane_root::load_standing(settings.setup_code_hash_file.as_deref())?;
             for node in node_tokens::join_at_start(&app, db::DEFAULT_TENANT, &settings.join_at_start).await? {
                 tracing::info!(node, "added from join_at_start: it joins with its one-time token");
             }
@@ -2748,6 +2749,7 @@ async fn serve(
         .route("/.well-known/fleetlayer-plane-root", get(plane_root::well_known))
         .route("/v1/plane/root", axum::routing::post(plane_root::post_version))
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
+        .route("/v1/plane/init", axum::routing::post(plane::post_init))
         .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))

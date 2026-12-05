@@ -1920,6 +1920,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "ed25519-dalek",
+ "fleetlayer-plane",
  "fleetlayer-protocol",
  "fleetlayer-web",
  "futures",

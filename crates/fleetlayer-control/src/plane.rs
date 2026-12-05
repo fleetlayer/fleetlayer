@@ -48,16 +48,40 @@ pub fn own_id() -> Option<String> {
     PINNED.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// With `id: first`, the ID pinned before (kept in the database), so it's known before the first card of this run.
+/// With `id: first`, the ID pinned before (kept in the database), so it's known before the first card of this run; and
+/// the last card taken, while it's still current, so a restart or a move doesn't wait for the signer to have one.
 pub async fn load_pinned(db: &crate::db::Db) -> anyhow::Result<()> {
-    if signer().is_some_and(|(_, _, id)| id == FIRST) {
-        let id: Option<String> = sqlx::query_scalar("SELECT plane_id FROM plane_identity WHERE tenant = ?")
+    let Some((_, _, configured)) = signer() else { return Ok(()) };
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT plane_id, card FROM plane_identity WHERE tenant = ?")
             .bind(crate::db::DEFAULT_TENANT)
             .fetch_optional(db)
             .await?;
-        *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = id;
+    if configured == FIRST {
+        *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = row.as_ref().map(|(id, _)| id.clone());
+    }
+    if let Some((id, Some(card))) = row {
+        match kept_card(&id, configured, &card, jiff::Timestamp::now().as_second()) {
+            Ok(kept) => *CARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(kept),
+            Err(e) => tracing::info!("the plane's kept card isn't used: {e}; its signer gives a new one"),
+        }
     }
     Ok(())
+}
+
+/// A card kept in the database, checked again as it's loaded: signed by the plane's key, current, for the plane's ID.
+fn kept_card(
+    id: &str,
+    configured: &str,
+    card: &str,
+    now: i64,
+) -> Result<(fleetlayer_plane::Signed, fleetlayer_plane::Card), String> {
+    let signed: fleetlayer_plane::Signed = serde_json::from_str(card).map_err(|e| e.to_string())?;
+    let checked = fleetlayer_plane::check_card(&signed, now)?;
+    if checked.id != id || (configured != FIRST && checked.id != configured) {
+        return Err(format!("it's for plane {}", checked.id));
+    }
+    Ok((signed, checked))
 }
 
 /// The node the plane signer runs on (`plane_signer` in control.yaml), when there is one.
@@ -128,13 +152,15 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
         }
     }
     sqlx::query(
-        "INSERT INTO plane_identity (tenant, plane_id, history, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (tenant) DO UPDATE SET history = excluded.history, updated_at = excluded.updated_at",
+        "INSERT INTO plane_identity (tenant, plane_id, history, updated_at, card) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (tenant) DO UPDATE SET history = excluded.history, updated_at = excluded.updated_at,
+         card = excluded.card",
     )
     .bind(tenant)
     .bind(&checked.id)
     .bind(serde_json::to_string(&checked.history).map_err(|e| e.to_string())?)
     .bind(crate::db::now_ms())
+    .bind(serde_json::to_string(&signed).map_err(|e| e.to_string())?)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -391,6 +417,114 @@ pub fn problem(now: i64) -> Option<String> {
     }
 }
 
+/// A plane whose signer waits for its owner (`id: first`, nothing pinned yet): no card until the owner's app sets it up
+/// (`POST /v1/plane/init`).
+pub fn waiting_for_owner() -> bool {
+    signer().is_some_and(|(_, _, id)| id == FIRST) && own_id().is_none()
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InitAsk {
+    setup_code: String,
+    recovery_public: String,
+}
+
+/// `POST /v1/plane/init` `{setup_code, recovery_public}` → `{plane_id}`: the owner's app, on a plane whose signer waits
+/// for it (a hosted cell, `plane_signer.id: first`), has the signer make the plane's keys around the recovery key's
+/// public half, which the app derived from the root's recovery kit: the private half stays with the owner. Takes the
+/// same setup code as the root's version 1, without using it up (the app makes the root with it next). Asking again
+/// with the same key answers the same plane; another key gets 409.
+pub async fn post_init(
+    axum::extract::State(app): axum::extract::State<Arc<App>>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    match init(&app, &body).await {
+        Ok(plane) => Json(serde_json::json!({ "plane_id": plane })).into_response(),
+        Err((status, error)) => (status, Json(serde_json::json!({ "error": error }))).into_response(),
+    }
+}
+
+async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
+    let Some((node, plugin, id)) = signer() else {
+        return Err((StatusCode::NOT_FOUND, "this plane has no plane signer (plane_signer in control.yaml)".into()));
+    };
+    if id != FIRST {
+        return Err((
+            StatusCode::CONFLICT,
+            "this plane's signer was set up by hand: its keys aren't made from here (docs/plane-identity.md)".into(),
+        ));
+    }
+    if body.len() > 4096 {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "too long".into()));
+    }
+    let ask: InitAsk = serde_json::from_slice(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("expected {{setup_code, recovery_public}}: {e}")))?;
+    fleetlayer_plane::public_from_b64(&ask.recovery_public)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("recovery_public: {e}")))?;
+    let at = jiff::Timestamp::now().as_second();
+    if !crate::plane_root::setup_code_ok(&app.db, &ask.setup_code, at).await? {
+        return Err((StatusCode::UNAUTHORIZED, "that setup code is wrong, used or expired".into()));
+    }
+    let peer = app.links.peer(crate::db::DEFAULT_TENANT, node).await.ok_or_else(|| {
+        (StatusCode::SERVICE_UNAVAILABLE, format!("the plane signer's node {node} isn't linked yet: try again shortly"))
+    })?;
+    // The code is bound before the signer is asked, so keys made by a request whose answer is lost (the app's
+    // connection dropped) are never left without it: only this code makes the root. Another code moves the binding
+    // only after the signer accepts its request, which takes the owner's recovery key.
+    let code_hash = crate::db::hash(&ask.setup_code);
+    let internal = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    sqlx::query("INSERT INTO plane_init (tenant, code_hash, updated_at) VALUES (?, ?, ?) ON CONFLICT(tenant) DO NOTHING")
+        .bind(crate::db::DEFAULT_TENANT)
+        .bind(&code_hash)
+        .bind(at)
+        .execute(&app.db)
+        .await
+        .map_err(internal)?;
+    let v: Value = peer
+        .request_within(
+            l::method::PLANE_INIT,
+            &l::PlaneInit { plugin: plugin.clone(), recovery_public: ask.recovery_public.clone() },
+            Duration::from_secs(15),
+        )
+        .await
+        .map_err(|e| (StatusCode::CONFLICT, format!("the plane signer: {}", e.message)))?;
+    let plane = v["plane"].as_str().unwrap_or_default().to_string();
+    // Its first card pins the ID now, so the root can be made at once (asked again, it's pinned already: no card is
+    // asked for, so retries can't use up the signer's hourly cards).
+    if own_id().as_deref() != Some(plane.as_str()) {
+        refresh(app).await.map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, format!("the plane's first card: {e}")))?;
+    }
+    if own_id().as_deref() != Some(plane.as_str()) {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("the signer made plane {plane}, but this plane is pinned to another"),
+        ));
+    }
+    // The signer took this recovery key, so this is the owner (or the plane's first init): only this code makes the root
+    // now, also when another code was bound before (a replaced one).
+    sqlx::query("UPDATE plane_init SET code_hash = ?, updated_at = ? WHERE tenant = ? AND code_hash <> ?")
+        .bind(&code_hash)
+        .bind(at)
+        .bind(crate::db::DEFAULT_TENANT)
+        .bind(&code_hash)
+        .execute(&app.db)
+        .await
+        .map_err(internal)?;
+    let entry = crate::audit::Entry {
+        decision: "approved".into(),
+        subject: "setup-code".into(),
+        verb: "plane.init".into(),
+        target: format!("plane:{plane}"),
+        reason: "the plane's keys, made around its owner's recovery key".into(),
+    };
+    if let Err(e) = app.audit.record(&app.db, crate::db::DEFAULT_TENANT, entry).await {
+        tracing::error!("the plane init's audit entry couldn't be written: {e}");
+    }
+    tracing::info!(plane, "the plane's keys were made around its owner's recovery key");
+    Ok(plane)
+}
+
 /// `GET /.well-known/fleetlayer-plane`: the public card (`{card}`), or 404 saying why there's none.
 pub async fn well_known() -> axum::response::Response {
     let now = jiff::Timestamp::now().as_second();
@@ -400,6 +534,14 @@ pub async fn well_known() -> axum::response::Response {
             ([(axum::http::header::CACHE_CONTROL, "public, max-age=300")], Json(serde_json::json!({"card": signed})))
                 .into_response()
         }
+        _ if waiting_for_owner() => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "state": "waiting",
+                "message": "this plane has no keys yet: its owner's first sign-in from the phone or Mac app makes them"
+            })),
+        )
+            .into_response(),
         _ if signer().is_none() => {
             (StatusCode::NOT_FOUND, "this plane has no plane signer set up (plane_signer in control.yaml)\n")
                 .into_response()
@@ -437,6 +579,23 @@ mod tests {
             expires: now + plane::CARD_LIFE_SECS,
         };
         serde_json::to_value(signer.sign(plane::DOMAIN_CARD, &serde_json::to_value(c).unwrap())).unwrap()
+    }
+
+    /// The card taken is kept in the database, and a restart uses it while it's current and for the plane's ID.
+    #[tokio::test]
+    async fn the_card_taken_is_kept_for_a_restart() {
+        let db = crate::db::open_memory().await.unwrap();
+        let (g, r) = (plane::Key::generate().unwrap(), plane::Key::generate().unwrap());
+        let id = plane::plane_id(&g.public(), &r.public());
+        let now = 1_800_000_000;
+        take(&db, &id, &card(&g, &r, vec![], &g, now), now).await.unwrap();
+        let kept: String = sqlx::query_scalar("SELECT card FROM plane_identity").fetch_one(&db).await.unwrap();
+        assert_eq!(kept_card(&id, FIRST, &kept, now + 60).unwrap().1.id, id);
+        assert_eq!(kept_card(&id, &id, &kept, now + 60).unwrap().1.id, id);
+        assert!(kept_card(&id, "fp_another", &kept, now).is_err(), "control.yaml names another plane");
+        assert!(kept_card("fp_another", FIRST, &kept, now).is_err(), "pinned to another plane");
+        assert!(kept_card(&id, FIRST, &kept, now + plane::CARD_LIFE_SECS).is_err(), "expired");
+        assert!(kept_card(&id, FIRST, "not json", now).is_err());
     }
 
     /// The plane's ID is pinned, and a card whose history doesn't extend the one accepted before (a rollback) is
