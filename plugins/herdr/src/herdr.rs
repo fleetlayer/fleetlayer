@@ -108,6 +108,30 @@ pub fn name_taken(tabs: &TabList, label: &str) -> Option<(String, Value)> {
 pub const GROUP_TOKEN: &str = "group";
 
 /// Whether this herdr takes pane metadata tokens (`pane report-metadata --token`), so a group can be set at all.
+/// The agent kinds herdr starts by name (`herdr agent start --kind`), from its own help, so they follow its version.
+/// None when it can't say (an older herdr, or it isn't there): starts then name only what a harness plugin offers.
+pub async fn agent_kinds(herdr: &str) -> Vec<String> {
+    match tokio::process::Command::new(herdr).args(["agent", "start", "--help"]).output().await {
+        Ok(out) if out.status.success() => kinds_from_help(&String::from_utf8_lossy(&out.stdout)),
+        _ => vec![],
+    }
+}
+
+/// The `--kind` values in herdr's help: `[possible values: pi, claude, codex, …]`. Only plain names (letters, digits,
+/// `-` and `_`): anything else in the list is left out.
+pub fn kinds_from_help(help: &str) -> Vec<String> {
+    let Some(start) = help.find("[possible values:") else { return vec![] };
+    let rest = &help[start + "[possible values:".len()..];
+    let Some(end) = rest.find(']') else { return vec![] };
+    rest[..end]
+        .split(',')
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && k.len() <= 64)
+        .filter(|k| k.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !k.starts_with('-'))
+        .map(str::to_string)
+        .collect()
+}
+
 pub async fn takes_tokens(herdr: &str) -> bool {
     match tokio::process::Command::new(herdr).args(["pane", "report-metadata", "--help"]).output().await {
         Ok(out) => out.status.success() && String::from_utf8_lossy(&out.stdout).contains("--token"),
@@ -1068,6 +1092,14 @@ pub async fn prompt(herdr: &str, pane: &str, text: &str) -> Result<(), Failure> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_agent_kinds_come_from_herdrs_help_and_only_plain_names() {
+        let help = "Options:\n      --kind <KIND>\n          Supported agent kind\n          \n          \
+                    [possible values: pi, claude, codex, gemini, ../x, -rf, a b]\n";
+        assert_eq!(super::kinds_from_help(help), ["pi", "claude", "codex", "gemini"]);
+        assert!(super::kinds_from_help("no list here").is_empty());
+    }
+
     // `pane process-info` as stock herdr 0.9.5 printed it for a pane whose Claude Code started a background session
     // (4 December 2026), shortened; and the two sessions' entries in Claude Code's registry.
     fn regs() -> Vec<super::Registration> {

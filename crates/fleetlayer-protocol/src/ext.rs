@@ -265,6 +265,11 @@ pub struct SessionManagerRole {
     /// shows only in Fleetlayer's own views.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub groups: bool,
+    /// Harnesses it starts by name itself, checked by the manager against a fixed list of its own (herdr's agent
+    /// kinds: `codex`, `gemini`, …), so a start may name them though no harness plugin speaks for them. Never a
+    /// manager that runs the name as a program (tmux, Rex): those offer only what a harness plugin declares.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub harnesses: Vec<String>,
 }
 
 /// Watching a terminal, typing into it beside whoever has it open, or driving it.

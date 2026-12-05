@@ -350,7 +350,7 @@ characters (emoji made with zero-width joiners or variation selectors, like âœ”ï
 agent's model and thinking effort, on start and resume; left out, the agent's own defaults. `--harness` takes
 `claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor` or `gemini` (docs/harnesses.md says what works with
 each), or a name an ACP plugin's agents give; `fleetlayer me` lists each node's harnesses in brackets ("no terminal"
-for an ACP agent's), and a harness the target node doesn't offer is refused, with the list it does offer; OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. A resume that fails (the
+for an ACP agent's), and a harness the target node doesn't offer is refused, with the list it does offer (with herdr, every agent kind herdr starts; under tmux or Rex, only what a harness plugin speaks for); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. A resume that fails (the
 agent has no such session) closes the tab it opened and says the agent's own last line. One that would wait on a
 screen nobody sees (Claude Code's first-run setup or login on that machine, Codex's hooks review or sign-in, Gemini
 CLI's sign-in) fails with which screen and what to do:

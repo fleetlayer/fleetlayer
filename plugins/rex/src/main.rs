@@ -279,6 +279,8 @@ impl Handler for Shared {
                     keys: false,
                     own_messages: vec![],
                     groups: false,
+                    // It runs a harness's name as a program: it launches only what a harness plugin offers.
+                    harnesses: vec![],
                 };
                 let meta = PluginMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,

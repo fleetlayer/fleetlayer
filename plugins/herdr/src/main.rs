@@ -331,6 +331,7 @@ impl Handler for Shared {
                 };
                 // Groups are only pane tokens, which any herdr with `report-metadata --token` keeps (builds that
                 // draw them show headings; others just hold the token). One without it never gets one set.
+                let settings_program = settings.program.clone();
                 let groups = config.groups != Some(false) && herdr::takes_tokens(&settings.program).await;
                 *plugin.groups.lock().await = groups;
                 *plugin.settings.lock().await = Some(Arc::new(settings));
@@ -344,6 +345,7 @@ impl Handler for Shared {
                     keys: true,
                     own_messages: herdr::auto_continue_message(&PathBuf::from(&node.home)).into_iter().collect(),
                     groups,
+                    harnesses: herdr::agent_kinds(&settings_program).await,
                 };
                 let meta = PluginMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,

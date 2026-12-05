@@ -134,7 +134,10 @@ fleetlayer session resume <session-id>      # finds the harness and folder itsel
 
 A start may name only a harness the target node offers (`fleetlayer me` lists them); any other name is refused with
 the list, whoever asks (an agent, a subscription, a handoff or a person's app), since a session manager runs the
-harness's name as a program and the node finds its arguments by that name.
+harness's name as a program and the node finds its arguments by that name. A node offers the harnesses its harness
+plugins speak for (Claude Code's plugin: `claude`) and, with herdr, every agent kind herdr itself starts (`codex`,
+`gemini`, `pi` and the rest, read from `herdr agent start --help`, so they follow herdr's version). tmux and Rex add
+none of their own: they run the name they're given, so there a start names only what a harness plugin offers.
 
 The node adds the arguments you give each harness in `harnesses:` in `node.yaml` (a permission mode, say), then the
 session's name and the session to resume. With herdr, the agent must be one herdr can start (`herdr tab create --agent

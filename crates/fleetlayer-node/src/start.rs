@@ -1290,6 +1290,31 @@ mod tests {
 
     /// A start on this node, an agent's own (`fleetlayer session start` with no --on, the MCP tool), never reaches the
     /// control plane: the node itself refuses a harness its plugins don't speak for (sc-9588).
+    /// A herdr node with no harness plugin at all still offers the agents herdr starts itself: `--harness codex`
+    /// worked there before starts were checked, and must keep working (d42390f1 refused it).
+    #[tokio::test]
+    async fn a_herdr_node_offers_codex_without_any_harness_plugin() {
+        use fleetlayer_protocol::{ext, link::StartSpec};
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("app")).unwrap();
+        let node = crate::Node::for_test(d.path());
+        let kinds = vec!["claude".into(), "codex".into(), "gemini".into()];
+        let herdr = ext::SessionManagerRole { open: true, harnesses: kinds, ..Default::default() };
+        node.registry.set_roles("herdr", ext::Roles { session_manager: Some(herdr), ..Default::default() });
+        let spec = |h: &str| StartSpec {
+            tab: Some("review".into()),
+            cwd: Some(d.path().join("app").to_string_lossy().into_owned()),
+            harness: Some(h.into()),
+            ..Default::default()
+        };
+        assert_eq!(super::plan(&node, &spec("codex")).await.unwrap().harness, "codex");
+        let offered: Vec<String> = node.registry.harnesses().into_iter().map(|h| h.name).collect();
+        assert_eq!(offered, ["claude", "codex", "gemini"]);
+        let e = super::plan(&node, &spec("/usr/bin/codex")).await.err().unwrap();
+        assert!(e.message.contains("doesn't offer the harness"), "{e:?}");
+    }
+
     #[tokio::test]
     async fn a_start_here_names_only_a_harness_this_node_offers() {
         use fleetlayer_protocol::{ext, link::StartSpec};
@@ -1320,6 +1345,12 @@ mod tests {
             "claude",
             "none named: the default, as before"
         );
+        // A session manager that starts harnesses by name itself (herdr's agent kinds) offers those too.
+        let manager = ext::SessionManagerRole { open: true, harnesses: vec!["codex".into()], ..Default::default() };
+        node.registry.set_roles("herdr", ext::Roles { session_manager: Some(manager), ..Default::default() });
+        assert_eq!(super::plan(&node, &spec(Some("codex"))).await.unwrap().harness, "codex");
+        let e = super::plan(&node, &spec(Some("bash"))).await.err().unwrap();
+        assert!(e.message.contains("it offers: claude, codex"), "{e:?}");
     }
 
     /// An interviewer node starts only fresh interviews in Claude Code, built from the profile alone: node.yaml's own

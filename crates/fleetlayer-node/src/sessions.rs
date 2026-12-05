@@ -347,7 +347,9 @@ impl Registry {
     /// A plugin's roles as it last declared them, for the capabilities of the sessions it runs or speaks for. Roles
     /// that changed (a plugin upgraded) change those sessions' capabilities though nothing else about them did, so
     /// watchers read the whole list again.
-    /// The harnesses this node's plugins speak for, by name, and whether each runs its sessions with no terminal.
+    /// The harnesses a start here may name: those this node's plugins speak for (and whether each runs its sessions
+    /// with no terminal), and those a session manager starts by name itself (herdr's agent kinds). A harness plugin's
+    /// entry wins over a manager's of the same name.
     pub fn harnesses(&self) -> Vec<fleetlayer_protocol::link::HarnessInfo> {
         let c = self.caps.lock().expect("caps");
         let mut out: Vec<fleetlayer_protocol::link::HarnessInfo> = c
@@ -360,6 +362,12 @@ impl Registry {
                     .map(|n| fleetlayer_protocol::link::HarnessInfo { name: n.clone(), no_terminal: h.hosts })
             })
             .collect();
+        let launched = c.roles.values().filter_map(|r| r.session_manager.as_ref()).flat_map(|m| m.harnesses.iter());
+        for name in launched {
+            if !out.iter().any(|h| &h.name == name) {
+                out.push(fleetlayer_protocol::link::HarnessInfo { name: name.clone(), no_terminal: false });
+            }
+        }
         out.sort_by(|a, b| a.name.cmp(&b.name));
         out.dedup_by(|a, b| a.name == b.name);
         out
