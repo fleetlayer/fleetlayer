@@ -1354,6 +1354,11 @@ pub struct SessionStart {
     /// by the control plane, never afterwards by the caller (sc-9655).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<u8>,
+    /// With `sealed_names`: the new session's tab sealed to `node` (a `session.address` envelope tied to this one start),
+    /// `spec.tab` being empty. The control plane passes it on in `link/session_serve`; the node answers with the tab
+    /// sealed back to the caller's node ([`SessionStarted::sealed_tab`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 /// `link/session_serve`
@@ -1364,6 +1369,9 @@ pub struct SessionServe {
     pub spec: StartSpec,
     /// `<tab>@<node>` of the caller.
     pub caller: String,
+    /// The start's sealed tab ([`SessionStart::address`]), passed on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 /// A session that started (or resumed) and takes input.
@@ -1387,6 +1395,11 @@ pub struct SessionStarted {
     /// It started, but the tier its start asked for couldn't be set: why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_error: Option<String>,
+    /// A start by sealed tab ([`SessionStart::address`]): the tab sealed back to the caller's node, `tab` being empty
+    /// and `address` `<session ID>@<node>` (or `@<node>` before the agent reports its ID) on the way. The caller's node
+    /// opens it and puts the tab back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_tab: Option<serde_json::Value>,
 }
 
 /// `link/transcript_search`
@@ -1566,8 +1579,12 @@ pub struct TranscriptHit {
 pub struct SessionHandoff {
     /// Its ID, made by the node (`h` and 16 hex digits); the control plane refuses one it already has.
     pub id: String,
-    /// The session whose work moves: `<tab or session ID>@<node>`.
+    /// The session whose work moves: `<tab or session ID>@<node>`, or `@<node>` with `from_address`.
     pub from: String,
+    /// With `sealed_names`, for a session on another node than the caller's: its name sealed to its node (a
+    /// `session.address` envelope). The control plane resolves it with [`method::RESOLVE`] as `read`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_address: Option<serde_json::Value>,
     /// What the old session (or whoever hands off) says the new one needs to know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

@@ -217,6 +217,7 @@ pub async fn send(
             to: name.to_string(),
             from_session: from.session_id.clone(),
             delivery: Some(delivery_id.clone()),
+            purpose: None,
         };
         address = Some(crate::sealed_names::seal(node, n, &a).await?);
         to = format!("@{n}");

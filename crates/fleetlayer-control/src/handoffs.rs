@@ -101,9 +101,41 @@ pub async fn start(
     app: &App,
     tenant: &str,
     from_node: &str,
-    h: l::SessionHandoff,
+    mut h: l::SessionHandoff,
 ) -> Result<l::HandoffStarted, RpcError> {
     let caller = format!("{}@{from_node}", h.start.caller);
+    // A session on another node named by sealed address: handed off by the ID its node answers, as `read`, with a
+    // refusal that names nothing to a caller that may not read it (sc-9581).
+    let sealed_from = match h.from_address.take() {
+        Some(address) => {
+            let node = h.from.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('@')).ok_or_else(|| {
+                RpcError::invalid_params("a sealed handoff names its session's node as from: @<node>")
+            })?;
+            let node = node.to_string();
+            let mut id = String::new();
+            crate::route::unseal_target(app, tenant, &caller, &node, &mut id, Some(&address)).await?;
+            h.from = format!("{id}@{node}");
+            Some((node, id))
+        }
+        None => None,
+    };
+    match start_checked(app, tenant, from_node, h, &caller).await {
+        Err(e) => match &sealed_from {
+            Some((node, id)) => Err(crate::route::masked(app, tenant, &caller, node, id, e).await),
+            None => Err(e),
+        },
+        r => r,
+    }
+}
+
+async fn start_checked(
+    app: &App,
+    tenant: &str,
+    from_node: &str,
+    h: l::SessionHandoff,
+    caller: &str,
+) -> Result<l::HandoffStarted, RpcError> {
+    let caller = caller.to_string();
     let valid_id = h.id.len() == 17 && h.id.starts_with('h') && h.id[1..].bytes().all(|b| b.is_ascii_hexdigit());
     if !valid_id {
         return Err(RpcError::invalid_params("a handoff ID is h and 16 hex digits"));
@@ -114,7 +146,12 @@ pub async fn start(
     if h.note.as_ref().is_some_and(|n| n.len() > NOTE_MAX) {
         return Err(RpcError::invalid_params(format!("a handoff note is at most {} KB", NOTE_MAX / 1024)));
     }
-    let to_tab = h.start.spec.tab.clone().ok_or_else(|| RpcError::invalid_params("name the new session's tab"))?;
+    // A tab sealed to the new session's node isn't read here: the handoff names it by its ID once it starts.
+    let to_tab = match (&h.start.spec.tab, &h.start.address) {
+        (Some(tab), _) => tab.clone(),
+        (None, Some(_)) => String::new(),
+        (None, None) => return Err(RpcError::invalid_params("name the new session's tab")),
+    };
     // The old session's own work is its to hand off; anyone else needs to be able to read it.
     // A name two sessions share means the caller's own session when it's one of them.
     let own = crate::authz::caller_session(&h.start.caller, h.start.caller_session_id.as_deref())
@@ -162,7 +199,7 @@ pub async fn start(
     let cwd = h.start.spec.cwd.clone();
     match crate::route::start_session_via(app, tenant, from_node, h.start, "handoff").await {
         Ok(started) => {
-            let to = format!("{}@{}", started.tab, started.node);
+            let to = format!("{}@{}", crate::route::started_name(&started), started.node);
             sqlx::query("UPDATE handoffs SET to_address = ?, to_session_id = ? WHERE tenant = ? AND id = ?")
                 .bind(&to)
                 .bind(&started.session_id)
@@ -196,7 +233,7 @@ pub async fn start(
                         app,
                         tenant,
                         &started.node,
-                        &started.tab,
+                        crate::route::started_name(&started),
                         started.session_id.as_deref(),
                         &p.parent,
                         "switch",

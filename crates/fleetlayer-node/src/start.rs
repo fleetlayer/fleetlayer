@@ -79,7 +79,7 @@ pub async fn open(
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!("{target} is another node, and {} isn't linked to a control plane now", node.name))
     })?;
-    let req = SessionStart {
+    let mut req = SessionStart {
         node: target.clone(),
         spec,
         caller: Session::caller(caller).to_string(),
@@ -87,8 +87,13 @@ pub async fn open(
         justification: why,
         // Bound to the start's approval and set by the control plane (sc-9655).
         tier,
+        address: None,
     };
-    peer.request_within(l::method::SESSION_START, &req, REMOTE_TIMEOUT).await
+    // With names sealed, the new tab goes sealed to the node that starts it, and comes back sealed to this one.
+    let sealed = crate::sealed_names::seal_start(node, &mut req).await?;
+    let mut started: SessionStarted = peer.request_within(l::method::SESSION_START, &req, REMOTE_TIMEOUT).await?;
+    crate::sealed_names::open_started(node, &target, sealed.as_deref(), &mut started).await;
+    Ok(started)
 }
 
 /// Before a start or resume on this node itself: refused when its `capacity:` limits say it's full. The control plane
@@ -151,19 +156,43 @@ pub fn sender(node: &Node, caller: Option<&Session>) -> From {
 }
 
 /// Control plane → node: a start for a caller on another node, already allowed there.
-pub async fn serve(node: &Arc<Node>, req: SessionServe) -> Result<Value, RpcError> {
+pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, RpcError> {
+    // A start by sealed tab: the tab is opened here, and every word that goes back to the plane leaves it out.
+    let sealed = match req.address.take() {
+        Some(raw) => {
+            if req.spec.tab.is_some() {
+                return Err(RpcError::invalid_params("a start names its tab once: in the clear or sealed"));
+            }
+            let caller_node = req.caller.rsplit_once('@').map(|(_, n)| n.to_string()).unwrap_or_default();
+            let (tab, id) = crate::sealed_names::open_start(node, &raw, &caller_node).await?;
+            req.spec.tab = Some(tab.clone());
+            Some((caller_node, id, tab))
+        }
+        None => None,
+    };
     tracing::info!(caller = %req.caller, tab = ?req.spec.tab, resume = ?req.spec.resume, "session start asked");
     let from = Some(req.caller.as_str()).filter(|c| *c != "-");
     let started = tokio::time::timeout(SERVE_TIMEOUT, here(node, req.spec, from))
         .await
         // Not a refusal: its tab may be open already, so the start still counts against the caller's limits.
-        .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))??;
+        .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))?;
+    let mut started = match (started, &sealed) {
+        (Err(e), Some((_, _, tab))) => {
+            return Err(RpcError::new(e.code, crate::sealed_names::without_tab(&e.message, tab)));
+        }
+        (r, _) => r?,
+    };
     tracing::info!(caller = %req.caller, tab = %started.tab, address = %started.address, "session started");
     let session = match started.session_id.as_deref() {
         Some(id) => format!("session:{id}@{}", node.name),
         None => format!("session:{}", started.address),
     };
-    node.audit.note("start", &session, &format!("caller {}; tab {}", req.caller, started.tab));
+    // The audit log is the control plane's: a sealed tab stays out of it.
+    let tab = if sealed.is_some() { "(sealed)" } else { started.tab.as_str() };
+    node.audit.note("start", &session, &format!("caller {}; tab {tab}", req.caller));
+    if let Some((caller_node, id, _)) = &sealed {
+        crate::sealed_names::seal_started(node, caller_node, id, &mut started).await;
+    }
     serde_json::to_value(started).map_err(|e| RpcError::internal(e.to_string()))
 }
 
@@ -351,6 +380,7 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         prompt_delivered,
         tier: None,
         tier_error: None,
+        sealed_tab: None,
     })
 }
 
@@ -407,6 +437,7 @@ async fn started_hosted(
         prompt_delivered,
         tier: None,
         tier_error: None,
+        sealed_tab: None,
     })
 }
 

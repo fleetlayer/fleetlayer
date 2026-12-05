@@ -317,6 +317,9 @@ pub async fn start_session_via(
              variation selectors count, so an emoji built from them, like ✔️ or 👩‍💻, can't be used; one like ✅ can)",
         ));
     }
+    if t.address.is_some() && t.spec.tab.is_some() {
+        return Err(RpcError::invalid_params("a start names its tab once: in the clear or sealed"));
+    }
     let caller = format!("{}@{from_node}", t.caller);
     crate::peer_msgs::refuse_contained(&app.db, tenant, &caller, "start or resume sessions").await?;
     // The tier it's given once running is part of what an approval of it says yes to, and is set here, not by a later
@@ -387,6 +390,7 @@ pub async fn resume_as_person(
         caller_session_id: None,
         justification: None,
         tier: None,
+        address: None,
     };
     start_checked(app, tenant, person, t, "resume", None).await
 }
@@ -451,6 +455,7 @@ pub async fn start_as_person(
         caller_session_id: None,
         justification: None,
         tier: None,
+        address: None,
     };
     // The tier it's given once running is part of what an approval of it says yes to.
     let bound = tier.map(|_| start_spec_tiered(&t, tier));
@@ -495,6 +500,19 @@ async fn start_checked(
 ) -> Result<l::SessionStarted, RpcError> {
     let caller = caller.to_string();
     harness_offered(app, tenant, &t.node, &t.spec).await?;
+    // A tab sealed to its node can't be matched against rules that name some sessions there and not others: such a
+    // start is refused, never let past a rule it might break (sc-9581).
+    if t.address.is_some() {
+        let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
+        if let Some(p) = policy.names_sessions_on(&t.node) {
+            return Err(RpcError::refused(format!(
+                "the access rules name some sessions on {} and not others ({p}), and this start's tab is sealed, so \
+                 the control plane can't check it against them: nothing started (sealed names need rules that treat \
+                 a node's sessions alike)",
+                t.node
+            )));
+        }
+    }
     // A resume may not name its tab: the policy sees the session ID in its place.
     let name = t.spec.tab.clone().or(t.spec.resume.clone()).unwrap_or_default();
     let target = format!("{name}@{}", t.node);
@@ -521,7 +539,7 @@ async fn start_checked(
             app,
             tenant,
             &child_node,
-            &s.tab,
+            started_name(s),
             s.session_id.as_deref(),
             &caller,
             via,
@@ -533,6 +551,15 @@ async fn start_checked(
         tracing::warn!(child = %format!("{}@{child_node}", s.tab), "recording a session's parent: {e}");
     }
     started
+}
+
+/// The name a started session goes by for the control plane: its tab, or its session ID when it was started by sealed
+/// tab (sc-9581), which the plane never reads.
+pub fn started_name(s: &l::SessionStarted) -> &str {
+    match (s.tab.as_str(), s.session_id.as_deref()) {
+        ("", Some(id)) => id,
+        (tab, _) => tab,
+    }
 }
 
 /// Whether a failed start certainly didn't happen (refused, or never reached the node), so it doesn't count against
@@ -596,11 +623,17 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
     if let Some(tier) = tier {
         fields.push(("tier", tier.to_string()));
     }
+    // A sealed tab, by the hash of its envelope: an approval of one sealed start is spent on that start alone.
+    let sealed = t.address.as_ref().map(|a| hex::encode(sha2::Sha256::digest(a.to_string().as_bytes())));
+    if let Some(h) = &sealed {
+        fields.push(("address", j(Some(h))));
+    }
     let hash = hex::encode(sha2::Sha256::digest(canonical(&fields).as_bytes()));
     let mut detail = match (&t.spec.tab, &t.spec.resume) {
         (Some(tab), Some(id)) => format!("resume session {id} as {tab} on {}", t.node),
         (None, Some(id)) => format!("resume session {id} on {}", t.node),
         (Some(tab), None) => format!("start {tab} on {}", t.node),
+        (None, None) if sealed.is_some() => format!("start a session on {} (its tab sealed to that node)", t.node),
         (None, None) => format!("start a session on {}", t.node),
     };
     if let Some(cwd) = &t.spec.cwd {
@@ -683,7 +716,7 @@ async fn serve_start(
     if let Some(text) = t.spec.prompt.take() {
         t.spec.prompt = Some(mark_untrusted(app, tenant, &caller, text).await);
     }
-    let serve = l::SessionServe { spec: t.spec, caller };
+    let serve = l::SessionServe { spec: t.spec, caller, address: t.address };
     server.request_within(l::method::SESSION_SERVE, &serve, START_TIMEOUT).await
 }
 
@@ -704,6 +737,7 @@ pub async fn serve_interview(
         caller_session_id: None,
         justification: None,
         tier: None,
+        address: None,
     };
     serve_start(app, tenant, &caller, t).await
 }
@@ -1968,6 +2002,7 @@ mod tests {
             caller_session_id: None,
             justification: None,
             tier: None,
+            address: None,
         };
         let (plain, detail) = start_spec(&start(None));
         assert_eq!(detail, "resume session s1 as review on laptop");
@@ -2154,6 +2189,11 @@ mod tests {
                     return Ok(json!({}));
                 }
                 assert_eq!(method, l::method::SESSION_SERVE);
+                // A start by sealed tab: answered with the tab sealed back, named by its ID on the way.
+                if !p["address"].is_null() {
+                    return Ok(json!({"node": "home", "tab": "", "address": "s9@home", "sessionId": "s9",
+                        "promptError": null, "sealedTab": {"fake": "back"}}));
+                }
                 if p["tab"] == "broken" {
                     return Err(RpcError::refused("herdr couldn't open a tab"));
                 }
@@ -2196,6 +2236,7 @@ mod tests {
                 caller_session_id: None,
                 justification: None,
                 tier: None,
+                address: None,
             }
         }
 
@@ -3134,6 +3175,7 @@ mod tests {
                     caller_session_id: None,
                     justification: None,
                     tier,
+                    address: None,
                 };
                 start_session_via(&app, "default", "laptop", t, "start")
             };
@@ -3693,6 +3735,7 @@ mod tests {
                 ..req(caller, "review")
             };
             l::SessionHandoff {
+                from_address: None,
                 id: id.into(),
                 from: from.into(),
                 note: Some("Tests pass; the deploy is next.".into()),
@@ -4420,6 +4463,73 @@ mod tests {
             assert!(none.is_empty(), "another session in the tab isn't the one watched");
             let fired = crate::watches::matching(&app.db, "default", &gone("s1", "review-2")).await.unwrap();
             assert_eq!(fired.len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_start_and_a_handoff_by_sealed_name_are_kept_by_session_id() {
+            let (app, home) = fleet().await;
+            let policy = |extra: &str| format!("version: 2\ndefault: allow\nask: []\n{extra}");
+            crate::authz::store(&app.db, "default", &policy("")).await.unwrap();
+            let live = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[live("s1", "review")]).await.unwrap();
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[live("p1", "planning")]).await.unwrap();
+            let sealed = |caller: &str| l::SessionStart {
+                node: "home".into(),
+                spec: l::StartSpec { cwd: Some("/srv/app".into()), ..Default::default() },
+                caller: caller.into(),
+                caller_session_id: None,
+                justification: None,
+                tier: None,
+                address: Some(json!({"fake": "newtab"})),
+            };
+            let started = start_session(&app, "default", "laptop", sealed("planning")).await.unwrap();
+            assert_eq!((started.tab.as_str(), started.session_id.as_deref()), ("", Some("s9")));
+            assert_eq!(started.sealed_tab, Some(json!({"fake": "back"})));
+            let served = home.served.lock().await.last().cloned().unwrap();
+            assert_eq!((served["address"].clone(), served.get("tab")), (json!({"fake": "newtab"}), None));
+            assert!(crate::parents::of(&app, "default", "home", "s9", None).await.is_some(), "its parent, by its ID");
+            // A tab named twice, in the clear and sealed, is refused.
+            let mut both = sealed("planning");
+            both.spec.tab = Some("review".into());
+            let e = start_session(&app, "default", "laptop", both).await.unwrap_err();
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{e:?}");
+            // Rules that name some sessions on home: a sealed tab can't be checked against them, so it's refused.
+            let named = "deny:\n  - { who: \"triage@*\", can: start, to: \"review@home\" }\n";
+            crate::authz::store(&app.db, "default", &policy(named)).await.unwrap();
+            let e = start_session(&app, "default", "laptop", sealed("planning")).await.unwrap_err();
+            assert!(e.message.contains("name some sessions on home and not others (review@home)"), "{}", e.message);
+            crate::authz::store(&app.db, "default", &policy("")).await.unwrap();
+            // An approval is bound to the sealed tab it was given for.
+            let mut other = sealed("planning");
+            other.address = Some(json!({"fake": "othertab"}));
+            assert_ne!(start_spec(&sealed("planning")).0, start_spec(&other).0);
+            assert!(start_spec(&other).1.contains("its tab sealed to that node"));
+            // A handoff of a session on home named by sealed address, to a new session by sealed tab.
+            let handoff = |from: &str, id: &str| l::SessionHandoff {
+                id: id.into(),
+                from: "@home".into(),
+                from_address: Some(json!({"fake": from})),
+                note: None,
+                switch: false,
+                start: sealed("planning"),
+            };
+            let h = crate::handoffs::start(&app, "default", "laptop", handoff("review", "h00000000000000b1")).await;
+            assert_eq!(h.unwrap().started.session_id.as_deref(), Some("s9"));
+            let (from, to): (String, String) =
+                sqlx::query_as("SELECT from_address, to_address FROM handoffs WHERE id = 'h00000000000000b1'")
+                    .fetch_one(&app.db)
+                    .await
+                    .unwrap();
+            assert_eq!((from.as_str(), to.as_str()), ("review@home", "s9@home"));
+            // A caller kept from reading review@home: the same answer for its name and for no session's.
+            let deny = "deny:\n  - { who: \"planning@laptop\", can: [read], to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", &policy(deny)).await.unwrap();
+            for (i, name) in ["nobody", "review"].into_iter().enumerate() {
+                let e = crate::handoffs::start(&app, "default", "laptop", handoff(name, &format!("h00000000000000c{i}")))
+                    .await
+                    .unwrap_err();
+                assert_eq!(e.message, "planning@laptop may reach no session by that name on home", "{name}");
+            }
         }
 
         #[tokio::test]

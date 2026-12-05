@@ -607,15 +607,21 @@ async fn plugin_start(
             node.name
         ))
     })?;
-    let req = l::SessionStart {
+    let mut req = l::SessionStart {
         node: on,
         spec,
         caller: format!("plugin:{plugin}"),
         caller_session_id: None,
         justification: why,
         tier: None,
+        address: None,
     };
-    peer.request_within(l::method::SESSION_START, &req, crate::start::REMOTE_TIMEOUT).await
+    // With names sealed, the new tab goes sealed to the node that starts it (sc-9581).
+    let sealed = crate::sealed_names::seal_start(node, &mut req).await?;
+    let mut started: l::SessionStarted =
+        peer.request_within(l::method::SESSION_START, &req, crate::start::REMOTE_TIMEOUT).await?;
+    crate::sealed_names::open_started(node, &req.node, sealed.as_deref(), &mut started).await;
+    Ok(started)
 }
 
 /// What's wrong with a plugin's event, if anything.

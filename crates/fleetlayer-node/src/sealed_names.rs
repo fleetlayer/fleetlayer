@@ -24,6 +24,8 @@ use fleetlayer_protocol::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use fleetlayer_protocol::link as l;
+
 use crate::Node;
 
 pub const KIND: &str = "session.address";
@@ -45,6 +47,11 @@ pub struct Address {
     /// The ID of the one delivery it was sealed for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
+    /// What it's for when it isn't a message's or a request's address: `start` (a start's new tab, [`seal_start`]) or
+    /// `started` (that tab sealed back, [`seal_started`]). Each is opened only where it's meant to be, so one can't
+    /// be passed off as another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
 }
 
 fn flag_file(node: &Node) -> std::path::PathBuf {
@@ -103,7 +110,7 @@ pub async fn name_on(node: &Node, target: &str, name: &str) -> Result<(String, O
              yet, so nothing was sent",
         ));
     }
-    let a = Address { to: name.to_string(), from_session: None, delivery: None };
+    let a = Address { to: name.to_string(), from_session: None, delivery: None, purpose: None };
     Ok((String::new(), Some(seal(node, target, &a).await?)))
 }
 
@@ -185,10 +192,133 @@ fn open_with(
     Ok((from, a))
 }
 
+/// Starts by sealed tab (sc-9581): a start on another node, with names sealed, carries its new tab sealed to that node
+/// for this one start (the address's `delivery` is a fresh start ID), and the node answers with the tab sealed back
+/// to the caller's node under the same ID. The plane sees neither, only the session ID.
+///
+/// Seal `req`'s tab to its node when names are sealed: `spec.tab` emptied and `address` set. Answers the start ID that
+/// opens the answer ([`open_started`]); None when nothing was sealed.
+pub async fn seal_start(node: &Node, req: &mut l::SessionStart) -> Result<Option<String>, RpcError> {
+    let Some(tab) = req.spec.tab.clone() else { return Ok(None) };
+    if req.node == node.name || !sealing(node).await? {
+        return Ok(None);
+    }
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).map_err(|e| RpcError::internal(format!("no randomness for a start ID: {e}")))?;
+    let id = format!("s{}", hex::encode(b));
+    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()) };
+    req.address = Some(seal(node, &req.node, &a).await?);
+    req.spec.tab = None;
+    Ok(Some(id))
+}
+
+/// Put back the tab of a session started by sealed tab ([`seal_start`]), from the answer `target` sealed back for start
+/// `id`. One that can't be opened leaves the session named by its ID: it started all the same.
+pub async fn open_started(node: &Node, target: &str, id: Option<&str>, started: &mut l::SessionStarted) {
+    let sealed = started.sealed_tab.take();
+    let Some(id) = id else { return };
+    // Only the tab the node sealed back counts: whatever the plane put in the clear is dropped first.
+    started.tab = String::new();
+    started.address = match &started.session_id {
+        Some(sid) => format!("{sid}@{target}"),
+        None => format!("@{target}"),
+    };
+    let Some(raw) = sealed else {
+        tracing::warn!(%target, "a session started by sealed tab came back without it: named by its ID");
+        return;
+    };
+    match open(node, &raw).await {
+        Ok((sealer, a))
+            if sealer == target && a.delivery.as_deref() == Some(id) && a.purpose.as_deref() == Some("started") =>
+        {
+            started.address = format!("{}@{target}", a.to);
+            started.tab = a.to;
+        }
+        Ok(_) => tracing::warn!(%target, "a started session's tab came back sealed for another start: named by its ID"),
+        Err(e) => tracing::warn!(%target, "opening a started session's sealed tab: {}", e.message),
+    }
+}
+
+/// Start IDs already used here, with when: a sealed start is served once.
+static USED_STARTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The tab and start ID a start by sealed tab names, for a caller on `caller_node`: sealed by that node, and only
+/// once (an ID is remembered for as long as its address is fresh; a restart forgets them, so within those ten minutes
+/// the plane could ask for the same start again, which the caller's limits and approvals still count).
+pub async fn open_start(node: &Node, raw: &Value, caller_node: &str) -> Result<(String, String), RpcError> {
+    let (sealer, a) = open(node, raw).await?;
+    let now = jiff::Timestamp::now().as_millisecond();
+    let mut used = USED_STARTS.lock().unwrap_or_else(|p| p.into_inner());
+    take_start(&sealer, a, caller_node, now, &mut used)
+}
+
+fn take_start(
+    sealer: &str,
+    a: Address,
+    caller_node: &str,
+    now: i64,
+    used: &mut std::collections::HashMap<String, i64>,
+) -> Result<(String, String), RpcError> {
+    let for_start = a.purpose.as_deref() == Some("start") && a.from_session.is_none();
+    let id = a.delivery.filter(|d| for_start && d.starts_with('s')).ok_or_else(|| {
+        RpcError::refused("a sealed session address that wasn't sealed for a start: nothing started")
+    })?;
+    // The checks the plane makes on a tab in the clear, which it can't make on a sealed one.
+    let shown = a.to.len() <= 128
+        && !a.to.is_empty()
+        && !a.to.contains(['@', ':'])
+        && !a.to.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
+    if !shown {
+        return Err(RpcError::invalid_params(
+            "a tab name is at most 128 characters, with no @, :, control or hidden characters: nothing started",
+        ));
+    }
+    if sealer != caller_node {
+        return Err(RpcError::refused("a start whose sealed tab another node sealed: nothing started"));
+    }
+    used.retain(|_, at| now - *at <= MAX_AGE_MS + 60_000);
+    if used.insert(id.clone(), now).is_some() {
+        return Err(RpcError::refused("that start was served already: nothing started"));
+    }
+    Ok((a.to, id))
+}
+
+/// Seal a session's tab back to `caller_node` for start `id`, emptying `tab` and naming it by its ID on the way. When
+/// it can't be sealed, the caller is told only its ID.
+pub async fn seal_started(node: &Node, caller_node: &str, id: &str, started: &mut l::SessionStarted) {
+    let tab = std::mem::take(&mut started.tab);
+    let a =
+        Address { to: tab.clone(), from_session: None, delivery: Some(id.to_string()), purpose: Some("started".into()) };
+    match seal(node, caller_node, &a).await {
+        Ok(sealed) => started.sealed_tab = Some(sealed),
+        Err(e) => tracing::warn!(caller = %caller_node, "sealing a started session's tab back: {}", e.message),
+    }
+    started.address = match &started.session_id {
+        Some(sid) => format!("{sid}@{}", node.name),
+        None => format!("@{}", node.name),
+    };
+    for text in [&mut started.prompt_error, &mut started.tier_error].into_iter().flatten() {
+        *text = without_tab(text, &tab);
+    }
+}
+
+/// `text` (a refusal, a prompt's error) with the tab a sealed start named taken out, for the plane to read.
+pub fn without_tab(text: &str, tab: &str) -> String {
+    if tab.is_empty() {
+        return text.to_string();
+    }
+    // As written plainly, and as `{:?}` writes it (escaped, in quotes).
+    text.replace(&format!("{tab:?}"), "that tab").replace(tab, "that tab")
+}
+
 /// `link/resolve`: the session ID a sealed address names on this node, by today's rules (the restart window, a name
 /// several sessions have refused). Refused in words that name nothing: the plane reads them.
 pub async fn resolve(node: &Node, r: fleetlayer_protocol::link::ResolveRequest) -> Result<Value, RpcError> {
     let (from, a) = open(node, &r.address).await?;
+    if a.purpose.is_some() {
+        return Err(RpcError::refused("a sealed address for a start names no session to resolve"));
+    }
     let s = crate::deliver::resolve(node, &a.to).await.map_err(|e| nameless(&node.name, &e))?;
     tracing::info!(%from, session = %s.session_id, "resolved a sealed session address");
     Ok(json!({"sessionId": s.session_id}))
@@ -222,7 +352,7 @@ pub async fn check_delivery(
 ) -> Result<(), RpcError> {
     let moved = || RpcError::refused("a message whose sealed address wasn't sealed for it: not delivered");
     let (sealer, a) = open(node, raw).await?;
-    if !sealed_for(&sealer, &a, r) {
+    if a.purpose.is_some() || !sealed_for(&sealer, &a, r) {
         return Err(moved());
     }
     // The session the plane delivers to (by the ID it resolved) must be the one the address names: by its tab, or by
@@ -255,7 +385,7 @@ mod tests {
         let server = age::pq::Identity::generate();
         let other = age::pq::Identity::generate();
         let now = jiff::Timestamp::now();
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()) };
+        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None };
         let sealed = seal_with(&laptop, "server", &server.to_public().to_string(), &a, now).unwrap();
         // The plane sees no name.
         let text = sealed.to_string();
@@ -283,7 +413,7 @@ mod tests {
 
     #[test]
     fn an_address_is_good_only_for_the_message_it_was_sealed_for() {
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()) };
+        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None };
         let r = |node: &str, session: &str, delivery: &str| {
             let mut r: fleetlayer_protocol::link::DeliverRequest = serde_json::from_value(json!({
                 "name": "s1", "deliveryId": delivery, "kind": "message", "untrusted": false, "text": "hi",
@@ -299,6 +429,38 @@ mod tests {
         assert!(!sealed_for("laptop", &a, &r("laptop", "p2", "laptop-7")));
         assert!(!sealed_for("laptop", &a, &r("laptop", "p1", "laptop-8")));
         assert!(!sealed_for("desk", &a, &r("laptop", "p1", "laptop-7")));
+    }
+
+    #[test]
+    fn a_sealed_start_is_served_once_for_the_node_that_sealed_it() {
+        let a = |delivery: &str| Address {
+            to: "review".into(),
+            from_session: None,
+            delivery: Some(delivery.into()),
+            purpose: Some("start".into()),
+        };
+        let mut used = std::collections::HashMap::new();
+        assert_eq!(take_start("laptop", a("s01"), "laptop", 0, &mut used).unwrap(), ("review".into(), "s01".into()));
+        let e = take_start("laptop", a("s01"), "laptop", 1000, &mut used).unwrap_err();
+        assert!(e.message.contains("served already"), "{}", e.message);
+        // Long after: forgotten, as the address is too old to open by then.
+        assert!(take_start("laptop", a("s01"), "laptop", MAX_AGE_MS + 120_000, &mut used).is_ok());
+        // Sealed by another node than the caller's, or for a message.
+        let e = take_start("server", a("s02"), "laptop", 0, &mut used).unwrap_err();
+        assert!(e.message.contains("another node"), "{}", e.message);
+        let e = take_start("laptop", a("d-1"), "laptop", 0, &mut used).unwrap_err();
+        assert!(e.message.contains("wasn't sealed for a start"), "{}", e.message);
+        let mut msg = a("s03");
+        msg.from_session = Some("p1".into());
+        assert!(take_start("laptop", msg, "laptop", 0, &mut used).is_err());
+        let mut plain = a("s04");
+        plain.purpose = None;
+        assert!(take_start("laptop", plain, "laptop", 0, &mut used).is_err(), "a message's address isn't a start");
+        let mut hidden = a("s05");
+        hidden.to = "review\u{200B}".into();
+        assert!(take_start("laptop", hidden, "laptop", 0, &mut used).is_err(), "a lookalike tab");
+        assert_eq!(without_tab(&format!("no tab {:?} here", "re\\view"), "re\\view"), "no tab that tab here");
+        assert_eq!(without_tab("herdr has a tab named review already", "review"), "herdr has a tab named that tab already");
     }
 
     #[test]

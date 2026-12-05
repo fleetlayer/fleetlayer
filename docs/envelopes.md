@@ -105,8 +105,29 @@ a session's status (`fleetlayer watch --session <tab>@<node>`) name a session on
 its sealed address in place of its name. A status watch named so is kept by the session's ID: it can watch only a session
 running when it's set, and fires for that session whatever its tab is called by then. The plane resolves it before
 checking the request, and a caller the policy doesn't let read every session on that node gets one refusal for a name
-that's missing or kept from it ("may reach no session by that name"). Starting sessions, transcript searches and session
-lists still carry names the plane reads; they move to sealed addresses in later releases.
+that's missing or kept from it ("may reach no session by that name").
+
+Starting a session on another node (`fleetlayer session start --on`, a plugin's start, a handoff's new session) seals
+the new tab to that node for that one start. The plane checks the start against the node as a whole, the node checks
+the tab is free and serves each sealed start once, and it answers with the session's ID in the clear and its tab
+sealed back to the caller's node, which puts it back before showing it. The plane records who started it, and a
+handoff's new session, by its ID, and the node's audit statement for it says `tab (sealed)`. A handoff of a session on
+another node names that session by sealed address, checked as `read`, as actions are; a session handing off its own
+work is still known by its session ID.
+
+- **Rules that name some sessions of a node and not others** (`review@home`, `worker-*@home`, a group holding one,
+  `children`) can't be checked against a tab the plane can't read, so a sealed start onto that node is refused while
+  the policy has one. Rules on `*@<node>` treat its sessions alike and keep working.
+- **An approval of a sealed start** shows "its tab sealed to that node" and is bound to that one sealed tab.
+- **The node checks the tab** as the plane does a clear one (at most 128 characters, no `@`, `:`, control or hidden
+  characters), and opens each kind of sealed address only where it belongs: a start's tab can't be resolved or
+  delivered to as a message's address, nor the other way round.
+- **Not sealed yet:** a handoff's first prompt still names the session it takes over, and its new tab defaults to that
+  session's name; both reach the plane in the prompt until the sealed directory lands.
+
+**Until the sealed session directory lands, the plane, and so the dashboard and the phone app, show such a session
+by its ID, not its tab.** Transcript searches and session lists still carry names the plane reads; they move to
+sealed addresses in later releases.
 
 ## The API
 

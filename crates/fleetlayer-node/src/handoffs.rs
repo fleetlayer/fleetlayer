@@ -97,9 +97,10 @@ pub async fn send(
         manager: ask.manager,
         preset: None,
     };
-    let req = SessionHandoff {
+    let mut req = SessionHandoff {
         id,
         from,
+        from_address: None,
         switch,
         note: ask.note,
         start: SessionStart {
@@ -109,8 +110,13 @@ pub async fn send(
             caller_session_id: caller.map(|c| c.session_id.clone()),
             justification: ask.why,
             tier: None,
+            address: None,
         },
     };
+    // With names sealed, the new tab and a session handing off on another node go sealed to their nodes (sc-9581).
+    let sealed_tab = crate::sealed_names::seal_start(node, &mut req.start).await?;
+    let (from, from_address) = crate::sealed_names::address_of(node, &req.from).await?;
+    (req.from, req.from_address) = (from, from_address);
     // Signed into the audit log before it goes, and not sent without a receipt (sc-9601): who hands what to where,
     // and the SHA-256 of the whole start (its prompt carries the note) without putting its words in the log.
     let start = serde_json::to_vec(&req.start).map_err(|e| RpcError::internal(e.to_string()))?;
@@ -130,7 +136,10 @@ pub async fn send(
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!("{} isn't linked to a control plane now, and handoffs go through it", node.name))
     })?;
-    peer.request_within(l::method::SESSION_HANDOFF, &req, crate::start::REMOTE_TIMEOUT).await
+    let mut started: HandoffStarted =
+        peer.request_within(l::method::SESSION_HANDOFF, &req, crate::start::REMOTE_TIMEOUT).await?;
+    crate::sealed_names::open_started(node, &req.start.node, sealed_tab.as_deref(), &mut started.started).await;
+    Ok(started)
 }
 
 /// One handoff, with its note, for `caller` (the session it went to, or one that may read where it came from).

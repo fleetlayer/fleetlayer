@@ -1821,6 +1821,7 @@ pub(crate) mod tests {
             caller_session_id: None,
             justification: None,
             tier: None,
+            address: None,
         };
         let e = crate::route::start_session(&a, t, "home", start).await.unwrap_err();
         assert!(e.message.contains("talks to other fleets"), "{e:?}");

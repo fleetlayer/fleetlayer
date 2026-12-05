@@ -93,6 +93,9 @@ Most releases need only the installer or a node's own update. These need more, o
   tier changes, transcript reads and terminals on another node name their session by sealed address too, and so
   does a watch on another node's session status. That watch is kept by the session's ID, so it needs the session
   running when it's set, fires for it after a rename, and never for a new session that takes its tab.
+  A start on another node (and a handoff's new session) seals its new tab to that node and gets it back sealed to the
+  caller's, so the plane records the session by its ID, and a handoff names the session it takes over by sealed
+  address. Until the sealed directory lands, the dashboard and phone show such sessions by their IDs.
 - **New Session offers what each machine has.** The Harness menu lists only the harnesses installed on the chosen
   machine (or named in its `node.yaml`), and the Model row is a menu of the harness's models (Claude Code's `opus`,
   `sonnet`, `haiku`, or a `models:` list you give a harness in `node.yaml`), with Other… to type one. A start can still

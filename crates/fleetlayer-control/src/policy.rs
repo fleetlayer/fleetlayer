@@ -475,6 +475,43 @@ pub struct Compiled {
     uses_children: bool,
 }
 
+/// Every target pattern (the strings under a `to` key) in a policy file's rules.
+fn collect_targets(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(o) => {
+            for (k, x) in o {
+                match (k.as_str(), x) {
+                    ("to", serde_json::Value::String(s)) => out.push(s.clone()),
+                    ("to", serde_json::Value::Array(a)) => out.extend(a.iter().filter_map(|t| t.as_str().map(String::from))),
+                    _ => collect_targets(x, out),
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_targets(x, out)),
+        _ => {}
+    }
+}
+
+/// Whether `pattern` (with `*` matching any run of characters) matches all of `s`.
+fn glob_matches(pattern: &str, s: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == s;
+    }
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if !s.starts_with(first) || s.len() < first.len() + last.len() || !s.ends_with(last) {
+        return false;
+    }
+    let mut rest = &s[first.len()..s.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    true
+}
+
 /// Whether a JSON value holds the string `term` anywhere (a policy file's rules, for a term like `children`).
 fn mentions(v: &serde_json::Value, term: &str) -> bool {
     match v {
@@ -703,6 +740,30 @@ enum Side {
 }
 
 impl Compiled {
+    /// A target pattern in the policy that names some sessions of `node` and not others (`review@home`, `worker-*@*`, a
+    /// group holding one, `children`), if any: a request that names its session by a sealed tab the plane can't read
+    /// (a start, sc-9581) can't be checked against it, so it's refused. `*@<node>` and `*` name every session alike.
+    pub fn names_sessions_on(&self, node: &str) -> Option<String> {
+        let file = serde_json::to_value(&self.file).ok()?;
+        let mut patterns = vec![];
+        collect_targets(&file, &mut patterns);
+        let mut expanded = vec![];
+        for p in patterns {
+            match p.strip_prefix("group:").and_then(|g| self.file.groups.get(g)) {
+                Some(members) => expanded.extend(members.iter().cloned()),
+                None => expanded.push(p),
+            }
+        }
+        expanded.into_iter().find(|p| {
+            if p == "children" {
+                return true;
+            }
+            match p.rsplit_once('@') {
+                Some((name, n)) => name != "*" && !name.starts_with("plugin:") && glob_matches(n, node),
+                None => false,
+            }
+        })
+    }
     /// Whether any rule names `children` (so deciding needs to know who started the target), found once when it's
     /// compiled.
     pub fn uses_children(&self) -> bool {
@@ -1780,6 +1841,22 @@ pub fn run_cases(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_policy_that_names_sessions_on_a_node_is_found() {
+        let c = |extra: &str| Compiled::parse(&format!("version: 2\ndefault: allow\nask: []\n{extra}")).unwrap();
+        assert_eq!(c("").names_sessions_on("home"), None);
+        let every = "deny:\n  - { who: \"triage@*\", can: start, to: \"*@home\" }\n";
+        assert_eq!(c(every).names_sessions_on("home"), None, "every session there alike");
+        let one = "deny:\n  - { who: \"triage@*\", can: start, to: [\"*@laptop\", \"review@home\"] }\n";
+        assert_eq!(c(one).names_sessions_on("home").as_deref(), Some("review@home"));
+        assert_eq!(c(one).names_sessions_on("laptop"), None);
+        let glob = "allow:\n  - { who: \"*@*\", can: start, to: \"worker-*@h*\" }\n";
+        assert_eq!(c(glob).names_sessions_on("home").as_deref(), Some("worker-*@h*"));
+        let group = "groups:\n  reviewers: [\"review@home\"]\ndeny:\n  - { who: \"x@y\", can: read, to: \"group:reviewers\" }\n";
+        assert_eq!(c(group).names_sessions_on("home").as_deref(), Some("review@home"));
+        assert!(glob_matches("a*b*c", "aXbYc") && !glob_matches("a*b", "ab-c") && glob_matches("*", ""));
+    }
+
     use super::*;
 
     const POLICY: &str = r#"
