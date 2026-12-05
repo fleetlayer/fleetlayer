@@ -89,6 +89,14 @@ fn path(points: &[(i64, f64)], x: &dyn Fn(i64) -> f64, y: &dyn Fn(f64) -> f64, g
     d
 }
 
+/// The series' usual spacing: the median of its intervals. Not the smallest: the last point is always at `now`, often
+/// only seconds after the one before, and a step that small broke the whole line into dots.
+fn usual_step(points: &[(i64, f64)]) -> i64 {
+    let mut steps: Vec<i64> = points.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    steps.sort_unstable();
+    steps.get(steps.len() / 2).copied().unwrap_or(HOUR).max(60_000)
+}
+
 /// One chart: `main` solid, `avg` dashed (with a legend when there is one), its own y scale from 0, the time axis from
 /// `since` to `now`, and a hover title on every point. `fmt` writes a value for the axis and the titles.
 fn chart(
@@ -106,7 +114,7 @@ fn chart(
     let top = if top <= 0.0 { 1.0 } else { top * 1.1 };
     let x = |at: i64| (at - since).max(0) as f64 / (now - since).max(1) as f64 * W;
     let y = |v: f64| H - v / top * H;
-    let step = main.1.windows(2).map(|w| w[1].0 - w[0].0).min().unwrap_or(HOUR).max(60_000);
+    let step = usual_step(main.1);
     let gap = step * 3;
     let mut hover = String::new();
     let width = (step as f64 / (now - since).max(1) as f64 * W).max(1.0);
@@ -396,6 +404,23 @@ mod tests {
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "ready": false,
             "enabled": false, "disabledReason": "out_of_credits"});
         assert!(section(Some(&t)).contains("can't take over: it's out of credits"));
+    }
+
+    #[test]
+    fn a_last_point_just_after_the_one_before_keeps_the_line_whole() {
+        // The control plane's series: a point every 35 minutes, then one at `now`, here 20 seconds after the last.
+        let (since, step) = (ms("2026-11-24T12:00:00Z").unwrap(), 35 * 60_000);
+        let mut points: Vec<(i64, f64)> = (1..=288).map(|i| (since + i * step, 50.0)).collect();
+        let now = points.last().unwrap().0 + 20_000;
+        points.push((now, 50.0));
+        let html = chart("Left", ("Left", &points), None, since, now, &|v| format!("{v:.0}"));
+        let d = html.split(r#"class="t-main" d=""#).nth(1).unwrap().split('"').next().unwrap();
+        assert_eq!(d.matches('M').count(), 1, "one unbroken line: {d}");
+        // A real gap (no readings for hours) still breaks it.
+        points.retain(|p| p.0 < since + 100 * step || p.0 > since + 110 * step);
+        let html = chart("Left", ("Left", &points), None, since, now, &|v| format!("{v:.0}"));
+        let d = html.split(r#"class="t-main" d=""#).nth(1).unwrap().split('"').next().unwrap();
+        assert_eq!(d.matches('M').count(), 2, "{d}");
     }
 
     #[test]

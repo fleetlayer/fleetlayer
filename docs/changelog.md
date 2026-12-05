@@ -336,6 +336,10 @@ Most releases need only the installer or a node's own update. These need more, o
   once its guest has sent it 256 KiB of text, so its session's context stays bounded. An interviewer node runs
   interviews only on its own API key (`~/.config/fleetlayer/interviewer-api-key`, read by Claude Code's
   `apiKeyHelper`), and refuses to start one without it.
+- **Fixed: the Usage page's charts shrank to a single dot** for about 12 minutes in every 35. The dashboard took the
+  shortest gap between two points as the series' step and broke the line wherever points were more than three steps
+  apart; the last point is always now, often only minutes after the one before, so every other segment counted as a
+  gap. It now takes the usual gap. The history itself was never lost.
 - **Fixed: `/healthz?strict` said a CircleCI repository's webhook was down**: with no GitHub workflow runs (its
   CI is CircleCI), every commit an agent waited on counted as a missed delivery, and its pull requests and check suites
   didn't count as deliveries, so health failed and a deploy was rolled back. A commit with no run now counts only for a
