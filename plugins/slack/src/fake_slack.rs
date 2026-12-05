@@ -249,6 +249,11 @@ async fn events_and_mentions_go_through_the_real_loop() {
     shared.check_once().await;
     let (problem, _) = shared.status().await;
     assert!(problem.unwrap().contains("the bot isn't in #alerts C0ALERTS01 (not a member)"));
+
+    // A rotated token, written to its file, is used from the next check on, without a restart.
+    token_file(dir.path(), "bot", "xoxb-rotated");
+    shared.check_once().await;
+    assert_eq!(shared.bot_token().await.unwrap(), "xoxb-rotated");
 }
 
 #[tokio::test]

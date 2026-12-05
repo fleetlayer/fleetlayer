@@ -33,7 +33,7 @@ impl ApiError {
     fn slack(method: &str, code: &str) -> Self {
         let hint = match code {
             "invalid_auth" | "not_authed" | "token_revoked" | "account_inactive" => {
-                ": the token is wrong or was revoked (reinstall the app, then put the new token in its file)"
+                ": the token is wrong or was revoked (reinstall the app, then put the new token in its file: the plugin reads it again within 5 minutes)"
             }
             "not_in_channel" => ": invite the bot to the channel (/invite @<bot>)",
             "channel_not_found" => ": the bot can't see that channel (a private one needs an invitation)",

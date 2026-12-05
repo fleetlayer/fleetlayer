@@ -316,6 +316,14 @@ impl Shared {
 
     /// Check the bot token and each configured channel's membership; learn the names behind them.
     pub async fn check_once(&self) {
+        // The files are read again at every check, so a rotated token takes effect without a restart.
+        if let Ok(t) = self.read_tokens() {
+            let mut held = self.tokens.lock().await;
+            if held.as_ref().is_some_and(|h| *h != t) {
+                tracing::info!("the token files changed: using the new tokens");
+                *held = Some(t);
+            }
+        }
         let Ok(bot) = self.bot_token().await else { return };
         match self.api.auth_test(&bot).await {
             Ok(v) => {

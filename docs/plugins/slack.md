@@ -251,6 +251,12 @@ when:
 - an event or a message for a session has waited over 10 minutes (the node isn't linked, the policy refuses `publish`
   on the channel, the session is away).
 
+**Rotating a token:** write the new one to its file (or have the 1Password plugin deliver it). The plugin reads both
+files again at its next check, within 5 minutes, and uses a changed bot token from then on; a changed app-level token
+takes effect at the next Socket Mode connection. No restart needed. If a token leaks, revoke it first (the app's
+**OAuth & Permissions** > **Revoke All OAuth Tokens**, then reinstall for a new bot token). Revoking also takes the bot out of every channel: `/invite @fleetlayer` in each
+again, or the plugin reports it isn't a member.
+
 `fleetlayer readings plugin.status` shows the numbers: whether it's connected and since when, each channel's
 membership, messages received, published and sent, and what waits.
 

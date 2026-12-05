@@ -1403,7 +1403,8 @@ managers, machines that sleep.
   Chrome, the agent searched the OAuth page with a broad pattern, and the result carried the Bot User OAuth Token's
   value, since the accessibility tree holds the field's text. Fixed by revoking the app's tokens (Revoke All OAuth
   Tokens), reinstalling, and the person pasting the new token into 1Password; the old one answered `account_inactive`
-  within seconds. Rule now in `skills/fleetlayer-browser/SKILL.md`: on a page that shows a secret, find elements by an
+  within seconds. Revoking also took the bot out of its channel (the node went red: "the bot isn't in #… (not a
+  member)") until it was invited again. Rule now in `skills/fleetlayer-browser/SKILL.md`: on a page that shows a secret, find elements by an
   exact label, never snapshot it, and rotate anything that leaks. A browser tool that redacts token-shaped text from
   snapshots would make it structural.
 - **An agent answering in a team channel doesn't know who reads the answer.** Connecting a person's own agent to a
