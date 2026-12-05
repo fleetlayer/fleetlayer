@@ -34,7 +34,7 @@ pub struct Sync {
     /// The last publication of each bundle to each target, by (bundle, target), for targets that come back: a plugin
     /// may publish a bundle to each target on its own, with items for that target alone.
     last: Mutex<HashMap<(String, String), SyncPublish>>,
-    lock: Mutex<()>,
+    pub(crate) lock: Mutex<()>,
     /// How the latest version of each bundle went for each target, by (bundle, target).
     deliveries: Mutex<HashMap<(String, String), Delivery>>,
     /// Targets whose binding was missing or couldn't be fetched, and when to look again (an hour later).
@@ -257,15 +257,15 @@ impl Sync {
     }
 }
 
-fn state_dir(node: &Node) -> PathBuf {
+pub(crate) fn state_dir(node: &Node) -> PathBuf {
     node.home.join(".local/state/fleetlayer")
 }
 
-fn read_map(path: &std::path::Path) -> HashMap<String, Value> {
+pub(crate) fn read_map(path: &std::path::Path) -> HashMap<String, Value> {
     std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-fn write_map(path: &std::path::Path, map: &HashMap<String, Value>) -> std::io::Result<()> {
+pub(crate) fn write_map(path: &std::path::Path, map: &HashMap<String, Value>) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -285,7 +285,9 @@ fn now_s() -> i64 {
 }
 
 /// Each node's keys as the fleet lists them.
-async fn offered_keys(peer: &fleetlayer_plugin::Peer) -> Result<HashMap<String, crate::pq::Offered>, RpcError> {
+pub(crate) async fn offered_keys(
+    peer: &fleetlayer_plugin::Peer,
+) -> Result<HashMap<String, crate::pq::Offered>, RpcError> {
     let fleet: Value = peer.request(l::method::FLEET, &json!({})).await?;
     Ok(fleet["nodes"]
         .as_array()
@@ -307,7 +309,7 @@ async fn offered_keys(peer: &fleetlayer_plugin::Peer) -> Result<HashMap<String, 
 /// How to seal to each target, from the pins (updated and saved): the one place pins are decided, for bundles and
 /// `seal_for` alike. A target refused (no key, a changed or stripped key, or no post-quantum key) goes into `results`,
 /// with why.
-async fn plan(
+pub(crate) async fn plan(
     node: &Node,
     targets: &[String],
     offered: &HashMap<String, crate::pq::Offered>,

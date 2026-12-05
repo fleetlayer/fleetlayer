@@ -90,6 +90,22 @@ fn after_stale(taken: u64, last: Option<u64>) -> Result<u64, String> {
     last.checked_add(1).ok_or_else(|| "the audit log's last seq for this node is out of range".into())
 }
 
+/// The node's sign key, signing envelopes only.
+pub struct EnvelopeSigner<'a> {
+    key: &'a NodeKey,
+    admin: fleetlayer_plane::root::Admin,
+}
+
+impl fleetlayer_plane::envelope::Signer for EnvelopeSigner<'_> {
+    fn admin(&self) -> &fleetlayer_plane::root::Admin {
+        &self.admin
+    }
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        // `seal` signs only its own letter, which starts with the header: never empty in practice.
+        self.key.sign_envelope(msg).map(|s| s.to_vec()).unwrap_or_default()
+    }
+}
+
 impl NodeAudit {
     /// `dir` keeps the state and the receipts (`~/.local/state/fleetlayer/audit`). Without a key, statements aren't
     /// sent (`record` answers `Ok(None)`): `notice` says why.
@@ -101,6 +117,13 @@ impl NodeAudit {
             notice: std::sync::Mutex::new(notice),
             evidence: Default::default(),
         }
+    }
+
+    /// The sign key as an envelope signer (`crate::sealed`), when there is one.
+    pub fn envelope_signer(&self) -> Option<EnvelopeSigner<'_>> {
+        let key = self.key.as_ref()?;
+        let admin = fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::EdDSA, &key.public_bytes()).ok()?;
+        Some(EnvelopeSigner { key, admin })
     }
 
     /// The sign key's public half for the hello (base64url).

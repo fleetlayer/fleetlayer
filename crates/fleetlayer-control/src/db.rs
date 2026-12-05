@@ -307,11 +307,15 @@ pub struct NodeRow {
     /// Its post-quantum key (`age1pq1…`), once it has presented one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pq_public_key: Option<String>,
+    /// Its signing key (Ed25519, base64url), once it has presented one: what sealed summaries are signed with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_key: Option<String>,
 }
 
 pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
     let rows = sqlx::query(
-        "SELECT name, machine, user_name, version, created_at, last_seen_at, public_key, build_commit, pq_public_key
+        "SELECT name, machine, user_name, version, created_at, last_seen_at, public_key, build_commit, pq_public_key,
+                sign_key
          FROM nodes WHERE tenant = ? ORDER BY name",
     )
     .bind(tenant)
@@ -329,6 +333,7 @@ pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
             last_seen_at: r.get(5),
             public_key: r.get(6),
             pq_public_key: r.get(8),
+            sign_key: r.get(9),
         })
         .collect())
 }

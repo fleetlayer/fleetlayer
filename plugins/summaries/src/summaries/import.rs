@@ -164,6 +164,7 @@ fn import_index(vault: &Path, index: &Value, old_state: Option<&Path>, state: &m
                 tab: s(front.get("tab")).or_else(|| tab.clone()),
                 dir: s(front.get("directory")).or_else(|| dir.clone()),
                 origin: RecordOrigin::ClaudeSummarizer,
+                sealed: None,
             };
             latest = Some(record.clone());
             out.records.push(record);

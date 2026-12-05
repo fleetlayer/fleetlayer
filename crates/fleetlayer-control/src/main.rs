@@ -1022,6 +1022,7 @@ async fn main() -> anyhow::Result<()> {
     pausing::configure(settings.pausing.clone());
     plane::configure(settings.plane_signer.clone());
     push::configure(settings.push_relays.clone());
+    summaries::seal(settings.sealed_summaries);
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     node_tokens::trust_proxies(settings.trusted_proxies.clone());
     if cli.db.is_none() {

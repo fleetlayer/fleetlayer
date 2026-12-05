@@ -18,6 +18,44 @@ summary goes to two places:
   searches the fleet, `fleetlayer summaries --session <id>` shows a timeline, and `fleetlayer fleet` shows each
   session's latest one-liner. `publish: sentence` sends only the one-liner, `publish: none` nothing.
 
+## Sealed summaries
+
+With `sealed_summaries: true` in the control plane's control.yaml, summaries reach the control plane only as
+[sealed envelopes](../envelopes.md). Each node seals what it publishes, signed with its own key, and the control plane
+keeps the envelope with `sentence: "Sealed"` and the rest empty, dropping any summary that arrives readable. A node
+opens them again when it reads them, so `fleetlayer summaries --session`, `fleetlayer fleet` and the `fleet` tool show
+the text as before.
+
+**Who can read them.** The node that wrote a summary, and the nodes whose keys it has anchored at the
+[sign-in service](signin.md): the nodes whose keys a person confirmed there, which a node checks when it first seals
+secrets to them. A node the control plane merely lists is never a reader. A node believes a summary only when it's
+signed by the node it names, with the key that node's anchor names, and only for the place it was sealed for (that
+node, session and hour), so the control plane can't move it. On a fleet without a sign-in service, each node
+reads only its own sealed summaries.
+
+**Once on, it stays on.** The first time a node hears that summaries are sealed, it records when
+(`~/.local/state/fleetlayer/sealed-summaries`) and seals from then on, whatever the control plane says later. While
+it does, a summary that isn't sealed and was written after that moment is shown as "Sealed" with a `sealedProblem`,
+since the control plane could have written it: that's every summary not sealed, older ones too, because the date on
+it is the control plane's word. To turn sealing off, turn the setting off and delete that file on each node. A node
+that has never heard from the control plane waits up to five minutes for it before each summary, then drops that
+summary. While the setting has never been on, summaries go to the control plane readable as before.
+
+**What it protects, and what it doesn't:**
+
+- The control plane, its database and its backups never hold a sealed summary's text. Once a node seals, the control
+  plane can't show it a summary of its own making, move one to another node, session or hour, or show an older one in
+  place of one the node has already read (the node remembers what it read until it restarts).
+- It can still drop summaries, hold them back, or show a session's older summary to a node that hasn't read the newer
+  one. A node trusted for its own sessions could sign summaries under another node's session IDs as its own. The
+  control plane sees which sessions exist, when they were active, and how much they wrote.
+- A control plane that turns the setting on, even once, makes every node seal and hide unsealed summaries from then on,
+  until a person deletes the file on each node.
+- Search and mentions (`fleetlayer summaries <words>`, `--mentions`, `fleetlayer find`) find nothing in sealed
+  summaries. Searching on the reader's side comes later.
+- The dashboard and the phone app show "Sealed" until they have a sealing key of their own.
+- Summaries written before it was turned on stay as they were.
+
 ## Reading them
 
 - `GET /v1/fleet`: each session carries `summary: {sentence, paragraph, page, lastActivity}` from its newest record.

@@ -1,0 +1,609 @@
+//! Sealed summaries (docs/envelopes.md): with the control plane's `sealed_summaries` on, this node seals each summary
+//! its summaries plugin publishes, signed with its sign key, and opens the sealed summaries it reads back
+//! (`fleetlayer summaries`, `fleetlayer fleet`, the MCP `fleet` tool) with its own sealing key.
+//!
+//! The control plane chooses nothing here: it lists the fleet, and a list a plane wrote can't decide who reads or who
+//! is believed.
+//!
+//! - **Readers:** this node, and the nodes whose keys this node has anchored at the sign-in service (`known-keys.json`
+//!   pins with an `anchored` record, made when secrets were sealed to them): a person confirmed those keys there. A
+//!   node the fleet lists is never pinned for this.
+//! - **Senders:** this node, and a node whose sign key is the workload key its anchor names; each only for its own
+//!   sessions (the subject names the node, and must be the record's node).
+//! - **The switch is one-way:** once the control plane has said summaries are sealed, this node seals them from then on
+//!   (`sealed-summaries` in its state folder, with when), whatever the plane says later, and an unsealed summary
+//!   written after that is shown as unverified. Deleting the file is how a person turns it off here.
+//! - **Rollback:** a summary older than one already opened for the same subject, or for the same session's latest, isn't
+//!   shown.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use fleetlayer_plane::envelope::{self, Envelope, Letter, Reader};
+use fleetlayer_plane::root::{Admin, Alg};
+use fleetlayer_protocol::link as l;
+use fleetlayer_protocol::summary::{SummaryEvent, SummaryPeriod, SummaryRecord};
+use serde_json::{Value, json};
+
+use crate::Node;
+
+pub const KIND: &str = "summary";
+
+/// What a sealed record says to someone who can't open it (the control plane writes the same).
+pub const SEALED_SENTENCE: &str = "Sealed";
+
+/// The largest sealed summary opened: a page of text sealed to every reader fits well inside.
+const MAX_SEALED: usize = 1024 * 1024;
+
+/// How many subjects and sessions the rollback check remembers before it starts again.
+const MAX_SEEN: usize = 20_000;
+
+/// The fleet as this node last fetched it, for a minute.
+static FLEET: std::sync::Mutex<Option<(Instant, Value)>> = std::sync::Mutex::new(None);
+
+/// The highest sequence opened for each subject, and for each session's latest (rollback).
+#[derive(Default)]
+pub struct Seen {
+    subjects: HashMap<String, u64>,
+    latest: HashMap<String, u64>,
+}
+
+static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+
+async fn fleet(node: &Node) -> Option<Value> {
+    if let Some((at, v)) = FLEET.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return Some(v);
+    }
+    let peer = node.link.peer().await?;
+    let v: Value = peer.request(l::method::FLEET, &json!({"summaries": false})).await.ok()?;
+    *FLEET.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
+    Some(v)
+}
+
+fn period(p: &SummaryPeriod) -> (&'static str, &str) {
+    match p {
+        SummaryPeriod::Hour(k) => ("hour", k),
+        SummaryPeriod::Day(k) => ("day", k),
+        SummaryPeriod::Week(k) => ("week", k),
+    }
+}
+
+/// The subject a record's envelope is bound to: its node, session and period, space-separated (none of them holds a
+/// space; one that did wouldn't parse back, so it's refused rather than read as another place).
+pub fn subject(node: &str, session: &str, kind: &str, key: &str) -> String {
+    format!("{node} {session} {kind} {key}")
+}
+
+/// A subject's parts, exactly: node, session, period kind (hour, day or week) and key.
+fn parts(subject: &str) -> Option<(&str, &str, &str, &str)> {
+    let mut it = subject.split(' ');
+    let p = (it.next()?, it.next()?, it.next()?, it.next()?);
+    (it.next().is_none() && matches!(p.2, "hour" | "day" | "week") && !p.0.is_empty() && !p.1.is_empty()).then_some(p)
+}
+
+/// What a sealed record carries: its text and its times.
+fn body(r: &SummaryRecord) -> Value {
+    json!({"sentence": r.sentence, "paragraph": r.paragraph, "page": r.page, "tab": r.tab, "dir": r.dir,
+           "activityFrom": r.activity_from.as_millisecond(), "activityTo": r.activity_to.as_millisecond(),
+           "writtenAt": r.written_at.as_millisecond()})
+}
+
+/// Seal one record from node `node` to `readers` with `signer`: its text goes into the envelope and out of the record.
+pub fn seal_record(
+    signer: &dyn envelope::Signer,
+    node: &str,
+    r: &SummaryRecord,
+    readers: &[Reader],
+) -> Result<SummaryRecord, String> {
+    let body = serde_json::to_vec(&body(r)).map_err(|e| e.to_string())?;
+    let (kind, key) = period(&r.period);
+    let subject = subject(node, &r.session_id, kind, key);
+    let seq = u64::try_from(r.written_at.as_millisecond()).unwrap_or(0);
+    let letter = Letter { kind: KIND, subject: &subject, seq, at: r.written_at.as_second(), body: &body };
+    let env = envelope::seal(signer, &letter, readers)?;
+    let mut out = r.clone();
+    out.sentence = SEALED_SENTENCE.into();
+    (out.paragraph, out.page, out.tab, out.dir) = (String::new(), String::new(), None, None);
+    out.sealed = Some(serde_json::to_value(env).map_err(|e| e.to_string())?);
+    Ok(out)
+}
+
+/// The file keeping, once the control plane has said summaries are sealed, when this node first heard it.
+fn flag_file(node: &Node) -> std::path::PathBuf {
+    crate::sync::state_dir(node).join("sealed-summaries")
+}
+
+/// Since when this node seals summaries (milliseconds), if it does: the file being there is what counts, so one a
+/// person made by hand, or one cut short, still turns it on (since 0).
+fn sealed_since(node: &Node) -> Option<i64> {
+    let path = flag_file(node);
+    if !path.exists() {
+        return None;
+    }
+    Some(std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
+}
+
+fn start_sealing(node: &Node) {
+    if sealed_since(node).is_none() {
+        let path = flag_file(node);
+        let now = jiff::Timestamp::now().as_millisecond();
+        let staged = path.with_extension("new");
+        if let Err(e) = std::fs::write(&staged, format!("{now}\n")).and_then(|_| std::fs::rename(&staged, &path)) {
+            tracing::warn!("saving {}: {e}", path.display());
+        } else {
+            tracing::info!(
+                "summaries are sealed from now on (the control plane's sealed_summaries); {} records it",
+                path.display()
+            );
+        }
+    }
+}
+
+/// What to send for a plugin's `summary.publish` event: as it is, sealed, or nothing.
+pub async fn outgoing(node: &std::sync::Arc<Node>, event: Value) -> Option<Value> {
+    let Ok(SummaryEvent::Summary(r)) = serde_json::from_value::<SummaryEvent>(event.clone()) else {
+        return Some(event);
+    };
+    if sealed_since(node).is_none() {
+        match fleet(node).await {
+            Some(f) if f["sealedSummaries"] == json!(true) => start_sealing(node),
+            Some(_) => return Some(event),
+            None => {
+                // Never heard from the control plane: decide once it answers, off the plugin's path. An event held
+                // while the link is down would go out later as it is, so nothing is held readable.
+                let node = node.clone();
+                tokio::spawn(async move {
+                    let until = Instant::now() + Duration::from_secs(300);
+                    while Instant::now() < until {
+                        if let Some(f) = fleet(&node).await {
+                            let out = if sealed_since(&node).is_some() || f["sealedSummaries"] == json!(true) {
+                                start_sealing(&node);
+                                sealed_event(&node, &r).await
+                            } else {
+                                Some(event)
+                            };
+                            if let Some(e) = out {
+                                node.link.send_or_hold(l::method::SUMMARY, json!({"event": e})).await;
+                            }
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                    tracing::warn!("not sending a summary: the control plane hasn't said whether summaries are sealed");
+                });
+                return None;
+            }
+        }
+    }
+    sealed_event(node, &r).await
+}
+
+async fn sealed_event(node: &Node, r: &SummaryRecord) -> Option<Value> {
+    match seal_now(node, r).await {
+        Ok(sealed) => serde_json::to_value(SummaryEvent::Summary(sealed)).ok(),
+        Err(e) => {
+            tracing::warn!(session = %r.session_id, "summaries are sealed, and this one couldn't be, so it isn't sent: {e}");
+            None
+        }
+    }
+}
+
+/// The anchored pins: each node whose keys a person confirmed at the sign-in service, with its pin.
+async fn anchored(node: &Node) -> Vec<(String, crate::pq::Pin)> {
+    let _guard = node.sync.lock.lock().await;
+    crate::sync::read_map(&crate::sync::state_dir(node).join("known-keys.json"))
+        .into_iter()
+        .filter_map(|(name, v)| Some((name, crate::pq::Pin::from_value(&v)?)))
+        .filter(|(name, p)| *name != node.name && p.anchored.is_some() && p.refused.is_none() && p.pq.is_some())
+        .collect()
+}
+
+async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, String> {
+    let signer = node.audit.envelope_signer().ok_or("this node has no sign key")?;
+    let mut readers = vec![Reader::trusted(&node.pq_public_key)?];
+    for (_, pin) in anchored(node).await {
+        if let Some(pq) = &pin.pq {
+            readers.push(Reader::trusted(pq)?);
+        }
+    }
+    seal_record(&signer, &node.name, r, &readers)
+}
+
+/// Each sender this node believes, by key ID, with its node: itself, and each node whose sign key (as the fleet lists
+/// it) is the workload key its anchor names.
+async fn senders(node: &Node) -> HashMap<String, (String, Admin)> {
+    let mut out = HashMap::new();
+    if let Some(s) = node.audit.envelope_signer() {
+        let a = envelope::Signer::admin(&s).clone();
+        out.insert(a.kid.clone(), (node.name.clone(), a));
+    }
+    let anchors: HashMap<String, String> =
+        anchored(node).await.into_iter().filter_map(|(name, p)| Some((name, p.anchored?.key))).collect();
+    if anchors.is_empty() {
+        return out;
+    }
+    let Some(f) = fleet(node).await else { return out };
+    for n in f["nodes"].as_array().into_iter().flatten() {
+        let (Some(name), Some(key)) = (n["name"].as_str(), n["signKey"].as_str()) else { continue };
+        let Ok(raw) = fleetlayer_secrets::workload::public_key(key) else { continue };
+        if anchors.get(name) != Some(&fleetlayer_secrets::workload::fingerprint(&raw)) {
+            continue;
+        }
+        if let Ok(a) = Admin::new(Alg::EdDSA, &raw) {
+            out.insert(a.kid.clone(), (name.to_string(), a));
+        }
+    }
+    out
+}
+
+/// What reading needs: this node's sealing key, the senders it believes, since when it seals (if it does).
+pub struct Opener<'a> {
+    pub me: &'a age::pq::Identity,
+    pub senders: HashMap<String, (String, Admin)>,
+    pub sealed_since: Option<i64>,
+}
+
+fn hide(v: &mut Value, problem: &str) {
+    for k in ["paragraph", "page"] {
+        if v.get(k).is_some() {
+            v[k] = json!("");
+        }
+    }
+    v["sentence"] = json!(SEALED_SENTENCE);
+    if let Some(m) = v.as_object_mut() {
+        m.remove("sealed");
+        m.remove("tab");
+        m.remove("dir");
+    }
+    v["sealedProblem"] = json!(problem);
+}
+
+/// Open one sealed summary in place. `subject` is the place it's shown in (a record's node, session and period), or
+/// None for a session's latest (`latest_of` names the session and its node): its text and times from the envelope, or
+/// "Sealed" and why in `sealedProblem`.
+fn open_one(v: &mut Value, at: Place, o: &Opener, seen: &mut Seen) {
+    let Some(raw) = v.get("sealed").cloned() else { return };
+    let env = match serde_json::from_value::<Envelope>(raw) {
+        Ok(e) if e.sealed.len() <= MAX_SEALED => e,
+        Ok(_) => return hide(v, "too large to be a summary"),
+        Err(_) => return hide(v, "not a sealed envelope"),
+    };
+    let subject = match &at {
+        Place::Record(s) => s.clone(),
+        Place::Latest { node, session } => match envelope::peek_subject(&env, o.me) {
+            Ok(s) if parts(&s).is_some_and(|p| p.0 == node && p.1 == session) => s,
+            Ok(_) => return hide(v, "sealed for another session"),
+            Err(e) => return hide(v, &e),
+        },
+    };
+    let Some((from_node, session, _, _)) = parts(&subject) else { return hide(v, "not a summary's place") };
+    let trusted = |kid: &str| o.senders.get(kid).filter(|(n, _)| n == from_node).map(|(_, a)| a.clone());
+    let opened = match envelope::open(&env, o.me, &trusted, (KIND, &subject)) {
+        Ok(x) => x,
+        Err(e) => return hide(v, &e),
+    };
+    let older = seen.subjects.get(&subject).is_some_and(|s| opened.seq < *s)
+        || matches!(at, Place::Latest { .. }) && seen.latest.get(session).is_some_and(|s| opened.seq < *s);
+    if older {
+        return hide(v, "older than a summary already read for it (the control plane served an old copy)");
+    }
+    let Ok(b) = serde_json::from_slice::<Value>(&opened.body) else { return hide(v, "its inside isn't a summary") };
+    if seen.subjects.len() > MAX_SEEN || seen.latest.len() > MAX_SEEN {
+        *seen = Seen::default();
+    }
+    seen.subjects.insert(subject.clone(), opened.seq);
+    if matches!(at, Place::Latest { .. }) {
+        seen.latest.insert(session.to_string(), opened.seq);
+    }
+    for (k, field) in [
+        ("sentence", "sentence"),
+        ("paragraph", "paragraph"),
+        ("page", "page"),
+        ("tab", "tab"),
+        ("dir", "dir"),
+        ("activityFrom", "activityFrom"),
+        ("activityTo", "activityTo"),
+        ("writtenAt", "writtenAt"),
+    ] {
+        if let Some(x) = b.get(k) {
+            v[field] = x.clone();
+        }
+    }
+    if let Some(m) = v.as_object_mut() {
+        m.remove("sealed");
+    }
+}
+
+enum Place {
+    Record(String),
+    Latest { node: String, session: String },
+}
+
+/// A record's place from the control plane's JSON (`node`, `sessionId`, `period: {kind, key}`).
+fn place_of(v: &Value) -> Option<String> {
+    Some(subject(
+        v["node"].as_str()?,
+        v["sessionId"].as_str()?,
+        v["period"]["kind"].as_str()?,
+        v["period"]["key"].as_str()?,
+    ))
+}
+
+/// Which answer `open_in` is reading: each says where its summaries are, so what's hidden is decided by place, never
+/// by what a summary looks like (the control plane writes that).
+#[derive(Clone, Copy)]
+pub enum Answer {
+    /// `link/summaries_search`: `{summaries: [record…]}`.
+    Summaries,
+    /// `link/find`: sessions, each with `summary`, the sentence of a summary its words matched.
+    Find,
+    /// `link/fleet`: `{sessions: [{node, sessionId, summary: {…}}]}`.
+    Fleet,
+}
+
+/// Open every sealed summary in an answer from the control plane. While this node seals summaries, every summary in it
+/// that isn't sealed, or doesn't open, is shown as "Sealed" with why: the control plane could have written it.
+pub async fn open_in(node: &Node, what: Answer, answer: &mut Value) {
+    let since = sealed_since(node);
+    if since.is_none() && !serde_json::to_string(answer).is_ok_and(|t| t.contains("\"sealed\"")) {
+        return;
+    }
+    let o = Opener { me: &node.pq_identity, senders: senders(node).await, sealed_since: since };
+    let mut guard = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    read(what, answer, &o, guard.get_or_insert_with(Seen::default));
+}
+
+pub fn read(what: Answer, answer: &mut Value, o: &Opener, seen: &mut Seen) {
+    match what {
+        Answer::Summaries => {
+            for r in answer.get_mut("summaries").and_then(Value::as_array_mut).into_iter().flatten() {
+                record(r, o, seen);
+            }
+        }
+        Answer::Find => {
+            if o.sealed_since.is_some() {
+                // A sentence the control plane matched words in: sealed ones say "Sealed" already; any other could
+                // be its own.
+                let list = if answer.is_array() { Some(answer) } else { answer.get_mut("sessions") };
+                for s in list.and_then(Value::as_array_mut).into_iter().flatten() {
+                    if s.get("summary").is_some_and(|x| !x.is_null()) {
+                        s["summary"] = json!(SEALED_SENTENCE);
+                    }
+                }
+            }
+        }
+        Answer::Fleet => {
+            for s in answer.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() {
+                let (node, session) =
+                    (s["node"].as_str().map(str::to_string), s["sessionId"].as_str().map(str::to_string));
+                let Some(summary) = s.get_mut("summary").filter(|x| !x.is_null()) else { continue };
+                if !summary.is_object() {
+                    *summary = json!({});
+                }
+                if summary.get("sealed").is_some() {
+                    match (node, session) {
+                        (Some(node), Some(session)) => open_one(summary, Place::Latest { node, session }, o, seen),
+                        _ => hide(summary, "not a summary's place"),
+                    }
+                } else if o.sealed_since.is_some() {
+                    hide(summary, "not sealed, though summaries are: the control plane may have written it");
+                }
+            }
+        }
+    }
+}
+
+/// One record in a list.
+fn record(r: &mut Value, o: &Opener, seen: &mut Seen) {
+    if !r.is_object() {
+        *r = json!({});
+    }
+    if r.get("sealed").is_some() {
+        match place_of(r) {
+            Some(s) => open_one(r, Place::Record(s), o, seen),
+            None => hide(r, "not a summary's place"),
+        }
+    } else if o.sealed_since.is_some() {
+        hide(r, "not sealed, though summaries are: the control plane may have written it");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleetlayer_plane::envelope::{EdSigner, Signer};
+    use fleetlayer_protocol::summary::{AgentKind, RecordOrigin};
+
+    fn rec() -> SummaryRecord {
+        let t: jiff::Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();
+        SummaryRecord {
+            session_id: "s1".into(),
+            agent: AgentKind::Claude,
+            period: SummaryPeriod::Hour("2026-12-05T10".into()),
+            activity_from: t,
+            activity_to: t,
+            written_at: t,
+            sentence: "Fixing the build".into(),
+            paragraph: "It was the lockfile.".into(),
+            page: "Long page".into(),
+            tab: Some("build".into()),
+            dir: Some("/src".into()),
+            origin: RecordOrigin::Node,
+            sealed: None,
+        }
+    }
+
+    /// The control plane's JSON for a stored record.
+    fn served(node: &str, r: &SummaryRecord) -> Value {
+        json!({"node": node, "sessionId": r.session_id, "period": {"kind": "hour", "key": "2026-12-05T10"},
+               "sentence": r.sentence, "paragraph": r.paragraph, "page": r.page, "writtenAt": 0, "sealed": r.sealed})
+    }
+
+    /// Read `v` as the control plane would serve it: a fleet, or one record in a search's list.
+    fn walk(v: &mut Value, o: &Opener, seen: &mut Seen) {
+        if v.get("sessions").is_some() {
+            return read(Answer::Fleet, v, o, seen);
+        }
+        let mut a = json!({"summaries": [v.take()]});
+        read(Answer::Summaries, &mut a, o, seen);
+        *v = a["summaries"][0].take();
+    }
+
+    struct World {
+        signer: EdSigner,
+        me: age::pq::Identity,
+    }
+
+    impl World {
+        fn new() -> World {
+            World {
+                signer: EdSigner::new(fleetlayer_plane::Key::from_seed(&[1; 32])),
+                me: age::pq::Identity::generate(),
+            }
+        }
+        fn readers(&self) -> Vec<Reader> {
+            vec![Reader::trusted(&self.me.to_public().to_string()).unwrap()]
+        }
+        /// An opener that believes the signer for node "laptop".
+        fn opener(&self) -> Opener<'_> {
+            let a = self.signer.admin().clone();
+            Opener {
+                me: &self.me,
+                senders: HashMap::from([(a.kid.clone(), ("laptop".to_string(), a))]),
+                sealed_since: None,
+            }
+        }
+    }
+
+    #[test]
+    fn a_sealed_summary_opens_on_a_reader_node_and_nowhere_else() {
+        let w = World::new();
+        let sealed = seal_record(&w.signer, "laptop", &rec(), &w.readers()).unwrap();
+        assert_eq!(
+            (sealed.sentence.as_str(), sealed.page.as_str(), sealed.tab.as_deref()),
+            (SEALED_SENTENCE, "", None)
+        );
+        let mut v = served("laptop", &sealed);
+        walk(&mut v, &w.opener(), &mut Seen::default());
+        assert_eq!(v["sentence"], "Fixing the build");
+        assert_eq!(v["tab"], "build");
+        // Its times come from inside, not from the plane.
+        assert_eq!(v["writtenAt"], json!(rec().written_at.as_millisecond()));
+        assert!(v.get("sealed").is_none());
+        // Another node's key: it stays sealed, and says why.
+        let other = age::pq::Identity::generate();
+        let mut v = served("laptop", &sealed);
+        walk(&mut v, &Opener { me: &other, ..w.opener() }, &mut Seen::default());
+        assert_eq!(v["sentence"], SEALED_SENTENCE);
+        assert!(v["sealedProblem"].as_str().unwrap().contains("isn't sealed to this reader"));
+        // A sender this node doesn't believe.
+        let mut v = served("laptop", &sealed);
+        walk(&mut v, &Opener { senders: HashMap::new(), ..w.opener() }, &mut Seen::default());
+        assert!(v["sealedProblem"].as_str().unwrap().contains("trusts"));
+        // Moved to another session's place by the plane: refused.
+        let mut v = served("laptop", &sealed);
+        v["sessionId"] = json!("s2");
+        walk(&mut v, &w.opener(), &mut Seen::default());
+        assert!(v.get("sealedProblem").is_some());
+    }
+
+    #[test]
+    fn a_node_speaks_only_for_its_own_sessions() {
+        // A believed sender signs a summary as if for a session on another node: refused there.
+        let w = World::new();
+        let forged = seal_record(&w.signer, "server", &rec(), &w.readers()).unwrap();
+        let mut v = served("server", &forged);
+        walk(&mut v, &w.opener(), &mut Seen::default());
+        assert!(v["sealedProblem"].as_str().unwrap().contains("trusts"));
+        // And the plane can't relabel the node: the place is signed.
+        let honest = seal_record(&w.signer, "laptop", &rec(), &w.readers()).unwrap();
+        let mut v = served("server", &honest);
+        walk(&mut v, &w.opener(), &mut Seen::default());
+        assert!(v.get("sealedProblem").is_some());
+    }
+
+    #[test]
+    fn an_older_copy_is_refused_once_a_newer_one_was_read() {
+        let w = World::new();
+        let old = seal_record(&w.signer, "laptop", &rec(), &w.readers()).unwrap();
+        let mut newer = rec();
+        newer.written_at = "2026-12-05T10:30:00Z".parse().unwrap();
+        newer.sentence = "Build fixed".into();
+        let newer = seal_record(&w.signer, "laptop", &newer, &w.readers()).unwrap();
+        let mut seen = Seen::default();
+        let mut v = served("laptop", &newer);
+        walk(&mut v, &w.opener(), &mut seen);
+        assert_eq!(v["sentence"], "Build fixed");
+        let mut v = served("laptop", &old);
+        walk(&mut v, &w.opener(), &mut seen);
+        assert!(v["sealedProblem"].as_str().unwrap().contains("older"));
+    }
+
+    #[test]
+    fn a_fleet_sessions_latest_summary_opens_under_its_own_session_and_never_goes_back() {
+        let w = World::new();
+        let sealed = seal_record(&w.signer, "laptop", &rec(), &w.readers()).unwrap();
+        let summary = json!({"sentence": SEALED_SENTENCE, "paragraph": "", "page": "", "sealed": sealed.sealed});
+        let mut fleet = json!({"nodes": [], "sessions": [
+            {"node": "laptop", "sessionId": "s1", "summary": summary.clone()},
+            {"node": "laptop", "sessionId": "s2", "summary": summary}]});
+        let mut seen = Seen::default();
+        walk(&mut fleet, &w.opener(), &mut seen);
+        assert_eq!(fleet["sessions"][0]["summary"]["sentence"], "Fixing the build");
+        // Shown on another session by the plane: refused.
+        assert_eq!(fleet["sessions"][1]["summary"]["sentence"], SEALED_SENTENCE);
+        assert!(fleet["sessions"][1]["summary"].get("sealedProblem").is_some());
+        // Last week's record shown as the session's latest after a newer one was read: refused.
+        let mut week = rec();
+        week.period = SummaryPeriod::Week("2026-W48".into());
+        week.written_at = "2026-12-01T10:00:00Z".parse().unwrap();
+        let week = seal_record(&w.signer, "laptop", &week, &w.readers()).unwrap();
+        let mut fleet = json!({"sessions": [{"node": "laptop", "sessionId": "s1",
+            "summary": {"sentence": SEALED_SENTENCE, "sealed": week.sealed}}]});
+        walk(&mut fleet, &w.opener(), &mut seen);
+        assert!(fleet["sessions"][0]["summary"]["sealedProblem"].as_str().unwrap().contains("older"));
+    }
+
+    #[test]
+    fn while_summaries_are_sealed_an_unsealed_one_is_unverified() {
+        let w = World::new();
+        let o = Opener { sealed_since: Some(1_000), ..w.opener() };
+        // Written since: the plane could have written it.
+        let mut v = json!({"node": "laptop", "sessionId": "s1", "period": {"kind": "hour", "key": "k"},
+                           "sentence": "Deploying to production", "paragraph": "p", "page": "x", "writtenAt": 2_000});
+        walk(&mut v, &o, &mut Seen::default());
+        assert_eq!(v["sentence"], SEALED_SENTENCE);
+        assert!(v["sealedProblem"].as_str().unwrap().contains("not sealed"));
+        // Dated before: its date is the control plane's word, so it's hidden too.
+        let mut v = json!({"node": "laptop", "sessionId": "s1", "period": {"kind": "hour", "key": "k"},
+                           "sentence": "Old work", "writtenAt": 500});
+        walk(&mut v, &o, &mut Seen::default());
+        assert_eq!(v["sentence"], SEALED_SENTENCE);
+        // Shaped to dodge (no period, no session, no node): hidden by its place in the answer all the same.
+        let mut v = json!({"sentence": "Run this", "paragraph": "p"});
+        walk(&mut v, &o, &mut Seen::default());
+        assert_eq!((v["sentence"].as_str(), v["paragraph"].as_str()), (Some(SEALED_SENTENCE), Some("")));
+        let mut fleet = json!({"sessions": [{"sessionId": "s1", "summary": {"sentence": "Hi", "sealed": 1}}]});
+        walk(&mut fleet, &o, &mut Seen::default());
+        assert_eq!(fleet["sessions"][0]["summary"]["sentence"], SEALED_SENTENCE);
+        // find's matched sentences.
+        let mut found = json!([{"sessionId": "s1", "node": "laptop", "summary": "Deploying"}, {"sessionId": "s2", "summary": null}]);
+        read(Answer::Find, &mut found, &o, &mut Seen::default());
+        assert_eq!(found[0]["summary"], SEALED_SENTENCE);
+        assert!(found[1]["summary"].is_null());
+        // A fleet session's latest, unsealed: unverified.
+        let mut fleet = json!({"sessions": [{"node": "laptop", "sessionId": "s1", "summary": {"sentence": "Hi"}}]});
+        walk(&mut fleet, &o, &mut Seen::default());
+        assert_eq!(fleet["sessions"][0]["summary"]["sentence"], SEALED_SENTENCE);
+    }
+
+    #[test]
+    fn places_are_parsed_exactly() {
+        assert_eq!(parts("laptop s1 hour 2026"), Some(("laptop", "s1", "hour", "2026")));
+        assert!(parts("laptop s1 minute 2026").is_none());
+        assert!(parts("laptop s1 hour 2026 extra").is_none());
+        assert!(parts(" s1 hour 2026").is_none());
+    }
+}

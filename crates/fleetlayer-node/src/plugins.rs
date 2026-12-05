@@ -923,7 +923,9 @@ impl Handler for FromPlugin {
                     tracing::warn!(plugin = plugin.name(), "summary.publish isn't granted in node.yaml; dropping");
                     return;
                 }
-                if let Some(event) = p.get("event") {
+                if let Some(event) = p.get("event")
+                    && let Some(event) = crate::sealed::outgoing(&node, event.clone()).await
+                {
                     node.link.send_or_hold(fleetlayer_protocol::link::method::SUMMARY, json!({"event": event})).await;
                 }
             }

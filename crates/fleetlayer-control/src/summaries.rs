@@ -7,6 +7,40 @@ use sqlx::Row;
 
 use crate::db::Db;
 
+static SEALED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `sealed_summaries`: keep only summaries sealed by their node (docs/envelopes.md); one that arrives readable is
+/// dropped.
+pub fn seal(on: bool) {
+    SEALED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn sealed() -> bool {
+    SEALED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a sealed record's sentence says to anything that can't open it.
+pub const SEALED_SENTENCE: &str = "Sealed";
+
+/// A record as it's kept: with an envelope, the text emptied (a node mustn't send both, and the plane keeps neither);
+/// None when it must be dropped (readable while summaries are sealed, or an envelope that isn't one).
+fn kept(r: &SummaryRecord, sealed_only: bool) -> Option<(SummaryRecord, Option<String>)> {
+    match &r.sealed {
+        Some(env) => {
+            let env: fleetlayer_plane::envelope::Envelope = serde_json::from_value(env.clone()).ok()?;
+            if env.kind != "summary" {
+                return None;
+            }
+            let mut r = r.clone();
+            r.sentence = SEALED_SENTENCE.into();
+            (r.paragraph, r.page, r.tab, r.dir, r.sealed) = (String::new(), String::new(), None, None, None);
+            Some((r, Some(serde_json::to_string(&env).ok()?)))
+        }
+        None if sealed_only => None,
+        None => Some((r.clone(), None)),
+    }
+}
+
 fn period(p: &SummaryPeriod) -> (&'static str, &str) {
     match p {
         SummaryPeriod::Hour(k) => ("hour", k),
@@ -39,16 +73,22 @@ pub async fn store(db: &Db, tenant: &str, node: &str, event: &SummaryEvent) -> a
 }
 
 async fn store_record(db: &Db, tenant: &str, node: &str, r: &SummaryRecord) -> anyhow::Result<()> {
+    let Some((r, sealed)) = kept(r, sealed()) else {
+        tracing::warn!(node, session = %r.session_id, "dropping a summary: summaries are sealed, and it isn't (or its envelope isn't one)");
+        return Ok(());
+    };
+    let r = &r;
     let (kind, key) = period(&r.period);
     sqlx::query(
         "INSERT INTO summaries (tenant, node, session_id, period_kind, period_key, agent, activity_from, activity_to,
-                                written_at, sentence, paragraph, page, tab, dir, origin)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                written_at, sentence, paragraph, page, tab, dir, origin, sealed)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (tenant, session_id, period_kind, period_key) DO UPDATE SET
              node = excluded.node, agent = excluded.agent, activity_from = excluded.activity_from,
              activity_to = excluded.activity_to, written_at = excluded.written_at, sentence = excluded.sentence,
              paragraph = excluded.paragraph, page = excluded.page, tab = excluded.tab, dir = excluded.dir,
-             origin = excluded.origin",
+             origin = excluded.origin, sealed = excluded.sealed
+         WHERE excluded.written_at >= summaries.written_at",
     )
     .bind(tenant)
     .bind(node)
@@ -65,6 +105,7 @@ async fn store_record(db: &Db, tenant: &str, node: &str, r: &SummaryRecord) -> a
     .bind(&r.tab)
     .bind(&r.dir)
     .bind(enum_str(&r.origin))
+    .bind(sealed)
     .execute(db)
     .await?;
     Ok(())
@@ -73,12 +114,17 @@ async fn store_record(db: &Db, tenant: &str, node: &str, r: &SummaryRecord) -> a
 macro_rules! columns {
     () => {
         "s.node, s.session_id, s.period_kind, s.period_key, s.agent, s.activity_from, s.activity_to, \
-         s.sentence, s.paragraph, s.page, s.tab, s.dir, s.written_at, s.origin, s.rowid"
+         s.sentence, s.paragraph, s.page, s.tab, s.dir, s.written_at, s.origin, s.rowid, s.sealed"
     };
 }
 
+/// A kept envelope as JSON, or null.
+fn envelope(text: Option<String>) -> Value {
+    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+}
+
 fn row_json(r: &sqlx::sqlite::SqliteRow) -> Value {
-    json!({
+    let mut v = json!({
         "node": r.get::<String, _>(0), "sessionId": r.get::<String, _>(1),
         "period": {"kind": r.get::<String, _>(2), "key": r.get::<String, _>(3)},
         "agent": r.get::<String, _>(4), "activityFrom": r.get::<i64, _>(5), "activityTo": r.get::<i64, _>(6),
@@ -86,7 +132,12 @@ fn row_json(r: &sqlx::sqlite::SqliteRow) -> Value {
         "tab": r.get::<Option<String>, _>(10), "dir": r.get::<Option<String>, _>(11),
         "writtenAt": r.get::<i64, _>(12), "origin": r.get::<String, _>(13),
         "cursor": format!("{}:{}", r.get::<i64, _>(12), r.get::<i64, _>(14)),
-    })
+    });
+    let sealed = envelope(r.get(15));
+    if !sealed.is_null() {
+        v["sealed"] = sealed;
+    }
+    v
 }
 
 /// Delete a session's records published by one node (a session summarised by the wrong node). Returns how many.
@@ -254,7 +305,7 @@ pub async fn mentions(db: &Db, tenant: &str, text: &str, limit: i64) -> anyhow::
 /// at its 256 MiB limit).
 pub async fn latest(db: &Db, tenant: &str) -> anyhow::Result<std::collections::HashMap<String, Value>> {
     let rows = sqlx::query(
-        "SELECT s.session_id, s.sentence, s.activity_to, a.last_activity, s.paragraph, s.page FROM summaries s
+        "SELECT s.session_id, s.sentence, s.activity_to, a.last_activity, s.paragraph, s.page, s.sealed FROM summaries s
          LEFT JOIN session_activity a ON a.tenant = s.tenant AND a.session_id = s.session_id
          WHERE s.tenant = ?
            AND s.session_id IN (SELECT session_id FROM sessions WHERE tenant = s.tenant)
@@ -270,7 +321,13 @@ pub async fn latest(db: &Db, tenant: &str) -> anyhow::Result<std::collections::H
             let id: String = r.get(0);
             let last = r.get::<Option<i64>, _>(3).unwrap_or(r.get(2));
             let (paragraph, page): (String, String) = (r.get(4), r.get(5));
-            (id, json!({"sentence": r.get::<String, _>(1), "paragraph": paragraph, "page": page, "lastActivity": last}))
+            let mut v =
+                json!({"sentence": r.get::<String, _>(1), "paragraph": paragraph, "page": page, "lastActivity": last});
+            let sealed = envelope(r.get(6));
+            if !sealed.is_null() {
+                v["sealed"] = sealed;
+            }
+            (id, v)
         })
         .collect())
 }
@@ -295,7 +352,37 @@ mod tests {
             tab: Some("fleetlayer".into()),
             dir: None,
             origin: RecordOrigin::Node,
+            sealed: None,
         })
+    }
+
+    #[tokio::test]
+    async fn a_sealed_summary_is_kept_as_its_envelope_alone() {
+        use fleetlayer_plane::envelope::{EdSigner, Letter, Reader, seal};
+        let db = crate::db::open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        let reader = Reader::trusted(&age::pq::Identity::generate().to_public().to_string()).unwrap();
+        let signer = EdSigner::new(fleetlayer_plane::Key::from_seed(&[1; 32]));
+        let letter = Letter { kind: "summary", subject: "s1/hour/2026-11-26T10", seq: 1, at: 0, body: b"{}" };
+        let env = seal(&signer, &letter, &[reader]).unwrap();
+        let SummaryEvent::Summary(mut r) = rec("s1", "10", "secret plans") else { unreachable!() };
+        // Readable while summaries are sealed: dropped. Readable otherwise: kept.
+        assert!(kept(&r, true).is_none());
+        assert_eq!(kept(&r, false).unwrap().0.sentence, "secret plans");
+        // Sent with its text too: the text isn't kept.
+        r.sealed = Some(serde_json::to_value(&env).unwrap());
+        let (k, e) = kept(&r, true).unwrap();
+        assert_eq!((k.sentence.as_str(), k.page.as_str(), k.tab.as_deref()), (SEALED_SENTENCE, "", None));
+        assert!(e.is_some());
+        // An envelope of another kind, or not an envelope: dropped.
+        let mut other = r.clone();
+        other.sealed = Some(json!({"v": 1}));
+        assert!(kept(&other, true).is_none());
+        store(&db, t, "laptop", &SummaryEvent::Summary(r)).await.unwrap();
+        let found = timeline(&db, t, "s1", 10).await.unwrap();
+        assert_eq!(found[0]["sentence"], SEALED_SENTENCE);
+        assert_eq!(found[0]["sealed"]["epoch"], json!(env.epoch));
+        assert!(search(&db, t, "secret", 10).await.unwrap().is_empty());
     }
 
     #[tokio::test]

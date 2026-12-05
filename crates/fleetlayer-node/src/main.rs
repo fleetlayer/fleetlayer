@@ -43,6 +43,7 @@ mod pq;
 mod projects;
 mod readings;
 mod says;
+mod sealed;
 mod secrets;
 mod service;
 mod sessions;

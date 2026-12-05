@@ -323,6 +323,27 @@ pub fn seal(signer: &dyn Signer, letter: &Letter, readers: &[Reader]) -> Result<
     })
 }
 
+fn decrypt(env: &Envelope, me: &age::pq::Identity) -> Result<Inner, String> {
+    let plain = std::panic::catch_unwind(|| -> Result<Vec<u8>, String> {
+        let dec =
+            age::Decryptor::new(age::armor::ArmoredReader::new(env.sealed.as_bytes())).map_err(|e| e.to_string())?;
+        let r = dec.decrypt(std::iter::once(me as &dyn age::Identity)).map_err(|e| e.to_string())?;
+        let mut out = vec![];
+        r.take(MAX_BODY as u64 * 2).read_to_end(&mut out).map_err(|e| e.to_string())?;
+        Ok(out)
+    })
+    .map_err(|_| "an envelope that can't be read".to_string())?
+    .map_err(|e| format!("the envelope doesn't open with this reader's key: {e}"))?;
+    let plain = zeroize::Zeroizing::new(plain);
+    serde_json::from_slice(&plain).map_err(|e| format!("not an envelope's inside: {e}"))
+}
+
+/// The subject an envelope says it belongs to, unchecked: for a reader that must learn which subject to `open` it as
+/// (a list naming no subject of its own), and then checks it's one it expects. Never trust anything else from it.
+pub fn peek_subject(env: &Envelope, me: &age::pq::Identity) -> Result<String, String> {
+    Ok(decrypt(env, me)?.subject)
+}
+
 /// An opened envelope: what the sender signed, checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Opened {
@@ -357,18 +378,7 @@ pub fn open(
         return Err("this envelope isn't sealed to this reader".into());
     }
     let sender = trusted(&env.from).ok_or_else(|| format!("{} isn't a sender this reader trusts", env.from))?;
-    let plain = std::panic::catch_unwind(|| -> Result<Vec<u8>, String> {
-        let dec =
-            age::Decryptor::new(age::armor::ArmoredReader::new(env.sealed.as_bytes())).map_err(|e| e.to_string())?;
-        let r = dec.decrypt(std::iter::once(me as &dyn age::Identity)).map_err(|e| e.to_string())?;
-        let mut out = vec![];
-        r.take(MAX_BODY as u64 * 2).read_to_end(&mut out).map_err(|e| e.to_string())?;
-        Ok(out)
-    })
-    .map_err(|_| "an envelope that can't be read".to_string())?
-    .map_err(|e| format!("the envelope doesn't open with this reader's key: {e}"))?;
-    let plain = zeroize::Zeroizing::new(plain);
-    let inner: Inner = serde_json::from_slice(&plain).map_err(|e| format!("not an envelope's inside: {e}"))?;
+    let inner = decrypt(env, me)?;
     if inner.from != sender {
         return Err(format!("signed by {}, not the trusted key for {}", inner.from.kid, env.from));
     }

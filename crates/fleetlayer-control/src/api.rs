@@ -436,7 +436,12 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
     crate::handoffs::link_sessions(&mut sessions, &crate::handoffs::recent(&app.db, tenant, 1000).await?);
     crate::parents::link_sessions(&mut sessions, &crate::parents::all(app, tenant).await?);
     crate::pausing::mark_sessions(app, tenant, &mut sessions).await?;
-    Ok(json!({"nodes": nodes, "sessions": sessions}))
+    let mut out = json!({"nodes": nodes, "sessions": sessions});
+    if crate::summaries::sealed() {
+        // Nodes seal summaries while this is on (docs/envelopes.md).
+        out["sealedSummaries"] = json!(true);
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Default, serde::Deserialize)]

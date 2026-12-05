@@ -1489,6 +1489,7 @@ mod tests {
                 tab: Some(tab.into()),
                 dir: None,
                 origin: RecordOrigin::Node,
+                sealed: None,
             })
         };
         crate::summaries::store(&app.db, DEFAULT_TENANT, "laptop", &rec("s1", "api", "Deployed the api."))

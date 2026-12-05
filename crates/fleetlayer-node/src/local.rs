@@ -297,14 +297,18 @@ impl Local {
                     node.link.peer().await.ok_or_else(|| {
                         RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
                     })?;
-                peer.request::<_, Value>(l::method::FIND, &json!({"text": p["text"]})).await
+                let mut v: Value = peer.request(l::method::FIND, &json!({"text": p["text"]})).await?;
+                crate::sealed::open_in(node, crate::sealed::Answer::Find, &mut v).await;
+                Ok(v)
             }
             "node/summaries" => {
                 let peer =
                     node.link.peer().await.ok_or_else(|| {
                         RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
                     })?;
-                peer.request::<_, Value>(l::method::SUMMARIES_SEARCH, &p).await
+                let mut v: Value = peer.request(l::method::SUMMARIES_SEARCH, &p).await?;
+                crate::sealed::open_in(node, crate::sealed::Answer::Summaries, &mut v).await;
+                Ok(v)
             }
             "node/fleet" | "node/subscriptions" | "node/subscribe" | "node/unsubscribe" => {
                 let peer =
@@ -335,7 +339,11 @@ impl Local {
                         )
                     }
                 };
-                peer.request::<_, Value>(m, &p).await
+                let mut v: Value = peer.request(m, &p).await?;
+                if m == l::method::FLEET {
+                    crate::sealed::open_in(node, crate::sealed::Answer::Fleet, &mut v).await;
+                }
+                Ok(v)
             }
             "node/parser_test" => crate::parsers::test(&p).await,
             "node/endpoints" | "node/endpoint_config" | "node/endpoint_parser" => {

@@ -184,6 +184,12 @@ impl NodeKey {
         out
     }
 
+    /// Sign a sealed envelope's letter (`fleetlayer_plane::envelope`, docs/envelopes.md). Only bytes under the
+    /// envelope's own header, so this key's other signatures (statements, requests, bindings) can't be made with it.
+    pub fn sign_envelope(&self, msg: &[u8]) -> Option<[u8; 64]> {
+        msg.starts_with(b"fleetlayer envelope v1\n").then(|| self.0.sign(msg).to_bytes())
+    }
+
     /// The raw public key.
     pub fn public_bytes(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()

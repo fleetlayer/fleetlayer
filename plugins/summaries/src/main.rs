@@ -387,6 +387,7 @@ mod plugin_tests {
             tab: Some("fleetlayer".into()),
             dir: Some("/home/a/code/fleetlayer".into()),
             origin: RecordOrigin::Node,
+            sealed: None,
         }
     }
 

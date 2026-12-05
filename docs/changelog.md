@@ -148,6 +148,13 @@ Most releases need only the installer or a node's own update. These need more, o
   `recover` (`fleetlayer plane root seal-key` publishes it again); the plane serves the bindings at `/v1/seal-keys`.
   A device key file from before holds no sealing key: `fleetlayer plane root seal-key` makes one, keeps it in the
   file and publishes it.
+- **[Sealed summaries](plugins/summaries.md#sealed-summaries):** with `sealed_summaries: true` in control.yaml, each
+  node seals the summaries it publishes, signed with its sign key, to itself and the nodes whose keys it anchored at
+  the sign-in service, and the control plane keeps only the envelope (`sentence: "Sealed"`), dropping any summary
+  that arrives readable. Nodes open them again for `fleetlayer summaries --session`, `fleetlayer fleet` and the
+  `fleet` tool, believing a summary only from the node that owns its session. Once a node has heard summaries are
+  sealed it keeps sealing them, and shows an unsealed one written since as unverified. Search, mentions, the
+  dashboard and the phone app show "Sealed" for now. `link/fleet` lists each node's `signKey`.
 - **The audit log is a Merkle tree** (RFC 6962 hashing, as in Certificate Transparency), in place of the HMAC chain.
   With every entry, the control plane signs a checkpoint of the tree (a C2SP signed note), so changing any entry
   breaks the signature of every entry after it. With `audit_anchor_dir`, it publishes the latest checkpoint and the

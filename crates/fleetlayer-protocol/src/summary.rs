@@ -66,6 +66,10 @@ pub struct SummaryRecord {
     /// The session's working directory.
     pub dir: Option<String>,
     pub origin: RecordOrigin,
+    /// With sealed summaries (docs/envelopes.md): a sealed envelope (`fleetlayer_plane::envelope::Envelope`) holding
+    /// `sentence`, `paragraph`, `page`, `tab` and `dir`, which are then left empty (`sentence` says "Sealed").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<serde_json::Value>,
 }
 
 /// The newest message from the person that the noise filter accepts as real (not a wake-up, tool output, compaction

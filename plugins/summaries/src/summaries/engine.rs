@@ -452,6 +452,7 @@ impl Engine {
                             tab: info.tab.clone(),
                             dir: info.dir.clone(),
                             origin: RecordOrigin::Node,
+                            sealed: None,
                         }))
                         .await;
                 }

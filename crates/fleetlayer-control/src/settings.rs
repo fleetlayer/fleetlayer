@@ -16,6 +16,7 @@
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
+//! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
 //! ```
 
 use std::net::SocketAddr;
@@ -58,6 +59,8 @@ struct File {
     peer_private_addresses: bool,
     #[serde(default)]
     trusted_proxies: Vec<String>,
+    #[serde(default)]
+    sealed_summaries: bool,
     push_relays: Option<Vec<String>>,
 }
 
@@ -136,6 +139,9 @@ pub struct Settings {
     pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
     /// `push_relays`: the push relays phones may register with (`crate::push`); None: the default one.
     pub push_relays: Option<Vec<String>>,
+    /// `sealed_summaries`: nodes seal summaries to the fleet's nodes, and the control plane keeps no summary it can
+    /// read (`crate::summaries`).
+    pub sealed_summaries: bool,
 }
 
 fn home() -> PathBuf {
@@ -187,6 +193,7 @@ impl Settings {
             admin_token_file: f.admin_token_file.as_deref().map(expand),
             audit_key_file: f.audit_key_file.as_deref().map(expand),
             audit_anchor_dir: f.audit_anchor_dir.as_deref().map(expand),
+            sealed_summaries: f.sealed_summaries,
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,

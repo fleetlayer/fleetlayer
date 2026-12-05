@@ -2796,8 +2796,14 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   readers' list is signed too; bindings published to `/v1/seal-keys` and checked against the plane root. Footguns: an
   old device key file has no sealing key (`fleetlayer plane root seal-key` adds one); if publishing fails after `init`, run
   `fleetlayer plane root seal-key`; an envelope is about 1.1 KB per reader, so large bodies to many readers want MLS.
+- **Sealed summaries** (`sealed_summaries: true` in control.yaml) are the first use. Footguns: search and mentions
+  on the plane stop matching sealed text; other nodes read a node's summaries only once its keys are anchored at the
+  sign-in service (without one, each node reads only its own); once a node has seen it on, it keeps sealing until a
+  person deletes `~/.local/state/fleetlayer/sealed-summaries` there; a node on an older release keeps sending
+  readable summaries, which the plane drops.
 - **Where the knowledge lives:** `docs/envelopes.md`, `crates/fleetlayer-plane/src/envelope.rs`,
   `apps/mobile/core/Sources/FleetlayerCore/Envelope.swift`.
+  Sealed summaries: `crates/fleetlayer-node/src/sealed.rs`, `docs/plugins/summaries.md`.
 
 ## An audit log a host can't quietly rewrite: a Merkle tree, checkpoints and somewhere else to keep them
 

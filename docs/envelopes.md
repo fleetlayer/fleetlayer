@@ -5,8 +5,8 @@ name, a webhook body. Its sender signs it and seals it to each reader's own key,
 and each of them can tell who sent it and that nobody changed it on the way. A plane run for you by someone else sees
 who sent an envelope and how many readers it has, never what's inside.
 
-This page describes the format and the keys. The first payloads to use it come next, each behind a setting that's off
-until you turn it on.
+This page describes the format and the keys. The first payload to use it is session summaries, with
+[`sealed_summaries`](plugins/summaries.md#sealed-summaries) in control.yaml (off until you turn it on).
 
 ## What the plane sees, and what's inside
 
@@ -35,7 +35,8 @@ separate **sealing key**:
 Each admin device's sealing key is tied to it by a **binding**: the plane root's ID, the sealing key and the time,
 signed by the device's admin key. The plane stores bindings and serves them, but it can't make one, and a sender seals
 only to a key whose binding is signed by an admin listed in the [plane root](plane-root.md). A node's sealing key is
-trusted the way secrets already trust it: pinned and proven by the sender. Until people other than admins have device
+trusted when the sender has anchored it at the sign-in service, where a person confirmed the node's keys; never just
+because the control plane lists the node. Until people other than admins have device
 chains of their own, envelopes go only to admin devices and nodes.
 
 A sealing key belongs to one device: the plane refuses a binding for a key another device has bound already.
