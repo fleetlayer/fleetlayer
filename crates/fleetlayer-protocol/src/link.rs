@@ -993,6 +993,11 @@ pub struct WatchRequest {
     /// How long it lasts, in seconds (default a day, at most 30 days).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_secs: Option<u64>,
+    /// With `sealed_names`, for a `session.status` watch on a session of another node: its name sealed to that node
+    /// (a `session.address` envelope), `subject` being `@<node>`. The control plane asks that node to resolve it
+    /// ([`method::RESOLVE`]) and keeps the watch on the session's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

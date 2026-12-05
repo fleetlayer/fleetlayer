@@ -2221,6 +2221,7 @@ mod tests {
                 target: "planning@laptop".into(),
                 note: Some("the deploy".into()),
                 for_secs: None,
+                address: None,
             };
             let added = crate::watches::add(&app, "default", &w).await.unwrap();
             let id = added["id"].as_str().unwrap().to_string();
@@ -4366,6 +4367,59 @@ mod tests {
                 assert_eq!(e.message, "planning@laptop may reach no session by that name on home", "{name}");
             }
             assert_eq!(home.served.lock().await.iter().filter(|p| p.get("session").is_some()).count(), 2);
+        }
+
+        #[tokio::test]
+        async fn a_sealed_session_status_watch_is_kept_by_the_id_its_node_answers() {
+            let (app, _home) = fleet().await;
+            let policy = |extra: &str| format!("version: 2\ndefault: allow\nask: []\n{extra}");
+            crate::authz::store(&app.db, "default", &policy("")).await.unwrap();
+            let live = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[live("s1", "review"), live("s2", "deploy")])
+                .await
+                .unwrap();
+            let watch = |channel: &str, name: &str| l::WatchRequest {
+                channel: channel.into(),
+                subject: Some("@home".into()),
+                kinds: vec!["session.gone".into()],
+                target: "planning@laptop".into(),
+                address: Some(json!({"fake": name})),
+                ..Default::default()
+            };
+            let added = crate::watches::add_sealed(&app, "default", watch(crate::status::CHANNEL, "review")).await;
+            assert!(added.unwrap()["id"].as_str().unwrap().starts_with("w_"));
+            let stored: Vec<String> =
+                sqlx::query_scalar("SELECT subject FROM watches").fetch_all(&app.db).await.unwrap();
+            assert_eq!(stored, vec!["s1@home"], "kept by the ID the node answered");
+            // A sealed address is only for a session's status.
+            let e = crate::watches::add_sealed(&app, "default", watch("ci", "review")).await.unwrap_err();
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{e:?}");
+            // A watcher kept from reading one session on home: the same answer for its name and for no session's.
+            let deny = "deny:\n  - { who: \"planning@laptop\", can: [read], to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", &policy(deny)).await.unwrap();
+            for name in ["nobody", "review"] {
+                let e = crate::watches::add_sealed(&app, "default", watch(crate::status::CHANNEL, name)).await;
+                assert_eq!(
+                    e.unwrap_err().message,
+                    "planning@laptop may reach no session by that name on home",
+                    "{name}"
+                );
+            }
+            // Renamed, then gone: the watch fires on the session it was set on, whatever its tab is called by then.
+            crate::authz::store(&app.db, "default", &policy("")).await.unwrap();
+            let gone = |id: &str, tab: &str| Event {
+                channel: crate::status::CHANNEL.into(),
+                kind: "session.gone".into(),
+                subject: Some(format!("{tab}@home")),
+                at: jiff::Timestamp::now(),
+                dedupe_key: None,
+                summary: format!("{tab}@home has gone"),
+                body: json!({"node": "home", "sessionId": id, "tab": tab, "status": "gone"}),
+            };
+            let none = crate::watches::matching(&app.db, "default", &gone("s2", "review")).await.unwrap();
+            assert!(none.is_empty(), "another session in the tab isn't the one watched");
+            let fired = crate::watches::matching(&app.db, "default", &gone("s1", "review-2")).await.unwrap();
+            assert_eq!(fired.len(), 1);
         }
 
         #[tokio::test]

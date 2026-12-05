@@ -127,6 +127,28 @@ pub async fn add(app: &App, tenant: &str, w: &WatchRequest) -> Result<Value, Rpc
     Ok(json!({"id": id, "expiresAt": jiff::Timestamp::from_millisecond(expires).ok()}))
 }
 
+/// [`add`] for a watch that may name its session by sealed address (`w.address`, its subject `@<node>`): watched by the
+/// ID that node answers, so only a session running now can be watched this way ([`crate::route::unseal_target`], as `read`), with a refusal that names nothing to a watcher
+/// that may not read the session ([`crate::route::masked`]).
+pub async fn add_sealed(app: &App, tenant: &str, mut w: WatchRequest) -> Result<Value, RpcError> {
+    let Some(address) = w.address.take() else { return add(app, tenant, &w).await };
+    let node = match w.subject.as_deref().and_then(|s| s.strip_prefix('@')) {
+        Some(n) if w.channel == crate::status::CHANNEL && !n.is_empty() => n.to_string(),
+        _ => {
+            return Err(RpcError::invalid_params(
+                "a sealed address names a session for a session.status watch, its subject being @<node>",
+            ));
+        }
+    };
+    let mut session = String::new();
+    crate::route::unseal_target(app, tenant, &w.target, &node, &mut session, Some(&address)).await?;
+    w.subject = Some(format!("{session}@{node}"));
+    match add(app, tenant, &w).await {
+        Err(e) => Err(crate::route::masked(app, tenant, &w.target, &node, &session, e).await),
+        r => r,
+    }
+}
+
 /// The status event a `session.status` watch on one session would fire on now, if its status already matches.
 async fn already(app: &App, tenant: &str, w: &WatchRequest) -> Option<Event> {
     if w.channel != crate::status::CHANNEL {
@@ -146,10 +168,12 @@ async fn already(app: &App, tenant: &str, w: &WatchRequest) -> Option<Event> {
     if !crate::route::may_read_session(app, tenant, &w.target, subject, s["sessionId"].as_str(), node).await {
         return None;
     }
+    // Named as its status events name it, by its tab, even when the watch named it by ID.
+    let subject = crate::status::subject(node, s, s["sessionId"].as_str().unwrap_or(name));
     Some(Event {
         channel: w.channel.clone(),
         kind,
-        subject: Some(subject.to_string()),
+        subject: Some(subject.clone()),
         at: jiff::Timestamp::now(),
         dedupe_key: None,
         summary: format!("{subject} is {status} already"),
@@ -201,16 +225,22 @@ pub async fn list(db: &Db, tenant: &str, node: Option<&str>) -> anyhow::Result<V
     Ok(out)
 }
 
-/// The watches event `e` matches, not yet taken.
+/// The watches event `e` matches, not yet taken. A session's status event matches the watches on its session by ID
+/// (`<id>@<node>`: set by ID, or by sealed address) as well as those by its subject (its tab, which follow the tab).
 pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fired>> {
+    let by_id = (e.channel == crate::status::CHANNEL)
+        .then(|| Some(format!("{}@{}", e.body["sessionId"].as_str()?, e.body["node"].as_str()?)))
+        .flatten();
     let rows = sqlx::query(
-        "SELECT id, target, note FROM watches WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ?)
+        "SELECT id, target, note FROM watches WHERE tenant = ? AND channel = ?
+           AND (subject IS NULL OR subject = ? OR subject = ?)
            AND (json_array_length(kinds) = 0 OR ? IN (SELECT value FROM json_each(kinds)))
            AND expires_at > ?",
     )
     .bind(tenant)
     .bind(&e.channel)
     .bind(&e.subject)
+    .bind(&by_id)
     .bind(&e.kind)
     .bind(db::now_ms())
     .fetch_all(db)
@@ -351,6 +381,7 @@ mod tests {
             target: "me@n".into(),
             note: Some("the deploy".into()),
             for_secs: None,
+            address: None,
         }
     }
 
@@ -399,6 +430,26 @@ mod tests {
         let r = crate::route::publish(&app, t, ev("ci", "ci.done", "x"), "test").await.unwrap();
         assert_eq!(targets(&r), vec!["me@n"]);
         assert!(list(&app.db, t, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_status_watch_by_id_follows_the_session_not_its_tab() {
+        let app = app().await;
+        let t = db::DEFAULT_TENANT;
+        let live = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}, "ended": null});
+        db::replace_sessions(&app.db, t, "n", &[live("s1", "me"), live("s9", "build")]).await.unwrap();
+        // Set by the session's ID (as a sealed address is kept).
+        add(&app, t, &watch(crate::status::CHANNEL, Some("s9@n"), &["session.idle"])).await.unwrap();
+        db::replace_sessions(&app.db, t, "n", &[live("s1", "me"), live("s9", "build-2"), live("s8", "build")])
+            .await
+            .unwrap();
+        let idle = |id: &str, tab: &str| {
+            let mut e = ev(crate::status::CHANNEL, "session.idle", &format!("{tab}@n"));
+            e.body = json!({"node": "n", "sessionId": id, "tab": tab});
+            e
+        };
+        assert!(matching(&app.db, t, &idle("s8", "build")).await.unwrap().is_empty(), "the tab's new session");
+        assert_eq!(matching(&app.db, t, &idle("s9", "build-2")).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

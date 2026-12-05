@@ -845,7 +845,7 @@ impl Handler for FromNode {
                 }
                 crate::mentions::may_subscribe(app, tenant, &w.target, &w.channel).await?;
                 crate::authz::check(app, tenant, &w.target, "subscribe", &format!("channel:{}", w.channel)).await?;
-                crate::watches::add(app, tenant, &w).await
+                crate::watches::add_sealed(app, tenant, w).await
             }
             l::method::UNWATCH => {
                 let id = p["id"].as_str().ok_or_else(|| RpcError::invalid_params("id"))?;

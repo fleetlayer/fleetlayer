@@ -416,6 +416,14 @@ impl Local {
                             })?;
                         let mut w: l::WatchRequest = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
                         w.target = format!("{}@{}", c.name(), node.name);
+                        // A session on another node, with names sealed: named by sealed address.
+                        w.address = None;
+                        if w.channel == "session.status"
+                            && let Some(subject) = w.subject.take()
+                        {
+                            let (subject, address) = crate::sealed_names::address_of(node, &subject).await?;
+                            (w.subject, w.address) = (Some(subject), address);
+                        }
                         peer.request::<_, Value>(l::method::WATCH, &w).await
                     }
                     "node/unwatch" => peer.request::<_, Value>(l::method::UNWATCH, &json!({"id": p["id"]})).await,

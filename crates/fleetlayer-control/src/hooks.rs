@@ -2439,6 +2439,7 @@ mod tests {
                 target: "watcher@laptop".into(),
                 note: None,
                 for_secs: None,
+                address: None,
             };
             crate::watches::add(&app, "default", &w).await.unwrap();
             let mut green = run("CI", 1, "completed", Some("success"));

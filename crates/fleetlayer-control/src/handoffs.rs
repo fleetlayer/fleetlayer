@@ -517,6 +517,7 @@ mod tests {
             target: "api@laptop".into(),
             note: None,
             for_secs: None,
+            address: None,
         };
         crate::watches::add(&app, "default", &w).await.unwrap();
 

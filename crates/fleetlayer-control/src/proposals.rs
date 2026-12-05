@@ -1207,6 +1207,7 @@ mod tests {
             target: "watcher@server".into(),
             note: None,
             for_secs: None,
+            address: None,
         };
         crate::watches::add(&app, t, &w).await.unwrap();
         let s =

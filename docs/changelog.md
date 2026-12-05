@@ -79,7 +79,9 @@ Most releases need only the installer or a node's own update. These need more, o
   that node can't tell a name denied to it from a missing one. A bare name no session on the sender's node has is
   refused while names are sealed ("name its node too"), and so is a connected fleet's session. Off by default; once a
   node has seen it on, it keeps sealing names. Session actions (close, answer, command, interrupt, send now),
-  tier changes, transcript reads and terminals on another node name their session by sealed address too.
+  tier changes, transcript reads and terminals on another node name their session by sealed address too, and so
+  does a watch on another node's session status. That watch is kept by the session's ID, so it needs the session
+  running when it's set, fires for it after a rename, and never for a new session that takes its tab.
 - **New Session offers what each machine has.** The Harness menu lists only the harnesses installed on the chosen
   machine (or named in its `node.yaml`), and the Model row is a menu of the harness's models (Claude Code's `opus`,
   `sonnet`, `haiku`, or a `models:` list you give a harness in `node.yaml`), with Other… to type one. A start can still
