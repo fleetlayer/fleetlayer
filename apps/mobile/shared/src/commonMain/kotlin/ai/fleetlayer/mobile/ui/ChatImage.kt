@@ -263,7 +263,7 @@ fun ImageLook(image: ImageBitmap, from: Rect?, corner: Dp, close: () -> Unit) {
             val density = LocalDensity.current
             val w = constraints.maxWidth.toFloat()
             val h = constraints.maxHeight.toFloat()
-            val ratio = image.width.toFloat() / image.height
+            val ratio = image.width.coerceAtLeast(1).toFloat() / image.height.coerceAtLeast(1)
             val fit = if (w / h > ratio) Size(h * ratio, h) else Size(w, w / ratio)
             val full = Rect(Offset((w - fit.width) / 2, (h - fit.height) / 2), fit)
             // How far a drag has taken it, from none to enough to close; it shrinks a little as it goes.
@@ -273,19 +273,22 @@ fun ImageLook(image: ImageBitmap, from: Rect?, corner: Dp, close: () -> Unit) {
                 Offset(full.center.x + drag.x - full.width * shrink / 2, full.center.y + drag.y - full.height * shrink / 2),
                 Size(full.width * shrink, full.height * shrink),
             )
+            // The spring overshoots a little past 1 (and past 0 on the way back): the rect may follow it, but the corner
+            // rounding mustn't, since a negative corner throws in the middle of layout and takes the app down.
             val p = shown.value
+            val settled = p.coerceIn(0f, 1f)
             val start = from?.let { place -> origin?.let { place.translate(-it) } }
             val grows = start != null && !still
             val rect = if (grows) lerp(start!!, dragged, p) else dragged
-            Box(Modifier.fillMaxSize().graphicsLayer { alpha = p * (1f - away) }.background(Color.Black))
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = settled * (1f - away) }.background(Color.Black))
             Box(
                 Modifier
                     .offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
                     .size(with(density) { rect.width.toDp() }, with(density) { rect.height.toDp() })
                     .graphicsLayer {
-                        alpha = if (grows) 1f else p
-                        clip = p < 1f
-                        shape = RoundedCornerShape(corner * (1f - p))
+                        alpha = if (grows) 1f else settled
+                        clip = settled < 1f
+                        shape = RoundedCornerShape(corner * (1f - settled))
                     },
             ) {
                 Image(

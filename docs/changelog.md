@@ -42,6 +42,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Opening a picture no longer crashes the phone app.** The picture grows from the chat with a spring that ends a
+  hair past full size, and on the way it asked for slightly negative rounded corners, which stopped the app on iPhone.
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
   five-kind limit now applies only to a caller's own `--or`.
