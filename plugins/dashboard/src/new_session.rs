@@ -64,17 +64,40 @@ pub fn body(f: &StartForm) -> Result<Value, String> {
 /// What a start answers, in words for the Sessions page.
 pub fn done_words(answer: &Value) -> String {
     let tab = answer["tab"].as_str().unwrap_or("the session");
-    match answer["node"].as_str() {
+    let done = match answer["node"].as_str() {
         Some(node) => format!("Started {tab} on {node}. It shows here once {node} lists it."),
         None => format!("Started {tab}."),
+    };
+    match tier_words(answer) {
+        Some(t) => format!("{done} {t}"),
+        None => done,
     }
+}
+
+/// When a start asked for a usage tier the node couldn't set (`tierError`), what to tell the person: the session
+/// runs, without its tier.
+pub fn tier_words(answer: &Value) -> Option<String> {
+    let e = answer["tierError"].as_str().map(str::trim).filter(|e| !e.is_empty())?;
+    Some(format!("Its usage tier wasn't set ({}), so it runs without one.", e.trim_end_matches('.')))
+}
+
+/// The warning a start's tier problem shows on the session's pages, until they're reloaded without it.
+pub fn tier_notice(words: &str) -> String {
+    format!(
+        r#"<div class="notice is-warn" role="status">{}<p class="notice-text">{}</p></div>"#,
+        icon("alert-triangle"),
+        esc(words)
+    )
 }
 
 /// The page that waits for a session just started to show in the fleet (its node lists it within a few seconds), then
 /// reloads into the session's own page.
-pub fn starting(node: &str, tab: &str) -> String {
+pub fn starting(node: &str, tab: &str, tier: Option<&str>) -> String {
     let tab = if tab.is_empty() { "The session" } else { tab };
     let mut o = page_head(&format!("Starting {tab}"), &esc(&format!("On {node}.")));
+    if let Some(t) = tier {
+        o.push_str(&tier_notice(t));
+    }
     let _ = write!(
         o,
         r#"<p class="hint" role="status">{} started it. This page opens the session once {} lists it, usually within a few seconds. If it doesn't, look on <a href="/sessions">Sessions</a>.</p>"#,
@@ -335,5 +358,15 @@ mod tests {
             done_words(&json!({"node": "workers", "tab": "docs-review"})),
             "Started docs-review on workers. It shows here once workers lists it."
         );
+        // A tier asked for that the node couldn't set (sc-9589's tierError): the session runs, and the person is told.
+        let answer = json!({"node": "workers", "tab": "docs-review", "sessionId": "s9", "tierError": "the rotator isn't answering."});
+        assert_eq!(
+            tier_words(&answer).as_deref(),
+            Some("Its usage tier wasn't set (the rotator isn't answering), so it runs without one.")
+        );
+        assert!(done_words(&answer).ends_with("so it runs without one."));
+        assert_eq!(tier_words(&json!({"tierError": " "})), None);
+        let waiting = starting("workers", "docs-review", tier_words(&answer).as_deref());
+        assert!(waiting.contains(r#"class="notice is-warn""#) && waiting.contains("rotator"), "{waiting}");
     }
 }

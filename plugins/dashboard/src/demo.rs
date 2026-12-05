@@ -70,9 +70,11 @@ impl Demo {
     }
 
     /// A page of a session's conversation in the demo, in the timeline's shape: the same made-up exchange for any
-    /// session, about its own tab, timed back from now; `before` (an earlier page) gives the first few items.
-    pub fn timeline(&self, tab: &str, before: Option<u64>) -> Value {
-        let now = now_ms();
+    /// session, about its own tab, timed back from now. `before` (an earlier page) gives the first few items, `after`
+    /// those from that record on (a live update), neither the newest page.
+    pub fn timeline(&self, tab: &str, before: Option<u64>, after: Option<u64>) -> Value {
+        // To the minute, so the chat's live updates see the same conversation each time.
+        let now = now_ms() / 60_000 * 60_000;
         let min = 60_000;
         let at = |ago: i64| iso(now - ago * min);
         let all = vec![
@@ -88,13 +90,22 @@ impl Demo {
             json!({"id": "6600.0", "kind": "result", "at": at(28), "tool": {"id": "t3"}, "text": "test result: ok. 45 passed; 0 failed"}),
             json!({"id": "7150.0", "kind": "notice", "at": at(20), "text": "The conversation was compacted."}),
             json!({"id": "7400.0", "kind": "user", "at": at(6), "text": "Nice. Open the pull request when the docs are updated.", "speaker": {"name": "Alex"}, "images": 1}),
-            json!({"id": "8020.0", "kind": "assistant", "at": at(4), "text": format!("Added the zero-amount test and updated the docs. The pull request for {tab} is open, with all 45 tests passing.")}),
+            json!({"id": "8020.0", "kind": "assistant", "at": at(4), "text": format!("Added the zero-amount test and updated the docs. The pull request for {tab} is open, with all 45 tests passing.\n\nThe totals per invoice, before and after the fix:\n\n![Invoice totals before (grey) and after (blue) the rounding fix](/tmp/{tab}/totals.png)\n\n- `round_total` now runs once, on the sum\n- a zero-amount line adds nothing")}),
         ];
-        let (items, offset): (Vec<Value>, u64) = match before {
-            Some(_) => (all[..4].to_vec(), 0),
-            None => (all[4..].to_vec(), 4120),
+        let record = |i: &Value| {
+            i["id"].as_str().and_then(|s| s.split('.').next()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0)
+        };
+        let (items, offset): (Vec<Value>, u64) = match (before, after) {
+            (Some(_), _) => (all[..4].to_vec(), 0),
+            (None, Some(a)) => (all.iter().filter(|i| record(i) >= a).cloned().collect(), 4120),
+            (None, None) => (all[4..].to_vec(), 4120),
         };
         json!({"sessionId": "demo", "epoch": "demo", "size": 9000, "offset": offset, "next": 9000, "items": items})
+    }
+
+    /// The picture an agent showed in the demo's conversation: a made-up chart.
+    pub fn image(&self) -> (&'static str, &'static [u8]) {
+        ("image/png", include_bytes!("../web/demo-chart.png"))
     }
 
     /// The handoffs in the demo: one session's work moved to the workers machine.

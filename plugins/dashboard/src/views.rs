@@ -1411,25 +1411,9 @@ fn reading_cell(kind: &str, data: &serde_json::Value) -> String {
 
 // ------------------------------------------------------------------ one session
 
-/// A session's own page: what it is and does, the handoffs into and out of it, and a page of its conversation.
-/// `transcript` is the control plane's timeline answer, read as the person signed in (or why it can't be shown);
-/// `handoffs` the ones this session is an end of, as that person may see them; `before`, the page being shown when
-/// it's an earlier one.
-pub fn session_page(
-    x: &Session,
-    c: &Ctx,
-    transcript: Result<&serde_json::Value, &str>,
-    handoffs: &[serde_json::Value],
-    before: Option<u64>,
-    sharing: &str,
-) -> String {
-    let mut o = String::new();
-    let _ = write!(
-        o,
-        r#"<p class="crumbs"><a href="/sessions">Sessions</a> / <a href="/sessions?node={}">{}</a></p>"#,
-        esc(&enc(&x.node)),
-        esc(&x.node)
-    );
+/// What a session is doing, for its page's head and for each update the chat asks for: its status, its harness,
+/// what it waits on, who shared it and its parent, and since when.
+pub fn session_status(x: &Session, now: i64) -> String {
     let mut sub = vec![format!(r#"{} {}"#, session_dot(x), esc(status_word(x.status())))];
     sub.push(esc(x.harness()));
     if let Some(p) = x.prompt_line() {
@@ -1441,8 +1425,44 @@ pub fn session_page(
     if let Some(p) = x.parent_line() {
         sub.push(esc(&p));
     }
-    sub.push(esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), c.now)));
-    o.push_str(&page_head(&x.address(), &sub.join(" · ")));
+    sub.push(esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)));
+    sub.join(" · ")
+}
+
+/// Whether the chat should look again soon: the session is working (or its status is unknown).
+pub fn session_busy(x: &Session) -> bool {
+    !matches!(x.status(), "idle" | "done" | "blocked")
+}
+
+/// A session's own page (sc-9814): its conversation as a chat, live, with what it is (folder, ID, handoffs) folded
+/// away above it. `transcript` is the control plane's timeline answer, read as the person signed in (or why it
+/// can't be shown); `handoffs` the ones this session is an end of, as that person may see them; `before`, the page
+/// being shown when it's an earlier one (the pager that works without script); `sharing`, the Share pane, inside
+/// Details, which `details_open` opens (the pane open, or what a share just did).
+pub fn session_page(
+    x: &Session,
+    c: &Ctx,
+    transcript: Result<&serde_json::Value, &str>,
+    handoffs: &[serde_json::Value],
+    before: Option<u64>,
+    sharing: &str,
+    details_open: bool,
+) -> String {
+    let mut o = String::new();
+    let _ = write!(
+        o,
+        r#"<p class="crumbs"><a href="/sessions">Sessions</a> / <a href="/sessions?node={}">{}</a></p>"#,
+        esc(&enc(&x.node)),
+        esc(&x.node)
+    );
+    let _ = write!(
+        o,
+        r#"<div class="page-head session-head"><h1>{}</h1><p class="summary" id="session-status" aria-live="polite">{}</p></div>"#,
+        esc(&x.address()),
+        session_status(x, c.now)
+    );
+
+    // What it is, folded: the chat is what the page is for.
     let mut facts = String::new();
     if let Some(s) = x.sentence() {
         let _ = write!(facts, r#"<p class="session-sentence">{}</p>"#, esc(s));
@@ -1457,13 +1477,9 @@ pub fn session_page(
         esc(&x.session_id),
         esc(&x.node)
     );
-    o.push_str(&facts);
-    // The Share pane (`share::pane`), for a session the viewer may share.
-    o.push_str(sharing);
-
     if !handoffs.is_empty() {
         let _ = write!(
-            o,
+            facts,
             r#"<section aria-labelledby="s-handoffs">{}<div class="list">"#,
             sec_head("s-handoffs", "Handoffs", Some(handoffs.len()), None)
         );
@@ -1481,111 +1497,88 @@ pub fn session_page(
             let by =
                 h["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" · by {}", addr(b))).unwrap_or_default();
             let _ = write!(
-                o,
+                facts,
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {other_html}</p><p class="row-sub">{}{by}</p></div></div>"#,
                 tile("arrow-right", if into { "accent" } else { "" }),
                 if into { "Handed over from" } else { "Handed over to" },
                 esc(&ago_iso(h["createdAt"].as_str(), c.now)),
             );
         }
-        o.push_str("</div></section>");
+        facts.push_str("</div></section>");
     }
-
     let _ = write!(
         o,
-        r#"<section aria-labelledby="s-conversation">{}"#,
-        sec_head("s-conversation", "Conversation", None, None)
+        r#"<div class="session-bar"><details class="session-details"{}><summary class="btn btn-sm">{}Details</summary><div class="session-details-body">{facts}{sharing}</div></details></div>"#,
+        if details_open { " open" } else { "" },
+        icon("list-details"),
     );
+
+    let w = crate::chat::Where { node: &x.node, id: &x.session_id };
+    let here = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
     match transcript {
         Err(why) => {
-            let _ = write!(o, r#"<p class="hint" role="note">{}</p>"#, esc(why));
+            let _ = write!(
+                o,
+                r#"<section class="chat" aria-label="Conversation"><p class="hint" role="note">{}</p></section>"#,
+                esc(why)
+            );
         }
         Ok(t) => {
             let items = t["items"].as_array().cloned().unwrap_or_default();
             let offset = t["offset"].as_u64().unwrap_or(0);
-            let here = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
-            let mut pager = String::new();
-            if offset > 0 {
-                let _ = write!(pager, r#"<a href="{}?before={offset}">Earlier</a>"#, esc(&here));
-            }
-            if before.is_some() {
-                let _ = write!(pager, r#"<a href="{}">Newest</a>"#, esc(&here));
-            }
-            if !pager.is_empty() {
-                let _ = write!(o, r#"<nav class="pager" aria-label="Pages of the conversation">{pager}</nav>"#);
-            }
-            if items.is_empty() {
-                o.push_str(r#"<p class="empty">Nothing said yet.</p>"#);
-            } else {
-                o.push_str(r#"<ol class="timeline">"#);
-                for i in &items {
-                    o.push_str(&timeline_item(i));
+            let live = before.is_none();
+            let _ = write!(
+                o,
+                r#"<section class="chat" aria-label="Conversation"{}>"#,
+                if live {
+                    format!(
+                        r#" data-chat="{}/chat" data-epoch="{}" data-offset="{offset}" data-busy="{}""#,
+                        esc(&w_base(&w)),
+                        esc(t["epoch"].as_str().unwrap_or_default()),
+                        session_busy(x)
+                    )
+                } else {
+                    String::new()
                 }
-                o.push_str("</ol>");
+            );
+            o.push_str(r#"<div class="chat-scroll" tabindex="0">"#);
+            if offset > 0 {
+                let _ = write!(
+                    o,
+                    r#"<p class="chat-older"><a class="btn btn-sm" href="{}?before={offset}">Earlier messages</a></p>"#,
+                    esc(&here)
+                );
+            } else if !items.is_empty() {
+                o.push_str(r#"<p class="chat-start">The start of the conversation.</p>"#);
             }
-            if !pager.is_empty() && items.len() > 8 {
-                let _ = write!(o, r#"<nav class="pager" aria-label="Pages of the conversation">{pager}</nav>"#);
+            let rows = crate::chat::rows(&items, !session_busy(x));
+            let _ = write!(o, r#"<ol class="chat-rows">{}</ol>"#, crate::chat::rows_html(&rows, &w));
+            if items.is_empty() {
+                o.push_str(r#"<p class="empty chat-empty">Nothing said yet.</p>"#);
             }
+            if !live {
+                let _ = write!(
+                    o,
+                    r#"<p class="chat-older"><a class="btn btn-sm" href="{}">Newest messages</a></p>"#,
+                    esc(&here)
+                );
+            }
+            o.push_str("</div>");
+            if live {
+                let _ = write!(
+                    o,
+                    r#"<button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button>"#,
+                    icon("arrow-down")
+                );
+            }
+            o.push_str("</section>");
         }
     }
-    o.push_str("</section>");
     o
 }
 
-/// One item of a conversation, as `GET /v1/sessions/timeline` gives it: who said it, when, and its text (a tool call
-/// as its one line, a result and the agent's reasoning folded away).
-fn timeline_item(i: &serde_json::Value) -> String {
-    let kind = i["kind"].as_str().unwrap_or("notice");
-    let text = i["text"].as_str().unwrap_or("");
-    let cut = i["cut"]
-        .as_u64()
-        .map(|n| format!(r#"<p class="hint">Cut short: {} in all.</p>"#, crate::capacity::bytes(n as f64)))
-        .unwrap_or_default();
-    let when = i["at"]
-        .as_str()
-        .map(|t| format!(r#"<time datetime="{0}">{1}</time>"#, esc(t), esc(t.get(11..16).unwrap_or(t))))
-        .unwrap_or_default();
-    let head = |who: String| format!(r#"<p class="item-head"><span class="item-who">{who}</span>{when}</p>"#);
-    let body = |t: &str| format!(r#"<div class="item-text">{}</div>"#, esc(t));
-    let inner = match kind {
-        "user" => {
-            let who = i["speaker"]["name"].as_str().or(i["speaker"]["person"].as_str()).unwrap_or("A person");
-            let pictures = match i["images"].as_u64() {
-                Some(1) => r#"<p class="hint">With a picture.</p>"#.to_string(),
-                Some(n) if n > 1 => format!(r#"<p class="hint">With {n} pictures.</p>"#),
-                _ => String::new(),
-            };
-            format!("{}{}{pictures}{cut}", head(esc(who)), body(text))
-        }
-        "peer" => format!(
-            "{}{}{cut}",
-            head(format!("From {}", addr(i["from"].as_str().unwrap_or("another session")))),
-            body(text)
-        ),
-        "assistant" => format!("{}{}{cut}", head("Agent".into()), body(text)),
-        "thought" => format!(r#"<details><summary>{}</summary>{}</details>"#, head("Thinking".into()), body(text)),
-        "tool" => {
-            let t = &i["tool"];
-            let name = t["name"].as_str().unwrap_or("tool");
-            let summary = t["summary"].as_str().unwrap_or("");
-            format!(
-                r#"<p class="item-head"><span class="tag">{}</span> <code class="item-call">{}</code>{when}</p>"#,
-                esc(name),
-                esc(summary)
-            )
-        }
-        "result" => {
-            let failed = i["error"].as_bool() == Some(true);
-            format!(
-                r#"<details><summary><span class="item-who{}">{}</span></summary>{}{cut}</details>"#,
-                if failed { " is-bad" } else { "" },
-                if failed { "Failed" } else { "Result" },
-                body(text)
-            )
-        }
-        _ => format!(r#"<p class="item-notice">{}{when}</p>"#, esc(text)),
-    };
-    format!(r#"<li class="item is-{}" id="i-{}">{inner}</li>"#, esc(kind), esc(i["id"].as_str().unwrap_or("")))
+fn w_base(w: &crate::chat::Where) -> String {
+    format!("/_/sessions/{}/{}", enc(w.node), enc(w.id))
 }
 
 #[cfg(test)]

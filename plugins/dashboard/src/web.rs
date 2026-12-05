@@ -411,6 +411,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sessions", get(page_sessions))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
+        .route("/_/sessions/{node}/{session}/chat", get(session_chat))
+        .route("/_/sessions/{node}/{session}/image", get(session_image))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/_/search", post(search))
@@ -1078,13 +1080,18 @@ async fn start_session(State(app): St, headers: HeaderMap, Form(f): Form<crate::
             tracing::info!(who = %v.label(), node = ?answer["node"].as_str(), tab = ?answer["tab"].as_str(), "started a session from the dashboard");
             // Its page once the fleet lists it; without an ID (a manager that doesn't say), Sessions with what started.
             match (answer["node"].as_str(), answer["sessionId"].as_str().filter(|s| !s.is_empty())) {
-                (Some(node), Some(id)) => Redirect::to(&format!(
-                    "/sessions/{}/{}?started={}",
-                    enc(node),
-                    enc(id),
-                    enc(answer["tab"].as_str().unwrap_or_default())
-                ))
-                .into_response(),
+                (Some(node), Some(id)) => {
+                    let tier = crate::new_session::tier_words(&answer)
+                        .map(|w| format!("&{}", flash_qs(&headers, "tier", &w)))
+                        .unwrap_or_default();
+                    Redirect::to(&format!(
+                        "/sessions/{}/{}?started={}{tier}",
+                        enc(node),
+                        enc(id),
+                        enc(answer["tab"].as_str().unwrap_or_default())
+                    ))
+                    .into_response()
+                }
                 _ => {
                     let words = crate::new_session::done_words(&answer);
                     Redirect::to(&format!("/sessions?{}", flash_qs(&headers, "msg", &words))).into_response()
@@ -1116,6 +1123,8 @@ struct SessionQuery {
     started: Option<String>,
     /// The waiting page's refresh.
     fragment: Option<String>,
+    /// Why the start's usage tier wasn't set (with `t`, as a notice).
+    tier: Option<String>,
 }
 
 fn enc(s: &str) -> String {
@@ -1139,46 +1148,38 @@ async fn page_session(
         Err(r) => return r,
     };
     let snap = app.snapshot(&v).await;
+    // A start's tier problem, carried from New session to the session's page (only the dashboard's own notice).
+    let tier = q.tier.as_deref().filter(|m| notice_ok(&headers, m, q.t.as_deref()));
+    let tier_qs =
+        tier.map(|m| format!("&tier={}&t={}", enc(m), enc(q.t.as_deref().unwrap_or_default()))).unwrap_or_default();
     let Some(x) = snap.sessions.iter().find(|s| s.node == node && s.session_id == id) else {
         if q.started.is_some() {
             // Started just now from New session (the dashboard's own redirect): wait for its node to list it.
-            let main = crate::new_session::starting(&node, q.started.as_deref().unwrap_or_default());
+            let main = crate::new_session::starting(&node, q.started.as_deref().unwrap_or_default(), tier);
             if q.fragment.is_some() {
                 return Html(main).into_response();
             }
-            let refresh = format!("{here}?started={}&fragment=1", enc(q.started.as_deref().unwrap_or_default()));
+            let refresh =
+                format!("{here}?started={}&fragment=1{tier_qs}", enc(q.started.as_deref().unwrap_or_default()));
             return Html(shell(Page::Sessions, &v, &app, &refresh, &main)).into_response();
         }
         return simple(StatusCode::NOT_FOUND, "Not here", r#"<p><a href="/sessions">Back to the sessions</a></p>"#);
     };
     // Listed now: the waiting page's refresh reloads into the session's own page.
     if q.started.is_some() && q.fragment.is_some() {
-        return Redirect::to(&here).into_response();
+        let to = if tier_qs.is_empty() { here.clone() } else { format!("{here}?{}", &tier_qs[1..]) };
+        return Redirect::to(&to).into_response();
     }
-    let (transcript, handoffs): (Result<Value, String>, Vec<Value>) = match (&app.source, app.acting_as(&v)) {
-        (Source::Demo(d), _) => (Ok(d.timeline(&x.name(), q.before)), d.handoffs()),
-        (Source::Control(c), Some(person)) => {
-            let mut path = format!("/v1/sessions/timeline?to={}", enc(&format!("{id}@{node}")));
-            if let Some(b) = q.before {
-                let _ = write!(path, "&before={b}");
-            }
-            let t = c.get_for(&path, Some(person)).await.map_err(|e| failed_words(&e));
-            let h = c
-                .get_for("/v1/handoffs?limit=1000", Some(person))
-                .await
-                .ok()
-                .and_then(|v| v["handoffs"].as_array().cloned())
-                .unwrap_or_default();
-            (t, h)
-        }
-        (Source::Control(_), None) if v.person.is_none() => (
-            Err("A conversation is shown only to a person, as the access policy lets them read it: sign in with your passkey rather than the login key.".into()),
-            vec![],
-        ),
-        (Source::Control(_), None) => (
-            Err("Showing a conversation needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
-            vec![],
-        ),
+    let transcript = read_timeline(&app, &v, &node, &id, &x.name(), q.before.map(Read::Before)).await;
+    let handoffs = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(d), _) => d.handoffs(),
+        (Source::Control(c), Some(person)) => c
+            .get_for("/v1/handoffs?limit=1000", Some(person))
+            .await
+            .ok()
+            .and_then(|v| v["handoffs"].as_array().cloned())
+            .unwrap_or_default(),
+        (Source::Control(_), None) => vec![],
     };
     let handoffs: Vec<Value> = handoffs
         .into_iter()
@@ -1202,9 +1203,218 @@ async fn page_session(
     };
     let stepup = |_: &str| None;
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now, stepup: &stepup, here: &here };
-    let main = views::session_page(x, &c, transcript.as_ref().map_err(String::as_str), &handoffs, q.before, &sharing);
+    let details_open = q.share.is_some() || q.err.is_some() || q.msg.is_some();
+    let mut main = views::session_page(
+        x,
+        &c,
+        transcript.as_ref().map_err(String::as_str),
+        &handoffs,
+        q.before,
+        &sharing,
+        details_open,
+    );
+    if let Some(t) = tier {
+        // Under the page's head: what the person asked for that didn't happen.
+        let at = main.find(r#"<div class="session-bar">"#).unwrap_or(0);
+        main.insert_str(at, &crate::new_session::tier_notice(t));
+    }
     let mut r = Html(shell(Page::Sessions, &v, &app, "", &main)).into_response();
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+/// Which part of a conversation to read.
+#[derive(Clone, Copy)]
+enum Read {
+    /// The page before this offset.
+    Before(u64),
+    /// Everything from this record on (a live update).
+    After(u64),
+}
+
+/// A part of a session's conversation, read as the person signed in (the newest page when `read` is None), or why it
+/// can't be shown.
+async fn read_timeline(
+    app: &App,
+    v: &Viewer,
+    node: &str,
+    id: &str,
+    tab: &str,
+    read: Option<Read>,
+) -> Result<Value, String> {
+    match (&app.source, app.acting_as(v)) {
+        (Source::Demo(d), _) => Ok(match read {
+            Some(Read::Before(b)) => d.timeline(tab, Some(b), None),
+            Some(Read::After(a)) => d.timeline(tab, None, Some(a)),
+            None => d.timeline(tab, None, None),
+        }),
+        (Source::Control(c), Some(person)) => {
+            let mut path = format!("/v1/sessions/timeline?to={}", enc(&format!("{id}@{node}")));
+            match read {
+                Some(Read::Before(b)) => {
+                    let _ = write!(path, "&before={b}");
+                }
+                Some(Read::After(a)) => {
+                    let _ = write!(path, "&after={a}");
+                }
+                None => {}
+            }
+            c.get_for(&path, Some(person)).await.map_err(|e| failed_words(&e))
+        }
+        (Source::Control(_), None) if v.person.is_none() => Err("A conversation is shown only to a person, as the access policy lets them read it: sign in with your passkey rather than the login key.".into()),
+        (Source::Control(_), None) => Err("Showing a conversation needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatQuery {
+    /// Everything from this record on: the record the last row shown starts at.
+    after: Option<u64>,
+    /// The page before this offset (older messages).
+    before: Option<u64>,
+    /// The transcript the page shows: another means the conversation was replaced (cleared), and the page reloads.
+    epoch: Option<String>,
+}
+
+/// `GET /_/sessions/<node>/<session ID>/chat`: the session page's live updates (sc-9814), as JSON for its script.
+/// `after`: the rows from that record on, rendered as the page renders them, with the session's status; `before`:
+/// an earlier page's rows. Read as the person, like the page; only for a session in their view of the fleet.
+async fn session_chat(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Query(q): Query<ChatQuery>,
+) -> Response {
+    let here = format!("/sessions/{}/{}", enc(&node), enc(&id));
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let snap = app.snapshot(&v).await;
+    let Some(x) = snap.sessions.iter().find(|s| s.node == node && s.session_id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({"message": "That session isn't in your view of the fleet."})),
+        )
+            .into_response();
+    };
+    let read = match (q.before, q.after) {
+        (Some(b), _) => Read::Before(b),
+        (None, a) => Read::After(a.unwrap_or(0)),
+    };
+    let t = match read_timeline(&app, &v, &node, &id, &x.name(), Some(read)).await {
+        Ok(t) => t,
+        Err(why) => return (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({"message": why}))).into_response(),
+    };
+    let epoch = t["epoch"].as_str().unwrap_or_default();
+    if q.epoch.as_deref().is_some_and(|e| e != epoch) {
+        return no_store(axum::Json(serde_json::json!({"reset": true})).into_response());
+    }
+    let items = t["items"].as_array().cloned().unwrap_or_default();
+    let busy = views::session_busy(x);
+    let w = crate::chat::Where { node: &node, id: &id };
+    let html = crate::chat::rows_html(&crate::chat::rows(&items, !busy), &w);
+    no_store(
+        axum::Json(serde_json::json!({
+            "epoch": epoch,
+            "html": html,
+            "offset": t["offset"],
+            "status": views::session_status(x, views::now_ms()),
+            "busy": busy,
+        }))
+        .into_response(),
+    )
+}
+
+fn no_store(mut r: Response) -> Response {
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
+}
+
+#[derive(Deserialize)]
+struct ImageQuery {
+    /// The record the image line is in.
+    at: u64,
+    /// The path the line names.
+    path: String,
+}
+
+/// The most of one picture the dashboard passes on, as the control plane's own limit.
+const IMAGE_MAX: u64 = 20 << 20;
+
+/// `GET /_/sessions/<node>/<session ID>/image`: a picture an agent showed in its conversation (an `![…](path)`
+/// line), read as the person through the control plane's image route, which checks the line is in the transcript and
+/// reads only that file. Only PNG, JPEG, GIF and WebP pass, with their own type and nosniff, so nothing is served as a
+/// page.
+async fn session_image(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Query(q): Query<ImageQuery>,
+) -> Response {
+    let here = format!("/sessions/{}/{}", enc(&node), enc(&id));
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let snap = app.snapshot(&v).await;
+    if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let (kind, bytes): (String, Vec<u8>) = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(d), _) => {
+            let (k, b) = d.image();
+            (k.to_string(), b.to_vec())
+        }
+        (Source::Control(c), Some(person)) => {
+            let mut out = Vec::new();
+            let mut kind;
+            let mut offset = 0u64;
+            loop {
+                let path = format!(
+                    "/v1/sessions/image?to={}&at={}&path={}&offset={offset}",
+                    enc(&format!("{id}@{node}")),
+                    q.at,
+                    enc(&q.path)
+                );
+                let piece = match c.get_for(&path, Some(person)).await {
+                    Ok(p) => p,
+                    Err(Failed::Missing(_)) => return StatusCode::NOT_FOUND.into_response(),
+                    Err(Failed::Refused(_)) => return StatusCode::FORBIDDEN.into_response(),
+                    Err(Failed::Down(_)) => return StatusCode::BAD_GATEWAY.into_response(),
+                };
+                use base64::Engine as _;
+                let Some(data) =
+                    piece["data"].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
+                else {
+                    return StatusCode::BAD_GATEWAY.into_response();
+                };
+                out.extend_from_slice(&data);
+                kind = piece["type"].as_str().unwrap_or_default().to_string();
+                let size = piece["size"].as_u64().unwrap_or(0);
+                let next = piece["next"].as_u64().unwrap_or(size);
+                if size > IMAGE_MAX || out.len() as u64 > IMAGE_MAX {
+                    return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+                }
+                if data.is_empty() || next <= offset || next >= size {
+                    break;
+                }
+                offset = next;
+            }
+            (kind, out)
+        }
+        (Source::Control(_), None) => return StatusCode::FORBIDDEN.into_response(),
+    };
+    let kind = match kind.as_str() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" => kind,
+        _ => return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response(),
+    };
+    let mut r = bytes.into_response();
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&kind).unwrap_or(HeaderValue::from_static("image/png")));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=300"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     r
 }
 
@@ -2475,6 +2685,14 @@ mod tests {
         assert!(page.contains("Handed over from") && page.contains("a session you can't see"), "{page}");
         assert!(page.contains(r#"href="/sessions/laptop/s1?before=300""#), "an earlier page: {page}");
         assert!(seen.lock().unwrap().contains(&("timeline s1@laptop".into(), Some("p_sam".into()))), "read as Sam");
+        // The chat's updates read as Sam too, and say nothing of a session outside Sam's view.
+        let (status, _, body) = get(&app, "/_/sessions/laptop/s1/chat?after=600&epoch=e", Some(&sam)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Shipped the api."), "{body}");
+        let (status, _, _) = get(&app, "/_/sessions/billing/s2/chat?after=0", Some(&sam)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = get(&app, "/_/sessions/billing/s2/image?at=1&path=%2Fa.png", Some(&sam)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         // The refusal, as the control plane words it, with its rule.
         let page = get_page(&app, "/sessions/laptop/s1?before=300", &sam).await;
         assert!(page.contains("deny[0] (old history)"), "{page}");
@@ -2723,8 +2941,58 @@ mod tests {
         assert!(body.contains("cargo test -p billing"), "{body}");
         let (status, _, body) = get(&app, "/sessions/workers/d1f0?before=4120", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(body.contains("Pick up api-refactor") && body.contains(">Newest<"), "{body}");
+        assert!(body.contains("Pick up api-refactor") && body.contains("Newest messages"), "{body}");
         let (status, _, _) = get(&app, "/sessions/workers/nope", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    /// The chat's live updates (sc-9814): the rows from a record on, rendered as the page renders them, with the
+    /// status; an earlier page; a reload when the conversation was replaced; and an agent's picture, served as a
+    /// picture and nothing else.
+    #[tokio::test]
+    async fn the_demo_chat_updates_and_shows_an_agents_picture() {
+        let app = demo();
+        let (_, _, page) = get(&app, "/sessions/workers/d1f0", None).await;
+        assert!(
+            page.contains(r#"data-chat="/_/sessions/workers/d1f0/chat""#) && page.contains(r#"data-epoch="demo""#),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                r#"src="/_/sessions/workers/d1f0/image?at=8020&amp;path=%2Ftmp%2Fapi-refactor%2Ftotals.png""#
+            ),
+            "{page}"
+        );
+        fleetlayer_web::check_page(&page, Some("/_/assets/dashboard.css")).unwrap();
+
+        let (status, h, body) = get(&app, "/_/sessions/workers/d1f0/chat?after=7400&epoch=demo", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CACHE_CONTROL], "no-store, no-transform");
+        let v: Value = serde_json::from_str(&body).unwrap();
+        let html = v["html"].as_str().unwrap();
+        assert!(
+            html.contains(r#"data-at="7400""#)
+                && html.contains(r#"data-at="8020""#)
+                && !html.contains(r#"data-at="7150""#),
+            "{html}"
+        );
+        assert!(v["status"].as_str().is_some_and(|s| !s.is_empty()) && v["busy"].is_boolean(), "{v}");
+
+        let (_, _, body) = get(&app, "/_/sessions/workers/d1f0/chat?after=0&epoch=another", None).await;
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reset"], true);
+        let (_, _, body) = get(&app, "/_/sessions/workers/d1f0/chat?before=4120&epoch=demo", None).await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert!(v["html"].as_str().unwrap().contains("Pick up api-refactor") && v["offset"] == 0, "{v}");
+        let (status, _, _) = get(&app, "/_/sessions/workers/nope/chat", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, h, body) =
+            get(&app, "/_/sessions/workers/d1f0/image?at=8020&path=%2Ftmp%2Fapi-refactor%2Ftotals.png", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(h[header::CONTENT_TYPE], "image/png");
+        assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(body.as_bytes().starts_with(b"\x89PNG") || body.starts_with('\u{fffd}'), "a PNG");
+        let (status, _, _) = get(&app, "/_/sessions/workers/nope/image?at=1&path=%2Fa.png", None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 

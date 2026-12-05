@@ -60,9 +60,11 @@ admin (People, Teams, Rules, Access, Guests).
   ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
   sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
   **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). Each session has a **page of its own**: its
-  summary, folder and session ID, the handoffs into and out of it, and its conversation a page at a time (what people
-  and other sessions said, the agent's answers, each tool call as one line with its result and the agent's reasoning
-  folded away), with Earlier and Newest to move through it.
+  conversation as a chat that updates while you watch (every second and a half while the agent works), with your
+  words and other sessions' as bubbles, the agent's answers in Markdown with the pictures it shows, each run of tool
+  calls and reasoning folded into one line ("Ran 3 shell commands · 12s") that opens into each call and its result,
+  and Done where a turn ended. It stays where you scrolled, with a Latest button back to the bottom, and older
+  messages load as you scroll up. Its summary, folder, session ID and handoffs are under Details, beside Share.
 - **Managers**: each session manager in use (herdr, Rex, tmux, any plugin with the session-manager
   role), the nodes that run it with its plugin's version and health on each (from the node's `node.status` reading),
   and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)
@@ -284,7 +286,7 @@ figures from an earlier month, and marks a figure not read for twice its interva
   where the policy asks), start limits, room, and the first message checked as anything they say is. It needs the
   delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard. Once
   started, the dashboard opens the session's page as soon as its machine lists it; a start that waits for an approval
-  says so and links Approvals. On Sessions filtered to one machine, New session starts with that machine chosen.
+  says so and links Approvals, and one whose usage tier couldn't be set runs without it and says why. On Sessions filtered to one machine, New session starts with that machine chosen.
 - **Search** on the Sessions page looks through what every session said (its transcripts), as the signed-in person:
   only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
   the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the
@@ -295,7 +297,8 @@ figures from an earlier month, and marks a figure not read for twice its interva
   nothing of it); one they see but may not read shows the control plane's refusal with the rule that refused it. The
   login key's holder isn't a person the policy can judge, so their pages show no conversation and ask them to sign
   in with a passkey. The dashboard keeps nothing of a conversation, and the page is sent with `Cache-Control:
-  no-store`. Its handoffs are read the same way: only those with an end the person may read, the other end left
+  no-store`. An agent's picture (an `![caption](path)` line) is fetched the same way, through the control plane's
+  `GET /v1/sessions/image`, and passed on only as a PNG, JPEG, GIF or WebP, at most 20 MiB. Its handoffs are read the same way: only those with an end the person may read, the other end left
   blank, never a note.
 - **Share** on a session's page shares it with a person or a team, to read or to chat, for an hour, a day, a week or
   until stopped, and lists its current shares, each with **Stop sharing** ([Share a
@@ -332,7 +335,8 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 |---|---|
 | `GET /v1/fleet` | Nodes (linked or not, version, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
-| `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page. |
+| `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
+| `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |

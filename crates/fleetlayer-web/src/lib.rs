@@ -19,6 +19,8 @@
 //! Every style is inline, in two `<style>` elements whose hashes are [`STYLE_SRC`]: a service whose
 //! Content-Security-Policy doesn't allow `'unsafe-inline'` styles adds `STYLE_SRC` to its `style-src`.
 
+pub mod markdown;
+
 use std::sync::LazyLock;
 
 use axum::body::Body;

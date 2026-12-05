@@ -11,6 +11,7 @@ rust-version.workspace = true
 axum = "0.8.9"
 sha2 = "0.11"
 base64 = "0.23.1"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [dev-dependencies]
 tokio.workspace = true

@@ -26,6 +26,7 @@ mod admin;
 mod arch;
 mod auth;
 mod capacity;
+mod chat;
 mod control;
 mod demo;
 mod icons;

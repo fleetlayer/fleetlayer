@@ -43,6 +43,7 @@ pub fn icon(name: &str) -> String {
             r#"<path d="M4.876 13.61a4 4 0 1 0 6.124 3.39h6"/><path d="M15.066 20.502a4 4 0 1 0 1.934 -7.502c-.706 0 -1.424 .179 -2 .5l-3 -5.5"/><path d="M16 8a4 4 0 1 0 -8 0c0 1.506 .77 2.818 2 3.5l-3 5.5"/>"#
         }
         "arrow-right" => r#"<path d="M5 12l14 0"/><path d="M13 18l6 -6"/><path d="M13 6l6 6"/>"#,
+        "arrow-down" => r#"<path d="M12 5l0 14"/><path d="M18 13l-6 6"/><path d="M6 13l6 6"/>"#,
         "check" => r#"<path d="M5 12l5 5l10 -10"/>"#,
         "x" => r#"<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>"#,
         "alert-triangle" => {

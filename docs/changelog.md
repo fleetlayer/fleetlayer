@@ -163,6 +163,14 @@ Most releases need only the installer or a node's own update. These need more, o
   [Fencing numbers](plugins/leases.md#fencing-numbers-a-lock-that-ran-out-cant-finish-its-write).
 
 - **Google's account chooser offers only the Workspace's accounts.** A `google` upstream with a `domain` sends `hd=<domain>` and `prompt=select_account`, so someone also signed in to a personal account picks the right one; the `hd` claim check stays what refuses other accounts. A refused upstream sign-in is now logged with the upstream and the reason (never the token's contents).
+- **A session's page on the dashboard is a live chat.** Your words and other sessions' show as bubbles, the agent's
+  answers in Markdown (code blocks, lists, tables, links) with the pictures it shows inline (opening to full size), and
+  each run of tool calls and reasoning as one line ("Ran 3 shell commands and 1 tool call · 12s") that opens into each
+  call and its result. New messages come in while you watch, a turn's end says Done, the page stays where you
+  scrolled (Latest takes you back), and older messages load as you scroll up. Details (folder, ID, handoffs) fold away
+  beside Share. Read as you, as before; sending from the page comes next.
+- **New session on the dashboard says when a usage tier wasn't set.** The session still starts; its page says why the
+  tier asked for couldn't be set.
 - **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").
 - **Shared browser: a tab taken away while nobody is at it is given up after a minute**, not ten. Ten minutes stay
   for a tab the person is at (they clicked or typed in it since the agent last did, or `browser_focus` showed it to

@@ -126,3 +126,153 @@
 
 // New session: choosing a machine shows its harnesses, managers and folders (the form works without script too).
 document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventListener("change", () => s.form.requestSubmit()));
+
+// A session's chat (sc-9814): new messages come in while the page is open. Every few seconds (more often while the
+// agent works) it asks for the rows from the last one shown on, and swaps them in, so a fold of tool calls grows and a
+// turn's end gets its Done. It keeps the reader's place: at the bottom it follows; scrolled up, a Latest button. Older
+// messages load as the Earlier link comes into view. Times show in the reader's own zone.
+(() => {
+  const chat = document.querySelector("[data-chat]");
+  const rows = chat && chat.querySelector(".chat-rows");
+  if (!chat || !rows) return;
+  const url = chat.dataset.chat;
+  const epoch = chat.dataset.epoch || "";
+  const jump = chat.querySelector(".chat-jump");
+  const status = document.getElementById("session-status");
+  let busy = chat.dataset.busy === "true";
+  let offset = Number(chat.dataset.offset || 0);
+  let timer = null;
+  let inflight = false;
+  let tail = null;
+
+  const day = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+  const older = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const full = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
+  const localTimes = (root) => {
+    const today = new Date().toDateString();
+    root.querySelectorAll("time[datetime]").forEach((t) => {
+      const d = new Date(t.getAttribute("datetime"));
+      if (Number.isNaN(d.getTime())) return;
+      t.textContent = (d.toDateString() === today ? day : older).format(d);
+      t.title = full.format(d);
+    });
+  };
+
+  const page = document.documentElement;
+  const atBottom = () => window.innerHeight + window.scrollY >= page.scrollHeight - 96;
+  const toBottom = () => window.scrollTo(0, page.scrollHeight);
+  const fetchJson = async (q) => {
+    const res = await fetch(`${url}?${q}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    if (res.redirected || res.status === 401 || res.status === 403) {
+      location.reload();
+      throw new Error("signed out");
+    }
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    if (data.reset) {
+      location.reload();
+      throw new Error("replaced");
+    }
+    return data;
+  };
+  const nodes = (html) => {
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    localTimes(t.content);
+    return t.content;
+  };
+
+  async function tick() {
+    timer = null;
+    if (document.hidden) return;
+    if (inflight) return schedule();
+    inflight = true;
+    try {
+      const last = rows.lastElementChild;
+      const from = last ? Number(last.dataset.at) : 0;
+      const data = await fetchJson(`after=${from}&epoch=${encodeURIComponent(epoch)}`);
+      busy = Boolean(data.busy);
+      if (status && data.status && status.innerHTML !== data.status) status.innerHTML = data.status;
+      if (data.html !== tail) {
+        const pinned = atBottom();
+        const open = new Set([...rows.querySelectorAll("details[open]")].map((d) => d.closest("li.msg").id + "|" + [...d.closest("li.msg").querySelectorAll("details")].indexOf(d)));
+        const fullImages = new Set([...rows.querySelectorAll(".chat-image.is-full img")].map((i) => i.getAttribute("src")));
+        [...rows.children].filter((r) => Number(r.dataset.at) >= from).forEach((r) => r.remove());
+        rows.append(nodes(data.html));
+        rows.querySelectorAll("li.msg").forEach((li) => {
+          li.querySelectorAll("details").forEach((d, i) => { if (open.has(li.id + "|" + i)) d.open = true; });
+        });
+        rows.querySelectorAll(".chat-image img").forEach((i) => { if (fullImages.has(i.getAttribute("src"))) i.closest(".chat-image").classList.add("is-full"); });
+        const empty = chat.querySelector(".chat-empty");
+        if (empty && rows.children.length) empty.remove();
+        const grew = tail !== null;
+        tail = data.html;
+        if (pinned) toBottom();
+        else if (grew && jump) jump.hidden = false;
+      }
+    } catch {
+      // Tried again at the next tick.
+    } finally {
+      inflight = false;
+      schedule();
+    }
+  }
+  const schedule = () => {
+    if (timer || document.hidden) return;
+    timer = setTimeout(tick, busy ? 1500 : 4000);
+  };
+  // Back in view: one look now, in place of the wait (never a second chain of looks beside the first).
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(timer);
+    timer = null;
+    if (!document.hidden) tick();
+  });
+  window.addEventListener("scroll", () => { if (jump && !jump.hidden && atBottom()) jump.hidden = true; }, { passive: true });
+  if (jump) jump.addEventListener("click", () => { jump.hidden = true; toBottom(); });
+
+  // An agent's picture opens to its full width, and back.
+  chat.addEventListener("click", (e) => {
+    const b = e.target.closest(".chat-image-open");
+    if (!b) return;
+    const f = b.closest(".chat-image");
+    const on = f.classList.toggle("is-full");
+    b.setAttribute("aria-label", on ? "Show smaller" : "Show full size");
+  });
+
+  // Older messages: the Earlier link loads them in place (it still works as a link without script).
+  const earlier = chat.querySelector(".chat-older");
+  let loading = false;
+  async function loadOlder() {
+    if (loading || !earlier || offset <= 0) return;
+    loading = true;
+    earlier.classList.add("is-loading");
+    try {
+      const data = await fetchJson(`before=${offset}&epoch=${encodeURIComponent(epoch)}`);
+      const before = page.scrollHeight;
+      rows.prepend(nodes(data.html));
+      window.scrollBy(0, page.scrollHeight - before);
+      offset = Number(data.offset || 0);
+      if (offset <= 0) {
+        earlier.className = "chat-start";
+        earlier.textContent = "The start of the conversation.";
+      }
+    } catch {
+      // The link still works.
+    } finally {
+      earlier.classList.remove("is-loading");
+      loading = false;
+    }
+  }
+  if (earlier) {
+    earlier.addEventListener("click", (e) => { if (e.target.closest("a")) { e.preventDefault(); loadOlder(); } });
+  }
+
+  localTimes(chat);
+  tail = null;
+  if (!location.hash) toBottom();
+  if (earlier && "IntersectionObserver" in window) {
+    // Only once the page has settled at the bottom, so opening it doesn't read the whole history.
+    setTimeout(() => new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) loadOlder(); }, { rootMargin: "200px 0px 0px 0px" }).observe(earlier), 600);
+  }
+  schedule();
+})();
