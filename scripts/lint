@@ -2,7 +2,7 @@
 # Every lint CI's Lint workflow runs, in one command: the same tools at the same versions (mise.toml).
 #
 #   scripts/lint          all of them
-#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear
+#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear, length
 #
 # Formatting is not a lint: the git hook formats staged files (lefthook.yml), and nothing fails on it.
 # cargo-deny and cargo-shear need cargo; where there's none (the small agents VM) it's skipped with a note, and CI runs it.
@@ -53,7 +53,10 @@ run_shear() {
   (cd plugins/matrix && cargo shear)
 }
 
-all=(actions zizmor typos secrets shell docker js deny shear)
+# No source file past 2,000 lines, except the ones .file-lengths lists, each under its own cap.
+run_length() { scripts/check-file-length; }
+
+all=(actions zizmor typos secrets shell docker js deny shear length)
 [ $# -gt 0 ] || set -- "${all[@]}"
 failed=()
 for name in "$@"; do

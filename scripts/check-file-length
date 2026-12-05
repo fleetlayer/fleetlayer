@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# No source file grows without bound (sc-9703). A file may have at most $LIMIT lines; one already longer is listed in
+# .file-lengths with its own cap, and fails once it passes that cap. Past it, split the file (the better fix), or raise
+# its number in .file-lengths in the same commit, where the change shows. A listed file that's back under the limit
+# is taken off the list, so the list only ever names files that are still long.
+#
+#   scripts/check-file-length          check every tracked source file
+#   scripts/check-file-length --list   print each long file's length and cap
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+LIMIT=2000
+CAPS=.file-lengths
+
+sources() {
+  git ls-files -z | while IFS= read -r -d '' f; do
+    case $f in
+      */vendor/* | vendor/* | *.min.*) ;;
+      *.rs | *.js | *.mjs | *.ts | *.swift | *.kt | *.kts | *.sh | *.py | *.css | *.astro | *.html)
+        [ -f "$f" ] && printf '%s\t%s\n' "$(wc -l < "$f" | tr -d ' ')" "$f" ;;
+    esac
+  done
+}
+
+declare -A cap
+while read -r n f; do
+  case $n in '' | '#'*) continue ;; esac
+  cap[$f]=$n
+done < "$CAPS"
+
+failed=0
+declare -A seen
+while IFS=$'\t' read -r n f; do
+  seen[$f]=1
+  if [ -n "${cap[$f]:-}" ]; then
+    [ "${1:-}" = --list ] && printf '%6s / %-6s %s\n' "$n" "${cap[$f]}" "$f"
+    if [ "$n" -gt "${cap[$f]}" ]; then
+      echo "check-file-length: $f has $n lines, past its cap of ${cap[$f]} in $CAPS: split it, or raise the cap there" >&2
+      failed=1
+    elif [ "$n" -le "$LIMIT" ]; then
+      echo "check-file-length: $f is down to $n lines, within the limit of $LIMIT: take it off $CAPS" >&2
+      failed=1
+    fi
+  elif [ "$n" -gt "$LIMIT" ]; then
+    echo "check-file-length: $f has $n lines, past the limit of $LIMIT: split it (or, if it truly must be one file, list it in $CAPS with a cap)" >&2
+    failed=1
+  fi
+done < <(sources)
+
+for f in "${!cap[@]}"; do
+  [ -n "${seen[$f]:-}" ] || { echo "check-file-length: $CAPS names $f, which isn't a tracked file any more: take it off" >&2; failed=1; }
+done
+exit $failed

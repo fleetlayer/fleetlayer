@@ -107,7 +107,9 @@ pre-push hook runs it (all but the history-wide secret scan). The tools and why 
   push protection is on too). **ShellCheck** at warning level. **hadolint** (Dockerfiles; base images pinned by
   digest). **oxlint** (the JavaScript and TypeScript: pages served to browsers, the site, scripts). **cargo-deny** (RustSec advisories, licences per the rules above, crate sources; it replaced cargo-audit).
   **cargo-shear** (dependencies no code uses, both workspaces; one kept only for a feature is listed in its crate's
-  `[package.metadata.cargo-shear] ignored`, with why).
+  `[package.metadata.cargo-shear] ignored`, with why). **File length**: no source file past 2,000 lines
+  (`scripts/check-file-length`); the ones already longer are listed in `.file-lengths`, each with a cap. Past a cap,
+  split the file, or raise its cap in the same commit.
   **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
   cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
 - Each has a config at the root (`_typos.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,

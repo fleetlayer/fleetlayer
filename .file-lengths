@@ -1,0 +1,27 @@
+# Source files longer than scripts/check-file-length's limit (2,000 lines), each with the most lines it may have.
+# Lower a cap when a file shrinks; raise one only in the commit that needs it, or split the file instead.
+4100 crates/fleetlayer-cli/src/main.rs
+4200 crates/fleetlayer-control/src/api.rs
+2900 crates/fleetlayer-control/src/authz.rs
+2800 crates/fleetlayer-control/src/db.rs
+2700 crates/fleetlayer-control/src/devices.rs
+2600 crates/fleetlayer-control/src/guests.rs
+2900 crates/fleetlayer-control/src/hooks.rs
+3200 crates/fleetlayer-control/src/main.rs
+3100 crates/fleetlayer-control/src/policy.rs
+5300 crates/fleetlayer-control/src/route.rs
+3300 crates/fleetlayer-control/src/shares.rs
+6300 crates/fleetlayer-node/src/act.rs
+3100 crates/fleetlayer-node/src/browser_bridge.rs
+2200 crates/fleetlayer-node/src/commands.rs
+2300 crates/fleetlayer-node/src/sessions.rs
+4300 crates/fleetlayer-node/src/tools.rs
+2600 crates/fleetlayer-protocol/src/link.rs
+2800 crates/fleetlayer-sync/tests/integration/sharing_tests.rs
+2500 crates/fleetlayer-sync/tests/integration/sync_props.rs
+2600 plugins/ai-auth/src/hub.rs
+4500 plugins/dashboard/src/web.rs
+2200 plugins/leases/src/tests.rs
+3500 plugins/machines/src/engine.rs
+4200 plugins/pages/src/web.rs
+3700 plugins/signin/src/tests.rs
