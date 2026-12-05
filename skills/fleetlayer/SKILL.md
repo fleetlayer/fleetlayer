@@ -665,7 +665,8 @@ A plane's admins are device keys made and signed on the person's own device (`fl
 [plane root](https://fleetlayer.ai/docs/plane-root/)). Never run `fleetlayer plane root init` or `recover` for the
 person, never ask for or read their recovery kit or code, and never store one: they run those themselves, in a
 terminal, and keep the kit where no agent can read it. You may run `fleetlayer plane root show --url <plane>` to see the
-admins; if it says the root changed or was rolled back, stop and tell the person. `fleetlayer plane root seal-key` asks
+admins; if it says the root changed, was rolled back, or that the address now shows another plane, stop and tell the
+person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` asks
 for the device's passphrase too: it's the person's to run, like `init`.
 
 ## Readings

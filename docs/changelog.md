@@ -112,6 +112,14 @@ Most releases need only the installer or a node's own update. These need more, o
   as the root's first admin; the recovery kit is shown once and never kept. Every look checks the chain from version 1
   against the phone's pin. Recover with the kit's code makes the phone the only admin and shows a new kit.
   [Plane root](plane-root.md#in-the-fleetlayer-app).
+- **`fleetlayer plane root` refuses another plane at a pinned address** (sc-9762). Each pin already kept the address
+  it was made at; now a card there with another plane's ID stops `show`, `init`, `seal-key` and `recover`, since a
+  taken-over control plane could otherwise put a new plane, with its own root, in the pinned one's place and be
+  trusted as new. Before, the pin was checked only by plane ID, and showing a plane at another address moved its pin
+  there. After a real replacement or move, `show --repin --root fr_…` (or `init --repin`) pins it once you type the
+  plane's ID. The command line also stops following redirects, and refuses an address with a user name, query or
+  fragment (`http://localhost:@host` passed as this machine before), and `init` refuses a plane whose root this device
+  has pinned, even when the plane says it has none. [Check it](plane-root.md#check-it).
 - **A question no longer goes missing when a node restarts.** The Claude Code plugin kept a session's question or plan
   only in memory, so a deploy while one showed left the session blocked with nothing to answer from the phone or
   `fleetlayer sessions`. Now it reads a question or plan still waiting from the transcript when it starts, and the node

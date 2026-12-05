@@ -85,6 +85,24 @@ shorter than this device has seen, or one where the version this device saw has 
 since each means the control plane is showing you something other than what your devices signed. `--root fr_…` pins
 the ID you noted instead of the one served.
 
+Each pin also keeps the address it was made at. If that address later shows another plane's card, every command
+refuses it: a control plane that's been taken over could put a new plane there, with a root of its own, and nothing
+would check that root against your pin. The same plane shown at another address is checked against its pin as usual,
+but doesn't move the pin's address. When the plane's operator really did replace the plane, or move it to a new
+address, re-pin on purpose:
+
+```sh
+fleetlayer plane root show --url https://fleet.example.com --repin --root fr_…
+```
+
+`--root` is the new root's ID as you got it from whoever made the root, so the re-pin vouches for the root as well as
+the plane. It asks you to type the plane's ID as its operator gave it (the screen doesn't show the one served), at the
+terminal, so a pipe can't answer it. The old plane's pin is kept without the address, in case that plane turns up
+somewhere else. `init --repin` does the same when you're making the new plane's root yourself.
+
+The command line doesn't follow redirects, and takes only an `https://` address (plain `http://` only for this
+machine) with a host, a port and a path: no user name, query or fragment.
+
 ## Recover
 
 Every admin device lost, or one of them stolen:
@@ -135,9 +153,11 @@ ID you give it (`--root`) or make a sealing key for [envelopes](envelopes.md): d
   A device still pinned at an older version could be shown a fork the stolen key signed from there, by a control plane
   that's against you; run `show` on your devices after a recovery.
 - **Version 1 needs the setup code,** made with the control plane's admin token, used once, and gone once a root
-  exists. On an honest plane, a root someone else made first fails your `init`.
+  exists. On an honest plane, a root someone else made first fails your `init`, and `init` never makes a root for a
+  plane whose root your device has pinned, even if the plane now says it has none.
 - **What a device pins** (the root's ID, the latest version it has seen and that version's hash) catches a control
-  plane that swaps the root, rolls it back or forks it from before what the device saw. Showing different chains to
+  plane that swaps the root, rolls it back or forks it from before what the device saw, and the address it was made at
+  catches one that puts another plane in its place. Only a re-pin, typed at a terminal, moves that address. Showing different chains to
   different people at once, or to a device that has never seen the root, is what a transparency log with outside
   witnesses catches; that comes later.
 - **What's signed** is a few lines of `name length:value` under the header `fleetlayer plane root v1`, the same format

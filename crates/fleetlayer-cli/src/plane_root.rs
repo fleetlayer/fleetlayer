@@ -5,7 +5,9 @@
 //! (age's scrypt), so a copy of the file alone signs nothing. The Fleetlayer app keeps its key in the Secure Enclave
 //! instead; the CLI is for people without it and for servers they administer by hand. Each plane's root ID is pinned
 //! in `~/.config/fleetlayer/plane-roots.json` the first time this device sees it, with the highest version seen, so a
-//! control plane that later serves another root, or rolls the chain back, is caught.
+//! control plane that later serves another root, or rolls the chain back, is caught. Each pin keeps the address it was
+//! made at, and an address that shows another plane's card is refused until the person re-pins it (`--repin`), so a
+//! taken-over control plane can't put a new plane, with a root of its own, in the pinned one's place.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -44,6 +46,10 @@ pub enum RootCommand {
         /// then delete the file.
         #[arg(long)]
         kit_out: PathBuf,
+        /// This address showed another plane before, and its operator replaced that plane: pin the new one here.
+        /// Asks you to type the new plane's ID.
+        #[arg(long)]
+        repin: bool,
     },
     /// Show the plane's root: its ID, version and admins, checked from version 1 against the root pinned here.
     Show {
@@ -53,6 +59,11 @@ pub enum RootCommand {
         /// what the plane serves the first time.
         #[arg(long)]
         root: Option<String>,
+        /// This address showed another plane before, and its operator replaced that plane (or this plane moved here):
+        /// pin it at this address. Needs `--root`, and asks you to type the plane's ID. The old plane's pin is kept,
+        /// without this address.
+        #[arg(long, requires = "root")]
+        repin: bool,
     },
     /// Publish this device's sealing key again (it's sent after `init` and `recover`), so envelopes can be sealed to
     /// it. Asks for the device's passphrase.
@@ -82,6 +93,7 @@ pub struct Pin {
     pub version: u64,
     /// The hash of that version, so a chain that forks before it (signed by a key removed since) is caught.
     pub hash: String,
+    /// The address the pin was made at; empty once another plane is re-pinned there.
     pub url: String,
     /// This device's admin key ID for the plane, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,12 +116,21 @@ pub fn read_pins(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String
     }
 }
 
-pub fn write_pin(dir: &Path, plane: &str, pin: Pin) -> anyhow::Result<()> {
+#[cfg(test)]
+fn write_pin(dir: &Path, plane: &str, pin: Pin) -> anyhow::Result<()> {
     let mut pins = read_pins(dir)?;
     pins.insert(plane.to_string(), pin);
+    write_pins(dir, &pins)
+}
+
+/// Write every pin at once, so a re-pin moves an address in one step.
+fn write_pins(dir: &Path, pins: &std::collections::BTreeMap<String, Pin>) -> anyhow::Result<()> {
     let tmp = dir.join(format!(".plane-roots.json.{}.{}", std::process::id(), now()));
-    create_private(&tmp, serde_json::to_string_pretty(&pins)?.as_bytes())?;
+    create_private(&tmp, serde_json::to_string_pretty(pins)?.as_bytes())?;
     std::fs::rename(&tmp, pins_path(dir))?;
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
     Ok(())
 }
 
@@ -141,6 +162,82 @@ pub fn check_pin(pin: Option<&Pin>, versions: &[Version], s: &root::State) -> an
         );
     }
     Ok(())
+}
+
+/// An address as a pin compares it: the host in lower case, without the default port or a trailing slash.
+fn address_key(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(u) => u.as_str().trim_end_matches('/').to_string(),
+        Err(_) => url.trim_end_matches('/').to_ascii_lowercase(),
+    }
+}
+
+/// The planes this device pinned at `base` other than `id`: a card there with another ID is another plane put in the
+/// pinned one's place, whose root no pin would check.
+fn pinned_elsewhere<'a>(pins: &'a std::collections::BTreeMap<String, Pin>, base: &str, id: &str) -> Vec<&'a str> {
+    let at = address_key(base);
+    pins.iter().filter(|(p, pin)| p.as_str() != id && address_key(&pin.url) == at).map(|(p, _)| p.as_str()).collect()
+}
+
+/// Refuse a plane at an address this device pinned for another, unless the person re-pins it by typing the plane's ID
+/// (as its operator gave it: neither prompt nor refusal shows the ID served). `--repin` also moves a plane's pin to a
+/// new address, the only way a pinned address changes. `Ok(true)` when the person re-pinned.
+fn check_address(
+    pins: &std::collections::BTreeMap<String, Pin>,
+    base: &str,
+    id: &str,
+    repin: bool,
+    typed: Option<&str>,
+) -> anyhow::Result<bool> {
+    let others = pinned_elsewhere(pins, base, id);
+    let moved = pins.get(id).is_some_and(|p| !p.url.is_empty() && address_key(&p.url) != address_key(base));
+    if others.is_empty() && !(repin && moved) {
+        return Ok(false);
+    }
+    if let Some(old) = others.first()
+        && !repin
+    {
+        bail!(
+            "{base} now shows a plane other than the {old} this device pinned there: the control plane may have been \
+             taken over. Don't act on it; check with your plane's other admins. If its operator replaced the plane, \
+             pin the new one with --repin and the new root's ID (--root)"
+        );
+    }
+    let answer = match typed {
+        Some(t) => t.to_string(),
+        None => ask(&format!("Type the plane's ID, as its operator gave it, to pin it at {base}: "), false)?,
+    };
+    if answer.trim() != id {
+        bail!("that isn't the plane {base} shows: nothing was re-pinned");
+    }
+    Ok(true)
+}
+
+/// `pins` with `pin` for plane `id`. A pin keeps the address it was made at, so a plane shown at another address (a
+/// copy of its public card and chain) can't take that address off it; a re-pin moves it to `base`, taking `base` off
+/// every other plane's pin (each keeps its root, for wherever that plane turns up).
+fn place(
+    mut pins: std::collections::BTreeMap<String, Pin>,
+    base: &str,
+    id: &str,
+    mut pin: Pin,
+    repinned: bool,
+) -> std::collections::BTreeMap<String, Pin> {
+    let at = address_key(base);
+    if repinned {
+        for (p, old) in pins.iter_mut() {
+            if p != id && address_key(&old.url) == at {
+                old.url.clear();
+            }
+        }
+        pin.url = base.to_string();
+    } else if let Some(old) = pins.get(id)
+        && !old.url.is_empty()
+    {
+        pin.url = old.url.clone();
+    }
+    pins.insert(id.to_string(), pin);
+    pins
 }
 
 /// A pin for where a chain stands now.
@@ -328,18 +425,29 @@ fn check_passphrase(p: Secret) -> anyhow::Result<Secret> {
 struct Inputs {
     passphrase: Option<String>,
     setup_code: Option<String>,
+    /// The plane ID typed to confirm a re-pin.
+    repin: Option<String>,
 }
 
-/// A control plane's address: https, or http only on this machine.
+/// A control plane's address: https, or http only on this machine; a host, a port and a path, nothing else.
 pub fn base_url(url: &str) -> anyhow::Result<String> {
     let u = url.trim_end_matches('/');
-    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
-        .iter()
-        .any(|p| u == *p || u.starts_with(&format!("{p}:")) || u.starts_with(&format!("{p}/")));
-    if !u.starts_with("https://") && !local {
+    let parsed = reqwest::Url::parse(u).map_err(|_| anyhow!("{url} isn't an address"))?;
+    let host = parsed.host_str().unwrap_or("");
+    let local = parsed.scheme() == "http" && matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    if parsed.scheme() != "https" && !local {
         bail!("the control plane's address must be https:// (http only on this machine)");
     }
-    Ok(u.to_string())
+    if host.is_empty()
+        || host.ends_with('.')
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        bail!("the control plane's address is https://host, with a port or a path if it needs them, and nothing else");
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 async fn get(client: &reqwest::Client, url: &str) -> anyhow::Result<(u16, Value)> {
@@ -401,7 +509,12 @@ async fn send_version(client: &reqwest::Client, base: &str, bearer: Option<&str>
 }
 
 fn client() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?)
+    // No redirects: one could send the card and the chain to another host, or from https to plain http, while the pin
+    // records the address given.
+    Ok(reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?)
 }
 
 fn now() -> i64 {
@@ -434,14 +547,29 @@ async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Opt
 }
 
 /// The served chain, checked from version 1 and against the plane's card: the root must name the plane whose card this
-/// address serves, so a root naming another plane can't dodge that plane's pin.
-async fn fetch_for(client: &reqwest::Client, base: &str) -> anyhow::Result<(String, Vec<Version>, root::State)> {
+/// address serves, so a root naming another plane can't dodge that plane's pin, and the card must show the plane this
+/// device pinned at the address (or one the person re-pins: `check_address`).
+async fn fetch_for(
+    client: &reqwest::Client,
+    base: &str,
+    pins: &std::collections::BTreeMap<String, Pin>,
+    given: Option<&str>,
+    repin: bool,
+    typed: Option<&str>,
+) -> anyhow::Result<(String, Vec<Version>, root::State, bool)> {
     let id = plane_id(client, base).await?;
     let (versions, s) = fetch_chain(client, base).await?.ok_or_else(|| anyhow!("{base} has no root yet"))?;
+    // Neither refusal names the card's plane: a re-pin asks for its ID as the operator gave it.
     if s.plane != id {
-        bail!("{base} serves a root for plane {}, and its card says {id}", s.plane);
+        bail!("{base} serves a root for plane {}, not the plane its card shows: don't act on it", s.plane);
     }
-    Ok((id, versions, s))
+    if let Some(g) = given
+        && g != s.root
+    {
+        bail!("this plane serves root {}, not the {g} you gave: don't act on it", s.root);
+    }
+    let repinned = check_address(pins, base, &id, repin, typed)?;
+    Ok((id, versions, s, repinned))
 }
 
 fn print_state(s: &root::State, pin: Option<&Pin>, json_out: bool) {
@@ -473,6 +601,7 @@ pub async fn run(command: RootCommand, json_out: bool) -> anyhow::Result<()> {
     let inputs = Inputs {
         passphrase: std::env::var("FLEETLAYER_DEVICE_PASSPHRASE").ok(),
         setup_code: std::env::var("FLEETLAYER_SETUP_CODE").ok(),
+        repin: None,
     };
     run_in(&config_dir(), command, json_out, inputs).await
 }
@@ -497,9 +626,20 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 println!("{}\nWorks once, until {until}.", v["code"].as_str().unwrap_or(""));
             }
         }
-        RootCommand::Init { url, plane, kit_out } => {
+        RootCommand::Init { url, plane, kit_out, repin } => {
             let base = base_url(&url)?;
             let id = plane_id(&client, &base).await?;
+            let pins = read_pins(&dir)?;
+            if let Some(p) = pins.get(&id) {
+                // A plane whose root this device has seen: one served as missing now is hidden, not gone.
+                bail!(
+                    "this device pinned plane {id}'s root {} (version {}): don't make another. If the plane says it \
+                     has no root, its control plane may have been taken over; check with your plane's other admins",
+                    p.root,
+                    p.version
+                );
+            }
+            let repinned = check_address(&pins, &base, &id, repin, inputs.repin.as_deref())?;
             match plane {
                 Some(p) if p != id => bail!("{base} is plane {id}, not {p}: don't make a root there"),
                 Some(_) => {}
@@ -553,7 +693,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let s = root::check(None, &v1, now()).map_err(|e| anyhow!(e))?;
             let pin = pin_for(&s, &base, Some(admin.kid.clone()));
             publish_binding(&client, &base, &s.root, &keys).await;
-            write_pin(&dir, &id, pin.clone())?;
+            write_pins(&dir, &place(read_pins(&dir)?, &base, &id, pin.clone(), repinned))?;
             print_state(&s, Some(&pin), json_out);
             if !json_out {
                 println!(
@@ -566,25 +706,27 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 );
             }
         }
-        RootCommand::Show { url, root: given } => {
+        RootCommand::Show { url, root: given, repin } => {
             let base = base_url(&url)?;
-            let (id, versions, s) = fetch_for(&client, &base).await?;
-            let pins = read_pins(&dir)?;
-            let pin = pins.get(&id);
-            if let Some(g) = &given
-                && *g != s.root
-            {
-                bail!("this plane serves root {}, not the {g} you gave: don't act on it", s.root);
+            if repin && given.is_none() {
+                bail!(
+                    "--repin needs --root fr_…, the new root's ID as you noted it, so the re-pin vouches for the root too"
+                );
             }
+            let pins = read_pins(&dir)?;
+            let (id, versions, s, repinned) =
+                fetch_for(&client, &base, &pins, given.as_deref(), repin, inputs.repin.as_deref()).await?;
+            let pin = pins.get(&id);
             check_pin(pin, &versions, &s)?;
             let pin = pin_for(&s, &base, pin.and_then(|p| p.device.clone()));
-            write_pin(&dir, &id, pin.clone())?;
+            write_pins(&dir, &place(pins.clone(), &base, &id, pin.clone(), repinned))?;
             print_state(&s, Some(&pin), json_out);
         }
         RootCommand::SealKey { url } => {
             let base = base_url(&url)?;
-            let (id, versions, s) = fetch_for(&client, &base).await?;
-            check_pin(read_pins(&dir)?.get(&id), &versions, &s)?;
+            let pins = read_pins(&dir)?;
+            let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
+            check_pin(pins.get(&id), &versions, &s)?;
             let sealed = std::fs::read(device_path(&dir, &id))
                 .with_context(|| format!("this device has no key for plane {id}"))?;
             let passphrase = match &inputs.passphrase {
@@ -611,8 +753,8 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
         }
         RootCommand::Recover { url, kit, kit_out } => {
             let base = base_url(&url)?;
-            let (id, versions, s) = fetch_for(&client, &base).await?;
             let pins = read_pins(&dir)?;
+            let (id, versions, s, _) = fetch_for(&client, &base, &pins, None, false, None).await?;
             check_pin(pins.get(&id), &versions, &s)?;
             let code = match &kit {
                 Some(path) => {
@@ -671,7 +813,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let s2 = root::check(Some(&s), &v, now().max(s.at)).map_err(|e| anyhow!(e))?;
             let pin = pin_for(&s2, &base, Some(admin.kid.clone()));
             publish_binding(&client, &base, &s2.root, &keys).await;
-            write_pin(&dir, &id, pin.clone())?;
+            write_pins(&dir, &place(read_pins(&dir)?, &base, &id, pin.clone(), false))?;
             print_state(&s2, Some(&pin), json_out);
             if !json_out {
                 println!(
@@ -769,6 +911,19 @@ mod tests {
         assert!(base_url("http://localhost").is_ok());
         assert!(base_url("http://plane.example").is_err());
         assert!(base_url("http://localhost.evil.example").is_err());
+        assert!(base_url("http://[::1]:7600").is_ok());
+        // Another host dressed as this machine, and the parts a pin's address can't compare.
+        for bad in [
+            "http://localhost:@evil.example",
+            "http://127.0.0.1:1@evil.example",
+            "https://user@plane.example",
+            "https://plane.example?a=1",
+            "https://plane.example#x",
+            "https://plane.example.",
+            "plane.example",
+        ] {
+            assert!(base_url(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -894,7 +1049,15 @@ mod tests {
     }
 
     fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
-        let (g, r) = (Key::from_seed(&[1; 32]), Key::from_seed(&[2; 32]));
+        let (id, card) = fake_card(1, 2);
+        let fake =
+            Fake { card, versions: vec![], code: Some("frs_good".into()), fail_after_store: false, bindings: vec![] };
+        (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
+    }
+
+    /// A plane's signed card, from its genesis and recovery keys' seeds.
+    fn fake_card(genesis: u8, recovery: u8) -> (String, Value) {
+        let (g, r) = (Key::from_seed(&[genesis; 32]), Key::from_seed(&[recovery; 32]));
         let id = fleetlayer_plane::plane_id(&g.public(), &r.public());
         let now = jiff::Timestamp::now().as_second();
         let card = fleetlayer_plane::Card {
@@ -913,14 +1076,7 @@ mod tests {
             expires: now + 3600,
         };
         let signed = g.sign(fleetlayer_plane::DOMAIN_CARD, &serde_json::to_value(card).unwrap());
-        let fake = Fake {
-            card: serde_json::to_value(signed).unwrap(),
-            versions: vec![],
-            code: Some("frs_good".into()),
-            fail_after_store: false,
-            bindings: vec![],
-        };
-        (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
+        (id, serde_json::to_value(signed).unwrap())
     }
 
     const PASS: &str = "a passphrase long enough";
@@ -931,10 +1087,11 @@ mod tests {
         let url = serve(fake.clone()).await;
         let dir = tempfile::tempdir().unwrap();
         let (cfg, kit, kit2) = (dir.path().join("cfg"), dir.path().join("kit.txt"), dir.path().join("kit2.txt"));
-        let inputs = |code: &str| Inputs { passphrase: Some(PASS.into()), setup_code: Some(code.into()) };
+        let inputs = |code: &str| Inputs { passphrase: Some(PASS.into()), setup_code: Some(code.into()), repin: None };
 
         // A wrong setup code: refused, and nothing is left behind.
-        let init = || RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone() };
+        let init =
+            || RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone(), repin: false };
         assert!(run_in(&cfg, init(), false, inputs("frs_bad")).await.is_err());
         assert!(!kit.exists() && !device_path(&cfg, &id).exists());
         // Another plane's ID: refused before anything is made.
@@ -942,6 +1099,7 @@ mod tests {
             url: url.clone(),
             plane: Some("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
             kit_out: kit.clone(),
+            repin: false,
         };
         assert!(run_in(&cfg, wrong, false, inputs("frs_good")).await.unwrap_err().to_string().contains("not fp_b"));
 
@@ -993,7 +1151,8 @@ mod tests {
         assert!(!kit3.exists());
 
         // `show` checks the chain against the pin, and catches a rollback.
-        let show = |root: Option<&str>| RootCommand::Show { url: url.clone(), root: root.map(str::to_string) };
+        let show =
+            |root: Option<&str>| RootCommand::Show { url: url.clone(), root: root.map(str::to_string), repin: false };
         run_in(&cfg, show(None), true, Inputs::default()).await.unwrap();
         run_in(&cfg, show(Some(&pin.root)), true, Inputs::default()).await.unwrap();
         let err = run_in(&cfg, show(Some("fr_other")), true, Inputs::default()).await.unwrap_err().to_string();
@@ -1009,5 +1168,149 @@ mod tests {
         run_in(&cfg, recover(&kit2, &kit4), false, inputs("")).await.unwrap();
         assert!(kit4.exists());
         assert_eq!(read_pins(&cfg).unwrap()[&id].version, 3);
+    }
+
+    #[test]
+    fn addresses_compare_without_case_default_port_or_slash() {
+        assert_eq!(address_key("https://Fleet.Example:443/"), address_key("https://fleet.example"));
+        assert_ne!(address_key("https://fleet.example:8443"), address_key("https://fleet.example"));
+        assert_ne!(address_key("https://fleet.example/a"), address_key("https://fleet.example/b"));
+    }
+
+    /// A taken-over control plane puts another plane at the pinned address, with a root of its own: every command
+    /// refuses it, until the person re-pins by typing the new plane's ID and giving its root's.
+    #[tokio::test]
+    async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
+        let (id, fake) = fake_plane();
+        let url = serve(fake.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
+        let inputs = |code: &str, repin: Option<&str>| Inputs {
+            passphrase: Some(PASS.into()),
+            setup_code: Some(code.into()),
+            repin: repin.map(str::to_string),
+        };
+        let init = RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone(), repin: false };
+        run_in(&cfg, init, false, inputs("frs_good", None)).await.unwrap();
+        let first = read_pins(&cfg).unwrap()[&id].clone();
+
+        // The same plane shown at another address (a copy of its public card and chain) is checked against its pin,
+        // and doesn't take the pinned address off it.
+        let copy = serve(fake.clone()).await;
+        let show_at = |at: &str, root: Option<&str>, repin: bool| RootCommand::Show {
+            url: at.to_string(),
+            root: root.map(str::to_string),
+            repin,
+        };
+        run_in(&cfg, show_at(&copy, None, false), true, Inputs::default()).await.unwrap();
+        assert_eq!(read_pins(&cfg).unwrap()[&id].url, url);
+
+        // A plane this device has pinned, served as having no root (and taking any setup code): `init` won't make
+        // another root for it, even from a device with no key of its own for it.
+        let hidden = std::mem::take(&mut fake.lock().unwrap().versions);
+        fake.lock().unwrap().code = Some("frs_again".into());
+        std::fs::remove_file(device_path(&cfg, &id)).unwrap();
+        let kit_again = dir.path().join("kit-again.txt");
+        let again =
+            RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit_again.clone(), repin: true };
+        let err = run_in(&cfg, again, false, inputs("frs_again", Some(&id))).await.unwrap_err().to_string();
+        assert!(err.contains("don't make another"), "{err}");
+        assert!(!kit_again.exists());
+        assert_eq!(read_pins(&cfg).unwrap()[&id], first);
+        fake.lock().unwrap().versions = hidden;
+
+        // The attacker's plane at the pinned address: another card, and a root its own key made.
+        let (evil, card) = fake_card(3, 4);
+        let attacker = Key::from_seed(&[5; 32]);
+        let admin = Admin::new(Alg::EdDSA, &attacker.public()).unwrap();
+        let evil_v1 =
+            root::first(&evil, &admin, &Key::from_seed(&[6; 32]).public(), jiff::Timestamp::now().as_second())
+                .sign(&attacker);
+        let evil_root = root::root_id(&evil_v1.draft.bytes());
+        let original = fake.lock().unwrap().versions.clone();
+        {
+            let mut f = fake.lock().unwrap();
+            f.card = card;
+            f.versions = vec![evil_v1.clone()];
+        }
+        // The same address written another way is still the pinned one.
+        let alias = format!("{url}/");
+        let refused = |e: anyhow::Error| {
+            let e = e.to_string();
+            assert!(e.contains(&format!("a plane other than the {id}")) && !e.contains(&evil), "{e}");
+        };
+        refused(run_in(&cfg, show_at(&alias, None, false), true, Inputs::default()).await.unwrap_err());
+        refused(run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("", None)).await.unwrap_err());
+        let kit2 = dir.path().join("kit2.txt");
+        let recover = RootCommand::Recover { url: url.clone(), kit: Some(kit.clone()), kit_out: kit2.clone() };
+        refused(run_in(&cfg, recover, false, inputs("", None)).await.unwrap_err());
+        assert!(!kit2.exists());
+        let untouched = read_pins(&cfg).unwrap();
+
+        // A re-pin needs the root's ID, the plane's ID typed, and both right; otherwise nothing changes.
+        let err = run_in(&cfg, show_at(&url, None, true), true, inputs("", Some(&evil))).await.unwrap_err().to_string();
+        assert!(err.contains("needs --root"), "{err}");
+        let err = run_in(&cfg, show_at(&url, Some(&evil_root), true), true, inputs("", Some(&id)))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nothing was re-pinned"), "{err}");
+        let err = run_in(&cfg, show_at(&url, Some("fr_other"), true), true, inputs("", Some(&evil)))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("not the fr_other"), "{err}");
+        assert_eq!(read_pins(&cfg).unwrap(), untouched);
+
+        run_in(&cfg, show_at(&alias, Some(&evil_root), true), true, inputs("", Some(&evil))).await.unwrap();
+        let pins = read_pins(&cfg).unwrap();
+        assert_eq!(address_key(&pins[&evil].url), address_key(&url));
+        // The old plane keeps its root's pin, without the address.
+        assert_eq!(pins[&id], Pin { url: String::new(), ..first.clone() });
+        run_in(&cfg, show_at(&url, None, false), true, Inputs::default()).await.unwrap();
+
+        // The old plane put back at the address is now the stranger there.
+        fake.lock().unwrap().card = fake_card(1, 2).1;
+        fake.lock().unwrap().versions = original;
+        let err = run_in(&cfg, show_at(&url, None, false), true, Inputs::default()).await.unwrap_err().to_string();
+        assert!(err.contains(&format!("a plane other than the {evil}")), "{err}");
+
+        // A new plane at the address, with no root yet: `init` refuses it, and `init --repin` makes its root and pins
+        // it there once its ID is typed.
+        let (third, card) = fake_card(7, 8);
+        {
+            let mut f = fake.lock().unwrap();
+            f.card = card;
+            f.versions = vec![];
+            f.code = Some("frs_third".into());
+        }
+        let kit3 = dir.path().join("kit3.txt");
+        let init3 = |repin: bool| RootCommand::Init {
+            url: url.clone(),
+            plane: Some(third.clone()),
+            kit_out: kit3.clone(),
+            repin,
+        };
+        let err = run_in(&cfg, init3(false), false, inputs("frs_third", None)).await.unwrap_err().to_string();
+        assert!(err.contains(&format!("a plane other than the {evil}")), "{err}");
+        let err = run_in(&cfg, init3(true), false, inputs("frs_third", Some(&evil))).await.unwrap_err().to_string();
+        assert!(err.contains("nothing was re-pinned"), "{err}");
+        assert!(!kit3.exists() && !device_path(&cfg, &third).exists());
+        run_in(&cfg, init3(true), false, inputs("frs_third", Some(&third))).await.unwrap();
+        let pins = read_pins(&cfg).unwrap();
+        assert_eq!(pins[&third].url, url);
+        assert!(pins[&evil].url.is_empty() && pins[&id].url.is_empty());
+
+        // The plane moves to another address: shown there it keeps its pinned address, until it's re-pinned there.
+        let third_root = pins[&third].root.clone();
+        run_in(&cfg, show_at(&copy, None, false), true, Inputs::default()).await.unwrap();
+        assert_eq!(read_pins(&cfg).unwrap()[&third].url, url);
+        let err = run_in(&cfg, show_at(&copy, Some(&third_root), true), true, inputs("", Some(&evil)))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nothing was re-pinned"), "{err}");
+        run_in(&cfg, show_at(&copy, Some(&third_root), true), true, inputs("", Some(&third))).await.unwrap();
+        assert_eq!(read_pins(&cfg).unwrap()[&third].url, copy);
     }
 }
