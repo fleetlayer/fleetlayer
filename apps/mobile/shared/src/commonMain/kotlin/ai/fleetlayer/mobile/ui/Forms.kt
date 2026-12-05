@@ -339,6 +339,8 @@ fun Field(
                     FieldKind.TEXT, FieldKind.MESSAGE -> KeyboardType.Text
                 },
                 imeAction = if (done != null) ImeAction.Done else ImeAction.Default,
+                // A secret keeps Compose's own editing, which draws it as dots.
+                platformImeOptions = if (kind == FieldKind.SECRET) null else nativeTextInput,
             ),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { done?.invoke() }),
         )

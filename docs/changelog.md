@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Tap the status bar to go back to the top** of the list on screen, in every tab and on every pushed screen of the
+  iPhone app, as in the system's own apps (the title bar already did it).
+- **Text fields in the iPhone app use the system's own editing:** selecting, the magnifier and double-tap-and-drag work
+  as they do everywhere else. A secret's field keeps Compose's, which draws it as dots.
 - **Opening a picture no longer crashes the phone app.** The picture grows from the chat with a spring that ends a
   hair past full size, and on the way it asked for slightly negative rounded corners, which stopped the app on iPhone.
 - **The phone app hides the keyboard on a tap anywhere blank**, on every screen and sheet, the share sheet's too. Long

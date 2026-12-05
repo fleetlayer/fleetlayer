@@ -13,5 +13,7 @@ fun MainViewController(): UIViewController {
     val phone = iosPhone()
     // The screens make room for the keyboard themselves (the message box rides on it, the conversation keeps its
     // bottom in place), so the whole app isn't moved up to keep a focused field in view.
-    return ComposeUIViewController(configure = { onFocusBehavior = OnFocusBehavior.DoNothing }) { App(arguments, phone) }
+    val controller = ComposeUIViewController(configure = { onFocusBehavior = OnFocusBehavior.DoNothing }) { App(arguments, phone) }
+    hearStatusBarTaps(controller.view)
+    return controller
 }

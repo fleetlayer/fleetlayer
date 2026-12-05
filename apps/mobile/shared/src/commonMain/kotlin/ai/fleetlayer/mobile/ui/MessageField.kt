@@ -194,7 +194,7 @@ private fun MessageField(text: String, change: (String) -> Unit, modifier: Modif
         modifier.heightIn(min = CONTROL),
         textStyle = style,
         cursorBrush = SolidColor(colours.accent),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, autoCorrectEnabled = true),
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, autoCorrectEnabled = true, platformImeOptions = nativeTextInput),
         minLines = 1,
         maxLines = 6,
         decorationBox = { inner ->

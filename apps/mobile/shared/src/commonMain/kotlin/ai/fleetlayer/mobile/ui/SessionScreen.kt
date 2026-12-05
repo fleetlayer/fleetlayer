@@ -50,6 +50,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -402,7 +403,7 @@ private fun AgentList(agents: List<Subagent>, chosen: String?, choose: (String?)
                 Spacer(Modifier.width(6.dp))
                 Box(Modifier.weight(1f)) {
                     if (search.isEmpty()) Txt("Search", Type.body, colours.secondary)
-                    BasicTextField(search, { search = it }, singleLine = true, textStyle = Type.body.copy(color = colours.label), cursorBrush = SolidColor(colours.accent))
+                    BasicTextField(search, { search = it }, singleLine = true, textStyle = Type.body.copy(color = colours.label), cursorBrush = SolidColor(colours.accent), keyboardOptions = KeyboardOptions(platformImeOptions = nativeTextInput))
                 }
             }
         }

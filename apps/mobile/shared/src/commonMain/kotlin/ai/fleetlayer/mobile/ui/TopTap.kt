@@ -12,12 +12,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
- * A tap on a screen's title bar takes its list back to the top, as a tap on the status bar does in the system's own
- * apps (which Compose on iOS doesn't get). Each screen has one: the list registers how to scroll ([ScrollsToTop]) and
- * the title bar runs it ([tapsToTop]).
+ * A tap on the status bar or on a screen's title bar takes its list back to the top, as in the system's own apps. Each
+ * screen has one: the list registers how to scroll ([ScrollsToTop]); the title bar runs it ([tapsToTop]), and so does
+ * the status bar, for the screen on top ([TopTaps]; Compose on iOS doesn't get that tap, so the iPhone's host hears it
+ * for us).
  */
 class TopTap internal constructor() {
     /** The newest wins (a sheet's form over the screen's list); the one under it comes back when it goes. */
@@ -29,10 +31,33 @@ class TopTap internal constructor() {
 
 internal val LocalTopTap = staticCompositionLocalOf<TopTap?> { null }
 
-/** One screen's [TopTap]: around each screen of a stack and each tab's own screen. */
+/** The screens showing now, the one on top last: a tap on the status bar scrolls its list. */
+object TopTaps {
+    private val showing = mutableListOf<Pair<TopTap, CoroutineScope>>()
+
+    internal fun show(tap: TopTap, scope: CoroutineScope) { showing += tap to scope }
+    internal fun hide(tap: TopTap) { showing.removeAll { it.first === tap } }
+
+    /** The status bar was tapped: the screen on top goes back to the top of its list. Main thread. */
+    fun statusBarTapped() {
+        val (tap, scope) = showing.lastOrNull() ?: return
+        tap.scroll?.let { go -> scope.launch { go() } }
+    }
+}
+
+/**
+ * One screen's [TopTap]: around each screen of a stack and each tab's own screen. `showing`: it's the one on top, so
+ * a tap on the status bar is for it (a stack's screen under the top one isn't).
+ */
 @Composable
-fun TopTapScope(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalTopTap provides remember { TopTap() }, content = content)
+fun TopTapScope(showing: Boolean = true, content: @Composable () -> Unit) {
+    val tap = remember { TopTap() }
+    val scope = rememberCoroutineScope()
+    DisposableEffect(tap, showing) {
+        if (showing) TopTaps.show(tap, scope)
+        onDispose { TopTaps.hide(tap) }
+    }
+    CompositionLocalProvider(LocalTopTap provides tap, content = content)
 }
 
 @Composable

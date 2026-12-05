@@ -327,7 +327,7 @@ private fun Top(
                     singleLine = true,
                     textStyle = Type.body.copy(color = colours.label),
                     cursorBrush = SolidColor(colours.accent),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search, platformImeOptions = nativeTextInput),
                     keyboardActions = KeyboardActions(onSearch = { submit() }),
                     modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { focused(it.isFocused) },
                 )

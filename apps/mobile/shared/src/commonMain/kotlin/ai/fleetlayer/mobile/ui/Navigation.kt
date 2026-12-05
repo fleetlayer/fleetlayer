@@ -133,7 +133,7 @@ fun <R : Any> NavigationStack(navigator: Navigator<R>, root: @Composable () -> U
                 else -> Modifier.graphicsLayer { alpha = 0f }
             }
             Box(modifier.fillMaxSize()) {
-                TopTapScope { if (entry == null) root() else screen(entry) }
+                TopTapScope(showing = depth == 0) { if (entry == null) root() else screen(entry) }
                 if (depth == 1) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.1f * (1 - offset))))
             }
         }
