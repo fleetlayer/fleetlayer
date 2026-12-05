@@ -383,9 +383,11 @@ impl Registry {
             .values()
             .filter_map(|r| r.harness.as_ref())
             .flat_map(|h| {
-                h.harnesses
-                    .iter()
-                    .map(|n| fleetlayer_protocol::link::HarnessInfo { name: n.clone(), no_terminal: h.hosts, ..Default::default() })
+                h.harnesses.iter().map(|n| fleetlayer_protocol::link::HarnessInfo {
+                    name: n.clone(),
+                    no_terminal: h.hosts,
+                    ..Default::default()
+                })
             })
             .collect();
         let launched = c.roles.values().filter_map(|r| r.session_manager.as_ref()).flat_map(|m| m.harnesses.iter());
@@ -393,7 +395,11 @@ impl Registry {
             // A manager lists every kind it knows, installed here or not.
             let here = c.configured.iter().any(|n| n == name) || found(name);
             if !out.iter().any(|h| &h.name == name) {
-                out.push(fleetlayer_protocol::link::HarnessInfo { name: name.clone(), not_installed: !here, ..Default::default() });
+                out.push(fleetlayer_protocol::link::HarnessInfo {
+                    name: name.clone(),
+                    not_installed: !here,
+                    ..Default::default()
+                });
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1327,7 +1333,6 @@ fn same_tool(screen: &BlockedPrompt, hook: &BlockedPrompt) -> bool {
         || (s.name.starts_with("mcp__") && h.name.starts_with(&format!("{}__", s.name)))
 }
 
-
 /// The program a harness runs as, where it isn't the harness's own name.
 fn program(harness: &str) -> &str {
     match harness {
@@ -1342,9 +1347,18 @@ fn program(harness: &str) -> &str {
 fn installed(harness: &str) -> bool {
     let name = program(harness);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let mut dirs: Vec<std::path::PathBuf> =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if let Some(home) = &home {
-        for d in [".local/bin", ".bun/bin", ".npm-global/bin", ".cargo/bin", ".volta/bin", ".local/share/mise/shims", ".claude/local"] {
+        for d in [
+            ".local/bin",
+            ".bun/bin",
+            ".npm-global/bin",
+            ".cargo/bin",
+            ".volta/bin",
+            ".local/share/mise/shims",
+            ".claude/local",
+        ] {
             dirs.push(home.join(d));
         }
         // nvm keeps each Node version's global packages apart.

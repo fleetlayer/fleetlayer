@@ -3249,3 +3249,18 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   Screenshots aren't covered (that would take OCR).
 - **Where it lives now:** `docs/guides/browser.md` (Tokens a page shows stay on the laptop),
   `crates/fleetlayer-secrets/src/shapes.rs`, `crates/fleetlayer-node/src/browser_redact.rs`.
+
+## Full-text search over agent transcripts returns junk from base64 and hex
+
+- **What it is:** agent transcripts are full of encoded data: pasted screenshots as base64, hex dumps, tokens, keys.
+  A full-text index (SQLite FTS5 with the unicode61 tokenizer) splits a base64 run into "words" at every `+` and `/`,
+  so a short search like `SUhE` or a short hex string matches fragments inside pictures, and every excerpt around
+  such a hit is a wall of noise. Prefix matching on IDs (`4c18` for a commit) isn't on by default either.
+- **How it was solved:** before a row is stored, runs of 65 or more letters, digits and `+/=_-` are replaced by `…`
+  when they hold letters and digits both, at least ten different characters and under one separator in ten. That
+  catches base64, base64url and hex, and leaves IDs (a SHA-256 in hex is 64), paths, `snake_case` names and padding
+  alone. The cleaning counts as a new generation of the scrubber, so rows stored before it are cleaned once. The scan
+  used before the index catches up drops hits found only inside such a run. A query word of letters and digits, four
+  characters or more, gets FTS5's `*` prefix.
+- **Where it lives now:** `docs/protocol.md` (Transcript search), `crates/fleetlayer-node/src/index.rs`
+  (`without_blobs`, `quoted`).

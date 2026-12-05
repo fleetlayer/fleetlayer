@@ -1022,7 +1022,7 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
     if node.transcript_index.ready() {
         let (ix_text, ix_scrubber, index) = (text.clone(), scrubber.clone(), node.transcript_index.clone());
         let answer = tokio::task::spawn_blocking(move || {
-            let scrub = |t: &str| ix_scrubber.scrub(t).0.into_owned();
+            let scrub = |t: &str| crate::index::without_blobs(&ix_scrubber.scrub(t).0).into_owned();
             index.search(&ix_text, limit, per, &scrub)
         })
         .await;
@@ -1248,22 +1248,27 @@ fn hit_at(
         offset: line,
         kind: top_level_type(head),
         timestamp: top_level_str(head, b"timestamp"),
-        excerpt: excerpt(&window, hit_in, lo > line, finder, clean),
+        excerpt: excerpt(&window, hit_in, lo > line, finder, clean)?,
         score: None,
     })
 }
 
 /// The text around a hit in `window`: all of it redacted first, then cut to [`EXCERPT_SIDE`] on each side of the text
-/// found again in it (not found: the text itself was redacted, and the window's middle is shown).
+/// found again in it (not found: the text itself was redacted, and the window's middle is shown). None when the text
+/// was found only inside encoded data (a base64 picture, a hex dump), which is left out of excerpts: not a real hit.
 fn excerpt(
     window: &[u8],
     start: usize,
     more_before: bool,
     finder: &aho_corasick::AhoCorasick,
     clean: &mut dyn FnMut(&str) -> String,
-) -> String {
-    let text = clean(&String::from_utf8_lossy(window));
+) -> Option<String> {
+    let cleaned = clean(&String::from_utf8_lossy(window));
+    let text = crate::index::without_blobs(&cleaned);
     let near = start.min(text.len());
+    if finder.find(text.as_bytes()).is_none() && finder.find(cleaned.as_bytes()).is_some() {
+        return None;
+    }
     let (s, e) = match finder.find_iter(text.as_bytes()).min_by_key(|m| m.start().abs_diff(near)) {
         Some(m) => (m.start(), m.end()),
         None => (near, near),
@@ -1284,7 +1289,7 @@ fn excerpt(
     if b < text.len() {
         out.push('…');
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1865,6 +1870,21 @@ mod tests {
         });
         let e = &found.hits[0].excerpt;
         assert!(e.contains("[REDACTED x] for order-77881") && !e.contains("9f8e"), "{e}");
+    }
+
+    /// Text found only inside encoded data (a pasted picture's base64) isn't a hit; the same text in words beside it is,
+    /// and its excerpt leaves the data out.
+    #[test]
+    fn a_hit_inside_a_blob_is_not_a_hit() {
+        let dir = tempfile::tempdir().unwrap();
+        let blob = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk".repeat(4);
+        let f = tfile(dir.path(), "s", None, &line("assistant", &format!("image {blob} attached")));
+        let found = search_files(vec![f], "SUhE", 50, 3, later(), &mut |w: &str| w.to_string());
+        assert!(found.hits.is_empty(), "{:?}", found.hits);
+        let g = tfile(dir.path(), "t", None, &line("assistant", &format!("the bug {blob} is in the image picker")));
+        let found = search_files(vec![g], "image picker", 50, 3, later(), &mut |w: &str| w.to_string());
+        let e = &found.hits[0].excerpt;
+        assert!(e.contains("the bug … is in the image picker") && !e.contains("SUhE"), "{e}");
     }
 
     #[test]

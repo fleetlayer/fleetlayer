@@ -987,12 +987,18 @@ searched, partial?, indexing?}`.
 Each node keeps a full-text index of its own transcripts (`transcript-index.db` in its state folder, SQLite FTS5, mode
 0600), and answers from it once it has caught up: the best hits first (`score`, in thousandths: FTS5's bm25 with a
 nudge to the recent), the text read as words and "quoted phrases", every one required, never as FTS5's own syntax.
+A word of letters and digits both, four characters or more (a commit's or a session ID's start), also matches the
+longer words it starts: `4c18` finds `4c186805`.
 Indexed: what the person, a peer and the agent said, and the names of the tools it called; what a tool answered only
 with `transcript_index: {tool_output: true}` in node.yaml. Every text is scrubbed of delivered secrets before it's
 stored, and each excerpt is cut from a row scrubbed whole again; when the node's secrets change (a salted fingerprint
 of their values, kept in the index), the rows stored before then are scrubbed again with them (50,000 a round). With SQLite's and
 FTS5's secure delete on, and the segments merged and the write-ahead log emptied after rows are rewritten or deleted,
-neither such a secret nor a forgotten transcript's text stays in the file. A text is at most 512 characters and 32
+neither such a secret nor a forgotten transcript's text stays in the file. Encoded data is left out of the index and
+of excerpts, as `…`: a run of 65 or more letters, digits and `+/=_-` with letters and digits both, at least ten
+different characters and under one separator (`/`, `_`, `-`) in ten, such as a pasted picture's base64, a hex dump or
+a token. IDs (a SHA-256 in hex is 64), paths and names made of words stay; rows stored before this was added are
+cleaned the same way once, as for a new secret. A text is at most 512 characters and 32
 words, checked by the control plane and again by the node, and one sharing six letters or digits in a row with a
 delivered secret (whatever separates them) finds nothing. An indexer reads what's new every 30 seconds (256 MB at most
 a round, a second apart while it's behind, five on battery or when the one-minute load is over 2), on a thread of
@@ -1010,7 +1016,7 @@ The scan: the node lists every transcript its harness plugins know (`_fleetlayer
 include each session's subagents) and reads them newest first, a megabyte at a time (never a line whole), for the text
 whatever its case: one hit a line, at most `perSession` in one transcript (3), `limit` in all (50, at most 500), 256 KB
 of excerpts, for 25 seconds, then answers with `partial`. Each excerpt is cut from a window around the hit after that
-window is redacted. A text sharing six characters in a row with a delivered secret (any case, or JSON-escaped) finds
+window is redacted and its encoded data left out; a hit found only inside encoded data isn't one. A text sharing six characters in a row with a delivered secret (any case, or JSON-escaped) finds
 nothing, answered exactly as a search that found nothing, so hits can't recover a secret a character at a time. A node
 runs one search at a time and 30 a minute.
 

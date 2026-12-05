@@ -629,10 +629,73 @@ fn excerpt_around(text: &str, words: &[String]) -> String {
     out
 }
 
-/// A term FTS5 reads as plain text: its words, quoted, or None when it has none.
+/// A term FTS5 reads as plain text: its words, quoted, or None when it has none. One that ends in an ID's start (a
+/// commit's first characters, a session ID's first part) matches as a prefix, so `4c18` finds `4c186805`.
 fn quoted(t: &str) -> Option<String> {
     let words: Vec<&str> = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    (!words.is_empty()).then(|| format!("\"{}\"", words.join(" ")))
+    let last = words.last()?;
+    let prefix = if looks_like_id(last) { "*" } else { "" };
+    Some(format!("\"{}\"{prefix}", words.join(" ")))
+}
+
+/// Whether a word reads as (the start of) an ID: at least four characters, letters and digits both, nothing else.
+fn looks_like_id(w: &str) -> bool {
+    w.chars().count() >= 4
+        && w.chars().all(|c| c.is_ascii_alphanumeric())
+        && w.chars().any(|c| c.is_ascii_digit())
+        && w.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// The longest run of encoding characters kept whole: an ID (a SHA-256 in hex is 64) stays searchable, a blob doesn't.
+const BLOB_MIN: usize = 65;
+
+/// Text with its encoded data left out (base64 pictures, hex dumps, keys and tokens), each run replaced by `…`: a run
+/// of at least [`BLOB_MIN`] letters, digits and `+/=_-` that holds letters and digits both, many different characters
+/// and hardly any separators. A path or a long identifier made of words (`fleetlayer-node/src/index.rs`,
+/// `a_long_snake_case_name`) stays, and so does padding (`xxxx…`). Left in,
+/// a blob's fragments match short searches and fill the excerpts with noise.
+pub fn without_blobs(text: &str) -> std::borrow::Cow<'_, str> {
+    fn encoding(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-')
+    }
+    fn blob(run: &str) -> bool {
+        let len = run.len();
+        if len < BLOB_MIN {
+            return false;
+        }
+        let digits = run.bytes().filter(u8::is_ascii_digit).count();
+        let letters = run.bytes().filter(u8::is_ascii_alphabetic).count();
+        let separators = run.bytes().filter(|b| matches!(b, b'/' | b'_' | b'-')).count();
+        let mut seen = [false; 128];
+        run.bytes().for_each(|b| seen[b as usize & 127] = true);
+        let distinct = seen.iter().filter(|s| **s).count();
+        digits > 0 && letters > 0 && separators * 10 <= len && distinct >= 10
+    }
+    let mut out: Option<String> = None;
+    let mut kept = 0;
+    let mut start: Option<usize> = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        match (encoding(c) && i < text.len(), start) {
+            (true, None) => start = Some(i),
+            (false, Some(from)) => {
+                if blob(&text[from..i]) {
+                    let o = out.get_or_insert_with(|| String::with_capacity(text.len()));
+                    o.push_str(&text[kept..from]);
+                    o.push('…');
+                    kept = i;
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    match out {
+        Some(mut o) => {
+            o.push_str(&text[kept..]);
+            std::borrow::Cow::Owned(o)
+        }
+        None => std::borrow::Cow::Borrowed(text),
+    }
 }
 
 /// A nudge to what was said recently: up to half as much again for today, fading over a couple of weeks.
@@ -666,12 +729,13 @@ pub async fn run(node: std::sync::Arc<crate::Node>) {
         // The scrubber and the fingerprint of its secrets from one snapshot: rows are marked scrubbed with exactly
         // the secrets they were scrubbed with.
         let scrubber = node.secrets.scrubber();
-        let generation = scrubber.fingerprint(&node.transcript_index.salt());
+        // `blobs1`: rows stored before encoded data was left out are cleaned of it once, as for a new secret.
+        let generation = format!("{}+blobs1", scrubber.fingerprint(&node.transcript_index.salt()));
         let home = node.home.to_string_lossy().into_owned();
         let index = node.transcript_index.clone();
         let (tx, done) = tokio::sync::oneshot::channel();
         let job = Box::new(move || {
-            let scrub = |t: &str| scrubber.scrub(t).0.into_owned();
+            let scrub = |t: &str| without_blobs(&scrubber.scrub(t).0).into_owned();
             let _ = tx.send(index.round(&files, &home, &scrub, &generation));
         });
         let result = match jobs.send(job) {
@@ -1064,5 +1128,58 @@ mod tests {
         assert_eq!(match_expression("\"unclosed phrase").as_deref(), Some("\"unclosed phrase\""));
         assert_eq!(match_expression("*** ::"), None);
         assert_eq!(match_expression("say \"\"\"hi\"").as_deref(), Some("\"say\" \"hi\""));
+        // The start of an ID matches as a prefix; words don't.
+        assert_eq!(match_expression("commit 4c18").as_deref(), Some("\"commit\" \"4c18\"*"));
+        assert_eq!(match_expression("3f2a-9b1c").as_deref(), Some("\"3f2a 9b1c\"*"));
+        assert_eq!(match_expression("v2 deploy").as_deref(), Some("\"v2\" \"deploy\""));
+    }
+
+    /// Rows stored before encoded data was left out lose it once the generation changes: a piece of a blob no longer
+    /// matches and no excerpt holds it, and an ID is found by its first characters.
+    #[test]
+    fn stored_blobs_are_cleaned_out_and_ids_match_by_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let blob = "0a1b2c3d4e5f6a7b8c9d".repeat(5);
+        let a = file(
+            dir.path(),
+            "abab.jsonl",
+            &[user(&format!("hexdump {blob} then commit 4c186805 shipped"), "2026-12-01T10:00:00Z")],
+        );
+        let none = |t: &str| t.to_string();
+        ix.round(std::slice::from_ref(&a), "", &none, "g1").unwrap();
+        assert_eq!(ix.search("0a1b2c3d4e5f", 10, 10, &none).unwrap().len(), 1, "before: the blob's start matches");
+        let clean = |t: &str| without_blobs(t).into_owned();
+        assert!(ix.round(std::slice::from_ref(&a), "", &clean, "g1+blobs1").unwrap());
+        assert!(ix.search("0a1b2c3d4e5f", 10, 10, &none).unwrap().is_empty());
+        let hits = ix.search("4c18", 10, 10, &none).unwrap();
+        assert_eq!(hits.len(), 1, "a commit by its first characters");
+        assert!(hits[0].excerpt.contains("hexdump … then commit 4c186805") && !hits[0].excerpt.contains("0a1b"));
+    }
+
+    /// Encoded data is left out, IDs and paths stay.
+    #[test]
+    fn blobs_are_left_out_and_ids_stay() {
+        let png = format!("data:image/png;base64,iVBORw0KGgo{}AAAAASUVORK5CYII=", "AbC1+dE2/fG3hI4".repeat(20));
+        assert_eq!(without_blobs(&format!("look: {png} done")), "look: data:image/png;base64,… done");
+        let hex = "0123456789abcdef".repeat(8);
+        assert_eq!(without_blobs(&format!("dump {hex}\nnext")), "dump …\nnext");
+        // A token in base64url (`-` and `_`), and MIME's lines of 76.
+        let token = "Zm9vYmFyYmF6_cXV4LXF1dXg-Y29yZ2U".repeat(3);
+        assert_eq!(without_blobs(&token), "…");
+        let mime = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0\nNTY3ODk=";
+        assert_eq!(without_blobs(mime), "…\nNTY3ODk=");
+        // Kept: a SHA-256, a UUID, a commit, a long path and a long name made of words, plain prose.
+        for kept in [
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "3f2a9b1c-5d6e-4f70-8a9b-0c1d2e3f4a5b",
+            "commit 4c186805 landed",
+            "crates/fleetlayer-node/src/index.rs and apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/core/PlaneRoot.kt",
+            "a_rather_long_snake_case_function_name_that_goes_on_for_quite_a_while_v2",
+            "Deploy the billing service to production and check the logs.",
+            format!("{}Sc-4242{}", "x".repeat(100), "y".repeat(100)).as_str(),
+        ] {
+            assert_eq!(without_blobs(kept), kept);
+        }
     }
 }

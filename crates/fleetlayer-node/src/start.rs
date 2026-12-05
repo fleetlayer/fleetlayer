@@ -1393,15 +1393,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("app")).unwrap();
         let mut node = crate::Node::for_test(d.path());
-        std::sync::Arc::get_mut(&mut node).expect("only this test holds it").presets = vec![crate::config::PresetConfig {
-            name: "Deep review".into(),
-            harness: "claude".into(),
-            model: Some("opus".into()),
-            effort: Some("high".into()),
-            args: vec!["--append-system-prompt".into(), "Review only".into()],
-        }];
-        let herdr = fleetlayer_protocol::ext::SessionManagerRole { open: true, harnesses: vec!["claude".into()], ..Default::default() };
-        node.registry.set_roles("herdr", fleetlayer_protocol::ext::Roles { session_manager: Some(herdr), ..Default::default() });
+        std::sync::Arc::get_mut(&mut node).expect("only this test holds it").presets =
+            vec![crate::config::PresetConfig {
+                name: "Deep review".into(),
+                harness: "claude".into(),
+                model: Some("opus".into()),
+                effort: Some("high".into()),
+                args: vec!["--append-system-prompt".into(), "Review only".into()],
+            }];
+        let herdr = fleetlayer_protocol::ext::SessionManagerRole {
+            open: true,
+            harnesses: vec!["claude".into()],
+            ..Default::default()
+        };
+        node.registry
+            .set_roles("herdr", fleetlayer_protocol::ext::Roles { session_manager: Some(herdr), ..Default::default() });
         let spec = |preset: &str| StartSpec {
             tab: Some("review".into()),
             cwd: Some(d.path().join("app").to_string_lossy().into_owned()),
@@ -1489,7 +1495,8 @@ mod tests {
         std::fs::write(d.path().join(".config/fleetlayer/interviewer-api-key"), "sk-ant-test").unwrap();
         {
             let n = Arc::get_mut(&mut node).unwrap();
-            let bypass = crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()], models: None };
+            let bypass =
+                crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()], models: None };
             n.harnesses.insert("claude".into(), bypass);
         }
         let e = super::plan(&node, &spec(None)).await.err().unwrap();

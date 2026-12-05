@@ -92,7 +92,12 @@ pub async fn announce_to(node: &Node, peer: &Peer) {
             presets: node
                 .presets
                 .iter()
-                .map(|p| l::PresetInfo { name: p.name.clone(), harness: p.harness.clone(), model: p.model.clone(), effort: p.effort.clone() })
+                .map(|p| l::PresetInfo {
+                    name: p.name.clone(),
+                    harness: p.harness.clone(),
+                    model: p.model.clone(),
+                    effort: p.effort.clone(),
+                })
                 .collect(),
             host_user: host_user(),
             role: node.role.map(|_| "interviewer".to_string()),

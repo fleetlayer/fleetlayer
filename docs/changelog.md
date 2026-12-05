@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Transcript search skips encoded data.** A pasted picture's base64, a hex dump or a token in a transcript no longer
+  answers short searches with junk or fills excerpts with it: such runs are left out of the index and of every
+  excerpt (shown as `…`), and the index cleans them out of rows it stored before, once. IDs, paths and words stay,
+  and a word of letters and digits, four characters or more, finds what it starts: `4c18` finds commit `4c186805`.
 - **Tokens a page shows stay out of agents' transcripts.** A shared browser's node redacts text shaped like a
   credential (Slack, GitHub, AWS, Anthropic, OpenAI, Stripe, Google and a dozen more tokens and keys, JWTs, private
   keys, cookie and authorization headers, fields labelled as secrets, long random strings outside links' paths) from
