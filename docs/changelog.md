@@ -191,6 +191,13 @@ Most releases need only the installer or a node's own update. These need more, o
   elsewhere while it was being edited here stays. More than 50 deletes at once, from either side, wait for a person
   to approve or undo them. Version-control folders, build output and editors' scratch files never sync. A folder
   that already has files when it's first linked adopts the copies both sides share instead of doubling them.
+- **Each synced version says who wrote it:** the node, and the agent session when one did, in a record the node
+  signs and the sync engine keeps beside that version, encrypted with the file's key. The record names the content's
+  hash, so it can't be moved to another version, and any later version without one clears it; a rename keeps it, a
+  conflict copy keeps its writer's, and a merge of two edits names nobody. The session comes from the harness's hooks,
+  which report each write an agent makes to a journal the folder layer reads; the signature vouches for the node, and
+  the session is what that node's hooks reported. Nothing uses it yet: the node plugin that signs with the node's key
+  and fills the journal comes next.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

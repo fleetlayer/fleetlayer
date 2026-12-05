@@ -209,7 +209,8 @@ impl<F: FileLike> FileDiff<F> {
                     changes.push(Deleted)
                 }
 
-                if old.document_hmac() != new.document_hmac() {
+                // Fleetlayer: a stamp belongs to its version, so it changes as part of the hmac
+                if old.document_hmac() != new.document_hmac() || old.stamp() != new.stamp() {
                     changes.push(Hmac);
                 }
 

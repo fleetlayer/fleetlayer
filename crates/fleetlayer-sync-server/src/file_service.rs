@@ -312,6 +312,10 @@ where
         if diff.diff() != vec![Diff::Hmac] || self.config.features.refuses(&diff.new) {
             return Err(ClientError(DiffMalformed));
         }
+        // Fleetlayer: a stamp changes only with the content it describes
+        if diff.old.as_ref().map(|old| old.document_hmac()) == Some(diff.new.document_hmac()) {
+            return Err(ClientError(DiffMalformed));
+        }
 
         match diff.new.timestamped_value.value.doc_size() {
             Some(size) => {

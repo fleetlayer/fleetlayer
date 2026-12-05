@@ -410,3 +410,94 @@ mod the_server_refuses_content_it_cant_account_for {
         );
     }
 }
+
+/// Fleetlayer: a version carries who wrote it (a stamp the core keeps encrypted and never reads), to every device, and
+/// only that version does.
+#[tokio::test]
+async fn a_stamp_travels_with_its_version_and_only_that_version() {
+    let c1 = test_core_with_account().await;
+    let ids = c1
+        .write_files_stamped(&files(&[("/a/notes.md", "one\n")]), &[Some(b"first".to_vec())])
+        .await
+        .unwrap();
+    let id = ids[0];
+    let (hmac, stamp) = c1.read_stamp(id).await.unwrap();
+    assert_eq!(stamp.as_deref(), Some(&b"first"[..]));
+    c1.sync().await.unwrap();
+
+    // a new device sees it, for the same version
+    let c2 = another_client(&c1).await;
+    c2.sync().await.unwrap();
+    assert_eq!(c2.read_stamp(id).await.unwrap(), (hmac, Some(b"first".to_vec())));
+
+    // an edit and a rename together: the edit's stamp goes up with its content
+    c1.write_document_stamped(id, b"two\n", Some(b"second"))
+        .await
+        .unwrap();
+    c1.rename_file(&id, "renamed.md").await.unwrap();
+    c1.sync().await.unwrap();
+    c2.sync().await.unwrap();
+    assert_eq!(c2.read_stamp(id).await.unwrap().1.as_deref(), Some(&b"second"[..]));
+    // a rename alone keeps it
+    c2.rename_file(&id, "again.md").await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    assert_eq!(c1.read_stamp(id).await.unwrap().1.as_deref(), Some(&b"second"[..]));
+
+    // a write that says nothing clears it: the record was for the version before
+    c2.write_document(id, b"three\n").await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    assert_eq!(c1.read_stamp(id).await.unwrap().1, None);
+
+    // a merge of two edits is a version nobody wrote alone
+    c1.write_document_stamped(id, b"three\nfrom one\n", Some(b"one"))
+        .await
+        .unwrap();
+    c2.write_document_stamped(id, b"from two\nthree\n", Some(b"two"))
+        .await
+        .unwrap();
+    c1.sync().await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    assert_eq!(c1.read_document(id, false).await.unwrap(), b"from two\nthree\nfrom one\n");
+    assert_eq!(c1.read_stamp(id).await.unwrap().1, None);
+    assert_eq!(c2.read_stamp(id).await.unwrap().1, None);
+}
+
+#[tokio::test]
+async fn a_stamp_too_long_is_refused() {
+    let c1 = test_core_with_account().await;
+    let id = c1.create_at_path("/notes.md").await.unwrap().id;
+    let result = c1
+        .write_document_stamped(id, b"x", Some(&vec![7; 5000]))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(c1.read_document(id, false).await.unwrap(), b"");
+}
+
+/// Fleetlayer: two devices writing the same content are writing the same version: the first stamp to reach the server
+/// stays, and the second device has nothing left to send.
+#[tokio::test]
+async fn the_same_content_from_two_devices_settles_on_one_stamp() {
+    let c1 = test_core_with_account().await;
+    let id = c1.create_at_path("/notes.md").await.unwrap().id;
+    c1.sync().await.unwrap();
+    let c2 = another_client(&c1).await;
+    c2.sync().await.unwrap();
+
+    c1.write_document_stamped(id, b"same\n", Some(b"one"))
+        .await
+        .unwrap();
+    c2.write_document_stamped(id, b"same\n", Some(b"two"))
+        .await
+        .unwrap();
+    c1.sync().await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+
+    assert!(c2.local_changes().await.is_empty());
+    assert!(c1.local_changes().await.is_empty());
+    assert_eq!(c2.read_stamp(id).await.unwrap().1.as_deref(), Some(&b"one"[..]));
+    assert_eq!(c1.read_stamp(id).await.unwrap().1.as_deref(), Some(&b"one"[..]));
+}

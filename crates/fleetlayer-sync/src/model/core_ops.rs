@@ -6,7 +6,7 @@ use crate::model::file::{File, Share, ShareMode};
 use crate::model::file_metadata::{DocumentHmac, FileType, Owner};
 use crate::model::filename::NameComponents;
 use crate::model::lazy::LazyTree;
-use crate::model::meta::{AttachmentAccessInfo, Meta};
+use crate::model::meta::{AttachmentAccessInfo, EncryptedStamp, Meta};
 use crate::model::secret_filename::{HmacSha256, SecretFileName};
 use crate::model::staged::{StagedTree, StagedTreeLike};
 use crate::model::tree_like::{TreeLike, TreeLikeMut};
@@ -400,9 +400,10 @@ where
         Ok((file, document))
     }
 
+    /// Fleetlayer: `stamp`, encrypted with the document's key, says who wrote this version; None leaves it unsaid.
     pub fn overwrite_document_hmac_op(
         &mut self, id: &Uuid, new_hmac: Option<DocumentHmac>, new_size: Option<usize>,
-        keychain: &Keychain,
+        stamp: Option<EncryptedStamp>, keychain: &Keychain,
     ) -> LbResult<SignedMeta> {
         let id = match self.find(id)?.file_type() {
             FileType::Document | FileType::Folder => *id,
@@ -411,6 +412,7 @@ where
         let mut file = self.find(&id)?.timestamped_value.value.clone();
         validate::is_document(&file)?;
         file.set_hmac_and_size(new_hmac, new_size);
+        file.set_stamp(stamp);
         file.sign(keychain)
     }
 }
@@ -663,9 +665,9 @@ where
 
     pub fn overwrite_document_hmac_unvalidated(
         &mut self, id: &Uuid, new_hmac: Option<DocumentHmac>, new_size: Option<usize>,
-        keychain: &Keychain,
+        stamp: Option<EncryptedStamp>, keychain: &Keychain,
     ) -> LbResult<()> {
-        let op = self.overwrite_document_hmac_op(id, new_hmac, new_size, keychain)?;
+        let op = self.overwrite_document_hmac_op(id, new_hmac, new_size, stamp, keychain)?;
         self.stage_and_promote(Some(op))?;
         Ok(())
     }
@@ -680,9 +682,9 @@ where
 
     pub fn overwrite_document_hmac(
         &mut self, id: &Uuid, new_hmac: Option<DocumentHmac>, new_size: Option<usize>,
-        keychain: &Keychain,
+        stamp: Option<EncryptedStamp>, keychain: &Keychain,
     ) -> LbResult<()> {
-        let op = self.overwrite_document_hmac_op(id, new_hmac, new_size, keychain)?;
+        let op = self.overwrite_document_hmac_op(id, new_hmac, new_size, stamp, keychain)?;
         self.stage_validate_and_promote(Some(op), Owner(keychain.get_pk()?))?;
         Ok(())
     }

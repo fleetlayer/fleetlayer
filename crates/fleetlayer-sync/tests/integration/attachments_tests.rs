@@ -138,6 +138,7 @@ fn rewritten_as_v2(file: &SignedMeta, account: &Account) -> SignedMeta {
         doc_hmac,
         user_access_keys,
         folder_access_key,
+        stamp,
     } = file.timestamped_value.value.clone()
     else {
         panic!("already V2")
@@ -154,6 +155,7 @@ fn rewritten_as_v2(file: &SignedMeta, account: &Account) -> SignedMeta {
         user_access_keys,
         folder_access_key,
         attachment_of: None,
+        stamp,
     }
     .sign_with(account)
     .unwrap()

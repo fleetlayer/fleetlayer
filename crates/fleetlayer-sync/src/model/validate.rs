@@ -4,6 +4,7 @@ use crate::model::file_like::FileLike;
 use crate::model::file_metadata::{Diff, FileDiff, FileType, Owner};
 use crate::model::filename::MAX_ENCRYPTED_FILENAME_LENGTH;
 use crate::model::lazy::LazyTree;
+use crate::model::meta::{MAX_ENCRYPTED_STAMP_LENGTH, STAMP_NONCE_LENGTH};
 use crate::model::staged::StagedTreeLike;
 use crate::model::tree_like::TreeLike;
 use std::collections::{HashMap, HashSet};
@@ -110,6 +111,16 @@ where
         for file in self.all_files()? {
             if file.secret_name().encrypted_value.value.len() > MAX_ENCRYPTED_FILENAME_LENGTH {
                 Err(LbErrKind::Validation(ValidationFailure::FileNameTooLong(*file.id())))?;
+            }
+            // Fleetlayer: a stamp names who wrote a document's version, so only a written document has one
+            if let Some(stamp) = file.stamp() {
+                if stamp.value.len() > MAX_ENCRYPTED_STAMP_LENGTH
+                    || stamp.nonce.len() != STAMP_NONCE_LENGTH
+                    || !file.is_document()
+                    || file.document_hmac().is_none()
+                {
+                    Err(LbErrKind::Validation(ValidationFailure::InvalidStamp(*file.id())))?;
+                }
             }
         }
         Ok(())

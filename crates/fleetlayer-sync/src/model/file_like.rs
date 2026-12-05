@@ -8,7 +8,7 @@ use crate::model::secret_filename::SecretFileName;
 use crate::model::server_file::ServerFile;
 use crate::model::signed_file::SignedFile;
 
-use super::meta::{AttachmentAccessInfo, Meta};
+use super::meta::{AttachmentAccessInfo, EncryptedStamp, Meta};
 use super::server_meta::ServerMeta;
 use super::signed_meta::SignedMeta;
 
@@ -24,6 +24,10 @@ pub trait FileLike: PartialEq + Debug + Clone {
     fn folder_access_key(&self) -> &EncryptedKey;
     fn doc_size(&self) -> Option<usize>;
     fn attachment_of(&self) -> Option<&AttachmentAccessInfo>;
+    /// Fleetlayer: who wrote this version, encrypted; None for a file format that has no stamps.
+    fn stamp(&self) -> Option<&EncryptedStamp> {
+        None
+    }
 
     fn display(&self) -> String {
         match self.file_type() {
@@ -135,6 +139,12 @@ impl FileLike for Meta {
         match self {
             Meta::V1 { .. } => None,
             Meta::V2 { attachment_of, .. } => attachment_of.as_ref(),
+        }
+    }
+
+    fn stamp(&self) -> Option<&EncryptedStamp> {
+        match self {
+            Meta::V1 { stamp, .. } | Meta::V2 { stamp, .. } => stamp.as_ref(),
         }
     }
 }
@@ -260,6 +270,10 @@ impl FileLike for SignedMeta {
     fn attachment_of(&self) -> Option<&AttachmentAccessInfo> {
         self.timestamped_value.value.attachment_of()
     }
+
+    fn stamp(&self) -> Option<&EncryptedStamp> {
+        self.timestamped_value.value.stamp()
+    }
 }
 
 impl FileLike for ServerMeta {
@@ -305,5 +319,9 @@ impl FileLike for ServerMeta {
 
     fn attachment_of(&self) -> Option<&AttachmentAccessInfo> {
         self.file.timestamped_value.value.attachment_of()
+    }
+
+    fn stamp(&self) -> Option<&EncryptedStamp> {
+        self.file.timestamped_value.value.stamp()
     }
 }

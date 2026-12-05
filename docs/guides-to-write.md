@@ -2984,3 +2984,27 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   beside the target, renamed into place, and the folder watcher ignores those temporary files.
 - **Where it lives now:** `crates/fleetlayer-sync-folder` (`src/lib.rs`, tests in `tests/mirror.rs`). To write
   into: a sync guide once the node plugin ships (sc-9523).
+
+## Recording which agent wrote each version of a synced file
+
+- **What it is:** saying "written by the ci session on the server, 10:31" beside every version of a synced file, so a
+  person can open a chat with the agent that wrote it. The obvious design (a field in the file's metadata naming the
+  writer) has five traps. A field left in place when the content changes credits the next writer's version to the
+  last one. One copied from another version, or put there by a server, credits content nobody signed. Two devices
+  writing identical content each set their own field, and the version never settles: the loser pushes a change with
+  no new content on every sync. A journal of agents' writes that the reader compacts by rewriting the file loses lines
+  that hooks append meanwhile, and one line that isn't text stops a line reader for good. And matching a write by
+  path and content alone credits an agent when the file is later put back to what it once wrote.
+- **How it was solved:** the record is one version's: any change of the content clears it, and only a write that
+  brings its own record sets one (merges name nobody). The node signs it, and it names the SHA-256 of the content, so
+  a reader checks both and nothing can move it to another version. It's encrypted with the file's key inside metadata
+  the account key signs, so the server can't change it, and the server refuses a record that changes without the
+  content. The same content from two devices is one version: the first record to reach the server stays. Hooks append
+  one JSON line per write to a file per day; the reader reads today's and yesterday's, skips lines it can't parse,
+  and deletes only files nothing writes to any more. A report counts only if it came after the file's modification
+  time. Names in a record refuse control characters and the Unicode that reorders or hides text, so a dashboard can't
+  be shown a look-alike. What it vouches for: the node, by its key; the session is what that node's hooks reported, so
+  any process of the agents' Unix user could name another session of the same node.
+- **Where it lives now:** `crates/fleetlayer-sync-folder/src/writer.rs` (the record, its check and the journal),
+  `crates/fleetlayer-sync` (the stamp beside each version: `write_document_stamped`, `read_stamp`). To write into: the
+  sync guide, with the node plugin (sc-9523).

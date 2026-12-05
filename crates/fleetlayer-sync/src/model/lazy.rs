@@ -537,6 +537,9 @@ pub enum ValidationFailure {
     /// This filename is too long
     FileNameTooLong(Uuid),
 
+    /// Fleetlayer: a stamp too long, or on a file that isn't a written document
+    InvalidStamp(Uuid),
+
     /// A link or document was treated as a folder
     NonFolderWithChildren(Uuid),
 

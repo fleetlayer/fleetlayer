@@ -902,6 +902,29 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                                                     &local_document,
                                                     &self.keychain,
                                                 )?;
+                                            // Fleetlayer: the copy is still this device's version, so it
+                                            // keeps the record of who wrote it, under the copy's own key
+                                            if let Some(stamp) = local_file.stamp() {
+                                                let key = local.decrypt_key(&id, &self.keychain)?;
+                                                let stamp =
+                                                    crate::service::documents::decrypt_stamp(
+                                                        &key, stamp,
+                                                    )?;
+                                                let stamp =
+                                                    symkey::encrypt(&duplicate_key, &stamp)?;
+                                                let copy = merge.find(&duplicate_id)?;
+                                                let (hmac, size) = (
+                                                    copy.document_hmac().copied(),
+                                                    copy.doc_size(),
+                                                );
+                                                merge.overwrite_document_hmac_unvalidated(
+                                                    &duplicate_id,
+                                                    hmac,
+                                                    size,
+                                                    Some(stamp),
+                                                    &self.keychain,
+                                                )?;
+                                            }
                                             if let Some(&duplicate_hmac) =
                                                 merge.find(&duplicate_id)?.document_hmac()
                                             {
@@ -918,12 +941,17 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                                 }
                             } else {
                                 let local_file = local.find(&id)?;
-                                merge.overwrite_document_hmac_unvalidated(
-                                    &id,
-                                    local_file.document_hmac().copied(),
-                                    local_file.doc_size(),
-                                    &self.keychain,
-                                )?;
+                                // Fleetlayer: the same content on both sides is the same version: the
+                                // server's, stamp and all, so nothing is left to push
+                                if merge.find(&id)?.document_hmac() != local_file.document_hmac() {
+                                    merge.overwrite_document_hmac_unvalidated(
+                                        &id,
+                                        local_file.document_hmac().copied(),
+                                        local_file.doc_size(),
+                                        local_file.stamp().cloned(),
+                                        &self.keychain,
+                                    )?;
+                                }
                             }
                         }
                     }
@@ -1151,6 +1179,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                             | ValidationFailure::NonFolderWithChildren(_)
                             | ValidationFailure::FileWithDifferentOwnerParent(_)
                             | ValidationFailure::FileNameTooLong(_)
+                            | ValidationFailure::InvalidStamp(_)
                             | ValidationFailure::DeletedFileUpdated(_)
                             | ValidationFailure::NonDecryptableFileName(_)
                             | ValidationFailure::SelfShare(_)
@@ -1308,6 +1337,8 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                     maybe_base_file.and_then(|f| f.document_hmac().copied()),
                     maybe_base_file.and_then(|f| *f.timestamped_value.value.doc_size()),
                 );
+                // the stamp stays with its version
+                local_change.set_stamp(maybe_base_file.and_then(|f| f.stamp().cloned()));
             }
             let local_change = local_change.sign(&self.keychain)?;
 
@@ -1366,6 +1397,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                 local.find(&id)?.document_hmac().copied(),
                 *local.find(&id)?.timestamped_value.value.doc_size(),
             );
+            local_change.set_stamp(local.find(&id)?.stamp().cloned());
 
             if base_file.document_hmac() == local_change.document_hmac()
                 || local_change.document_hmac().is_none()

@@ -9,6 +9,7 @@ use crate::service::keychain::Keychain;
 use super::access_info::{EncryptedKey, UserAccessInfo, UserAccessMode};
 use super::account::Account;
 use super::clock::get_time;
+use super::crypto::AESEncrypted;
 use super::crypto::AESKey;
 use super::entropy::Entropy;
 use super::file_like::FileLike;
@@ -16,6 +17,14 @@ use super::file_metadata::{DocumentHmac, FileType, Owner};
 use super::secret_filename::SecretFileName;
 use super::signed_meta::SignedMeta;
 use super::{pubkey, symkey};
+
+/// Fleetlayer: a version's stamp, encrypted with the file's key. The core never reads inside it.
+pub type EncryptedStamp = AESEncrypted<Vec<u8>>;
+
+/// The most a stamp may hold, encrypted.
+pub const MAX_ENCRYPTED_STAMP_LENGTH: usize = 4096;
+/// A stamp's nonce: AES-GCM's 96 bits.
+pub const STAMP_NONCE_LENGTH: usize = 12;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub enum Meta {
@@ -30,6 +39,9 @@ pub enum Meta {
         doc_hmac: Option<DocumentHmac>,
         user_access_keys: Vec<UserAccessInfo>,
         folder_access_key: EncryptedKey,
+        /// Fleetlayer: who wrote this version of the document, as the writer's own signed record, encrypted with the
+        /// file's key. It belongs to one version: any change of the document's hmac clears it.
+        stamp: Option<EncryptedStamp>,
     },
     /// Adds optional attachment info that marks this file as an attachment of another. A single
     /// attachment folder per note is created when the first image is added or the note is
@@ -49,6 +61,9 @@ pub enum Meta {
         user_access_keys: Vec<UserAccessInfo>,
         folder_access_key: EncryptedKey,
         attachment_of: Option<AttachmentAccessInfo>,
+        /// Fleetlayer: who wrote this version of the document, as the writer's own signed record, encrypted with the
+        /// file's key. It belongs to one version: any change of the document's hmac clears it.
+        stamp: Option<EncryptedStamp>,
     },
 }
 
@@ -85,6 +100,7 @@ impl Meta {
                 UserAccessMode::Write,
             )?],
             folder_access_key: symkey::encrypt(&key, &key)?,
+            stamp: None,
         })
     }
 
@@ -108,6 +124,7 @@ impl Meta {
                 doc_size: None,
                 user_access_keys: Default::default(),
                 folder_access_key,
+                stamp: None,
             },
             Some(_) => Meta::V2 {
                 id,
@@ -121,6 +138,7 @@ impl Meta {
                 user_access_keys: Default::default(),
                 folder_access_key,
                 attachment_of,
+                stamp: None,
             },
         })
     }
@@ -167,12 +185,22 @@ impl Meta {
         }
     }
 
+    /// Sets the document's version. Fleetlayer: a stamp belongs to one version, so this clears it; set_stamp after it
+    /// gives the new version its own.
     pub fn set_hmac_and_size(&mut self, new_hmac: Option<DocumentHmac>, new_size: Option<usize>) {
         match self {
-            Meta::V1 { doc_hmac, doc_size, .. } | Meta::V2 { doc_hmac, doc_size, .. } => {
+            Meta::V1 { doc_hmac, doc_size, stamp, .. }
+            | Meta::V2 { doc_hmac, doc_size, stamp, .. } => {
                 *doc_hmac = new_hmac;
                 *doc_size = new_size;
+                *stamp = None;
             }
+        }
+    }
+
+    pub fn set_stamp(&mut self, new_stamp: Option<EncryptedStamp>) {
+        match self {
+            Meta::V1 { stamp, .. } | Meta::V2 { stamp, .. } => *stamp = new_stamp,
         }
     }
 
@@ -219,5 +247,6 @@ impl PartialEq for Meta {
             && self.user_access_keys() == other.user_access_keys()
             && self.doc_size() == other.doc_size()
             && self.attachment_of() == other.attachment_of()
+            && self.stamp() == other.stamp()
     }
 }

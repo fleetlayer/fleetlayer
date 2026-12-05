@@ -153,7 +153,8 @@ where
     /// lot, in place of one per file and one per write, is what makes a burst of a thousand new
     /// files cheap. A path given twice writes its last content.
     pub fn write_at_paths(
-        &mut self, files: &[(String, Vec<u8>)], root: &Uuid, keychain: &Keychain, entropy: &Entropy,
+        &mut self, files: &[(String, Vec<u8>)], stamps: &[Option<Vec<u8>>], root: &Uuid,
+        keychain: &Keychain, entropy: &Entropy,
     ) -> LbResult<PathBatch> {
         let owner = Owner(keychain.get_pk()?);
         let mut staged = HashMap::new();
@@ -164,7 +165,7 @@ where
             let mut listed: HashMap<Uuid, HashMap<String, Uuid>> = HashMap::new();
             let mut position: HashMap<Uuid, usize> = HashMap::new();
 
-            for (path, content) in files {
+            for (index, (path, content)) in files.iter().enumerate() {
                 validate::path(path)?;
                 if path.ends_with('/') {
                     return Err(LbErrKind::FileNotDocument.into());
@@ -230,8 +231,17 @@ where
                 let key = tree.decrypt_key(&current, keychain)?;
                 let (hmac, encrypted) = compress_encrypt_document(&key, content)?;
                 let size = encrypted.value.len();
-                let op =
-                    tree.overwrite_document_hmac_op(&current, Some(hmac), Some(size), keychain)?;
+                let stamp = crate::service::documents::encrypt_stamp(
+                    &key,
+                    stamps.get(index).and_then(|stamp| stamp.as_deref()),
+                )?;
+                let op = tree.overwrite_document_hmac_op(
+                    &current,
+                    Some(hmac),
+                    Some(size),
+                    stamp,
+                    keychain,
+                )?;
                 tree.tree.insert(op)?;
                 let document = WrittenDocument { id: current, hmac, encrypted };
                 match position.get(&current) {

@@ -2,11 +2,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use fleetlayer_sync::io::docs::AsyncDocs;
+use fleetlayer_sync_folder::writer::{Journal, JournalLine, Signer, Stamper, Written, hex};
 use fleetlayer_sync_folder::{Mirror, Options};
 use fleetlayer_sync_testutil::fleetlayer_sync_server::in_process::InMemoryServer;
 use fleetlayer_sync_testutil::*;
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 type TestMirror = Mirror<InMemoryServer, AsyncDocs>;
@@ -356,4 +359,98 @@ async fn a_folder_that_already_has_files_adopts_the_same_and_keeps_the_rest() {
     assert_eq!(files["differs (conflict b).md"], "from b\n");
     assert_eq!(files["only-b.md"], "b\n");
     assert_eq!(b.mirror.stats.pulled_writes + b.mirror.stats.pulled_creates, 1, "only differs.md written");
+}
+
+// who wrote it
+
+/// A stand-in for a node's key: the message's hash under the node's name.
+struct FakeSigner(String);
+
+impl Signer for FakeSigner {
+    fn node(&self) -> &str {
+        &self.0
+    }
+    fn sign(&self, message: &[u8]) -> Vec<u8> {
+        Sha256::digest([self.0.as_bytes(), message].concat()).to_vec()
+    }
+}
+
+fn verify(node: &str, message: &[u8], signature: &[u8]) -> bool {
+    Sha256::digest([node.as_bytes(), message].concat()).as_slice() == signature
+}
+
+/// Options that stamp versions as `node`, with a journal for its agents' hooks.
+fn stamped(device: &str, node: &str, journal: &Path) -> Options {
+    let stamper = Stamper { signer: Box::new(FakeSigner(node.into())), journal: Some(Journal::new(journal.into())) };
+    Options { stamper: Some(Arc::new(stamper)), ..options(device) }
+}
+
+/// Who wrote `path`'s current version, as `device` reads and checks it.
+async fn written(device: &Device, path: &str) -> Option<Written> {
+    let lb = device.mirror.lb();
+    let id = lb.get_by_path(path).await.unwrap().id;
+    let (_, stamp) = lb.read_stamp(id).await.unwrap();
+    let content = lb.read_document(id, false).await.unwrap();
+    stamp.map(|stamp| Written::check(&stamp, &content, verify).unwrap())
+}
+
+fn hook_reports(journal: &Path, path: &str, content: &str, session: &str) {
+    let line = JournalLine {
+        path: path.into(),
+        sha256: hex(&Sha256::digest(content.as_bytes())),
+        session: session.into(),
+        at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64,
+    };
+    Journal::new(journal.into()).record(&line).unwrap();
+}
+
+#[tokio::test]
+async fn each_version_says_who_wrote_it() {
+    let hooks = tempfile::tempdir().unwrap();
+    let (journal_a, journal_b) = (hooks.path().join("a"), hooks.path().join("b"));
+    let (mut a, mut b) = pair_with(stamped("a", "ci@server", &journal_a), stamped("b", "laptop", &journal_b)).await;
+
+    // an agent writes a new file; its hook reports it
+    a.write("notes/plan.md", "the plan\n");
+    hook_reports(&journal_a, "notes/plan.md", "the plan\n", "session-1");
+    settle(&mut a, &mut b).await;
+    let first = written(&b, "/notes/plan.md").await.unwrap();
+    assert_eq!((first.node.as_str(), first.session.as_deref()), ("ci@server", Some("session-1")));
+
+    // a person edits it on the laptop: no hook saw that, so it names only the node
+    b.write("notes/plan.md", "the plan\nand more\n");
+    settle(&mut a, &mut b).await;
+    let second = written(&a, "/notes/plan.md").await.unwrap();
+    assert_eq!((second.node.as_str(), second.session), ("laptop", None));
+
+    // the agent writes again, but something changes the file before it's sent: the hook's report doesn't match
+    hook_reports(&journal_a, "notes/plan.md", "the agent's version\n", "session-1");
+    a.write("notes/plan.md", "someone else's version\n");
+    settle(&mut a, &mut b).await;
+    assert_eq!(written(&b, "/notes/plan.md").await.unwrap().session, None);
+}
+
+#[tokio::test]
+async fn a_conflict_copy_keeps_who_wrote_it() {
+    let hooks = tempfile::tempdir().unwrap();
+    let (journal_a, journal_b) = (hooks.path().join("a"), hooks.path().join("b"));
+    let (mut a, mut b) = pair_with(stamped("a", "ci@server", &journal_a), stamped("b", "laptop", &journal_b)).await;
+    a.write("image.bin", "first");
+    settle(&mut a, &mut b).await;
+
+    a.write("image.bin", "from a");
+    hook_reports(&journal_a, "image.bin", "from a", "session-1");
+    b.write("image.bin", "from b");
+    settle(&mut a, &mut b).await;
+
+    // each version, under whichever name, still names its own writer
+    for path in a.files().keys().filter(|path| path.starts_with("image")) {
+        let who = written(&a, &format!("/{path}")).await.unwrap();
+        let content = a.read(path);
+        match content.as_str() {
+            "from a" => assert_eq!((who.node.as_str(), who.session.as_deref()), ("ci@server", Some("session-1"))),
+            "from b" => assert_eq!((who.node.as_str(), who.session), ("laptop", None)),
+            other => panic!("{path}: {other}"),
+        }
+    }
 }

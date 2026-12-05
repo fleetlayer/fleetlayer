@@ -14,16 +14,19 @@
 //!
 //! Deletes of more files than [Options::guard] in one cycle, made here or elsewhere, wait for a person: the batch is
 //! [Mirror::paused] until [Mirror::approve_deletes] applies it or [Mirror::restore_deletes] puts the files back.
-//! Two versions of a file that can't merge are both kept: the one that reached the core first keeps the name, the
-//! other is saved beside it as `name (conflict <device>).ext`.
+//! Two versions of a file that can't merge are both kept: one keeps the name and the other is saved beside it as
+//! `name (conflict <device>).ext`, named after the device that found the conflict. With [Options::stamper], each
+//! version this device sends carries a signed record of who wrote it ([writer]).
 
 pub mod scan;
 pub mod state;
+pub mod writer;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fleetlayer_sync::Lb;
@@ -40,18 +43,31 @@ pub use state::{Entry, Hash, Paused, State};
 use scan::{absolute, is_under, join, mtime_of, name_of, parent_of};
 
 /// How a [Mirror] behaves.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     pub ignore: Ignore,
     /// Deletes of more than this many files in one cycle, made here or elsewhere, wait for a person.
     pub guard: usize,
     /// Names this device in conflict copies.
     pub device: String,
+    /// Signs who wrote each version this device sends ([writer]). Without one, versions say nothing about it.
+    pub stamper: Option<Arc<writer::Stamper>>,
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("ignore", &self.ignore)
+            .field("guard", &self.guard)
+            .field("device", &self.device)
+            .field("stamper", &self.stamper.as_ref().map(|stamper| stamper.signer.node().to_string()))
+            .finish()
+    }
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { ignore: Ignore::default(), guard: 50, device: "this device".into() }
+        Options { ignore: Ignore::default(), guard: 50, device: "this device".into(), stamper: None }
     }
 }
 
@@ -409,6 +425,12 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             .unwrap_or(false)
     }
 
+    /// The signed record of who wrote `content`, read from `path` as `info` describes it.
+    fn stamp(&self, path: &str, content: &[u8], info: &DiskInfo) -> Option<Vec<u8>> {
+        let modified = (info.mtime / 1_000_000) as u64;
+        self.options.stamper.as_ref().and_then(|stamper| stamper.stamp(path, content, modified))
+    }
+
     /// A free name beside `path` for a version that couldn't be merged.
     fn conflict_path(&self, path: &str, taken: &HashMap<String, Uuid>) -> String {
         let name = name_of(path);
@@ -621,13 +643,15 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             }
         }
 
-        let written = match self.lb.write_files(&files).await {
+        let stamps: Vec<Option<Vec<u8>>> =
+            files.iter().zip(&infos).map(|((path, content), info)| self.stamp(path, content, info)).collect();
+        let written = match self.lb.write_files_stamped(&files, &stamps).await {
             Ok(ids) => ids.into_iter().map(Some).collect::<Vec<_>>(),
             // one path refused refuses the batch: find which, one at a time
             Err(_) => {
                 let mut ids = vec![];
-                for file in &files {
-                    match self.lb.write_files(std::slice::from_ref(file)).await {
+                for (file, stamp) in files.iter().zip(&stamps) {
+                    match self.lb.write_files_stamped(std::slice::from_ref(file), std::slice::from_ref(stamp)).await {
                         Ok(written) => ids.push(written.first().copied()),
                         Err(err) => {
                             self.error("create", &file.0, &err);
@@ -714,7 +738,10 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             None => Some(vec![]),
         };
         let result = match &base {
-            Some(base) => self.lb.write_from_base(id, base, ours.clone(), None).await,
+            Some(base) => {
+                let stamp = self.stamp(&entry.path, &ours, &info);
+                self.lb.write_from_base_stamped(id, base, ours.clone(), None, stamp.as_deref()).await
+            }
             None => Err(LbErrKind::ReReadRequired.into()),
         };
         match result {
@@ -750,13 +777,19 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
     }
 
     async fn keep_both(&mut self, id: Uuid, entry: &Entry, ours: &[u8], hash: Hash, info: DiskInfo) {
-        let theirs = match self.lb.read_document_with_hmac(id, false).await {
-            Ok((_, theirs)) => theirs,
+        let (their_hmac, theirs) = match self.lb.read_document_with_hmac(id, false).await {
+            Ok(read) => read,
             Err(err) => return self.error("read", &entry.path, &err),
+        };
+        // the copy is still their version: it keeps their record of who wrote it, if a sync hasn't replaced that
+        // version since it was read
+        let their_stamp = match self.lb.read_stamp(id).await {
+            Ok((hmac, stamp)) if hmac == their_hmac => stamp,
+            _ => None,
         };
         let taken = HashMap::new();
         let copy = self.conflict_path(&entry.path, &taken);
-        match self.lb.write_files(&[(copy.clone(), theirs.clone())]).await {
+        match self.lb.write_files_stamped(&[(copy.clone(), theirs.clone())], &[their_stamp]).await {
             Ok(ids) => {
                 if let Some(copy_id) = ids.first() {
                     let hmac = self.lb.get_file_by_id(*copy_id).await.ok().and_then(|file| file.document_hmac);
@@ -768,7 +801,8 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             }
             Err(err) => return self.error("conflict copy", &copy, &err),
         }
-        if let Err(err) = self.lb.write_document(id, ours).await {
+        let stamp = self.stamp(&entry.path, ours, &info);
+        if let Err(err) = self.lb.write_document_stamped(id, ours, stamp.as_deref()).await {
             return self.error("write", &entry.path, &err);
         }
         let hmac = self.lb.get_file_by_id(id).await.ok().and_then(|file| file.document_hmac);

@@ -19,6 +19,7 @@ impl From<FileMetadata> for Meta {
             user_access_keys: value.user_access_keys,
             folder_access_key: value.folder_access_key,
             doc_size: None,
+            stamp: None,
         }
     }
 }

@@ -119,6 +119,9 @@ impl Display for LbErrKind {
                     write!(f, "this file has been deleted {id}")
                 }
                 ValidationFailure::FileNameTooLong(_) => write!(f, "this filename is too long!"),
+                ValidationFailure::InvalidStamp(_) => {
+                    write!(f, "this file's writer record is invalid")
+                }
                 ValidationFailure::OwnedLink(_) => {
                     write!(f, "you cannot have a link to a file you own")
                 }

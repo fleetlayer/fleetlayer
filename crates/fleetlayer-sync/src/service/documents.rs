@@ -3,11 +3,13 @@ use crate::io::server::Server;
 use std::collections::HashSet;
 
 use crate::Lb;
+use crate::model::ValidationFailure;
 use crate::model::crypto::{AESKey, DecryptedDocument, EncryptedDocument};
 use crate::model::errors::{LbErrKind, LbResult};
 use crate::model::file_like::FileLike;
 use crate::model::file_metadata::{DocumentHmac, FileType};
 use crate::model::filename::DocumentType;
+use crate::model::meta::{EncryptedStamp, MAX_ENCRYPTED_STAMP_LENGTH, STAMP_NONCE_LENGTH};
 use crate::model::secret_filename::HmacSha256;
 use crate::model::tree_like::TreeLike;
 use crate::model::{compression_service, symkey, validate};
@@ -45,8 +47,34 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
         decrypt_decompress_document(&key, &encrypted)
     }
 
+    /// Fleetlayer: the stamp of document `id`'s current version and that version's hmac, as written with
+    /// [Lb::write_document_stamped]; None when that version has none. Check it before trusting it: it's what the writer
+    /// put there, encrypted only with the document's key, which everyone who may write the document holds.
+    #[instrument(level = "debug", skip(self), err(Debug))]
+    pub async fn read_stamp(&self, id: Uuid) -> LbResult<(Option<DocumentHmac>, Option<Vec<u8>>)> {
+        let tx = self.ro_tx().await;
+        let db = tx.db();
+        let mut tree = (&db.base_metadata).to_staged(&db.local_metadata).to_lazy();
+        let file = tree.find(&id)?;
+        validate::is_document(file)?;
+        let hmac = file.document_hmac().copied();
+        let Some(stamp) = file.stamp().cloned() else { return Ok((hmac, None)) };
+        let key = tree.decrypt_key(&id, &self.keychain)?;
+        Ok((hmac, Some(decrypt_stamp(&key, &stamp)?)))
+    }
+
     #[instrument(level = "debug", skip(self, content), err(Debug))]
     pub async fn write_document(&self, id: Uuid, content: &[u8]) -> LbResult<()> {
+        self.write_document_stamped(id, content, None).await
+    }
+
+    /// Fleetlayer: [Lb::write_document], with `stamp` (at most about 4 KB) saying who wrote this version. The core keeps
+    /// it encrypted with the document's key, beside the version, and never reads inside it: the writer signs it and
+    /// readers check it. A later version without one says nothing about who wrote it.
+    #[instrument(level = "debug", skip(self, content, stamp), err(Debug))]
+    pub async fn write_document_stamped(
+        &self, id: Uuid, content: &[u8], stamp: Option<&[u8]>,
+    ) -> LbResult<()> {
         // get info so we can do operations while not holding lock
         let (id, key) = {
             let tx = self.ro_tx().await;
@@ -63,6 +91,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
         // do the operations
         let (hmac, encrypted) = compress_encrypt_document(&key, content)?;
         let encrypted_size = encrypted.value.len();
+        let stamp = encrypt_stamp(&key, stamp)?;
         let pending = self.docs.insert_pending(id, hmac, &encrypted).await?;
 
         // commit the result
@@ -73,7 +102,13 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                 .to_staged(&mut db.local_metadata)
                 .to_lazy();
             pending.promote().await?;
-            tree.overwrite_document_hmac(&id, Some(hmac), Some(encrypted_size), &self.keychain)?;
+            tree.overwrite_document_hmac(
+                &id,
+                Some(hmac),
+                Some(encrypted_size),
+                stamp,
+                &self.keychain,
+            )?;
             tx.end();
         }
 
@@ -88,6 +123,15 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
     /// path is refused, none is written. Returns each document's id, in the order first given.
     #[instrument(level = "debug", skip(self, files), err(Debug))]
     pub async fn write_files(&self, files: &[(String, Vec<u8>)]) -> LbResult<Vec<Uuid>> {
+        self.write_files_stamped(files, &[]).await
+    }
+
+    /// Fleetlayer: [Lb::write_files], with `stamps[i]` saying who wrote `files[i]` (see [Lb::write_document_stamped]).
+    /// Files past the end of `stamps` get none.
+    #[instrument(level = "debug", skip(self, files, stamps), err(Debug))]
+    pub async fn write_files_stamped(
+        &self, files: &[(String, Vec<u8>)], stamps: &[Option<Vec<u8>>],
+    ) -> LbResult<Vec<Uuid>> {
         let mut tx = self.begin_tx().await;
         let db = tx.db();
         let root = *db.root.as_ref().ok_or(LbErrKind::RootNonexistent)?;
@@ -95,7 +139,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
             .to_staged(&mut db.local_metadata)
             .to_lazy();
 
-        let batch = tree.write_at_paths(files, &root, &self.keychain, &self.entropy)?;
+        let batch = tree.write_at_paths(files, stamps, &root, &self.keychain, &self.entropy)?;
         for document in &batch.written {
             self.docs
                 .insert_pending(document.id, document.hmac, &document.encrypted)
@@ -172,6 +216,16 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
     pub async fn safe_write(
         &self, id: Uuid, old_hmac: Option<DocumentHmac>, content: &[u8], origin: Option<Uuid>,
     ) -> LbResult<DocumentHmac> {
+        self.safe_write_stamped(id, old_hmac, content, origin, None)
+            .await
+    }
+
+    /// Fleetlayer: [Lb::safe_write] with a stamp (see [Lb::write_document_stamped]).
+    #[instrument(level = "debug", skip(self, content, stamp), err(Debug))]
+    pub async fn safe_write_stamped(
+        &self, id: Uuid, old_hmac: Option<DocumentHmac>, content: &[u8], origin: Option<Uuid>,
+        stamp: Option<&[u8]>,
+    ) -> LbResult<DocumentHmac> {
         // get info so we can do operations while not holding lock
         let (target_id, key) = {
             let tx = self.ro_tx().await;
@@ -192,6 +246,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
         // do the operations
         let (hmac, encrypted) = compress_encrypt_document(&key, content)?;
         let encrypted_size = encrypted.value.len();
+        let stamp = encrypt_stamp(&key, stamp)?;
         let pending = self
             .docs
             .insert_pending(target_id, hmac, &encrypted)
@@ -212,6 +267,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                 &target_id,
                 Some(hmac),
                 Some(encrypted_size),
+                stamp,
                 &self.keychain,
             )?;
             tx.end();
@@ -230,6 +286,16 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
     pub async fn write_from_base(
         &self, id: Uuid, base: &[u8], ours: Vec<u8>, origin: Option<Uuid>,
     ) -> LbResult<(Option<DocumentHmac>, bool)> {
+        self.write_from_base_stamped(id, base, ours, origin, None)
+            .await
+    }
+
+    /// Fleetlayer: [Lb::write_from_base], with `stamp` saying who wrote `ours` (see [Lb::write_document_stamped]). A
+    /// version merged with changes made since `base` is nobody's alone, as when sync merges, so it gets none.
+    #[instrument(level = "debug", skip(self, base, ours, stamp), err(Debug))]
+    pub async fn write_from_base_stamped(
+        &self, id: Uuid, base: &[u8], ours: Vec<u8>, origin: Option<Uuid>, stamp: Option<&[u8]>,
+    ) -> LbResult<(Option<DocumentHmac>, bool)> {
         let name = self.get_file_by_id(id).await?.name;
         loop {
             let (hmac, theirs) = self.read_document_with_hmac(id, false).await?;
@@ -246,7 +312,11 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
             } else {
                 &ours
             };
-            match self.safe_write(id, hmac, content, origin).await {
+            let stamp = if moved { None } else { stamp };
+            match self
+                .safe_write_stamped(id, hmac, content, origin, stamp)
+                .await
+            {
                 Ok(hmac) => return Ok((Some(hmac), moved)),
                 // another process wrote between our read and write; merge with that too
                 Err(err) if err.kind == LbErrKind::ReReadRequired => continue,
@@ -323,4 +393,24 @@ fn decrypt_decompress_document(
     let compressed = symkey::decrypt(key, encrypted)?;
     let doc = compression_service::decompress(&compressed)?;
     Ok(doc)
+}
+
+/// Fleetlayer: a stamp's bytes, refused (not a panic) when its nonce is the wrong length.
+pub(crate) fn decrypt_stamp(key: &AESKey, stamp: &EncryptedStamp) -> LbResult<Vec<u8>> {
+    if stamp.nonce.len() != STAMP_NONCE_LENGTH {
+        return Err(LbErrKind::Validation(ValidationFailure::InvalidStamp(Uuid::nil())).into());
+    }
+    symkey::decrypt(key, stamp)
+}
+
+/// Fleetlayer: a stamp encrypted with its document's key, refused when longer than a version may carry.
+pub(crate) fn encrypt_stamp(
+    key: &AESKey, stamp: Option<&[u8]>,
+) -> LbResult<Option<EncryptedStamp>> {
+    let Some(stamp) = stamp else { return Ok(None) };
+    let encrypted = symkey::encrypt(key, &stamp.to_vec())?;
+    if encrypted.value.len() > MAX_ENCRYPTED_STAMP_LENGTH {
+        return Err(LbErrKind::Validation(ValidationFailure::InvalidStamp(Uuid::nil())).into());
+    }
+    Ok(Some(encrypted))
 }

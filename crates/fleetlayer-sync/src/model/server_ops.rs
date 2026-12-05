@@ -48,6 +48,11 @@ impl<'a> LazyTree<ServerTree<'a>> {
                     {
                         Err(LbErrKind::Diff(DiffError::SizeModificationInvalid))?;
                     }
+
+                    // Fleetlayer: a stamp changes only with the content it describes
+                    if old.stamp() != change.new.stamp() {
+                        Err(LbErrKind::Diff(DiffError::HmacModificationInvalid))?;
+                    }
                 }
                 None if with_content.contains(change.new.id()) => {
                     if change.new.timestamped_value.value.doc_size().is_none() {
