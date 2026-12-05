@@ -74,8 +74,9 @@ impl Network {
     pub async fn request<T: Request>(
         &self, account: &Account, request: T,
     ) -> Result<T::Response, ApiError<T::Error>> {
+        let routed = RoutedRequest { route: T::ROUTE.to_string(), request };
         let signed_request =
-            pubkey::sign(&account.private_key, &account.public_key(), request, self.get_time)
+            pubkey::sign(&account.private_key, &account.public_key(), routed, self.get_time)
                 .map_err(ApiError::Sign)?;
 
         let client_version = String::from((self.get_code_version)());

@@ -42,9 +42,30 @@ impl DocumentStore for OnDiskDocuments {
     ) -> LbResult<()> {
         let content = bincode::serialize(content).map_err(unexpected)?;
         let path = self.get_path(id, hmac);
-        let mut file = File::create(path).await.map_err(unexpected)?;
-        file.write_all(&content).await.map_err(unexpected)?;
-        file.flush().await.map_err(unexpected)?;
+        // Fleetlayer: whole or not at all, and on disk before the server answers: a temporary file beside it, synced,
+        // then renamed into place, and the rename synced too. A write that fails leaves nothing behind; one the
+        // server's stopping cuts short is removed when it next opens.
+        let temp = path.with_extension(format!("partial-{}", Uuid::new_v4()));
+        let written = async {
+            let mut file = File::create(&temp).await?;
+            file.write_all(&content).await?;
+            file.sync_all().await?;
+            drop(file);
+            tokio::fs::rename(&temp, &path).await
+        }
+        .await;
+        if let Err(err) = written {
+            let _ = tokio::fs::remove_file(&temp).await;
+            return Err(unexpected(err));
+        }
+        if let Some(dir) = path.parent() {
+            File::open(dir)
+                .await
+                .map_err(unexpected)?
+                .sync_all()
+                .await
+                .map_err(unexpected)?;
+        }
         Ok(())
     }
 

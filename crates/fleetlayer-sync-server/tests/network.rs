@@ -1,0 +1,298 @@
+//! The server over HTTP, with the core's own network client: devices sync through it, it keeps what it has across a
+//! restart and every version of a document, and it refuses requests that aren't what their signature says.
+
+use std::net::SocketAddr;
+use std::path::Path;
+
+use fleetlayer_sync::io::docs::AsyncDocs;
+use fleetlayer_sync::io::network::ApiError;
+use fleetlayer_sync::io::network::Network;
+use fleetlayer_sync::model::account::Account;
+use fleetlayer_sync::model::api::{
+    DeleteAccountRequest, ErrorWrapper, GetFileIdsRequest, GetUsernameRequest, NewAccountError,
+    NewAccountRequestV2, Request, RequestWrapper, RoutedRequest,
+};
+use fleetlayer_sync::model::clock::{TimeGetter, Timestamp, get_time};
+use fleetlayer_sync::model::core_config::Config as CoreConfig;
+use fleetlayer_sync::model::entropy::Entropy;
+use fleetlayer_sync::model::meta::Meta;
+use fleetlayer_sync::model::pubkey;
+use fleetlayer_sync::model::wire::{WIRE_FORMAT_HEADER, WireFormat};
+use fleetlayer_sync_server::ServerState;
+use fleetlayer_sync_server::config::{Config, FeatureFlags};
+use fleetlayer_sync_server::network::{DEFAULT_MAX_REQUEST, MAX_SMALL_REQUEST, router};
+use serde::de::DeserializeOwned;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+type Lb = fleetlayer_sync::Lb<Network, AsyncDocs>;
+
+/// A running server: stopping it waits for it to finish what it's doing, as a stop signal does.
+struct Server {
+    stop: oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Server {
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        self.task.await.unwrap();
+    }
+}
+
+/// A server on `dir`, on `port` (0 for any), and its address.
+async fn serve(dir: &Path, port: u16, new_accounts: bool) -> (SocketAddr, Server) {
+    let config =
+        Config { features: FeatureFlags { new_accounts, meta_v2: true }, data_cap: 1 << 30 };
+    let state = ServerState::open(dir, config).unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app =
+        router(state, DEFAULT_MAX_REQUEST).into_make_service_with_connect_info::<SocketAddr>();
+    let (stop, stopped) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async { stopped.await.unwrap_or(()) })
+            .await
+            .unwrap()
+    });
+    (addr, Server { stop, task })
+}
+
+async fn device() -> Lb {
+    let config = CoreConfig {
+        writeable_path: std::env::temp_dir()
+            .join(Uuid::new_v4().to_string())
+            .to_string_lossy()
+            .into_owned(),
+        background_work: false,
+        logs: false,
+        stdout_logs: false,
+        colored_logs: false,
+        client_name: "tests".into(),
+        ..Default::default()
+    };
+    Lb::in_memory(config, Network::default(), AsyncDocs::in_memory())
+        .await
+        .unwrap()
+}
+
+fn url(addr: SocketAddr) -> String {
+    format!("http://{addr}")
+}
+
+fn versions_kept(dir: &Path) -> usize {
+    std::fs::read_dir(dir.join("documents")).unwrap().count()
+}
+
+#[tokio::test]
+async fn devices_sync_through_it_and_it_keeps_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server) = serve(dir.path(), 0, true).await;
+
+    let one = device().await;
+    one.create_account("alice", &url(addr)).await.unwrap();
+    let id = one
+        .write_files(&[("/notes/plan.md".into(), b"first\n".to_vec())])
+        .await
+        .unwrap()[0];
+    one.sync().await.unwrap();
+
+    let two = device().await;
+    two.import_account(&one.export_account_private_key().unwrap(), &url(addr))
+        .await
+        .unwrap();
+    two.sync().await.unwrap();
+    assert_eq!(two.read_document(id, false).await.unwrap(), b"first\n");
+
+    two.write_document(id, b"second\n").await.unwrap();
+    two.sync().await.unwrap();
+    one.sync().await.unwrap();
+    assert_eq!(one.read_document(id, false).await.unwrap(), b"second\n");
+    // the first version is still there: the history a restore reads
+    assert_eq!(versions_kept(dir.path()), 2);
+
+    // a restart on the same folder keeps the tree and the documents
+    server.stop().await;
+    let (_, server) = serve(dir.path(), addr.port(), false).await;
+    let three = device().await;
+    three
+        .import_account(&one.export_account_private_key().unwrap(), &url(addr))
+        .await
+        .unwrap();
+    three.sync().await.unwrap();
+    assert_eq!(three.read_document(id, false).await.unwrap(), b"second\n");
+    assert_eq!(three.get_by_path("/notes/plan.md").await.unwrap().id, id);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn new_accounts_are_refused_unless_turned_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server) = serve(dir.path(), 0, false).await;
+    let account = Account::new("bob".into(), url(addr));
+    let root = Meta::create_root(&account, &Entropy::default())
+        .unwrap()
+        .sign_with(&account)
+        .unwrap();
+    let answer = Network::default()
+        .request(&account, NewAccountRequestV2::new(&account, &root))
+        .await;
+    assert!(matches!(answer, Err(ApiError::Endpoint(NewAccountError::Disabled))), "{answer:?}");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn an_account_is_made_only_by_its_own_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server) = serve(dir.path(), 0, true).await;
+    let network = Network::default();
+    let (alice, mallory) =
+        (Account::new("alice".into(), url(addr)), Account::new("mallory".into(), url(addr)));
+    let root_of = |account: &Account| {
+        Meta::create_root(account, &Entropy::default())
+            .unwrap()
+            .sign_with(account)
+            .unwrap()
+    };
+
+    // someone else's key, sent by mallory
+    let answer = network
+        .request(&mallory, NewAccountRequestV2::new(&alice, &root_of(&alice)))
+        .await;
+    assert!(matches!(answer, Err(ApiError::Endpoint(NewAccountError::RootInvalid))), "{answer:?}");
+
+    // mallory's key with a root mallory didn't sign
+    let mut request = NewAccountRequestV2::new(&mallory, &root_of(&mallory));
+    request.root_folder = root_of(&alice);
+    let answer = network.request(&mallory, request).await;
+    assert!(matches!(answer, Err(ApiError::Endpoint(NewAccountError::RootInvalid))), "{answer:?}");
+
+    // alice herself, as the core does it
+    network
+        .request(&alice, NewAccountRequestV2::new(&alice, &root_of(&alice)))
+        .await
+        .unwrap();
+    server.stop().await;
+}
+
+/// Posts `body` to `route` as the core's client would, and reads the answer as `T`'s.
+async fn post<T: Request>(
+    addr: SocketAddr, route: &str, body: Vec<u8>,
+) -> Result<T::Response, ErrorWrapper<T::Error>>
+where
+    T::Response: DeserializeOwned,
+    T::Error: DeserializeOwned,
+{
+    let answer = reqwest::Client::new()
+        .request(T::METHOD, format!("http://{addr}{route}"))
+        .header(WIRE_FORMAT_HEADER, "bincode")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert!(answer.status().is_success(), "{}", answer.status());
+    WireFormat::Bincode
+        .deserialize(&answer.bytes().await.unwrap())
+        .unwrap()
+}
+
+async fn send<T: Request>(
+    addr: SocketAddr, wrapper: &RequestWrapper<T>,
+) -> Result<T::Response, ErrorWrapper<T::Error>>
+where
+    T::Response: DeserializeOwned,
+    T::Error: DeserializeOwned,
+{
+    post::<T>(addr, T::ROUTE, WireFormat::Bincode.serialize(wrapper).unwrap()).await
+}
+
+fn signed<T: Request>(
+    key: &libsecp256k1::SecretKey, request: T, at: TimeGetter,
+) -> RequestWrapper<T> {
+    let public = libsecp256k1::PublicKey::from_secret_key(key);
+    let routed = RoutedRequest { route: T::ROUTE.to_string(), request };
+    RequestWrapper {
+        signed_request: pubkey::sign(key, &public, routed, at).unwrap(),
+        client_version: "test".into(),
+    }
+}
+
+const HOUR: i64 = 60 * 60 * 1000;
+
+#[tokio::test]
+async fn requests_must_be_what_their_signature_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server) = serve(dir.path(), 0, true).await;
+    let key = pubkey::generate_key();
+    let public = libsecp256k1::PublicKey::from_secret_key(&key);
+    let other = libsecp256k1::PublicKey::from_secret_key(&pubkey::generate_key());
+
+    // a good request reaches the handler: nobody has that key
+    let good = signed(&key, GetUsernameRequest { key: other }, get_time);
+    assert!(matches!(send(addr, &good).await, Err(ErrorWrapper::Endpoint(_))));
+
+    // changed after signing
+    let mut changed = good.clone();
+    changed.signed_request.timestamped_value.value.request.key = public;
+    assert_eq!(send(addr, &changed).await, Err(ErrorWrapper::InvalidAuth));
+
+    // signed by someone else's key
+    let mut stolen = good.clone();
+    stolen.signed_request.public_key = other;
+    assert_eq!(send(addr, &stolen).await, Err(ErrorWrapper::InvalidAuth));
+
+    // too old (a replay), or from too far ahead
+    let old = signed(&key, GetUsernameRequest { key: other }, || Timestamp(get_time().0 - HOUR));
+    assert_eq!(send(addr, &old).await, Err(ErrorWrapper::ExpiredAuth));
+    let ahead = signed(&key, GetUsernameRequest { key: other }, || Timestamp(get_time().0 + HOUR));
+    assert_eq!(send(addr, &ahead).await, Err(ErrorWrapper::ExpiredAuth));
+    let absurd = signed(&key, GetUsernameRequest { key: other }, || Timestamp(i64::MAX));
+    assert_eq!(send(addr, &absurd).await, Err(ErrorWrapper::ExpiredAuth));
+
+    // a routine request sent again to another route of the same shape: a sync's file listing as an account deletion
+    let listing = signed(&key, GetFileIdsRequest {}, get_time);
+    let replayed = post::<DeleteAccountRequest>(
+        addr,
+        DeleteAccountRequest::ROUTE,
+        WireFormat::Bincode.serialize(&listing).unwrap(),
+    )
+    .await;
+    assert_eq!(replayed, Err(ErrorWrapper::InvalidAuth));
+
+    // not a request at all
+    let garbage = post::<GetUsernameRequest>(addr, GetUsernameRequest::ROUTE, vec![1, 2, 3]).await;
+    assert_eq!(garbage, Err(ErrorWrapper::BadRequest));
+
+    // and it says it's up
+    let health = reqwest::get(format!("http://{addr}/health")).await.unwrap();
+    assert_eq!(health.text().await.unwrap(), "ok");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn only_documents_may_be_large() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server) = serve(dir.path(), 0, true).await;
+    let large = vec![0u8; MAX_SMALL_REQUEST + 1];
+    let status = |route: &'static str, method: reqwest::Method| {
+        let large = large.clone();
+        async move {
+            reqwest::Client::new()
+                .request(method, format!("http://{addr}{route}"))
+                .header(WIRE_FORMAT_HEADER, "bincode")
+                .body(large)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    // too large for a username lookup, read whole (and found not to be a request) for a document
+    assert_eq!(status(GetUsernameRequest::ROUTE, GetUsernameRequest::METHOD).await, 413);
+    use fleetlayer_sync::model::api::ChangeDocRequestV2;
+    assert_eq!(status(ChangeDocRequestV2::ROUTE, ChangeDocRequestV2::METHOD).await, 200);
+    server.stop().await;
+}

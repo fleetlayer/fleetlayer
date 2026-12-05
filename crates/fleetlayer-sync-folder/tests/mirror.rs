@@ -454,3 +454,31 @@ async fn a_conflict_copy_keeps_who_wrote_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_watcher_sends_a_change_without_waiting_for_the_interval() {
+    let (a, _b) = pair().await;
+    let lb = a.mirror.lb().clone();
+    let Device { mut mirror, folder, state: _state } = a;
+    let dir = folder.path().to_path_buf();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move {
+        mirror
+            .run(std::time::Duration::from_secs(3600), async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    // a change made while it runs goes up within seconds, not at the hour's interval
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    std::fs::write(dir.join("watched.md"), "seen\n").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while lb.get_by_path("/watched.md").await.is_err() {
+        assert!(std::time::Instant::now() < deadline, "the watcher never sent the change");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    stop.send(()).unwrap();
+    running.await.unwrap();
+}

@@ -243,6 +243,14 @@ Most releases need only the installer or a node's own update. These need more, o
   which report each write an agent makes to a journal the folder layer reads; the signature vouches for the node, and
   the session is what that node's hooks reported. Nothing uses it yet: the node plugin that signs with the node's key
   and fills the journal comes next.
+- **A sync server you can run** (`fleetlayer-sync-server <settings.toml>`): the sync engine's server over HTTP, for
+  devices on different machines. Each request is signed with the account's key, together with the route it's for,
+  and must be less than five minutes old; the server checks all three before anything else, then answers with the
+  same rules the engine's tests run against. Only requests that carry a document may be large, a few at a time;
+  requests that stall or run long are dropped, and an account can only be made by its own key.
+  Everything it keeps (its index and every version of every document, kept when a newer one replaces it) is in one
+  folder, so moving that folder moves the server; documents are written whole or not at all. New accounts are off
+  unless the settings turn them on. `/health` answers for uptime checks. Put TLS in front of it. Nothing uses it yet.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

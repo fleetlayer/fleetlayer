@@ -1,6 +1,6 @@
 //! The reference server for `fleetlayer-sync`: it validates every change to a file tree, stores the trees and the
-//! encrypted documents, and answers the client's requests. For now it runs only in the client's process (tests and
-//! local use); the networked server, with history and Object Lock storage, is built on it. Forked from Lockbook's server
+//! encrypted documents, and answers the client's requests: in the client's process (`in_process`, for tests and local
+//! use) or over HTTP (`network`, the `fleetlayer-sync-server` binary). Forked from Lockbook's server
 //! (https://github.com/lockbook/lockbook), changed for Fleetlayer: no billing, admin, metrics or bandwidth limits. See
 //! NOTICE.
 
@@ -57,6 +57,7 @@ pub mod file_service;
 pub mod guard;
 #[cfg(feature = "in-process")]
 pub mod in_process;
+pub mod network;
 pub mod schema;
 pub mod sub_account_service;
 pub mod utils;

@@ -13,6 +13,7 @@ use fleetlayer_sync::model::api::{
 };
 use fleetlayer_sync::model::file_like::FileLike;
 use fleetlayer_sync::model::file_metadata::Owner;
+use fleetlayer_sync::model::pubkey;
 use fleetlayer_sync::model::server_meta::IntoServerMeta;
 use fleetlayer_sync::model::server_tree::ServerTree;
 use fleetlayer_sync::model::tree_like::TreeLike;
@@ -45,6 +46,19 @@ where
 
         if self.config.features.refuses(&request.root_folder) {
             return Err(internal!("new account root is V2 metadata"));
+        }
+
+        // Fleetlayer: an account is made only by its own key, with a root that key signed and owns
+        if request.public_key != context.public_key {
+            return Err(ClientError(NewAccountError::RootInvalid));
+        }
+        let root = &request.root_folder;
+        let signed_at = root.timestamped_value.timestamp;
+        if !root.is_root()
+            || root.owner() != Owner(request.public_key)
+            || pubkey::verify(&request.public_key, root, 0, 0, signed_at).is_err()
+        {
+            return Err(ClientError(NewAccountError::RootInvalid));
         }
 
         let mut guard = self.index_db.lock().await;

@@ -55,15 +55,18 @@ pub fn verify<T: Serialize>(
     let max_skew_ms = max_skew_ms as i64;
     let max_delay_ms = max_delay_ms as i64;
 
-    if current_time < auth_time - max_skew_ms {
+    // Fleetlayer: saturating, since the signer picks auth_time and could pick one that overflows
+    if current_time < auth_time.saturating_sub(max_skew_ms) {
         Err(LbErrKind::Sign(SignError::SignatureInTheFuture(
-            (current_time - (auth_time - max_delay_ms)) as u64,
+            current_time.saturating_sub(auth_time.saturating_sub(max_delay_ms)) as u64,
         )))?;
     }
 
-    if current_time > auth_time + max_delay_ms {
+    if current_time > auth_time.saturating_add(max_delay_ms) {
         Err(LbErrKind::Sign(SignError::SignatureExpired(
-            (auth_time + max_delay_ms - current_time) as u64,
+            auth_time
+                .saturating_add(max_delay_ms)
+                .saturating_sub(current_time) as u64,
         )))?;
     }
 

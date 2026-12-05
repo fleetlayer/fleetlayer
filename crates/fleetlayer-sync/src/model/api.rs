@@ -25,8 +25,16 @@ pub trait Request: Serialize + 'static {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RequestWrapper<T: Request> {
-    pub signed_request: ECSigned<T>,
+    pub signed_request: ECSigned<RoutedRequest<T>>,
     pub client_version: String,
+}
+
+/// Fleetlayer: a request with the route it's for, signed together, so a server refuses a signed request sent to any
+/// other route (several requests encode the same, an empty usage query and an account deletion among them).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RoutedRequest<T> {
+    pub route: String,
+    pub request: T,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
@@ -328,6 +336,8 @@ pub enum NewAccountError {
     FileIdTaken,
     Disabled,
     RateLimited,
+    /// Fleetlayer: the root isn't a root owned by, and signed with, the new account's key.
+    RootInvalid,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]

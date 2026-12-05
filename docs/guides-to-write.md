@@ -3062,3 +3062,24 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **Where it lives now:** `crates/fleetlayer-oidc/src/lib.rs` (`Oidc::with_redirect` sets the scope),
   `plugins/signin/src/upstream.rs` (the `hd`, `email` and `email_verified` checks). To write into: the sign-in guide's
   Google Workspace section.
+
+## Putting a sync engine's server on the network: limits and replays
+
+- **What it is:** serving the sync engine (Lockbook's protocol: each request signed with the account's key and
+  timed) over HTTP. Four things bite. The protocol signs only the request's body, and several requests have the
+  same empty body (a sync's file listing and an account deletion among them), so a signed request could be sent to
+  a different route than its signer meant. axum reads at most 2 MB of a request body by default, and a document goes up
+  whole in one request, so anything larger fails with a bare 413 the client reports as a failed send. A signed
+  request stays valid for its whole time window, so anyone who can read one in transit can send it again, a delete
+  included. And the server it's forked from wrote each document straight to its final file name, so a crash mid-write
+  left a truncated version that every device then failed to read.
+- **How it was solved:** the client signs the route with the request, and the server refuses one that arrived on
+  another route. Only the two routes that carry a document read up to the configured limit (256 MB by default), at
+  most eight at once; every other route reads 1 MiB, a body that stalls for 30 seconds is dropped, any request ends
+  after 10 minutes, and at most 256 run at once, so unauthenticated clients can't fill the server's memory. Requests older than five
+  minutes, or more than five minutes ahead, are refused as expired, and the server is meant to run behind TLS, which
+  keeps requests from being read and replayed. Documents go to a temporary file, synced, then renamed into place and
+  the folder synced; a failed write removes its temporary file, and the server removes any left by a crash when it
+  starts.
+- **Where it lives now:** `crates/fleetlayer-sync-server/src/network.rs`, `src/bin/fleetlayer-sync-server.rs`,
+  `src/document_service.rs`. To write into: the self-hosting guide for sync (sc-9525).
