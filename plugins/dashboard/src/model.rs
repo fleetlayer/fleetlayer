@@ -323,6 +323,26 @@ pub struct NotifyKind {
     pub routes: Vec<String>,
 }
 
+/// A webhook endpoint (`GET /v1/endpoints`): never its address or secrets, only what it is and how it's protected.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Endpoint {
+    pub label: String,
+    pub channel: String,
+    pub event_count: i64,
+    pub last_event_at: Option<i64>,
+    /// The sender signs each delivery and the control plane checks it.
+    pub signed: bool,
+    pub config: EndpointConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndpointConfig {
+    /// `github`, `sentry`, `circleci`, `alertmanager`, `generic`; none reads each delivery by its shape.
+    pub reader: Option<String>,
+}
+
 /// A link to a web service Fleetlayer doesn't run, added on the Services page.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -384,6 +404,8 @@ pub struct Snapshot {
     pub errors: BTreeMap<&'static str, String>,
     /// Burn rates and forecasts (`GET /v1/usage/trend`, `trend.rs`), fetched for the Usage page only.
     pub usage_trend: Option<Value>,
+    /// The webhook endpoints (`GET /v1/endpoints`), fetched for the Architecture page only.
+    pub endpoints: Vec<Endpoint>,
 }
 
 impl Snapshot {

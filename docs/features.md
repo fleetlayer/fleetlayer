@@ -39,6 +39,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A Managers page: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
 - [A Capacity page: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
 - [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
+- [An Architecture page: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in four layouts, light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
 ## Accounts and shared tools

@@ -79,3 +79,47 @@
   document.addEventListener("visibilitychange", () => (document.hidden ? stop() : (tick(), start())));
   start();
 })();
+
+// The Architecture page's exports. Auto follows the reader's setting, so the export takes the theme they see; Export
+// PNG draws the standalone SVG (fonts inside) on a canvas at twice its size and downloads that.
+(() => {
+  const dark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const resolve = (href) => {
+    const u = new URL(href, location.href);
+    if (u.searchParams.get("theme") === "auto") u.searchParams.set("theme", dark() ? "dark" : "light");
+    return u;
+  };
+  document.addEventListener("click", async (e) => {
+    const svgLink = e.target.closest("[data-arch-export]");
+    if (svgLink) {
+      svgLink.href = resolve(svgLink.getAttribute("href")).pathname + resolve(svgLink.getAttribute("href")).search;
+      return;
+    }
+    const btn = e.target.closest("[data-arch-png]");
+    if (!btn) return;
+    btn.classList.add("is-loading");
+    try {
+      const u = resolve(btn.dataset.archPng);
+      const res = await fetch(u, { credentials: "same-origin" });
+      if (!res.ok) throw new Error(String(res.status));
+      const url = URL.createObjectURL(new Blob([await res.text()], { type: "image/svg+xml" }));
+      const img = new Image();
+      await new Promise((ok, fail) => { img.onload = ok; img.onerror = fail; img.src = url; });
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth * 2;
+      canvas.height = img.naturalHeight * 2;
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      const png = await new Promise((ok) => canvas.toBlob(ok, "image/png"));
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(png);
+      a.download = `fleet-architecture-${u.searchParams.get("layout")}-${u.searchParams.get("theme")}.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch (err) {
+      btn.textContent = "Export failed";
+    } finally {
+      btn.classList.remove("is-loading");
+    }
+  });
+})();

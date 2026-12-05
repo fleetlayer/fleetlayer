@@ -26,7 +26,11 @@ const pages = [
   ["guests", "/guests"],
   // The same page with a guest's notes unfolded: the outside-data box (sc-9358).
   ["guests-notes", "/guests?notes=guest-harbor"],
+  ["architecture", "/architecture"],
 ];
+// Each Architecture layout on its own, as its export draws it (architecture/<layout>-<theme>-1440): the gallery's
+// Architecture tab.
+const layouts = ["cloud", "columns", "zones", "radial"];
 const widths = [
   [1440, 900],
   [390, 844],
@@ -51,6 +55,14 @@ try {
       }
       await context.close();
     }
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const page = await context.newPage();
+    mkdirSync(`${out}/architecture`, { recursive: true });
+    for (const layout of layouts) {
+      await page.goto(`${base}/architecture.svg?layout=${layout}&theme=${theme}`, { waitUntil: "networkidle" });
+      await page.screenshot({ path: `${out}/architecture/${layout}-${theme}-1440.png`, fullPage: true, animations: "disabled" });
+    }
+    await context.close();
   }
 } finally {
   await browser.close();

@@ -38,7 +38,10 @@ gallery:
   groups:
     - name: Web
       title: The dashboard
-      include: ["overview-*", "sessions-*", "managers-*", "machines-*", "events-*", "access-*", "capacity-*", "usage-*", "guests-*"]
+      include: ["overview-*", "sessions-*", "managers-*", "machines-*", "events-*", "access-*", "capacity-*", "usage-*", "guests-*", "architecture-*"]
+    - name: Architecture
+      title: Architecture diagrams
+      include: ["architecture/**"]
     - name: iPhone
       title: The iPhone app
       include: ["ios/**"]

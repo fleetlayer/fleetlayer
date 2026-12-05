@@ -1,4 +1,4 @@
-//! The pages, as HTML: the overview, machines, sessions, events, access (approvals and admin windows), the graph and
+//! The pages, as HTML: the overview, machines, sessions, events, access (approvals and admin windows), the architecture diagram and
 //! readings. Each renders from one `Snapshot`; the page's `<main>` is fetched again every few seconds for the live view.
 //!
 //! The building blocks are the AI auth hub's: a page head with a one-line summary, then sections that are each one
@@ -1346,25 +1346,6 @@ fn reading_cell(kind: &str, data: &serde_json::Value) -> String {
     }
 }
 
-// ------------------------------------------------------------------ graph
-
-pub fn graph(s: &Snapshot, _c: &Ctx) -> String {
-    let mut o = errors(s);
-    o.push_str(&page_head(
-        "Graph",
-        "Every node linked to the control plane, the plugins each runs, and the tools they share with whom.",
-    ));
-    let _ = write!(o, r#"<div class="list graph-panel">{}</div>"#, crate::graph::svg(s));
-    let _ = write!(
-        o,
-        r#"<p class="legend"><span>{}linked and healthy</span><span>{}needs a look</span><span>{}offline or failing</span><span><i class="legend-line"></i>shares a tool with</span></p>"#,
-        dot("ok", "Healthy"),
-        dot("warn", "Needs a look"),
-        dot("bad", "Offline")
-    );
-    o
-}
-
 // ------------------------------------------------------------------ one session
 
 /// A session's own page: what it is and does, the handoffs into and out of it, and a page of its conversation.
@@ -1588,7 +1569,7 @@ mod tests {
             events(&s, &c),
             access(&s, &c),
             readings(&s, &c),
-            graph(&s, &c),
+            crate::arch::page(&s, "cloud", crate::arch::Theme::Auto),
         ] {
             assert!(!page.is_empty());
             assert!(!page.contains("<script"));

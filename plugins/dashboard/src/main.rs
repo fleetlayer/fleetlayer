@@ -1,5 +1,5 @@
 //! fleetlayer-dashboard: Fleetlayer's web dashboard (`docs/dashboard.md`). Machines and their plugins, sessions, live
-//! events, approvals and admin windows, readings, and a graph of the fleet, behind Fleetlayer's sign-in. It reads and
+//! events, approvals and admin windows, readings, and an architecture diagram of the fleet, behind Fleetlayer's sign-in. It reads and
 //! acts only through the control plane's API, with a token of its own: anything it shows or does, the CLI and the API
 //! can do too.
 //!
@@ -23,11 +23,11 @@
 //! for screenshots.
 
 mod admin;
+mod arch;
 mod auth;
 mod capacity;
 mod control;
 mod demo;
-mod graph;
 mod icons;
 mod managers;
 mod model;

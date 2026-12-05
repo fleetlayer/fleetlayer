@@ -326,30 +326,6 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 
 /* ---------------------------------------------------------------- the graph */
 
-.graph-panel { padding: var(--space-sm); }
-.graph-scroll { overflow-x: auto; }
-.graph { display: block; margin: 0 auto; max-width: 100%; height: auto; font-family: var(--font-sans); }
-@media (max-width: 47.99rem) { .graph { max-width: none; } }
-.g-link { fill: none; stroke: var(--color-rule-2); stroke-width: 1.25; }
-.g-link-off { stroke: var(--color-bad); stroke-dasharray: 3 4; opacity: 0.6; }
-.g-tool { fill: none; stroke: var(--color-accent); stroke-width: 1.25; stroke-dasharray: 3 3; opacity: 0.8; }
-.g-arrow { fill: none; stroke: var(--color-accent); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.g-tool-label rect { fill: var(--color-surface); stroke: color-mix(in oklch, var(--color-accent) 35%, transparent); }
-.g-tool-label text { font-size: 10px; font-family: var(--font-mono); fill: var(--color-accent); }
-.g-machine rect { fill: var(--color-surface-2); stroke: var(--color-rule); }
-.g-machine-name { font-size: 13px; font-weight: 650; fill: var(--color-ink); }
-.g-node rect { fill: var(--color-surface); stroke: var(--color-rule-2); }
-.g-node-name { font-size: 11.5px; font-weight: 600; fill: var(--color-ink); font-family: var(--font-mono); }
-.g-node-user { font-size: 11px; fill: var(--color-ink-3); }
-.g-chip rect { fill: var(--color-surface-2); stroke: var(--color-rule); }
-.g-chip text { font-size: 10px; fill: var(--color-ink-2); font-family: var(--font-mono); }
-.g-chip-warn rect { fill: var(--color-warn-soft); stroke: none; } .g-chip-warn text { fill: var(--color-warn-ink); }
-.g-chip-bad rect { fill: var(--color-bad-soft); stroke: none; } .g-chip-bad text { fill: var(--color-bad); }
-.g-chip-tool rect { fill: var(--color-accent-soft); stroke: none; } .g-chip-tool text { fill: var(--color-accent); }
-.g-dot.g-ok { fill: var(--color-ok); } .g-dot.g-warn { fill: var(--color-warn); } .g-dot.g-bad { fill: var(--color-bad); }
-.g-cp rect { fill: var(--color-ink); }
-.g-cp-name { font-size: 13px; font-weight: 650; fill: var(--color-paper); }
-.g-cp-sub { font-size: 11px; fill: var(--color-paper); opacity: 0.75; }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-2xs) var(--space-md); margin-top: var(--space-sm); font-size: var(--text-xs); color: var(--color-ink-3); }
 .legend > span { display: inline-flex; align-items: center; gap: 6px; }
 .legend-line { display: inline-block; width: 1.25rem; border-top: 1.5px dashed var(--color-accent); }

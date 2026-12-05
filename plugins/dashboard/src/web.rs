@@ -234,6 +234,20 @@ impl App {
         Arc::new(mine)
     }
 
+    /// The snapshot with the control plane's webhook endpoints, for the Architecture page: read each time (a
+    /// handful of rows), never kept.
+    pub async fn with_endpoints(&self, v: &Viewer, snap: Arc<crate::model::Snapshot>) -> Arc<crate::model::Snapshot> {
+        let Source::Control(c) = &self.source else { return snap };
+        let mut mine = (*snap).clone();
+        match c.get_for("/v1/endpoints", self.acting_as(v)).await {
+            Ok(v) => mine.endpoints = serde_json::from_value(v["endpoints"].clone()).unwrap_or_default(),
+            Err(e) => {
+                mine.errors.insert("endpoints", e.to_string());
+            }
+        }
+        Arc::new(mine)
+    }
+
     /// The Share pane's data for session `x`, when this viewer may share it: asked of the control plane as the person
     /// (`GET /v1/shares?target=` says `may_share`; `GET /v1/shares/people?to=` whom it may go to). None for a session
     /// shared with them, for the login key's holder, without a delegate token, or when the control plane refuses or
@@ -327,7 +341,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/search", post(search))
         .route("/events", get(page_events))
         .route("/access", get(page_access))
-        .route("/graph", get(page_graph))
+        .route("/architecture", get(page_architecture))
+        .route("/architecture.svg", get(architecture_svg))
+        // The page was called Graph until v0.4.28: old links land on its replacement.
+        .route("/graph", get(|| async { axum::response::Redirect::permanent("/architecture") }))
         .route("/readings", get(page_readings))
         .route("/people", get(page_people))
         .route("/teams", get(page_teams))
@@ -351,7 +368,7 @@ pub async fn serve(app: Arc<App>, listener: tokio::net::TcpListener) -> anyhow::
 /// paint's background, the sign-in hop), allowed by their hashes.
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; \
+        "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; \
         connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *fleetlayer_web::STYLE_SRC
     )
@@ -380,7 +397,8 @@ const ASSETS: &[(&str, &str, &str)] = &[
         concat!(
             include_str!("../../../web/fonts.css"),
             include_str!("../../../web/fleetlayer.css"),
-            include_str!("../web/dashboard.css")
+            include_str!("../web/dashboard.css"),
+            include_str!("../web/architecture.css")
         ),
     ),
     ("dashboard.js", "text/javascript; charset=utf-8", include_str!("../web/dashboard.js")),
@@ -428,7 +446,7 @@ enum Page {
     Managers,
     Events,
     Access,
-    Graph,
+    Architecture,
     Readings,
     People,
     Teams,
@@ -446,7 +464,7 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::Capacity, "/capacity", "Capacity"),
     (Page::Usage, "/usage", "Usage"),
     (Page::Services, "/services", "Services"),
-    (Page::Graph, "/graph", "Graph"),
+    (Page::Architecture, "/architecture", "Architecture"),
     (Page::Readings, "/readings", "Readings"),
     (Page::People, "/people", "People"),
     (Page::Teams, "/teams", "Teams"),
@@ -473,7 +491,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
             (Page::Capacity, "gauge"),
             (Page::Usage, "chart-bar"),
             (Page::Services, "world"),
-            (Page::Graph, "topology-star-3"),
+            (Page::Architecture, "topology-star-3"),
             (Page::Readings, "database"),
         ],
     ),
@@ -505,6 +523,14 @@ struct PageQuery {
     /// The Sessions page's grouping: `status` groups by state when sessions have projects (by project otherwise).
     #[serde(default)]
     by: Option<String>,
+    /// The Architecture page's layout (`cloud`, `columns`...) and theme (`auto`, `light`, `dark`).
+    #[serde(default)]
+    layout: Option<String>,
+    #[serde(default)]
+    theme: Option<String>,
+    /// `/architecture.svg` as a download (the Export SVG button) rather than shown.
+    #[serde(default)]
+    download: Option<String>,
     /// The Guests page with this guest's notes unfolded.
     #[serde(default)]
     notes: Option<String>,
@@ -654,8 +680,35 @@ async fn page_access(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Access).await
 }
 
-async fn page_graph(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
-    page(s, h, q, Page::Graph).await
+async fn page_architecture(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Architecture).await
+}
+
+/// One Architecture layout as an SVG file of its own (its styles and fonts inside), to download or to turn into a PNG.
+async fn architecture_svg(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>) -> Response {
+    let v = match viewer(&app, &headers, "/architecture").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let snap = app.with_endpoints(&v, app.snapshot(&v).await).await;
+    let f = crate::arch::Fleet::from(&snap);
+    let which = crate::arch::layout(q.layout.as_deref());
+    let theme = crate::arch::Theme::parse(q.theme.as_deref());
+    let body = crate::arch::standalone(&f, which, theme, "Fleet architecture");
+    let name =
+        format!("fleet-architecture-{which}-{}.svg", if theme == crate::arch::Theme::Dark { "dark" } else { "light" });
+    (
+        [
+            (axum::http::header::CONTENT_TYPE, "image/svg+xml; charset=utf-8".to_string()),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                if q.download.is_some() { format!("attachment; filename=\"{name}\"") } else { "inline".into() },
+            ),
+            (axum::http::header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 async fn page_people(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
@@ -720,6 +773,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         (snap, None)
     };
     let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
+    let snap = if which == Page::Architecture { app.with_endpoints(&v, snap).await } else { snap };
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {
@@ -739,7 +793,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
         Page::Access => views::access(&snap, &c),
-        Page::Graph => views::graph(&snap, &c),
+        Page::Architecture => crate::arch::page(
+            &snap,
+            crate::arch::layout(q.layout.as_deref()),
+            crate::arch::Theme::parse(q.theme.as_deref()),
+        ),
         Page::Readings => views::readings(&snap, &c),
         Page::People | Page::Teams | Page::Rules | Page::Guests => {
             // An invite just made: its code, kept for this session, shown once and never put in an address.
@@ -3012,10 +3070,10 @@ mod tests {
         for hidden in ["executor", "grafana", "control.fleet", "https://ci.example.com"] {
             assert!(!body.contains(hidden), "{hidden} shown: {body}");
         }
-        // Services sits with the fleet's pages, after Machines and before Graph.
+        // Services sits with the fleet's pages, after Machines and before Architecture.
         let m = body.find(r#"href="/machines""#).unwrap();
         let sv = body.find(r#"href="/services""#).unwrap();
-        let g = body.find(r#"href="/graph""#).unwrap();
+        let g = body.find(r#"href="/architecture""#).unwrap();
         assert!(m < sv && sv < g);
     }
 

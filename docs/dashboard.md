@@ -14,7 +14,7 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Managers, Events, Access), the fleet (Machines, Capacity, Usage, Services, Graph, Readings) and its admin (People,
+Sessions, Managers, Events, Access), the fleet (Machines, Capacity, Usage, Services, Architecture, Readings) and its admin (People,
 Teams, Rules, Guests).
 
 - **Overview**: four numbers (machines online, sessions, what's waiting on you, problems), a list of what needs you
@@ -69,8 +69,17 @@ Teams, Rules, Guests).
 - **Access**: requests waiting for a person's approval, with Approve and Deny, and the windowed roles (`docs/access-control.md`,
   "Windows"): which are open and until when, with Close now, and the recent windows; and the signed-in person's
   [Notifications](#notifications): Slack, email or both for shares and mentions.
-- **Graph**: the control plane, each machine with its nodes and their plugins, which nodes are linked, and which
-  shared tool each node may use.
+- **Architecture**: the fleet as an architecture diagram, to understand it or to put in a report (a SOC 2 audit, a
+  security review). It shows each machine with its nodes (one per Unix user) and their plugins, the services that send
+  the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
+  1Password, Matrix, Slack). Each webhook's line says how it's protected: green with a lock when the control plane
+  checks the sender's signature (GitHub, Sentry, CircleCI), amber when only the secret in the endpoint's address
+  protects it. Four layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
+  travels), **Zones** (trust zones with numbered flows and a table of them) and **Radial** (the least detail); each in
+  a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
+  styles inside, and **Export PNG** a picture of it at twice its size. Logos are from Simple Icons; a sender it doesn't
+  recognise from the endpoint's reader or name gets a plain webhook mark. The address `/graph`, the page this replaced,
+  opens it.
 - **Readings**: the newest of every reading (Claude account usage, token health, `node.status`, `plugin.status`...).
 - **People**: everyone in the fleet and their role, inviting someone (a link that works once, for a week, which they
   open to make their passkey), making someone an admin or a member, removing them, and the invites not used yet.

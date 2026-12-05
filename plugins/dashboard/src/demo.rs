@@ -642,6 +642,15 @@ impl Demo {
             "mentioned": {"chosen": false, "routes": ["default"]},
         }, "routes": ["slack", "email"]}))));
         s.usage_trend = Some(trend(now));
+        // Webhook endpoints: three senders that sign their deliveries, two protected by their address alone.
+        s.endpoints = serde_json::from_value(json!([
+            {"label": "github", "channel": "ci", "eventCount": 1840, "signed": true, "config": {"reader": "github"}},
+            {"label": "sentry", "channel": "errors", "eventCount": 212, "signed": true, "config": {"reader": "sentry"}},
+            {"label": "circleci", "channel": "ci", "eventCount": 96, "signed": true, "config": {"reader": "circleci"}},
+            {"label": "grafana-alerts", "channel": "alerts", "eventCount": 41, "signed": false, "config": {"reader": "alertmanager"}},
+            {"label": "uptime-gatus", "channel": "alerts", "eventCount": 17, "signed": false, "config": {}},
+        ]))
+        .expect("demo endpoints");
         s
     }
 }

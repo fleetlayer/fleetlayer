@@ -43,6 +43,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard's Graph page is now Architecture**: the fleet as an architecture diagram for understanding it or for a
+  report. Machines and their nodes with their plugins, the services that send webhooks with a green line and a lock
+  when their signature is checked and an amber one when only the endpoint's secret address protects them, and the
+  outside services the plugins call. Four layouts (Cloud, Columns, Zones with a table of flows, Radial), light, dark or
+  Auto, and Export SVG (fonts and styles inside) and Export PNG. `/graph` opens it. Logos from Simple Icons (CC0).
 - **Fleetlayer Approve's window comes up focused, ready for Touch ID.** The Mac plugin started the app as a plain
   child of the node, and since macOS 14 such an app can't bring itself to the front, so a request needed a click before
   a touch. The plugin now opens it through Launch Services (`open -n -W -a`); a request answered elsewhere still closes

@@ -658,7 +658,7 @@ and each plugin's state) every minute: `fleetlayer readings node.status`.
 
 ## The dashboard
 
-When the person wants to look around (every machine, session, event and approval, live, with a graph of the fleet),
+When the person wants to look around (every machine, session, event and approval, live, with an architecture diagram of the fleet to export for a report),
 point them at the dashboard, if their fleet runs one: `fleetlayer services` lists it as `dashboard` with its address.
 It shows nothing you can't read with `fleetlayer fleet`, `fleetlayer readings` and `fleetlayer me`, so use those
 yourself.

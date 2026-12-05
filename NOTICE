@@ -238,3 +238,8 @@ MIT or Apache-2.0) as libraries.
 
 The iPhone app (apps/mobile/ios) uses sentry-cocoa (https://github.com/getsentry/sentry-cocoa) as a library, to send
 crash reports. It is under the MIT License, Copyright (c) 2015 Sentry.
+
+fleetlayer-dashboard (plugins/dashboard/src/arch/logos.rs) includes brand marks' path data from Simple Icons
+(https://simpleicons.org, https://github.com/simple-icons/simple-icons, v16.39.0), unchanged, under CC0 1.0 Universal
+(public domain dedication). The marks themselves remain their owners' trademarks, used to name the services a fleet
+connects to; each owner's own usage rules apply.

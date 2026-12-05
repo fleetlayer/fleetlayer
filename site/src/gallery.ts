@@ -61,6 +61,12 @@ const KNOWN: Record<string, [string, string]> = {
   access: ["Access", "Requests waiting for your approval, and the admin windows that are open."],
   capacity: ["Capacity", "How much room each machine has, and the queues for shared build servers."],
   usage: ["Usage", "How fast your agents use each subscription, and when it runs out."],
+  architecture: ["Architecture", "How the fleet is connected: machines, nodes, the webhooks it receives and how each is protected."],
+  // The Architecture page's layouts, each as its export draws it (architecture/…).
+  "architecture/cloud": ["Cloud", "Nested boxes by where things run, like a cloud provider's diagram."],
+  "architecture/columns": ["Columns", "Left to right in the order a webhook delivery travels."],
+  "architecture/zones": ["Zones", "Trust zones with numbered flows and a table of them, for an audit report."],
+  "architecture/radial": ["Radial", "The control plane in the middle, machines and outside services around it."],
   "pages-page": ["A page", "What an agent wrote for you: screenshots, results and what it needs you to decide."],
   "pages-edit": ["Editing a page", "The page's Markdown beside a live preview; on a phone, Source and Preview."],
   "pages-edit-preview": ["The preview", "On a phone, what the page will look like before you save."],
@@ -110,7 +116,7 @@ const KNOWN: Record<string, [string, string]> = {
   "android/proposal": ["A proposal", "An agent proposes a change to its rules: read it in its own words before you decide."],
 };
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
-const GROUPS = ["Web", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];
+const GROUPS = ["Web", "Architecture", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];
 const ORDER = Object.keys(KNOWN);
 
 const SHOT = /^(?<screen>.+?)-(?<theme>light|dark)(?:-(?<width>\d+))?$/;

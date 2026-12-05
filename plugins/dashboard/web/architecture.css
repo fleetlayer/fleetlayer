@@ -1,0 +1,94 @@
+/* The Architecture page's diagrams (plugins/dashboard/src/arch). Also embedded in every exported SVG, so it holds
+ * everything a diagram needs and depends on nothing else: each theme is a set of variables on the diagram's root. */
+
+.arch {
+  --a-bg: #ffffff; --a-panel: #f8fafc; --a-card: #ffffff; --a-line: #e2e8f0; --a-strong: #cbd5e1;
+  --a-ink: #0f172a; --a-ink2: #334155; --a-mute: #64748b; --a-accent: #2f5bd3; --a-accent-bg: #eef2fd;
+  --a-agents: #3b82f6; --a-agents-bg: #eff6ff; --a-signed: #16a34a; --a-secret: #d97706; --a-link: #64748b;
+  --a-out: #94a3b8; --a-disc: #ffffff;
+  font-family: Inter, sans-serif;
+}
+.arch.t-dark {
+  --a-bg: #0b0d12; --a-panel: #11141b; --a-card: #151922; --a-line: #1f2430; --a-strong: #2a3140;
+  --a-ink: #e6e8ec; --a-ink2: #b6becb; --a-mute: #8b94a3; --a-accent: #8aa6f0; --a-accent-bg: #151b2e;
+  --a-agents: #60a5fa; --a-agents-bg: #111a2b; --a-signed: #22c55e; --a-secret: #f59e0b; --a-link: #7d8696;
+  --a-out: #556072; --a-disc: #e6e8ec;
+}
+@media (prefers-color-scheme: dark) {
+  .arch.t-auto {
+    --a-bg: #0b0d12; --a-panel: #11141b; --a-card: #151922; --a-line: #1f2430; --a-strong: #2a3140;
+    --a-ink: #e6e8ec; --a-ink2: #b6becb; --a-mute: #8b94a3; --a-accent: #8aa6f0; --a-accent-bg: #151b2e;
+    --a-agents: #60a5fa; --a-agents-bg: #111a2b; --a-signed: #22c55e; --a-secret: #f59e0b; --a-link: #7d8696;
+    --a-out: #556072; --a-disc: #e6e8ec;
+  }
+}
+.arch text { font-family: Inter, sans-serif; fill: var(--a-ink); }
+.arch .a-bg { fill: var(--a-bg); }
+.arch .a-title { font-size: 22px; font-weight: 650; }
+.arch .a-sub, .arch .a-meta { font-size: 11.5px; fill: var(--a-mute); }
+.arch .a-sub { font-size: 12.5px; }
+.arch .a-meta-s { font-size: 10px; fill: var(--a-mute); }
+.arch .a-small { font-size: 12px; fill: var(--a-ink2); }
+.arch .a-name { font-size: 13.5px; font-weight: 600; }
+.arch .a-group-t { font-size: 12.5px; font-weight: 600; fill: var(--a-ink2); }
+.arch .a-col { font-size: 10.5px; font-weight: 650; letter-spacing: .08em; fill: var(--a-mute); }
+.arch .a-legend-head { font-size: 13.5px; font-weight: 600; }
+.arch .a-mono-s, .arch .a-chip-t { font-family: 'JetBrains Mono', monospace; font-size: 10.5px; fill: var(--a-ink2); }
+.arch .a-chip-t { font-size: 9.5px; }
+.arch .a-th { font-size: 12px; font-weight: 650; }
+.arch .a-td { font-size: 12px; fill: var(--a-ink2); }
+.arch .a-zone-t { font-size: 10.5px; font-weight: 650; letter-spacing: .06em; fill: var(--a-bg); }
+.arch .a-num-t { font-size: 11px; font-weight: 700; fill: var(--a-bg); }
+
+.arch .a-card, .arch .a-tile { fill: var(--a-card); stroke: var(--a-strong); stroke-width: 1.2; }
+.arch .a-group { fill: var(--a-panel); stroke: var(--a-strong); stroke-width: 1.4; }
+.arch .a-group.a-dashed { fill: none; stroke-dasharray: 5 4; }
+.arch .a-group.a-machine { fill: none; }
+.arch .a-badge { fill: var(--a-mute); stroke: none; }
+.arch .a-badge.a-machine { fill: var(--a-ink2); }
+.arch .a-badge .a-logo-ink, .arch .a-badge + g .a-logo-ink { fill: var(--a-bg); }
+.arch .a-tile.a-agents { fill: var(--a-agents-bg); stroke: var(--a-agents); }
+.arch .a-off { opacity: .45; }
+.arch .a-dim { fill: var(--a-panel); }
+.arch .a-cp { fill: var(--a-accent-bg); stroke: var(--a-accent); stroke-width: 2; }
+.arch .a-chip { fill: var(--a-card); stroke: var(--a-strong); }
+.arch .a-logo-disc, .arch .a-node-disc { fill: var(--a-card); stroke: var(--a-strong); stroke-width: 1.4; }
+.arch .a-zone { fill: none; stroke: var(--a-ink); stroke-width: 1; }
+.arch .a-zone-tag, .arch .a-num { fill: var(--a-ink); }
+.arch .a-rule { stroke: var(--a-line); stroke-width: 1; }
+.arch .a-rule-strong { stroke: var(--a-ink); stroke-width: 2; }
+.arch .a-ring-guide { fill: none; stroke: var(--a-line); stroke-width: 1.5; stroke-dasharray: 3 5; }
+.arch .a-pip { fill: var(--a-mute); }
+.arch .a-pip.a-agents { fill: var(--a-agents); }
+.arch .a-mark { fill: var(--a-mute); stroke: none; }
+.arch .a-mark.e-signed { fill: var(--a-signed); }
+.arch .a-mark.e-secret { fill: var(--a-secret); }
+.arch .a-mark.e-link { fill: var(--a-link); }
+.arch .a-mark.e-out { fill: var(--a-out); }
+.arch .a-dot.e-signed { fill: var(--a-signed); }
+.arch .a-dot.e-secret { fill: var(--a-secret); }
+
+.arch .a-logo-ink { fill: var(--a-ink); }
+.arch .a-glyph { fill: none; stroke: var(--a-ink); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.arch .a-glyph-accent { stroke: var(--a-accent); }
+
+.arch .e { fill: none; stroke-width: 2; stroke-linejoin: round; }
+.arch .e-signed { stroke: var(--a-signed); stroke-width: 2.4; }
+.arch .e-secret { stroke: var(--a-secret); stroke-width: 2.4; }
+.arch .e-link { stroke: var(--a-link); stroke-width: 1.4; }
+.arch .e-out { stroke: var(--a-out); stroke-width: 1.3; stroke-dasharray: 4 4; }
+.arch .e-off { stroke-dasharray: 3 4; opacity: .6; }
+.arch .a-lock rect { fill: var(--a-signed); }
+.arch .a-lock path { fill: none; stroke: var(--a-signed); stroke-width: 1.8; }
+.arch .a-ring { fill: var(--a-bg); stroke: var(--a-secret); stroke-width: 2; }
+
+/* The page around the diagram (not in an export). */
+.arch-bar { display: flex; flex-wrap: wrap; gap: var(--space-2xs, .5rem); align-items: center; margin: 0 0 var(--space-xs, .75rem); }
+.arch-gap { flex: 1; }
+.arch-seg { display: inline-flex; border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm); overflow: hidden; }
+.arch-seg a { padding: .4rem .7rem; font-size: var(--text-sm); color: var(--color-ink-2); text-decoration: none; border-right: 1px solid var(--color-rule-2); }
+.arch-seg a:last-child { border-right: 0; }
+.arch-seg a[aria-current] { background: var(--color-surface-2); color: var(--color-ink); font-weight: 600; }
+.arch-panel { padding: 0; overflow: hidden; }
+.arch-scroll { overflow-x: auto; }
+.arch-scroll .arch { display: block; width: 100%; min-width: 60rem; height: auto; }
