@@ -2177,10 +2177,26 @@ fn keys_for(p: &BlockedPrompt, menu: &[PromptOption], answers: &[PromptAnswer]) 
             for (i, (q, a)) in p.questions.iter().zip(answers).enumerate() {
                 let label = format!("question {} ({})", i + 1, q.header);
                 let valid = |n: u32| (1..=q.options.len() as u32).contains(&n);
-                if let Some(text) = &a.text {
-                    if q.multi_select {
-                        return bad(format!("{label} is a multiple choice: pick options, not text"));
+                let text = a.text.as_ref().filter(|t| !t.trim().is_empty());
+                if let Some(text) = text
+                    && q.multi_select
+                {
+                    // Its picks ticked by number (the cursor stays on the first row), then down to the "Type
+                    // something" row, whose words tick it; Tab leaves the row for "Next", which Enter takes (seen on
+                    // 2.1.337). Words alone are an answer too.
+                    let other = q.other.ok_or_else(|| RpcError::invalid_params(format!("{label} takes no text")))?;
+                    let picks: Vec<u32> = a.picks.iter().copied().chain(a.pick).collect();
+                    if !picks.iter().all(|n| valid(*n)) {
+                        return bad(format!("{label}: pick options 1 to {}", q.options.len()));
                     }
+                    steps.extend(picks.into_iter().map(digit));
+                    steps.extend((1..other).map(|_| KeyStep::Key("down".into())));
+                    steps.extend([
+                        KeyStep::Text(text.clone()),
+                        KeyStep::Key("tab".into()),
+                        KeyStep::Key("enter".into()),
+                    ]);
+                } else if let Some(text) = text {
                     let other = q.other.ok_or_else(|| RpcError::invalid_params(format!("{label} takes no text")))?;
                     steps.extend([digit(other), KeyStep::Text(text.clone()), KeyStep::Key("enter".into())]);
                 } else if q.multi_select {
@@ -2193,6 +2209,10 @@ fn keys_for(p: &BlockedPrompt, menu: &[PromptOption], answers: &[PromptAnswer]) 
                     steps.push(KeyStep::Key("tab".into()));
                 } else {
                     match one(a) {
+                        // Beside previews a number only moves the cursor: Enter answers (2.1.337).
+                        Some(n) if valid(n) && q.options.iter().any(|o| o.preview.is_some()) => {
+                            steps.extend([digit(n), KeyStep::Key("enter".into())])
+                        }
                         Some(n) if valid(n) => steps.push(digit(n)),
                         _ => return bad(format!("{label}: pick one option, 1 to {}", q.options.len())),
                     }
@@ -2545,6 +2565,71 @@ pub fn limit_menu(screen: &str) -> Option<(String, Vec<PromptOption>)> {
     Some((limit.to_string(), options))
 }
 
+/// A one-question form (Claude Code's AskUserQuestion) on the screen, for a session blocked on it whose hook was
+/// missed: its header (` ☐ Release`), the question (after the form's side rule, wrapped), its options with their
+/// descriptions, checkboxes for a multiple choice, "Type something" as `other`; "Chat about this" isn't an answer.
+/// None for a form of several questions (its tab bar, `←  ☐ A  ☐ B  ✔ Submit  →`: only the question showing could be
+/// read) and for options with previews (their boxes cover the list).
+pub(crate) fn read_question_form(screen: &str) -> Option<BlockedPrompt> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let menu = parse_menu(screen);
+    let cursor = lines.iter().rposition(|l| l.trim_start().starts_with('❯'))?;
+    let rule = |l: &str| l.trim().chars().count() >= 8 && l.trim().chars().all(|c| c == '─');
+    let top = lines[..cursor].iter().rposition(|l| rule(l))?;
+    let is_option = |l: &str, n: u32| {
+        let t = l.trim_start();
+        t.strip_prefix('❯').unwrap_or(t).trim_start().starts_with(&format!("{n}. "))
+    };
+    let first = (top + 1..lines.len()).find(|i| is_option(lines[*i], 1))?;
+    let mut above = lines[top + 1..first].iter().map(|l| l.trim()).filter(|l| !l.is_empty());
+    let head = above.next()?;
+    let header = head.strip_prefix('☐').or_else(|| head.strip_prefix('☒'))?.trim().to_string();
+    let question = above.map(|l| l.trim_start_matches('│').trim()).collect::<Vec<_>>().join(" ");
+    let below = &lines[first..];
+    if menu.is_empty() || question.is_empty() || below.iter().any(|l| l.contains('┌')) {
+        return None;
+    }
+    let multi_select = below.iter().any(|l| l.contains("[ ] ") || l.contains("[✔] "));
+    let (mut options, mut other) = (vec![], None);
+    for o in menu {
+        match o.label.as_str() {
+            "Chat about this" => {}
+            "Type something." | "Type something" => other = Some(o.n),
+            _ => {
+                let at = below.iter().position(|l| is_option(l, o.n));
+                let description = at
+                    .and_then(|at| below.get(at + 1))
+                    .map(|l| l.trim())
+                    .filter(|l| !l.is_empty() && *l != "Next" && !rule(l) && !(1..=9).any(|n| is_option(l, n)));
+                options.push(ext::PromptOption { description: description.map(str::to_string), ..o });
+            }
+        }
+    }
+    if options.is_empty() {
+        return None;
+    }
+    let id = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("question", &header, &question, options.iter().map(|o| &o.label).collect::<Vec<_>>()).hash(&mut h);
+        format!("{SCREEN_ID}q-{:016x}", h.finish())
+    };
+    Some(BlockedPrompt {
+        id,
+        kind: PromptKind::Question,
+        at: jiff::Timestamp::now(),
+        source: "screen".into(),
+        questions: vec![ext::PromptQuestion { header, question, multi_select, options, other }],
+        tool: None,
+        plan: None,
+        options: vec![],
+        options_from: Some("screen".into()),
+        asked_by: None,
+        warning: None,
+        tool_use_id: None,
+    })
+}
+
 /// Claude Code's usage-limit menu as a question with its options, answered from anywhere like any other (sc-9372):
 /// the limit and when it resets as its warning. Its id is the same for as long as it shows that limit.
 fn read_limit_menu(screen: &str) -> Option<BlockedPrompt> {
@@ -2827,7 +2912,8 @@ pub async fn screen_tick(node: &Node, session: &Session, peer: &fleetlayer_plugi
     // Written only over the prompt this read started from: one cleared or replaced meanwhile isn't brought back.
     let expected = now.map(|p| p.id.clone());
     // A start-up screen (Claude Code's folder trust), or its usage-limit menu, shows as what it is, while it shows.
-    if let Some(p) = read_startup(&text).or_else(|| read_limit_menu(&text)) {
+    // So does a one-question form whose hook was missed (a session started before the hooks were installed).
+    if let Some(p) = read_startup(&text).or_else(|| read_limit_menu(&text)).or_else(|| read_question_form(&text)) {
         w.missed = 0;
         if expected.as_deref() != Some(p.id.as_str()) {
             node.registry.set_startup_prompt(&session.session_id, expected.as_deref(), p).await;
@@ -3450,7 +3536,18 @@ mod tests {
         // Wrong counts and out-of-range picks are refused before anything is typed.
         assert!(keys_for(&form, &[], &[pick(2)]).is_err());
         assert!(keys_for(&single, &[], &[pick(4)]).is_err());
-        assert!(keys_for(&form, &[], &[pick(1), text.clone()]).is_err(), "no text in a multiple choice");
+        // Words on a multiple choice: its picks, down to the "Type something" row, the words, Tab to Next, Enter.
+        let both = PromptAnswer { picks: vec![2], text: Some("Fig".into()), ..Default::default() };
+        assert_eq!(
+            keys(&keys_for(&form, &[], &[pick(1), both]).unwrap()),
+            ["1", "2", "down", "down", "down", "text:Fig", "tab", "enter"]
+        );
+        assert_eq!(
+            keys(&keys_for(&form, &[], &[pick(1), text.clone()]).unwrap()),
+            ["1", "down", "down", "down", "text:A mango", "tab", "enter"]
+        );
+        let bad_pick = PromptAnswer { picks: vec![7], text: Some("Fig".into()), ..Default::default() };
+        assert!(keys_for(&form, &[], &[pick(1), bad_pick]).is_err());
 
         let menu = parse_menu(PERMISSION);
         let perm = prompt(PromptKind::Permission, vec![]);
@@ -3461,6 +3558,71 @@ mod tests {
         let plan_menu = parse_menu(PLAN);
         let feedback = PromptAnswer { text: Some("shorter".into()), ..Default::default() };
         assert_eq!(keys(&keys_for(&plan, &plan_menu, &[feedback]).unwrap()), ["3", "text:shorter", "enter"]);
+    }
+
+    /// Every prompt form Claude Code shows (plugins/claude-code/fixtures/prompts, read off 2.1.337 with made-up
+    /// words): its screen reads as that prompt showing, and each answer becomes the keys the fixture says Claude Code
+    /// takes, or is refused before anything is typed. The plugin tests the hooks and the app its answers against the
+    /// same files.
+    #[test]
+    fn every_prompt_form_takes_its_answers_as_claude_codes_keys() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/claude-code/fixtures/prompts");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let f: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut v = f["prompt"].clone();
+            v["id"] = json!("p");
+            v["at"] = json!("2026-12-05T00:00:00Z");
+            v["source"] = json!("hook");
+            let p: BlockedPrompt = serde_json::from_value(v).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let screen = f["screen"].as_str().unwrap();
+            let menu = parse_menu(screen);
+            assert!(showing(&p, screen, &menu), "{path:?}: its screen shows it");
+            // A one-question form without previews reads off the screen as its hook says it (for a session whose
+            // hook was missed); a form of several questions, previews, a plan or a permission dialog don't.
+            let one = p.kind == PromptKind::Question
+                && p.questions.len() == 1
+                && p.questions[0].options.iter().all(|o| o.preview.is_none());
+            match read_question_form(screen) {
+                Some(read) => {
+                    assert!(one, "{path:?}: read as a question");
+                    assert_eq!(read.questions, p.questions, "{path:?}");
+                    assert_eq!((read.source.as_str(), read.id.starts_with(SCREEN_ID)), ("screen", true));
+                    assert!(showing(&read, screen, &menu), "{path:?}: what was read shows");
+                }
+                None => assert!(!one, "{path:?}: not read off the screen"),
+            }
+            // The multiple choice alone, as a one-question form shows it.
+            if path.ends_with("form-multi-select.json") {
+                let alone = screen.replace("←  ☐ Fruit  ☐ Size  ✔ Submit  →", " ☐ Fruit");
+                let read = read_question_form(&alone).expect("a one-question multiple choice");
+                assert_eq!(read.questions, p.questions[..1], "{path:?}");
+                let answers = [PromptAnswer { picks: vec![2], text: Some("Kiwi".into()), ..Default::default() }];
+                assert_eq!(
+                    keys(&keys_for(&read, &[], &answers).unwrap()),
+                    ["2", "down", "down", "down", "text:Kiwi", "tab", "enter"]
+                );
+                assert!(needs_review(&read));
+            }
+            for case in f["answers"].as_array().unwrap() {
+                let answers: Vec<PromptAnswer> = serde_json::from_value(case["answers"].clone()).unwrap();
+                let got = keys_for(&p, &menu, &answers);
+                match case["keys"].as_array() {
+                    Some(want) => {
+                        let want: Vec<&str> = want.iter().map(|k| k.as_str().unwrap()).collect();
+                        assert_eq!(
+                            keys(&got.unwrap_or_else(|e| panic!("{path:?} {case}: {e:?}"))),
+                            want,
+                            "{path:?} {case}"
+                        );
+                    }
+                    None => assert!(got.is_err(), "{path:?} {case}: refused"),
+                }
+            }
+            seen += 1;
+        }
+        assert!(seen >= 8, "the fixtures are read");
     }
 
     /// Screens read from Claude Code 2.1.332 showing a question form, with the request that quotes the question
@@ -3735,6 +3897,7 @@ pub(crate) mod live_tests {
                         multi_select: true,
                         multi_question: true,
                         other: true,
+                        multi_select_other: true,
                         only: vec![],
                     }),
                 }),

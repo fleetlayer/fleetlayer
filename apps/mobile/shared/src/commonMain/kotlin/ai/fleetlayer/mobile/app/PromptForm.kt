@@ -13,11 +13,15 @@ import androidx.compose.runtime.setValue
  * to do differently". Answers go together, once every question has one, as `fleetlayer session answer` sends them (one
  * per question, in order).
  */
-class PromptForm(val prompt: BlockedPrompt, private val takesOther: Boolean = true) {
+class PromptForm(
+    val prompt: BlockedPrompt,
+    private val takesOther: Boolean = true,
+    private val takesOtherOnMultipleChoice: Boolean = true,
+) {
     /** Each question's picked option numbers. */
     private val picks = mutableStateMapOf<Int, Set<Int>>()
 
-    /** Each question's typed words, while its "Type something" is chosen. */
+    /** Each question's typed words, while its "Type something" is chosen (beside the picks, on a multiple choice). */
     private val typed = mutableStateMapOf<Int, String>()
 
     /** A plan's or permission prompt's option that takes words, once tapped, and the words. */
@@ -35,8 +39,9 @@ class PromptForm(val prompt: BlockedPrompt, private val takesOther: Boolean = tr
     /** The options a question lists as buttons: "Type something" is a field of its own. */
     fun options(q: Int): List<BlockedPrompt.Option> = questions[q].let { question -> question.options.filter { it.n != question.other } }
 
-    /** Whether a question offers typed words: a single choice with "Type something", on a node that takes them. */
-    fun offersOther(q: Int): Boolean = takesOther && questions[q].other != null && !isMulti(q)
+    /** Whether a question offers typed words: one with "Type something", on a node that takes them there. */
+    fun offersOther(q: Int): Boolean =
+        takesOther && questions[q].other != null && (!isMulti(q) || takesOtherOnMultipleChoice)
 
     fun picked(q: Int, option: Int): Boolean = option in picks[q].orEmpty()
 
@@ -55,20 +60,23 @@ class PromptForm(val prompt: BlockedPrompt, private val takesOther: Boolean = tr
         }
     }
 
-    /** Chooses a question's "Type something", or changes its words. */
+    /** Chooses a question's "Type something", or changes its words: in place of the pick of a single choice, beside the
+     * picks of a multiple choice. */
     fun type(q: Int, text: String) {
         if (!offersOther(q)) return
-        picks.remove(q)
+        if (!isMulti(q)) picks.remove(q)
         typed[q] = text
     }
 
     /** One question's answer so far, or null while it has none. */
     fun answer(q: Int): PromptAnswer? {
-        typed[q]?.let { return if (it.isBlank()) null else PromptAnswer(text = it.trim()) }
+        val words = typed[q]?.trim()?.ifEmpty { null }
         val p = picks[q].orEmpty().sorted()
         return when {
+            isMulti(q) && words != null -> PromptAnswer(picks = p.ifEmpty { null }, text = words)
+            isMulti(q) -> if (p.isEmpty()) null else PromptAnswer(picks = p)
+            q in typed -> words?.let { PromptAnswer(text = it) }
             p.isEmpty() -> null
-            isMulti(q) -> PromptAnswer(picks = p)
             else -> PromptAnswer(pick = p.first())
         }
     }

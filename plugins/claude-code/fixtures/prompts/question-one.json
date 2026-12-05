@@ -1,0 +1,119 @@
+{
+  "about": "One question with three options, then Type something and Chat about this.",
+  "claudeCode": "2.1.337",
+  "hooks": [
+    {
+      "session_id": "s",
+      "hook_event_name": "PreToolUse",
+      "permission_mode": "default",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+        "questions": [
+          {
+            "question": "The changelog page is on the test server. It shows one row: two short paragraphs on the left and a picture of the latest release on the right, matching light and dark mode. Ship it?",
+            "header": "Release",
+            "options": [
+              {
+                "label": "Ship it",
+                "description": "Publish the changelog page and merge the pull request."
+              },
+              {
+                "label": "Use a list instead",
+                "description": "Swap the single picture for a list of the last five releases."
+              },
+              {
+                "label": "Changes needed",
+                "description": "Tell me what to change (use Other or notes)."
+              }
+            ],
+            "multiSelect": false
+          }
+        ]
+      },
+      "tool_use_id": "toolu_fixture_1"
+    }
+  ],
+  "prompt": {
+    "kind": "question",
+    "questions": [
+      {
+        "header": "Release",
+        "question": "The changelog page is on the test server. It shows one row: two short paragraphs on the left and a picture of the latest release on the right, matching light and dark mode. Ship it?",
+        "multiSelect": false,
+        "options": [
+          {
+            "n": 1,
+            "label": "Ship it",
+            "description": "Publish the changelog page and merge the pull request."
+          },
+          {
+            "n": 2,
+            "label": "Use a list instead",
+            "description": "Swap the single picture for a list of the last five releases."
+          },
+          {
+            "n": 3,
+            "label": "Changes needed",
+            "description": "Tell me what to change (use Other or notes)."
+          }
+        ],
+        "other": 4
+      }
+    ]
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────\n ☐ Release\n\n│ The changelog page is on the test server. It shows one row: two short paragraphs on the left and a picture of the latest release on the right, matching light and dark mode. Ship it?\n\n❯ 1. Ship it\n     Publish the changelog page and merge the pull request.\n  2. Use a list instead\n     Swap the single picture for a list of the last five releases.\n  3. Changes needed\n     Tell me what to change (use Other or notes).\n  4. Type something.\n───────────────────────────────\n  5. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n",
+  "answers": [
+    {
+      "answers": [
+        {
+          "pick": 1
+        }
+      ],
+      "keys": [
+        "1"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "text": "Make the picture smaller"
+        }
+      ],
+      "keys": [
+        "4",
+        "text:Make the picture smaller",
+        "enter"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "pick": 4
+        }
+      ],
+      "refused": "range"
+    },
+    {
+      "answers": [
+        {
+          "picks": [
+            1,
+            2
+          ]
+        }
+      ],
+      "refused": "range"
+    },
+    {
+      "answers": [
+        {
+          "pick": 1
+        },
+        {
+          "pick": 2
+        }
+      ],
+      "refused": "count"
+    }
+  ]
+}

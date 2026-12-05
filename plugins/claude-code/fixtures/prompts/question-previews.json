@@ -1,0 +1,80 @@
+{
+  "about": "One question whose options have previews: the preview beside the list, no Type something row (notes, with n, instead), Chat about this unnumbered. A number moves the cursor only: Enter answers.",
+  "claudeCode": "2.1.337",
+  "hooks": [
+    {
+      "session_id": "s",
+      "hook_event_name": "PreToolUse",
+      "permission_mode": "default",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+        "questions": [
+          {
+            "question": "Which layout should the label use?",
+            "header": "Label",
+            "options": [
+              {
+                "label": "One line",
+                "description": "Name only.",
+                "preview": "+------+\n| Figs |\n+------+"
+              },
+              {
+                "label": "Two lines",
+                "description": "Name and count.",
+                "preview": "+------+\n| Figs |\n| 12   |\n+------+"
+              }
+            ],
+            "multiSelect": false
+          }
+        ]
+      },
+      "tool_use_id": "toolu_fixture_5"
+    }
+  ],
+  "prompt": {
+    "kind": "question",
+    "questions": [
+      {
+        "header": "Label",
+        "question": "Which layout should the label use?",
+        "multiSelect": false,
+        "options": [
+          {
+            "n": 1,
+            "label": "One line",
+            "description": "Name only.",
+            "preview": "+------+\n| Figs |\n+------+"
+          },
+          {
+            "n": 2,
+            "label": "Two lines",
+            "description": "Name and count.",
+            "preview": "+------+\n| Figs |\n| 12   |\n+------+"
+          }
+        ]
+      }
+    ]
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────\n ☐ Label\n\nWhich layout should the label use?\n\n❯ 1. One line                     ┌──────────────────────────────────────────┐\n  2. Two lines                    │ +------+                                 │\n                                  │ | Figs |                                 │\n                                  │ +------+                                 │\n                                  └──────────────────────────────────────────┘\n\n                                  Notes: press n to add notes\n\n────────────────────────────────────────────────────────────────────────────────\n  Chat about this\n\nEnter to select · ↑/↓ to navigate · n to add notes · Esc to cancel\n",
+  "answers": [
+    {
+      "answers": [
+        {
+          "pick": 2
+        }
+      ],
+      "keys": [
+        "2",
+        "enter"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "text": "Three lines"
+        }
+      ],
+      "refused": "no-text"
+    }
+  ]
+}

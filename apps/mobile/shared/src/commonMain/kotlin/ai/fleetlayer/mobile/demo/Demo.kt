@@ -742,6 +742,20 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     it.getValue("meta").jsonObject + mapOf(
                         "status" to JsonPrimitive("blocked"),
                         "prompt" to onboardingPrompt(),
+                        // Claude Code's node: every form answered from the app, words on a multiple choice included.
+                        "capabilities" to obj(
+                            "say" to obj("whileWorking" to "queue", "multiline" to true, "pictures" to obj("max" to 4)),
+                            "queue" to obj("edit" to true, "sendNow" to true),
+                            "interrupt" to true,
+                            "subagents" to true,
+                            "transcript" to true,
+                            "prompts" to obj(
+                                "kinds" to JsonArray(listOf("question", "permission", "plan").map(::JsonPrimitive)),
+                                "answer" to obj(
+                                    "multiSelect" to true, "multiQuestion" to true, "other" to true, "multiSelectOther" to true,
+                                ),
+                            ),
+                        ),
                     ),
                 )
             }

@@ -1,0 +1,163 @@
+{
+  "about": "A form of two single-choice questions with a tab bar; each has Type something and Chat about this; answered together, then its review submitted.",
+  "claudeCode": "2.1.337",
+  "hooks": [
+    {
+      "session_id": "s",
+      "hook_event_name": "PreToolUse",
+      "permission_mode": "default",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+        "questions": [
+          {
+            "question": "The CI checklist is ready. Which formatter policy should every project follow? I'll send each project its stories once you choose.",
+            "header": "Formatters",
+            "options": [
+              {
+                "label": "Hook auto-fix, no CI gate (Recommended)",
+                "description": "The pre-commit hook formats changed files and CI never fails on formatting."
+              },
+              {
+                "label": "CI bot commits the fix",
+                "description": "CI runs the formatter and pushes a formatting commit. Builds don't fail, but it adds commits."
+              },
+              {
+                "label": "Drop formatting checks",
+                "description": "No formatter in CI or hooks. Code style drifts wherever nobody formats."
+              },
+              {
+                "label": "Decide per project",
+                "description": "Follow the checklist's recommendation for each repository."
+              }
+            ],
+            "multiSelect": false
+          },
+          {
+            "question": "Which linters should the projects run?",
+            "header": "Tool picks",
+            "options": [
+              {
+                "label": "One shared list",
+                "description": "Every project runs the same linters."
+              },
+              {
+                "label": "Each project picks",
+                "description": "Every project keeps its own list."
+              }
+            ],
+            "multiSelect": false
+          }
+        ]
+      },
+      "tool_use_id": "toolu_fixture_3"
+    }
+  ],
+  "prompt": {
+    "kind": "question",
+    "questions": [
+      {
+        "header": "Formatters",
+        "question": "The CI checklist is ready. Which formatter policy should every project follow? I'll send each project its stories once you choose.",
+        "multiSelect": false,
+        "options": [
+          {
+            "n": 1,
+            "label": "Hook auto-fix, no CI gate (Recommended)",
+            "description": "The pre-commit hook formats changed files and CI never fails on formatting."
+          },
+          {
+            "n": 2,
+            "label": "CI bot commits the fix",
+            "description": "CI runs the formatter and pushes a formatting commit. Builds don't fail, but it adds commits."
+          },
+          {
+            "n": 3,
+            "label": "Drop formatting checks",
+            "description": "No formatter in CI or hooks. Code style drifts wherever nobody formats."
+          },
+          {
+            "n": 4,
+            "label": "Decide per project",
+            "description": "Follow the checklist's recommendation for each repository."
+          }
+        ],
+        "other": 5
+      },
+      {
+        "header": "Tool picks",
+        "question": "Which linters should the projects run?",
+        "multiSelect": false,
+        "options": [
+          {
+            "n": 1,
+            "label": "One shared list",
+            "description": "Every project runs the same linters."
+          },
+          {
+            "n": 2,
+            "label": "Each project picks",
+            "description": "Every project keeps its own list."
+          }
+        ],
+        "other": 3
+      }
+    ]
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────\n←  ☐ Formatters  ☐ Tool picks  ✔ Submit  →\n\n│ The CI checklist is ready. Which formatter policy should every project follow? I'll send each project its stories once you choose.\n\n❯ 1. Hook auto-fix, no CI gate (Recommended)\n     The pre-commit hook formats changed files and CI never fails on formatting.\n  2. CI bot commits the fix\n     CI runs the formatter and pushes a formatting commit. Builds don't fail, but it adds commits.\n  3. Drop formatting checks\n     No formatter in CI or hooks. Code style drifts wherever nobody formats.\n  4. Decide per project\n     Follow the checklist's recommendation for each repository.\n  5. Type something.\n───────────────────────────────\n  6. Chat about this\n\nEnter to select · Tab/Arrow keys to navigate · Esc to cancel\n",
+  "answers": [
+    {
+      "answers": [
+        {
+          "pick": 1
+        },
+        {
+          "pick": 2
+        }
+      ],
+      "keys": [
+        "1",
+        "2"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "text": "Ask each project's lead"
+        },
+        {
+          "pick": 1
+        }
+      ],
+      "keys": [
+        "5",
+        "text:Ask each project's lead",
+        "enter",
+        "1"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "pick": 1
+        },
+        {
+          "text": "Only rustfmt"
+        }
+      ],
+      "keys": [
+        "1",
+        "3",
+        "text:Only rustfmt",
+        "enter"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "pick": 1
+        }
+      ],
+      "refused": "count"
+    }
+  ]
+}

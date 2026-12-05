@@ -1,0 +1,80 @@
+{
+  "about": "One question with two options, then Type something and Chat about this.",
+  "claudeCode": "2.1.337",
+  "hooks": [
+    {
+      "session_id": "s",
+      "hook_event_name": "PreToolUse",
+      "permission_mode": "default",
+      "tool_name": "AskUserQuestion",
+      "tool_input": {
+        "questions": [
+          {
+            "question": "The shared browser is on the staging sign-in page. Could you sign in there, so I can check the admin pages for the pull request?",
+            "header": "Sign in",
+            "options": [
+              {
+                "label": "Signed in",
+                "description": "I've signed in to the staging site in the shared browser tab."
+              },
+              {
+                "label": "Skip the browser checks",
+                "description": "Leave the admin pages untested for now."
+              }
+            ],
+            "multiSelect": false
+          }
+        ]
+      },
+      "tool_use_id": "toolu_fixture_2"
+    }
+  ],
+  "prompt": {
+    "kind": "question",
+    "questions": [
+      {
+        "header": "Sign in",
+        "question": "The shared browser is on the staging sign-in page. Could you sign in there, so I can check the admin pages for the pull request?",
+        "multiSelect": false,
+        "options": [
+          {
+            "n": 1,
+            "label": "Signed in",
+            "description": "I've signed in to the staging site in the shared browser tab."
+          },
+          {
+            "n": 2,
+            "label": "Skip the browser checks",
+            "description": "Leave the admin pages untested for now."
+          }
+        ],
+        "other": 3
+      }
+    ]
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────\n ☐ Sign in\n\n│ The shared browser is on the staging sign-in page. Could you sign in there, so I can check the admin pages for the pull request?\n\n❯ 1. Signed in\n     I've signed in to the staging site in the shared browser tab.\n  2. Skip the browser checks\n     Leave the admin pages untested for now.\n  3. Type something.\n───────────────────────────────\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel\n",
+  "answers": [
+    {
+      "answers": [
+        {
+          "pick": 2
+        }
+      ],
+      "keys": [
+        "2"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "text": "Give me ten minutes"
+        }
+      ],
+      "keys": [
+        "3",
+        "text:Give me ten minutes",
+        "enter"
+      ]
+    }
+  ]
+}

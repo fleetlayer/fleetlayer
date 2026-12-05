@@ -458,6 +458,60 @@ pub fn last_turn(path: &Path) -> Option<Turn> {
     })
 }
 
+/// The question or plan a transcript shows waiting for its answer, as the `PreToolUse` event that raised it, with its
+/// time: the main agent's last `AskUserQuestion` or `ExitPlanMode` call with no result after it, and nothing the
+/// agent said since. For a session whose hooks this plugin hasn't heard since it started: the tracker keeps prompts
+/// only in memory, so a node or plugin restart while a question shows (a deploy) would lose it while the screen still
+/// says the session is blocked. A permission prompt isn't recovered (an unfinished call can just be running): the
+/// screen tells those.
+pub fn unanswered(path: &Path, session: &str) -> Option<(Value, Timestamp)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(LAST_TURN_TAIL))).ok()?;
+    let mut tail = Vec::new();
+    f.read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for line in text.lines().rev() {
+        let Ok(r) = serde_json::from_str::<Value>(line) else { continue };
+        if r["isSidechain"] == true {
+            continue;
+        }
+        let blocks = r["message"]["content"].as_array();
+        match r["type"].as_str() {
+            Some("user") => {
+                let results: Vec<&str> = blocks
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b["type"] == "tool_result")
+                    .filter_map(|b| b["tool_use_id"].as_str())
+                    .collect();
+                // A prompt typed or delivered since: whatever was asked before has been dealt with.
+                if results.is_empty() && r["isMeta"] != true && r["isCompactSummary"] != true {
+                    return None;
+                }
+                answered.extend(results.into_iter().map(str::to_string));
+            }
+            Some("assistant") => {
+                let at = r["timestamp"].as_str()?.parse::<Timestamp>().ok()?;
+                let call = blocks.into_iter().flatten().rev().find(|b| {
+                    b["type"] == "tool_use" && matches!(b["name"].as_str(), Some("AskUserQuestion" | "ExitPlanMode"))
+                });
+                let call = call.filter(|b| b["id"].as_str().is_some_and(|id| !answered.contains(id)))?;
+                // Any other call in it still running, or text after a finished one: the asking call is the last thing.
+                return Some((
+                    json!({"session_id": session, "hook_event_name": "PreToolUse", "tool_name": call["name"],
+                        "tool_use_id": call["id"], "tool_input": call["input"]}),
+                    at,
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// What a submitted prompt's text says started the turn: background work's notice, a message delivered as text (a
 /// session's, or one typed in by a messaging tool), or else a person typing.
 pub fn turn_of(prompt: &str, at: Timestamp) -> Turn {
@@ -511,7 +565,9 @@ fn made_up_id(session: &str, v: &Value, now: Timestamp) -> String {
     format!("p-{:016x}", h.finish())
 }
 
-/// `AskUserQuestion`'s questions, its options numbered as Claude Code shows them, then "Type something".
+/// `AskUserQuestion`'s questions, its options numbered as Claude Code shows them, then "Type something". A question
+/// whose options have previews has no "Type something" row (notes instead, which aren't answered from here), so no
+/// `other` (2.1.337).
 fn questions(input: &Value) -> Vec<PromptQuestion> {
     input["questions"]
         .as_array()
@@ -534,7 +590,7 @@ fn questions(input: &Value) -> Vec<PromptQuestion> {
                 header: q["header"].as_str().unwrap_or("").to_string(),
                 question: q["question"].as_str().unwrap_or("").to_string(),
                 multi_select: q["multiSelect"].as_bool().unwrap_or(false),
-                other: Some(options.len() as u32 + 1),
+                other: options.iter().all(|o| o.preview.is_none()).then_some(options.len() as u32 + 1),
                 options,
             }
         })
@@ -626,7 +682,8 @@ mod tests {
             p.questions[0].options[1],
             PromptOption { n: 2, label: "Blue".into(), description: None, preview: None }
         );
-        assert_eq!((p.questions[0].other, p.questions[1].multi_select), (Some(3), true));
+        // Beside previews there's no "Type something" row.
+        assert_eq!((p.questions[0].other, p.questions[1].other, p.questions[1].multi_select), (None, Some(3), true));
         assert_eq!(p.questions[0].options[0].preview.as_deref(), Some("[ red ]"));
         // Another tool's PostToolUse doesn't clear it.
         assert_eq!(t.event(&ev("PostToolUse", json!({"tool_name": "Read", "tool_use_id": "toolu_0"})), now), None);
@@ -983,5 +1040,95 @@ mod tests {
         assert_eq!(c["truncated"], true);
         assert!(c.to_string().len() <= TOOL_INPUT_MAX);
         assert_eq!(capped(&json!({"command": "ls"})), json!({"command": "ls"}));
+    }
+
+    /// `a` holds everything `want` says: objects key by key, arrays item by item, anything else equal.
+    fn holds(a: &Value, want: &Value) -> bool {
+        match (a, want) {
+            (Value::Object(a), Value::Object(w)) => w.iter().all(|(k, v)| a.get(k).is_some_and(|x| holds(x, v))),
+            (Value::Array(a), Value::Array(w)) => a.len() == w.len() && a.iter().zip(w).all(|(x, v)| holds(x, v)),
+            _ => a == want,
+        }
+    }
+
+    /// Every prompt form Claude Code shows (fixtures/prompts, read off 2.1.337 with made-up words): its hooks, in
+    /// order, raise the prompt the fixture expects. The node's keys and the app's answers are tested against the same
+    /// files.
+    #[test]
+    fn every_prompt_form_is_captured_from_its_hooks() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/prompts");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let f: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let mut t = Tracker::default();
+            let now = Timestamp::now();
+            for h in f["hooks"].as_array().unwrap() {
+                t.event(h, now);
+            }
+            let p = t.get("s").and_then(|w| w.prompt.clone()).unwrap_or_else(|| panic!("{path:?}: no prompt"));
+            let got = serde_json::to_value(&p).unwrap();
+            assert!(holds(&got, &f["prompt"]), "{path:?}:\n got {got:#}\n want {:#}", f["prompt"]);
+            assert_eq!(p.id, f["hooks"][0]["tool_use_id"].as_str().unwrap(), "{path:?}");
+            seen += 1;
+        }
+        assert!(seen >= 8, "the fixtures are read");
+    }
+
+    /// A question or plan still waiting in the transcript is raised again after a restart (a deploy while it shows);
+    /// one answered, dismissed, or followed by a new prompt isn't, and a subagent's (in its own transcript) isn't.
+    #[test]
+    fn an_unanswered_question_is_read_from_the_transcript() {
+        let dir = std::env::temp_dir().join(format!("fl-unanswered-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.jsonl");
+        let ask = json!({"type": "assistant", "timestamp": "2026-12-05T04:14:51.542Z", "message": {"content": [
+            {"type": "text", "text": "One question:"},
+            {"type": "tool_use", "id": "toolu_q", "name": "AskUserQuestion", "input": {"questions": [
+                {"question": "Ship it?", "header": "Release", "multiSelect": false,
+                 "options": [{"label": "Ship it", "description": "Merge it."}, {"label": "Not yet", "description": "Wait."}]}]}}]}});
+        let before = json!({"type": "user", "timestamp": "2026-12-05T04:14:47.414Z", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_b", "content": "200"}]}});
+        let queued =
+            json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-05T04:50:23.683Z"});
+        let write = |lines: &[&Value]| {
+            std::fs::write(&path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+        };
+        write(&[&before, &ask, &queued]);
+        let (event, at) = unanswered(&path, "s").expect("still asking");
+        assert_eq!(at.to_string(), "2026-12-05T04:14:51.542Z");
+        let mut t = Tracker::default();
+        assert!(t.event(&event, at).is_some());
+        let p = t.get("s").unwrap().prompt.clone().unwrap();
+        assert_eq!(
+            (p.id.as_str(), p.kind, p.questions[0].header.as_str()),
+            ("toolu_q", PromptKind::Question, "Release")
+        );
+        assert_eq!(t.watched().get("s").map(String::as_str), Some("toolu_q"), "its result clears it");
+
+        // Answered or dismissed (Esc writes a result too).
+        let result = json!({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_q", "content": "User has answered", "is_error": false}]}});
+        write(&[&before, &ask, &result]);
+        assert!(unanswered(&path, "s").is_none());
+        // A prompt typed since.
+        let typed = json!({"type": "user", "message": {"content": "carry on"}});
+        write(&[&ask, &typed]);
+        assert!(unanswered(&path, "s").is_none());
+        // The agent went on after it (another call's result came back and it answered something else).
+        let later = json!({"type": "assistant", "timestamp": "2026-12-05T04:15:00Z", "message": {"content": [{"type": "text", "text": "Done."}]}});
+        write(&[&ask, &later]);
+        assert!(unanswered(&path, "s").is_none());
+        // A plan waiting is raised too; a subagent's call isn't the main agent's.
+        let plan = json!({"type": "assistant", "timestamp": "2026-12-05T04:16:00Z", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_p", "name": "ExitPlanMode", "input": {"plan": "1. Do it."}}]}});
+        write(&[&plan]);
+        assert_eq!(unanswered(&path, "s").unwrap().0["tool_name"], "ExitPlanMode");
+        let mut side = ask.clone();
+        side["isSidechain"] = json!(true);
+        write(&[&side]);
+        assert!(unanswered(&path, "s").is_none());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

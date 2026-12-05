@@ -61,10 +61,23 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **Every prompt answered from the phone app.** A form of several questions gets a card per question, answered
   together once each has an answer; a multiple choice has checkboxes and Done; "Type something" is a field on any
-  single-choice question; options show their previews; a plan's "Tell Claude what to change" and a permission
+  question that has it, a multiple choice's beside its picks; options show their previews; a plan's "Tell Claude what to change" and a permission
   prompt's "No, and tell Claude what to do differently" take your words (the permission's are sent as a message after
   the refusal). Before, only one question with one pick could be answered there. A prompt option now carries the
   asker's `preview` (Claude Code's AskUserQuestion).
+- **A question no longer goes missing when a node restarts.** The Claude Code plugin kept a session's question or plan
+  only in memory, so a deploy while one showed left the session blocked with nothing to answer from the phone or
+  `fleetlayer sessions`. Now it reads a question or plan still waiting from the transcript when it starts, and the node
+  reads a one-question form off the screen when no hook reported it.
+- **Words on a multiple choice.** `fleetlayer session answer --pick "1,3=Fig"` gives a multiple choice's picks and its
+  own words (`{picks, text}`; `=Fig` alone works too), typed on its "Type something" row; sessions that can say so
+  (`prompts.answer.multiSelectOther`).
+- **Options with previews are answered.** Beside previews Claude Code moves the cursor on a number and answers on
+  Enter, and shows no "Type something": the node now presses Enter after the pick, and such a question has no `other`.
+  Before, an answer picked the option and left the form waiting.
+- **Every prompt form, tested from real screens.** `plugins/claude-code/fixtures/prompts/` holds each form Claude Code
+  2.1.337 shows (one question, a form of two, a multiple choice, previews, a plan, two permission dialogs): their hooks,
+  screens and the keys each answer takes. The plugin's, the node's and the phone app's tests all read them.
 - **Start a session from the phone app.** The + on Sessions opens New Session: a name, the machine (the one with the
   most room first; a full one is marked and warned about, and can still be chosen), its harness, session manager and
   model, the folder (that machine's recent ones offered), a first message and a usage tier. It opens the new

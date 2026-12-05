@@ -478,6 +478,10 @@ pub struct AnswerCapabilities {
     /// Free text where a question offers it (`other`, `{text}`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other: bool,
+    /// Free text on a multiple choice too, with or without its picks (`{picks, text}`). Without it, a multiple
+    /// choice takes picks only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multi_select_other: bool,
     /// Only prompts of these kinds can be answered (the others are answered in the agent's terminal). Empty: every
     /// kind in `kinds`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

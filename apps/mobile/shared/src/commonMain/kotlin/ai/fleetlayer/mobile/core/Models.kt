@@ -224,6 +224,9 @@ data class Session(
     /** Whether it takes free text where a question offers it ("Type something"). */
     val answersOther: Boolean get() = capabilities?.prompts?.answer?.let { it.other == true } ?: true
 
+    /** Whether it takes free text on a multiple choice too: only when its node says so (an older one refuses it). */
+    val answersOtherOnMultipleChoice: Boolean get() = capabilities?.prompts?.answer?.multiSelectOther == true
+
     /** Whether every question of this prompt can be answered from here, as asked. */
     fun canAnswerAll(prompt: BlockedPrompt): Boolean = canAnswer(prompt) &&
         (prompt.questions.size <= 1 || answersSeveralQuestions) &&
@@ -364,6 +367,8 @@ data class Capabilities(
             val multiSelect: Boolean? = null,
             val multiQuestion: Boolean? = null,
             val other: Boolean? = null,
+            /** Free text on a multiple choice too, with or without its picks. */
+            val multiSelectOther: Boolean? = null,
             /** The only kinds that can be answered from elsewhere; missing or empty, every kind it shows. */
             val only: List<String>? = null,
         ) {
@@ -374,6 +379,7 @@ data class Capabilities(
                         multiSelect = o.optional("multiSelect") { it.asBoolean() },
                         multiQuestion = o.optional("multiQuestion") { it.asBoolean() },
                         other = o.optional("other") { it.asBoolean() },
+                        multiSelectOther = o.optional("multiSelectOther") { it.asBoolean() },
                         only = o.optional("only") { k -> k.asList { it.asString() } },
                     )
                 }

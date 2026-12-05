@@ -38,10 +38,17 @@ class PromptFormTests {
     }
 
     @Test
-    fun typedWordsAnswerASingleChoiceButNeverAMultipleOne() {
+    fun typedWordsReplaceASingleChoicesPickAndJoinAMultipleOnes() {
         val f = PromptForm(form)
-        assertFalse(f.offersOther(0), "the node takes no text for a multiple choice")
+        assertTrue(f.offersOther(0))
+        assertFalse(PromptForm(form, takesOtherOnMultipleChoice = false).offersOther(0), "an older node takes no text there")
         assertTrue(f.offersOther(1))
+        // On a multiple choice, words go beside the picks, or alone.
+        val multi = PromptForm(form)
+        multi.type(0, "black")
+        assertEquals(PromptAnswer(text = "black"), multi.answer(0))
+        multi.tap(0, 2)
+        assertEquals(PromptAnswer(picks = listOf(2), text = "black"), multi.answer(0))
         f.tap(0, 2)
         f.tap(1, 1)
         f.type(1, "  ")

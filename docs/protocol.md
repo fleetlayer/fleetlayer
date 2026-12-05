@@ -294,7 +294,7 @@ Stop button, pictures with a message, Edit on a queued message) instead of assum
   "queue": {"edit": true, "sendNow": true},
   "interrupt": true,
   "prompts": {"kinds": ["question", "permission", "plan"],
-    "answer": {"multiSelect": true, "multiQuestion": true, "other": true}},
+    "answer": {"multiSelect": true, "multiQuestion": true, "other": true, "multiSelectOther": true}},
   "commands": true, "subagents": true, "transcript": true, "mcp": true
 }
 ```
@@ -304,7 +304,7 @@ Stop button, pictures with a message, Edit on a queued message) instead of assum
 | `say` | A person's words can be typed in as their own input (`POST /v1/sessions/say`). `whileWorking`: `queue` (typed in, waits in the agent's queue: `done: queued`), `steer` (taken into the running turn) or `wait` (refused as busy until it's idle, then sent again). `multiline`: several lines. `pictures`: pictures can go with it, within these limits. |
 | `queue` | The agent's queue is reported (`meta.queued`). `edit`: a person's queued message can be taken back out (`POST /v1/sessions/withdraw`); `sendNow`: the agent can be made to read its queue now. |
 | `interrupt` | Its turn can be stopped (`fleetlayer session interrupt`, Stop). |
-| `prompts` | The kinds of prompt it reports in `meta.prompt`. `answer`: Fleetlayer can answer them (`fleetlayer session answer`): `multiSelect` several picks for one question, `multiQuestion` a form of several questions, `other` free text where a question offers it, `only` the prompt kinds that can be answered when not all of them can (OpenCode: `["permission"]`; its questions are answered in its terminal). Without `answer` the prompt is shown and answered in its terminal. Whether a prompt's options are known is on the prompt itself (`options`, `optionsFrom`). |
+| `prompts` | The kinds of prompt it reports in `meta.prompt`. `answer`: Fleetlayer can answer them (`fleetlayer session answer`): `multiSelect` several picks for one question, `multiQuestion` a form of several questions, `other` free text where a question offers it, `multiSelectOther` free text on a multiple choice too (with its picks, or alone; without it a multiple choice takes picks only), `only` the prompt kinds that can be answered when not all of them can (OpenCode: `["permission"]`; its questions are answered in its terminal). Without `answer` the prompt is shown and answered in its terminal. Whether a prompt's options are known is on the prompt itself (`options`, `optionsFrom`). |
 | `commands` | The node's allowed slash commands can be typed in (`fleetlayer session command`). |
 | `subagents` | Its subagents can be listed and read (`/v1/sessions/subagents`). |
 | `transcript` | Its transcript can be read as timeline items. |
@@ -381,7 +381,7 @@ overseer agent speaking for them) can answer from anywhere:
   gets `description` (the harness's own line on what it's for); what a harness plugin set itself is kept.
 - `kind` is `question` (with `questions`; `other` is the option number for free text; an option's `preview` is what
   it would look like, Markdown for a fixed-width box, when the asker gave one: Claude Code's AskUserQuestion
-  previews), `permission` (with `tool`:
+  previews, beside which Claude Code shows no "Type something", so such a question has no `other`), `permission` (with `tool`:
   `{name, input}`) or `plan` (with `plan`, the text). For `permission` and `plan` the node reads the menu's `options`
   off the session's screen once it draws (`optionsFrom: "screen"`), since the agent's own report doesn't list them.
   A `permission` prompt also carries `askedBy` when a subagent asks ("the general-purpose agent", "the fork agent")
@@ -452,9 +452,20 @@ then. Only the prompt's own call clears it, never another subagent's call of the
 agent's turn ended. A subagent's prompt is followed in the subagent's own transcript,
 `<session>/subagents/agent-<agent_id>.jsonl`, where its call and result are written.
 
+The plugin keeps what the hooks said in memory, so when it starts (a node restart, a deploy) it reads each session's
+transcript once: its last turn, and a question or plan still waiting (the main agent's last `AskUserQuestion` or
+`ExitPlanMode` call, with no result and nothing said since), raised again as its hook raised it, with the call's id and
+time. A permission prompt isn't read back that way (an unfinished call can just be running): the screen tells those.
+And when a session is blocked on a one-question form that no hook reported (one started before the hooks were
+installed), the node reads it off the screen as it reads a permission dialog: the header, the question, the options
+with their descriptions, checkboxes for a multiple choice and "Type something" as `other` (`source: "screen"`, `id`
+`screen-q-<hash>`), answered like any other. A form of several questions shows one at a time, and options with
+previews cover the list, so those are left to the hooks and the terminal.
+
 **Answering.** `fleetlayer session answer <session> --prompt <id> --pick N …` asks its node with
 `node/session_answer` `{to, prompt, answers, why?}` (a plugin: `_fleetlayer.dev/session/answer`, grant
-`session.answer`), one answer per question: `{pick: n}`, `{picks: [n, …]}` for a multiple choice, or `{text}`. For
+`session.answer`), one answer per question: `{pick: n}`, `{picks: [n, …]}` for a multiple choice, or `{text}` where the question offers
+free text (a multiple choice takes `{picks, text}`: its picks and words of its own, or the words alone). For
 another node it goes through the control plane (`link/session_answer` → `link/session_act_serve`), checked as
 `answer` on `<session>@<node>`, asked by default, and written to the audit log with what was picked. The session's
 node then reads the screen, and refuses with `-32015` unless that same prompt shows (an answered or replaced prompt
@@ -471,8 +482,12 @@ over by the screen reading) doesn't come back when the harness plugin still repo
 `{text, ansi?}` to read it (a manager announces both with `keys: true`). With `ansi: true` a manager that can sends
 the screen with its styles as escape sequences and answers `ansi: true` (herdr's `--format ansi`, tmux's
 `capture-pane -e`); one that can't sends plain text, which the node reads too. In Claude Code's menus a digit picks an option
-(toggles one in a multiple choice, then Tab), free text is the "Type something" option, the text and Enter, and a form
-with several questions or a multiple choice ends on a review the node submits once it shows.
+(toggles one in a multiple choice, then Tab; beside previews it only moves the cursor, so Enter follows), free text is
+the "Type something" option, the text and Enter. A multiple choice's own words go on its "Type something" row: its picks
+by number (the cursor stays on the first row), Down to that row, the text (which ticks it), Tab to "Next" and Enter.
+A form with several questions or a multiple choice ends on a review the node submits once it shows. The forms and the
+keys each takes, read off Claude Code 2.1.337, are fixtures in `plugins/claude-code/fixtures/prompts/` that the
+plugin's, the node's and the app's tests all read.
 
 **Closing.** `fleetlayer session close <session>` (`node/session_close` `{to, discardDraft?}`; a plugin:
 `_fleetlayer.dev/session/close` `{to, discardDraft?, why?}`, grant `session.close`; across nodes `link/session_close`

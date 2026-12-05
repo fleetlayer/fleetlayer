@@ -145,17 +145,23 @@ impl Handler for Shared {
                     tokio::spawn(watch(plugin.clone(), peer.clone()));
                     tokio::spawn(follow_queues(plugin.clone(), peer.clone()));
                 }
-                // A session the hooks haven't spoken of since this plugin started still has a last turn: its
-                // transcript's.
+                // A session the hooks haven't spoken of since this plugin started still has a last turn, and maybe
+                // a question or plan waiting for its answer: its transcript's. Read once per session per start.
                 let dir = plugin.dir().await?;
                 for r in &regs {
-                    let known =
-                        plugin.tracker.lock().expect("tracker").get(&r.session_id).is_some_and(|w| w.turn.is_some());
-                    if known || !plugin.seeded.lock().expect("seeded").insert(r.session_id.clone()) {
+                    if !plugin.seeded.lock().expect("seeded").insert(r.session_id.clone()) {
                         continue;
                     }
-                    if let Some(turn) = socket::transcript(&dir, &r.session_id).and_then(|p| hooks::last_turn(&p)) {
-                        plugin.tracker.lock().expect("tracker").seed_turn(&r.session_id, turn);
+                    let Some(path) = socket::transcript(&dir, &r.session_id) else { continue };
+                    let (turn, asked) = (hooks::last_turn(&path), hooks::unanswered(&path, &r.session_id));
+                    let mut tracker = plugin.tracker.lock().expect("tracker");
+                    if let Some(turn) = turn {
+                        tracker.seed_turn(&r.session_id, turn);
+                    }
+                    if let Some((event, at)) = asked
+                        && tracker.get(&r.session_id).is_none_or(|w| w.prompt.is_none())
+                    {
+                        tracker.event(&event, at);
                     }
                 }
                 let sessions = regs
@@ -471,7 +477,13 @@ fn capabilities(hooks: bool) -> SessionCapabilities {
         interrupt: true,
         prompts: hooks.then(|| PromptCapabilities {
             kinds: vec![PromptKind::Question, PromptKind::Permission, PromptKind::Plan],
-            answer: Some(AnswerCapabilities { multi_select: true, multi_question: true, other: true, only: vec![] }),
+            answer: Some(AnswerCapabilities {
+                multi_select: true,
+                multi_question: true,
+                other: true,
+                multi_select_other: true,
+                only: vec![],
+            }),
         }),
         commands: true,
         subagents: true,

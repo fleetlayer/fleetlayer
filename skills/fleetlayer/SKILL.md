@@ -409,6 +409,7 @@ asked you to, or your instructions say you speak for them:
 ```sh
 fleetlayer session answer review@server --prompt <meta.prompt.id> --pick 2              # one option
 fleetlayer session answer review@server --prompt <id> --pick 2 --pick 1,3 --pick "=free text"   # one per question
+fleetlayer session answer review@server --prompt <id> --pick "1,3=free text"   # a multiple choice's picks and its own words
 fleetlayer session close review@server
 ```
 

@@ -1,0 +1,54 @@
+{
+  "about": "A fetch permission prompt with No, and tell Claude what to do differently: the node takes the pick; the app sends the words after it as a message.",
+  "claudeCode": "2.1.337",
+  "hooks": [
+    {
+      "session_id": "s",
+      "hook_event_name": "PreToolUse",
+      "permission_mode": "default",
+      "tool_name": "WebFetch",
+      "tool_input": {
+        "url": "https://example.com",
+        "prompt": "What is the page title?"
+      },
+      "tool_use_id": "toolu_fixture_8"
+    },
+    {
+      "session_id": "s",
+      "hook_event_name": "Notification",
+      "message": "Claude needs your permission",
+      "notification_type": "permission_prompt"
+    }
+  ],
+  "prompt": {
+    "kind": "permission",
+    "tool": {
+      "name": "WebFetch",
+      "input": {
+        "url": "https://example.com",
+        "prompt": "What is the page title?"
+      }
+    }
+  },
+  "screen": "● Fetch(https://example.com)\n────────────────────────────────────────────────────────────────────────────────\n Fetch\n Claude wants to fetch content from example.com\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n url: https://example.com/\n prompt: What is the page title?\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n Do you want to allow Claude to fetch this content?\n ❯ 1. Yes\n   2. Yes, and don't ask again for example.com\n   3. No, and tell Claude what to do differently (esc)\n",
+  "answers": [
+    {
+      "answers": [
+        {
+          "pick": 3
+        }
+      ],
+      "keys": [
+        "3"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "text": "Read the local copy"
+        }
+      ],
+      "refused": "no-text"
+    }
+  ]
+}

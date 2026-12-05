@@ -529,8 +529,9 @@ enum SessionCommand {
         /// The prompt's `id`.
         #[arg(long)]
         prompt: String,
-        /// One per question, in order: an option's number, numbers with commas for a multiple choice (`1,3`), or
-        /// `=` and free text (`=Use the staging database`).
+        /// One per question, in order: an option's number, numbers with commas for a multiple choice (`1,3`),
+        /// `=` and free text (`=Use the staging database`), or a multiple choice's picks with words of its own
+        /// (`1,3=Fig`).
         #[arg(long = "pick", alias = "answer")]
         picks: Vec<String>,
         /// Free text: the answer to a one-question form, or a plan's "Tell Claude what to change".
@@ -1795,16 +1796,24 @@ impl Handler for NoRequests {
     }
 }
 
-/// One `--pick`: `2`, `1,3` or `=free text`.
+/// One `--pick`: `2`, `1,3`, `=free text`, or a multiple choice's picks with words of its own: `1,3=free text`.
 pub(crate) fn parse_answer(p: &str) -> anyhow::Result<Value> {
     if let Some(text) = p.strip_prefix('=') {
         return Ok(json!({"text": text}));
     }
-    let picks: Vec<u32> = p
+    let (nums, text) = match p.split_once('=') {
+        Some((nums, text)) => (nums, Some(text)),
+        None => (p, None),
+    };
+    let picks: Vec<u32> = nums
         .split(',')
         .map(|n| n.trim().parse::<u32>().map_err(|_| anyhow::anyhow!("--pick {p}: give option numbers, or =text")))
         .collect::<anyhow::Result<_>>()?;
-    Ok(if picks.len() == 1 && !p.contains(',') { json!({"pick": picks[0]}) } else { json!({"picks": picks}) })
+    Ok(match text {
+        Some(text) => json!({"picks": picks, "text": text}),
+        None if picks.len() == 1 && !p.contains(',') => json!({"pick": picks[0]}),
+        None => json!({"picks": picks}),
+    })
 }
 
 /// What `session tier` and `session unpause` did.
@@ -3780,5 +3789,21 @@ mod cli_definition_tests {
             }
             _ => panic!("not tools call"),
         }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use serde_json::json;
+
+    /// `--pick` takes one option, several, words, or a multiple choice's picks with words of its own.
+    #[test]
+    fn a_pick_reads_options_words_or_both() {
+        assert_eq!(super::parse_answer("2").unwrap(), json!({"pick": 2}));
+        assert_eq!(super::parse_answer("1,3").unwrap(), json!({"picks": [1, 3]}));
+        assert_eq!(super::parse_answer("=a mango").unwrap(), json!({"text": "a mango"}));
+        assert_eq!(super::parse_answer("1,3=a fig").unwrap(), json!({"picks": [1, 3], "text": "a fig"}));
+        assert_eq!(super::parse_answer("2=x=y").unwrap(), json!({"picks": [2], "text": "x=y"}));
+        assert!(super::parse_answer("two").is_err());
     }
 }

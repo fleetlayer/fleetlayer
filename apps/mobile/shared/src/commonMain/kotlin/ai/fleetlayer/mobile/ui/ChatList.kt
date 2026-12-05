@@ -515,7 +515,7 @@ private fun ToolAsked(tool: BlockedPrompt.Tool) {
 private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     var problem by remember(prompt.id) { mutableStateOf<String?>(null) }
     var sending by remember(prompt.id) { mutableStateOf(false) }
-    val form = remember(prompt) { PromptForm(prompt, session.answersOther) }
+    val form = remember(prompt) { PromptForm(prompt, session.answersOther, session.answersOtherOnMultipleChoice) }
     val scope = rememberCoroutineScope()
     val terminal = "Answer this one in its terminal."
     val can = session.canAnswerAll(prompt)

@@ -101,6 +101,7 @@ mod tests {
                     multi_select: true,
                     multi_question: true,
                     other: true,
+                    multi_select_other: true,
                     only: vec![],
                 }),
             }),

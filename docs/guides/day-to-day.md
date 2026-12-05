@@ -112,7 +112,9 @@ questions and their numbered options are there too) and pick an option:
 fleetlayer session answer planning@laptop --prompt <id> --pick 2
 ```
 
-The node refuses the answer if that prompt isn't showing any more.
+A form of several questions takes one `--pick` per question, in order: `--pick 1,3` ticks two options of a multiple
+choice, `--pick "=a shorter name"` types into "Type something", and `--pick "1,3=a fig"` gives a multiple choice's
+picks with words of its own. The node refuses the answer if that prompt isn't showing any more.
 
 To look without any risk of typing into it:
 

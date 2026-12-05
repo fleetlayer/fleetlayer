@@ -1,0 +1,72 @@
+{
+  "about": "A Bash permission prompt: the call's PreToolUse, then the notification once the dialog has shown for 6 seconds. Takes a pick only.",
+  "claudeCode": "2.1.337",
+  "hooks": [
+    {
+      "session_id": "s",
+      "hook_event_name": "PreToolUse",
+      "permission_mode": "default",
+      "tool_name": "Bash",
+      "tool_input": {
+        "command": "touch probe-file.txt",
+        "description": "Create probe-file.txt in the working directory"
+      },
+      "tool_use_id": "toolu_fixture_7"
+    },
+    {
+      "session_id": "s",
+      "hook_event_name": "Notification",
+      "message": "Claude needs your permission",
+      "notification_type": "permission_prompt"
+    }
+  ],
+  "prompt": {
+    "kind": "permission",
+    "tool": {
+      "name": "Bash",
+      "input": {
+        "command": "touch probe-file.txt",
+        "description": "Create probe-file.txt in the working directory"
+      }
+    }
+  },
+  "screen": "────────────────────────────────────────────────────────────────────────────────\n Bash command\n\n Create probe-file.txt in the working directory\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch probe-file.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /home/sam/code/demo from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt\n",
+  "answers": [
+    {
+      "answers": [
+        {
+          "pick": 1
+        }
+      ],
+      "keys": [
+        "1"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "pick": 4
+        }
+      ],
+      "keys": [
+        "4"
+      ]
+    },
+    {
+      "answers": [
+        {
+          "pick": 5
+        }
+      ],
+      "refused": "range"
+    },
+    {
+      "answers": [
+        {
+          "text": "Use a temp folder"
+        }
+      ],
+      "refused": "no-text"
+    }
+  ]
+}

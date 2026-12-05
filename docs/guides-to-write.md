@@ -1732,6 +1732,27 @@ managers, machines that sleep.
   Lives in `apps/mobile/ios` (`project.yml`, `Fleetlayer/Demo.swift`, `Fleetlayer/PrivacyInfo.xcprivacy`).
   Written: `docs/guides/phone-app.md`.
 
+## Answering Claude Code's question forms from elsewhere: the keys each form takes
+
+- **What:** a phone or page that answers AskUserQuestion has to type what a person would, and the forms differ more
+  than they look. A prompt captured only in a hook's memory is also lost when whatever holds it restarts.
+- **How it was solved:** (read off Claude Code 2.1.337, 5 Dec 2026, by driving it in tmux) A single choice answers on
+  its number; "Type something." is the row after the options (its number, the words, Enter), and "Chat about this"
+  sits below a rule (numbered unless previews show). A multiple choice ticks a row per number and leaves the cursor
+  on the first row; its "[ ] Type something" row takes words only once the cursor is on it (Down), typing ticks it,
+  Tab moves to an unnumbered "Next" and Enter takes it; Tab from an ordinary row goes straight to the next question.
+  Beside previews the list has no "Type something" (notes, with `n`, instead) and a number only moves the cursor:
+  Enter answers. A form of several questions (a tab bar, `←  ☐ A  ☐ B  ✔ Submit  →`) ends on "Review your answers",
+  "1. Submit answers". A plan's "Tell Claude what to change" takes its number, the words and Enter. A permission
+  notification also fires while a question shows (6 seconds in): it isn't a permission prompt. Hook state kept in
+  memory goes with a restart (Nathan's fleet deploys every commit, so a question asked before a deploy went missing
+  while the screen still said blocked): read the transcript's last unanswered `AskUserQuestion` or `ExitPlanMode` back
+  when starting, and read a one-question form off the screen when no hook spoke of it.
+- **Where it lives:** `plugins/claude-code/fixtures/prompts/` (each form's hooks, screen and keys, read by the
+  plugin's, node's and app's tests), `crates/fleetlayer-node/src/act.rs` (`keys_for`, `read_question_form`),
+  `plugins/claude-code/src/hooks.rs` (`unanswered`), `docs/protocol.md` ("Answering"). The guide to write: answering
+  agents' questions from a phone, and testing a harness's forms with fixtures taken from real screens.
+
 ## Retrying a queued request without queueing it twice
 
 - **What:** a client that waits in a queue over a connection (here `fleetlayer lease acquire --wait`) retries when the
