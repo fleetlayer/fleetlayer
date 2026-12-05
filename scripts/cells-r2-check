@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Checks against a real Cloudflare R2 bucket that the credentials the cell manager mints for one cell reach only that
+# cell's prefix: cell A can write, read, list and delete under its own prefix, and gets 403 for everything under
+# cell B's, for a prefix that only starts like its own, and for listing the bucket.
+#
+#   scripts/cells-r2-check <fleetlayer-cells> <account id> <bucket> <parent key id file> <parent secret file>
+#
+# The parent key needs Object Read & Write on the bucket (and should have nothing else). Needs curl 7.86 or later.
+set -euo pipefail
+cells=$(realpath "${1:?fleetlayer-cells binary}")
+account=${2:?R2 account id}
+bucket=${3:?bucket}
+key_id_file=${4:?parent key id file}
+secret_file=${5:?parent secret file}
+endpoint="https://$account.r2.cloudflarestorage.com"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fails=0
+
+cat >"$work/config.yaml" <<EOF
+releases:
+  - name: "0.0.0"
+    control: registry.example/control@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    tools: registry.example/cells@sha256:2222222222222222222222222222222222222222222222222222222222222222
+replica:
+  endpoint: $endpoint
+  bucket: $bucket
+  credentials: { kind: r2, account_id: $account, ttl_hours: 2, renew_hours: 1 }
+EOF
+
+mint() {
+  "$cells" mint-credentials --config "$work/config.yaml" --replica-key-id-file "$key_id_file" \
+    --replica-secret-file "$secret_file" "$1" >"$work/$1.json"
+}
+field() { sed -E "s/.*\"$2\":\"([^\"]*)\".*/\\1/" "$work/$1.json"; }
+
+# s3 <cell> <method> <path and query> [file to upload]: prints the HTTP status.
+s3() {
+  local cell=$1 method=$2 path=$3 upload=${4:-}
+  local args=(-s -o "$work/body" -w '%{http_code}' -X "$method"
+    --aws-sigv4 "aws:amz:auto:s3"
+    --user "$(field "$cell" AccessKeyId):$(field "$cell" SecretAccessKey)"
+    -H "x-amz-security-token: $(field "$cell" SessionToken)")
+  [ -n "$upload" ] && args+=(--data-binary "@$upload")
+  curl "${args[@]}" "$endpoint/$bucket/$path"
+}
+
+expect() {
+  local want=$1 what=$2 got
+  shift 2
+  got=$(s3 "$@")
+  if [ "$got" = "$want" ]; then
+    echo "ok: $what ($got)"
+  else
+    echo "FAIL: $what: wanted $want, got $got: $(head -c 300 "$work/body")"
+    fails=$((fails + 1))
+  fi
+}
+
+a=r2check-a b=r2check-b
+mint "$a"
+mint "$b"
+echo "probe $(date +%s)" >"$work/probe"
+
+expect 200 "A writes under its own prefix" "$a" PUT "$a/probe" "$work/probe"
+expect 200 "A reads it back" "$a" GET "$a/probe"
+expect 200 "A lists its own prefix" "$a" GET "?list-type=2&prefix=$a/"
+expect 200 "B writes under its own prefix" "$b" PUT "$b/probe" "$work/probe"
+
+expect 403 "A reads under B's prefix" "$a" GET "$b/probe"
+expect 403 "A overwrites under B's prefix" "$a" PUT "$b/probe" "$work/probe"
+expect 403 "A deletes under B's prefix" "$a" DELETE "$b/probe"
+expect 403 "A lists B's prefix" "$a" GET "?list-type=2&prefix=$b/"
+expect 403 "A lists the bucket" "$a" GET "?list-type=2"
+expect 403 "A writes a prefix that only starts like its own" "$a" PUT "$a-evil/probe" "$work/probe"
+expect 403 "A writes at the bucket's root" "$a" PUT "probe" "$work/probe"
+
+expect 200 "B still reads its own" "$b" GET "$b/probe"
+expect 204 "B deletes its own" "$b" DELETE "$b/probe"
+expect 204 "A deletes its own" "$a" DELETE "$a/probe"
+
+if [ "$fails" -gt 0 ]; then
+  echo "$fails checks failed"
+  exit 1
+fi
+echo "every check passed: cell credentials reach only their own prefix"

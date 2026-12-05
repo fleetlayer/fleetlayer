@@ -27,7 +27,12 @@ for _ in $(seq 1 90); do
 done
 k get --raw /readyz >/dev/null
 
-cat >"$work/config.yaml" <<'EOF'
+request_public=$("$bin" new-request-key "$work/request-key")
+cat >"$work/config.yaml" <<EOF
+provisioner:
+  region: test
+  shared_key: true
+  keys: [{ id: t, public_key: "$request_public" }]
 releases:
   - name: "1.0.0"
     control: registry.example/fleetlayer/control@sha256:1111111111111111111111111111111111111111111111111111111111111111
@@ -49,6 +54,8 @@ k create serviceaccount cell -n cell-acme >/dev/null
 # What `fleetlayer-cells create` makes: the manager's access to this namespace alone.
 k create rolebinding fleetlayer-cells-manager -n cell-acme --clusterrole=fleetlayer-cells-cell \
   --serviceaccount=fleetlayer-cells:manager >/dev/null
+k create rolebinding fleetlayer-cells-provisioner -n cell-acme --clusterrole=fleetlayer-cells-provisioner-cell \
+  --serviceaccount=fleetlayer-cells:provisioner >/dev/null
 for _ in $(seq 1 60); do
   k run probe -n cell-acme --image=busybox --dry-run=server 2>&1 | grep -q "approved release" && break
   sleep 1
@@ -142,11 +149,12 @@ refused "two arguments joined into one" "$work/split.yaml" "approved release"
 
 # The manager's service account: inside cell-* namespaces only, never Secrets.
 as=(--as=system:serviceaccount:fleetlayer-cells:manager)
+who=manager
 try() { # try <expect: allowed|denied> <what> <kubectl args...>
   local expect=$1 what=$2
   shift 2
   if out=$(k "${as[@]}" "$@" --dry-run=server 2>&1); then got=allowed; else got=denied; fi
-  if [ "$got" = "$expect" ]; then pass "manager: $what $expect"; else fail "manager: $what $got (wanted $expect): $out"; fi
+  if [ "$got" = "$expect" ]; then pass "$who: $what $expect"; else fail "$who: $what $got (wanted $expect): $out"; fi
 }
 try allowed "a ConfigMap in cell-acme" create configmap x -n cell-acme
 try denied "a ConfigMap in default" create configmap x -n default
@@ -188,6 +196,63 @@ if k "${as[@]}" create clusterrolebinding x --clusterrole=cluster-admin --user=x
   fail "manager: can bind roles"
 else
   pass "manager: can't bind roles"
+fi
+
+# The provisioner's service account: cells' namespaces, their two bindings and two Secrets, new Cells; nothing else.
+as=(--as=system:serviceaccount:fleetlayer-cells:provisioner)
+who=provisioner
+cat >"$work/ns-new.yaml" <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cell-new
+  labels:
+    fleetlayer.dev/cell: new
+    pod-security.kubernetes.io/enforce: restricted
+EOF
+sed 's|fleetlayer.dev/cell: new|fleetlayer.dev/cell: other|' "$work/ns-new.yaml" >"$work/ns-mislabelled.yaml"
+sed 's|name: cell-new|name: kube-new|' "$work/ns-new.yaml" >"$work/ns-outside.yaml"
+try allowed "a cell's namespace with its labels" create -f - <"$work/ns-new.yaml"
+try denied "a cell's namespace labelled for another cell" create -f - <"$work/ns-mislabelled.yaml"
+try denied "a namespace outside cell-*" create -f - <"$work/ns-outside.yaml"
+try allowed "the manager's binding in cell-acme" create rolebinding m2 -n cell-acme \
+  --clusterrole=fleetlayer-cells-cell --serviceaccount=fleetlayer-cells:manager
+try denied "the manager's role bound to someone else" create rolebinding m3 -n cell-acme \
+  --clusterrole=fleetlayer-cells-cell --serviceaccount=cell-acme:cell
+try denied "cluster-admin bound in cell-acme" create rolebinding m4 -n cell-acme \
+  --clusterrole=cluster-admin --serviceaccount=fleetlayer-cells:provisioner
+try allowed "cell-replica in cell-acme" create secret generic cell-replica -n cell-acme --from-literal=a=b
+try denied "another Secret in cell-acme" create secret generic other -n cell-acme --from-literal=a=b
+try denied "a Secret in default" create secret generic cell-replica -n default --from-literal=a=b
+try denied "a ConfigMap in cell-acme" create configmap x -n cell-acme
+cat >"$work/token-secret.yaml" <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cell-secrets
+  namespace: cell-acme
+  annotations:
+    kubernetes.io/service-account.name: cell
+type: kubernetes.io/service-account-token
+EOF
+try denied "a service account token as cell-secrets" create -f - <"$work/token-secret.yaml"
+cat >"$work/cell.yaml" <<'EOF'
+apiVersion: fleetlayer.dev/v1alpha1
+kind: Cell
+metadata:
+  name: newcell
+spec:
+  release: "1.0.0"
+EOF
+sed 's|  release: "1.0.0"|  release: "1.0.0"\n  node: some-node|' "$work/cell.yaml" >"$work/cell-node.yaml"
+try allowed "a Cell with a release" create -f - <"$work/cell.yaml"
+try denied "a Cell pinned to a node" create -f - <"$work/cell-node.yaml"
+if k "${as[@]}" get secrets -n kube-system >/dev/null 2>&1; then fail "provisioner: can read other Secrets"; else pass "provisioner: can't read other Secrets"; fi
+if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "provisioner: can list a cell's Secrets"; else pass "provisioner: can't list a cell's Secrets"; fi
+if k "${as[@]}" delete namespace cell-acme --dry-run=server >/dev/null 2>&1; then
+  fail "provisioner: can delete a cell's namespace"
+else
+  pass "provisioner: can't delete a cell's namespace"
 fi
 
 if [ "$fails" -gt 0 ]; then

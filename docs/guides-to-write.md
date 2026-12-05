@@ -3168,3 +3168,31 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
 - **Where it lives now:** `crates/fleetlayer-control/src/route.rs` (`canonical`, `json_text`), `starts.rs`
   (`bound_text`), `crates/fleetlayer-node/src/gate.rs` (`args_hash`, sorted keys). To write into: a guide on building
   approvals or signatures into a plugin.
+
+## Per-tenant S3 credentials that renew without a restart
+
+- **What it is:** tenants sharing one bucket need credentials limited to their own prefix, or one broken-into tenant
+  can list and delete another's objects (SSE-C stops reading, not deleting). Cloudflare R2's long-lived API tokens can
+  be limited to buckets, not prefixes. Its temporary credentials can be limited to prefixes, and can be minted locally
+  from a parent key with no API call (an HS256 JWT signed with the parent's secret; the secret is the JWT's SHA-256, the
+  session token `jwt/<jwt>` in base64), from a parent S3 key limited to the one bucket. Cloudflare's API for minting them
+  wants an account-wide token instead, so minting locally keeps every other bucket out of reach; checked against real
+  R2 with `scripts/cells-r2-check`. But they last at most seven days, and Litestream builds its S3 client once.
+  The AWS SDK refreshes credentials that carry an expiry only through a provider such as `credential_process`, and it
+  runs that through `sh -c`, which a distroless image doesn't have.
+- **How it was solved:** the cell's pod has no keys in its environment. Its AWS config names
+  `credential_process = fleetlayer-cells s3-credentials`, which reads the mounted Secret (mounted Secrets update in
+  place) and prints the credentials with their expiry. The binary is also installed as `sh`, and under that name runs
+  only that command. The provisioner mints and renews each cell's credentials in its Secret.
+- **Where it lives now:** `docs/cells.md` (Each cell's storage credentials), `crates/fleetlayer-cells/src/creds.rs`.
+
+## Signing service-to-service requests
+
+- **What it is:** an account service that asks another service to act (make a tenant's database) should prove each
+  request without the receiver holding a secret that could forge one. Ed25519 signatures are deterministic, so a retry
+  of the same request in the same second carries the same signature and a replay check refuses it. A signature that
+  doesn't cover the host can be replayed against another service that trusts the same key.
+- **How it was solved:** the signature covers the time, a random nonce, the method, the Host header, the path with its
+  query and the body's hash. The receiver keeps only public keys, refuses more than 300 seconds of skew, and remembers
+  (key, nonce) for the window. Only a request whose signature is valid takes a place in that list.
+- **Where it lives now:** `docs/cells.md` (Requests), `crates/fleetlayer-cells/src/provision.rs`.

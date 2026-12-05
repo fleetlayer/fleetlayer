@@ -1,0 +1,968 @@
+//! Making cells: what `fleetlayer-cells create` does with the administrator's credentials, and the provisioner
+//! (`fleetlayer-cells provision`), which does the same on signed requests from an account service.
+//!
+//! The provisioner holds the only rights the manager lacks: creating a cell's namespace and writing its Secrets. It
+//! never deletes (a deletion will need the owner's device-signed statement), never picks a cell's release beyond its
+//! settings' default, and answers only requests signed with an Ed25519 key its settings list, each once.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, anyhow, ensure};
+use axum::body::Bytes;
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use k8s_openapi::api::core::v1::{Namespace, Secret};
+use k8s_openapi::api::rbac::v1::RoleBinding;
+use kube::api::{Api, ListParams, Patch, PatchParams, PostParams};
+use kube::{Client, ResourceExt};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::config::{self, Config, namespace};
+use crate::crd::{Cell, CellSpec, Phase};
+use crate::creds::{self, Credentials, Key};
+use crate::{policy, render};
+
+/// Annotation naming the plane a cell was made for, on its namespace and its Cell.
+pub const PLANE_ANNOTATION: &str = "fleetlayer.dev/plane";
+pub const SIGNATURE_HEADER: &str = "fleetlayer-signature";
+/// How far a request's time may be from ours, and how long its nonce is remembered.
+pub const SKEW_SECS: i64 = 300;
+const MAX_BODY: usize = 16 * 1024;
+
+/// The settings' `provisioner:` section.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    #[serde(default = "default_listen")]
+    pub listen: String,
+    /// The region this cluster serves: a request for another is refused.
+    pub region: String,
+    /// New cells' release. Default: the last one in `releases:`.
+    #[serde(default)]
+    pub release: Option<String>,
+    /// The public keys requests may be signed with (Ed25519, base64), by ID: more than one while one is replaced.
+    pub keys: Vec<RequestKey>,
+    /// age recipients (`age1…`, post-quantum `age1pq…`) each new cell's replica encryption key is sealed to, in the
+    /// provisioner's log: without one, the only copy is the cell's own Secret.
+    #[serde(default)]
+    pub escrow_recipients: Vec<String>,
+    /// The append-only log, on the provisioner's volume.
+    #[serde(default = "default_log")]
+    pub log: String,
+    /// The folder holding the key cells' credentials are made from (`access-key-id`, `secret-access-key`): R2's
+    /// parent key, or the cells' shared key.
+    #[serde(default = "default_key_dir")]
+    pub key_dir: String,
+    /// Give every cell the same storage key (`replica.credentials: static`): only for one team's cells, since any
+    /// cell could then reach every other cell's replica. Without it, the provisioner needs per-cell credentials.
+    #[serde(default)]
+    pub shared_key: bool,
+    /// Namespaces whose pods may reach the provisioner (its account service): a NetworkPolicy then shuts out the
+    /// rest. Empty: no policy, any pod can try (requests still need a signature).
+    #[serde(default)]
+    pub ingress_namespaces: Vec<String>,
+    /// How often credentials are checked for renewal, in seconds.
+    #[serde(default = "default_renew_interval")]
+    pub renew_interval_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RequestKey {
+    pub id: String,
+    pub public_key: String,
+}
+
+fn default_listen() -> String {
+    "0.0.0.0:7701".into()
+}
+fn default_log() -> String {
+    "/data/provisioner.jsonl".into()
+}
+fn default_key_dir() -> String {
+    "/secrets/provisioner".into()
+}
+fn default_renew_interval() -> u64 {
+    600
+}
+
+impl Settings {
+    pub fn check(&self, config: &Config) -> anyhow::Result<()> {
+        ensure!(!self.keys.is_empty(), "provisioner.keys is empty: no request could be accepted");
+        for k in &self.keys {
+            public_key(&k.public_key).with_context(|| format!("provisioner.keys {}", k.id))?;
+            ensure!(
+                !k.id.is_empty() && k.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+                "provisioner.keys: the ID {:?} isn't letters, digits, - and _",
+                k.id
+            );
+        }
+        ensure!(
+            self.shared_key || config.replica.credentials.renew_hours().is_some(),
+            "the provisioner gives every cell the same storage key with replica.credentials static, so one cell could \
+             reach another's replica: use per-cell credentials (kind: r2), or set provisioner.shared_key: true for \
+             one team's cells"
+        );
+        if let Some(r) = &self.release {
+            ensure!(config.release(r).is_some(), "provisioner.release {r} isn't one of the releases");
+        }
+        for r in &self.escrow_recipients {
+            recipient(r).with_context(|| format!("provisioner.escrow_recipients {r}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn release<'a>(&'a self, config: &'a Config) -> Option<&'a str> {
+        self.release.as_deref().or_else(|| config.releases.last().map(|r| r.name.as_str()))
+    }
+}
+
+fn public_key(b64: &str) -> anyhow::Result<VerifyingKey> {
+    let raw = STANDARD.decode(b64.trim()).context("not base64")?;
+    let raw: [u8; 32] = raw.try_into().map_err(|_| anyhow!("not 32 bytes"))?;
+    VerifyingKey::from_bytes(&raw).map_err(|e| anyhow!("not an Ed25519 key: {e}"))
+}
+
+fn recipient(r: &str) -> anyhow::Result<Box<dyn age::Recipient + Send>> {
+    use std::str::FromStr;
+    if let Ok(pq) = age::pq::Recipient::from_str(r) {
+        return Ok(Box::new(pq));
+    }
+    // Classic recipients are still accepted for an operator's existing key; prefer post-quantum ones.
+    #[allow(deprecated)]
+    age::x25519::Recipient::from_str(r).map(|x| Box::new(x) as _).map_err(|e| anyhow!("not an age recipient: {e}"))
+}
+
+/// `plain` sealed to every recipient, armored.
+pub fn seal(recipients: &[String], plain: &[u8]) -> anyhow::Result<String> {
+    let rs: Vec<Box<dyn age::Recipient + Send>> = recipients.iter().map(|r| recipient(r)).collect::<Result<_, _>>()?;
+    let enc = age::Encryptor::with_recipients(rs.iter().map(|r| r.as_ref() as &dyn age::Recipient))?;
+    let mut out = vec![];
+    let a = age::armor::ArmoredWriter::wrap_output(&mut out, age::armor::Format::AsciiArmor)?;
+    let mut w = enc.wrap_output(a)?;
+    w.write_all(plain)?;
+    w.finish()?.finish()?;
+    Ok(String::from_utf8(out)?)
+}
+
+// ---- Signed requests ----
+
+/// What a signature covers of a request, besides its time and nonce.
+#[derive(Clone, Copy)]
+pub struct Req<'a> {
+    pub method: &'a str,
+    /// The Host header as sent (`host[:port]`); compared in lowercase.
+    pub host: &'a str,
+    /// The path with any query.
+    pub path: &'a str,
+    pub body: &'a [u8],
+}
+
+/// The text a request's signature covers: its time, nonce, method, host, path (with any query) and body's hash.
+pub fn signed_text(t: i64, nonce: &str, r: Req) -> String {
+    format!(
+        "{t}\n{nonce}\n{}\n{}\n{}\n{}",
+        r.method,
+        r.host.to_ascii_lowercase(),
+        r.path,
+        hex::encode(Sha256::digest(r.body))
+    )
+}
+
+/// The `Fleetlayer-Signature` header for a request (the account service's side; here for tests and the CLI).
+pub fn sign(key: &SigningKey, keyid: &str, t: i64, nonce: &str, r: Req) -> String {
+    let sig = key.sign(signed_text(t, nonce, r).as_bytes());
+    format!("keyid={keyid},t={t},n={nonce},sig={}", URL_SAFE_NO_PAD.encode(sig.to_bytes()))
+}
+
+/// The nonces seen within the skew window, by key, and when this process started: a request signed before that is
+/// refused, since a nonce it used before a restart isn't remembered.
+pub struct Seen(Mutex<HashMap<(String, String), i64>>, i64);
+
+impl Seen {
+    pub fn new(started: i64) -> Seen {
+        Seen(Mutex::new(HashMap::new()), started)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    Malformed(&'static str),
+    UnknownKey,
+    Stale,
+    Replayed,
+    BadSignature,
+}
+
+/// Checks a request's signature against the settings' keys and records its nonce. Returns the key's ID.
+pub fn verify(header: &str, r: Req, keys: &[RequestKey], now: i64, seen: &Seen) -> Result<String, Refused> {
+    let mut fields: HashMap<&str, &str> = HashMap::new();
+    for part in header.split(',') {
+        let (k, v) = part.trim().split_once('=').ok_or(Refused::Malformed("a field without ="))?;
+        if fields.insert(k, v).is_some() {
+            return Err(Refused::Malformed("a field twice"));
+        }
+    }
+    let get = |k: &str| fields.get(k).copied().ok_or(Refused::Malformed("a field is missing"));
+    let (keyid, t, nonce, sig) = (get("keyid")?, get("t")?, get("n")?, get("sig")?);
+    let t: i64 = t.parse().map_err(|_| Refused::Malformed("t isn't a number"))?;
+    if nonce.is_empty()
+        || nonce.len() > 64
+        || !nonce.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Refused::Malformed("n isn't a nonce"));
+    }
+    let key = keys.iter().find(|k| k.id == keyid).ok_or(Refused::UnknownKey)?;
+    let public = public_key(&key.public_key).map_err(|_| Refused::UnknownKey)?;
+    if (now - t).abs() > SKEW_SECS || t < seen.1 {
+        return Err(Refused::Stale);
+    }
+    let raw =
+        URL_SAFE_NO_PAD.decode(sig.trim_end_matches('=')).map_err(|_| Refused::Malformed("sig isn't base64url"))?;
+    let raw: [u8; 64] = raw.try_into().map_err(|_| Refused::Malformed("sig isn't 64 bytes"))?;
+    public
+        .verify_strict(signed_text(t, nonce, r).as_bytes(), &Signature::from_bytes(&raw))
+        .map_err(|_| Refused::BadSignature)?;
+    // Only a valid signature takes a place in the replay list, so nobody can fill it with junk.
+    let mut seen = seen.0.lock().expect("seen lock");
+    seen.retain(|_, at| (now - *at).abs() <= 2 * SKEW_SECS);
+    if seen.insert((keyid.to_string(), nonce.to_string()), now).is_some() {
+        return Err(Refused::Replayed);
+    }
+    Ok(keyid.to_string())
+}
+
+// ---- The log ----
+
+/// An append-only log of requests and what was done, each line holding the hash of the one before, written and
+/// synced before the provisioner acts.
+pub struct Log {
+    path: PathBuf,
+    last: Mutex<String>,
+}
+
+impl Log {
+    pub fn open(path: &Path) -> anyhow::Result<Log> {
+        let last = match std::fs::read_to_string(path) {
+            Ok(text) => text.lines().last().map(|l| hex::encode(Sha256::digest(l.as_bytes()))).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Log { path: path.to_path_buf(), last: Mutex::new(last) })
+    }
+
+    pub fn append(&self, mut entry: Value) -> anyhow::Result<()> {
+        let mut last = self.last.lock().expect("log lock");
+        entry["at"] = json!(jiff::Timestamp::now().to_string());
+        entry["prev"] = json!(*last);
+        let line = serde_json::to_string(&entry)?;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .with_context(|| format!("opening {}", self.path.display()))?;
+        writeln!(f, "{line}")?;
+        f.sync_all()?;
+        *last = hex::encode(Sha256::digest(line.as_bytes()));
+        tracing::info!(target: "provisioner_log", "{line}");
+        Ok(())
+    }
+}
+
+// ---- Making a cell ----
+
+pub struct NewCell {
+    pub name: String,
+    pub release: String,
+    pub node: Option<String>,
+    pub storage: Option<String>,
+    pub plane: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum CreateError {
+    /// The name is taken by a cell made for another plane.
+    Taken(String),
+    Other(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for CreateError {
+    fn from(e: E) -> Self {
+        CreateError::Other(e.into())
+    }
+}
+
+fn exists(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(a) if a.code == 409)
+}
+
+async fn create_or_keep<K>(api: &Api<K>, obj: &K) -> Result<(), kube::Error>
+where
+    K: kube::Resource + Clone + serde::de::DeserializeOwned + Serialize + std::fmt::Debug,
+{
+    match api.create(&PostParams::default(), obj).await {
+        Ok(_) => Ok(()),
+        Err(e) if exists(&e) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Makes a cell, or finishes making one an earlier call started: its namespace, the manager's and the provisioner's
+/// access to it, its Secrets and the Cell. Nothing that exists is changed, so a retry can't replace a cell's keys.
+/// `sse_key` is the replica's encryption key to use if the cell has none yet (else a new one is made). Returns whether
+/// this call wrote the cell's replica Secret, and so whether `sse_key` is the cell's key.
+pub async fn create_cell(
+    client: &Client,
+    config: &Config,
+    key: &Key,
+    new: &NewCell,
+    sse_key: Option<String>,
+) -> Result<bool, CreateError> {
+    config::check_cell_name(&new.name)?;
+    if config.release(&new.release).is_none() {
+        return Err(anyhow!("release {} isn't one of the approved releases", new.release).into());
+    }
+    let ns = namespace(&new.name);
+    let namespaces: Api<Namespace> = Api::all(client.clone());
+    let cells: Api<Cell> = Api::all(client.clone());
+    let plane_of =
+        |a: Option<&std::collections::BTreeMap<String, String>>| a.and_then(|a| a.get(PLANE_ANNOTATION)).cloned();
+    if let Some(existing) = namespaces.get_opt(&ns).await? {
+        if plane_of(existing.metadata.annotations.as_ref()) != new.plane {
+            return Err(CreateError::Taken(format!("{ns} exists for another plane")));
+        }
+    } else {
+        let mut object = render::namespace_object(&new.name)?;
+        if let Some(p) = &new.plane {
+            object.annotations_mut().insert(PLANE_ANNOTATION.into(), p.clone());
+        }
+        create_or_keep(&namespaces, &object).await?;
+        // Another request may have made it between our look and our create: check whose it is.
+        let made = namespaces.get(&ns).await?;
+        if plane_of(made.metadata.annotations.as_ref()) != new.plane {
+            return Err(CreateError::Taken(format!("{ns} was just made for another plane")));
+        }
+    }
+    if let Some(existing) = cells.get_opt(&new.name).await?
+        && plane_of(existing.metadata.annotations.as_ref()) != new.plane
+    {
+        return Err(CreateError::Taken(format!("the cell {} exists for another plane", new.name)));
+    }
+
+    let bindings: Api<RoleBinding> = Api::namespaced(client.clone(), &ns);
+    create_or_keep(&bindings, &serde_json::from_value(policy::cell_role_binding(config, &new.name))?).await?;
+    create_or_keep(&bindings, &serde_json::from_value(policy::provisioner_role_binding(config, &new.name))?).await?;
+
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), &ns);
+    if secrets.get_opt(render::SECRETS).await?.is_none() {
+        let cell_secrets: Secret = serde_json::from_value(json!({
+            "metadata": { "name": render::SECRETS },
+            "stringData": { "admin-token": random(48), "audit-key": random(48) }
+        }))?;
+        create_or_keep(&secrets, &cell_secrets).await?;
+    }
+    let mut key_used = false;
+    if secrets.get_opt(render::REPLICA_SECRET).await?.is_none() {
+        let sse = sse_key.unwrap_or_else(|| STANDARD.encode(random_bytes(32)));
+        let replica = replica_secret(config, key, &new.name, &sse, jiff::Timestamp::now())?;
+        match secrets.create(&PostParams::default(), &replica).await {
+            Ok(_) => key_used = true,
+            Err(e) if exists(&e) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    if cells.get_opt(&new.name).await?.is_none() {
+        let mut cell = Cell::new(
+            &new.name,
+            CellSpec {
+                release: new.release.clone(),
+                node: new.node.clone(),
+                storage: new.storage.clone(),
+                ..Default::default()
+            },
+        );
+        if let Some(p) = &new.plane {
+            cell.annotations_mut().insert(PLANE_ANNOTATION.into(), p.clone());
+        }
+        create_or_keep(&cells, &cell).await?;
+    }
+    let made = cells.get(&new.name).await?;
+    if plane_of(made.metadata.annotations.as_ref()) != new.plane {
+        return Err(CreateError::Taken(format!("the cell {} was just made for another plane", new.name)));
+    }
+    Ok(key_used)
+}
+
+fn replica_secret(
+    config: &Config,
+    key: &Key,
+    cell: &str,
+    sse_key: &str,
+    now: jiff::Timestamp,
+) -> anyhow::Result<Secret> {
+    let r = &config.replica;
+    let creds = creds::mint(
+        &r.credentials,
+        key,
+        creds::endpoint_host(&r.endpoint)?,
+        &config.bucket(cell),
+        &config.prefix(cell),
+        now,
+    )?;
+    let mut data = json!({
+        "endpoint": r.endpoint,
+        "region": r.region,
+        "bucket": config.bucket(cell),
+        "prefix": config.prefix(cell),
+        "encryption": match r.encryption { config::Encryption::SseC => "sse-c", config::Encryption::None => "none" },
+        "skip-verify": r.skip_verify.to_string(),
+        "sse-key": sse_key,
+    });
+    for (k, v) in creds.secret_data().as_object().expect("an object") {
+        data[k] = v.clone();
+    }
+    Ok(serde_json::from_value(json!({ "metadata": { "name": render::REPLICA_SECRET }, "stringData": data }))?)
+}
+
+/// Renews every cell's credentials that run out within the settings' renewal window. Returns how many it renewed.
+pub async fn renew(client: &Client, config: &Config, key: &Key, log: Option<&Log>) -> anyhow::Result<usize> {
+    let kind = &config.replica.credentials;
+    if kind.renew_hours().is_none() {
+        return Ok(0);
+    }
+    let cells: Api<Cell> = Api::all(client.clone());
+    let now = jiff::Timestamp::now();
+    let mut renewed = 0;
+    let mut failed = vec![];
+    for cell in cells.list(&ListParams::default()).await? {
+        let name = cell.name_any();
+        let secrets: Api<Secret> = Api::namespaced(client.clone(), &namespace(&name));
+        let result: anyhow::Result<bool> = async {
+            let Some(secret) = secrets.get_opt(render::REPLICA_SECRET).await? else { return Ok(false) };
+            let data = secret.data.unwrap_or_default();
+            let current = Credentials::from_values(|k| {
+                Ok(data.get(k).map(|v| String::from_utf8_lossy(&v.0).trim().to_string()).unwrap_or_default())
+            })
+            .ok();
+            if current.as_ref().is_some_and(|c| !c.due(kind, now)) {
+                return Ok(false);
+            }
+            let r = &config.replica;
+            let fresh = creds::mint(
+                kind,
+                key,
+                creds::endpoint_host(&r.endpoint)?,
+                &config.bucket(&name),
+                &config.prefix(&name),
+                now,
+            )?;
+            if let Some(log) = log {
+                log.append(
+                    json!({ "event": "renew", "cell": name, "expires": fresh.expiration.map(|e| e.to_string()) }),
+                )?;
+            }
+            secrets
+                .patch(
+                    render::REPLICA_SECRET,
+                    &PatchParams::default(),
+                    &Patch::Merge(json!({ "stringData": fresh.secret_data() })),
+                )
+                .await?;
+            Ok(true)
+        }
+        .await;
+        match result {
+            Ok(true) => renewed += 1,
+            Ok(false) => {}
+            Err(e) => failed.push(format!("{name}: {e:#}")),
+        }
+    }
+    ensure!(failed.is_empty(), "renewing credentials failed for {}", failed.join("; "));
+    Ok(renewed)
+}
+
+pub fn random_bytes(n: usize) -> Vec<u8> {
+    let mut b = vec![0u8; n];
+    rand::rng().fill_bytes(&mut b);
+    b
+}
+
+pub fn random(n: usize) -> String {
+    URL_SAFE_NO_PAD.encode(random_bytes(n))
+}
+
+// ---- What a cell's state is, for the account service ----
+
+pub fn state(cell: &Cell) -> Value {
+    let s = cell.status.clone().unwrap_or_default();
+    let state = match s.phase {
+        Phase::Suspended => "suspended",
+        Phase::Failed if s.last_good == 0 => "failed",
+        _ if s.last_good == 0 => "creating",
+        _ => "ready",
+    };
+    let address =
+        (state == "ready").then(|| format!("control.{}.svc:{}", namespace(&cell.name_any()), render::API_PORT));
+    let updated = s.last_check.clone().or_else(|| cell.metadata.creation_timestamp.as_ref().map(|t| t.0.to_string()));
+    json!({
+        "name": cell.name_any(),
+        "state": state,
+        "phase": format!("{:?}", s.phase),
+        "healthy": s.healthy,
+        "address": address,
+        "release": if s.release.is_empty() { None } else { Some(s.release.clone()) },
+        "updated_at": updated,
+    })
+}
+
+// ---- The server ----
+
+pub struct Server {
+    pub client: Client,
+    pub config: Config,
+    pub settings: Settings,
+    pub key: Key,
+    pub log: Log,
+    pub seen: Seen,
+    /// When the last renewal pass finished without a failure.
+    pub renewed: Mutex<Option<std::time::Instant>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRequest {
+    name: String,
+    region: String,
+    plane: String,
+}
+
+fn answer(code: StatusCode, body: Value) -> Response {
+    (code, axum::Json(body)).into_response()
+}
+
+fn plane_ok(p: &str) -> bool {
+    (1..=64).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub async fn handle(server: Arc<Server>, method: Method, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    if body.len() > MAX_BODY {
+        return answer(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "the body is too large" }));
+    }
+    let path = uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    // HTTP/1.1 sends Host; HTTP/2 sends :authority, which arrives as the URI's.
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .or_else(|| uri.authority().map(|a| a.as_str()))
+        .unwrap_or_default();
+    let Some(sig) = headers.get(SIGNATURE_HEADER).and_then(|h| h.to_str().ok()) else {
+        return answer(StatusCode::UNAUTHORIZED, json!({ "error": "the request isn't signed" }));
+    };
+    let now = jiff::Timestamp::now().as_second();
+    let req = Req { method: method.as_str(), host, path, body: &body };
+    let keyid = match verify(sig, req, &server.settings.keys, now, &server.seen) {
+        Ok(k) => k,
+        Err(why) => {
+            tracing::warn!("refused a request to {method} {path}: {why:?}");
+            return answer(StatusCode::UNAUTHORIZED, json!({ "error": "the request's signature wasn't accepted" }));
+        }
+    };
+    let segments: Vec<&str> = uri.path().trim_matches('/').split('/').collect();
+    match (method.clone(), segments.as_slice()) {
+        (Method::POST, ["v1", "cells"]) => create(&server, &keyid, &body).await,
+        (Method::GET, ["v1", "cells", name]) => {
+            if config::check_cell_name(name).is_err() {
+                return answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" }));
+            }
+            let cells: Api<Cell> = Api::all(server.client.clone());
+            match cells.get_opt(name).await {
+                Ok(Some(cell)) => answer(StatusCode::OK, state(&cell)),
+                Ok(None) => answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" })),
+                Err(e) => {
+                    tracing::error!("reading cell {name}: {e}");
+                    answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cluster didn't answer" }))
+                }
+            }
+        }
+        (Method::DELETE, ["v1", "cells", name]) => {
+            let _ = server.log.append(json!({ "event": "refused", "request": "delete", "cell": name, "key": keyid }));
+            answer(
+                StatusCode::FORBIDDEN,
+                json!({ "error": "deleting a cell needs its owner's device-signed statement, which isn't supported yet" }),
+            )
+        }
+        _ => answer(StatusCode::NOT_FOUND, json!({ "error": "no such endpoint" })),
+    }
+}
+
+async fn create(server: &Server, keyid: &str, body: &[u8]) -> Response {
+    let req: CreateRequest = match serde_json::from_slice(body) {
+        Ok(r) => r,
+        Err(e) => return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": format!("the body: {e}") })),
+    };
+    if req.region != server.settings.region {
+        return answer(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({ "error": format!("this provisioner serves the region {}", server.settings.region) }),
+        );
+    }
+    if let Err(e) = config::check_cell_name(&req.name) {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": e.to_string() }));
+    }
+    if !plane_ok(&req.plane) {
+        return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "error": "plane isn't a plane ID" }));
+    }
+    let Some(release) = server.settings.release(&server.config).map(str::to_string) else {
+        return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "no release is approved" }));
+    };
+    // The replica's key is made here, so it's sealed into the log before anything can use it.
+    let sse_key = STANDARD.encode(random_bytes(32));
+    let escrow = if server.settings.escrow_recipients.is_empty() {
+        None
+    } else {
+        match seal(&server.settings.escrow_recipients, sse_key.as_bytes()) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::error!("sealing a replica key: {e:#}");
+                return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't seal keys" }));
+            }
+        }
+    };
+    let entry = json!({
+        "event": "create", "cell": req.name, "plane": req.plane, "region": req.region, "release": release,
+        "key": keyid, "sse_key_sealed": escrow,
+    });
+    if let Err(e) = server.log.append(entry) {
+        tracing::error!("writing the log: {e:#}");
+        return answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the provisioner can't write its log" }));
+    }
+    let new = NewCell { name: req.name.clone(), release, node: None, storage: None, plane: Some(req.plane.clone()) };
+    match create_cell(&server.client, &server.config, &server.key, &new, Some(sse_key)).await {
+        Ok(key_used) => {
+            // Which sealed key is the cell's: the one in the create entry just before, or one from an earlier
+            // request (this was a retry).
+            let _ = server.log.append(json!({ "event": "created", "cell": req.name, "sse_key_used": key_used }));
+            let cells: Api<Cell> = Api::all(server.client.clone());
+            match cells.get_opt(&req.name).await {
+                Ok(Some(cell)) => answer(StatusCode::ACCEPTED, state(&cell)),
+                _ => answer(StatusCode::ACCEPTED, json!({ "name": req.name, "state": "creating" })),
+            }
+        }
+        Err(CreateError::Taken(why)) => {
+            let _ = server.log.append(json!({ "event": "refused", "request": "create", "cell": req.name, "why": why }));
+            answer(StatusCode::CONFLICT, json!({ "error": "that name is taken" }))
+        }
+        Err(CreateError::Other(e)) => {
+            tracing::error!("creating cell {}: {e:#}", req.name);
+            let _ = server.log.append(json!({ "event": "failed", "cell": req.name, "error": format!("{e:#}") }));
+            answer(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "the cell couldn't be made yet; ask again" }))
+        }
+    }
+}
+
+/// Runs the provisioner: the request server, and renewal every `renew_interval_secs`.
+pub async fn serve(config: Config) -> anyhow::Result<()> {
+    let settings = config.provisioner.clone().context("the settings have no provisioner: section")?;
+    let client = Client::try_default().await.context("connecting to the cluster")?;
+    let dir = PathBuf::from(&settings.key_dir);
+    let key = Key::read(&dir.join("access-key-id"), &dir.join("secret-access-key"))?;
+    let log = Log::open(Path::new(&settings.log))?;
+    let listen = settings.listen.clone();
+    let interval = Duration::from_secs(settings.renew_interval_secs.max(60));
+    let server = Arc::new(Server {
+        client,
+        config,
+        settings,
+        key,
+        log,
+        seen: Seen::new(jiff::Timestamp::now().as_second()),
+        renewed: Mutex::new(None),
+    });
+    let started = std::time::Instant::now();
+    let s = server.clone();
+    let health = move || {
+        let s = s.clone();
+        async move {
+            let at = *s.renewed.lock().expect("renewed lock");
+            let ok = match at {
+                Some(t) => t.elapsed() < interval * 3,
+                None => started.elapsed() < interval * 3,
+            };
+            if ok {
+                (StatusCode::OK, "ok")
+            } else {
+                (StatusCode::SERVICE_UNAVAILABLE, "credentials haven't been checked for renewal lately")
+            }
+        }
+    };
+    let s = server.clone();
+    let app = axum::Router::new()
+        .route("/healthz", axum::routing::get(health))
+        .route("/livez", axum::routing::get(|| async { "ok" }))
+        .fallback(move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+            let s = s.clone();
+            async move { handle(s, method, uri, headers, body).await }
+        })
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY));
+    let listener = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listening on {listen}"))?;
+    tracing::info!("fleetlayer-cells provisioner on {listen}");
+    let s = server.clone();
+    tokio::spawn(async move {
+        loop {
+            match renew(&s.client, &s.config, &s.key, Some(&s.log)).await {
+                Ok(n) => {
+                    if n > 0 {
+                        tracing::info!("renewed {n} cells' credentials");
+                    }
+                    *s.renewed.lock().expect("renewed lock") = Some(std::time::Instant::now());
+                }
+                Err(e) => tracing::error!("{e:#}"),
+            }
+            tokio::time::sleep(interval).await;
+        }
+    });
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Sends one signed request (for an operator or a test): prints the answer, fails on an error status.
+pub async fn request(
+    url: &str,
+    method: &str,
+    keyid: &str,
+    key_file: &Path,
+    body: Option<String>,
+) -> anyhow::Result<()> {
+    let raw = STANDARD
+        .decode(std::fs::read_to_string(key_file).with_context(|| format!("reading {}", key_file.display()))?.trim())
+        .context("the key file isn't base64")?;
+    let seed: [u8; 32] = raw.try_into().map_err(|_| anyhow!("the key file doesn't hold a 32-byte Ed25519 seed"))?;
+    let key = SigningKey::from_bytes(&seed);
+    let parsed = reqwest::Url::parse(url)?;
+    let host = match parsed.port() {
+        Some(p) => format!("{}:{p}", parsed.host_str().unwrap_or_default()),
+        None => parsed.host_str().unwrap_or_default().to_string(),
+    };
+    let path = match parsed.query() {
+        Some(q) => format!("{}?{q}", parsed.path()),
+        None => parsed.path().to_string(),
+    };
+    let body = body.unwrap_or_default();
+    let nonce = random(16);
+    let req = Req { method, host: &host, path: &path, body: body.as_bytes() };
+    let header = sign(&key, keyid, jiff::Timestamp::now().as_second(), &nonce, req);
+    let resp = reqwest::Client::new()
+        .request(method.parse()?, parsed)
+        .header(SIGNATURE_HEADER, header)
+        .header("content-type", "application/json")
+        .body(body)
+        .send()
+        .await?;
+    let status = resp.status();
+    println!("{}", resp.text().await?);
+    ensure!(status.is_success(), "{status}");
+    Ok(())
+}
+
+/// A new signing key: the seed (keep it) and the public key (for the settings).
+pub fn new_key() -> (String, String) {
+    let mut seed = [0u8; 32];
+    rand::rng().fill_bytes(&mut seed);
+    let key = SigningKey::from_bytes(&seed);
+    (STANDARD.encode(seed), STANDARD.encode(key.verifying_key().to_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> (SigningKey, Vec<RequestKey>) {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let public = STANDARD.encode(key.verifying_key().to_bytes());
+        (key, vec![RequestKey { id: "cloud-1".into(), public_key: public }])
+    }
+
+    const HOST: &str = "provisioner.fleetlayer-cells.svc:7701";
+
+    #[test]
+    fn one_key_for_every_cell_needs_saying_so() {
+        let (_, keys) = keys();
+        let mut config = crate::config::tests::sample();
+        config.replica.bucket = "cells".into();
+        let mut settings: Settings = yaml_serde::from_str("region: eu\nkeys: []").unwrap();
+        settings.keys = keys;
+        let e = settings.check(&config).unwrap_err().to_string();
+        assert!(e.contains("shared_key"), "{e}");
+        settings.shared_key = true;
+        settings.check(&config).unwrap();
+        settings.shared_key = false;
+        config.replica.credentials = yaml_serde::from_str("{ kind: r2, account_id: abc }").unwrap();
+        settings.check(&config).unwrap();
+    }
+
+    #[test]
+    fn a_signed_request_is_accepted_once() {
+        let (key, keys) = keys();
+        let seen = Seen::new(0);
+        let body = br#"{"name":"acme","region":"eu","plane":"p1"}"#;
+        let h = sign(&key, "cloud-1", 1000, "nonce1", Req { method: "POST", host: HOST, path: "/v1/cells", body });
+        assert_eq!(
+            verify(&h, Req { method: "POST", host: HOST, path: "/v1/cells", body }, &keys, 1010, &seen),
+            Ok("cloud-1".into())
+        );
+        assert_eq!(
+            verify(&h, Req { method: "POST", host: HOST, path: "/v1/cells", body }, &keys, 1011, &seen),
+            Err(Refused::Replayed)
+        );
+        // The same request again in the same second, with its own nonce, is fine.
+        let h2 = sign(&key, "cloud-1", 1000, "nonce2", Req { method: "POST", host: HOST, path: "/v1/cells", body });
+        assert!(verify(&h2, Req { method: "POST", host: HOST, path: "/v1/cells", body }, &keys, 1011, &seen).is_ok());
+    }
+
+    #[test]
+    fn a_changed_request_is_refused() {
+        let (key, keys) = keys();
+        let seen = Seen::new(0);
+        let body = br#"{"name":"acme","region":"eu","plane":"p1"}"#;
+        let h = sign(&key, "cloud-1", 1000, "n", Req { method: "POST", host: HOST, path: "/v1/cells", body });
+        let other = br#"{"name":"evil","region":"eu","plane":"p1"}"#;
+        assert_eq!(
+            verify(&h, Req { method: "POST", host: HOST, path: "/v1/cells", body: other }, &keys, 1000, &seen),
+            Err(Refused::BadSignature)
+        );
+        assert_eq!(
+            verify(&h, Req { method: "PUT", host: HOST, path: "/v1/cells", body }, &keys, 1000, &seen),
+            Err(Refused::BadSignature)
+        );
+        assert_eq!(
+            verify(&h, Req { method: "POST", host: "other:7701", path: "/v1/cells", body }, &keys, 1000, &seen),
+            Err(Refused::BadSignature)
+        );
+        assert_eq!(
+            verify(&h, Req { method: "POST", host: HOST, path: "/v1/cells?x=1", body }, &keys, 1000, &seen),
+            Err(Refused::BadSignature)
+        );
+        // The host's case doesn't matter.
+        assert!(
+            verify(&h, Req { method: "POST", host: &HOST.to_uppercase(), path: "/v1/cells", body }, &keys, 1000, &seen)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn stale_unknown_and_malformed_signatures_are_refused() {
+        let (key, keys) = keys();
+        let seen = Seen::new(0);
+        let h = sign(&key, "cloud-1", 1000, "n", Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" });
+        assert_eq!(
+            verify(&h, Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" }, &keys, 1301, &seen),
+            Err(Refused::Stale)
+        );
+        assert_eq!(
+            verify(&h, Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" }, &keys, 699, &seen),
+            Err(Refused::Stale)
+        );
+        let stranger = SigningKey::from_bytes(&[9u8; 32]);
+        let h = sign(
+            &stranger,
+            "cloud-1",
+            1000,
+            "n2",
+            Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" },
+        );
+        assert_eq!(
+            verify(&h, Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" }, &keys, 1000, &seen),
+            Err(Refused::BadSignature)
+        );
+        let h = sign(&key, "cloud-9", 1000, "n3", Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" });
+        assert_eq!(
+            verify(&h, Req { method: "GET", host: HOST, path: "/v1/cells/acme", body: b"" }, &keys, 1000, &seen),
+            Err(Refused::UnknownKey)
+        );
+        for bad in ["", "keyid=cloud-1", "keyid=cloud-1,keyid=x,t=1,n=a,sig=b", "keyid=cloud-1,t=x,n=a,sig=b"] {
+            assert!(
+                matches!(
+                    verify(bad, Req { method: "GET", host: HOST, path: "/", body: b"" }, &keys, 1000, &seen),
+                    Err(Refused::Malformed(_))
+                ),
+                "{bad}"
+            );
+        }
+        let h = sign(&key, "cloud-1", 1000, "a/b", Req { method: "GET", host: HOST, path: "/", body: b"" });
+        assert!(matches!(
+            verify(&h, Req { method: "GET", host: HOST, path: "/", body: b"" }, &keys, 1000, &seen),
+            Err(Refused::Malformed(_))
+        ));
+        // A refused request leaves no nonce behind.
+        assert!(seen.0.lock().unwrap().is_empty());
+        // One signed before this process started is refused: its nonce may have been used before a restart.
+        let after_restart = Seen::new(1001);
+        let h = sign(&key, "cloud-1", 1000, "n9", Req { method: "GET", host: HOST, path: "/", body: b"" });
+        let r = Req { method: "GET", host: HOST, path: "/", body: b"" };
+        assert_eq!(verify(&h, r, &keys, 1002, &after_restart), Err(Refused::Stale));
+    }
+
+    #[test]
+    fn the_log_chains_each_line_to_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        let log = Log::open(&path).unwrap();
+        log.append(json!({ "event": "a" })).unwrap();
+        log.append(json!({ "event": "b" })).unwrap();
+        drop(log);
+        let log = Log::open(&path).unwrap();
+        log.append(json!({ "event": "c" })).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+        for i in 1..3 {
+            let v: Value = serde_json::from_str(lines[i]).unwrap();
+            assert_eq!(v["prev"], hex::encode(Sha256::digest(lines[i - 1].as_bytes())));
+        }
+        let first: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["prev"], "");
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn a_replica_key_is_sealed_to_the_escrow_recipients() {
+        use std::io::Read;
+        use std::str::FromStr;
+        let id = age::x25519::Identity::generate();
+        let sealed = seal(&[id.to_public().to_string()], b"the key").unwrap();
+        assert!(sealed.starts_with("-----BEGIN AGE ENCRYPTED FILE-----"));
+        let dec = age::Decryptor::new(age::armor::ArmoredReader::new(sealed.as_bytes())).unwrap();
+        let mut out = vec![];
+        dec.decrypt(std::iter::once(&id as &dyn age::Identity)).unwrap().read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"the key");
+        assert!(recipient("not-a-key").is_err());
+        let _ = age::x25519::Recipient::from_str(&id.to_public().to_string()).unwrap();
+    }
+
+    #[test]
+    fn a_cells_state_reads_from_its_status() {
+        let mut cell = Cell::new("acme", CellSpec::default());
+        assert_eq!(state(&cell)["state"], "creating");
+        let st = cell.status.get_or_insert_with(Default::default);
+        st.phase = Phase::Running;
+        st.healthy = true;
+        st.last_good = 1;
+        st.release = "0.5.0".into();
+        let s = state(&cell);
+        assert_eq!(s["state"], "ready");
+        assert_eq!(s["address"], "control.cell-acme.svc:7600");
+        cell.status.as_mut().unwrap().phase = Phase::Suspended;
+        assert_eq!(state(&cell)["state"], "suspended");
+        assert!(state(&cell)["address"].is_null());
+    }
+}

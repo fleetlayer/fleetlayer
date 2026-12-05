@@ -36,6 +36,9 @@ pub struct Config {
     pub health: Health,
     #[serde(default)]
     pub heartbeat: Option<Heartbeat>,
+    /// The provisioner, which makes cells on signed requests (`fleetlayer-cells provision`). Optional.
+    #[serde(default)]
+    pub provisioner: Option<crate::provision::Settings>,
     #[serde(default)]
     pub resources: Resources,
     /// Where the manager answers its own `/healthz` (and nothing else).
@@ -101,9 +104,16 @@ pub struct Replica {
     pub endpoint: String,
     #[serde(default = "default_region")]
     pub region: String,
-    /// The bucket, with `{cell}` for the cell's name: one bucket per cell, so the credentials one cell holds can't
-    /// read another's database.
+    /// The bucket. One shared bucket with a prefix per cell (the default prefix), or `{cell}` in the name for a
+    /// bucket per cell.
     pub bucket: String,
+    /// Where in the bucket a cell's replica goes, with `{cell}`; empty with a bucket per cell.
+    #[serde(default = "default_prefix")]
+    pub prefix: String,
+    /// How each cell gets its S3 credentials: `static` (every cell the key it was created with) or `r2` (its own
+    /// credentials, limited to its prefix). Different people's cells in one bucket need `r2`.
+    #[serde(default)]
+    pub credentials: crate::creds::CredentialsKind,
     /// How long Litestream keeps snapshots and changes within one generation.
     #[serde(default = "default_retention")]
     pub retention: String,
@@ -128,6 +138,9 @@ pub enum Encryption {
     None,
 }
 
+fn default_prefix() -> String {
+    "{cell}/".into()
+}
 fn default_region() -> String {
     "auto".into()
 }
@@ -259,7 +272,20 @@ impl Config {
                 );
             }
         }
-        ensure!(self.replica.bucket.contains("{cell}"), "replica.bucket must contain {{cell}}: one bucket per cell");
+        ensure!(
+            self.replica.bucket.contains("{cell}") || self.replica.prefix.contains("{cell}"),
+            "replica.bucket or replica.prefix must contain {{cell}}: each cell's replica in a place of its own"
+        );
+        let prefix = self.prefix("x");
+        ensure!(
+            crate::init::prefix_ok(&prefix),
+            "replica.prefix {:?} must be empty or end in /, in lowercase letters, digits, - and /",
+            self.replica.prefix
+        );
+        self.replica.credentials.check()?;
+        if let Some(p) = &self.provisioner {
+            p.check(self)?;
+        }
         for ns in std::iter::once(&self.manager_namespace).chain(&self.network.ingress_namespaces) {
             ensure!(
                 !ns.starts_with(NAMESPACE_PREFIX),
@@ -283,6 +309,10 @@ impl Config {
 
     pub fn bucket(&self, cell: &str) -> String {
         self.replica.bucket.replace("{cell}", cell)
+    }
+
+    pub fn prefix(&self, cell: &str) -> String {
+        self.replica.prefix.replace("{cell}", cell)
     }
 }
 
@@ -352,10 +382,15 @@ network:
     }
 
     #[test]
-    fn a_shared_bucket_is_refused() {
+    fn a_shared_bucket_needs_a_prefix_per_cell() {
         let mut c = sample();
         c.replica.bucket = "cells".into();
+        c.check().unwrap();
+        assert_eq!(c.prefix("acme"), "acme/");
+        c.replica.prefix = "all/".into();
         assert!(c.check().unwrap_err().to_string().contains("{cell}"));
+        c.replica.prefix = "../{cell}/".into();
+        assert!(c.check().is_err());
     }
 
     #[test]

@@ -38,6 +38,15 @@ pub const SERVICE_ACCOUNT: &str = "manager";
 pub const HEARTBEAT_SECRET: &str = "fleetlayer-cells-heartbeat";
 pub const HEARTBEAT_DIR: &str = "/secrets/heartbeat";
 pub const CELL_ROLE: &str = "fleetlayer-cells-cell";
+/// The provisioner's service account, and its rights inside each cell's namespace (the cell's Secrets).
+pub const PROVISIONER: &str = "provisioner";
+pub const PROVISIONER_CELL_ROLE: &str = "fleetlayer-cells-provisioner-cell";
+/// The Secret holding the key cells' credentials are made from, mounted into the provisioner only.
+pub const PROVISIONER_KEY_SECRET: &str = "fleetlayer-cells-provisioner";
+
+pub fn provisioner_user(config: &Config) -> String {
+    format!("system:serviceaccount:{}:{PROVISIONER}", config.manager_namespace)
+}
 
 pub fn manager_user(config: &Config) -> String {
     format!("system:serviceaccount:{}:{SERVICE_ACCOUNT}", config.manager_namespace)
@@ -250,6 +259,201 @@ pub fn cell_role_binding(config: &Config, cell: &str) -> Value {
     })
 }
 
+/// The RoleBinding that lets the provisioner write one cell's Secrets (renewing its credentials).
+pub fn provisioner_role_binding(config: &Config, cell: &str) -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+        "metadata": { "name": "fleetlayer-cells-provisioner", "namespace": crate::config::namespace(cell) },
+        "roleRef": { "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": PROVISIONER_CELL_ROLE },
+        "subjects": [{ "kind": "ServiceAccount", "name": PROVISIONER, "namespace": config.manager_namespace }]
+    })
+}
+
+/// The provisioner's rights across the cluster: making namespaces and Cells, and binding the two cell roles in a
+/// namespace it made. Its policy (below) keeps each to cells' names and shapes. It can't delete anything.
+pub fn provisioner_cluster_role() -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+        "metadata": { "name": "fleetlayer-cells-provisioner" },
+        "rules": [
+            { "apiGroups": [""], "resources": ["namespaces"], "verbs": ["get", "create"] },
+            { "apiGroups": ["fleetlayer.dev"], "resources": ["cells"], "verbs": ["get", "list", "create"] },
+            { "apiGroups": ["rbac.authorization.k8s.io"], "resources": ["rolebindings"], "verbs": ["create"] },
+            { "apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"],
+              "resourceNames": [CELL_ROLE, PROVISIONER_CELL_ROLE] },
+        ]
+    })
+}
+
+/// Its rights inside one cell's namespace: that cell's two Secrets. Not listing, not deleting.
+pub fn provisioner_cell_role() -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+        "metadata": { "name": PROVISIONER_CELL_ROLE },
+        "rules": [
+            { "apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "patch"],
+              "resourceNames": [crate::render::SECRETS, crate::render::REPLICA_SECRET] },
+            // RBAC can't limit a create by name: the provisioner's policy allows only those two.
+            { "apiGroups": [""], "resources": ["secrets"], "verbs": ["create"] },
+        ]
+    })
+}
+
+/// What the provisioner may write: cells' namespaces with their labels, the two bindings each holds (to exactly the
+/// manager and the provisioner), the cell's two Secrets, and new Cells.
+pub fn provisioner_policy(config: &Config) -> Value {
+    let manager = format!(
+        "object.roleRef.name == '{CELL_ROLE}' && object.subjects.size() == 1 \
+         && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == '{SERVICE_ACCOUNT}' \
+         && object.subjects[0].namespace == '{ns}'",
+        ns = config.manager_namespace
+    );
+    let provisioner = format!(
+        "object.roleRef.name == '{PROVISIONER_CELL_ROLE}' && object.subjects.size() == 1 \
+         && object.subjects[0].kind == 'ServiceAccount' && object.subjects[0].name == '{PROVISIONER}' \
+         && object.subjects[0].namespace == '{ns}'",
+        ns = config.manager_namespace
+    );
+    let rules = format!(
+        "request.resource.resource == 'namespaces' \
+           ? (request.operation == 'CREATE' && object.metadata.name.startsWith('{NAMESPACE_PREFIX}') \
+              && has(object.metadata.labels) \
+              && object.metadata.labels['{label}'] == object.metadata.name.substring({len}) \
+              && object.metadata.labels['pod-security.kubernetes.io/enforce'] == 'restricted') \
+         : request.resource.resource == 'rolebindings' \
+           ? (request.namespace.startsWith('{NAMESPACE_PREFIX}') && object.roleRef.kind == 'ClusterRole' \
+              && (({manager}) || ({provisioner}))) \
+         : request.resource.resource == 'secrets' \
+           ? (request.namespace.startsWith('{NAMESPACE_PREFIX}') \
+              && object.metadata.name in ['{s1}', '{s2}'] \
+              && (!has(object.type) || object.type == 'Opaque') \
+              && (!has(object.immutable) || !object.immutable)) \
+         : request.resource.resource == 'cells' \
+           ? (request.operation == 'CREATE' && !has(object.spec.node) && !has(object.spec.storage) \
+              && (!has(object.spec.suspended) || !object.spec.suspended) \
+              && (!has(object.spec.failover) || object.spec.failover == 0) \
+              && (!has(object.spec.rollback) || object.spec.rollback == 0)) \
+         : false",
+        label = crate::render::CELL_LABEL,
+        len = NAMESPACE_PREFIX.len(),
+        s1 = crate::render::SECRETS,
+        s2 = crate::render::REPLICA_SECRET,
+    );
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+        "metadata": { "name": "fleetlayer-cells-provisioner" },
+        "spec": {
+            "failurePolicy": "Fail",
+            "matchConstraints": { "resourceRules": [{
+                "apiGroups": ["*"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE", "DELETE"],
+                "resources": ["*/*"]
+            }]},
+            "matchConditions": [{
+                "name": "is-the-provisioner",
+                "expression": format!("request.userInfo.username == '{}'", provisioner_user(config))
+            }],
+            "validations": [{ "expression": rules,
+                "message": "the provisioner writes only cells' namespaces, their two bindings and two plain Secrets, \
+                    and new Cells with nothing but a release" }]
+        }
+    })
+}
+
+/// The provisioner's objects, when the settings have a `provisioner:` section.
+fn provisioner_objects(config: &Config, image: &str) -> Vec<Value> {
+    let Some(p) = &config.provisioner else { return vec![] };
+    let ns = &config.manager_namespace;
+    let labels = json!({ "app.kubernetes.io/name": "fleetlayer-cells", "app.kubernetes.io/component": "provisioner" });
+    let port: u16 = p.listen.rsplit(':').next().and_then(|x| x.parse().ok()).unwrap_or(7701);
+    let log_dir = std::path::Path::new(&p.log).parent().map(|d| d.display().to_string()).unwrap_or("/data".into());
+    let mut docs = vec![
+        json!({ "apiVersion": "v1", "kind": "ServiceAccount", "metadata": { "name": PROVISIONER, "namespace": ns } }),
+        provisioner_cluster_role(),
+        provisioner_cell_role(),
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": { "name": "fleetlayer-cells-provisioner" },
+            "roleRef": { "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole",
+                "name": "fleetlayer-cells-provisioner" },
+            "subjects": [{ "kind": "ServiceAccount", "name": PROVISIONER, "namespace": ns }]
+        }),
+        provisioner_policy(config),
+        json!({
+            "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+            "metadata": { "name": "fleetlayer-cells-provisioner" },
+            "spec": { "policyName": "fleetlayer-cells-provisioner", "validationActions": ["Deny"] }
+        }),
+        json!({
+            "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+            "metadata": { "name": "provisioner-log", "namespace": ns },
+            "spec": { "accessModes": ["ReadWriteOnce"], "storageClassName": config.storage.class,
+                "resources": { "requests": { "storage": "1Gi" } } }
+        }),
+        json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": PROVISIONER, "namespace": ns, "labels": labels },
+            "spec": {
+                "replicas": 1,
+                "strategy": { "type": "Recreate" },
+                "selector": { "matchLabels": labels },
+                "template": {
+                    "metadata": { "labels": labels },
+                    "spec": {
+                        "serviceAccountName": PROVISIONER,
+                        "securityContext": { "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532,
+                            "fsGroup": 65532, "seccompProfile": { "type": "RuntimeDefault" } },
+                        "containers": [{
+                            "name": PROVISIONER,
+                            "image": image,
+                            "command": ["fleetlayer-cells", "provision", "--config",
+                                "/etc/fleetlayer-cells/config.yaml"],
+                            "ports": [{ "name": "api", "containerPort": port }],
+                            "readinessProbe": { "httpGet": { "path": "/healthz", "port": "api" } },
+                            "livenessProbe": { "httpGet": { "path": "/livez", "port": "api" }, "periodSeconds": 20 },
+                            "securityContext": { "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+                                "capabilities": { "drop": ["ALL"] } },
+                            "resources": { "requests": { "cpu": "10m", "memory": "32Mi" },
+                                "limits": { "memory": "128Mi" } },
+                            "volumeMounts": [
+                                { "name": "config", "mountPath": "/etc/fleetlayer-cells", "readOnly": true },
+                                { "name": "key", "mountPath": p.key_dir, "readOnly": true },
+                                { "name": "log", "mountPath": log_dir },
+                            ]
+                        }],
+                        "volumes": [
+                            { "name": "config", "configMap": { "name": "fleetlayer-cells-config" } },
+                            { "name": "key", "secret": { "secretName": PROVISIONER_KEY_SECRET } },
+                            { "name": "log", "persistentVolumeClaim": { "claimName": "provisioner-log" } },
+                        ]
+                    }
+                }
+            }
+        }),
+        json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": PROVISIONER, "namespace": ns, "labels": labels },
+            "spec": { "selector": labels, "ports": [{ "name": "api", "port": port, "targetPort": "api" }] }
+        }),
+    ];
+    if !p.ingress_namespaces.is_empty() {
+        let from: Vec<Value> = p
+            .ingress_namespaces
+            .iter()
+            .map(|n| json!({ "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": n } } }))
+            .collect();
+        docs.push(json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": { "name": PROVISIONER, "namespace": ns },
+            "spec": {
+                "podSelector": { "matchLabels": labels },
+                "policyTypes": ["Ingress"],
+                "ingress": [{ "from": from, "ports": [{ "port": port }] }]
+            }
+        }));
+    }
+    docs
+}
+
 /// Everything to apply, in order.
 pub fn install(config: &Config, config_yaml: &str, image: &str) -> anyhow::Result<Vec<Value>> {
     anyhow::ensure!(
@@ -258,8 +462,8 @@ pub fn install(config: &Config, config_yaml: &str, image: &str) -> anyhow::Resul
     );
     let ns = &config.manager_namespace;
     let crd = serde_json::to_value(<crate::crd::Cell as kube::CustomResourceExt>::crd())?;
-    let labels = json!({ "app.kubernetes.io/name": "fleetlayer-cells" });
-    Ok(vec![
+    let labels = json!({ "app.kubernetes.io/name": "fleetlayer-cells", "app.kubernetes.io/component": "manager" });
+    let mut docs = vec![
         crd,
         json!({ "apiVersion": "v1", "kind": "Namespace", "metadata": { "name": ns,
             "labels": { "pod-security.kubernetes.io/enforce": "restricted" } } }),
@@ -336,7 +540,9 @@ pub fn install(config: &Config, config_yaml: &str, image: &str) -> anyhow::Resul
             "metadata": { "name": "manager", "namespace": ns, "labels": labels },
             "spec": { "selector": labels, "ports": [{ "name": "health", "port": 7700, "targetPort": "health" }] }
         }),
-    ])
+    ];
+    docs.extend(provisioner_objects(config, image));
+    Ok(docs)
 }
 
 #[cfg(test)]

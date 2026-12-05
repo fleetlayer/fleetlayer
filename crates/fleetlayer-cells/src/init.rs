@@ -75,6 +75,8 @@ pub struct ReplicaSettings {
     pub endpoint: String,
     pub region: String,
     pub bucket: String,
+    /// The cell's place in the bucket: empty, or ending in `/`.
+    pub prefix: String,
     pub sse_c: bool,
     pub skip_verify: bool,
 }
@@ -89,6 +91,7 @@ impl ReplicaSettings {
             endpoint: get("endpoint")?,
             region: get("region")?,
             bucket: get("bucket")?,
+            prefix: get("prefix")?,
             sse_c: match get("encryption")?.as_str() {
                 "sse-c" => true,
                 "none" => false,
@@ -111,6 +114,7 @@ impl ReplicaSettings {
             "cell-replica's bucket {:?} isn't a bucket name",
             self.bucket
         );
+        anyhow::ensure!(prefix_ok(&self.prefix), "cell-replica's prefix {:?} isn't a prefix", self.prefix);
         anyhow::ensure!(
             !self.region.is_empty() && self.region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
             "cell-replica's region {:?} isn't a region name",
@@ -120,13 +124,27 @@ impl ReplicaSettings {
     }
 }
 
+/// A cell's prefix in a bucket: empty, or path segments of lowercase letters, digits and `-`, each ending in `/`.
+pub fn prefix_ok(p: &str) -> bool {
+    p.is_empty()
+        || (p.ends_with('/')
+            && p[..p.len() - 1].split('/').all(|seg| {
+                !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            }))
+}
+
+/// The AWS SDK's settings in a cell's pod: credentials only through `fleetlayer-cells s3-credentials`, which reads
+/// the mounted Secret each time the SDK asks (before the last set expires), so renewed credentials need no restart.
+pub const AWS_CONFIG: &str = "[default]\ncredential_process = fleetlayer-cells s3-credentials\n";
+
 /// Litestream's settings for one generation's replica path, from a fixed template. Nothing in it comes from the
-/// manager but the generation number; the bucket's keys come from the environment, the encryption key from its file.
+/// manager but the generation number; the bucket's keys come through the AWS SDK's settings (AWS_CONFIG), the
+/// encryption key from its file.
 pub fn litestream_yaml(r: &ReplicaSettings, generation: u64, replica_dir: &Path) -> String {
     let mut replica = serde_json::json!({
         "type": "s3",
         "bucket": r.bucket,
-        "path": format!("g{generation}"),
+        "path": format!("{}g{generation}", r.prefix),
         "endpoint": r.endpoint,
         "region": r.region,
     });
@@ -162,6 +180,8 @@ pub fn run(paths: &Paths) -> anyhow::Result<()> {
     let litestream_yml = paths.scratch_dir.join("litestream.yml");
     std::fs::write(&litestream_yml, litestream_yaml(&replica, init.generation, paths.replica_dir))
         .with_context(|| format!("writing {}", litestream_yml.display()))?;
+    let aws_config = paths.scratch_dir.join("aws-config");
+    std::fs::write(&aws_config, AWS_CONFIG).with_context(|| format!("writing {}", aws_config.display()))?;
 
     let db = paths.data_dir.join("control.db");
     let marker_path = paths.data_dir.join(MARKER);
@@ -295,7 +315,8 @@ mod tests {
         for (k, v) in [
             ("endpoint", "https://s3.example"),
             ("region", "auto"),
-            ("bucket", "cells-acme"),
+            ("bucket", "cells"),
+            ("prefix", "acme/"),
             ("encryption", "sse-c"),
             ("skip-verify", "false"),
         ] {
@@ -306,7 +327,9 @@ mod tests {
         run(&paths).unwrap();
         assert_eq!(std::fs::read_to_string(data.join(MARKER)).unwrap().trim(), "1");
         let yml = std::fs::read_to_string(scratch.join("litestream.yml")).unwrap();
-        assert!(yml.contains("path: g1") && yml.contains("bucket: cells-acme"), "{yml}");
+        assert!(yml.contains("path: acme/g1") && yml.contains("bucket: cells"), "{yml}");
+        assert!(!yml.contains("access-key"), "keys come only through the AWS settings: {yml}");
+        assert_eq!(std::fs::read_to_string(scratch.join("aws-config")).unwrap(), AWS_CONFIG);
         assert!(yml.contains(&format!("sse-customer-key-path: {}", replica.join("sse-key").display())), "{yml}");
         // Generation 2 keeps it, and streams to its own path.
         std::fs::write(data.join("control.db"), b"db").unwrap();
@@ -314,7 +337,7 @@ mod tests {
         run(&paths).unwrap();
         assert_eq!(std::fs::read_to_string(data.join(MARKER)).unwrap().trim(), "2");
         assert_eq!(std::fs::read(data.join("control.db")).unwrap(), b"db");
-        assert!(std::fs::read_to_string(scratch.join("litestream.yml")).unwrap().contains("path: g2"));
+        assert!(std::fs::read_to_string(scratch.join("litestream.yml")).unwrap().contains("path: acme/g2"));
     }
 
     #[test]
@@ -323,6 +346,7 @@ mod tests {
             endpoint: "https://s3.example".into(),
             region: "auto".into(),
             bucket: "cells-acme".into(),
+            prefix: String::new(),
             sse_c: true,
             skip_verify: false,
         };
@@ -331,6 +355,10 @@ mod tests {
             ReplicaSettings { endpoint: "ftp://x".into(), ..ok.clone() },
             ReplicaSettings { bucket: "Cells/../x".into(), ..ok.clone() },
             ReplicaSettings { region: "a b".into(), ..ok.clone() },
+            ReplicaSettings { prefix: "acme".into(), ..ok.clone() },
+            ReplicaSettings { prefix: "../acme/".into(), ..ok.clone() },
+            ReplicaSettings { prefix: "/acme/".into(), ..ok.clone() },
+            ReplicaSettings { prefix: "a//".into(), ..ok.clone() },
         ] {
             assert!(bad.check().is_err(), "{bad:?}");
         }

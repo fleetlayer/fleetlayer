@@ -38,6 +38,7 @@ pub const SERVICE_ACCOUNT: &str = "cell";
 pub const DB_PATH: &str = "/data/control.db";
 pub const CELL_DIR: &str = "/etc/cell";
 /// Litestream's settings for this generation, written by the restore step into the pod's own scratch volume.
+pub const AWS_CONFIG_FILE: &str = "/tmp/aws-config";
 pub const LITESTREAM_CONFIG: &str = "/tmp/litestream.yml";
 pub const REPLICA_DIR: &str = "/secrets/replica";
 pub const CELL_SECRETS_DIR: &str = "/secrets/cell";
@@ -179,11 +180,12 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
         "readOnlyRootFilesystem": true,
         "capabilities": { "drop": ["ALL"] }
     });
+    // No keys in the environment: the AWS SDK gets them from `fleetlayer-cells s3-credentials` (the settings the
+    // restore step writes), which reads the mounted Secret each time, so renewed credentials need no restart.
     let aws_env = json!([
-        { "name": "AWS_ACCESS_KEY_ID",
-          "valueFrom": { "secretKeyRef": { "name": REPLICA_SECRET, "key": "access-key-id" } } },
-        { "name": "AWS_SECRET_ACCESS_KEY",
-          "valueFrom": { "secretKeyRef": { "name": REPLICA_SECRET, "key": "secret-access-key" } } },
+        { "name": "AWS_CONFIG_FILE", "value": AWS_CONFIG_FILE },
+        { "name": "AWS_SHARED_CREDENTIALS_FILE", "value": AWS_CONFIG_FILE },
+        { "name": "AWS_EC2_METADATA_DISABLED", "value": "true" },
     ]);
     let tools_mounts = json!([
         { "name": "data", "mountPath": "/data" },

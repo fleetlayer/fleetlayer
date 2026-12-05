@@ -127,6 +127,15 @@ Most releases need only the installer or a node's own update. These need more, o
   from there carries to the session, right after who wrote it, such as who reads the answers ("Everyone at Acme reads
   this channel"). The Slack skill tells agents that everyone in a channel reads their answer.
 - **Bigger lease pools.** A pool can have up to 16 members, up from 5, for fleets with more build machines.
+- **The cell provisioner** (sc-9646): `fleetlayer-cells provision` makes cells on requests an account service signs
+  with Ed25519 (each nonce once, within five minutes of its clock), so the account service never holds the cluster's
+  credentials. It can make a cell's namespace, bindings, Secrets and Cell, and nothing else; deleting stays refused
+  until it can check the owner's device-signed statement. Every request goes into a hash-chained log before it acts,
+  with each new cell's replica key sealed to the operator's age recipients. [The provisioner](cells.md#the-provisioner).
+- **Cells share one bucket**, each under its own prefix. With `replica.credentials: { kind: r2 }` each cell gets
+  Cloudflare R2 temporary credentials limited to its prefix, renewed before they run out without restarting the cell
+  (the AWS SDK's `credential_process`). Static keys remain for one team's cells. A setting with `{cell}` in the bucket
+  name still gives a bucket per cell.
 - **Nodes say where they run.** The `node.status` reading carries `placement`: whether the node is a physical machine,
   a VM or a container (and the hypervisor, container engine or cloud, when it can tell), the IPv4 networks it's on
   (tailnet, VPN, LAN with its prefix, or public) and the TCP ports it listens on beyond loopback. node.yaml's

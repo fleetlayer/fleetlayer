@@ -154,3 +154,9 @@ everything the cluster needs, images by digest; the manager reads its settings f
 `fleetlayer-cells-heartbeat` mounted at `/secrets/heartbeat`. Each cell's pod runs the control plane image above with
 `FLEETLAYER_CONTROL_DB=/data/control.db` and its admin token and audit key from files. See
 [Many control planes on one cluster](../docs/cells.md).
+
+The provisioner (`fleetlayer-cells provision`, only with a `provisioner:` section in the settings) is the same image:
+port 7701 (the Service `provisioner`, `/healthz` and `/livez`), the key cells' storage credentials are made from in the
+Secret `fleetlayer-cells-provisioner` (`access-key-id`, `secret-access-key`) mounted at `/secrets/provisioner`, and its
+log on the PersistentVolumeClaim `provisioner-log` at `/data`. The image also carries `fleetlayer-cells` as
+`/usr/local/bin/sh`, which runs only the AWS SDK's credential process.

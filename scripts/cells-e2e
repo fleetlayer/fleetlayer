@@ -84,8 +84,8 @@ cp "$cells" "$work/cells-ctx/fleetlayer-cells"
 cp "$control" "$work/control-ctx/fleetlayer-control"
 # The release images, on the base that matches the build server's glibc: binaries built there (Debian 13) don't run
 # on Debian 12's, which the release builds target.
-sed 's#distroless/cc-debian12#distroless/cc-debian13#' "$repo/deploy/Dockerfile.cells" >"$work/cells-ctx/Dockerfile"
-sed 's#distroless/cc-debian12#distroless/cc-debian13#' "$repo/deploy/Dockerfile.prebuilt" >"$work/control-ctx/Dockerfile"
+sed 's#gcr.io/distroless/cc-debian12:nonroot\(@sha256:[0-9a-f]*\)\?#gcr.io/distroless/cc-debian13:nonroot#' "$repo/deploy/Dockerfile.cells" >"$work/cells-ctx/Dockerfile"
+sed 's#gcr.io/distroless/cc-debian12:nonroot\(@sha256:[0-9a-f]*\)\?#gcr.io/distroless/cc-debian13:nonroot#' "$repo/deploy/Dockerfile.prebuilt" >"$work/control-ctx/Dockerfile"
 docker build -q -t docker.io/fleetlayer-test/cells:e2e "$work/cells-ctx" >/dev/null
 docker build -q -t docker.io/fleetlayer-test/control:e2e "$work/control-ctx" >/dev/null
 # A release that never gets healthy: the same server, started with an argument it refuses.
@@ -121,6 +121,7 @@ echo "tools $tools_ref"
 srv_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$srv")
 docker exec "$srv" cat /etc/rancher/k3s/k3s.yaml | sed "s#https://127.0.0.1:6443#https://$srv_ip:6443#" >"$KUBECONFIG"
 
+request_public=$("$cells" new-request-key "$work/request-key")
 cat >"$work/config.yaml" <<EOF
 releases:
   - { name: "1.0.0", control: "$control_ref", tools: "$tools_ref" }
@@ -129,7 +130,7 @@ releases:
 replica:
   endpoint: https://$s3_ip:8333
   region: us-east-1
-  bucket: "cells-{cell}"
+  bucket: cells
   skip_verify: true
 storage:
   keep_old_volumes_hours: 0
@@ -140,24 +141,40 @@ health:
   interval_secs: 5
   soak_secs: 10
   timeout_secs: 90
+provisioner:
+  region: test
+  release: "1.0.0"
+  shared_key: true
+  keys: [{ id: e2e, public_key: "$request_public" }]
+  renew_interval_secs: 60
 EOF
 
 step "install the manager"
-"$cells" install --config "$work/config.yaml" --image "$tools_ref" | k apply -f - >/dev/null
-# On the server, which the failover below keeps running: the agent is the node it stops.
-k patch -n fleetlayer-cells deploy/manager --type merge \
-  -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"srv"}}}}}' >/dev/null
+# The manager and the provisioner on the server, which the failover below keeps running: the agent is the node it
+# stops. Pinned before they're applied, since the provisioner's log volume stays on the node its first pod lands on.
+"$cells" install --config "$work/config.yaml" --image "$tools_ref" |
+  sed -E 's#^( *)serviceAccountName: (manager|provisioner)$#&\n\1nodeSelector: {kubernetes.io/hostname: srv}#' |
+  k apply -f - >/dev/null
+# The key cells' credentials are made from (static here: SeaweedFS has no R2-style scoped keys).
+k create secret generic fleetlayer-cells-provisioner -n fleetlayer-cells \
+  --from-literal=access-key-id=e2e-key --from-literal=secret-access-key=e2e-secret >/dev/null
 k rollout status -n fleetlayer-cells deploy/manager --timeout=120s >/dev/null
+k rollout status -n fleetlayer-cells deploy/provisioner --timeout=120s >/dev/null
+# Reached from here through a NodePort, as an account service would through its own route.
+k patch -n fleetlayer-cells svc/provisioner -p '{"spec":{"type":"NodePort"}}' >/dev/null
+prov_port=$(k get -n fleetlayer-cells svc/provisioner -o jsonpath='{.spec.ports[0].nodePort}')
+prov="http://$srv_ip:$prov_port"
 
 step "create cell acme on srv"
-docker exec "$s3" sh -c 'echo "s3.bucket.create -name cells-acme" | weed shell -master=localhost:9333' >/dev/null
+docker exec "$s3" sh -c 'echo "s3.bucket.create -name cells" | weed shell -master=localhost:9333' >/dev/null
 printf e2e-key >"$work/key-id"
 printf e2e-secret >"$work/secret"
 "$cells" create acme --config "$work/config.yaml" --release 1.0.0 --node srv \
   --replica-key-id-file "$work/key-id" --replica-secret-file "$work/secret" --sse-key-file "$work/sse-key"
 [ -s "$work/sse-key" ] || { echo "create didn't write the replica's key"; exit 1; }
 
-field() { k get cell acme -o jsonpath="{.status.$1}"; }
+cell=acme
+field() { k get cell "$cell" -o jsonpath="{.status.$1}"; }
 # wait_for <what> <timeout s> <jsonpath conditions as field=value...>
 wait_for() {
   local what=$1 timeout=$2
@@ -190,6 +207,32 @@ has_nodes() {
 settle() { sleep 6; }
 
 wait_for "running and healthy on 1.0.0" 180 phase=Running healthy=true release=1.0.0 node=srv generation=1
+[ "$(k get secret -n cell-acme cell-replica -o jsonpath='{.data.prefix}' | base64 -d)" = acme/ ] ||
+  { echo "acme's replica isn't under acme/"; exit 1; }
+
+step "provisioner: cell globex from a signed request"
+req() { "$cells" request "$1" "$prov$2" --key-id e2e --key-file "$work/request-key" ${3:+--body "$3"}; }
+req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}'
+cell=globex
+wait_for "globex running and healthy" 180 phase=Running healthy=true release=1.0.0 generation=1
+req GET /v1/cells/globex | grep -q '"state":"ready"' || { req GET /v1/cells/globex; echo "globex isn't ready"; exit 1; }
+req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' >/dev/null
+echo "   asking again answers the same"
+if req POST /v1/cells '{"name":"globex","region":"test","plane":"someone-else"}' >/dev/null 2>&1; then
+  echo "another plane got globex"; exit 1
+fi
+if req POST /v1/cells '{"name":"initech","region":"elsewhere","plane":"p"}' >/dev/null 2>&1; then
+  echo "a cell for another region was made"; exit 1
+fi
+if req DELETE /v1/cells/globex >/dev/null 2>&1; then echo "globex was deleted without a device statement"; exit 1; fi
+if curl -sf -X POST "$prov/v1/cells" -d '{"name":"x","region":"test","plane":"p"}' >/dev/null; then
+  echo "an unsigned request was accepted"; exit 1
+fi
+echo "   refused: another plane, another region, a delete, an unsigned request"
+[ "$(k get secret -n cell-globex cell-replica -o jsonpath='{.data.prefix}' | base64 -d)" = globex/ ] ||
+  { echo "globex's replica isn't under globex/"; exit 1; }
+k exec -n fleetlayer-cells deploy/provisioner -- fleetlayer-cells s3-credentials --dir /secrets/provisioner >/dev/null
+cell=acme
 add_node e2e-1
 settle
 
@@ -230,6 +273,7 @@ k get --raw "/api/v1/namespaces/fleetlayer-cells/services/manager:health/proxy/h
 echo
 
 step "delete"
+"$cells" delete globex --yes
 "$cells" delete acme --yes
 for _ in $(seq 1 60); do
   k get namespace cell-acme >/dev/null 2>&1 || break

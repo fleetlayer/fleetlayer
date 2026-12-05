@@ -1,11 +1,12 @@
 # Many control planes on one cluster
 
 `fleetlayer-cells` runs many Fleetlayer control planes on one Kubernetes cluster, one **cell** each: a released
-`fleetlayer-control` with its SQLite database on a local volume, streamed by [Litestream](https://litestream.io) to a
-bucket of its own. It starts cells only from releases you approved, moves them between nodes, fails them over from a
+`fleetlayer-control` with its SQLite database on a local volume, streamed by [Litestream](https://litestream.io) to its
+own place in a bucket. It starts cells only from releases you approved, moves them between nodes, fails them over from a
 lost node, and upgrades them in health-checked waves that roll back by themselves. Use it to host control planes for
 several teams or customers; one person with one control plane doesn't need it ([The control plane in a
-container](guides/control-plane-container.md) is enough).
+container](guides/control-plane-container.md) is enough). An account service can have cells made for it, on requests
+it signs, through the [provisioner](#the-provisioner).
 
 ## What it runs
 
@@ -58,7 +59,7 @@ a cell's secrets or send its data elsewhere.
 ## Set it up
 
 You need a Kubernetes cluster of 1.30 or later with a storage class for local volumes (k3s's `local-path` is the
-default), an S3-compatible store with one bucket per cell, and the cells image (`deploy/Dockerfile.cells`: the
+default), an S3-compatible store, and the cells image (`deploy/Dockerfile.cells`: the
 `fleetlayer-cells` binary and an unmodified Litestream release). Each release publishes it, signed, as
 `ghcr.io/fleetlayer/fleetlayer-cells` for x86-64 and ARM, listed by digest in the release's `IMAGES`
 ([Releases](releasing.md#container-images)).
@@ -73,8 +74,9 @@ releases:                       # every release a cell may run, images by digest
 replica:
   endpoint: https://s3.example.com
   region: us-east-1
-  bucket: "cells-{cell}"        # one bucket per cell
+  bucket: cells                 # shared: each cell under its own prefix, "{cell}/" by default
   encryption: sse-c             # the default; `none` only for a store that encrypts by itself
+  credentials: { kind: static } # or r2, below
 storage:
   class: local-path
   size: 2Gi
@@ -101,7 +103,7 @@ kubectl create secret generic fleetlayer-cells-heartbeat -n fleetlayer-cells --f
 ```
 
 `install` prints the Cell resource, the manager's rights, both admission policies and their parameters, the settings
-and the manager's Deployment. The manager's health is on port 7700 (`/healthz`): it fails when a cell hasn't been
+and the manager's Deployment, and the provisioner's when the settings have a `provisioner:` section. The manager's health is on port 7700 (`/healthz`): it fails when a cell hasn't been
 checked for three intervals.
 
 ## Run cells
@@ -113,11 +115,37 @@ fleetlayer-cells list
 fleetlayer-cells show acme
 ```
 
-`create` makes the namespace, the manager's access to it, the cell's Secrets (a new admin token and audit key, and
-the replica's settings and keys) and the Cell. With `encryption: sse-c` the replica is encrypted with a key of the
-cell's own: `--sse-key-file` reads it, or makes one and writes it there. Keep that file outside the cluster: deleting
-the cell deletes the cluster's copy, and without it the replica can't be read. S3 servers accept SSE-C only over
-HTTPS.
+`create` makes the namespace, the manager's and the provisioner's access to it, the cell's Secrets (a new admin token
+and audit key, and the replica's settings and credentials) and the Cell. With `encryption: sse-c` the replica is
+encrypted with a key of the cell's own: `--sse-key-file` reads it, or makes one and writes it there. Keep that file
+outside the cluster: deleting the cell deletes the cluster's copy, and without it the replica can't be read. S3 servers
+accept SSE-C only over HTTPS.
+
+### Each cell's storage credentials
+
+Every cell's replica is in the same bucket, under its own prefix (`replica.prefix`, `{cell}/` by default). What keeps
+cells out of each other's prefixes is their credentials, `replica.credentials`:
+
+- **`static`** (the default): every cell gets the key you create it with. Each replica is still encrypted with its
+  cell's own key, but any cell could list or delete another's. Use it for one team's cells, never for different
+  people's.
+- **`r2`** (Cloudflare R2): each cell gets temporary credentials limited to its own prefix, made locally from a parent key with
+  read and write access to the bucket (`--replica-key-id-file` and `--replica-secret-file` name the parent key). They
+  last up to seven days (`ttl_hours`, at most 168) and are renewed when less than `renew_hours` (72) is left, by the
+  provisioner or by `fleetlayer-cells renew`. A cell picks up renewed credentials without a restart. Give the parent
+  key Object Read & Write on the cells' bucket and nothing else: no Cloudflare API token is needed, since the
+  credentials are made locally rather than through Cloudflare's API (whose token reaches every bucket in the account).
+
+```yaml
+replica:
+  endpoint: https://<account id>.r2.cloudflarestorage.com
+  bucket: cells
+  credentials: { kind: r2, account_id: <account id> }
+```
+
+The pod's AWS SDK reads them through `credential_process = fleetlayer-cells s3-credentials`, which reads the mounted
+Secret each time it's asked. The SDK runs that command through `sh -c`, and the image has no shell, so it carries
+`fleetlayer-cells` under the name `sh` as well. Under that name it runs that one command and refuses anything else.
 
 | Command | What it does |
 | --- | --- |
@@ -125,7 +153,7 @@ HTTPS.
 | `failover <cell> [--to <node>]` | The same, without waiting for the old pod to stop: for a lost node. |
 | `rollback <cell> --yes` | Back to the release before the last upgrade, with the database as it was just before it. It says how old that is first: writes since are lost. |
 | `suspend <cell>`, `resume <cell>` | Stops the pod and starts it again, keeping the volume and replica. |
-| `delete <cell> --yes` | Deletes the namespace, volume and Secrets, then the Cell. The replica stays in its bucket. |
+| `delete <cell> --yes` | Deletes the namespace, volume and Secrets, then the Cell. The replica stays in the bucket, under the cell's prefix. |
 
 ## Upgrade
 
@@ -145,10 +173,80 @@ on that cell again until you roll out another.
 
 To retire a release, move every cell off it, then remove it from `releases:` and apply the policy again.
 
+## The provisioner
+
+The manager can't make cells: creating a namespace and writing Secrets are rights it doesn't have. The provisioner
+(`fleetlayer-cells provision`) does that on requests signed by an account service, so the account service never holds
+the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
+itself), its two Secrets and its Cell, and nothing else. It can't delete anything, and it can't read any Secret but
+those two in a cell's namespace. A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
+
+```yaml
+provisioner:
+  region: eu                  # the region this cluster serves
+  release: "0.5.0"            # new cells' release; default the last one listed
+  keys:                       # the account service's public keys (Ed25519, base64), more than one while one is replaced
+    - { id: cloud-1, public_key: … }
+  escrow_recipients: [age1pq…] # each new cell's replica key, sealed to these, in the provisioner's log
+  ingress_namespaces: [accounts] # only pods in these namespaces may reach it (a NetworkPolicy)
+```
+
+The provisioner needs per-cell credentials (`kind: r2`): with `static` it would give every cell the same key, and it
+refuses to start unless the settings say `shared_key: true` (one team's cells only).
+
+`fleetlayer-cells new-request-key <file>` makes a key: it writes the seed to the file and prints the public key for
+`keys:`. The key cells' credentials are made from goes in the Secret `fleetlayer-cells-provisioner`, as
+`access-key-id` and `secret-access-key`:
+
+```sh
+kubectl create secret generic fleetlayer-cells-provisioner -n fleetlayer-cells \
+  --from-file=access-key-id=key-id --from-file=secret-access-key=secret
+```
+
+The provisioner listens on port 7701 (the Service `provisioner`). `/healthz` fails when it hasn't checked credentials
+for renewal in three intervals. Every request it accepts, and what it did, goes into an append-only log on its volume
+(`/data/provisioner.jsonl`, the claim `provisioner-log`), each line holding the SHA-256 of the line before, written
+before it acts. On node-local storage that volume stays on the node the provisioner first ran on: to choose the node,
+add a `nodeSelector` to its Deployment before applying `install`'s output. The chain shows
+a changed line only to someone who kept a later line's hash elsewhere: copy the log off the cluster as it grows. A
+`create` line carries the new cell's replica key sealed to `escrow_recipients`. The `created` line after it says whether
+that key became the cell's (`sse_key_used`); a retry for a cell that already had one keeps the earlier key.
+
+### Requests
+
+Every request carries `Fleetlayer-Signature: keyid=<id>,t=<unix seconds>,n=<nonce>,sig=<base64url>`. The signature is
+Ed25519 over these lines, joined by newlines:
+
+```
+<t>
+<nonce>
+<METHOD>
+<host[:port], lowercase, as in the Host header>
+<path, with any query>
+<hex SHA-256 of the body>
+```
+
+A request more than 300 seconds from the provisioner's clock is refused, and so is a nonce the same key used in the
+last ten minutes. `fleetlayer-cells request <method> <url> --key-id <id> --key-file <file> [--body <json>]` sends one,
+for trying it out.
+
+| Request | Answer |
+| --- | --- |
+| `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state. Asking again for the same name and plane gives the same answer, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `release` and `updated_at`, or 404. |
+| `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
+
 ## Testing it
 
 `scripts/cells-policy-test` checks the admission policies against a real API server (k3s in Docker): the rendered pod
-is admitted, every changed version of it is refused, and the manager's account can't act outside its rights.
-`scripts/cells-e2e` runs a cell end to end on a two-node k3s with an S3 server over TLS: create, move, two rollouts
-(the second to a release that never gets healthy, rolled back), a failover from a stopped node and delete, checking
-after each step that the rows written before it are still there.
+is admitted, every changed version of it is refused, and neither the manager's account nor the provisioner's can act
+outside its rights. `scripts/cells-e2e` runs cells end to end on a two-node k3s with an S3 server over TLS, in one
+shared bucket. It creates a cell, then a second one through the provisioner with signed requests (also checking what it
+refuses), then moves the first, upgrades it twice (the second time to a release that never gets healthy, rolled back),
+fails it over from a stopped node and deletes both. After each step it checks that the rows written before it are still
+there.
+
+`scripts/cells-r2-check` checks the `r2` credentials against a real R2 bucket. It mints credentials for two cells, then
+checks that each can write, read, list and delete under its own prefix, and gets 403 under the other's prefix, under a
+prefix that only starts like its own, and when listing the bucket. Run it with a parent key that can do nothing but
+read and write that one bucket.

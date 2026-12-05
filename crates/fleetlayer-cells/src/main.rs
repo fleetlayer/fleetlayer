@@ -2,9 +2,11 @@
 
 mod config;
 mod crd;
+mod creds;
 mod init;
 mod plan;
 mod policy;
+mod provision;
 mod reconcile;
 mod render;
 mod rollout;
@@ -17,15 +19,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use base64::Engine;
 use clap::{Parser, Subcommand};
-use k8s_openapi::api::core::v1::{Namespace, Secret};
-use k8s_openapi::api::rbac::v1::RoleBinding;
-use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use k8s_openapi::api::core::v1::Namespace;
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
 use kube::{Client, ResourceExt};
-use rand::RngCore;
 use serde_json::json;
 
 use crate::config::{Config, namespace};
-use crate::crd::{Cell, CellSpec};
+use crate::crd::Cell;
 
 #[derive(Parser)]
 #[command(name = "fleetlayer-cells", version = fleetlayer_protocol::build::VERSION_LINE, about = "Run many Fleetlayer control planes on one Kubernetes cluster: one cell each, started only from approved templates")]
@@ -71,7 +71,8 @@ enum Cmd {
         /// The volume's size, when not the manager's default.
         #[arg(long)]
         storage: Option<String>,
-        /// A file holding the access key ID of the cell's own bucket.
+        /// A file holding the access key ID cells' credentials are made from: the cells' shared key (`static`), or
+        /// R2's parent key (`r2`, which makes the cell its own credentials, limited to its prefix).
         #[arg(long)]
         replica_key_id_file: PathBuf,
         /// A file holding its secret access key.
@@ -82,6 +83,59 @@ enum Cmd {
         /// goes with the cell's namespace.
         #[arg(long)]
         sse_key_file: PathBuf,
+    },
+    /// Run the provisioner: make cells on requests signed by an account service's key (the settings'
+    /// `provisioner:`), and renew cells' storage credentials before they run out.
+    Provision {
+        #[arg(long, env = "FLEETLAYER_CELLS_CONFIG", default_value = "/etc/fleetlayer-cells/config.yaml")]
+        config: PathBuf,
+    },
+    /// Send one signed request to a provisioner, as an account service would: for trying it out and for tests.
+    Request {
+        /// GET, POST or DELETE.
+        method: String,
+        /// The full URL (`http://provisioner.fleetlayer-cells.svc:7701/v1/cells`).
+        url: String,
+        /// The key's ID in the provisioner's settings.
+        #[arg(long)]
+        key_id: String,
+        /// A file holding the signing key's seed (base64), as `new-request-key` prints it.
+        #[arg(long)]
+        key_file: PathBuf,
+        /// The JSON body.
+        #[arg(long)]
+        body: Option<String>,
+    },
+    /// Make a key for signing requests to a provisioner: writes its seed to the file (mode 0600) and prints the
+    /// public key for the provisioner's settings.
+    NewRequestKey { file: PathBuf },
+    /// Renew every cell's storage credentials that run out soon, now (what the provisioner does on its own).
+    Renew {
+        #[arg(long)]
+        config: PathBuf,
+        /// The parent key's ID and secret, in two files.
+        #[arg(long)]
+        replica_key_id_file: PathBuf,
+        #[arg(long)]
+        replica_secret_file: PathBuf,
+    },
+    /// The AWS SDK's credential process in a cell's pod: prints the credentials in the mounted Secret. Not for people.
+    #[command(hide = true)]
+    S3Credentials {
+        #[arg(long, default_value = render::REPLICA_DIR)]
+        dir: PathBuf,
+    },
+    /// Mint one cell's storage credentials from the parent key and print them as the credential process does, for
+    /// checking a store's scoping (scripts/cells-r2-check). Touches no cluster.
+    #[command(hide = true)]
+    MintCredentials {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        replica_key_id_file: PathBuf,
+        #[arg(long)]
+        replica_secret_file: PathBuf,
+        cell: String,
     },
     /// List the cells.
     List,
@@ -160,6 +214,9 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    if let Some(code) = as_sh() {
+        std::process::exit(code);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("FLEETLAYER_LOG").unwrap_or_else(|_| "info,kube=warn".into()),
@@ -192,8 +249,73 @@ async fn main() -> anyhow::Result<()> {
             data_dir: &data_dir,
             scratch_dir: &scratch_dir,
         }),
+        Cmd::Provision { config } => provision::serve(Config::load(&config)?).await,
+        Cmd::Request { method, url, key_id, key_file, body } => {
+            provision::request(&url, &method.to_ascii_uppercase(), &key_id, &key_file, body).await
+        }
+        Cmd::NewRequestKey { file } => {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let (seed, public) = provision::new_key();
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&file)
+                .with_context(|| format!("writing {} (it mustn't exist yet)", file.display()))?;
+            writeln!(f, "{seed}")?;
+            f.sync_all()?;
+            println!("{public}");
+            Ok(())
+        }
+        Cmd::S3Credentials { dir } => {
+            println!("{}", creds::Credentials::read(&dir)?.process_json());
+            Ok(())
+        }
+        Cmd::MintCredentials { config, replica_key_id_file, replica_secret_file, cell } => {
+            let config = Config::load(&config)?;
+            config::check_cell_name(&cell)?;
+            let key = creds::Key::read(&replica_key_id_file, &replica_secret_file)?;
+            let r = &config.replica;
+            let c = creds::mint(
+                &r.credentials,
+                &key,
+                creds::endpoint_host(&r.endpoint)?,
+                &config.bucket(&cell),
+                &config.prefix(&cell),
+                jiff::Timestamp::now(),
+            )?;
+            println!("{}", c.process_json());
+            Ok(())
+        }
         cmd => admin(cmd).await,
     }
+}
+
+/// The image has no shell, but the AWS SDK runs its `credential_process` through `sh -c`. So `fleetlayer-cells` is
+/// also installed as `sh`, and as `sh` it runs exactly one command, `fleetlayer-cells s3-credentials`, and refuses
+/// anything else: it isn't a shell.
+fn as_sh() -> Option<i32> {
+    let mut args = std::env::args();
+    let argv0 = args.next()?;
+    if std::path::Path::new(&argv0).file_name()? != "sh" {
+        return None;
+    }
+    let rest: Vec<String> = args.collect();
+    if rest.len() == 2 && rest[0] == "-c" && rest[1].trim() == "fleetlayer-cells s3-credentials" {
+        return Some(match creds::Credentials::read(std::path::Path::new(render::REPLICA_DIR)) {
+            Ok(c) => {
+                println!("{}", c.process_json());
+                0
+            }
+            Err(e) => {
+                eprintln!("fleetlayer-cells: {e:#}");
+                1
+            }
+        });
+    }
+    eprintln!("this image has no shell: `sh` here runs only the AWS SDK's credential process");
+    Some(127)
 }
 
 fn print_docs(docs: &[serde_json::Value]) -> anyhow::Result<()> {
@@ -276,43 +398,31 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
             if cells.get_opt(&name).await?.is_some() || namespaces.get_opt(&ns).await?.is_some() {
                 bail!("cell {name} or its namespace {ns} exists already: delete it first, or pick another name");
             }
-            let read = |p: &PathBuf| -> anyhow::Result<String> {
-                Ok(std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?.trim().to_string())
-            };
-            let key_id = read(&replica_key_id_file)?;
-            let secret = read(&replica_secret_file)?;
+            let key = creds::Key::read(&replica_key_id_file, &replica_secret_file)?;
             let sse_key = sse_key(&sse_key_file)?;
-            let r = &config.replica;
-            let pp = PostParams::default();
-            namespaces.create(&pp, &render::namespace_object(&name)?).await?;
-            let bindings: Api<RoleBinding> = Api::namespaced(client.clone(), &ns);
-            bindings.create(&pp, &serde_json::from_value(policy::cell_role_binding(&config, &name))?).await?;
-            let secrets: Api<Secret> = Api::namespaced(client.clone(), &ns);
-            let cell_secrets: Secret = serde_json::from_value(json!({
-                "metadata": { "name": render::SECRETS },
-                "stringData": { "admin-token": random(48), "audit-key": random(48) }
-            }))?;
-            let replica: Secret = serde_json::from_value(json!({
-                "metadata": { "name": render::REPLICA_SECRET },
-                "stringData": {
-                    "endpoint": r.endpoint,
-                    "region": r.region,
-                    "bucket": config.bucket(&name),
-                    "encryption": match r.encryption { config::Encryption::SseC => "sse-c", config::Encryption::None => "none" },
-                    "skip-verify": r.skip_verify.to_string(),
-                    "access-key-id": key_id,
-                    "secret-access-key": secret,
-                    "sse-key": sse_key,
-                }
-            }))?;
-            secrets.create(&pp, &cell_secrets).await?;
-            secrets.create(&pp, &replica).await?;
-            let cell = Cell::new(&name, CellSpec { release, node, storage, ..Default::default() });
-            cells.create(&pp, &cell).await?;
+            let new = provision::NewCell { name: name.clone(), release, node, storage, plane: None };
+            if config.replica.credentials.renew_hours().is_none() {
+                eprintln!(
+                    "note: with static credentials this cell gets the key you gave, which can reach every cell's \
+                     replica made with it: fine for one team's cells"
+                );
+            }
+            match provision::create_cell(&client, &config, &key, &new, Some(sse_key)).await {
+                Ok(_) => {}
+                Err(provision::CreateError::Taken(why)) => bail!("{why}"),
+                Err(provision::CreateError::Other(e)) => return Err(e),
+            }
             println!(
-                "cell {name} created, streaming to the bucket {}; `fleetlayer-cells show {name}` follows it starting",
-                config.bucket(&name)
+                "cell {name} created, streaming to {}/{}; `fleetlayer-cells show {name}` follows it starting",
+                config.bucket(&name),
+                config.prefix(&name)
             );
+        }
+        Cmd::Renew { config, replica_key_id_file, replica_secret_file } => {
+            let config = Config::load(&config)?;
+            let key = creds::Key::read(&replica_key_id_file, &replica_secret_file)?;
+            let n = provision::renew(&client, &config, &key, None).await?;
+            println!("renewed {n} cells' credentials");
         }
         Cmd::List => {
             let list = cells.list(&ListParams::default()).await?;
@@ -383,12 +493,21 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
                 Err(kube::Error::Api(e)) if e.code == 404 => {}
                 Err(e) => return Err(e.into()),
             }
-            println!("cell {name} deleted; its replica stays in its bucket, readable with the encryption key you kept");
+            println!("cell {name} deleted; its replica stays in the bucket, readable with the encryption key you kept");
         }
         Cmd::Rollout { release, waves, cells: only, wave_timeout } => {
             run_rollout(&cells, &release, &waves, &only, Duration::from_secs(wave_timeout)).await?
         }
-        Cmd::Serve { .. } | Cmd::Install { .. } | Cmd::Policy { .. } | Cmd::RenderPod { .. } | Cmd::CellInit { .. } => {
+        Cmd::Serve { .. }
+        | Cmd::Install { .. }
+        | Cmd::Policy { .. }
+        | Cmd::RenderPod { .. }
+        | Cmd::CellInit { .. }
+        | Cmd::Provision { .. }
+        | Cmd::Request { .. }
+        | Cmd::NewRequestKey { .. }
+        | Cmd::S3Credentials { .. }
+        | Cmd::MintCredentials { .. } => {
             unreachable!("handled in main")
         }
     }
@@ -416,7 +535,7 @@ fn sse_key(path: &PathBuf) -> anyhow::Result<String> {
         anyhow::ensure!(raw.len() == 32, "{} holds {} bytes; an SSE-C key is 32", path.display(), raw.len());
         return Ok(key);
     }
-    let key = base64::engine::general_purpose::STANDARD.encode(random_bytes(32));
+    let key = base64::engine::general_purpose::STANDARD.encode(provision::random_bytes(32));
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -427,16 +546,6 @@ fn sse_key(path: &PathBuf) -> anyhow::Result<String> {
     f.sync_all()?;
     eprintln!("wrote a new replica encryption key to {}: keep it outside the cluster", path.display());
     Ok(key)
-}
-
-fn random_bytes(n: usize) -> Vec<u8> {
-    let mut b = vec![0u8; n];
-    rand::rng().fill_bytes(&mut b);
-    b
-}
-
-fn random(n: usize) -> String {
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(n))
 }
 
 async fn run_rollout(
