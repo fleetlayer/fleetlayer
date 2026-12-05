@@ -2,6 +2,7 @@
 //! Object Lock as S3 does: the startup check passes only when a locked version really can't be removed, devices sync
 //! through it, and each replaced version stays locked until its retention passes.
 
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -51,7 +52,7 @@ struct Bucket {
 type Fake = Arc<Mutex<Bucket>>;
 
 fn md5_of(body: &[u8]) -> String {
-    base64::encode(Md5::digest(body))
+    base64::engine::general_purpose::STANDARD.encode(Md5::digest(body))
 }
 
 fn lock_of(headers: &HeaderMap) -> Option<(String, i64)> {

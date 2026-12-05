@@ -14,7 +14,7 @@ in-process = []
 aws-credential-types = "1.3"
 aws-sigv4 = { version = "1.6", default-features = false, features = ["sign-http", "http1"] }
 axum = "0.8.9"
-base64 = "0.13.0"
+base64 = "0.23.1"
 bincode = "1.2.1"
 db-rs = "0.4.5"
 fleetlayer-sync = { path = "../fleetlayer-sync" }

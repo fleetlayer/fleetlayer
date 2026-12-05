@@ -18,7 +18,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
 async-trait = "0.1.92"
-base64 = "0.22.1"
+base64 = "0.23.1"
 
 [lints]
 workspace = true

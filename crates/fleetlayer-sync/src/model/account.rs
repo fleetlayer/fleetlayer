@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::model::pubkey;
 use bip39_dict::Language;
 use libsecp256k1::{PublicKey, SecretKey};
@@ -16,7 +17,7 @@ pub fn is_valid_compact_key(key: &str) -> bool {
     if compact.is_empty() {
         return false;
     }
-    let Ok(bytes) = base64::decode(&compact) else {
+    let Ok(bytes) = crate::model::b64::STANDARD.decode(&compact) else {
         return false;
     };
     bincode::deserialize::<Account>(&bytes).is_ok() || SecretKey::parse_slice(&bytes).is_ok()
@@ -269,6 +270,7 @@ pub mod secret_key_serializer {
 
 #[cfg(test)]
 mod test_account_serialization {
+    use base64::Engine as _;
     use libsecp256k1::SecretKey;
 
     use crate::model::account::Account;
@@ -300,7 +302,7 @@ mod test_account_serialization {
         };
 
         let account2 = bincode::deserialize(
-            base64::decode("BQAAAAAAAAB0ZXN0MQkAAAAAAAAAdGVzdDEuY29tIAAAAAAAAAATIlUEJFM0ejFr3ywfEAKgZGfBAEMPuIUhb1uPiejwKg==")
+            crate::model::b64::STANDARD.decode("BQAAAAAAAAB0ZXN0MQkAAAAAAAAAdGVzdDEuY29tIAAAAAAAAAATIlUEJFM0ejFr3ywfEAKgZGfBAEMPuIUhb1uPiejwKg==")
                 .unwrap()
                 .as_slice()
         ).unwrap();
@@ -324,7 +326,7 @@ mod test_account_serialization {
             username: "test1".to_string(),
             api_url: "test1.com".to_string(),
             private_key: SecretKey::parse_slice(
-                base64::decode("nvo7SItwXYmoxxzmOCUrNJiw85V8CwJ+SXb8cOHPIlo=")
+                crate::model::b64::STANDARD.decode("nvo7SItwXYmoxxzmOCUrNJiw85V8CwJ+SXb8cOHPIlo=")
                     .unwrap()
                     .as_slice(),
             )

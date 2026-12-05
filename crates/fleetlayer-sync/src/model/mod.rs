@@ -7,6 +7,7 @@
 
 pub mod access_info;
 pub mod account;
+pub mod b64;
 pub mod api;
 pub mod clock;
 pub mod compression_service;

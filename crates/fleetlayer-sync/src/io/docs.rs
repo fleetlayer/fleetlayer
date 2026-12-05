@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::io::server::{MaybeSend, MaybeSync};
 use crate::model::{
     core_config::Config,
@@ -311,7 +312,7 @@ impl LocalDocuments for AsyncDocs {
 fn parse_key_path(file_name: &str) -> Option<(Uuid, DocumentHmac)> {
     let id = Uuid::parse_str(file_name.get(..36)?).ok()?;
     let hmac = file_name.get(36..)?.strip_prefix('-')?;
-    let hmac = base64::decode_config(hmac, base64::URL_SAFE).ok()?;
+    let hmac = crate::model::b64::URL_SAFE.decode(hmac).ok()?;
     Some((id, hmac.try_into().ok()?))
 }
 
@@ -320,7 +321,7 @@ pub fn namespace_path(writeable_path: &Path) -> String {
 }
 
 pub fn key_path(writeable_path: &Path, key: Uuid, hmac: DocumentHmac) -> String {
-    let hmac = base64::encode_config(hmac, base64::URL_SAFE);
+    let hmac = crate::model::b64::URL_SAFE.encode(hmac);
     format!("{}/{}-{}", namespace_path(writeable_path), key, hmac)
 }
 
@@ -331,5 +332,31 @@ fn pending_path(writeable_path: &Path, key: Uuid, hmac: DocumentHmac) -> String 
 impl From<&Config> for AsyncDocs {
     fn from(cfg: &Config) -> Self {
         Self::Disk { location: PathBuf::from(&cfg.writeable_path) }
+    }
+}
+
+#[cfg(test)]
+mod key_path_tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// A document's file name parses back to its ID and HMAC, and a name whose HMAC only differs in bits base64 never
+    /// writes (trailing bits) isn't taken for the same document.
+    #[test]
+    fn a_documents_file_name_parses_back_and_has_one_spelling() {
+        let id = Uuid::from_u128(7);
+        let hmac: DocumentHmac = [0xfb; 32];
+        let path = key_path(Path::new("/w"), id, hmac);
+        let name = path.rsplit('/').next().unwrap();
+        assert_eq!(parse_key_path(name), Some((id, hmac)));
+        // 32 bytes leave 2 bits in the last character that base64 must leave zero: the same character with its
+        // lowest bit set decodes to the same bytes if trailing bits were allowed, so it must be refused
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let last = name.as_bytes()[name.len() - 2];
+        let index = ALPHABET.iter().position(|&c| c == last).unwrap();
+        assert_eq!(index & 0b11, 0, "{name}");
+        let alias = format!("{}{}=", &name[..name.len() - 2], ALPHABET[index | 1] as char);
+        assert_eq!(parse_key_path(&alias), None, "{alias}");
     }
 }

@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::Lb;
 use crate::io::server::Server;
 use crate::model::account::{Account, MAX_USERNAME_LENGTH, SUB_ACCOUNT_SEPARATOR, Username};
@@ -66,7 +67,7 @@ impl<S: Server> Lb<S> {
     #[instrument(level = "debug", skip(self), err(Debug))]
     pub async fn export_sub_account_private_key(&self, username: &str) -> LbResult<String> {
         let sub_account = self.sub_account(username).await?;
-        Ok(base64::encode(sub_account.private_key.serialize()))
+        Ok(crate::model::b64::STANDARD.encode(sub_account.private_key.serialize()))
     }
 
     #[instrument(level = "debug", skip(self), err(Debug))]

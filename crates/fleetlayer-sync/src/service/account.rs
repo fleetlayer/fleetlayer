@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::Lb;
 use crate::io::docs::LocalDocuments;
 use crate::io::server::Server;
@@ -83,7 +84,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
 
         let key = key.trim();
 
-        if let Ok(key) = base64::decode(key) {
+        if let Ok(key) = crate::model::b64::STANDARD.decode(key) {
             if let Ok(account) = bincode::deserialize(&key[..]) {
                 return self.import_account_private_key_v1(account).await;
             } else if let Ok(key) = SecretKey::parse_slice(&key) {
@@ -154,7 +155,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
     #[instrument(level = "debug", skip(self), err(Debug))]
     pub fn export_account_private_key(&self) -> LbResult<String> {
         let account = self.get_account()?;
-        Ok(base64::encode(account.private_key.serialize()))
+        Ok(crate::model::b64::STANDARD.encode(account.private_key.serialize()))
     }
 
     pub fn export_account_phrase(&self) -> LbResult<String> {

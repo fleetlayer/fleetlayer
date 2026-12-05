@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use std::fmt::{self, Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
@@ -114,7 +115,7 @@ impl Hash for Owner {
 
 impl Debug for Owner {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "pub_key:{}", base64::encode(self.0.serialize_compressed()))
+        write!(f, "pub_key:{}", crate::model::b64::STANDARD.encode(self.0.serialize_compressed()))
     }
 }
 

@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::ServerError;
 use crate::ServerError::ClientError;
 use crate::document_service::{DocumentService, stored};
@@ -351,7 +352,7 @@ where
         }
 
         let hmac_bytes = *diff.new.document_hmac().ok_or(ClientError(HmacMissing))?;
-        let hmac = base64::encode_config(hmac_bytes, base64::URL_SAFE);
+        let hmac = fleetlayer_sync::model::b64::URL_SAFE.encode(hmac_bytes);
 
         let requester = Owner(context.public_key);
         let id = *diff.id();

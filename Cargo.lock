@@ -592,12 +592,6 @@ checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
 
 [[package]]
 name = "base64"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
-
-[[package]]
-name = "base64"
 version = "0.21.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d297deb1925b89f2ccc13d7635fa0714f12c87adce1c75356b39ca9b7178567"
@@ -2607,7 +2601,7 @@ version = "0.4.28"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "jiff 1.0.3",
@@ -2662,7 +2656,7 @@ name = "fleetlayer-shared-folders"
 version = "0.4.28"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "image",
  "jiff 1.0.3",
@@ -2780,7 +2774,7 @@ version = "0.4.28"
 dependencies = [
  "aes-gcm",
  "async-trait",
- "base64 0.13.1",
+ "base64 0.23.1",
  "bincode 1.3.3",
  "bip39-dict",
  "bytes",
@@ -2833,7 +2827,7 @@ dependencies = [
  "aws-credential-types",
  "aws-sigv4",
  "axum",
- "base64 0.13.1",
+ "base64 0.23.1",
  "bincode 1.3.3",
  "chrono",
  "db-rs",
@@ -2894,7 +2888,7 @@ version = "0.4.28"
 dependencies = [
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "jiff 1.0.3",

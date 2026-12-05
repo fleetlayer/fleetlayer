@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use fleetlayer_sync::io::server::Server;
 use fleetlayer_sync::model::account::{Account, MAX_USERNAME_LENGTH};
 use fleetlayer_sync::model::api::*;
@@ -122,7 +123,7 @@ async fn import_account_corrupted() {
 async fn import_account_corrupted_base64() {
     let core = test_core().await;
 
-    base64::decode("clearlyabadaccountstring").unwrap();
+    fleetlayer_sync::model::b64::STANDARD.decode("clearlyabadaccountstring").unwrap();
     assert!(matches!(
         core.import_account("clearlyabadaccountstring", &url())
             .await

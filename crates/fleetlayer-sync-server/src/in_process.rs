@@ -1,6 +1,7 @@
 //! The server as a library inside a client's process. It trusts its caller: requests carry no
 //! signature, and the account's public key stands in for the one a signature would prove.
 
+use base64::Engine as _;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::path::PathBuf;
@@ -119,7 +120,7 @@ impl DocumentStore for InMemDocuments {
 
 impl DocumentService for InMemDocuments {
     fn get_path(&self, id: Uuid, hmac: DocumentHmac) -> PathBuf {
-        let hmac = base64::encode_config(hmac, base64::URL_SAFE);
+        let hmac = fleetlayer_sync::model::b64::URL_SAFE.encode(hmac);
         PathBuf::from(format!("memory/{id}-{hmac}"))
     }
 }

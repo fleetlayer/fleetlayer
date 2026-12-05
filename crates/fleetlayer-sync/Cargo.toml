@@ -16,7 +16,7 @@ test-seed = ["dep:rand"]
 
 [dependencies]
 aes-gcm = "0.11.1"
-base64 = "0.13.0"
+base64 = "0.23.1"
 bincode = "1.3.3"
 bip39-dict = "0.1.3"
 bytes = "1"

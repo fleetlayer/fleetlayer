@@ -11,6 +11,7 @@
 //! Requests are signed with SigV4 (`aws-sigv4`). [S3Documents::check] proves, at startup, that the bucket really holds
 //! a locked version against these credentials.
 
+use base64::Engine as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -239,7 +240,7 @@ impl S3Documents {
     async fn put(
         &self, key: &str, body: Vec<u8>, lock: Option<(LockMode, i64)>,
     ) -> Result<Option<String>, String> {
-        let mut headers = vec![("content-md5".to_string(), base64::encode(Md5::digest(&body)))];
+        let mut headers = vec![("content-md5".to_string(), base64::engine::general_purpose::STANDARD.encode(Md5::digest(&body)))];
         if let Some((mode, until)) = lock {
             headers.push(("x-amz-object-lock-mode".into(), mode.header().into()));
             headers.push(("x-amz-object-lock-retain-until-date".into(), iso8601(until)));
@@ -260,7 +261,7 @@ impl S3Documents {
             iso8601(until)
         )
         .into_bytes();
-        let headers = vec![("content-md5".to_string(), base64::encode(Md5::digest(&body)))];
+        let headers = vec![("content-md5".to_string(), base64::engine::general_purpose::STANDARD.encode(Md5::digest(&body)))];
         let query = format!("retention=&versionId={}", escape(version));
         let answer = self.send(Method::PUT, key, &query, headers, body).await?;
         if !answer.status.is_success() {

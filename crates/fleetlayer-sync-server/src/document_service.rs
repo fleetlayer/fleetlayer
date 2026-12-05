@@ -1,3 +1,4 @@
+use base64::Engine as _;
 use crate::ServerError;
 use fleetlayer_sync::io::docs::DocumentStore;
 use fleetlayer_sync::model::crypto::EncryptedDocument;
@@ -197,7 +198,7 @@ impl DocumentService for OnDiskDocuments {
     fn get_path(&self, id: Uuid, hmac: DocumentHmac) -> PathBuf {
         let mut path = self.folder.clone();
         // we may need to truncate this
-        let hmac = base64::encode_config(hmac, base64::URL_SAFE);
+        let hmac = fleetlayer_sync::model::b64::URL_SAFE.encode(hmac);
         path.push(format!("{id}-{hmac}"));
         path
     }
