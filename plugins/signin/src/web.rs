@@ -1209,7 +1209,8 @@ async fn logout_everywhere(State(app): State<Arc<App>>, headers: HeaderMap) -> R
         StatusCode::OK,
         Some(Mark::Ok),
         "Signed out everywhere",
-        "<p>You're signed out on every browser and device, and of every service.</p>",
+        "<p>You're signed out on every browser and device, and of every service.</p>\
+         <a class=\"btn btn-block\" href=\"/login\">Sign in again</a>",
     );
     resp.headers_mut().append(header::SET_COOKIE, app.session_cookie("", 0));
     if let Some(f) = &app.settings.forward {
