@@ -2531,6 +2531,27 @@ pub(crate) async fn acting_person(
     what: &str,
     to: &str,
 ) -> Result<(String, String, String), (StatusCode, String)> {
+    acting_person_by(app, headers, what, to, Speak::Allowed).await
+}
+
+/// Whether the pages service's `speak` token may act for a person on a route (a page's chat says things and
+/// interrupts, but never answers a prompt).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Speak {
+    Allowed,
+    /// Refused, with these words.
+    Refused(&'static str),
+}
+
+/// [`acting_person`], saying whether the `speak` token may act on this route: a route that must never take it passes
+/// [`Speak::Refused`], so the refusal is decided here rather than remembered by each route.
+pub(crate) async fn acting_person_by(
+    app: &App,
+    headers: &HeaderMap,
+    what: &str,
+    to: &str,
+    speak: Speak,
+) -> Result<(String, String, String), (StatusCode, String)> {
     if let Some(device) = crate::devices::of(app, headers).await? {
         tracing::info!(person = %device.handle, device = %device.id, %to, "a person {what}");
         return Ok((DEFAULT_TENANT.to_string(), device.who(), device.person.clone()));
@@ -2540,6 +2561,9 @@ pub(crate) async fn acting_person(
         .await
         .map_err(internal)?
         .ok_or((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()))?;
+    if let (Speak::Refused(why), "speak") = (speak, scope.as_str()) {
+        return Err((StatusCode::FORBIDDEN, why.into()));
+    }
     if !matches!(scope.as_str(), "delegate" | "speak") || tenant != DEFAULT_TENANT {
         return Err((
             StatusCode::FORBIDDEN,

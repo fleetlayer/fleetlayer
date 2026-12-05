@@ -165,6 +165,8 @@ pub struct SessionMeta {
     pub project: Option<String>,
     /// The messages waiting in its queue, oldest first (`[{text, at, from?, messageId?}]`), when the harness says.
     pub queued: Option<Vec<Value>>,
+    /// What its harness and node can do from elsewhere (`{say, prompts: {answer: {only, multiQuestion, …}}, …}`).
+    pub capabilities: Option<Value>,
 }
 
 impl Session {

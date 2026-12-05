@@ -66,7 +66,10 @@ admin (People, Teams, Rules, Access, Guests).
   and Done where a turn ended. It stays where you scrolled, with a Latest button back to the bottom, and older
   messages load as you scroll up. Under it, a message box writes to the session as you (Enter sends, Shift+Enter
   starts a new line, and your draft stays in the browser until you send it or sign out); Stop ends its turn while it
-  works, and what waits in its queue shows above the box with Send now. Its summary, folder, session ID, handoffs and Share are
+  works, and what waits in its queue shows above the box with Send now. When the agent waits on you, its prompt
+  shows above the box, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
+  can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
+  to approve or say what to change. Its summary, folder, session ID, handoffs and Share are
   under Details.
 - **Managers**: each session manager in use (herdr, Rex, tmux, any plugin with the session-manager
   role), the nodes that run it with its plugin's version and health on each (from the node's `node.status` reading),
@@ -308,6 +311,11 @@ figures from an earlier month, and marks a figure not read for twice its interva
   checked as their `attach` on that session and audited as them with the exact words. A refusal (a prompt waiting, no
   `attach`) shows in the control plane's words under the box. The page works without script too: the form posts and
   comes back with what happened.
+- The **prompt card** above the box answers the session's blocked prompt as the signed-in person: the control
+  plane's `POST /v1/sessions/answer` with the delegate token and their `Fleetlayer-Person`, checked as their `answer`
+  on that session and audited as them. The dashboard sends an answer only for the prompt the session shows now, and
+  only the options its menu lists; what the session's node can't answer from elsewhere (its `capabilities`) says to
+  answer it in the terminal instead. A refusal's "what to do instead" goes after it as a message, through say.
 - **Share** on a session's page shares it with a person or a team, to read or to chat, for an hour, a day, a week or
   until stopped, and lists its current shares, each with **Stop sharing** ([Share a
   session](guides/working-with-your-team.md#share-a-session)). It shows only when the control plane says the
@@ -346,6 +354,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |
 | `POST /v1/sessions/say`, `/interrupt`, `/send-now` | A session's message box, Stop and Send now, as the person named in `Fleetlayer-Person`. |
+| `POST /v1/sessions/answer` | A session's prompt card: its blocked prompt answered as the person named in `Fleetlayer-Person`. |
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |

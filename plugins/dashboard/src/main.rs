@@ -33,6 +33,7 @@ mod icons;
 mod managers;
 mod model;
 mod new_session;
+mod prompt;
 mod services;
 mod share;
 mod sync;

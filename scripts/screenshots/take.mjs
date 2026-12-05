@@ -21,6 +21,9 @@ const pages = [
   ["session", "/sessions/workers/d1f0"],
   // The same page with its Share pane open (sc-9063).
   ["session-share", "/sessions/workers/d1f0?share=1"],
+  // Prompts answered on the page (sc-9814): a permission with its menu, and a form of two questions.
+  ["session-prompt", "/sessions/workers/33c7"],
+  ["session-question", "/sessions/workers/a7c2"],
   ["machines", "/machines"],
   ["events", "/events"],
   ["approvals", "/approvals"],
@@ -54,6 +57,12 @@ try {
         // From the top: a page that scrolls itself (a session's chat opens at its newest message) would otherwise
         // catch the sticky sidebar or top bar partway down the full-page shot.
         await page.evaluate(() => window.scrollTo(0, 0));
+        // A full-page shot is one tall window, so the chat's message box, stuck to the window's bottom, would land
+        // wherever the first window ended, over the conversation: in the shot it sits where it does at the end.
+        // (Set through the CSSOM: the dashboard's policy refuses an inline style sheet.)
+        await page.evaluate(() => {
+          for (const foot of document.querySelectorAll(".chat-foot")) foot.style.position = "static";
+        });
         await page.screenshot({
           path: `${out}/${name}-${theme}-${width}.png`,
           fullPage: true,

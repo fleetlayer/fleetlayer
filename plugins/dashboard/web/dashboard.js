@@ -142,6 +142,8 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   let busy = chat.dataset.busy === "true";
   let offset = Number(chat.dataset.offset || 0);
   let timer = null;
+  // The prompt this page last answered: its card isn't put back while the fleet still shows it.
+  let answered = null;
   let inflight = false;
   let tail = null;
 
@@ -195,6 +197,12 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       if (status && data.status && status.innerHTML !== data.status) status.innerHTML = data.status;
       const queue = document.getElementById("chat-queue");
       if (queue && typeof data.queue === "string" && queue.outerHTML !== data.queue) queue.outerHTML = data.queue;
+      // A new prompt, or none any more: the card is replaced only then, so what the person has ticked stays.
+      const card = document.getElementById("chat-prompt");
+      const shownId = card && (data.promptId || "") === answered ? card.dataset.prompt : data.promptId || "";
+      if (card && typeof data.prompt === "string" && card.dataset.prompt !== shownId && !card.querySelector(".is-sending")) {
+        card.outerHTML = data.prompt;
+      }
       const stop = chat.querySelector(".composer-stop");
       if (stop) stop.hidden = !busy;
       if (data.html !== tail) {
@@ -340,6 +348,48 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       }
     });
   }
+
+  // A prompt's card answers as the person (sc-9814, stage 3). The clicked option goes with the form's fields; the
+  // answer's words, or the control plane's refusal, show on the card, and the next update takes the card away.
+  document.addEventListener("submit", async (e) => {
+    const f = e.target;
+    if (!f.matches("#chat-prompt form")) return;
+    e.preventDefault();
+    if (f.classList.contains("is-sending")) return;
+    const card = f.closest("#chat-prompt");
+    const say = card.querySelector(".prompt-note");
+    const body = new URLSearchParams(new FormData(f, e.submitter));
+    f.classList.add("is-sending");
+    const buttons = [...f.querySelectorAll("button")];
+    buttons.forEach((b) => { b.disabled = true; });
+    const show = (ok, words) => {
+      say.textContent = words;
+      say.classList.toggle("is-bad", !ok);
+      say.scrollIntoView({ block: "nearest" });
+    };
+    show(true, "Sending…");
+    let ok = false;
+    try {
+      const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
+      if (res.redirected || res.status === 401) { location.reload(); return; }
+      const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
+      ok = Boolean(data.ok);
+      show(ok, data.words || "");
+    } catch {
+      show(false, "That didn't go through: check your connection and try again.");
+    } finally {
+      if (ok) {
+        // Answered: the card stays as it is, without its buttons, until the session shows another prompt or none.
+        answered = card.dataset.prompt;
+        f.classList.remove("is-sending");
+        [...f.elements].forEach((el) => { el.disabled = true; });
+        clearTimeout(timer); timer = null; tick();
+      } else {
+        f.classList.remove("is-sending");
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    }
+  });
 
   // An agent's picture opens to its full width, and back.
   chat.addEventListener("click", (e) => {

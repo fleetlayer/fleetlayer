@@ -227,6 +227,11 @@ Most releases need only the installer or a node's own update. These need more, o
   waits in the browser), shows your message at once until the session has it, and says what happened (sent, queued,
   or why not, in the control plane's words). Stop ends a turn, and what waits in the session's queue shows above the
   box with Send now.
+- **Answer a session's prompts on the dashboard.** When an agent waits on you, its page shows the prompt above the
+  message box and you answer it there, as on the phone: allow or refuse a command (a refusal can say what to do
+  instead), answer each question of a form (several picks, previews, your own words), or approve a plan or say what
+  to change. The control plane's `POST /v1/sessions/answer` now takes the dashboard's delegate token naming the
+  person, checked as their `answer` permission; the pages service's token still can't answer prompts.
 - **New session on the dashboard says when a usage tier wasn't set.** The session still starts; its page says why the
   tier asked for couldn't be set.
 - **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").

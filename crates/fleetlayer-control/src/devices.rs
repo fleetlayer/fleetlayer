@@ -896,13 +896,15 @@ pub struct PostAnswer {
     answers: Vec<fleetlayer_protocol::ext::PromptAnswer>,
 }
 
-/// `POST /v1/sessions/answer` `{to, prompt, answers}`: the person answers a session's blocked prompt from their own
-/// device, checked as their `answer` on it and audited as them with what they picked. A prompt that's gone answers
-/// 409.
+/// `POST /v1/sessions/answer` `{to, prompt, answers}`: the person answers a session's blocked prompt, from their own
+/// device or through a service they signed in to (a delegate token naming them in `Fleetlayer-Person`: the dashboard's
+/// session page, sc-9814). Checked as their `answer` on it and audited as them with what they picked. The pages
+/// service's speak token never answers a prompt: a page's chat only talks. A prompt that's gone answers 409.
 pub async fn post_answer(State(app): State<Arc<App>>, headers: HeaderMap, Json(a): Json<PostAnswer>) -> ApiResult {
-    let d = needed(&app, &headers).await?;
-    tracing::info!(person = %d.handle, device = %d.id, to = %a.to, "a person answers a session's prompt");
-    let done = crate::route::answer_as_person(&app, DEFAULT_TENANT, &d.who(), &a.to, a.prompt, a.answers)
+    let page = crate::api::Speak::Refused("a page's chat doesn't answer prompts: answer it in the session");
+    let (tenant, who, _) =
+        crate::api::acting_person_by(&app, &headers, "answers a session's prompt", &a.to, page).await?;
+    let done = crate::route::answer_as_person(&app, &tenant, &who, &a.to, a.prompt, a.answers)
         .await
         .map_err(crate::api::rpc_status)?;
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
@@ -2029,6 +2031,37 @@ mod tests {
                 .unwrap();
         let e = post_answer(State(app.clone()), h.clone(), Json(answer)).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        // Through the dashboard (sc-9814): a delegate token naming Sam is checked as Sam, the same way; one naming
+        // nobody, or the pages service's speak token, never answers.
+        let answer_to = |to: &str| -> PostAnswer {
+            serde_json::from_value(json!({"to": to, "prompt": "p1", "answers": [{"pick": 1}]})).unwrap()
+        };
+        let mut as_sam = bearer(&delegate);
+        as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let e = post_answer(State(app.clone()), as_sam.clone(), Json(answer_to("api@laptop"))).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::SERVICE_UNAVAILABLE, "allowed as Sam, the node isn't linked: {e:?}");
+        let e = post_answer(State(app.clone()), as_sam, Json(answer_to("invoices@billing"))).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let e = post_answer(State(app.clone()), bearer(&delegate), Json(answer_to("api@laptop"))).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "no person named: {e:?}");
+        let speak = db::add_token(&app.db, DEFAULT_TENANT, "pages", "speak").await.unwrap();
+        let mut page_as_sam = bearer(&speak);
+        page_as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let e = post_answer(State(app.clone()), page_as_sam, Json(answer_to("api@laptop"))).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("page's chat"), "{e:?}");
+        for scope in ["read", "send", "approve"] {
+            let owner = (scope == "approve").then_some(sam.as_str());
+            let t =
+                db::add_scoped_token(&app.db, DEFAULT_TENANT, &format!("x-{scope}"), scope, owner, None).await.unwrap();
+            let mut h = bearer(&t);
+            h.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+            let e = post_answer(State(app.clone()), h, Json(answer_to("api@laptop"))).await.unwrap_err();
+            assert_eq!(e.0, StatusCode::FORBIDDEN, "a {scope} token never answers: {e:?}");
+        }
+        assert_eq!(
+            post_answer(State(app.clone()), bearer("fld_made-up"), Json(answer_to("api@laptop"))).await.unwrap_err().0,
+            StatusCode::UNAUTHORIZED
+        );
         // Their own session's timeline and records: allowed, and the node isn't linked. Someone else's: refused.
         let page = |to: &str| Query(serde_json::from_value::<TimelineQuery>(json!({"to": to})).unwrap());
         let e = get_timeline(State(app.clone()), h.clone(), page("api@laptop")).await.unwrap_err();

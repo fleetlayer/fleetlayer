@@ -713,7 +713,11 @@ enrolled with its token) are removed with it, however it goes. With it:
   with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't read
   empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
-  `answer` on it and audited with what they picked; 409 when the prompt is gone.
+  `answer` on it and audited with what they picked; 409 when the prompt is gone. As a person from their device, or
+  the dashboard's `delegate` token naming them in `Fleetlayer-Person` (its session pages' prompt card); never the
+  pages service's `speak` token, so a page's chat never answers a prompt. Whoever holds a `delegate` token can answer
+  as any member of the tenant whom the policy lets `answer`, approving a command included: keep it on the machine
+  that runs the dashboard, as its other powers (say, interrupt, start) already ask.
 - `GET /v1/shares?to=page:<space>/<folder>` → `{shares, may_share}` (all of that page's shares for someone who may
   share it, else only their own), `GET /v1/shares?with=me` → `{shares}` (the pages shared with them), `POST /v1/shares`
   `{to, with, until?, why?}` → `{share}` or `{pending, reason}`, `POST /v1/shares/<id>/end` → `{ended}`, and `GET

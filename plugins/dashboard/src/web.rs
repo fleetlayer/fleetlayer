@@ -416,6 +416,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/say", post(session_say))
         .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
+        .route("/_/sessions/{node}/{session}/answer", post(session_answer))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/_/search", post(search))
@@ -1219,7 +1220,8 @@ async fn page_session(
         _ => None,
     };
     let foot = format!(
-        "{}{}",
+        "{}{}{}",
+        crate::prompt::card(x, &base, &v.csrf, can),
         views::session_queue(x, &base, &v.csrf, can.is_ok()),
         views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
     );
@@ -1332,13 +1334,17 @@ async fn session_chat(
     let busy = views::session_busy(x);
     let w = crate::chat::Where { node: &node, id: &id };
     let html = crate::chat::rows_html(&crate::chat::rows(&items, !busy), &w);
+    let base = format!("/_/sessions/{}/{}", enc(&node), enc(&id));
+    let can = can_say(&app, &v);
     no_store(
         axum::Json(serde_json::json!({
             "epoch": epoch,
             "html": html,
             "offset": t["offset"],
             "status": views::session_status(x, views::now_ms()),
-            "queue": views::session_queue(x, &format!("/_/sessions/{}/{}", enc(&node), enc(&id)), &v.csrf, can_say(&app, &v).is_ok()),
+            "queue": views::session_queue(x, &base, &v.csrf, can.is_ok()),
+            "prompt": crate::prompt::card(x, &base, &v.csrf, can),
+            "promptId": crate::prompt::of(x).and_then(|p| p["id"].as_str()).unwrap_or_default(),
             "busy": busy,
         }))
         .into_response(),
@@ -1350,8 +1356,12 @@ async fn session_chat(
 fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
     match (&app.source, app.acting_as(v)) {
         (Source::Demo(_), _) | (Source::Control(_), Some(_)) => Ok(()),
-        (Source::Control(_), None) if v.person.is_none() => Err("Writing to a session needs a person: sign in with your passkey rather than the login key."),
-        (Source::Control(_), None) => Err("Writing to a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate)."),
+        (Source::Control(_), None) if v.person.is_none() => {
+            Err("Writing to a session needs a person: sign in with your passkey rather than the login key.")
+        }
+        (Source::Control(_), None) => Err(
+            "Writing to a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).",
+        ),
     }
 }
 
@@ -1363,13 +1373,15 @@ struct SayForm {
 }
 
 /// The most a message from the message box may be, as the control plane takes from anyone but a device.
-const SAY_MAX: usize = 100_000;
+const SAY_MAX: usize = crate::prompt::WORDS_MAX;
 
 /// What the message box's three buttons ask the control plane to do, as the person.
 enum Act {
     Say(String),
     Interrupt,
     SendNow,
+    /// The prompt card's fields (sc-9814, stage 3), checked against the prompt the session shows now.
+    Answer(Vec<(String, String)>),
 }
 
 /// `POST /_/sessions/<node>/<id>/say`, `/interrupt` and `/send-now`: the message box (sc-9814, stage 2). Sent as the
@@ -1377,14 +1389,16 @@ enum Act {
 /// audited as them, as the phone's are), never with the dashboard's own rights. The page's script asks for JSON
 /// (`{ok, words}`); without script, the form posts and comes back to the page with what happened.
 async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String, csrf: &str, act: Act) -> Response {
-    let json = headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    let json =
+        headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("application/json"));
     let here = format!("/sessions/{}/{}", enc(&node), enc(&id));
     let done = |ok: bool, words: String| -> Response {
         if json {
             let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
             return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
         }
-        Redirect::to(&format!("{here}?{}", flash_qs(&headers, if ok { "said" } else { "unsaid" }, &words))).into_response()
+        Redirect::to(&format!("{here}?{}", flash_qs(&headers, if ok { "said" } else { "unsaid" }, &words)))
+            .into_response()
     };
     // Anyone who may view the dashboard and has the page's form: whether they may write to this session is the
     // control plane's to decide (their `attach`), not the dashboard's admin right.
@@ -1394,9 +1408,21 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
     };
     if !auth_eq(&v.csrf, csrf) {
         if json {
-            return no_store((StatusCode::FORBIDDEN, axum::Json(serde_json::json!({"ok": false, "words": "That page had expired: reload it and send again."}))).into_response());
+            return no_store(
+                (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(
+                        serde_json::json!({"ok": false, "words": "That page had expired: reload it and send again."}),
+                    ),
+                )
+                    .into_response(),
+            );
         }
-        return simple(StatusCode::FORBIDDEN, "Try again", "<p>That form had expired. Go back, reload and try again.</p>");
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        );
     }
     let snap = app.snapshot(&v).await;
     if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
@@ -1405,7 +1431,19 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
     if let Err(why) = can_say(&app, &v) {
         return done(false, why.to_string());
     }
+    let mut then = None;
     let (path, mut body) = match &act {
+        Act::Answer(fields) => {
+            let x = snap.sessions.iter().find(|s| s.node == node && s.session_id == id).expect("checked above");
+            match crate::prompt::answer(x, fields) {
+                Ok(a) => {
+                    then = a.then;
+                    let prompt = fields.iter().find(|(k, _)| k == "prompt").map(|(_, v)| v.clone()).unwrap_or_default();
+                    ("/v1/sessions/answer", serde_json::json!({"prompt": prompt, "answers": a.answers}))
+                }
+                Err(why) => return done(false, why),
+            }
+        }
         Act::Say(text) => {
             let text = text.replace("\r\n", "\n");
             if text.trim().is_empty() {
@@ -1421,14 +1459,28 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
     };
     body["to"] = Value::String(format!("{id}@{node}"));
     let answer = match (&app.source, app.acting_as(&v)) {
-        (Source::Demo(_), _) => Ok(serde_json::json!({"done": match act { Act::Say(_) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now" }})),
+        (Source::Demo(_), _) => Ok(
+            serde_json::json!({"done": match act { Act::Say(_) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered" }}),
+        ),
         (Source::Control(c), person) => c.post_for(path, &body, person).await,
     };
     match answer {
         Ok(a) => {
             tracing::info!(who = %v.label(), %node, session = %id, path, done = ?a["done"].as_str(), "acted in a session from the dashboard");
+            let mut words = act_words(a["done"].as_str().unwrap_or_default()).to_string();
+            // A refusal with words: the option first, then what to do instead, as a message it reads next.
+            if let Some(text) = then {
+                let say = serde_json::json!({"to": body["to"], "text": text, "from": "dashboard"});
+                let said = match (&app.source, app.acting_as(&v)) {
+                    (Source::Demo(_), _) => Ok(Value::Null),
+                    (Source::Control(c), person) => c.post_for("/v1/sessions/say", &say, person).await,
+                };
+                if let Err(e) = said {
+                    words = format!("Answered, but what to do instead didn't go: {}", act_refused(&e));
+                }
+            }
             app.cache.forget().await;
-            done(true, act_words(a["done"].as_str().unwrap_or_default()).to_string())
+            done(true, words)
         }
         Err(e) => done(false, act_refused(&e)),
     }
@@ -1443,6 +1495,7 @@ fn act_words(done: &str) -> &'static str {
         "stopped" => "Stopped.",
         "interrupted" => "Stop went in, but it still reads as working: it may be on a queued message.",
         "sent_now" => "It's reading its queue now.",
+        "answered" => "Answered.",
         "pressed" => "Asked it to read its queue now.",
         _ => "Done.",
     }
@@ -1456,16 +1509,44 @@ fn act_refused(e: &Failed) -> String {
     }
 }
 
-async fn session_say(State(app): St, headers: HeaderMap, UrlPath((node, id)): UrlPath<(String, String)>, Form(f): Form<SayForm>) -> Response {
+async fn session_say(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<SayForm>,
+) -> Response {
     let csrf = f.csrf.clone();
     session_act(app, headers, node, id, &csrf, Act::Say(f.text)).await
 }
 
-async fn session_interrupt(State(app): St, headers: HeaderMap, UrlPath((node, id)): UrlPath<(String, String)>, Form(f): Form<SayForm>) -> Response {
+/// `POST /_/sessions/<node>/<id>/answer`: the prompt card's form (sc-9814, stage 3), as the person, through the control
+/// plane's answer. Its fields repeat (a multiple choice's ticks), so they're read as pairs, not into a struct.
+async fn session_answer(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    let fields: Vec<(String, String)> = form_urlencoded::parse(&body).into_owned().collect();
+    let csrf = fields.iter().find(|(k, _)| k == "csrf").map(|(_, v)| v.clone()).unwrap_or_default();
+    session_act(app, headers, node, id, &csrf, Act::Answer(fields)).await
+}
+
+async fn session_interrupt(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<SayForm>,
+) -> Response {
     session_act(app, headers, node, id, &f.csrf, Act::Interrupt).await
 }
 
-async fn session_send_now(State(app): St, headers: HeaderMap, UrlPath((node, id)): UrlPath<(String, String)>, Form(f): Form<SayForm>) -> Response {
+async fn session_send_now(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<SayForm>,
+) -> Response {
     session_act(app, headers, node, id, &f.csrf, Act::SendNow).await
 }
 
@@ -2820,13 +2901,20 @@ mod tests {
     async fn the_message_box_speaks_as_the_person() {
         let (app, sam, csrf, seen) = signed_in_person("delegate").await;
         let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
-        assert!(page.contains(r#"action="/_/sessions/laptop/s1/say""#) && page.contains(r#"formaction="/_/sessions/laptop/s1/interrupt""#), "{page}");
+        assert!(
+            page.contains(r#"action="/_/sessions/laptop/s1/say""#)
+                && page.contains(r#"formaction="/_/sessions/laptop/s1/interrupt""#),
+            "{page}"
+        );
         // Without script: back to the page, with what happened.
         let r = post_form(&app, "/_/sessions/laptop/s1/say", &sam, format!("csrf={csrf}&text=ship+it%0D%0Anow")).await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
         let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
         assert!(to.starts_with("/sessions/laptop/s1?said=Queued"), "{to}");
-        assert!(seen.lock().unwrap().contains(&("say s1@laptop ship it\nnow".into(), Some("p_sam".into()))), "as Sam, CRLF made LF");
+        assert!(
+            seen.lock().unwrap().contains(&("say s1@laptop ship it\nnow".into(), Some("p_sam".into()))),
+            "as Sam, CRLF made LF"
+        );
         let page = get_page(&app, &to, &sam).await;
         assert!(page.contains("Queued: it reads it when this turn ends."), "{page}");
         // With script: JSON, a refusal in the control plane's words.
@@ -2852,6 +2940,57 @@ mod tests {
         let r = post_form(&app, "/_/sessions/laptop/s1/say", &sam, "csrf=forged&text=hi".into()).await;
         assert_ne!(r.status(), StatusCode::SEE_OTHER);
         let r = post_form(&app, "/_/sessions/billing/s2/say", &sam, format!("csrf={csrf}&text=hi")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
+    }
+
+    /// A blocked session's prompt is answered on its page as the person (sc-9814, stage 3): the pick through the
+    /// control plane's answer, a refusal's words said after it, the card in the chat's updates, and nothing sent for
+    /// a prompt the session no longer shows, a forged form or a session outside the view.
+    #[tokio::test]
+    async fn a_prompt_is_answered_on_the_page_as_the_person() {
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
+        assert!(page.contains(r#"action="/_/sessions/laptop/s1/answer""#) && page.contains("make deploy"), "{page}");
+        let r = post_form(&app, "/_/sessions/laptop/s1/answer", &sam, format!("csrf={csrf}&prompt=p1&pick=1&words2="))
+            .await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("said=Answered"), "{:?}", r.headers());
+        assert!(
+            seen.lock().unwrap().contains(&(r#"answer s1@laptop p1 [{"pick":1}]"#.into(), Some("p_sam".into()))),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        let r = post_form(
+            &app,
+            "/_/sessions/laptop/s1/answer",
+            &sam,
+            format!("csrf={csrf}&prompt=p1&pick=2&words2=dry+run+first"),
+        )
+        .await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("said=Answered"));
+        let seen_now = seen.lock().unwrap().clone();
+        assert!(
+            seen_now.contains(&(r#"answer s1@laptop p1 [{"pick":2}]"#.into(), Some("p_sam".into()))),
+            "{seen_now:?}"
+        );
+        assert!(
+            seen_now.contains(&("say s1@laptop dry run first".into(), Some("p_sam".into()))),
+            "the words after, as Sam: {seen_now:?}"
+        );
+        // The chat's updates carry the card.
+        let (_, _, body) = get(&app, "/_/sessions/laptop/s1/chat?after=600&epoch=e", Some(&sam)).await;
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["promptId"], "p1");
+        assert!(v["prompt"].as_str().unwrap().contains(r#"name="pick" value="1""#), "{v}");
+        // Nothing goes for an old prompt, a pick not on the menu, a forged form or a session outside the view.
+        let before = seen.lock().unwrap().len();
+        let r = post_form(&app, "/_/sessions/laptop/s1/answer", &sam, format!("csrf={csrf}&prompt=p0&pick=1")).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("unsaid="));
+        let r = post_form(&app, "/_/sessions/laptop/s1/answer", &sam, format!("csrf={csrf}&prompt=p1&pick=9")).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("unsaid="));
+        let r = post_form(&app, "/_/sessions/laptop/s1/answer", &sam, "csrf=forged&prompt=p1&pick=1".into()).await;
+        assert_ne!(r.status(), StatusCode::SEE_OTHER);
+        let r = post_form(&app, "/_/sessions/billing/s2/answer", &sam, format!("csrf={csrf}&prompt=p1&pick=1")).await;
         assert_eq!(r.status(), StatusCode::NOT_FOUND);
         assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
     }
@@ -3326,7 +3465,9 @@ mod tests {
                     // As the real one: with a delegate token, a named person gets only the sessions they may read
                     // (Sam: api; Kim: invoices); the token alone, or another scope, every one.
                     let h = if scope == "delegate" { h } else { HeaderMap::new() };
-                    let api = serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"tab": "api-tab", "status": "idle"}});
+                    let api = serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"tab": "api-tab", "status": "idle",
+                        "prompt": {"id": "p1", "kind": "permission", "tool": {"name": "Bash", "kind": "shell", "command": "make deploy"},
+                            "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No, and tell Claude what to do differently"}]}}});
                     let inv = serde_json::json!({"sessionId": "s2", "node": "billing", "meta": {"tab": "invoices-tab", "status": "idle"}});
                     let laptop = serde_json::json!({"name": "laptop", "online": true});
                     let billing = serde_json::json!({"name": "billing", "online": true});
@@ -3401,6 +3542,16 @@ mod tests {
                             (Some("p_sam"), "s1@laptop") => axum::Json(serde_json::json!({"node": "laptop", "sessionId": "s1", "tab": "api-tab", "done": "queued"})).into_response(),
                             _ => (StatusCode::FORBIDDEN, "may not attach").into_response(),
                         }
+                    }
+                }),
+            )
+            .route(
+                "/v1/sessions/answer",
+                post({
+                    let s7 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        s7.lock().unwrap().push((format!("answer {} {} {}", b["to"].as_str().unwrap_or_default(), b["prompt"].as_str().unwrap_or_default(), b["answers"]), person(&h)));
+                        axum::Json(serde_json::json!({"done": "answered"}))
                     }
                 }),
             )

@@ -322,8 +322,26 @@ impl Demo {
             "Fixed the rounding bug in invoices; wants to run the migration on staging.",
         );
         blocked["meta"]["prompt"] = json!({"id": "p1", "kind": "permission", "at": iso(now - 7 * min), "source": "hook",
-            "tool": {"name": "Bash", "input": {"command": "bin/migrate --env staging"}}});
+            "tool": {"name": "Bash", "kind": "shell", "command": "bin/migrate --env staging",
+                "description": "Run the invoice migration on staging", "input": {"command": "bin/migrate --env staging"}},
+            "options": [{"n": 1, "label": "Yes"},
+                {"n": 2, "label": "Yes, and don't ask again for bin/migrate commands"},
+                {"n": 3, "label": "No, and tell Claude what to do differently"}],
+            "optionsFrom": "screen"});
         sessions.insert(2, blocked);
+        // A form of two questions on the docs worker (sc-9814): who reviews, and where it goes once approved.
+        if let Some(docs) = sessions.iter_mut().find(|x| x["sessionId"] == "a7c2") {
+            docs["meta"]["prompt"] = json!({"id": "p2", "kind": "question", "at": iso(now - 4 * min), "source": "hook",
+            "questions": [
+                {"header": "Reviewer", "question": "Who should review the quick-start guide?", "options": [
+                    {"n": 1, "label": "The docs team", "description": "They keep the style guide"},
+                    {"n": 2, "label": "The API team", "description": "They can check the code samples run"},
+                    {"n": 3, "label": "Type something"}], "other": 3},
+                {"header": "Publish", "question": "Where should it go once it's approved?", "multiSelect": true, "options": [
+                    {"n": 1, "label": "The docs site"}, {"n": 2, "label": "The changelog"},
+                    {"n": 3, "label": "The newsletter", "description": "Goes out on Thursday"}]}
+            ]});
+        }
         // Shared with the viewer by a teammate, on a node they can't see.
         let mut shared = session(
             "6d2b",
