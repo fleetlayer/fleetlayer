@@ -43,6 +43,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An account at its usage limit isn't an expired token.** ai-auth's token check that Claude answers with "You've hit
+  your weekly limit · resets …" now publishes `claude.token_health` as `ok: true` with `limited: true` and the limit,
+  instead of `ok: false`, and `fleetlayer-claude-accounts` shows such an account as `ok` with its usage and reset times
+  (also for an older node's `ok: false` limit answer), so CodexBar shows when it resets instead of "Token expired".
+
 - **Claude sessions start on the account with room (sc-9546).** Every session Fleetlayer starts or resumes now starts
   on the Claude account with the least of its week used, by the newest `claude.usage` readings, instead of Claude
   Code's own sign-in: the node asks ai-auth (its new `accounts` role, `_fleetlayer.dev/harness/account`) and opens the

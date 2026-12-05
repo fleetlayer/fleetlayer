@@ -120,7 +120,9 @@ node leaves that alone.
   the accounts that changed, and all of them every half hour. What it has read is kept in `tokens.json` in the
   rotator's folder, so a restart doesn't count anything twice. The control plane turns them into tokens and dollars an
   hour ([Usage](../usage.md)).
-- Kind `claude.token_health`, keyed by account UUID, `data` `{ok, email, claudeVersion, error?}`: the node half runs
+- Kind `claude.token_health`, keyed by account UUID, `data` `{ok, email, claudeVersion, error?, limited?, limit?}`
+  (an account out of usage answers with its limit, which proves the token works: `ok: true`, `limited: true` and the
+  limit's line, never an error): the node half runs
   `claude -p` from each managed slot (a few seconds, one small request) when the slot is new or its token changed,
   after each Claude Code upgrade, a day after its last check and an hour after a failed one, and straight after a
   bundle is applied. Separate from applying: `applied: true` only says the write worked. The control plane can alert
@@ -379,7 +381,9 @@ claude-swap. It needs this machine's node running and linked, a control plane an
   5-hour window on some plans); each model's own week (`Fable`) is a `scoped` row; reset times are normalised to whole
   seconds, and one that isn't a time is dropped, since CodexBar refuses the whole list over a bad one.
   `usageFetchedAt` is when the usage was measured, so an old reading doesn't look fresh.
-- **Status:** `token_expired` when this machine's `claude.token_health` check fails or the setup token's year is up;
+- **Status:** `token_expired` when this machine's `claude.token_health` check fails or the setup token's year is up
+  (a check that met the account's usage limit isn't a failure: the account is `ok`, with its usage and reset times, so
+  CodexBar shows when it resets);
   `relogin_required` when the hub has no sign-in for the account, its last poll needed one, or the sign-in's 30 days
   are up (the hub can't poll its usage); `unavailable` with no usage reading yet; else `ok`.
 - **Failures** print `{schemaVersion: 1, error: {type, message}}` and exit non-zero: `NodeUnreachable`,

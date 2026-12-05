@@ -66,13 +66,21 @@ pub fn reading(
     version: &str,
     at: jiff::Timestamp,
 ) -> fleetlayer_protocol::ext::Reading {
+    // An answer that the account is out of usage proves the token works: ok, with the limit it met. Only a refused
+    // sign-in is a failed check, so CodexBar and the rest never show a spent account as an expired token.
+    let limit = outcome.error.as_deref().filter(|e| !outcome.ok && usage_limit(e));
     let mut data = json!({
-        "ok": outcome.ok,
+        "ok": outcome.ok || limit.is_some(),
         "email": m.email,
         "claudeVersion": version,
     });
-    if let Some(e) = &outcome.error {
-        data["error"] = json!(e);
+    match (limit, &outcome.error) {
+        (Some(l), _) => {
+            data["limited"] = json!(true);
+            data["limit"] = json!(l);
+        }
+        (None, Some(e)) => data["error"] = json!(e),
+        (None, None) => {}
     }
     fleetlayer_protocol::ext::Reading {
         kind: KIND.into(),
@@ -353,6 +361,18 @@ mod tests {
         );
         assert_eq!((r.kind.as_str(), r.key.as_str()), (KIND, "uuid-2"));
         assert_eq!(r.data, json!({"ok": false, "email": "a@example.com", "claudeVersion": "2.1.332", "error": "401"}));
+        // Out of usage: the token works.
+        let limit = "You've hit your weekly limit · resets Dec 9, 1am (UTC)";
+        let r = reading(
+            &m,
+            &Outcome { ok: false, error: Some(limit.into()), local: false },
+            "2.1.332",
+            jiff::Timestamp::UNIX_EPOCH,
+        );
+        assert_eq!(
+            r.data,
+            json!({"ok": true, "limited": true, "limit": limit, "email": "a@example.com", "claudeVersion": "2.1.332"})
+        );
     }
 
     fn managed(n: u32) -> Managed {

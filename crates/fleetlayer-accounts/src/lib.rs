@@ -237,6 +237,19 @@ fn usage(d: &Value) -> Value {
     Value::Object(u)
 }
 
+/// A token check that met the account's usage limit, which proves the token works: `limited`, or (from a node before
+/// that was said) an error that's a usage limit and not a refused sign-in.
+fn limit_answer(d: &Value) -> bool {
+    if d["limited"] == true {
+        return true;
+    }
+    let Some(e) = d["error"].as_str().map(str::to_ascii_lowercase) else { return false };
+    ["hit your weekly limit", "hit your limit", "hour limit", "usage limit", "out of usage credits", "out of credits"]
+        .iter()
+        .any(|p| e.contains(p))
+        && !["401", "invalid", "revoked", "expired", "not logged in"].iter().any(|p| e.contains(p))
+}
+
 /// The account list, from readings. `here` is this node's name: whether a token works is this machine's own check.
 pub fn list(p: &Provider, readings: &[Value], here: &str, _now: jiff::Timestamp) -> Result<Value, Failure> {
     let accounts = newest(readings, p.accounts, None);
@@ -258,7 +271,7 @@ pub fn list(p: &Provider, readings: &[Value], here: &str, _now: jiff::Timestamp)
             continue;
         }
         let used = usage_by.get(key);
-        let token_broken = health_by.get(key).is_some_and(|h| h["data"]["ok"] == false)
+        let token_broken = health_by.get(key).is_some_and(|h| h["data"]["ok"] == false && !limit_answer(&h["data"]))
             || age_by.get(key).is_some_and(|t| t["data"]["daysLeft"].as_i64().is_some_and(|l| l <= 0));
         let sign_in_needed =
             !d["signInNeeded"].is_null() || d["signedIn"] == false || d["daysLeft"].as_i64().is_some_and(|l| l <= 0);

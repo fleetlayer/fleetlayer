@@ -145,6 +145,31 @@ fn every_account_shows_with_its_usage() {
 }
 
 #[test]
+fn an_account_at_its_limit_shows_its_usage_and_reset_not_an_expired_token() {
+    let now = 1_795_000_000_000_i64;
+    let mut r = readings();
+    for (n, uuid) in [(6, "u6"), (7, "u7")] {
+        r.push(json!({"kind": "claude.signin_age", "key": uuid, "node": "hub", "at": at(now), "data": {
+            "email": format!("a{n}@example.com"), "daysLeft": 20, "number": n, "signedIn": true}}));
+        r.push(json!({"kind": "claude.usage", "key": uuid, "node": "hub", "at": at(now), "data": {
+            "sevenDay": {"pct": 100.0, "resetsAt": "2026-12-09T01:00:00+00:00"}, "at": now, "source": "poll"}}));
+    }
+    let limit = "You've hit your weekly limit · resets Dec 9, 1am (UTC)";
+    // As a node now reports it, and as an older node did (ok false, the limit as its error).
+    r.push(json!({"kind": "claude.token_health", "key": "u6", "node": "mac", "at": at(now),
+        "data": {"ok": true, "limited": true, "limit": limit}}));
+    r.push(json!({"kind": "claude.token_health", "key": "u7", "node": "mac", "at": at(now),
+        "data": {"ok": false, "error": limit}}));
+    let v = list(&CLAUDE, &r, "mac", jiff::Timestamp::now()).unwrap();
+    parse(&v).unwrap();
+    for a in &v["accounts"].as_array().unwrap()[5..] {
+        assert_eq!(a["usageStatus"], "ok", "{a:#}");
+        assert_eq!(a["usage"]["sevenDay"], json!({"pct": 100.0, "resetsAt": "2026-12-09T01:00:00Z"}), "{a:#}");
+    }
+    assert_eq!(v["accounts"][3]["usageStatus"], "token_expired", "a refused token still is");
+}
+
+#[test]
 fn an_account_without_usage_is_unavailable() {
     let r = vec![json!({"kind": "claude.signin_age", "key": "u1", "node": "hub", "at": at(0),
         "data": {"email": "a@example.com", "number": 1, "signedIn": true}})];
