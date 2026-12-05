@@ -484,6 +484,10 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         },
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
+    // Before any plugin runs, so no summary goes out readable first.
+    if cfg.summaries.sealed {
+        sealed::seal_by_config(&node);
+    }
     for p in &node.plugins {
         tokio::spawn(plugins::supervise(node.clone(), p.clone()));
     }

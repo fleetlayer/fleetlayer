@@ -48,6 +48,10 @@ Most releases need only the installer or a node's own update. These need more, o
   Once paired, the page signs in by itself as the person the owner chose. Each page rechecks the key with the control
   plane at least every minute, so unpairing a browser or removing its person signs it out within a minute.
   `fleetlayer-dashboard demo --browser-keys` shows it with a made-up fleet. [Browser keys](browser-keys.md#the-dashboards-side).
+- **A node can seal its summaries itself** (sc-9686). `summaries: {sealed: true}` in node.yaml seals every summary the
+  node publishes from its start on, whatever the control plane says, so a plane someone else runs can't keep them
+  readable. It's the same one-way switch the control plane's `sealed_summaries` flips. A node that seals summaries, either way,
+  now refuses catch-ups ("since your last message"), whose text the control plane would read.
 - **Browser keys, second part: signing in with them** (sc-9994). A view-only dashboard, with its `view` token only,
   asks the control plane for a single-use challenge for a browser's key, the browser signs it, and the control plane
   answers who it is. It also answers the dashboard's rechecks, at least every minute. Only an active key whose person is

@@ -6,7 +6,8 @@ and each of them can tell who sent it and that nobody changed it on the way. A p
 who sent an envelope and how many readers it has, never what's inside.
 
 This page describes the format and the keys. Two payloads use it so far, each off until you turn it on in
-control.yaml: session summaries, with [`sealed_summaries`](plugins/summaries.md#sealed-summaries), and the names of the
+control.yaml: session summaries, with [`sealed_summaries`](plugins/summaries.md#sealed-summaries) (which a node can
+also turn on from its own node.yaml), and the names of the
 sessions messages go to, with [`sealed_names`](#sealed-session-names).
 
 ## What the plane sees, and what's inside

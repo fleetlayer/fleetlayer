@@ -150,6 +150,19 @@ pub struct NodeConfig {
     /// chose for it wins. None: no grouping.
     #[serde(default)]
     pub projects: Vec<crate::projects::ProjectConfig>,
+    /// The summaries this node publishes (`crate::sealed`): `sealed: true` seals them from this node's own side, from
+    /// its start on, whatever the control plane says, so a plane someone else runs can't keep them readable.
+    #[serde(default)]
+    pub summaries: SummariesConfig,
+}
+
+/// `summaries:` in node.yaml.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SummariesConfig {
+    /// Seal every summary this node publishes, as when the control plane's `sealed_summaries` is on (one-way).
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// One of the person's own instruction files, granted on this node (`own_instructions:`).
@@ -444,5 +457,14 @@ mod tests {
     #[test]
     fn unknown_fields_are_an_error_not_silently_ignored() {
         assert!(yaml_serde::from_str::<NodeConfig>("plugin: []\n").is_err());
+    }
+
+    #[test]
+    fn a_node_can_seal_its_summaries_itself() {
+        let c: NodeConfig = yaml_serde::from_str("name: laptop\n").unwrap();
+        assert!(!c.summaries.sealed, "off unless the person turns it on");
+        let c: NodeConfig = yaml_serde::from_str("name: laptop\nsummaries: { sealed: true }\n").unwrap();
+        assert!(c.summaries.sealed);
+        assert!(yaml_serde::from_str::<NodeConfig>("name: laptop\nsummaries: { seal: true }\n").is_err());
     }
 }

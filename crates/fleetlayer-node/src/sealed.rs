@@ -10,9 +10,11 @@
 //!   node the fleet lists is never pinned for this.
 //! - **Senders:** this node, and a node whose sign key is the workload key its anchor names; each only for its own
 //!   sessions (the subject names the node, and must be the record's node).
-//! - **The switch is one-way:** once the control plane has said summaries are sealed, this node seals them from then on
-//!   (`sealed-summaries` in its state folder, with when), whatever the plane says later, and an unsealed summary
-//!   written after that is shown as unverified. Deleting the file is how a person turns it off here.
+//! - **The switch is one-way:** once the control plane has said summaries are sealed, or node.yaml does
+//!   (`summaries: {sealed: true}`, written at every start, so a plane someone else runs can't keep them readable),
+//!   this node seals them from then on (`sealed-summaries` in its state folder, with when), whatever the plane says
+//!   later, and an unsealed summary written after that is shown as unverified. Deleting the file (and the setting) is
+//!   how a person turns it off here.
 //! - **Rollback:** a summary older than one already opened for the same subject, or for the same session's latest, isn't
 //!   shown.
 
@@ -123,25 +125,52 @@ fn flag_file(node: &Node) -> std::path::PathBuf {
 /// Since when this node seals summaries (milliseconds), if it does: the file being there is what counts, so one a
 /// person made by hand, or one cut short, still turns it on (since 0).
 fn sealed_since(node: &Node) -> Option<i64> {
-    let path = flag_file(node);
+    let recorded = since_at(&flag_file(node));
+    if BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) {
+        // node.yaml says so: sealed even if the file couldn't be written.
+        return recorded.or(Some(0));
+    }
+    recorded
+}
+
+/// Whether this node seals summaries now (the control plane said so once, or node.yaml does).
+pub(crate) fn sealing(node: &Node) -> bool {
+    sealed_since(node).is_some()
+}
+
+/// node.yaml's `summaries: {sealed: true}`, for this run.
+static BY_CONFIG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// node.yaml turns sealing on: from this start, whatever the control plane says.
+pub(crate) fn seal_by_config(node: &Node) {
+    BY_CONFIG.store(true, std::sync::atomic::Ordering::Relaxed);
+    start_sealing(node, "summaries: sealed in node.yaml");
+}
+
+fn since_at(path: &std::path::Path) -> Option<i64> {
     if !path.exists() {
         return None;
     }
-    Some(std::fs::read_to_string(&path).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
+    Some(std::fs::read_to_string(path).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0))
 }
 
-fn start_sealing(node: &Node) {
-    if sealed_since(node).is_none() {
-        let path = flag_file(node);
+/// Seal summaries from now on, recording why (`why`): the control plane said so, or node.yaml does.
+pub(crate) fn start_sealing(node: &Node, why: &str) {
+    start_at(&flag_file(node), why);
+}
+
+/// Record at `path` that summaries are sealed from now on, unless it already says since when.
+fn start_at(path: &std::path::Path, why: &str) {
+    if since_at(path).is_none() {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         let now = jiff::Timestamp::now().as_millisecond();
         let staged = path.with_extension("new");
-        if let Err(e) = std::fs::write(&staged, format!("{now}\n")).and_then(|_| std::fs::rename(&staged, &path)) {
+        if let Err(e) = std::fs::write(&staged, format!("{now}\n")).and_then(|_| std::fs::rename(&staged, path)) {
             tracing::warn!("saving {}: {e}", path.display());
         } else {
-            tracing::info!(
-                "summaries are sealed from now on (the control plane's sealed_summaries); {} records it",
-                path.display()
-            );
+            tracing::info!("summaries are sealed from now on ({why}); {} records it", path.display());
         }
     }
 }
@@ -153,7 +182,7 @@ pub async fn outgoing(node: &std::sync::Arc<Node>, event: Value) -> Option<Value
     };
     if sealed_since(node).is_none() {
         match fleet(node).await {
-            Some(f) if f["sealedSummaries"] == json!(true) => start_sealing(node),
+            Some(f) if f["sealedSummaries"] == json!(true) => start_sealing(node, "the control plane's sealed_summaries"),
             Some(_) => return Some(event),
             None => {
                 // Never heard from the control plane: decide once it answers, off the plugin's path. An event held
@@ -164,7 +193,7 @@ pub async fn outgoing(node: &std::sync::Arc<Node>, event: Value) -> Option<Value
                     while Instant::now() < until {
                         if let Some(f) = fleet(&node).await {
                             let out = if sealed_since(&node).is_some() || f["sealedSummaries"] == json!(true) {
-                                start_sealing(&node);
+                                start_sealing(&node, "the control plane's sealed_summaries");
                                 sealed_event(&node, &r).await
                             } else {
                                 Some(event)
@@ -602,6 +631,20 @@ mod tests {
         let mut fleet = json!({"sessions": [{"node": "laptop", "sessionId": "s1", "summary": {"sentence": "Hi"}}]});
         walk(&mut fleet, &o, &mut Seen::default());
         assert_eq!(fleet["sessions"][0]["summary"]["sentence"], SEALED_SENTENCE);
+    }
+
+    #[test]
+    fn the_switch_is_recorded_once_and_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("sealed-summaries");
+        assert_eq!(since_at(&path), None);
+        start_at(&path, "summaries: sealed in node.yaml");
+        let since = since_at(&path).expect("sealed from now on");
+        assert!(since > 0);
+        start_at(&path, "the control plane's sealed_summaries");
+        assert_eq!(since_at(&path), Some(since), "the first time is kept");
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(since_at(&path), Some(0), "a file made by hand still counts");
     }
 
     #[test]

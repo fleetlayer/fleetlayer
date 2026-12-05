@@ -654,6 +654,10 @@ impl Handler for FromControl {
             l::method::INSTRUCTIONS => crate::instructions::serve(&self.node, params(p)?).await,
             l::method::OWN_FILE_READ => crate::own_files::serve_read(&self.node, params(p)?),
             l::method::OWN_FILE_APPLY => crate::own_files::serve_apply(&self.node, params(p)?).await,
+            // A catch-up is summary text the control plane would read as it is: none while summaries are sealed.
+            l::method::CATCHUP if crate::sealed::sealing(&self.node) => Err(RpcError::refused(
+                "summaries are sealed on this node, so it writes no catch-up for the control plane (docs/plugins/summaries.md)",
+            )),
             l::method::CATCHUP => {
                 self.node.ask_observer(ext::method::SUMMARY_CATCHUP, &p, Duration::from_secs(480)).await
             }

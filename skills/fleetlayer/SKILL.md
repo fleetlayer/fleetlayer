@@ -59,7 +59,8 @@ fleetlayer summaries --mentions sc-1234  # sessions whose summaries mention an e
 fleetlayer summaries --session <id>      # one session's timeline
 ```
 
-When the control plane seals summaries (`sealed_summaries`), your node opens them for `fleet` and `summaries
+When summaries are sealed (the control plane's `sealed_summaries`, or `summaries: {sealed: true}` in your node's
+node.yaml), your node opens them for `fleet` and `summaries
 --session`, but word searches, `--mentions` and `find` can't match their text: look through a session's timeline
 instead. A summary that shows "Sealed" with a `sealedProblem` couldn't be opened or believed here (sealed to other
 nodes, from a node this one hasn't anchored, or possibly written by the control plane); say so rather than guessing

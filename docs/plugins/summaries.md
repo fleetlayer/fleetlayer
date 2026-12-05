@@ -37,9 +37,22 @@ reads only its own sealed summaries.
 (`~/.local/state/fleetlayer/sealed-summaries`) and seals from then on, whatever the control plane says later. While
 it does, a summary that isn't sealed and was written after that moment is shown as "Sealed" with a `sealedProblem`,
 since the control plane could have written it: that's every summary not sealed, older ones too, because the date on
-it is the control plane's word. To turn sealing off, turn the setting off and delete that file on each node. A node
+it is the control plane's word. To turn sealing off, turn the setting off and delete that file on each node (and the node.yaml setting below, where it's set). A node
 that has never heard from the control plane waits up to five minutes for it before each summary, then drops that
 summary. While the setting has never been on, summaries go to the control plane readable as before.
+
+**A node can turn it on itself.** On a control plane someone else runs, whose operator could leave
+`sealed_summaries` off, put this in the node's node.yaml:
+
+```yaml
+summaries:
+  sealed: true
+```
+
+The node then seals every summary it publishes from its start on, whatever the control plane says, records it in the
+same file, and treats unsealed summaries as above. The control plane keeps the sealed envelope it gets either way, so
+only a plane with `sealed_summaries` on also drops what other nodes send readable. Set it on every node of the fleet
+to keep all summaries sealed.
 
 **What it protects, and what it doesn't:**
 
@@ -50,7 +63,9 @@ summary. While the setting has never been on, summaries go to the control plane 
   one. A node trusted for its own sessions could sign summaries under another node's session IDs as its own. The
   control plane sees which sessions exist, when they were active, and how much they wrote.
 - A control plane that turns the setting on, even once, makes every node seal and hide unsealed summaries from then on,
-  until a person deletes the file on each node.
+  until a person deletes the file on each node. A node's own `summaries: {sealed: true}` turns it on before
+  the control plane ever does, and keeps it on even where that file can't be written.
+- A node that seals refuses catch-ups ("since your last message"): only the control plane would read their text.
 - Search and mentions (`fleetlayer summaries <words>`, `--mentions`, `fleetlayer find`) find nothing in sealed
   summaries. Searching on the reader's side comes later.
 - The dashboard and the phone app show "Sealed" until they have a sealing key of their own.
@@ -73,7 +88,7 @@ summary. While the setting has never been on, summaries go to the control plane 
   summaries-delete`). A tombstone's cursor is `<writtenAt>:t<id>`.
 - `POST /v1/sessions/<id>/catchup`: "since your last message", from the session's node. Answers at once from the
   node's cache (with `stale: true` and a new one started when the transcript has grown), else waits while it's
-  written.
+  written. A node that seals summaries refuses it: the control plane would read the text.
 - These take a bearer token: `fleetlayer-control token add <name> --scope read`.
 
 ## Importing claude-summarizer's history
