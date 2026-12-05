@@ -319,7 +319,8 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                         if s.devices_down {
                             return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);
                         }
-                        assert!(b["before"].as_i64().is_some_and(|t| t > 0), "{b}");
+                        // 0 when only the sessions count (a removed passkey, a device added as its session ended).
+                        assert!(b["before"].as_i64().is_some_and(|t| t >= 0), "{b}");
                         s.events.push(format!("devices_signed_out {}", b["person"].as_str().unwrap_or("-")));
                         let sids = b["sids"].as_array().cloned().unwrap_or_default();
                         s.sids_signed_out.extend(sids.iter().filter_map(|v| v.as_str().map(str::to_string)));
@@ -3005,6 +3006,10 @@ async fn a_person_manages_their_passkeys_with_a_passkey_for_each_change() {
     assert!(gone.status.is_redirection(), "the laptop's session ended: {}", gone.status);
     assert!(call(&a, "GET", "/account/passkeys", Some(&cookie), None, "").await.status.is_success());
     assert!(seen.lock().unwrap().events.iter().any(|e| e.starts_with("passkey_removed")));
+    // The devices the laptop's session added go too, by its session; this browser's stay.
+    let kept = crate::logout::sid(a.store.sessions.lock().await.sessions.keys().next().unwrap());
+    let sids = seen.lock().unwrap().sids_signed_out.clone();
+    assert!(sids.len() == 1 && sids[0] != kept, "{sids:?}");
 }
 
 /// Sign in with the person's passkey number `n`.

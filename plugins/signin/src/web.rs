@@ -1086,7 +1086,7 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
         match app.control.device(&m.tenant, &person.id, &label, &code.sid).await {
             // Signed out (everywhere, or that browser) while it was being added: it goes again at once, by its session.
             Ok(_) if !app.session_alive(&code.sid).await => {
-                if let Err(e) = app.queue_device_signout(&person.id, 0, std::slice::from_ref(&code.sid)).await {
+                if let Err(e) = app.resend_device_signout(&person.id, &code.sid).await {
                     tracing::error!("queueing the removal of {}'s device added as they signed out: {e:#}", person.id);
                 }
                 app.deliver_device_signouts().await;

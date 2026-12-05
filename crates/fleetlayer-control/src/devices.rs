@@ -152,9 +152,14 @@ pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64
     }
     let ids = serde_json::to_string(ids)?;
     let mut tx = db.begin().await?;
+    // A key enrolled before keys recorded their device (migration 0096) is matched as its enrolment named it: by the
+    // device's label (`device <label>`), for the same person.
     sqlx::query(
-        "UPDATE approver_keys SET status = 'removed', removed_at = ? WHERE tenant = ? AND status != 'removed'
-         AND device IN (SELECT value FROM json_each(?))",
+        "UPDATE approver_keys SET status = 'removed', removed_at = ?1 WHERE tenant = ?2 AND status != 'removed'
+         AND (device IN (SELECT value FROM json_each(?3))
+              OR (device IS NULL AND EXISTS (SELECT 1 FROM devices d WHERE d.tenant = ?2
+                  AND d.id IN (SELECT value FROM json_each(?3))
+                  AND approver_keys.node = 'device ' || d.label AND approver_keys.person = d.person)))",
     )
     .bind(now_ms())
     .bind(tenant)
@@ -1245,11 +1250,14 @@ mod tests {
         let (from_a, from_a_token) = add(&app.db, DEFAULT_TENANT, &sam, "phone A", Some(&sid_a), "test").await.unwrap();
         let (_, from_b_token) = add(&app.db, DEFAULT_TENANT, &sam, "phone B", Some(&sid_b), "test").await.unwrap();
         sqlx::query(
-            "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at, device)
-             VALUES ('default', 'ak_1', 'sam', 'phone A', 'device phone A', 's', 'r', 'active', 'ap_1', 0, ?),
-                    ('default', 'ak_2', 'sam', 'laptop', 'laptop', 's2', 'r2', 'active', 'ap_2', 0, NULL)",
+            "INSERT INTO approver_keys (tenant, id, handle, person, name, node, sign_key, read_key, status, request, created_at, device)
+             VALUES ('default', 'ak_1', 'sam', ?2, 'phone A', 'device phone A', 's', 'r', 'active', 'ap_1', 0, ?1),
+                    ('default', 'ak_2', 'sam', ?2, 'laptop', 'laptop', 's2', 'r2', 'active', 'ap_2', 0, NULL),
+                    ('default', 'ak_3', 'sam', ?2, 'old', 'device phone A', 's3', 'r3', 'active', 'ap_3', 0, NULL),
+                    ('default', 'ak_4', 'sam', ?2, 'B', 'device phone B', 's4', 'r4', 'active', 'ap_4', 0, NULL)",
         )
         .bind(&from_a)
+        .bind(&sam)
         .execute(&app.db)
         .await
         .unwrap();
@@ -1262,6 +1270,8 @@ mod tests {
         };
         assert_eq!(status("ak_1").await.unwrap(), "removed", "the device's key goes with it");
         assert_eq!(status("ak_2").await.unwrap(), "active", "a key no device enrolled stays");
+        assert_eq!(status("ak_3").await.unwrap(), "removed", "one enrolled before keys named their device, by its label");
+        assert_eq!(status("ak_4").await.unwrap(), "active", "another device's");
     }
 
     /// A device unused for 90 days is signed out: refused and removed, and no longer listed or counted; each use

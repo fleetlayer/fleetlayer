@@ -65,6 +65,9 @@ pub struct DeviceSignout {
     /// The sign-in sessions that ended: devices added from them go whenever they were added.
     #[serde(default)]
     pub sids: Vec<String>,
+    /// Bumped whenever it's asked for again: a send in flight leaves it in the outbox unless it's still the same.
+    #[serde(default)]
+    pub generation: u64,
     pub queued_at: i64,
     #[serde(default)]
     pub attempts: u32,
@@ -234,6 +237,24 @@ impl App {
         Ok(())
     }
 
+    /// Send `person`'s sign-out by the session `sid` again, even if one naming it is already waiting or in flight: a
+    /// device was just added from it, perhaps after the control plane looked.
+    pub(crate) async fn resend_device_signout(&self, person: &str, sid_: &str) -> anyhow::Result<()> {
+        {
+            let mut out = self.store.logouts.lock().await;
+            if let Some(d) = out.devices.iter_mut().find(|d| d.person == person) {
+                d.generation += 1;
+                if !d.sids.iter().any(|s| s == sid_) {
+                    d.sids.push(sid_.to_string());
+                }
+                d.next_at = now_ms();
+                self.store.save_logouts(&out)?;
+                return Ok(());
+            }
+        }
+        self.queue_device_signout(person, 0, &[sid_.to_string()]).await
+    }
+
     /// Whether the sign-in session with this `sid` is still there.
     pub(crate) async fn session_alive(&self, sid_: &str) -> bool {
         self.store.sessions.lock().await.sessions.keys().any(|k| sid(k) == sid_)
@@ -250,6 +271,7 @@ impl App {
         match out.devices.iter_mut().find(|d| d.person == person) {
             Some(d) if d.before >= before && sids.iter().all(|s| d.sids.contains(s)) => return Ok(()),
             Some(d) => {
+                d.generation += 1;
                 d.before = d.before.max(before);
                 for s in sids {
                     if !d.sids.contains(s) {
@@ -262,6 +284,7 @@ impl App {
                 person: person.to_string(),
                 before,
                 sids: sids.to_vec(),
+                generation: 0,
                 queued_at: now_ms(),
                 attempts: 0,
                 next_at: now_ms(),
@@ -288,8 +311,7 @@ impl App {
                     tracing::info!(person = %d.person, removed, "the control plane signed out their devices");
                     let sent = out.devices_sent.entry(d.person.clone()).or_insert(d.before);
                     *sent = (*sent).max(d.before);
-                    let x = &out.devices[i];
-                    if x.before <= d.before && x.sids.iter().all(|s| d.sids.contains(s)) {
+                    if out.devices[i].generation == d.generation {
                         out.devices.remove(i);
                     }
                 }
