@@ -33,6 +33,11 @@ pub(crate) enum Scope {
     /// resumes one and shares a page (`/v1/shares`) as the person it names, and reads the fleet's sessions. No
     /// approvals, events, people or audit.
     Speak,
+    /// A service that shows people the fleet and nothing else (a view-only dashboard, sc-9994): reads like `Delegate`,
+    /// as the person it names in `Fleetlayer-Person` and only as them (a request naming nobody is refused), and is
+    /// refused by every route that changes something: approvals, saying and resuming, sharing, people, notification
+    /// settings, approver keys, policy. The refusal is here in the control plane, not only in the dashboard's routes.
+    View,
 }
 
 /// The header a delegate token names the signed-in person in (their person ID, the sign-in's `sub`).
@@ -65,14 +70,17 @@ pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
         return Some(Scope::Admin);
     }
     match db::token_scope(&app.db, token).await.ok().flatten() {
-        Some((tenant, scope)) if tenant == DEFAULT_TENANT => Some(match scope.as_str() {
-            "admin" => Scope::Admin,
-            "send" => Scope::Send,
-            "approve" => Scope::Approve,
-            "delegate" => Scope::Delegate,
-            "speak" => Scope::Speak,
-            _ => Scope::Read,
-        }),
+        Some((tenant, scope)) if tenant == DEFAULT_TENANT => match scope.as_str() {
+            "read" => Some(Scope::Read),
+            "admin" => Some(Scope::Admin),
+            "send" => Some(Scope::Send),
+            "approve" => Some(Scope::Approve),
+            "delegate" => Some(Scope::Delegate),
+            "speak" => Some(Scope::Speak),
+            "view" => Some(Scope::View),
+            // A scope this release doesn't know (a newer one's, after a rollback) reads nothing
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -116,6 +124,7 @@ async fn reader(app: &App, headers: &HeaderMap) -> Result<Reader, (StatusCode, S
                 None => Ok(Reader::All),
             }
         }
+        Some(Scope::View) => Ok(Reader::As { who: viewing_person(app, headers).await?, channels: None }),
         _ => Ok(Reader::All),
     }
 }
@@ -136,6 +145,16 @@ async fn refuse_scoped(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode
             ),
         ));
     }
+    // A view token reads only as its person, so not the routes that don't filter to one (tools, subscriptions,
+    // endpoints, links, ownerless nodes, a handoff by ID)
+    if scope_of(app, headers).await == Some(Scope::View) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "a view token reads only what its person may read: the fleet, events, summaries, handoffs, readings, \
+             search, approvals and transcripts"
+                .into(),
+        ));
+    }
     Ok(())
 }
 
@@ -152,10 +171,29 @@ pub async fn delegated_person(app: &App, headers: &HeaderMap) -> Result<Option<S
     }
 }
 
+/// The person a view token reads as (`person:<handle>`): the one it names in Fleetlayer-Person, who must be one of the
+/// tenant's people. A view token never reads with its own rights, so a request naming nobody is refused.
+pub(crate) async fn viewing_person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+    match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
+        Some(id) => person_name(app, id).await,
+        None => Err((StatusCode::FORBIDDEN, "a view token reads as a person: send their ID in Fleetlayer-Person".into())),
+    }
+}
+
+/// The person a request reads as when a delegate or view token names one ([`delegated_person`], [`viewing_person`]):
+/// for the routes that only read (transcripts, handoffs, summaries, endpoints). Never for a change: those take
+/// [`delegated_person`], which a view token doesn't have.
+pub(crate) async fn reading_person(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
+    match scope_of(app, headers).await {
+        Some(Scope::View) => viewing_person(app, headers).await.map(Some),
+        _ => delegated_person(app, headers).await,
+    }
+}
+
 /// The person a read token is scoped to (`person:<handle>`), if it is one: the routes that filter to a person
 /// (summaries, handoffs, catch-up) do so for it. A delegate token keeps its own rules there.
 async fn scoped_person(app: &App, headers: &HeaderMap) -> Result<Option<String>, (StatusCode, String)> {
-    if let Some(who) = delegated_person(app, headers).await? {
+    if let Some(who) = reading_person(app, headers).await? {
         return Ok(Some(who));
     }
     if scope_of(app, headers).await != Some(Scope::Read) {
@@ -257,6 +295,7 @@ async fn guard(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String
 async fn guard_reader(app: &App, headers: &HeaderMap) -> Result<(), (StatusCode, String)> {
     match scope_of(app, headers).await {
         Some(Scope::Read | Scope::Admin | Scope::Delegate) => Ok(()),
+        Some(Scope::View) => viewing_person(app, headers).await.map(|_| ()),
         Some(Scope::Send) => {
             Err((StatusCode::FORBIDDEN, "a send token only sends messages (POST /v1/messages)".into()))
         }
@@ -835,7 +874,7 @@ pub async fn get_subscriptions(State(app): State<Arc<App>>, headers: HeaderMap) 
 pub async fn get_endpoints(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     guard(&app, &headers).await?;
     // For the dashboard acting as a signed-in person, only the channels that person may subscribe to.
-    let unheard = match delegated_person(&app, &headers).await? {
+    let unheard = match reading_person(&app, &headers).await? {
         Some(who) => crate::unheard::listed_for(&app, DEFAULT_TENANT, &who).await,
         None => crate::unheard::list(&app.db, DEFAULT_TENANT)
             .await
@@ -1007,6 +1046,7 @@ pub async fn get_token(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
         Scope::Approve => "approve",
         Scope::Delegate => "delegate",
         Scope::Speak => "speak",
+        Scope::View => "view",
     };
     let slug: Option<String> = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = ?")
         .bind(DEFAULT_TENANT)
@@ -1171,7 +1211,7 @@ async fn reading_viewer(app: &App, headers: &HeaderMap) -> anyhow::Result<Viewer
             None => Viewer::Nobody,
         });
     }
-    if scope_of(app, headers).await != Some(Scope::Delegate) {
+    if !matches!(scope_of(app, headers).await, Some(Scope::Delegate | Scope::View)) {
         return Ok(Viewer::Token);
     }
     let Some(person) = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) else {
@@ -1208,6 +1248,7 @@ pub async fn get_tools(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiRe
 
 pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     let view = approvals_view(&app, &headers, "*").await?;
+    let viewing = scope_of(&app, &headers).await == Some(Scope::View);
     // The approver key that signed this read, if one did (approvals_view checked its signature).
     let reader = crate::approvers::presented(&headers)
         .then(|| headers.get(crate::approvers::KEY_HEADER).and_then(|v| v.to_str().ok()).map(str::to_string))
@@ -1234,7 +1275,8 @@ pub async fn get_approvals(State(app): State<Arc<App>>, headers: HeaderMap) -> A
         {
             continue;
         }
-        a["mayDecide"] = json!(view.decides() || owns);
+        // A view token decides nothing, even a request its person's own tool asks about
+        a["mayDecide"] = json!(!viewing && (view.decides() || owns));
         shown.push(a);
     }
     Ok(Json(json!({"approvals": shown})))
@@ -1480,6 +1522,7 @@ pub async fn get_approval(
         .map_err(internal)?
         .ok_or_else(|| (StatusCode::NOT_FOUND, format!("no request {id}")))?;
     let owns = owns_request(&app, &view, r.owner.as_deref()).await?;
+    let may_decide = scope_of(&app, &headers).await != Some(Scope::View) && (view.decides() || owns);
     if let ApprovalsView::Own { who } = &view
         && !owns
         && !crate::approvals::theirs(&app, DEFAULT_TENANT, who, &r.from).await
@@ -1489,7 +1532,7 @@ pub async fn get_approval(
     // The plain-words line is built from the signed fields alone, so it can't say more than they do.
     let line = fleetlayer_protocol::plain::ask_line(&r.from, &r.verb, &r.to);
     let fleet = approver_fleet(&app).await;
-    Ok(Json(json!({"request": r, "line": line, "mayDecide": view.decides() || owns, "fleet": fleet})))
+    Ok(Json(json!({"request": r, "line": line, "mayDecide": may_decide, "fleet": fleet})))
 }
 
 /// What a request reads of approvals, role windows and approver keys (sc-8671).
@@ -1526,6 +1569,15 @@ async fn approvals_view(app: &App, headers: &HeaderMap, id: &str) -> Result<Appr
             match headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).filter(|p| !p.is_empty()) {
                 Some(person) => person_view(app, person).await,
                 None => Ok(ApprovalsView::All { decide: false }),
+            }
+        }
+        // Read as the person, and never deciding, whoever they are
+        Some(Scope::View) => {
+            let who = viewing_person(app, headers).await?;
+            let id = headers.get(PERSON_HEADER).and_then(|v| v.to_str().ok()).unwrap_or_default();
+            match person_view(app, id).await? {
+                ApprovalsView::All { .. } => Ok(ApprovalsView::All { decide: false }),
+                ApprovalsView::Own { .. } => Ok(ApprovalsView::Own { who }),
             }
         }
         Some(Scope::Admin | Scope::Approve) => Ok(ApprovalsView::All { decide: true }),
@@ -2846,6 +2898,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 #[cfg(test)]
+#[path = "api_view_tests.rs"]
+mod view_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2862,7 +2918,7 @@ mod tests {
         );
     }
 
-    async fn app() -> Arc<App> {
+    pub(super) async fn app() -> Arc<App> {
         Arc::new(App {
             db: db::open_memory().await.unwrap(),
             links: Default::default(),
@@ -3032,13 +3088,13 @@ mod tests {
         assert_eq!(get_audit_verify(State(app), h).await.unwrap_err().0, StatusCode::FORBIDDEN);
     }
 
-    fn bearer(token: &str) -> HeaderMap {
+    pub(super) fn bearer(token: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         h.insert("authorization", format!("Bearer {token}").parse().unwrap());
         h
     }
 
-    async fn pending(app: &App, id: &str, verb: &str, target: &str) {
+    pub(super) async fn pending(app: &App, id: &str, verb: &str, target: &str) {
         sqlx::query(
             "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at)
              VALUES ('default', ?, 'ops@admin', ?, ?, 'pending', 3600000, 0)",
@@ -3051,7 +3107,7 @@ mod tests {
         .unwrap();
     }
 
-    fn body(approve: bool) -> Json<ApprovalBody> {
+    pub(super) fn body(approve: bool) -> Json<ApprovalBody> {
         Json(ApprovalBody { approve, hold: None })
     }
 

@@ -48,6 +48,10 @@ Most releases need only the installer or a node's own update. These need more, o
   plane relays the view's stream (one a tab, two a person, 15 minutes at most) and ends it when the session's
   browser connection closes, the device signs out or access control no longer allows it. Nodes still refuse to show a
   tab until their part ships ([protocol](protocol.md#taking-over-a-browser-tab)).
+- **A `view` token scope** for view-only dashboards. It reads as the person the request names, and only as them, and
+  the control plane refuses it every change, whoever it names. Until now a view-only dashboard's token was a delegate
+  token, which could approve. A token scope this release doesn't know (a newer one's, after a rollback) now reads
+  nothing, where it used to read like `read`. See [Access control](access-control.md).
 - **A smoke test for a control plane you've just deployed**: `scripts/smoke <api-url> [--hooks <url>] [--commit <sha>]`
   waits for `/healthz` to answer healthy, checks `/version` names the commit you deployed and the webhooks port answers,
   and fails with the reason. Each release's control image passes it before it's signed

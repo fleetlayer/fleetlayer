@@ -351,9 +351,10 @@ async fn transcript_reader(app: &App, headers: &HeaderMap) -> Result<String, (St
     if let Some(d) = of(app, headers).await? {
         return Ok(d.who());
     }
-    crate::api::delegated_person(app, headers).await?.ok_or((
+    crate::api::reading_person(app, headers).await?.ok_or((
         StatusCode::UNAUTHORIZED,
-        "a transcript is read as a person: a device's token, or a delegate token naming them in Fleetlayer-Person"
+        "a transcript is read as a person: a device's token, or a delegate or view token naming them in \
+         Fleetlayer-Person"
             .to_string(),
     ))
 }

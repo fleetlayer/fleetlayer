@@ -603,7 +603,8 @@ enum TokenCommand {
     /// tenant's admins), with a passkey step-up to open a window; `delegate`: reads like `read`, and decides approvals
     /// and closes windows as the signed-in person a service names (the dashboard), who must be one of the tenant's
     /// admins, with the same step-up for windows; `speak`: only says something in a session and resumes one as the
-    /// person a service names, and reads the fleet (a page's chat). Recorded in the audit log.
+    /// person a service names, and reads the fleet (a page's chat); `view`: only reads, as the person a service names
+    /// (a view-only dashboard), never with its own rights, and is refused every change. Recorded in the audit log.
     Add {
         name: String,
         #[arg(long, default_value = "read")]
@@ -1987,7 +1988,7 @@ async fn main() -> anyhow::Result<()> {
                 println!("{token}");
                 eprintln!("Token {name} ({what}) added. It isn't shown again.");
                 // A token that reads as a person makes an owner matter: say which nodes have none.
-                if (scope == "delegate" || (scope == "read" && owner.is_some()))
+                if (scope == "delegate" || scope == "view" || (scope == "read" && owner.is_some()))
                     && let Some(note) = people::ownerless_note(&people::ownerless_that_matter(&db, t).await?)
                 {
                     eprintln!("{note}");

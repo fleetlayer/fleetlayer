@@ -65,7 +65,7 @@ pub async fn routes_for(db: &Db, tenant: &str, person: &str, event_kind: &str) -
 }
 
 /// The person the request is from (their ID): their device's token, or a delegate token naming them.
-async fn person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+pub(crate) async fn person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
     if let Some(d) = crate::devices::of(app, headers).await? {
         return Ok(d.person);
     }

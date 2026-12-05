@@ -1,0 +1,152 @@
+//! The view scope (sc-9994): a view-only dashboard's token reads the fleet as the person it names and the control
+//! plane refuses it every change, whoever it names.
+
+use super::tests::{app, bearer, body, pending};
+use super::*;
+
+/// sam (an admin) and lee (a member), by person ID.
+async fn people(app: &App) -> (String, String) {
+    let mut ids = vec![];
+    for (handle, role) in [("sam", "admin"), ("lee", "member")] {
+        let i = crate::people::NewInvite { handle, role, teams: &[], person: None };
+        let code = crate::people::invite(&app.db, DEFAULT_TENANT, i, "admin").await.unwrap();
+        let r = crate::people::invite_redeem(&app.db, &code, crate::people::Redeemer::New { display_name: handle });
+        ids.push(r.await.unwrap().person);
+    }
+    (ids[0].clone(), ids[1].clone())
+}
+
+#[tokio::test]
+async fn a_view_token_reads_only_as_the_person_it_names() {
+    let app = app().await;
+    let (sam, lee) = people(&app).await;
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard-view", "view").await.unwrap();
+    let with = |person: &str| {
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, person.parse().unwrap());
+        h
+    };
+    let fleet = |h: HeaderMap| get_fleet(State(app.clone()), h, Query(Default::default()));
+    // Naming nobody, or someone who isn't one of the tenant's people: refused, never the token's own rights
+    assert_eq!(fleet(bearer(&token)).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    assert_eq!(fleet(with("p_stranger")).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    assert_eq!(get_approvals(State(app.clone()), bearer(&token)).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    let q = || Query(EventsQuery { after: None, ..Default::default() });
+    assert_eq!(get_events(State(app.clone()), bearer(&token), q()).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    // As a person: the fleet, events and approvals, as them
+    assert!(fleet(with(&sam)).await.is_ok());
+    assert!(fleet(with(&lee)).await.is_ok());
+    assert!(get_events(State(app.clone()), with(&lee), q()).await.is_ok());
+    assert!(matches!(reader(&app, &with(&lee)).await.unwrap(), Reader::As { who, .. } if who == "person:lee"));
+    assert_eq!(reading_person(&app, &with(&lee)).await.unwrap().as_deref(), Some("person:lee"));
+    pending(&app, "ap_tool", "use_tool", "tool:browser@laptop").await;
+    assert!(get_approvals(State(app.clone()), with(&sam)).await.is_ok());
+    assert!(!approvals_view(&app, &with(&sam), "*").await.unwrap().decides(), "an admin's view never decides");
+    let Json(t) = get_token(State(app.clone()), with(&sam)).await.unwrap();
+    assert_eq!(t["scope"], json!("view"));
+    // It has no person to act for in a change: delegated_person is a delegate token's alone
+    assert_eq!(delegated_person(&app, &with(&sam)).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_view_token_is_refused_the_routes_that_dont_filter_to_its_person() {
+    let app = app().await;
+    let (sam, lee) = people(&app).await;
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard-view", "view").await.unwrap();
+    for person in [&sam, &lee] {
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, person.parse().unwrap());
+        let s = State(app.clone());
+        let refused = |r: ApiResult, what: &str| assert_eq!(r.expect_err(what).0, StatusCode::FORBIDDEN, "{what}");
+        refused(get_tools(s.clone(), h.clone()).await, "tools");
+        refused(get_subscriptions(s.clone(), h.clone()).await, "subscriptions");
+        refused(get_endpoints(s.clone(), h.clone()).await, "endpoints");
+        refused(get_links(s.clone(), h.clone()).await, "links");
+        refused(get_ownerless(s.clone(), h.clone()).await, "ownerless nodes");
+        refused(get_handoff(s.clone(), h.clone(), axum::extract::Path("h_1".into())).await, "a handoff by ID");
+    }
+}
+
+#[tokio::test]
+async fn a_view_tokens_approvals_never_say_it_may_decide() {
+    let app = app().await;
+    let (sam, lee) = people(&app).await;
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard-view", "view").await.unwrap();
+    // A request lee's own sensitive tool asks about: lee sees it, and through a delegate token may decide it
+    pending(&app, "ap_own", "use_tool", "tool:browser@laptop").await;
+    sqlx::query("UPDATE approvals SET owner = 'person:lee' WHERE id = 'ap_own'").execute(&app.db).await.unwrap();
+    for person in [&sam, &lee] {
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, person.parse().unwrap());
+        let Json(list) = get_approvals(State(app.clone()), h.clone()).await.unwrap();
+        let shown = list["approvals"].as_array().unwrap();
+        assert_eq!(shown.len(), 1, "{person} sees it: {list}");
+        assert_eq!(shown[0]["mayDecide"], false, "{list}");
+        let Json(one) = get_approval(State(app.clone()), h.clone(), axum::extract::Path("ap_own".into())).await.unwrap();
+        assert_eq!(one["mayDecide"], false, "{one}");
+        let Json(windows) = get_windows(State(app.clone()), h.clone()).await.unwrap();
+        assert!(windows.to_string().find("\"mayClose\":true").is_none(), "{windows}");
+        let e = post_approval(State(app.clone()), h, axum::extract::Path("ap_own".into()), body(true)).await;
+        assert_eq!(e.unwrap_err().0, StatusCode::FORBIDDEN);
+    }
+}
+
+#[tokio::test]
+async fn a_view_token_changes_nothing_even_naming_an_admin() {
+    let app = app().await;
+    let (sam, _) = people(&app).await;
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard-view", "view").await.unwrap();
+    let mut h = bearer(&token);
+    h.insert(PERSON_HEADER, sam.parse().unwrap());
+    let refused = |r: ApiResult, what: &str| {
+        let e = r.expect_err(what);
+        assert!(matches!(e.0, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED), "{what}: {e:?}");
+    };
+    // Approvals and windows
+    pending(&app, "ap_tool", "use_tool", "tool:browser@laptop").await;
+    let path = |id: &str| axum::extract::Path(id.to_string());
+    refused(post_approval(State(app.clone()), h.clone(), path("ap_tool"), body(true)).await, "deciding");
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM approvals WHERE id = 'ap_tool'").fetch_one(&app.db).await.unwrap();
+    assert_eq!(status, "pending");
+    refused(delete_window(State(app.clone()), h.clone(), path("admin")).await, "closing a window");
+    refused(delete_approver_key(State(app.clone()), h.clone(), path("ak_1")).await, "removing an approver key");
+    // Saying, resuming and starting sessions
+    let say = PostSay {
+        images: vec![],
+        files: vec![],
+        to: "review@laptop".into(),
+        text: "hi".into(),
+        from: None,
+        page: None,
+        message_id: None,
+        if_status_changed_at: None,
+    };
+    refused(say_posted(app.clone(), h.clone(), say).await, "saying");
+    let resume = Json(PostResume { node: "laptop".into(), session_id: "s-1".into() });
+    refused(post_resume(State(app.clone()), h.clone(), resume).await, "resuming");
+    let stop = Json(PostInterrupt { to: "review@laptop".into(), page: None });
+    refused(post_interrupt(State(app.clone()), h.clone(), stop).await, "stopping a turn");
+    let now = |to: &str| Json(PostInterrupt { to: to.into(), page: None });
+    refused(post_send_now(State(app.clone()), h.clone(), now("review@laptop")).await, "sending queued messages now");
+    refused(post_clear_input(State(app.clone()), h.clone(), now("review@laptop")).await, "clearing the input line");
+    refused(crate::new_session::get(State(app.clone()), h.clone()).await, "starting a session");
+    // People and their settings
+    refused(get_people(State(app.clone()), h.clone()).await, "managing people");
+    refused(crate::notifications::person(&app, &h).await.map(|_| Json(json!({}))), "notification settings");
+    // No passkey session to borrow
+    assert_eq!(acting_sid(&app, &h).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_scope_this_release_doesnt_know_reads_nothing() {
+    let app = app().await;
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "future", "view").await.unwrap();
+    // As a newer release's scope would arrive after a rollback (its CHECK allows it; one connection, so the pragma holds)
+    sqlx::query("PRAGMA ignore_check_constraints = ON").execute(&app.db).await.unwrap();
+    sqlx::query("UPDATE api_tokens SET scope = 'someday' WHERE name = 'future'").execute(&app.db).await.unwrap();
+    assert_eq!(db::token_scope(&app.db, &token).await.unwrap().map(|(_, s)| s).as_deref(), Some("someday"));
+    assert_eq!(scope_of(&app, &bearer(&token)).await, None);
+    let e = get_fleet(State(app.clone()), bearer(&token), Query(Default::default())).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::UNAUTHORIZED);
+}

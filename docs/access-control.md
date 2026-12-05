@@ -697,6 +697,16 @@ false), their own:
 - the windowed roles whose `who` or `asked_by` names them, and those roles' windows;
 - their own approver keys, which they may also remove.
 
+**A view-only dashboard.** A [view-only dashboard](dashboard.md) gets a token with the `view` scope instead
+(`fleetlayer-control token add dashboard-view --scope view`). It reads what the person named in `Fleetlayer-Person`
+may read (the fleet, events, handoffs, summaries, readings, search, transcripts and their approvals, every one with
+`mayDecide` and `mayClose` false), and never anything with its own rights: a request naming nobody, or someone who
+isn't one of the tenant's people, is refused, and so are the routes that don't filter to a person (tools,
+subscriptions, endpoints, links, a handoff by ID), as for a read token scoped to one. The control plane refuses it every change, whoever it names, an admin
+included: deciding or closing anything, saying, stopping or resuming in a session, starting one, sharing, people,
+links, guests, notification settings, approver keys and policy. So a dashboard's view-only mode doesn't rest on the
+dashboard alone: a compromised view-only dashboard still can't change anything.
+
 **A read token for one person.** A service that shows one person their fleet and events (a deck, a bridge) gets a read
 token scoped to them, not one that reads everything: `fleetlayer-control token add deck --scope read --owner sam
 [--channel 'rooms.*,session.status']`. It reads `GET /v1/fleet` and `/v1/events` as Sam may (the sessions he may read;
