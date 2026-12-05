@@ -74,6 +74,7 @@ kotlin {
             implementation(libs.biometric)
             implementation(libs.browser)
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.bouncycastle)
             // Crash reports: sentry-android without session replay (never wanted) or the NDK's native handler, whose
             // reports would skip the filter that takes out anything naming the person (CrashReports.android.kt).
             implementation("io.sentry:sentry-kotlin-multiplatform:${libs.versions.sentry.kmp.get()}") {
@@ -83,6 +84,7 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.bouncycastle)
         }
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)

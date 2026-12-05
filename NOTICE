@@ -180,6 +180,9 @@ Android sentry-java's sentry and sentry-android-core (https://github.com/getsent
 (c) 2019 Sentry, and (c) 2015 Salomon BRYS for its ANRWatchDog) with epitaph (https://github.com/abovevacant/epitaph, MIT
 License, Copyright (c) 2026 Above Vacant), all as libraries, unmodified.
 
+On Android it opens push notifications with the Bouncy Castle Crypto APIs (https://www.bouncycastle.org, bcprov-jdk18on,
+MIT License, Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc.), as a library, unmodified.
+
 The iPhone build links Compose Multiplatform's graphics library Skiko (https://github.com/JetBrains/skiko, Apache
 License 2.0) statically, and with it these libraries, unmodified: Skia (https://skia.org, BSD 3-Clause, Copyright (c)
 2011 Google Inc.), ICU (https://icu.unicode.org, Unicode License v3), HarfBuzz (https://harfbuzz.github.io, the "Old
