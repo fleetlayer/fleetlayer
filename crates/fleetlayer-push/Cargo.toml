@@ -1,0 +1,40 @@
+[package]
+name = "fleetlayer-push"
+description = "fleetlayer-push: the push relay that holds the Apple and Google push keys for the phone apps, and delivers notifications sealed to each phone's own key"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "fleetlayer-push"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+jiff.workspace = true
+async-trait = "0.1.92"
+axum = "0.8.9"
+base64 = "0.23.1"
+sha2 = "0.11"
+hex = "0.4"
+rand = "0.9"
+yaml_serde = "0.10.7"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+# APNs speaks only HTTP/2.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form", "http2"] }
+# APNs provider tokens (ES256) and Google's service-account assertion (RS256).
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true
