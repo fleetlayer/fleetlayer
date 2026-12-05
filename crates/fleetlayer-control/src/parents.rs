@@ -138,6 +138,7 @@ pub async fn record(
     child_tab: &str,
     child_session_id: Option<&str>,
     parent: &str,
+    parent_session_id: Option<&str>,
     via: &str,
     notify: Option<Notify>,
     prompted: bool,
@@ -166,7 +167,14 @@ pub async fn record(
     });
     // The parent by its session ID when it's a session (sc-9581): a fresh session that takes its tab isn't its
     // children's parent, and a renamed parent still is.
-    let parent_key = db::session_subject(&app.db, tenant, parent).await.unwrap_or_else(|| parent.to_string());
+    // Its own node vouches for its session ID, so that's taken first: looking its tab up finds nothing once tabs are
+    // sealed, and finds whoever has that tab now if it's just been taken.
+    let id = parent_session_id
+        .filter(|i| i.len() <= 100 && *i != "-" && !i.contains(['@', ':']) && !i.is_empty() && shown_name(i));
+    let parent_key = match (id, parent.rsplit_once('@')) {
+        (Some(id), Some((_, node))) if kind == "session" => format!("{id}@{node}"),
+        _ => db::session_subject(&app.db, tenant, parent).await.unwrap_or_else(|| parent.to_string()),
+    };
     let mut tx = app.db.begin().await?;
     sqlx::query("DELETE FROM session_parents WHERE started_at < ?").bind(cutoff()).execute(&mut *tx).await?;
     // A node's sessions are remembered up to a limit: its oldest starts make room.
@@ -227,7 +235,9 @@ pub async fn from_node(app: &App, tenant: &str, node: &str, p: l::SessionParent)
     anyhow::ensure!(matches!(p.via.as_str(), "start" | "resume"), "via is start or resume");
     anyhow::ensure!(p.session_id.as_deref().is_none_or(|s| ok(s) && s.len() <= 100), "a session ID that can't be one");
     let parent = format!("{}@{node}", p.caller);
-    record(app, tenant, node, &p.tab, p.session_id.as_deref(), &parent, &p.via, p.notify, p.prompted).await
+    // One that can't be a session's ID (an unnamed pane's `@…`) is left out: the parent goes by its name, as before.
+    let parent_id = p.caller_session_id.as_deref();
+    record(app, tenant, node, &p.tab, p.session_id.as_deref(), &parent, parent_id, &p.via, p.notify, p.prompted).await
 }
 
 /// The newest start of a session on `node`, by its ID or (before its ID was known) its tab. A start found by its tab

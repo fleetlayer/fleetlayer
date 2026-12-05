@@ -1855,7 +1855,7 @@ mod tests {
             async move { crate::db::replace_sessions(&db, "default", "laptop", &list).await.unwrap() }
         };
         let started = |tab: &'static str, id: Option<&'static str>, by: &'static str, via: &'static str| {
-            crate::parents::record(&app, "default", "laptop", tab, id, by, via, None, false)
+            crate::parents::record(&app, "default", "laptop", tab, id, by, None, via, None, false)
         };
         let close = |who: &'static str, target: &'static str| check(&app, "default", who, "close", target);
         let read = |who: &'static str, target: &'static str| may_read(&app, "default", who, target);
@@ -1911,7 +1911,7 @@ mod tests {
         crate::db::enrol(&app.db, &acme, "laptop").await.unwrap();
         set(vec![listed("s4", "job")]).await;
         people::agent_admit(&app.db, "default", "job@laptop", "admin").await.unwrap();
-        crate::parents::record(&app, &acme, "laptop", "job", Some("s4"), "other@laptop", "start", None, false)
+        crate::parents::record(&app, &acme, "laptop", "job", Some("s4"), "other@laptop", None, "start", None, false)
             .await
             .unwrap();
         assert!(close("other@laptop", "job@laptop").await.is_err(), "another tenant's record");
@@ -1933,7 +1933,7 @@ mod tests {
             async move { crate::db::replace_sessions(&db, "default", "laptop", &list).await.unwrap() }
         };
         set(vec![listed("b1", "boss"), listed("k1", "kid")]).await;
-        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "boss@laptop", "start", None, false)
+        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "boss@laptop", None, "start", None, false)
             .await
             .unwrap();
         assert!(check(&app, "default", "boss@laptop", "close", "kid@laptop").await.is_ok());
@@ -1951,7 +1951,7 @@ mod tests {
 
         // A child started with a first prompt may answer its starter, though its node didn't list it yet.
         set(vec![listed("b3", "lead")]).await;
-        crate::parents::record(&app, "default", "laptop", "helper", Some("h1"), "lead@laptop", "start", None, true)
+        crate::parents::record(&app, "default", "laptop", "helper", Some("h1"), "lead@laptop", None, "start", None, true)
             .await
             .unwrap();
         set(vec![listed("b3", "lead"), listed("h1", "helper")]).await;
@@ -1973,12 +1973,12 @@ mod tests {
         // The victim's session, started by recipes, live in tab "work".
         let victim = serde_json::json!({"sessionId": "v1", "meta": {"tab": "work", "running": true}});
         crate::db::replace_sessions(&app.db, "default", "laptop", std::slice::from_ref(&victim)).await.unwrap();
-        crate::parents::record(&app, "default", "laptop", "work", Some("v1"), "recipes@laptop", "start", None, false)
+        crate::parents::record(&app, "default", "laptop", "work", Some("v1"), "recipes@laptop", None, "start", None, false)
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(5)).await;
         // The attacker starts a session in a tab of the same name; the node answers without its ID.
-        crate::parents::record(&app, "default", "laptop", "work", None, "attacker@laptop", "start", None, false)
+        crate::parents::record(&app, "default", "laptop", "work", None, "attacker@laptop", None, "start", None, false)
             .await
             .unwrap();
         // The victim's node pushes its sessions again (a status change), then looks for its start: its own, never the
@@ -1994,6 +1994,27 @@ mod tests {
         assert!(!may_read(&app, "default", "attacker@laptop", "v1@laptop").await);
         // Its own start is still there.
         assert!(check(&app, "default", "recipes@laptop", "close", "v1@laptop").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_parent_is_kept_by_the_session_id_its_node_vouched_for_and_a_tabless_session_runs() {
+        let app = app().await;
+        // The starter has no tab the plane can read (names sealed): its tab can't be looked up, its ID is used.
+        let starter = serde_json::json!({"sessionId": "p1", "meta": {"running": true}});
+        let kid = serde_json::json!({"sessionId": "k1", "meta": {"tab": "kid", "running": true}});
+        crate::db::replace_sessions(&app.db, "default", "laptop", &[starter, kid]).await.unwrap();
+        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "lead@laptop", Some("p1"), "start", None, false)
+            .await
+            .unwrap();
+        assert_eq!(crate::parents::started_by_id(&app, "default", "laptop", "k1").await.as_deref(), Some("p1@laptop"));
+        // A session that later takes the tab "lead" isn't its parent.
+        let taker = serde_json::json!({"sessionId": "t1", "meta": {"tab": "lead", "running": true}});
+        crate::db::upsert_session(&app.db, "default", "laptop", &taker).await.unwrap();
+        assert_ne!(crate::parents::started_by_id(&app, "default", "laptop", "k1").await.as_deref(), Some("t1@laptop"));
+        // Running without a tab: reached by its ID, not taken for ended.
+        assert_eq!(crate::db::running_name(&app.db, "default", "p1@laptop").await.as_deref(), Some("p1@laptop"));
+        assert_eq!(crate::db::running_name(&app.db, "default", "k1@laptop").await.as_deref(), Some("kid@laptop"));
+        assert_eq!(crate::db::running_name(&app.db, "default", "gone@laptop").await, None);
     }
 
     /// Node names are unique only within a tenant: another tenant's node of the same name never lends a session

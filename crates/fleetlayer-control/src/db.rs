@@ -629,11 +629,12 @@ pub async fn session_name(db: &Db, tenant: &str, subject: &str) -> String {
     running_name(db, tenant, subject).await.unwrap_or_else(|| subject.to_string())
 }
 
-/// `<tab>@<node>` for the session `<id>@<node>` while its node lists it running under a tab; None otherwise.
+/// Where to reach the session `<id>@<node>` while its node lists it running: `<tab>@<node>` under a tab, the subject
+/// itself without one (a session whose names are sealed, sc-9581); None when it isn't running.
 pub async fn running_name(db: &Db, tenant: &str, subject: &str) -> Option<String> {
     let (id, node) = subject.rsplit_once('@')?;
     // Running: not ended, and not marked `running: false`.
-    let tab: Option<String> = sqlx::query_scalar(
+    let tab: Option<Option<String>> = sqlx::query_scalar(
         "SELECT json_extract(data, '$.meta.tab') FROM sessions WHERE tenant = ? AND node = ? AND session_id = ?
            AND json_extract(data, '$.ended') IS NULL AND COALESCE(json_extract(data, '$.meta.running'), 1) != 0",
     )
@@ -642,9 +643,13 @@ pub async fn running_name(db: &Db, tenant: &str, subject: &str) -> Option<String
     .bind(id)
     .fetch_optional(db)
     .await
-    .ok()??;
-    let tab = tab.filter(|t| !t.is_empty())?;
-    Some(format!("{tab}@{node}"))
+    .ok()?;
+    match tab? {
+        Some(t) if !t.is_empty() => Some(format!("{t}@{node}")),
+        // An unnamed pane's `@…` isn't an address anything reaches it by.
+        _ if id.starts_with('@') => None,
+        _ => Some(subject.to_string()),
+    }
 }
 
 pub async fn sessions_named(db: &Db, tenant: &str, node: &str, tab: &str) -> anyhow::Result<Vec<String>> {

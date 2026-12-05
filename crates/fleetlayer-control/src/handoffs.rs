@@ -236,6 +236,7 @@ async fn start_checked(
                         crate::route::started_name(&started),
                         started.session_id.as_deref(),
                         &p.parent,
+                        None,
                         "switch",
                         Some(p.notify),
                         false,

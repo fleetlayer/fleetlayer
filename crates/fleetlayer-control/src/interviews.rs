@@ -413,8 +413,10 @@ pub async fn reconcile(app: &App) {
         match crate::route::serve_interview(app, &tenant, &node, spec).await {
             Ok(s) => {
                 let _ = sqlx::query(
+                    // The session the start answered with is the interviewer, over one seen in the guest's tab
+                    // meanwhile (any session there could take that tab name first).
                     "UPDATE peers SET interview_state = 'running',
-                            interview_session = COALESCE(interview_session, ?)
+                            interview_session = COALESCE(?, interview_session)
                      WHERE tenant = ? AND name = ? AND interview_state = 'starting'",
                 )
                 .bind(s.session_id)

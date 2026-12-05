@@ -1338,6 +1338,9 @@ pub struct SessionParent {
     pub session_id: Option<String>,
     /// The calling session's tab, or `-` for a shell.
     pub caller: String,
+    /// The calling session's ID: the parent is recorded by it (sc-9581), so a session that later takes its tab isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     /// `start` or `resume`.
     pub via: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

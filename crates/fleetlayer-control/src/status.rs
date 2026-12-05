@@ -798,7 +798,7 @@ mod tests {
     async fn a_pending_gone_survives_a_control_plane_restart() {
         let app = app().await;
         app.links.gone_confirm_ms.store(60_000, std::sync::atomic::Ordering::Relaxed);
-        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "c", None, "p@n", "start", None, false).await.unwrap();
+        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "c", None, "p@n", None, "start", None, false).await.unwrap();
         let mut c = s("c1", "idle");
         c["meta"]["tab"] = json!("c");
         push(&app, vec![c]).await;
@@ -873,7 +873,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_renamed_merged_or_relisted_isnt_gone_and_its_parent_hears_nothing() {
         let app = app().await;
-        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "t", None, "p@n", "start", None, false).await.unwrap();
+        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "t", None, "p@n", None, "start", None, false).await.unwrap();
         // The session manager lists the new pane unnamed, beside an older session.
         push(&app, vec![s("a", "idle"), pane("@w5:p70")]).await;
         // The pane merges into the harness's record, under the harness's ID.

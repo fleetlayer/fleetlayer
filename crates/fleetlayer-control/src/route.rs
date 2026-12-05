@@ -526,6 +526,7 @@ async fn start_checked(
         return Err(RpcError::refused("that start's approval was used just now: ask again"));
     }
     let (notify, prompted, child_node) = (t.spec.notify, t.spec.prompt.is_some(), t.node.clone());
+    let caller_session_id = t.caller_session_id.clone();
     let started = serve_start(app, tenant, &caller, t).await;
     if let Err(e) = &started
         && definitely_not_started(e)
@@ -542,6 +543,7 @@ async fn start_checked(
             started_name(s),
             s.session_id.as_deref(),
             &caller,
+            caller_session_id.as_deref(),
             via,
             notify,
             prompted,
@@ -4969,6 +4971,7 @@ mod tests {
                 tab: tab.into(),
                 session_id: None,
                 caller: caller.into(),
+                caller_session_id: None,
                 via: "start".into(),
                 notify: None,
                 prompted: false,
@@ -5034,6 +5037,7 @@ mod tests {
                 tab: "a\u{200b}b".into(),
                 session_id: None,
                 caller: "planning".into(),
+                caller_session_id: None,
                 via: "start".into(),
                 notify: None,
                 prompted: false,

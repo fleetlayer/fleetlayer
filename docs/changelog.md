@@ -153,6 +153,11 @@ Most releases need only the installer or a node's own update. These need more, o
   (`person:`, `team:`, `role:`, `group:`, `service:`, `owned-by:`) or with `plugin:` now acts under its session ID.
   The control plane lists such a tab as `tab-<name>`, refuses a message sent under it, and, for nodes not yet
   updated, refuses anything done as `plugin:<name>` while a session on that node has a tab of that name.
+- **A session's parent is kept by the session ID its node vouches for** (sc-9581), not found from its tab, so a
+  session that takes the parent's tab right after never inherits its `children` rights, and nodes send the caller's
+  ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can
+  read counts as running (subscriptions held by it stay its own through a handoff, and events reach it by ID), and a
+  guest's interviewer is the session its start answered with, never one that took the guest's tab name first.
 - **A policy that names agents' sessions one by one can't be sealed** (sc-9581). With `sealed_names: true` the control
   plane won't start, and `acl apply` and policy files are refused, while the access policy names some sessions of a
   node and not others (`review@home`, `worker-*@build`, `children`, on either side of a rule or in a group): the

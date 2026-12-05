@@ -68,6 +68,7 @@ pub async fn open(
                 tab: started.tab.clone(),
                 session_id: started.session_id.clone(),
                 caller: Session::caller(caller).to_string(),
+                caller_session_id: caller.filter(|_| Session::caller(caller) != "-").map(|c| c.session_id.clone()),
                 via: via.into(),
                 notify,
                 prompted,
