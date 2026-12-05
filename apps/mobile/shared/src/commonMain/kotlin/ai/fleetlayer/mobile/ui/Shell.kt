@@ -195,6 +195,23 @@ private fun Tabs(model: AppModel, start: Start) {
     val settings = rememberNavigator<Route>()
     val approvals = rememberNavigator<Route>()
     for (navigator in listOf(sessions, settings, approvals)) navigator.still = model.settings.still
+    // A tapped notification: its session's conversation, or its approval, over a cleared stack.
+    val opening = model.opening
+    LaunchedEffect(opening) {
+        opening ?: return@LaunchedEffect
+        val session = opening.session
+        val approval = opening.approval
+        if (session != null) {
+            chosen = Tab.SESSIONS.number
+            sessions.clear()
+            sessions.push(Route.Conversation(session))
+        } else if (approval != null) {
+            chosen = Tab.APPROVALS.number
+            approvals.clear()
+            approvals.push(Route.Approval(approval))
+        }
+        model.opening = null
+    }
     LaunchedEffect(Unit) {
         // The session that was open (`-place.sessions <id>`, as the iPhone app keeps it): open again, without sliding in.
         if (start.session != null && sessions.entries.isEmpty()) sessions.entries += Route.Conversation(start.session)

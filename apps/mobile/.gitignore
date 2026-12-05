@@ -15,3 +15,5 @@
 /iosApp/iosApp/*.entitlements
 /iosApp/iosShare/Info.plist
 /iosApp/iosShare/*.entitlements
+/iosApp/NotificationService/Info.plist
+/iosApp/NotificationService/*.entitlements

@@ -8,6 +8,7 @@ import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.FleetView
 import ai.fleetlayer.mobile.core.IconChoice
+import ai.fleetlayer.mobile.core.PushOpen
 import ai.fleetlayer.mobile.core.PushPlatform
 import ai.fleetlayer.mobile.core.PushRequests
 import ai.fleetlayer.mobile.core.forgetPush
@@ -193,6 +194,17 @@ class AppModel(
 
     init {
         (accounts.firstOrNull { it.id == shownFirst } ?: accounts.firstOrNull())?.let { enter(it) }
+        push?.listen(tokenChanged = ::pushTokenChanged, tapped = ::opened)
+    }
+
+    /** What a tapped notification asked to open, until the screens have opened it. */
+    var opening: PushOpen? by mutableStateOf(null)
+
+    /** A notification was tapped: its fleet is shown, and its session or approval opened. */
+    fun opened(fleet: String, open: String?) {
+        val account = accounts.firstOrNull { it.tokenName == fleet } ?: return
+        if (account != current) show(account)
+        opening = PushOpen.read(open)
     }
 
     /** Shows another of the fleets the phone is signed in to. */

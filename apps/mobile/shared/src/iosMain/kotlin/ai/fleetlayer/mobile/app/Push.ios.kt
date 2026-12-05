@@ -54,7 +54,7 @@ object IosPushBridge {
     var recipient: ((NSData) -> String?)? = null
 
     /** `UIApplication.shared.registerForRemoteNotifications()`, which Kotlin can't call (extensions can't). Set by the host. */
-    var register: (() -> Unit)? = null
+    var askApple: (() -> Unit)? = null
 
     internal var waiting: CompletableDeferred<String?>? = null
     internal var lastToken: String? = null
@@ -109,7 +109,7 @@ class IosPush(private val group: String?) : PushPlatform {
                 patchVersion = 0
             },
         )
-        return if (!ios26 || IosPushBridge.recipient == null || IosPushBridge.register == null) null else if (sandbox()) "apns-sandbox" else "apns"
+        return if (!ios26 || IosPushBridge.recipient == null || IosPushBridge.askApple == null) null else if (sandbox()) "apns-sandbox" else "apns"
     }
 
     override suspend fun token(): String? = withContext(Dispatchers.Main) {
@@ -121,8 +121,8 @@ class IosPush(private val group: String?) : PushPlatform {
         if (!allowed.await()) return@withContext null
         val arrived = CompletableDeferred<String?>()
         IosPushBridge.waiting = arrived
-        val register = IosPushBridge.register ?: return@withContext null
-        register()
+        val askApple = IosPushBridge.askApple ?: return@withContext null
+        askApple()
         withTimeoutOrNull(30_000) { arrived.await() }.also { IosPushBridge.waiting = null }
     }
 
@@ -130,6 +130,12 @@ class IosPush(private val group: String?) : PushPlatform {
         val seed = ByteArray(32)
         seed.usePinned { SecRandomCopyBytes(kSecRandomDefault, 32u, it.addressOf(0)) }
         return seed
+    }
+
+    override fun listen(tokenChanged: () -> Unit, tapped: (fleet: String, open: String?) -> Unit) {
+        IosPushBridge.changed = tokenChanged
+        IosPushBridge.onTap = tapped
+        IosPushBridge.takeTapped()?.let { (fleet, open) -> tapped(fleet, open) }
     }
 
     override fun recipient(seed: ByteArray): String? = IosPushBridge.recipient?.invoke(seed.toNSData())

@@ -95,6 +95,32 @@ interface PushPlatform {
 
     /** Keeps one fleet's registration where the code that opens notifications can read it; null removes it. */
     fun save(fleet: String, registration: PushRegistration?)
+
+    /**
+     * Tells the app when the system's token changes and when a notification is tapped: the fleet it's from (its name
+     * as [load] knows it) and what it opens (`open` from the control plane, as JSON).
+     */
+    fun listen(tokenChanged: () -> Unit, tapped: (fleet: String, open: String?) -> Unit) {}
+}
+
+/** What a tapped notification opens: a session's conversation (by its ID in the fleet) or an approval. */
+data class PushOpen(val session: String? = null, val approval: String? = null) {
+    companion object {
+        /** `{"node": …, "sessionId": …}` or `{"approval": …}`; null for anything else. */
+        fun read(open: String?): PushOpen? = lenient {
+            readJson(open ?: return@lenient null) { json ->
+                val o = json.asObject()
+                val approval = o.optional("approval") { it.asString() }
+                val node = o.optional("node") { it.asString() }
+                val id = o.optional("sessionId") { it.asString() }
+                when {
+                    approval != null -> PushOpen(approval = approval)
+                    node != null && id != null -> PushOpen(session = "$id@$node")
+                    else -> null
+                }
+            }
+        }
+    }
 }
 
 /** Requests to a push relay (`crates/fleetlayer-push`). The key, where one is needed, is the transport's. */

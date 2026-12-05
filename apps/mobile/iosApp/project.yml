@@ -24,15 +24,20 @@ targets:
   Fleetlayer:
     type: application
     platform: iOS
-    sources: [iosApp]
+    # The opener of push notifications (AgePq.swift) is the notification service's, shared: the app makes the key's
+    # recipient with it.
+    sources: [iosApp, NotificationService/AgePq.swift]
     dependencies:
       - package: Sentry
         product: Sentry
       - target: Share
+      - target: Notifications
     entitlements:
       path: iosApp/Fleetlayer.entitlements
       properties:
         com.apple.security.application-groups: [$(APP_GROUP)]
+        # Push notifications (sc-9545). Development here; the App Store's export signs it as production.
+        aps-environment: development
     # Written by xcodegen, merged with the generated keys below. Compose needs full frame rates on ProMotion screens.
     info:
       path: iosApp/Info.plist
@@ -139,3 +144,32 @@ targets:
         "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
         FRAMEWORK_SEARCH_PATHS: $(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)
         OTHER_LDFLAGS: [-framework, Shared]
+  # Opens each push notification before it's shown (sc-9545): the relay and Apple carry it sealed to one of the
+  # phone's keys, kept by the app in the App Group's Keychain. Swift only (CryptoKit), no shared Kotlin.
+  Notifications:
+    type: app-extension
+    platform: iOS
+    sources: [NotificationService]
+    entitlements:
+      path: NotificationService/Notifications.entitlements
+      properties:
+        com.apple.security.application-groups: [$(APP_GROUP)]
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: $(INFOPLIST_KEY_CFBundleDisplayName)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        FleetlayerAppGroup: $(APP_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).notifications
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
