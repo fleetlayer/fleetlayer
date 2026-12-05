@@ -190,6 +190,15 @@ impl NodeKey {
         msg.starts_with(b"fleetlayer envelope v1\n").then(|| self.0.sign(msg).to_bytes())
     }
 
+    /// The node's proof of a browser view's handshake (sc-9817): `fleetlayer_plane::view::proof_message` as the node,
+    /// built here from the transcript, so this key signs nothing else through it (no other signature of its own, and
+    /// never the phone's side of a view).
+    pub fn sign_view_proof(&self, transcript: &[u8; 32]) -> [u8; 64] {
+        let mut msg = b"fleetlayer-browser-view-proof/1\0node\0".to_vec();
+        msg.extend_from_slice(transcript);
+        self.0.sign(&msg).to_bytes()
+    }
+
     /// The raw public key.
     pub fn public_bytes(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()

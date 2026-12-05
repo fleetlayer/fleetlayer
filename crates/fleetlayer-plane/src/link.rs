@@ -213,13 +213,24 @@ pub type SecretKey = zeroize::Zeroizing<[u8; 32]>;
 /// The two directions' keys, from the X25519 secret and the ML-KEM secret together, salted with the transcript, wiped
 /// when dropped. The caller drops its ephemeral and decapsulation keys right after.
 pub fn session_keys(x25519: &[u8; 32], mlkem: &[u8; 32], transcript: &[u8; 32]) -> (SecretKey, SecretKey) {
+    session_keys_for((INFO_D2A, INFO_A2D), x25519, mlkem, transcript)
+}
+
+/// [`session_keys`] under another protocol's labels (dialler to acceptor, acceptor to dialler), so two protocols that
+/// share the exchange never share keys (a browser view, [`crate::view`]).
+pub fn session_keys_for(
+    (d2a_info, a2d_info): (&[u8], &[u8]),
+    x25519: &[u8; 32],
+    mlkem: &[u8; 32],
+    transcript: &[u8; 32],
+) -> (SecretKey, SecretKey) {
     let mut ikm = zeroize::Zeroizing::new([0u8; 64]);
     ikm[..32].copy_from_slice(x25519);
     ikm[32..].copy_from_slice(mlkem);
     let hk = hkdf::Hkdf::<Sha256>::new(Some(transcript), ikm.as_ref());
     let (mut d2a, mut a2d) = (SecretKey::new([0u8; 32]), SecretKey::new([0u8; 32]));
-    hk.expand(INFO_D2A, d2a.as_mut()).expect("32 bytes is a valid HKDF length");
-    hk.expand(INFO_A2D, a2d.as_mut()).expect("32 bytes is a valid HKDF length");
+    hk.expand(d2a_info, d2a.as_mut()).expect("32 bytes is a valid HKDF length");
+    hk.expand(a2d_info, a2d.as_mut()).expect("32 bytes is a valid HKDF length");
     (d2a, a2d)
 }
 

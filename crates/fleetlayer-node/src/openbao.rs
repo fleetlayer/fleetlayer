@@ -491,6 +491,20 @@ fn errors(v: &Value) -> String {
 mod tests {
     use super::*;
 
+    /// A browser view's node proof (sc-9817) made with the workload key checks out with the plane crate's check (the
+    /// two crates build the same bytes), and is never the phone's proof.
+    #[test]
+    fn the_workload_key_proves_its_side_of_a_browser_view() {
+        use fleetlayer_plane::view::check_node_proof;
+        let key = wl::NodeKey::from_seed([5; 32]);
+        let t = [1u8; 32];
+        let proof = key.sign_view_proof(&t);
+        check_node_proof(&key.public_bytes(), &proof, &t).unwrap();
+        assert!(check_node_proof(&key.public_bytes(), &proof, &[2u8; 32]).is_err());
+        let as_device = fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::EdDSA, &key.public_bytes()).unwrap();
+        assert!(fleetlayer_plane::view::check_phone_proof(&as_device, &proof, &t).is_err(), "never the phone's side");
+    }
+
     #[test]
     fn only_https_or_this_machine_with_no_user_info() {
         for ok in ["https://openbao.example.com", "http://127.0.0.1:8200", "http://localhost:8200", "http://[::1]:1"] {

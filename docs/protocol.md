@@ -1192,8 +1192,19 @@ so a node that can't show tabs yet refuses).
 - **The stream.** The answer's `streamId` is a stream like a shared tool's: the device connects to
   `/v1/stream/<streamId>?side=use` with its own token (the only stream a device joins, and only the view made for that
   device), and the node serving the browser gets `link/browser_view_serve` and connects as `serve`. The control plane
-  copies frames unread. Sealing them between the device and the node, so the control plane can't read a frame or
-  what the person types, comes with the node's half.
+  copies frames unread.
+- **The seal** (being built: the handshake is defined, nodes use it once their half ships). The device and the node
+  seal everything between them, so the control plane never reads a frame or what the person types
+  (`fleetlayer_plane::view`), in the pattern of the plane link: the device's hello carries a nonce, an ephemeral
+  X25519 key, an ephemeral ML-KEM-768 key and its approver key; the node answers with its own nonce, ephemeral key and
+  ML-KEM ciphertext, and proves first, signing the transcript with its workload key, which the device checks against
+  the node's binding at the sign-in service and pins, never taking the control plane's copy; the device proves second
+  with its approver key, which the node accepts only when the sign-in service has it pinned for that person (so the
+  control plane can't stand in for the phone with a key of its own; for this to hold, the control plane and the
+  sign-in service must not be run by the same party). The transcript binds the view as the control plane described it to both ends (tenant, node,
+  stream, session, person, until), the node's workload key and the device's approver key, and the whole exchange, so a relabelled view or a swapped key breaks the
+  proofs. Keys come from both secrets together, one per direction, under the view's own labels; frames are
+  ChaCha20-Poly1305 with a counter nonce, and one that doesn't open ends the view.
 - **Ending.** The view ends when either side closes, when the session's browser connection closes, when the device is
   signed out (removed, expired, signed out everywhere: within 30 seconds), when its time is up, or when access control
   no longer allows it (close code 4003 with the reason).
