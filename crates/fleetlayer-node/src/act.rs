@@ -32,6 +32,7 @@ pub async fn act(
     action: SessionAction,
     why: Option<String>,
     caller: String,
+    caller_session_id: Option<String>,
 ) -> Result<SessionActed, RpcError> {
     if matches!(action, SessionAction::Say { .. } | SessionAction::Withdraw { .. } | SessionAction::ClearInput) {
         return Err(RpcError::refused(
@@ -58,7 +59,15 @@ pub async fn act(
                 }
             };
             let (session, address) = crate::sealed_names::name_on(node, t, name).await?;
-            let req = SessionActRequest { node: t.into(), session, action, caller, justification: why, address };
+            let req = SessionActRequest {
+                node: t.into(),
+                session,
+                action,
+                caller,
+                caller_session_id,
+                justification: why,
+                address,
+            };
             peer.request_within(method, &req, Duration::from_secs(40)).await
         }
         _ => here(node, name, action, &caller).await,

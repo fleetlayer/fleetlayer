@@ -894,7 +894,9 @@ impl Handler for FromNode {
             }
             l::method::SEND => {
                 let s: SendRequest = params(p)?;
-                let delivered = crate::route::send(app, tenant, &self.node, s).await?;
+                let (name, id) = (s.from.name.clone().unwrap_or_default(), s.from.session_id.clone());
+                let send = crate::route::send(app, tenant, &self.node, s);
+                let delivered = crate::authz::as_caller(&name, &self.node, id.as_deref(), send).await?;
                 answer(&delivered)
             }
             l::method::PUBLISH => {
@@ -1195,9 +1197,16 @@ impl Handler for FromNode {
                 if !carries(method, &r.action) {
                     return Err(RpcError::invalid_params(format!("{method} can't carry action {}", r.action.verb())));
                 }
-                answer(&crate::route::act_session(app, tenant, &self.node, r).await?)
+                let (caller, id) = (r.caller.clone(), r.caller_session_id.clone());
+                let act = crate::route::act_session(app, tenant, &self.node, r);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), act).await?)
             }
-            l::method::SESSION_TIER => answer(&crate::pausing::set_tier(app, tenant, &self.node, params(p)?).await?),
+            l::method::SESSION_TIER => {
+                let t: l::SessionTier = params(p)?;
+                let (caller, id) = (t.caller.clone(), t.caller_session_id.clone());
+                let set = crate::pausing::set_tier(app, tenant, &self.node, t);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
+            }
             l::method::TRANSCRIPT_SEARCH => {
                 answer(&crate::route::search_transcripts(app, tenant, &self.node, params(p)?).await?)
             }
@@ -1207,62 +1216,77 @@ impl Handler for FromNode {
                 answer(&crate::route::search_fleet(app, tenant, s.query, &who).await?)
             }
             l::method::TRANSCRIPT_READ => {
-                answer(&crate::route::read_transcript(app, tenant, &self.node, params(p)?).await?)
+                let r: l::TranscriptRead = params(p)?;
+                let (caller, id) = (r.caller.clone(), r.caller_session_id.clone());
+                let read = crate::route::read_transcript(app, tenant, &self.node, r);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), read).await?)
             }
             l::method::SESSION_START => {
-                answer(&crate::route::start_session(app, tenant, &self.node, params(p)?).await?)
+                let s: l::SessionStart = params(p)?;
+                let (caller, id) = (s.caller.clone(), s.caller_session_id.clone());
+                let start = crate::route::start_session(app, tenant, &self.node, s);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), start).await?)
             }
-            l::method::SESSION_HANDOFF => answer(&crate::handoffs::start(app, tenant, &self.node, params(p)?).await?),
+            l::method::SESSION_HANDOFF => {
+                let h: l::SessionHandoff = params(p)?;
+                let (caller, id) = (h.start.caller.clone(), h.start.caller_session_id.clone());
+                let start = crate::handoffs::start(app, tenant, &self.node, h);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), start).await?)
+            }
             l::method::HANDOFF_GET => answer(&crate::handoffs::get(app, tenant, &self.node, params(p)?).await?),
             l::method::TERMINAL_OPEN => {
                 let mut t: l::TerminalOpen = params(p)?;
-                let caller = format!("{}@{}", t.caller, self.node);
-                let sealed =
-                    crate::route::unseal_target(app, tenant, &caller, &t.node, &mut t.session, t.address.as_ref())
-                        .await?;
-                let target = format!("{}@{}", t.session, t.node);
-                let verb = t.mode.verb();
-                if let Err(e) =
-                    crate::authz::check_why(app, tenant, &caller, verb, &target, t.justification.as_deref()).await
-                {
-                    return Err(if sealed {
-                        crate::route::masked(app, tenant, &caller, &t.node, &t.session, e).await
-                    } else {
-                        e
+                let (by, by_id) = (t.caller.clone(), t.caller_session_id.clone());
+                crate::authz::as_caller(&by, &self.node, by_id.as_deref(), async {
+                    let caller = format!("{}@{}", t.caller, self.node);
+                    let sealed =
+                        crate::route::unseal_target(app, tenant, &caller, &t.node, &mut t.session, t.address.as_ref())
+                            .await?;
+                    let target = format!("{}@{}", t.session, t.node);
+                    let verb = t.mode.verb();
+                    if let Err(e) =
+                        crate::authz::check_why(app, tenant, &caller, verb, &target, t.justification.as_deref()).await
+                    {
+                        return Err(if sealed {
+                            crate::route::masked(app, tenant, &caller, &t.node, &t.session, e).await
+                        } else {
+                            e
+                        });
+                    }
+                    let server = app
+                        .links
+                        .peer(tenant, &t.node)
+                        .await
+                        .ok_or_else(|| RpcError::not_here(format!("node {} is offline", t.node)))?;
+                    let id = app
+                        .streams
+                        .create(&app.db, tenant, &format!("terminal:{}", t.session), &self.node, &t.node, &caller)
+                        .await
+                        .map_err(RpcError::internal)?;
+                    app.streams.granted(&id, &caller, verb, &target).await;
+                    let (app2, id2) = (app.clone(), id.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        app2.streams.forget(&id2).await;
                     });
-                }
-                let server = app
-                    .links
-                    .peer(tenant, &t.node)
-                    .await
-                    .ok_or_else(|| RpcError::not_here(format!("node {} is offline", t.node)))?;
-                let id = app
-                    .streams
-                    .create(&app.db, tenant, &format!("terminal:{}", t.session), &self.node, &t.node, &caller)
-                    .await
-                    .map_err(RpcError::internal)?;
-                app.streams.granted(&id, &caller, verb, &target).await;
-                let (app2, id2) = (app.clone(), id.clone());
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    app2.streams.forget(&id2).await;
-                });
-                let serve = l::TerminalServe {
-                    stream_id: id.clone(),
-                    session: t.session.clone(),
-                    mode: t.mode,
-                    cols: t.cols,
-                    rows: t.rows,
-                    caller,
-                };
-                if let Err(e) =
-                    server.request_within::<_, Value>(l::method::TERMINAL_SERVE, &serve, Duration::from_secs(20)).await
-                {
-                    app.streams.forget(&id).await;
-                    crate::streams::finish(app, &id, 0, 0, &format!("refused: {}", e.message)).await;
-                    return Err(e);
-                }
-                answer(&l::ToolOpened { stream_id: id })
+                    let serve = l::TerminalServe {
+                        stream_id: id.clone(),
+                        session: t.session.clone(),
+                        mode: t.mode,
+                        cols: t.cols,
+                        rows: t.rows,
+                        caller,
+                    };
+                    if let Err(e) =
+                        server.request_within::<_, Value>(l::method::TERMINAL_SERVE, &serve, Duration::from_secs(20)).await
+                    {
+                        app.streams.forget(&id).await;
+                        crate::streams::finish(app, &id, 0, 0, &format!("refused: {}", e.message)).await;
+                        return Err(e);
+                    }
+                    answer(&l::ToolOpened { stream_id: id })
+                })
+                .await
             }
             l::method::SUMMARIES_SEARCH => {
                 let q = p["q"].as_str().unwrap_or_default();

@@ -3381,6 +3381,7 @@ mod tests {
                 session: "review".into(),
                 action,
                 caller: caller.into(),
+                caller_session_id: None,
                 justification: None,
                 address: None,
             }
@@ -4369,6 +4370,7 @@ mod tests {
                 session: "review".into(),
                 range: range(),
                 caller: "planning".into(),
+                caller_session_id: None,
                 justification: None,
                 address: None,
             };
@@ -4580,6 +4582,7 @@ mod tests {
                 session: String::new(),
                 action: l::SessionAction::Interrupt,
                 caller: "planning".into(),
+                caller_session_id: None,
                 justification: None,
                 address: Some(json!({"fake": name})),
             };
@@ -4588,6 +4591,7 @@ mod tests {
                 session: String::new(),
                 range: l::TranscriptRange::default(),
                 caller: "planning".into(),
+                caller_session_id: None,
                 justification: None,
                 address: Some(json!({"fake": name})),
             };

@@ -632,10 +632,11 @@ impl Local {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                let caller_id = c.as_ref().map(|s| s.session_id.clone());
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("say which session"))?.to_string();
                 let why = p["why"].as_str().map(str::to_string);
                 let range: l::TranscriptRange = serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
-                answer(&crate::transcripts::read(node, &to, range, caller, why).await?)
+                answer(&crate::transcripts::read(node, &to, range, caller, caller_id, why).await?)
             }
             "node/session_close"
             | "node/session_answer"
@@ -645,6 +646,7 @@ impl Local {
                 let a: SessionAct = params(p)?;
                 let caller = self.caller(a.caller.as_ref()).await;
                 let name = crate::sessions::Session::caller(caller.as_ref()).to_string();
+                let caller_id = caller.as_ref().filter(|_| name != "-").map(|c| c.session_id.clone());
                 let action = match method {
                     "node/session_close" => l::SessionAction::Close { discard_draft: a.discard_draft },
                     "node/session_interrupt" => l::SessionAction::Interrupt,
@@ -658,7 +660,7 @@ impl Local {
                         l::SessionAction::Answer { prompt, answers: a.answers }
                     }
                 };
-                answer(&crate::act::act(node, &a.to, action, a.why, name).await?)
+                answer(&crate::act::act(node, &a.to, action, a.why, name, caller_id).await?)
             }
             // Drain a node, or undrain it (`fleetlayer node drain`): decided and kept by the control plane.
             "node/drain" => {

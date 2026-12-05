@@ -1004,6 +1004,36 @@ async fn decide_in(
     Ok(Outcome { allowed: true, because, refusal: None, pending: None, to_spend })
 }
 
+tokio::task_local! {
+    /// The session making the request being decided, as its node vouched for it: (`<name>@<node>`, `<id>@<node>`).
+    static CALLER: (String, String);
+}
+
+/// Run `f` knowing the requesting session's ID (`caller` on `node`, its node vouching for `id`): `children` then asks
+/// whether that very session started the target, even when another session shares its tab ([`child_fact`]).
+///
+/// Boxed: the link's request handler holds one of these per kind of request, and an unboxed request future in each
+/// would grow every request's stack (deciding a policy needs stack of its own).
+pub fn as_caller<'a, T: 'a>(
+    caller: &str,
+    node: &str,
+    id: Option<&str>,
+    f: impl std::future::Future<Output = T> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>> {
+    let id = id.filter(|i| !i.is_empty() && i.len() <= 100 && *i != "-" && !i.contains(['@', ':']));
+    match id {
+        Some(id) if !caller.is_empty() && caller != "-" && !caller.contains(':') => {
+            Box::pin(CALLER.scope((format!("{caller}@{node}"), format!("{id}@{node}")), f))
+        }
+        _ => Box::pin(f),
+    }
+}
+
+/// The ID of `who` when it's the requesting session ([`as_caller`]).
+fn vouched_id(who: &str) -> Option<String> {
+    CALLER.try_with(|(name, id)| (name == who).then(|| id.clone())).ok().flatten()
+}
+
 /// Whether every session a request reaches is one `who` started, for `children` in `to` ([`Scope::child`]): `names`
 /// is what the request's target resolved to ([`session_names`]), in `home`, the tenant the sessions are kept in. Only
 /// the concrete sessions count, each by its own newest start, recorded under its session ID: a tab name never makes
@@ -1033,7 +1063,10 @@ pub async fn child_fact(app: &App, home: &str, who: &str, names: &[String]) -> b
     }
     // Parents are kept by session ID: `who` is its starter only as the session it is now, never as a fresh session
     // that took its tab. A start recorded before IDs were kept still names the tab.
-    let who_key = crate::db::session_subject(&app.db, home, who).await;
+    let who_key = match vouched_id(who) {
+        Some(id) => Some(id),
+        None => crate::db::session_subject(&app.db, home, who).await,
+    };
     for (id, node) in &ids {
         let parent = crate::parents::started_by_id(app, home, node, id).await;
         if parent.as_deref() != Some(who) && (who_key.is_none() || parent != who_key) {
@@ -1994,6 +2027,29 @@ mod tests {
         assert!(!may_read(&app, "default", "attacker@laptop", "v1@laptop").await);
         // Its own start is still there.
         assert!(check(&app, "default", "recipes@laptop", "close", "v1@laptop").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn children_go_by_the_requesting_sessions_own_id_when_another_shares_its_tab() {
+        let app = app().await;
+        // Two sessions in the tab "lead" (a resume, a handoff): p1 started k1, p2 didn't.
+        let lead = |id: &str| serde_json::json!({"sessionId": id, "meta": {"tab": "lead", "running": true}});
+        let kid = serde_json::json!({"sessionId": "k1", "meta": {"tab": "kid", "running": true}});
+        crate::db::replace_sessions(&app.db, "default", "laptop", &[lead("p1"), lead("p2"), kid]).await.unwrap();
+        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "lead@laptop", Some("p1"), "start", None, false)
+            .await
+            .unwrap();
+        let names = vec!["kid@laptop".to_string(), "k1@laptop".to_string()];
+        let as_ = |id: Option<&'static str>| {
+            let (app, names) = (&app, &names);
+            async move {
+                as_caller("lead", "laptop", id, child_fact(app, "default", "lead@laptop", names)).await
+            }
+        };
+        assert!(as_(Some("p1")).await, "the session that started it, by its own ID");
+        assert!(!as_(Some("p2")).await, "the other session in the same tab");
+        assert!(!as_(None).await, "by the tab alone it can't be told which: refused");
+        assert!(!as_(Some("x@other")).await, "an ID that can't be one is ignored");
     }
 
     #[tokio::test]

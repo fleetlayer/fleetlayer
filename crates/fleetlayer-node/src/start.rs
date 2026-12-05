@@ -1348,7 +1348,7 @@ async fn last_reply(node: &Node, id: &str, on: &str, caller: String) -> Result<O
         ..Default::default()
     };
     let why = Some("its first reply, for the session that started it".to_string());
-    let chunk = crate::transcripts::read(node, &format!("{id}@{on}"), range, caller, why).await?;
+    let chunk = crate::transcripts::read(node, &format!("{id}@{on}"), range, caller, None, why).await?;
     let data = base64::engine::general_purpose::STANDARD.decode(chunk.data).map_err(RpcError::internal)?;
     Ok(reply_lines(&String::from_utf8_lossy(&data)))
 }

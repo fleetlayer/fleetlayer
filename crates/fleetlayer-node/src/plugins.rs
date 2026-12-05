@@ -708,7 +708,7 @@ impl Handler for FromPlugin {
                 let range: fleetlayer_protocol::link::TranscriptRange =
                     serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
                 let caller = format!("plugin:{}", self.plugin.name());
-                answer(&crate::transcripts::read(&self.node, &to, range, caller, why).await?)
+                answer(&crate::transcripts::read(&self.node, &to, range, caller, None, why).await?)
             }
             ext::method::FLEET_QUERY => {
                 self.grant("fleet.query")?;
@@ -749,7 +749,7 @@ impl Handler for FromPlugin {
                     }
                 };
                 let caller = format!("plugin:{}", self.plugin.name());
-                answer(&crate::act::act(&self.node, &to, action, why, caller).await?)
+                answer(&crate::act::act(&self.node, &to, action, why, caller, None).await?)
             }
             ext::method::SESSION_START => {
                 self.grant("session.start")?;

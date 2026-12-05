@@ -205,8 +205,9 @@ session ID, and a request counts only if every session it reaches is the asker's
 - **Ended children stay readable** by their parent: a session's start stays with it, even once another session
   starts in the same tab.
 - **Recorded in the session's own tenant**, the one its node belongs to.
-- **The parent is a session too:** a session that starts another is its parent by its own session ID, so it keeps its
-  children when it's renamed, and a new session in its old tab doesn't inherit them. A shell (`-@<node>`) is the
+- **The parent is a session too:** a session that starts another is its parent by its own session ID (its node
+  vouches for it), so it keeps its children when it's renamed, a new session in its old tab doesn't inherit them, and
+  when two sessions share a tab only the one that started a session has its `children` rights. A shell (`-@<node>`) is the
   node's own user, so a shell's starts count for every shell on that node.
 
 A `deny` rule still wins over it, and `ask:` rules can use it too. `acl test` cases take `startedBy: <who>` to test

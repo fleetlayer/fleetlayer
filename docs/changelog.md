@@ -60,6 +60,10 @@ Most releases need only the installer or a node's own update. These need more, o
   watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
+- **`children` rules go by the requesting session's own ID** (sc-9581). When two sessions share a tab (after a
+  resume or a handoff), only the one that started a session has `children` rights over it: nodes send the caller's
+  session ID with session actions, transcript reads and terminals (`callerSessionId`), as with messages, starts and
+  tier changes, and the control plane decides by it. Before, neither had them while their tab was shared.
 - **A session's parent is kept by the session ID its node vouches for** (sc-9581), not found from its tab, so a
   session that takes the parent's tab right after never inherits its `children` rights, and nodes send the caller's
   ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can

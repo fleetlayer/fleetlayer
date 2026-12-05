@@ -782,6 +782,9 @@ pub struct TerminalOpen {
     pub node: String,
     /// The calling session's name, or `-` for a shell.
     pub caller: String,
+    /// The calling session's ID, as its node vouches for it: who it is when another session shares its tab (sc-9581).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     pub mode: crate::ext::TerminalMode,
     pub cols: u16,
     pub rows: u16,
@@ -2183,6 +2186,9 @@ pub struct SessionActRequest {
     pub action: SessionAction,
     /// The calling session's name (its tab), `plugin:<name>` for a plugin, or `-` for a shell.
     pub caller: String,
+    /// The calling session's ID, as its node vouches for it: who it is when another session shares its tab (sc-9581).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
     /// With `sealed_names`: the session's name sealed to `node` (a `session.address` envelope), `session` being empty.
@@ -2381,6 +2387,9 @@ pub struct TranscriptRead {
     pub range: TranscriptRange,
     /// The calling session's name (its tab), `plugin:<name>` for a plugin, or `-` for a shell.
     pub caller: String,
+    /// The calling session's ID, as its node vouches for it: who it is when another session shares its tab (sc-9581).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
     /// With `sealed_names`: the session's name sealed to `node` (a `session.address` envelope), `session` being empty.

@@ -100,7 +100,7 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
         }
     }
     if let Err(e) =
-        crate::act::act(&node, &id, SessionAction::Close { discard_draft: false }, ask.why.clone(), caller.clone())
+        crate::act::act(&node, &id, SessionAction::Close { discard_draft: false }, ask.why.clone(), caller.clone(), None)
             .await
     {
         tell(

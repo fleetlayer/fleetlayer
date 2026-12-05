@@ -422,6 +422,7 @@ pub async fn read(
     to: &str,
     range: TranscriptRange,
     caller: String,
+    caller_session_id: Option<String>,
     why: Option<String>,
 ) -> Result<TranscriptChunk, RpcError> {
     // Images are for a person's own device, counted by the control plane: not through an agent's or a plugin's read.
@@ -439,7 +440,8 @@ pub async fn read(
                 .await
                 .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
             let (session, address) = crate::sealed_names::name_on(node, n, name).await?;
-            let req = l::TranscriptRead { node: n.into(), session, range, caller, justification: why, address };
+            let req =
+                l::TranscriptRead { node: n.into(), session, range, caller, caller_session_id, justification: why, address };
             peer.request_within(l::method::TRANSCRIPT_READ, &req, Duration::from_secs(45)).await
         }
     }
