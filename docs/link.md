@@ -134,7 +134,8 @@ log; subscribe a session or set the channel's fallback to hear about them).
 - **Webhooks** arrive on the control plane's second listener, `POST /hooks/<endpoint id>/<secret>`, the only one that
   needs to face the internet. GitHub webhooks get the subject `<owner/repo>@<branch>`. Alertmanager's (known by its
   body, or `?kind=alertmanager`) become one `alertmanager.alert` event per alert, `[FIRING] HighMemory (warning,
-  web): Memory above 90%`, with the alert's `alertname` as subject (another label with `?subject_label=`, or a fixed
+  web): Memory above 90%`, with the alert's `alertname` as subject (another label with `?subject_label=`, or several joined with `/`:
+  `?subject_label=namespace,alertname` gives `web/HighMemory`, which a subscription to `web/*` hears; or a fixed
   `?subject=`) and a dedupe key from its fingerprint, status and start, so a repeated notification goes nowhere.
   Anything else uses its `summary`/`text`/`message` field, or `?subject=` and `?kind=` in the URL.
 - **Missed events:** every event is kept with its delivery results, so a session that was offline reads what it missed

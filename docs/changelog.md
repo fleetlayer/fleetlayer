@@ -83,6 +83,14 @@ Most releases need only the installer or a node's own update. These need more, o
   ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can
   read counts as running (subscriptions held by it stay its own through a handoff, and events reach it by ID), and a
   guest's interviewer is the session its start answered with, never one that took the guest's tab name first.
+- **Subscriptions to a subject prefix, and Alertmanager subjects from several labels.** A subscription, watch or
+  `fleetlayer events --subject` to `prefix/*` hears every subject that starts with `prefix/`, and an Alertmanager
+  endpoint's `?subject_label=namespace,alertname` makes subjects such as `visualci/RendersFailing`, so an owner hears
+  every alert of its namespace and can still pick one out (sc-10020).
+- **A lease that runs into its TTL tells its holder, not the node's health.** The holder gets a message saying how
+  long the lease was held and what to do next time, and a `lease.expired` event goes to the kind's `signals` channel
+  (`capacity`). The authority's health turns red only for its own faults (settings, outbox, fleet reads, a stuck
+  queue), so an agent outliving its lease no longer pages whoever runs the machine (sc-10016).
 - **The sync server has an image of its own.** `ghcr.io/fleetlayer/fleetlayer-sync-server` comes with each release
   for x86-64 and ARM, built, scanned, signed and attested like the other images and listed in `IMAGES`;
   `fleetlayer-sync-server --version` names its version and commit (sc-9993).

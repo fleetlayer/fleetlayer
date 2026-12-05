@@ -18,7 +18,9 @@ apply` (and `--check`) lists the subscriptions the new policy stops, and records
 A session subscribes with `fleetlayer subscribe <channel> [--subject <s>]`, and reads the events it missed while it
 was offline with `fleetlayer events`. A subject matches exactly, with one widening: a repository's subject,
 `owner/repo`, also hears every `owner/repo@<branch or commit>` event (CircleCI jobs, GitHub runs on any branch), while
-`owner/repo@main` hears only `main`. The same holds for watches, `fleetlayer events --subject` and what counts as
+`owner/repo@main` hears only `main`; and a subject ending in `/*` hears every subject that starts with what comes
+before the `*` (`visualci/*` hears `visualci/RendersFailing`, an Alertmanager endpoint's `namespace/alertname`). The
+same holds for watches, `fleetlayer events --subject` and what counts as
 heard. Filters narrow a subscription: `--kind` (repeat it, or a comma list) keeps
 only events of those kinds, and `--failures` keeps CI results (GitHub workflow runs, check suites and runs, commit
 statuses, CircleCI) only when they failed, timed out or didn't start, leaving other kinds alone. `--actions` keeps only

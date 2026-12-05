@@ -234,7 +234,9 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
         .flatten();
     let rows = sqlx::query(
         "SELECT id, target, note FROM watches WHERE tenant = ? AND channel = ?
-           AND (subject IS NULL OR subject = ? OR subject = ? OR subject = ?)
+           AND (subject IS NULL OR subject = ? OR subject = ? OR subject = ?
+             OR (? IS NOT NULL AND subject LIKE '%/*'
+                 AND substr(?, 1, length(subject) - 1) = substr(subject, 1, length(subject) - 1)))
            AND (json_array_length(kinds) = 0 OR ? IN (SELECT value FROM json_each(kinds)))
            AND expires_at > ?",
     )
@@ -244,6 +246,9 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
     .bind(&by_id)
     // A watch on a whole repository hears its runs on every branch (sc-9928).
     .bind(e.subject.as_deref().and_then(db::repo_of))
+    // A watch on `prefix/*` hears every subject that starts with `prefix/`.
+    .bind(&e.subject)
+    .bind(&e.subject)
     .bind(&e.kind)
     .bind(db::now_ms())
     .fetch_all(db)

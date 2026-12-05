@@ -242,7 +242,8 @@ events` (up to 7 days back).
 **Alertmanager** sends its own format, which the endpoint recognises: point a `webhook_configs` receiver at the
 endpoint's URL and each alert becomes its own event, `[FIRING] DiskFull (critical, nas): /srv is 95% full`, with the
 alert's name as subject (`?subject_label=namespace` to use another label, so an owner subscribes to its namespace or
-job). Alertmanager repeats a firing alert every `repeat_interval`; those repeats are dropped as duplicates, while its
+job; `?subject_label=namespace,alertname` joins them, `nas/DiskFull`, and `fleetlayer subscribe alerts --subject 'nas/*'`
+hears every alert of that namespace while a watch can still name one). Alertmanager repeats a firing alert every `repeat_interval`; those repeats are dropped as duplicates, while its
 resolution comes through.
 
 **Sentry** errors reach the session that owns each project. One endpoint serves every project: each error's subject is

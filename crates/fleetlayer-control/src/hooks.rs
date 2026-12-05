@@ -653,6 +653,12 @@ pub async fn subscribe(app: &App, tenant: &str, s: &Subscription, within: Option
             db::SUBSCRIPTION_KINDS_MAX
         )));
     }
+    if let Some(subject) = s.subject.as_deref().filter(|x| x.contains('*') && db::subject_prefix(x).is_none()) {
+        return Err(RpcError::invalid_params(format!(
+            "{subject}: a subject takes `*` only as its end, after a `/` (visualci/*: every subject that starts with \
+             visualci/)"
+        )));
+    }
     if let Some(subject) = s.subject.as_deref().filter(|x| short_sha_subject(x)) {
         return Err(RpcError::invalid_params(format!(
             "{subject} names a commit by a short sha, which no event matches: subscribe with the full sha \
@@ -869,7 +875,9 @@ pub fn generic_event(channel: &str, headers: &HeaderMap, query: &HashMap<String,
 
 /// Alertmanager's webhook, known by `?kind=alertmanager` or by its body (`version`, `alerts[]` and `groupKey`): one event
 /// per alert, `[FIRING] HighMemory (warning, talira): Memory above 90%`. The subject is `?subject=` when given, else
-/// the label `?subject_label=` names (default `alertname`), so an owner subscribes to the alerts it owns. The dedupe
+/// the label `?subject_label=` names (default `alertname`), so an owner subscribes to the alerts it owns. Several
+/// labels, comma-separated, are joined with `/` (`namespace,alertname`: `talira/HighMemory`, which a subscription to
+/// `talira/*` hears); a label the alert lacks is left out. The dedupe
 /// key is the alert's fingerprint, status and start, so Alertmanager repeating a firing alert reaches nobody twice,
 /// while its resolution, or the same alert firing again later, does. None for anything else, unless `pinned` (the
 /// endpoint's reader is Alertmanager's), when any body with `alerts[]` is read as alerts.
@@ -900,7 +908,14 @@ pub fn alertmanager_events(
         let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
         if one.chars().count() <= max { one } else { format!("{}…", one.chars().take(max).collect::<String>()) }
     };
-    let subject_label = query.get("subject_label").map_or("alertname", String::as_str);
+    let subject_labels: Vec<&str> = query
+        .get("subject_label")
+        .map_or("alertname", String::as_str)
+        .split(',')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .take(5)
+        .collect();
     let receiver = j.get("receiver").cloned().unwrap_or(Value::Null);
     let events = alerts
         .iter()
@@ -929,7 +944,10 @@ pub fn alertmanager_events(
             Event {
                 channel: channel.into(),
                 kind: "alertmanager.alert".into(),
-                subject: query.get("subject").cloned().or_else(|| text(a, &["labels", subject_label])),
+                subject: query.get("subject").cloned().or_else(|| {
+                    let parts: Vec<String> = subject_labels.iter().filter_map(|l| text(a, &["labels", l])).collect();
+                    (!parts.is_empty()).then(|| parts.join("/"))
+                }),
                 at: jiff::Timestamp::now(),
                 dedupe_key: Some(format!("alertmanager:{id}:{status}:{starts}")),
                 summary,
@@ -1373,6 +1391,11 @@ mod tests {
             alertmanager_events("alerts", &by_label, body, false).unwrap()[0].subject.as_deref(),
             Some("talira")
         );
+        let joined = HashMap::from([("subject_label".to_string(), "namespace, alertname".to_string())]);
+        let e = alertmanager_events("alerts", &joined, body, false).unwrap();
+        assert_eq!(e[0].subject.as_deref(), Some("talira/HighMemory"));
+        // A label the alert lacks is left out.
+        assert_eq!(e[1].subject.as_deref(), Some("PodCrashLooping"));
         let fixed = HashMap::from([("subject".to_string(), "monitoring".to_string())]);
         assert_eq!(
             alertmanager_events("alerts", &fixed, body, false).unwrap()[1].subject.as_deref(),

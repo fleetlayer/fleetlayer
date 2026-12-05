@@ -1237,6 +1237,13 @@ pub fn whole_repo(subject: &str) -> Option<&str> {
     (!owner.is_empty() && !name.is_empty() && !name.contains('/') && !subject.contains('@')).then_some(subject)
 }
 
+/// The stem of a subscription or watch subject that ends in `/*` (`visualci/*` gives `visualci/`): it hears every
+/// subject that starts with the stem. `None` for any other subject, and for a stem that's only `/` or has another `*`.
+pub fn subject_prefix(subject: &str) -> Option<&str> {
+    let stem = subject.strip_suffix('*')?;
+    (stem.len() > 1 && stem.ends_with('/') && !stem.contains('*')).then_some(stem)
+}
+
 /// [`targets`] for every subject in `subjects`.
 #[cfg(test)]
 pub async fn targets_any(
@@ -1300,12 +1307,18 @@ pub async fn matched(
 ) -> anyhow::Result<Vec<Matched>> {
     let rows = sqlx::query(
         "SELECT target, session, kinds, failures, actions, skip_bots, skip_authors, admin_made FROM subscriptions
-         WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ? OR subject = ?) ORDER BY target",
+         WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ? OR subject = ?
+           OR (? IS NOT NULL AND subject LIKE '%/*'
+               AND substr(?, 1, length(subject) - 1) = substr(subject, 1, length(subject) - 1)))
+         ORDER BY target",
     )
     .bind(tenant)
     .bind(&e.channel)
     .bind(subject)
     .bind(subject.and_then(repo_of))
+    // A subscription to `prefix/*` hears every subject that starts with `prefix/`.
+    .bind(subject)
+    .bind(subject)
     .fetch_all(db)
     .await?;
     let mut out = vec![];
@@ -2139,7 +2152,8 @@ pub async fn events_after(
         "SELECT id, channel, kind, subject, summary, body, source, at FROM events
          WHERE tenant = ? AND id > ?
            AND (json_array_length(?) = 0 OR channel IN (SELECT value FROM json_each(?)))
-           AND (? IS NULL OR subject = ? OR (? IS NOT NULL AND substr(subject, 1, length(?) + 1) = ? || '@'))
+           AND (? IS NULL OR subject = ? OR (? IS NOT NULL AND substr(subject, 1, length(?) + 1) = ? || '@')
+             OR (? IS NOT NULL AND substr(subject, 1, length(?)) = ?))
          ORDER BY id LIMIT ?",
     )
     .bind(tenant)
@@ -2151,6 +2165,10 @@ pub async fn events_after(
     .bind(subject.and_then(whole_repo))
     .bind(subject.and_then(whole_repo))
     .bind(subject.and_then(whole_repo))
+    // A `prefix/*` subject covers every subject that starts with `prefix/`.
+    .bind(subject.and_then(subject_prefix))
+    .bind(subject.and_then(subject_prefix))
+    .bind(subject.and_then(subject_prefix))
     .bind(limit)
     .fetch_all(db)
     .await?;
@@ -2230,6 +2248,43 @@ mod tests {
         let fresh = dir.path().join("fresh.db");
         open(&fresh).await.unwrap();
         open(&fresh).await.unwrap();
+    }
+
+    /// A subscription to `prefix/*` hears every subject that starts with `prefix/` (an Alertmanager endpoint whose
+    /// subjects are `namespace/alertname`), and nothing else; catch-up reads and unheard subjects follow it (sc-10020).
+    #[tokio::test]
+    async fn a_prefix_subscription_hears_every_subject_under_it() {
+        assert_eq!(subject_prefix("visualci/*"), Some("visualci/"));
+        for s in ["*", "/*", "visualci*", "visualci", "a/*/*", "a*/*"] {
+            assert_eq!(subject_prefix(s), None, "{s}");
+        }
+        let db = open_memory().await.unwrap();
+        let t = DEFAULT_TENANT;
+        let sub = Subscription {
+            channel: "alerts".into(),
+            subject: Some("visualci/*".into()),
+            target: "visualci@agents".into(),
+            ..Default::default()
+        };
+        subscribe(&db, t, &sub).await.unwrap();
+        let event = |subject: &str| fleetlayer_protocol::ext::Event {
+            channel: "alerts".into(),
+            kind: "alertmanager.alert".into(),
+            subject: Some(subject.into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: String::new(),
+            body: serde_json::json!({}),
+        };
+        for subject in ["visualci/VisualCIRendersFailing", "visualci/a/b"] {
+            let e = event(subject);
+            assert_eq!(targets(&db, t, &e, Some(subject)).await.unwrap(), ["visualci@agents"], "{subject}");
+        }
+        for subject in ["visualci", "visualcix/Down", "talira/VisualCI", "Visualci/Down"] {
+            let e = event(subject);
+            assert!(targets(&db, t, &e, Some(subject)).await.unwrap().is_empty(), "{subject}");
+        }
+        assert!(targets(&db, t, &event("x"), None).await.unwrap().is_empty());
     }
 
     /// A subscription to a repository hears its CI on every branch and commit; one to a branch hears only that branch

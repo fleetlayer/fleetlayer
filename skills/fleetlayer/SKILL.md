@@ -208,6 +208,8 @@ fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
                                                              # as owner/repo@<branch>): only those kinds and
                                                              # actions (no edits or pushes to PRs), nothing by bots,
                                                              # CI results only when they failed
+fleetlayer subscribe alerts --subject 'visualci/*'           # every subject that starts with visualci/ (an
+                                                             # Alertmanager endpoint's namespace/alertname)
 fleetlayer subscriptions
 fleetlayer unsubscribe infrastructure-alerts
 ```

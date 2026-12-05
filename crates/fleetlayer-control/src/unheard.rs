@@ -152,7 +152,8 @@ pub async fn heard(db: &Db, tenant: &str, channel: &str, subject: Option<&str>) 
     // One to a whole repository covers its branches and commits too (sc-9928).
     sqlx::query(
         "DELETE FROM unheard WHERE tenant = ? AND channel = ?
-           AND (? IS NULL OR subject = ? OR (? IS NOT NULL AND substr(subject, 1, length(?) + 1) = ? || '@'))",
+           AND (? IS NULL OR subject = ? OR (? IS NOT NULL AND substr(subject, 1, length(?) + 1) = ? || '@')
+             OR (? IS NOT NULL AND substr(subject, 1, length(?)) = ?))",
     )
     .bind(tenant)
     .bind(channel)
@@ -161,6 +162,10 @@ pub async fn heard(db: &Db, tenant: &str, channel: &str, subject: Option<&str>) 
     .bind(subject.and_then(crate::db::whole_repo))
     .bind(subject.and_then(crate::db::whole_repo))
     .bind(subject.and_then(crate::db::whole_repo))
+    // A `prefix/*` subject covers every subject that starts with `prefix/`.
+    .bind(subject.and_then(crate::db::subject_prefix))
+    .bind(subject.and_then(crate::db::subject_prefix))
+    .bind(subject.and_then(crate::db::subject_prefix))
     .execute(db)
     .await?;
     Ok(())
