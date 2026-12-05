@@ -384,24 +384,45 @@ pub fn start_spec(t: &l::SessionStart) -> (String, String) {
     start_spec_tiered(t, None)
 }
 
+/// A JSON object of `fields` in the order given, each value already JSON: what an approval's hash is taken over. Written
+/// out by hand so the text, and the hash, never depend on how `serde_json::Value` orders an object's keys, which changes
+/// with its `preserve_order` feature (on whenever another crate in the build turns it on, sc-9656). The order is the one
+/// these objects have always had, so approvals given before keep matching.
+pub(crate) fn canonical(fields: &[(&str, String)]) -> String {
+    let body: Vec<String> = fields.iter().map(|(k, v)| format!("{}:{v}", serde_json::Value::from(*k))).collect();
+    format!("{{{}}}", body.join(","))
+}
+
+/// A string as JSON text, or `null`.
+pub(crate) fn json_text(v: Option<&str>) -> String {
+    v.map_or_else(|| "null".to_string(), |v| serde_json::Value::from(v).to_string())
+}
+
 /// [`start_spec`], with the usage tier the new session will be given (a person's start from the apps sets it once
 /// the session is running), so an approved start can't be given another tier afterwards.
 pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, String) {
     use sha2::Digest;
     let prompt = t.spec.prompt.as_deref().map(|p| (p.len(), hex::encode(sha2::Sha256::digest(p.as_bytes()))));
-    let mut canonical = serde_json::json!({
-        "node": t.node, "tab": t.spec.tab, "cwd": t.spec.cwd, "harness": t.spec.harness, "model": t.spec.model,
-        "effort": t.spec.effort, "resume": t.spec.resume, "prompt": prompt.as_ref().map(|(_, h)| h),
-    });
+    let j = |v: Option<&str>| json_text(v);
+    let mut fields: Vec<(&str, String)> = vec![
+        ("node", j(Some(&t.node))),
+        ("tab", j(t.spec.tab.as_deref())),
+        ("cwd", j(t.spec.cwd.as_deref())),
+        ("harness", j(t.spec.harness.as_deref())),
+        ("model", j(t.spec.model.as_deref())),
+        ("effort", j(t.spec.effort.as_deref())),
+        ("resume", j(t.spec.resume.as_deref())),
+        ("prompt", j(prompt.as_ref().map(|(_, h)| h.as_str()))),
+    ];
     // Only when given, so a start that names none is bound to the same hash as before managers could be named.
     if let Some(m) = &t.spec.manager {
-        canonical["manager"] = serde_json::json!(m);
+        fields.push(("manager", j(Some(m))));
     }
     // Likewise only when given.
     if let Some(tier) = tier {
-        canonical["tier"] = serde_json::json!(tier);
+        fields.push(("tier", tier.to_string()));
     }
-    let hash = hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()));
+    let hash = hex::encode(sha2::Sha256::digest(canonical(&fields).as_bytes()));
     let mut detail = match (&t.spec.tab, &t.spec.resume) {
         (Some(tab), Some(id)) => format!("resume session {id} as {tab} on {}", t.node),
         (None, Some(id)) => format!("resume session {id} on {}", t.node),
@@ -1699,11 +1720,19 @@ mod tests {
         let (in_rex, detail) = start_spec(&start(Some("rex")));
         assert_eq!(detail, "resume session s1 as review on laptop (in rex)");
         assert_ne!(plain, in_rex, "approving it in herdr doesn't approve it in Rex");
-        // A start that names no manager hashes as it did before the field existed.
-        let before = serde_json::json!({"node": "laptop", "tab": "review", "cwd": null, "harness": null,
-            "model": null, "effort": null, "resume": "s1", "prompt": null});
+        // A start that names no manager hashes as it did before the field existed, and the text hashed is this exact
+        // one whether or not serde_json keeps keys in order (sc-9656).
         use sha2::Digest;
-        assert_eq!(plain, hex::encode(sha2::Sha256::digest(before.to_string().as_bytes())));
+        let text = r#"{"node":"laptop","tab":"review","cwd":null,"harness":null,"model":null,"effort":null,"resume":"s1","prompt":null}"#;
+        assert_eq!(plain, hex::encode(sha2::Sha256::digest(text.as_bytes())));
+        let with = r#"{"node":"laptop","tab":"review","cwd":null,"harness":null,"model":null,"effort":null,"resume":"s1","prompt":null,"manager":"rex","tier":3}"#;
+        assert_eq!(
+            start_spec_tiered(&start(Some("rex")), Some(3)).0,
+            hex::encode(sha2::Sha256::digest(with.as_bytes()))
+        );
+        // Strings are escaped as JSON.
+        assert_eq!(json_text(Some("a\"b\\")), r#""a\"b\\""#);
+        assert_eq!(canonical(&[("k", json_text(None)), ("n", "1".into())]), r#"{"k":null,"n":1}"#);
     }
 
     #[test]

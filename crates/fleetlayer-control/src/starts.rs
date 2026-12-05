@@ -205,13 +205,25 @@ pub fn first_prompt(channel: &str, subject: Option<&str>, target: &str, source: 
     )
 }
 
+/// The text a subscription start's approval is bound to: in a fixed order, whatever serde_json's `preserve_order`
+/// says (sc-9656).
+fn bound_text(subscription: i64, node: &str, tab: &str, spec: &l::StartSpec) -> String {
+    use crate::route::json_text as j;
+    crate::route::canonical(&[
+        ("subscription", subscription.to_string()),
+        ("node", j(Some(node))),
+        ("tab", j(Some(tab))),
+        ("cwd", j(spec.cwd.as_deref())),
+        ("harness", j(spec.harness.as_deref())),
+        ("resume", j(spec.resume.as_deref())),
+    ])
+}
+
 /// What the person approves for a subscription's start, and what the approval is bound to: the subscription and the
 /// session it resumes or the folder and harness it starts in, never the event, which changes each time.
 fn bound(p: &PendingStart, node: &str, tab: &str, spec: &l::StartSpec) -> (String, String) {
     use sha2::Digest;
-    let canonical = serde_json::json!({"subscription": p.id, "node": node, "tab": tab, "cwd": spec.cwd,
-        "harness": spec.harness, "resume": spec.resume});
-    let hash = hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()));
+    let hash = hex::encode(sha2::Sha256::digest(bound_text(p.id, node, tab, spec).as_bytes()));
     let on = match &p.sub.subject {
         Some(s) => format!("{} (subject {s})", p.sub.channel),
         None => p.sub.channel.clone(),
@@ -895,6 +907,17 @@ mod tests {
         assert!(
             prompt.contains("CI failed") && prompt.contains("Message from github webhook via Fleetlayer:"),
             "{prompt}"
+        );
+    }
+
+    /// The text hashed for a subscription start's approval is the same with or without serde_json's preserve_order
+    /// (sc-9656), and the same as before it was written out by hand.
+    #[test]
+    fn a_subscription_starts_approval_text_is_fixed() {
+        let spec = l::StartSpec { cwd: Some("/srv/app".into()), harness: Some("claude".into()), ..Default::default() };
+        assert_eq!(
+            super::bound_text(7, "laptop", "ci", &spec),
+            r#"{"subscription":7,"node":"laptop","tab":"ci","cwd":"/srv/app","harness":"claude","resume":null}"#
         );
     }
 

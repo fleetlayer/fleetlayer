@@ -3135,3 +3135,18 @@ a missing credentials file. Fix: the deny that hides a private node keeps an exc
 (and any other source that seals secrets to it). The spend plugin now waits for its credentials files instead of
 spending a read on them (a missing file is a problem after ten minutes), so a late bundle no longer costs AWS's
 six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), `docs/plugins/1password.md`.
+
+## Hashing serde_json's text: key order depends on the rest of the build
+
+- **What it is:** `serde_json::Value` keeps an object's keys sorted, unless the `preserve_order` feature is on, and
+  Cargo turns a feature on for every crate in a build when any one crate asks for it. So `json!({...}).to_string()`
+  hashed for a signature or an approval gives one hash when the binary is built alone and another in a workspace
+  build where some unrelated crate enabled `preserve_order`: approvals stop matching, or match the wrong thing, with
+  nothing in the code that changed.
+- **How it was solved:** never hash `Value::to_string()`. Either sort keys explicitly before hashing (the node's
+  approval gate does), or write the object's text by hand in a fixed order, with each scalar serialized on its own
+  (the control plane's start approvals, keeping the order they always had so existing approvals still match). A test
+  pins the exact text.
+- **Where it lives now:** `crates/fleetlayer-control/src/route.rs` (`canonical`, `json_text`), `starts.rs`
+  (`bound_text`), `crates/fleetlayer-node/src/gate.rs` (`args_hash`, sorted keys). To write into: a guide on building
+  approvals or signatures into a plugin.
