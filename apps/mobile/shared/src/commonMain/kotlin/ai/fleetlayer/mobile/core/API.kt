@@ -461,7 +461,7 @@ data class ViewAnswer(val rev: Int, val view: FleetView) {
 }
 
 /** `GET /v1/me`: who this device acts as. */
-data class Me(val person: Person, val tenant: String, val device: ThisDevice) {
+data class Me(val person: Person, val tenant: String, val device: ThisDevice, val push: PushOffer? = null) {
     data class Person(val id: String, val handle: String) {
         companion object {
             fun fromJson(json: JsonElement): Person {
@@ -487,6 +487,7 @@ data class Me(val person: Person, val tenant: String, val device: ThisDevice) {
                 person = o.required("person") { Person.fromJson(it) },
                 tenant = o.required("tenant") { it.asString() },
                 device = o.required("device") { ThisDevice.fromJson(it) },
+                push = o.optional("push") { PushOffer.fromJson(it) },
             )
         }
     }

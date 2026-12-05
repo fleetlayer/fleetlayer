@@ -8,6 +8,10 @@ import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.FleetView
 import ai.fleetlayer.mobile.core.IconChoice
+import ai.fleetlayer.mobile.core.PushPlatform
+import ai.fleetlayer.mobile.core.PushRequests
+import ai.fleetlayer.mobile.core.forgetPush
+import ai.fleetlayer.mobile.core.refreshPush as refreshFleetPush
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.SessionSection
 import ai.fleetlayer.mobile.core.StatusMark
@@ -116,6 +120,8 @@ class AppModel(
     private val keepHandoff: (Handoff.() -> Handoff) -> Unit = {},
     /** Where the system hears which sessions the person opens, to suggest them when sharing ([Phone.suggestions]). */
     private val suggestions: ShareSuggestions? = null,
+    /** Push notifications on this platform: null where the app doesn't get them (the demo, the screenshots). */
+    private val push: PushPlatform? = null,
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -267,6 +273,21 @@ class AppModel(
         val account = which ?: current ?: return
         val shown = account == current
         if (shown) leave()
+        push?.let { push ->
+            val token = tokens.token(account.tokenName)
+            scope.launch {
+                // The control plane stops pushing, then the relay forgets the phone. Either may be unreachable.
+                if (token != null) {
+                    try {
+                        Client(transport(Endpoint(account.address, token))).raw(PushRequests.takeBack)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                }
+                forgetPush(account.tokenName, push) { address, key -> Client(transport(Endpoint(address, key ?: ""))) }
+            }
+        }
         tokens.set(null, account.tokenName)
         Approvals.forget(signers(account), stores(account))
         stores(account).clear()
@@ -326,6 +347,38 @@ class AppModel(
         link = Link.CONNECTING
         following = scope.launch { follow(client) }
         watchOthers()
+        refreshPush()
+    }
+
+    private var pushing: Job? = null
+
+    /**
+     * Makes every fleet's push registration current: on start, on signing in, and when the system gives a new push
+     * token ([pushTokenChanged]). A fleet that can't be reached now is tried again the next time.
+     */
+    fun refreshPush() {
+        val push = push ?: return
+        if (pushing?.isActive == true) return
+        val fleets = accounts.mapNotNull { account -> tokens.token(account.tokenName)?.let { account to it } }
+        pushing = scope.launch {
+            for ((account, token) in fleets) {
+                val plane = Client(transport(Endpoint(account.address, token)))
+                try {
+                    val offer = plane.me().push ?: continue
+                    refreshFleetPush(account.tokenName, offer, push, plane) { address, key -> Client(transport(Endpoint(address, key ?: ""))) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Unreachable, refused or unreadable: the next refresh tries again.
+                }
+            }
+        }
+    }
+
+    /** The system gave a new push token: every fleet's relay is told. */
+    fun pushTokenChanged() {
+        pushing?.cancel()
+        refreshPush()
     }
 
     /** Holds one request open with the control plane; it answers when this person's fleet changes. */
