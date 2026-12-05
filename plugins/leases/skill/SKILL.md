@@ -50,8 +50,9 @@ your own leases.
 - To follow a request from another process: `fleetlayer --json lease acquire … --wait` prints a first JSON line as
   soon as it's in line (`{"id":14,"phase":"waiting","position":2,…}`), then the held lease. `fleetlayer lease wait 14`
   waits for it elsewhere, and `fleetlayer lease release 14` withdraws it.
-- Always release, even when the work failed. A lease you forget ends at its TTL (2h by default), and the plugin
-  reports it as a problem.
+- Always release, even when the work failed. A lease you forget ends at its TTL (2h by default). If you're told
+  "Your … lease #N … ran into its TTL", it's gone: what it guarded may be someone else's now. If the work is still
+  going, take a new lease before going on, and next time pass a `--ttl` that covers it (up to the kind's max).
 - Your lease is tied to your session: it ends if your session stops, or if you stay idle (or wait on the person)
   past its idle limit (30m by default; `--idle` can ask for less, never more than the kind's). So don't end your turn with a lease held while a build runs in the
   background: wait for the build in the foreground, or tie the lease to the build's process with `--pid <pid>`

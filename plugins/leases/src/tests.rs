@@ -457,7 +457,7 @@ fn a_waiting_session_that_stops_waiting_leaves_the_queue() {
 }
 
 #[test]
-fn leases_end_at_their_ttl_and_the_problem_shows_for_a_while() {
+fn leases_end_at_their_ttl() {
     let s = s();
     let mut e = Engine::new(State::default(), t0());
     let mut r = build("a@laptop", false);
@@ -467,8 +467,6 @@ fn leases_end_at_their_ttl_and_the_problem_shows_for_a_while() {
     let f = fleet(&[("laptop", "a", "working", t0())]);
     assert!(ended(&e.tick(&s, Some(&f), t0() + mins(29))).is_empty());
     assert_eq!(ended(&e.tick(&s, Some(&f), t0() + mins(30))), vec![(a, EndReason::Expired)]);
-    assert_eq!(e.recently_expired(t0() + mins(40)).len(), 1);
-    assert!(e.recently_expired(t0() + mins(61)).is_empty());
     // Longer than the kind allows is refused.
     let mut r = build("a@laptop", false);
     r.ttl = Some(SignedDuration::from_hours(25));
@@ -862,44 +860,56 @@ async fn a_hold_keeps_a_process_lease_until_it_hangs_up() {
 }
 
 #[tokio::test]
-async fn a_lease_past_its_ttl_is_a_problem() {
+async fn a_lease_past_its_ttl_tells_its_holder_and_capacity_not_the_nodes_health() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Arc::new(Fake::default());
     *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": [
         {"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}}]});
     let a = authority(dir.path(), fake.clone()).await;
     let sock = a.paths.socket();
-    let args = json!({"kind": "build-server", "reason": "cargo test for leases"});
+    let args = json!({"kind": "build-server", "reason": "cargo test for leases", "ttl": "2h"});
     let r = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
     let id = r["lease"]["id"].as_u64().unwrap();
     a.engine.lock().await.state.leases.get_mut(&id).unwrap().expires_at = Some(Timestamp::now() - mins(1));
     a.round().await;
-    let last = fake.statuses.lock().unwrap().last().cloned().flatten().unwrap();
-    assert!(last.contains("ran into its TTL"), "{last}");
-    eventually(|| fake.sent.lock().unwrap().iter().any(|(_, t)| t.contains("expired at its TTL"))).await;
+    a.round().await;
+    // The node's health stays green: nothing is wrong with the authority.
+    let last = fake.statuses.lock().unwrap().last().cloned().flatten();
+    assert!(last.is_none(), "{last:?}");
+    // The holder hears it, with its TTL and what to do next time.
+    eventually(|| fake.sent.lock().unwrap().iter().any(|(to, t)| to == "a@laptop" && t.contains("ran into its TTL of 2h")))
+        .await;
+    let sent = fake.sent.lock().unwrap().clone();
+    let (_, text) = sent.iter().find(|(_, t)| t.contains("ran into its TTL")).unwrap();
+    assert!(text.contains(&format!("lease #{id}")) && text.contains("--ttl"), "{text}");
+    // And whoever watches capacity hears it as lease.expired, once.
+    eventually(|| fake.events.lock().unwrap().iter().any(|e| e.kind == "lease.expired")).await;
+    let events = fake.events.lock().unwrap().clone();
+    let expired: Vec<_> = events.iter().filter(|e| e.kind == "lease.expired").collect();
+    assert_eq!(expired.len(), 1);
+    let e = expired[0];
+    assert_eq!((e.channel.as_str(), e.subject.as_deref()), ("capacity", Some("build-server")));
+    assert_eq!(e.body["ttlSecs"], 7200);
+    assert_eq!(e.body["lease"]["id"].as_u64(), Some(id));
 }
 
-#[tokio::test]
-async fn a_lease_past_its_ttl_isnt_a_problem_when_its_holder_holds_a_newer_one() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = Arc::new(Fake::default());
-    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": [
-        {"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}}]});
-    let a = authority(dir.path(), fake.clone()).await;
-    let sock = a.paths.socket();
-    let args = json!({"kind": "build-server", "reason": "cargo test for leases"});
-    let r = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
-    let old = r["lease"]["id"].as_u64().unwrap();
-    // The same work goes on under a continuation lease, taken before the first runs out.
-    let args = json!({"kind": "build-server", "reason": "cargo test for leases, continued"});
-    let r = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
-    let new = r["lease"]["id"].as_u64().unwrap();
-    a.engine.lock().await.state.leases.get_mut(&old).unwrap().expires_at = Some(Timestamp::now() - mins(1));
-    a.round().await;
-    a.round().await;
-    assert!(a.engine.lock().await.get(new).is_some_and(|l| l.phase == crate::engine::Phase::Held));
-    let last = fake.statuses.lock().unwrap().last().cloned().flatten().unwrap_or_default();
-    assert!(!last.contains("ran into its TTL"), "{last}");
+#[test]
+fn the_expired_message_says_how_long_it_was_held() {
+    let mut e = Engine::new(State::default(), t0());
+    let mut r = build("a@laptop", false);
+    r.ttl = Some(mins(30));
+    let (id, _) = e.acquire(&s(), r, t0()).unwrap();
+    let f = fleet(&[("laptop", "a", "working", t0())]);
+    let changes = e.tick(&s(), Some(&f), t0() + mins(30));
+    let ended = changes
+        .iter()
+        .find_map(|c| match c {
+            crate::engine::Change::Ended { ended, .. } if ended.lease.id == id => Some(ended),
+            _ => None,
+        })
+        .unwrap();
+    let text = runner::expired_text(ended);
+    assert!(text.contains("ran into its TTL of 30m after 30m"), "{text}");
 }
 
 #[tokio::test]

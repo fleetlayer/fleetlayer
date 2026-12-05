@@ -290,7 +290,8 @@ An agent should hear about each of these before a person notices builds are slow
 - **A queue that doesn't move.** The leases plugin reports a problem when a kind's first in line has waited past
   `stuck_after`. The problem turns its node's health red, so the node's heartbeat carries it to your monitor.
 - **A lease that outlived its TTL.** A lease that ran into its TTL means a holder forgot to release it or was stuck.
-  The plugin reports that as a problem too, for 30 minutes after.
+  That's the holder's to fix, not the machine's owner's, so it doesn't turn the node red: the holder gets a message,
+  and a `lease.expired` event goes to the `capacity` channel for whoever watches how the machine is used.
 - **The session count**, from section 4.
 
 The leases plugin's numbers are readings, readable anywhere in the fleet:

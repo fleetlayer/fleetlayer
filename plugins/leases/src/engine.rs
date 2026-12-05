@@ -77,8 +77,6 @@ pub struct WaitStats {
     pub longest_secs: i64,
     pub agent_hours_lost: f64,
 }
-/// How long a lease that ran into its TTL keeps the plugin's problem set, so monitoring hears about it.
-pub const EXPIRED_PROBLEM_FOR: SignedDuration = SignedDuration::from_mins(30);
 const MAX_REASON: usize = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1126,22 +1124,6 @@ impl Engine {
         let ended = Ended { lease, ended_at: now, why, detail, by };
         self.state.ended.push_back(ended.clone());
         Some(Change::Ended { ended, was_held, last_of_key })
-    }
-
-    /// Leases that ran into their TTL lately (the problem monitoring hears about). One whose holder already holds
-    /// another lease of the same kind isn't: it took a continuation for the same work, so nothing is stranded (the
-    /// lease's history still says it expired).
-    pub fn recently_expired(&self, now: Timestamp) -> Vec<&Ended> {
-        self.state
-            .ended
-            .iter()
-            .filter(|e| e.why == EndReason::Expired && e.ended_at + EXPIRED_PROBLEM_FOR > now)
-            .filter(|e| {
-                !self.state.leases.values().any(|l| {
-                    l.id != e.lease.id && l.phase == Phase::Held && l.kind == e.lease.kind && l.holder == e.lease.holder
-                })
-            })
-            .collect()
     }
 
     /// Kinds whose first waiting lease has waited past the kind's `stuck_after`.

@@ -581,11 +581,13 @@ checkout's name, as without a pool.
   `{pool, tier}`), published on every change and every 15 seconds. `lease.pool`, one per pool: `{members: [{kind,
   tier, slots, held, waiting, down}], waiting, overflowAfterSecs, description}`. `fleetlayer readings lease.kind`
   reads them anywhere in the fleet.
-- **Status** (`_fleetlayer.dev/plugin/status`), a problem when a lease ran into its TTL in the last 30 minutes (a
-  holder that forgot to release; not when that holder already holds another lease of the same kind, a continuation
-  for the same work), a kind's queue is stuck (its first in line waited past `stuck_after`), the settings
+- **Status** (`_fleetlayer.dev/plugin/status`), a problem only for the authority's own faults: a kind's queue is stuck (its first in line waited past `stuck_after`), the settings
   can't be read, the readings `admit` needs can't be read, the fleet can't be read for 5 minutes, or its loop hasn't finished a round for 3 minutes. A problem
   turns the node's health and heartbeat red, so the node's own monitoring catches it.
+- **A lease that ran into its TTL** isn't a fault of the authority, so it never touches the node's health. Its holder
+  gets a message (how long it was held, that it's released, and to pass a longer `--ttl` or release it next time), and
+  a `lease.expired` event goes to the kind's `signals` channel (`capacity` by default), the kind as its subject:
+  `body.lease` (the ended lease), `body.ttlSecs`, `body.heldSecs` and `body.authority`.
 - **Log**: every start and end, with the whole lease, in `log.jsonl` in its state directory (cut to its newest half
   past 8 MB).
 

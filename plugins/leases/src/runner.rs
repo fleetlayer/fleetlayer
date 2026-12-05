@@ -199,6 +199,10 @@ impl Authority {
                 engine.state.outbox.push_back(e);
                 queued = true;
             }
+            if let Some(e) = self.expired_event(&epoch, c, &settings) {
+                engine.state.outbox.push_back(e);
+                queued = true;
+            }
         }
         if queued {
             // Saved before it's sent: the event survives a restart or an unlinked node.
@@ -301,6 +305,35 @@ impl Authority {
         })
     }
 
+    /// A held lease that ran into its TTL, as a `lease.expired` event on its kind's signals channel (`capacity`, or
+    /// the kind's `signals`; `capacity` for a kind removed since): whoever watches capacity hears that work outlived
+    /// its lease. Its holder is told as well (`tell_holder`); the node's health isn't touched, since nothing is wrong
+    /// with the authority.
+    fn expired_event(&self, epoch: &str, c: &Change, settings: &Settings) -> Option<Event> {
+        let Change::Ended { ended, was_held: true, .. } = c else { return None };
+        if ended.why != EndReason::Expired {
+            return None;
+        }
+        let lease = &ended.lease;
+        let held = lease.started_at.map(|s| ended.ended_at.duration_since(s).as_secs().max(0)).unwrap_or(0);
+        Some(Event {
+            channel: settings.kinds.get(&lease.kind).map_or_else(|| "capacity".to_string(), |k| k.signals.clone()),
+            kind: "lease.expired".into(),
+            subject: Some(lease.kind.clone()),
+            at: Timestamp::now(),
+            dedupe_key: Some(format!("lease:{}:{epoch}:{}:expired", self.me, lease.id)),
+            summary: format!(
+                "{} lease #{} of {} ran into its TTL of {} without being released ({})",
+                lease.kind,
+                lease.id,
+                lease.holder,
+                crate::engine::words(SignedDuration::from_secs(lease.ttl_secs)),
+                lease.reason
+            ),
+            body: json!({"lease": ended, "ttlSecs": lease.ttl_secs, "heldSecs": held, "authority": self.me}),
+        })
+    }
+
     async fn tell_holder(&self, c: &Change) {
         let (lease, text) = match c {
             // A caller waiting on the call hears it there.
@@ -315,6 +348,10 @@ impl Authority {
                     lease.reason,
                     lease.id
                 ),
+            ),
+            Change::Ended { ended, .. } if ended.why == EndReason::Expired && ended.lease.attached == 0 => (
+                &ended.lease,
+                expired_text(ended),
             ),
             Change::Ended { ended, .. }
                 if !matches!(ended.why, EndReason::Released | EndReason::Cancelled) && ended.lease.attached == 0 =>
@@ -913,16 +950,6 @@ impl Authority {
         let mut problems = vec![];
         if let Some(p) = self.settings_problem.lock().await.clone() {
             problems.push(p);
-        }
-        for e in engine.recently_expired(now) {
-            problems.push(format!(
-                "{} lease #{} of {} ran into its TTL at {} without being released ({})",
-                e.lease.kind,
-                e.lease.id,
-                e.lease.holder,
-                short(e.ended_at),
-                e.lease.reason
-            ));
         }
         if let Some((since, e)) = self.room_error.lock().await.clone()
             && since + ROOM_PROBLEM_AFTER <= now
@@ -1729,4 +1756,22 @@ pub(crate) fn start_down(engine: &mut Engine, settings: &Settings, now: Timestam
             tracing::info!(kind = %k.name, "a new kind starts down: {reason}");
         }
     }
+}
+
+/// What a holder hears when its lease ran into its TTL: how long it was held, that it's gone, and what to do next time.
+pub fn expired_text(ended: &crate::engine::Ended) -> String {
+    let lease = &ended.lease;
+    let held = lease
+        .started_at
+        .map(|s| format!(" after {}", crate::engine::words(ended.ended_at.duration_since(s))))
+        .unwrap_or_default();
+    format!(
+        "Your {} lease #{} ({}) ran into its TTL of {}{held} and is released: anything it guarded may now be someone \
+         else's. If the work goes on, take a new lease; next time pass a longer --ttl (up to the kind's max_ttl), and \
+         release it when you're done.",
+        lease.kind,
+        lease.id,
+        lease.reason,
+        crate::engine::words(SignedDuration::from_secs(lease.ttl_secs))
+    )
 }
