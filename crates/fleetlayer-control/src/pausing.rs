@@ -653,18 +653,18 @@ pub async fn set_tier(
             Some(t) => {
                 // Unchecked, it may only lower the tier as it stands when written, so a change made meanwhile (a person
                 // lowering it) is never undone by one read before it.
-                let only_lower = if checked { "" } else { " WHERE session_tiers.tier >= excluded.tier" };
-                let n = sqlx::query(&format!(
+                let n = sqlx::query(
                     "INSERT INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at) VALUES (?, ?, ?, ?, 0, ?, ?)
                      ON CONFLICT (tenant, node, session_id) DO UPDATE SET tier = excluded.tier, set_by = excluded.set_by,
-                     at = excluded.at{only_lower}",
-                ))
+                     at = excluded.at WHERE ? OR session_tiers.tier >= excluded.tier",
+                )
                 .bind(tenant)
                 .bind(&node)
                 .bind(&id)
                 .bind(i64::from(t))
                 .bind(&caller)
                 .bind(now)
+                .bind(checked)
                 .execute(&app.db)
                 .await
                 .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?
