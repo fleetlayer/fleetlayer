@@ -104,6 +104,7 @@ where
         };
 
         let mut stored_contents = vec![];
+        let mut stored_locks = vec![];
         let mut result = Ok(());
         for NewDocumentContent { id, content } in &new_contents {
             let hmac = match updates
@@ -117,9 +118,12 @@ where
                     break;
                 }
             };
-            if let Err(err) = self.document_service.insert(*id, hmac, content).await {
-                result = Err(stored(err));
-                break;
+            match self.document_service.insert_locked(*id, hmac, content).await {
+                Ok(lock) => stored_locks.extend(lock.map(|lock| ((*id, hmac), lock))),
+                Err(err) => {
+                    result = Err(stored(err));
+                    break;
+                }
             }
             stored_contents.push((*id, hmac));
         }
@@ -132,6 +136,9 @@ where
                     return Err(ClientError(UpsertError::DiffMalformed));
                 }
                 self.apply_upsert(&mut tx, req_owner, &updates, &with_content, true)?;
+                for (key, lock) in stored_locks {
+                    tx.locks.insert(key, lock)?;
+                }
                 tx.end()?;
                 Ok(())
             }
@@ -429,9 +436,11 @@ where
         tx.end()?;
         drop(lock);
 
+        let mut stored_lock = None;
         if kept.is_none() {
-            self.document_service
-                .insert(id, hmac_bytes, &new_content)
+            stored_lock = self
+                .document_service
+                .insert_locked(id, hmac_bytes, &new_content)
                 .await
                 .map_err(stored)?;
             debug!(?id, ?hmac, "Inserted document contents");
@@ -484,6 +493,9 @@ where
             db.scheduled_file_cleanups.remove(&(id, hmac_bytes))?;
 
             // Fleetlayer: the version replaced stays in the history, for the retention
+            if let Some(lock) = stored_lock {
+                db.locks.insert((id, hmac_bytes), lock)?;
+            }
             let previous = current_meta_content;
             crate::history::record(
                 db,

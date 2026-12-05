@@ -44,11 +44,13 @@ pub struct ServerV1 {
     pub file_attachments: DbHashMapSet<Uuid, Uuid>,
     /// Fleetlayer: each document's versions, oldest first (`history`).
     pub versions: DbHashMap<Uuid, Vec<DocumentVersion>>,
+    /// Fleetlayer: how each stored copy is locked, where the storage locks them (`history`, `s3`).
+    pub locks: DbHashMap<(Uuid, DocumentHmac), crate::document_service::StoredLock>,
 }
 
 impl Schema for ServerV1 {
     fn views_mut(&mut self) -> impl AsMut<[&mut dyn View]> {
-        let views: [&mut dyn View; 11] = [
+        let views: [&mut dyn View; 12] = [
             &mut self.usernames,
             &mut self.metas,
             &mut self.accounts,
@@ -60,6 +62,7 @@ impl Schema for ServerV1 {
             &mut self.sub_accounts_by_parent,
             &mut self.file_attachments,
             &mut self.versions,
+            &mut self.locks,
         ];
         views
     }

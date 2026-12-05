@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use fleetlayer_sync_server::ServerState;
 use fleetlayer_sync_server::config::{Config, DEFAULT_RETENTION, FeatureFlags};
-use fleetlayer_sync_server::network::{DEFAULT_MAX_REQUEST, router};
+use fleetlayer_sync_server::document_service::Documents;
+use fleetlayer_sync_server::network::{DEFAULT_MAX_REQUEST, disk_documents, router};
+use fleetlayer_sync_server::s3::{S3Documents, S3Settings};
 use serde::Deserialize;
 
 /// The settings file.
@@ -15,8 +17,11 @@ use serde::Deserialize;
 struct Settings {
     /// Where it listens, e.g. "127.0.0.1:8445". Put TLS in front of it.
     listen: SocketAddr,
-    /// Its index and every version of every document.
+    /// Its index, and every version of every document unless `s3` is set.
     data_dir: PathBuf,
+    /// Keep documents in an S3-compatible bucket instead of `data_dir`, with Object Lock if it says so.
+    #[serde(default)]
+    s3: Option<S3Settings>,
     /// Whether anyone who reaches it may create an account. Off by default.
     #[serde(default)]
     new_accounts: bool,
@@ -72,7 +77,27 @@ async fn run() -> Result<(), String> {
     if settings.history_days == 0 {
         return Err(format!("{path}: history_days must be at least 1"));
     }
-    let state = ServerState::open(&settings.data_dir, config)
+    let retention = config.retention;
+    let documents = match settings.s3 {
+        None => Documents::Disk(
+            disk_documents(&settings.data_dir)
+                .map_err(|err| format!("opening {}: {err}", settings.data_dir.display()))?,
+        ),
+        Some(s3) => {
+            let secret = std::fs::read_to_string(&s3.secret_access_key_file).map_err(|err| {
+                format!("reading {}: {err}", s3.secret_access_key_file.display())
+            })?;
+            let (bucket, lock) = (s3.bucket.clone(), s3.object_lock);
+            let store = S3Documents::new(s3, secret, retention)?;
+            store
+                .check()
+                .await
+                .map_err(|err| format!("checking bucket {bucket}: {err}"))?;
+            tracing::info!(bucket, ?lock, "keeping documents in the bucket");
+            Documents::S3(store)
+        }
+    };
+    let state = ServerState::open_with(&settings.data_dir, config, documents)
         .map_err(|err| format!("opening {}: {err}", settings.data_dir.display()))?;
     let listener = tokio::net::TcpListener::bind(settings.listen)
         .await

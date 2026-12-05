@@ -275,6 +275,10 @@ where
                 }
             }
 
+            // Fleetlayer: a locked copy stays in the bucket until its lock passes; the index forgets it now
+            for key in &docs_to_delete {
+                db.locks.remove(key)?;
+            }
             tx.end()?;
             drop(lock);
         }

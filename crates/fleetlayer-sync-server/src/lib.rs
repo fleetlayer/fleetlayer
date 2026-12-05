@@ -63,6 +63,7 @@ pub mod history;
 #[cfg(feature = "in-process")]
 pub mod in_process;
 pub mod network;
+pub mod s3;
 pub mod schema;
 pub mod sub_account_service;
 pub mod utils;

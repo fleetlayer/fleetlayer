@@ -21,7 +21,7 @@ use fleetlayer_sync::model::tree_like::TreeLike;
 use uuid::Uuid;
 
 use crate::ServerError::ClientError;
-use crate::document_service::DocumentService;
+use crate::document_service::{DocumentService, StoredLock};
 use crate::guard::ServerTx;
 use crate::schema::ServerV1;
 use crate::{RequestContext, ServerError, ServerState};
@@ -148,6 +148,12 @@ fn named(db: &mut ServerV1, key: &Key) -> Result<bool, String> {
     {
         return Ok(true);
     }
+    live_current(db, key)
+}
+
+/// Whether stored content `key` is its document's current version, and the document isn't deleted.
+fn live_current(db: &mut ServerV1, key: &Key) -> Result<bool, String> {
+    let (id, hmac) = key;
     let Some(meta) = db.metas.get(id) else { return Ok(false) };
     if meta.document_hmac() != Some(hmac) {
         return Ok(false);
@@ -315,9 +321,10 @@ where
         let mut done = 0;
         for batch in candidates.chunks(REMOVE_BATCH) {
             let mut lock = self.index_db.lock().await;
+            let mut tx = ServerTx::begin(&mut lock).map_err(|err| format!("{err:?}"))?;
             let mut failed = None;
             for key in batch {
-                if self.uploads.contains(key) || named(&mut lock.schema, key)? {
+                if self.uploads.contains(key) || named(&mut tx, key)? {
                     done += 1;
                     continue;
                 }
@@ -325,11 +332,11 @@ where
                     failed = Some(format!("removing a content: {err:?}"));
                     break;
                 }
+                tx.locks.remove(key).map_err(|err| format!("{err:?}"))?;
                 done += 1;
                 pruned.contents += 1;
             }
             if let Some(err) = failed {
-                let mut tx = ServerTx::begin(&mut lock).map_err(|err| format!("{err:?}"))?;
                 for key in &candidates[done..] {
                     tx.scheduled_file_cleanups
                         .insert(*key, orphans_from)
@@ -338,8 +345,72 @@ where
                 tx.end().map_err(|err| format!("{err:?}"))?;
                 return Err(err);
             }
+            tx.end().map_err(|err| format!("{err:?}"))?;
         }
         Ok(pruned)
+    }
+
+    /// Extends the lock of each stored copy that needs it, where the storage locks them (Object Lock): a file's current
+    /// version once less than half the retention is left on its lock (to the retention from `now`), and each version
+    /// replaced or deleted to the retention after that. Each extension names the copy the server stored, by its own
+    /// version, so a copy written over it later by someone else gets nothing. Answers how many it extended; one that
+    /// fails doesn't stop the rest, and is tried again next time.
+    pub async fn keep_locks(&self, now: i64) -> Result<usize, String> {
+        let retention = self.config.retention.as_millis() as i64;
+        let plan: Vec<(Key, StoredLock, i64)> = {
+            let mut lock = self.index_db.lock().await;
+            let db = &mut lock.schema;
+            let locks: Vec<(Key, StoredLock)> =
+                db.locks.iter().map(|(key, lock)| (*key, lock.clone())).collect();
+            let mut plan = vec![];
+            for (key, stored) in locks {
+                let needed = if live_current(db, &key)? {
+                    (stored.until < now + retention / 2).then_some(now + retention)
+                } else {
+                    db.versions
+                        .get(&key.0)
+                        .into_iter()
+                        .flatten()
+                        .filter(|v| v.hmac == key.1)
+                        .filter_map(|v| v.replaced_at)
+                        .max()
+                        .map(|replaced| replaced + retention)
+                };
+                if let Some(until) = needed.filter(|until| *until > stored.until && *until > now) {
+                    plan.push((key, stored, until));
+                }
+            }
+            plan
+        };
+        let mut extended = vec![];
+        let mut failures = vec![];
+        for (key, stored, until) in &plan {
+            match self
+                .document_service
+                .keep_until(key.0, key.1, stored, *until)
+                .await
+            {
+                Ok(()) => extended.push((*key, stored.clone(), *until)),
+                Err(err) => failures.push(format!("{err:?}")),
+            }
+        }
+        let mut lock = self.index_db.lock().await;
+        let mut tx = ServerTx::begin(&mut lock).map_err(|err| format!("{err:?}"))?;
+        for (key, stored, until) in &extended {
+            if tx.locks.get(key) == Some(stored) {
+                let lock = StoredLock { version: stored.version.clone(), until: *until };
+                tx.locks.insert(*key, lock).map_err(|err| format!("{err:?}"))?;
+            }
+        }
+        tx.end().map_err(|err| format!("{err:?}"))?;
+        match failures.first() {
+            None => Ok(extended.len()),
+            Some(first) => Err(format!(
+                "extending {} of {} locks failed, the first: {first}",
+                failures.len(),
+                plan.len()
+            )),
+        }
     }
 
     /// Prunes now and every [PRUNE_EVERY], recording how each went for the health check.
@@ -349,7 +420,15 @@ where
         loop {
             every.tick().await;
             let now = get_time().0;
-            match self.prune_history(now).await {
+            // pruning goes on whatever the locks did; either failing fails the health check
+            let locked = self.keep_locks(now).await;
+            let pruned = self.prune_history(now).await;
+            let pruned = match (locked, pruned) {
+                (Ok(_), pruned) => pruned,
+                (Err(err), Ok(_)) => Err(err),
+                (Err(locks), Err(prune)) => Err(format!("{prune}; {locks}")),
+            };
+            match pruned {
                 Ok(pruned) => {
                     if pruned != Pruned::default() {
                         tracing::info!(pruned.versions, pruned.contents, "pruned history");

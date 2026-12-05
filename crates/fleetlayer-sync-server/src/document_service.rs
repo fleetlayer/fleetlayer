@@ -12,6 +12,101 @@ use uuid::Uuid;
 /// The server's [DocumentStore], whose documents each have a path.
 pub trait DocumentService: DocumentStore {
     fn get_path(&self, id: Uuid, hmac: DocumentHmac) -> PathBuf;
+
+    /// Fleetlayer: stores a document as [DocumentStore::insert] does, and answers how it's locked where the storage
+    /// locks what it stores (Object Lock): the stored copy's own version, and until when nobody can remove it.
+    fn insert_locked(
+        &self, id: Uuid, hmac: DocumentHmac, content: &EncryptedDocument,
+    ) -> impl std::future::Future<Output = LbResult<Option<StoredLock>>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            self.insert(id, hmac, content).await?;
+            Ok(None)
+        }
+    }
+
+    /// Fleetlayer: extends the lock of the stored copy `lock` names to `until` (milliseconds since the epoch).
+    fn keep_until(
+        &self, _id: Uuid, _hmac: DocumentHmac, _lock: &StoredLock, _until: i64,
+    ) -> impl std::future::Future<Output = LbResult<()>> + Send {
+        async { Ok(()) }
+    }
+}
+
+/// Fleetlayer: how a stored copy is locked: the storage's own version of it (S3's version id), and until when
+/// (milliseconds since the epoch).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredLock {
+    pub version: String,
+    pub until: i64,
+}
+
+/// Fleetlayer: where the server keeps documents: a folder, or an S3-compatible bucket.
+#[derive(Clone)]
+pub enum Documents {
+    Disk(OnDiskDocuments),
+    S3(crate::s3::S3Documents),
+}
+
+impl DocumentStore for Documents {
+    async fn insert(
+        &self, id: Uuid, hmac: DocumentHmac, content: &EncryptedDocument,
+    ) -> LbResult<()> {
+        match self {
+            Documents::Disk(d) => d.insert(id, hmac, content).await,
+            Documents::S3(d) => d.insert(id, hmac, content).await,
+        }
+    }
+
+    async fn maybe_get(&self, id: Uuid, hmac: DocumentHmac) -> LbResult<Option<EncryptedDocument>> {
+        match self {
+            Documents::Disk(d) => d.maybe_get(id, hmac).await,
+            Documents::S3(d) => d.maybe_get(id, hmac).await,
+        }
+    }
+
+    async fn delete(&self, id: Uuid, hmac: DocumentHmac) -> LbResult<()> {
+        match self {
+            Documents::Disk(d) => d.delete(id, hmac).await,
+            Documents::S3(d) => d.delete(id, hmac).await,
+        }
+    }
+
+    fn exists(&self, id: Uuid, hmac: DocumentHmac) -> bool {
+        match self {
+            Documents::Disk(d) => d.exists(id, hmac),
+            Documents::S3(d) => d.exists(id, hmac),
+        }
+    }
+}
+
+impl DocumentService for Documents {
+    fn get_path(&self, id: Uuid, hmac: DocumentHmac) -> PathBuf {
+        match self {
+            Documents::Disk(d) => d.get_path(id, hmac),
+            Documents::S3(d) => d.get_path(id, hmac),
+        }
+    }
+
+    async fn insert_locked(
+        &self, id: Uuid, hmac: DocumentHmac, content: &EncryptedDocument,
+    ) -> LbResult<Option<StoredLock>> {
+        match self {
+            Documents::Disk(d) => d.insert_locked(id, hmac, content).await,
+            Documents::S3(d) => d.insert_locked(id, hmac, content).await,
+        }
+    }
+
+    async fn keep_until(
+        &self, id: Uuid, hmac: DocumentHmac, lock: &StoredLock, until: i64,
+    ) -> LbResult<()> {
+        match self {
+            Documents::Disk(d) => d.keep_until(id, hmac, lock, until).await,
+            Documents::S3(d) => d.keep_until(id, hmac, lock, until).await,
+        }
+    }
 }
 
 /// A store failure as an endpoint's internal error.

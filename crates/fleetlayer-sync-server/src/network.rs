@@ -67,16 +67,29 @@ impl ServerState<OnDiskDocuments> {
     /// version, kept after a newer one replaces it). Everything the server has is in that folder, so moving it moves the
     /// server.
     pub fn open(dir: &Path, config: Config) -> std::io::Result<Self> {
-        let (documents, index) = (dir.join("documents"), dir.join("index"));
-        std::fs::create_dir_all(&documents)?;
+        ServerState::open_with(dir, config, disk_documents(dir)?)
+    }
+}
+
+/// The documents folder of a server in `dir` (`documents/`), after removing what writes the server's stopping cut short.
+pub fn disk_documents(dir: &Path) -> std::io::Result<OnDiskDocuments> {
+    let documents = dir.join("documents");
+    std::fs::create_dir_all(&documents)?;
+    remove_partial_writes(&documents)?;
+    Ok(OnDiskDocuments::new(documents))
+}
+
+impl<D: DocumentService> ServerState<D> {
+    /// A server keeping its index in `dir` (`index/`) and its documents in `documents`.
+    pub fn open_with(dir: &Path, config: Config, documents: D) -> std::io::Result<Self> {
+        let index = dir.join("index");
         std::fs::create_dir_all(&index)?;
-        remove_partial_writes(&documents)?;
         let index_db = ServerDb::init(&db_rs::config::Config::default().log_location(index))
             .map_err(|err| std::io::Error::other(format!("opening the index: {err:?}")))?;
         Ok(ServerState {
             config,
             index_db: Arc::new(tokio::sync::Mutex::new(index_db)),
-            document_service: OnDiskDocuments::new(documents),
+            document_service: documents,
             clock: Default::default(),
             uploads: Default::default(),
             pruning: Default::default(),

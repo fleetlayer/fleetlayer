@@ -3160,6 +3160,30 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **Where it lives now:** `crates/fleetlayer-sync-server/src/network.rs`, `src/bin/fleetlayer-sync-server.rs`,
   `src/document_service.rs`. Written into [Run your own sync server](guides/sync-server.md).
 
+## Object Lock only protects what's locked for long enough
+
+- **What it is:** putting a backup or history in an S3 bucket with Object Lock is the usual answer to "a stolen key
+  mustn't be able to erase it". Three things undo it quietly. A version locked for N days from when it was written is
+  unprotected once it's older than that, even if it was replaced only yesterday and the history promises N days from
+  then. A delete on a locked bucket "works" (it adds a delete marker) and the bytes stay, paid for, until a lifecycle
+  rule removes them. And a bucket created without Object Lock, a service that ignores the headers, or keys with
+  `s3:BypassGovernanceRetention` all accept the lock headers without complaint.
+- **How it was solved:** each version is locked for the retention when written, and the index records the bucket's
+  version id for it. An hourly pass locks a file's current version again once less than half the retention is left,
+  and extends each replaced or deleted version to the retention after that. Two traps found in review: an extension
+  without `versionId` goes to the key's newest version, so anyone with the keys could write junk over a name and have
+  the junk locked in place of the real copy; and one past-dated or shortening extension (S3 refuses both) made the
+  whole pass fail every hour, so a pass skips what it needn't extend and one failure doesn't stop the rest. The guide
+  adds a lifecycle rule for noncurrent versions and delete markers, and keys without bypass or version deletes (reading
+  the lock back needs `s3:GetObjectRetention`). At every start the server writes a probe locked for a day, reads the
+  lock back, tries to remove that version with the governance bypass and checks it's still there; it refuses to start
+  if the removal works or the probe isn't locked. Services refuse that removal differently (AWS 403, MinIO 400 "WORM
+  protected"), so the version still being there is the proof, not the status code. Signing uses `aws-sigv4` over the
+  HTTP client already there (not the whole AWS SDK), checked against AWS's own worked example and against MinIO.
+- **Where it lives now:** `crates/fleetlayer-sync-server/src/s3.rs`, `src/history.rs` (`keep_locks`),
+  [Run your own sync server](guides/sync-server.md#files-in-a-bucket-locked); `tests/s3.rs` has an ignored test
+  against a real bucket (`FLEETLAYER_TEST_S3`).
+
 ## A file's history has to survive content that comes back
 
 - **What it is:** a sync server that keeps old versions for a while (so an agent overwriting or deleting files is a
