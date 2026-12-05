@@ -11,6 +11,7 @@ mod access;
 mod cloud;
 mod columns;
 pub mod logos;
+mod network;
 mod radial;
 mod secrets;
 mod zones;
@@ -36,6 +37,7 @@ pub const LAYOUTS: &[(&str, &str, &str)] = &[
         "Secrets",
         "Where each secret is kept, the node that sends it, and the nodes it reaches, sealed to each one",
     ),
+    ("network", "Network", "What each machine runs on, the networks it's on, and the ports it opens on each"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +94,43 @@ pub struct AMachine {
     /// The OS's logo slug, when the node says which OS it runs.
     pub os: Option<&'static str>,
     pub nodes: Vec<ANode>,
+    /// Where it runs, from the first of its nodes that reports it (they share the machine).
+    pub placement: Option<crate::model::Placement>,
+}
+
+impl AMachine {
+    /// "VM (kvm) on rack-1", "Container (lxc)", "Physical machine", "Hetzner VM"; None when no node reports it.
+    pub fn kind_label(&self) -> Option<String> {
+        let p = self.placement.as_ref()?;
+        let what = match p.kind.as_str() {
+            "vm" => "VM",
+            "container" => "Container",
+            _ => "Physical machine",
+        };
+        let mut s = match (&p.provider, &p.engine) {
+            (Some(pr), _) if p.kind == "machine" => format!("{} dedicated server", provider_name(pr)),
+            (Some(pr), _) => format!("{} {what}", provider_name(pr)),
+            (None, Some(e)) => format!("{what} ({e})"),
+            (None, None) => what.to_string(),
+        };
+        if let Some(h) = &p.host {
+            s.push_str(&format!(" on {h}"));
+        }
+        Some(s)
+    }
+}
+
+/// A cloud's name as people write it.
+pub fn provider_name(p: &str) -> String {
+    match p {
+        "aws" => "AWS".into(),
+        "gcp" => "Google Cloud".into(),
+        "azure" => "Azure".into(),
+        "digitalocean" => "DigitalOcean".into(),
+        "openstack" => "OpenStack".into(),
+        "upcloud" => "UpCloud".into(),
+        _ => title_case(p),
+    }
 }
 
 impl AMachine {
@@ -326,6 +365,7 @@ impl Fleet {
         let mut machines = vec![];
         for (name, nodes) in s.machines() {
             let os = nodes.iter().find_map(|n| n.status.as_ref().and_then(|st| st.os.as_deref()).and_then(os_logo));
+            let placement = nodes.iter().find_map(|n| n.status.as_ref().and_then(|st| st.placement.clone()));
             let nodes = nodes
                 .iter()
                 .map(|n| {
@@ -351,7 +391,7 @@ impl Fleet {
                     }
                 })
                 .collect();
-            machines.push(AMachine { name, os, nodes });
+            machines.push(AMachine { name, os, nodes, placement });
         }
         // Machines with agents first, then the rest; each by name.
         machines.sort_by_key(|m| (!m.nodes.iter().any(|n| n.role == Role::Agents), m.name.clone()));
@@ -566,6 +606,7 @@ pub fn svg(f: &Fleet, which: &str, theme: Theme, title: &str) -> String {
         "radial" => radial::draw(f, title),
         "access" => access::draw(f, title),
         "secrets" => secrets::draw(f, title),
+        "network" => network::draw(f, title),
         _ => cloud::draw(f, title),
     };
     format!(
@@ -731,6 +772,19 @@ mod tests {
                     for c in ["c-allowed", "c-ask", "c-some", "c-denied"] {
                         assert!(g.contains(c), "access: {c}");
                     }
+                    continue;
+                }
+                if *k == "network" {
+                    // A row per machine, its nodes named; the internet's open ports red, a closed network grey, the
+                    // VMs under their host.
+                    for m in &f.machines {
+                        assert!(g.contains(&format!(">{}<", esc(&m.name))), "network: {}", m.name);
+                    }
+                    for c in ["n-pill n-public", "n-pill n-lan", "n-pill n-private", "Internet", "Tailnet", "n-host"] {
+                        assert!(g.contains(c), "network: {c}");
+                    }
+                    assert!(g.contains("on build-server"), "a VM names its host");
+                    assert!(g.contains("443 https"));
                     continue;
                 }
                 for x in &f.senders {

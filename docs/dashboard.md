@@ -83,14 +83,17 @@ admin (People, Teams, Rules, Access, Guests).
   the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
   1Password, Matrix, Slack). Each webhook's line says how it's protected: green with a lock when the control plane
   checks the sender's signature (GitHub, Sentry, CircleCI), amber when only the secret in the endpoint's address
-  protects it. Six layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
+  protects it. Seven layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
   travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail),
   **Access** (who may use what: a row for each node, a column for each kind of reach and each shared tool, command and
   pages space, every cell allowed, asks first, allowed to some of the other nodes, or denied, as the access policy
   decides now; for the dashboard's admins, from `GET /v1/access`) and **Secrets** (where each secret is kept, the node
   that sends it and the nodes that receive it: the 1Password plugin's grants, items delivered ahead or asked for each
   run, the cookies plugin's shared sets, and the AI auth hub's Claude and Codex sign-ins, every delivery sealed to one
-  node's key through the control plane, from the readings those plugins publish); each in a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
+  node's key through the control plane, from the readings those plugins publish) and **Network** (what each machine
+  runs on, physical, a VM or a container and on which host or cloud, a line for each network: the internet, the
+  tailnet, each VPN and LAN, and on each network a machine is on, the ports it opens there: red to the internet, amber
+  to a LAN, green to the tailnet or a VPN only; from each node's `placement`, below); each in a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
   styles inside, and **Export PNG** a picture of it at twice its size. Logos are from Simple Icons; a sender it doesn't
   recognise from the endpoint's reader or name gets a plain webhook mark. The address `/graph`, the page this replaced,
   opens it.

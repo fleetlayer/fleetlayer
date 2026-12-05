@@ -116,3 +116,21 @@
 .arch .a-seal .a-lock path { stroke: var(--a-accent); }
 .arch .a-dot.d-sealed { fill: var(--a-accent); stroke: none; }
 .arch .a-dot.d-ask { fill: var(--a-secret); stroke: none; }
+
+/* Network & exposure: a line per network, a pill per machine on it with the ports it opens there. */
+.arch .n-bus { fill: none; stroke-width: 3; stroke-opacity: .45; stroke-linecap: round; }
+.arch .n-bus.n-public { stroke: var(--a-deny); }
+.arch .n-bus.n-tailnet, .arch .n-bus.n-vpn { stroke: var(--a-signed); }
+.arch .n-bus.n-lan { stroke: var(--a-secret); }
+.arch .n-row { fill: none; stroke: var(--a-strong); stroke-width: 1.2; }
+.arch .n-host { fill: none; stroke: var(--a-mute); stroke-width: 1.2; }
+.arch .n-pill { fill: var(--a-card); stroke-width: 1.4; }
+.arch .n-pill-t { font-size: 11px; font-weight: 650; }
+.arch .n-pill.n-public { stroke: var(--a-deny); }
+.arch .n-pill-t.n-public { fill: var(--a-deny); }
+.arch .n-pill.n-lan { stroke: var(--a-secret); }
+.arch .n-pill-t.n-lan { fill: var(--a-secret); }
+.arch .n-pill.n-private { stroke: var(--a-signed); }
+.arch .n-pill-t.n-private { fill: var(--a-signed); }
+.arch .n-pill.n-closed { stroke: var(--a-strong); }
+.arch .n-pill-t.n-closed { fill: var(--a-mute); font-weight: 500; }

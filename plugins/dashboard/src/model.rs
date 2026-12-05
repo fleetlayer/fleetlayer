@@ -59,11 +59,44 @@ pub struct NodeStatus {
     pub problem: Option<String>,
     pub version: Option<String>,
     pub os: Option<String>,
+    /// Where it runs (the node's `placement`): the kind of machine, its networks, the ports it listens on.
+    pub placement: Option<Placement>,
     pub plugins: Vec<PluginState>,
     /// The projects its sessions are grouped under, in its order (`projects:` in its node.yaml); empty: none.
     pub projects: Vec<String>,
     #[serde(skip)]
     pub at: String,
+}
+
+/// Where a node runs, as it reports it in `node.status`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Placement {
+    /// `machine`, `vm` or `container`.
+    pub kind: String,
+    pub engine: Option<String>,
+    pub provider: Option<String>,
+    /// The machine a VM or container runs on, as node.yaml names it.
+    pub host: Option<String>,
+    pub networks: Vec<PlacedNetwork>,
+    pub listening: Vec<Listening>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PlacedNetwork {
+    /// `tailnet`, `vpn`, `lan` or `public`.
+    pub kind: String,
+    pub interface: String,
+    pub cidr: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Listening {
+    pub port: u16,
+    /// `all`, or the kind of the one network it's bound to.
+    pub on: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

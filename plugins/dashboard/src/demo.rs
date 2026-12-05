@@ -440,6 +440,33 @@ impl Demo {
             json!({"name": name, "enabled": true, "state": state, "since": iso(now - 3 * day), "version": "0.4.0",
                 "roles": roles, "restarts": 0, "problem": problem, "services": services})
         };
+        // Where each demo machine runs: made up, in the documentation address ranges.
+        let placed = |n: &str| -> Value {
+            let net =
+                |kind: &str, interface: &str, cidr: &str| json!({"kind": kind, "interface": interface, "cidr": cidr});
+            let port = |port: u16, on: &str| json!({"port": port, "on": on});
+            let home = net("lan", "en0", "192.168.1.0/24");
+            match n {
+                "laptop" => json!({"kind": "machine", "networks": [home, net("tailnet", "utun4", "100.71.4.10/32")],
+                    "listening": [port(5000, "all"), port(7000, "all")]}),
+                "studio" => json!({"kind": "machine", "networks": [home, net("tailnet", "utun3", "100.71.4.22/32")],
+                    "listening": [port(22, "all"), port(5900, "all")]}),
+                "workers" | "reviewer" => json!({"kind": "vm", "engine": "kvm", "host": "build-server",
+                    "networks": [net("lan", "ens18", "10.10.0.0/24"), net("tailnet", "tailscale0", "100.71.4.31/32")],
+                    "listening": [port(22, "tailnet"), port(3000, "lan"), port(4321, "lan")]}),
+                "build" => json!({"kind": "machine", "provider": "hetzner",
+                    "networks": [net("public", "eth0", "198.51.100.24/32"), net("lan", "vmbr1", "10.10.0.0/24"),
+                                 net("tailnet", "tailscale0", "100.71.4.30/32")],
+                    "listening": [port(22, "all"), port(8006, "lan"), port(9100, "tailnet")]}),
+                "rented-1" => json!({"kind": "vm", "provider": "hetzner",
+                    "networks": [net("public", "eth0", "198.51.100.77/32"), net("tailnet", "tailscale0", "100.71.4.40/32")],
+                    "listening": [port(22, "tailnet")]}),
+                "edge" => json!({"kind": "vm", "provider": "digitalocean",
+                    "networks": [net("public", "eth0", "203.0.113.40/32"), net("tailnet", "tailscale0", "100.71.4.2/32")],
+                    "listening": [port(22, "tailnet"), port(80, "all"), port(443, "all")]}),
+                _ => Value::Null,
+            }
+        };
         let status = |n: &str, os: &str, plugins: Vec<Value>| {
             let problem: Vec<String> = plugins
                 .iter()
@@ -451,7 +478,7 @@ impl Demo {
                 .collect();
             json!({"kind": "node.status", "key": n, "node": n, "at": iso(now - 30_000), "data": {
                 "healthy": problem.is_empty(), "problem": if problem.is_empty() { Value::Null } else { json!(problem.join("; ")) },
-                "version": "0.4.0", "os": os, "plugins": plugins}})
+                "version": "0.4.0", "os": os, "plugins": plugins, "placement": placed(n)}})
         };
         // A node that hasn't upgraded a plugin yet.
         let older = |mut p: Value, v: &str| {
