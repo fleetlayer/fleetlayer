@@ -1241,7 +1241,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
     let mut o = errors(s);
     o.push_str(&page_head(
         "Access",
-        "Roles that stay off until someone opens a window for them, and how you're told of shares and mentions.",
+        "How you're told of shares and mentions, and roles that stay off until someone opens a window for them.",
     ));
     if let Some(n) = &s.notifications {
         o.push_str(&notifications(n, c));
