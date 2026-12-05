@@ -68,6 +68,8 @@ Most releases need only the installer or a node's own update. These need more, o
   minute, and a file still missing after ten minutes is a problem in the plugin's status.
 
 - **Start approvals hash the same in every build.** What an approval of a session start is bound to (and a subscription's start) is now written in a fixed order by hand, so its hash no longer changes with serde_json's `preserve_order` feature, which any crate in a build can turn on. The order is the one they had, so approvals already given still match (sc-9656).
+
+- **Start approvals hash the same in every build.** What an approval of a session start is bound to (and a subscription's start) is now written in a fixed order by hand, so its hash no longer changes with serde_json's `preserve_order` feature, which any crate in a build can turn on. It's the order a whole-workspace build used; a control plane built on its own (the release images) hashed them with sorted keys, so a standing approval of a start it holds may be asked for once more (sc-9656).
 - **Slack: a rotated token works without a restart.** The plugin reads its token files again at every check (every 5
   minutes), so a new bot token written to its file takes effect within 5 minutes, as the refused-token message says.
 - **Leases have fencing numbers** (sc-9592). Each lease that starts gets a number

@@ -3145,7 +3145,7 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   nothing in the code that changed.
 - **How it was solved:** never hash `Value::to_string()`. Either sort keys explicitly before hashing (the node's
   approval gate does), or write the object's text by hand in a fixed order, with each scalar serialized on its own
-  (the control plane's start approvals, keeping the order they always had so existing approvals still match). A test
+  (the control plane's start approvals, in the order a workspace build gave them). A test
   pins the exact text.
 - **Where it lives now:** `crates/fleetlayer-control/src/route.rs` (`canonical`, `json_text`), `starts.rs`
   (`bound_text`), `crates/fleetlayer-node/src/gate.rs` (`args_hash`, sorted keys). To write into: a guide on building
