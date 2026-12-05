@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
   so a call never waits on the log. A batch too long for the log is signed as its first part and the SHA-256 of the
   whole, kept whole with the receipt. Actions that wait more than 15 minutes for the log, or couldn't be journaled,
   are a problem in the node's health, and dropped ones are told to the log once it's back.
+- **A script killed while its build waits for a slot leaves the line** (sc-9816). `scripts/on-dev` runs `fleetlayer
+  lease run` while it waits for a slot from a pool; killed (a `timeout`, a stopped task), it left that run behind, still
+  in line, and it would run the build when a slot came free. A waiting `lease run` now leaves the line when the process
+  in `$FLEETLAYER_LEASE_PID` (on-dev sets it to itself) has exited, and stopping a wait withdraws every lease of a
+  pool's request, not only the first.
 - **An account at its usage limit isn't an expired token.** ai-auth's token check that Claude answers with "You've hit
   your weekly limit · resets …" now publishes `claude.token_health` as `ok: true` with `limited: true` and the limit,
   instead of `ok: false`, and `fleetlayer-claude-accounts` shows such an account as `ok` with its usage and reset times

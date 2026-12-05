@@ -460,3 +460,55 @@ fn a_waiting_run_stopped_with_term_or_hup_withdraws_and_exits() {
         let _ = Command::new("kill").arg(pid.trim()).status();
     }
 }
+
+/// The script a waiting `lease run` is for ($FLEETLAYER_LEASE_PID, as on-dev sets it) is killed outright, leaving the
+/// run behind: the run leaves the line and exits, rather than waiting on and later running a build nobody wants.
+/// (hosted sync, 5 Dec 2026: on-dev killed by `timeout` or a task stop left its requests in line.)
+#[test]
+fn a_waiting_run_leaves_the_line_when_its_script_is_killed() {
+    let mut f = one_slot_fleet("flscript");
+    let work_pid = f.hub.home.join("work.pid");
+    let script = format!("echo $$ > {}; exec sleep 300", work_pid.display());
+    let holder = f
+        .hub
+        .command("fleetlayer")
+        .args(["lease", "run", "build", "--reason", "holder", "--at", "leases@hub", "--", "sh", "-c", &script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    f.children.push(holder);
+    wait_until("the holder to hold", 30, || line(&f.hub).is_some_and(|(h, _)| h == ["holder"]));
+
+    // The script: anything with a PID that the test can kill.
+    let script = Command::new("sleep").arg("300").spawn().unwrap();
+    let mut waiter = f
+        .hub
+        .command("fleetlayer")
+        .env("FLEETLAYER_LEASE_PID", script.id().to_string())
+        .args(["lease", "run", "build", "--reason", "orphan", "--at", "leases@hub", "--", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until("the waiter to wait", 30, || line(&f.hub).is_some_and(|(_, w)| w == ["orphan"]));
+    kill9(&script);
+    let mut script = script;
+    let _ = script.wait();
+    let until = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(s) = waiter.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > until {
+            let _ = waiter.kill();
+            panic!("the run still waits 15s after its script was killed");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert_eq!(status.code(), Some(1), "the run exits 1 when its script has gone");
+    assert_eq!(line(&f.hub).map(|(_, w)| w), Some(vec![]), "the request left the line");
+    if let Ok(pid) = std::fs::read_to_string(&work_pid) {
+        let _ = Command::new("kill").arg(pid.trim()).status();
+    }
+}

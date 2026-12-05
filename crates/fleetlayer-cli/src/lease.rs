@@ -200,7 +200,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
                 "idle": idle, "tie": tie, "pid": pid, "or": or, "exclude": exclude, "requestKey": request_key(),
                 "priority": priority});
             let keeper = (tie == "process").then_some(pid);
-            let (v, kept) = take(socket, &target, args, wait, as_json, keeper).await?;
+            let (v, kept) = take(socket, &target, args, wait, as_json, keeper, keeper).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
             if lease["tie"]["kind"] == "process" && kept != Some(id) {
@@ -228,7 +228,13 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": true, "ttl": ttl,
                 "idle": Value::Null, "tie": "process", "pid": me, "or": or, "exclude": exclude,
                 "requestKey": request_key(), "priority": priority});
-            let (v, kept) = take(socket, &target, args, true, as_json, Some(me)).await?;
+            // The script that ran this (on-dev sets $FLEETLAYER_LEASE_PID to itself): killed while this waits, it
+            // leaves this process behind, and the request would stay in line and later run a build nobody wants.
+            let script = std::env::var("FLEETLAYER_LEASE_PID")
+                .ok()
+                .and_then(|p| p.trim().parse::<u32>().ok())
+                .filter(|p| *p > 1 && *p != me);
+            let (v, kept) = take(socket, &target, args, true, as_json, Some(me), script).await?;
             let lease = &v["lease"];
             let id = lease["id"].as_u64().ok_or_else(|| anyhow::anyhow!("the authority's answer has no lease: {v}"))?;
             if lease["phase"] != "held" {
@@ -350,14 +356,16 @@ async fn take(
     wait: bool,
     as_json: bool,
     keeper: Option<u32>,
+    watch: Option<u32>,
 ) -> anyhow::Result<(Value, Option<u64>)> {
     let kept = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
     let kept_by = kept.clone();
     // One key for this request, kept across the retries below: the authority answers a retry with the same
     // request (in its place in line, or held if it started meanwhile) instead of queueing another.
     let mut in_line = InLine { as_json, said: None };
-    // The ID of the request in line (once the authority said it), so a Ctrl-C or a kill withdraws it.
-    let waiting = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+    // The IDs of the request in line (once the authority said them: a pool's has one per member), so a Ctrl-C, a
+    // kill, or the end of the process it's for withdraws them all.
+    let waiting = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
     let w = waiting.clone();
     // A wait cut off by the authority, its node or the control plane restarting asks again, however long the wait
     // has lasted and however often it's cut off (two deploys in a row: 3 Dec 2026), rather than leaving the script
@@ -370,7 +378,10 @@ async fn take(
         loop {
             let r = call_following(socket, target, "acquire", args.clone(), |leases| {
                 if let Some(id) = in_line.heard(leases) {
-                    *w.lock().unwrap() = Some(id);
+                    *w.lock().unwrap() = leases
+                        .as_array()
+                        .map(|all| all.iter().filter_map(|l| l["id"].as_u64()).collect())
+                        .unwrap_or_else(|| vec![id]);
                     let mut k = kept_by.lock().unwrap();
                     if let Some(pid) = keeper
                         && *k != Some(id)
@@ -394,15 +405,23 @@ async fn take(
     };
     let v = tokio::select! {
         r = asking => r?,
-        code = stopped() => {
-            // Stopped while in line (Ctrl-C, a timeout's kill): the request leaves the line now, rather than
-            // after the authority's grace.
-            let id = *waiting.lock().unwrap();
-            if let Some(id) = id {
-                let release = call(socket, target, "release", json!({"id": id}), false);
-                if tokio::time::timeout(Duration::from_secs(5), release).await.is_ok_and(|r| r.is_ok()) {
-                    eprintln!("Stopped waiting: withdrew lease #{id}.");
+        code = async { tokio::select! { c = stopped() => c, () = gone(watch) => 1 } } => {
+            // Stopped while in line (Ctrl-C, a timeout's kill, or the script it waits for was killed): the request
+            // leaves the line now, every member of a pool's, rather than after the authority's grace.
+            let ids = waiting.lock().unwrap().clone();
+            let withdraw = async {
+                let mut done = vec![];
+                for id in ids {
+                    if call(socket, target, "release", json!({"id": id}), false).await.is_ok() {
+                        done.push(format!("#{id}"));
+                    }
                 }
+                done
+            };
+            if let Ok(done) = tokio::time::timeout(Duration::from_secs(10), withdraw).await
+                && !done.is_empty()
+            {
+                eprintln!("Stopped waiting: withdrew lease {}.", done.join(", "));
             }
             std::process::exit(code);
         }
@@ -455,6 +474,15 @@ async fn run_holding(command: &[String], env: &[(&str, String)]) -> i32 {
 }
 
 /// Resolves with the exit code when this process is told to stop (Ctrl-C, SIGTERM, SIGHUP).
+/// When `pid` exits (checked every 2 seconds); never, with none.
+async fn gone(pid: Option<u32>) {
+    let Some(pid) = pid else { return std::future::pending().await };
+    while alive(pid) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    eprintln!("Process {pid}, which this waited for, has exited: leaving the line.");
+}
+
 async fn stopped() -> i32 {
     use tokio::signal::unix::{SignalKind, signal};
     let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
