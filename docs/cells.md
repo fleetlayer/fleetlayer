@@ -167,8 +167,10 @@ accept SSE-C only over HTTPS.
 
 Each cell's Service has two ports: 7600 for its API, links and pages, and 7601 for [webhooks](events.md) from outside
 (GitHub's, Sentry's), on a listener of their own. Only the namespaces in `network.ingress_namespaces` reach either.
-Your ingress gives each cell its hostnames and routes them to the cell's `address` and `hooks_address` (the
-provisioner's `GET /v1/cells/<name>` gives both), so a sender reaches one cell's hooks and nothing else of it.
+Your ingress gives each cell its hostnames and routes them to the cell's `address`, `hooks_address` and
+`dashboard_address` (the provisioner's `GET /v1/cells/<name>` gives them), so a sender reaches one cell's hooks and
+nothing else of it. The manager assumes no hostname: tell the provisioner your pattern (`public` in its settings) and
+its answer gives each cell's `hooks_url` and `dashboard_url` too, for the account service to show the cell's owner.
 
 ### Each cell's storage credentials
 
@@ -239,6 +241,9 @@ provisioner:
     - { id: cloud-1, public_key: … }
   escrow_recipients: [age1pq…] # each new cell's replica key, sealed to these, in the provisioner's log
   ingress_namespaces: [accounts] # only pods in these namespaces may reach it (a NetworkPolicy)
+  public:                     # optional: where your ingress publishes each cell, {cell} for its name
+    hooks_url: https://hooks-{cell}.example.com
+    dashboard_url: https://{cell}.dash.example.com
 ```
 
 The provisioner needs per-cell credentials (`kind: r2`): with `static` it would give every cell the same key, and it
@@ -283,7 +288,7 @@ for trying it out.
 | Request | Answer |
 | --- | --- |
 | `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state, plus `setup_code` in the answer that made the cell's Secrets: only its hash is kept, so keep it for the cell's owner. Asking again for the same name and plane gives the same answer without the code, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `dashboard_address` (its dashboard, once ready, when its release runs one), `hooks_url` and `dashboard_url` (the public addresses from `public` in the settings, with the same conditions; null when unset), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
 | `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code"}`: a new setup code, replacing the one before (lost, or the first answer never arrived). The cell's control plane reads the new hash from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
 | `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
 

@@ -74,6 +74,36 @@ pub struct Settings {
     /// How often credentials are checked for renewal, in seconds.
     #[serde(default = "default_renew_interval")]
     pub renew_interval_secs: u64,
+    /// The public addresses your ingress gives each cell, for the account service to show its owner.
+    #[serde(default)]
+    pub public: PublicUrls,
+}
+
+/// URL patterns with `{cell}` for the cell's name (`https://hooks-{cell}.example.com`): the manager assumes no
+/// hostname, so whoever runs the ingress says where it routes each cell. Unset: the answer gives null.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PublicUrls {
+    /// Where senders deliver the cell's webhooks (routed to its `hooks_address`).
+    #[serde(default)]
+    pub hooks_url: Option<String>,
+    /// The cell's dashboard (routed to its `dashboard_address`).
+    #[serde(default)]
+    pub dashboard_url: Option<String>,
+}
+
+impl PublicUrls {
+    fn check(&self) -> anyhow::Result<()> {
+        for (name, url) in [("hooks_url", &self.hooks_url), ("dashboard_url", &self.dashboard_url)] {
+            if let Some(u) = url {
+                ensure!(
+                    u.starts_with("https://") && u.contains("{cell}"),
+                    "provisioner.public.{name} {u:?} isn't an https:// URL with {{cell}} in it"
+                );
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -119,7 +149,7 @@ impl Settings {
         for r in &self.escrow_recipients {
             recipient(r).with_context(|| format!("provisioner.escrow_recipients {r}"))?;
         }
-        Ok(())
+        self.public.check()
     }
 
     pub fn release<'a>(&'a self, config: &'a Config) -> Option<&'a str> {
@@ -608,7 +638,7 @@ pub fn random(n: usize) -> String {
 
 // ---- What a cell's state is, for the account service ----
 
-pub fn state(cell: &Cell) -> Value {
+pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
     let s = cell.status.clone().unwrap_or_default();
     let state = match s.phase {
         Phase::Suspended => "suspended",
@@ -621,6 +651,10 @@ pub fn state(cell: &Cell) -> Value {
     // Webhooks from outside (GitHub's, Sentry's) reach the cell here, through the ingress, which routes the cell's
     // hooks hostname to it (docs/cells.md).
     let hooks_address = (state == "ready").then(|| format!("control.{ns}.svc:{}", render::HOOKS_PORT));
+    // Its dashboard, when its release runs one.
+    let dashboard = state == "ready" && config.release(&s.release).is_some_and(|r| r.dashboard.is_some());
+    let dashboard_address = dashboard.then(|| format!("{}.{ns}.svc:{}", render::DASHBOARD, render::DASHBOARD_PORT));
+    let fill = |pattern: &Option<String>| pattern.as_ref().map(|p| p.replace("{cell}", &cell.name_any()));
     let updated = s.last_check.clone().or_else(|| cell.metadata.creation_timestamp.as_ref().map(|t| t.0.to_string()));
     json!({
         "name": cell.name_any(),
@@ -629,6 +663,9 @@ pub fn state(cell: &Cell) -> Value {
         "healthy": s.healthy,
         "address": address,
         "hooks_address": hooks_address,
+        "dashboard_address": dashboard_address,
+        "hooks_url": hooks_address.is_some().then(|| fill(&public.hooks_url)).flatten(),
+        "dashboard_url": dashboard_address.is_some().then(|| fill(&public.dashboard_url)).flatten(),
         "release": if s.release.is_empty() { None } else { Some(s.release.clone()) },
         "updated_at": updated,
         "plane_id": s.plane_id,
@@ -698,7 +735,7 @@ pub async fn handle(server: Arc<Server>, method: Method, uri: Uri, headers: Head
             }
             let cells: Api<Cell> = Api::all(server.client.clone());
             match cells.get_opt(name).await {
-                Ok(Some(cell)) => answer(StatusCode::OK, state(&cell)),
+                Ok(Some(cell)) => answer(StatusCode::OK, state(&cell, &server.config, &server.settings.public)),
                 Ok(None) => answer(StatusCode::NOT_FOUND, json!({ "error": "no such cell" })),
                 Err(e) => {
                     tracing::error!("reading cell {name}: {e}");
@@ -769,7 +806,7 @@ async fn create(server: &Server, keyid: &str, body: &[u8]) -> Response {
             }));
             let cells: Api<Cell> = Api::all(server.client.clone());
             let mut body = match cells.get_opt(&req.name).await {
-                Ok(Some(cell)) => state(&cell),
+                Ok(Some(cell)) => state(&cell, &server.config, &server.settings.public),
                 _ => json!({ "name": req.name, "state": "creating" }),
             };
             if let Some(code) = setup_code {
@@ -1073,20 +1110,37 @@ mod tests {
 
     #[test]
     fn a_cells_state_reads_from_its_status() {
+        let mut config = crate::config::tests::sample();
+        let none = PublicUrls::default();
+        let public = PublicUrls {
+            hooks_url: Some("https://hooks-{cell}.example.com".into()),
+            dashboard_url: Some("https://{cell}.dash.example.com".into()),
+        };
+        let state = |cell: &Cell, config: &Config| state(cell, config, &none);
         let mut cell = Cell::new("acme", CellSpec::default());
-        assert_eq!(state(&cell)["state"], "creating");
+        assert_eq!(state(&cell, &config)["state"], "creating");
         let st = cell.status.get_or_insert_with(Default::default);
         st.phase = Phase::Running;
         st.healthy = true;
         st.last_good = 1;
         st.release = "0.5.0".into();
-        let s = state(&cell);
+        let s = state(&cell, &config);
         assert_eq!(s["state"], "ready");
         assert_eq!(s["address"], "control.cell-acme.svc:7600");
         assert_eq!(s["hooks_address"], "control.cell-acme.svc:7601");
+        assert!(s["dashboard_address"].is_null() && s["hooks_url"].is_null(), "no dashboard image, no pattern");
+        config.releases[0].dashboard = Some("registry.example/fleetlayer/node@sha256:x".into());
+        let s = super::state(&cell, &config, &public);
+        assert_eq!(s["dashboard_address"], "dashboard.cell-acme.svc:7690");
+        assert_eq!(s["hooks_url"], "https://hooks-acme.example.com");
+        assert_eq!(s["dashboard_url"], "https://acme.dash.example.com");
+        assert!(PublicUrls { hooks_url: Some("http://hooks-{cell}.x".into()), ..none.clone() }.check().is_err());
+        assert!(PublicUrls { dashboard_url: Some("https://dash.x".into()), ..none.clone() }.check().is_err());
+        assert!(public.check().is_ok());
         cell.status.as_mut().unwrap().phase = Phase::Suspended;
-        assert_eq!(state(&cell)["state"], "suspended");
-        assert!(state(&cell)["address"].is_null());
-        assert!(state(&cell)["hooks_address"].is_null());
+        assert_eq!(state(&cell, &config)["state"], "suspended");
+        assert!(state(&cell, &config)["address"].is_null());
+        assert!(state(&cell, &config)["hooks_address"].is_null());
+        assert!(super::state(&cell, &config, &public)["hooks_url"].is_null(), "nothing until it's ready");
     }
 }

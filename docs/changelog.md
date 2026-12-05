@@ -77,6 +77,9 @@ Most releases need only the installer or a node's own update. These need more, o
   the cell's control plane and nothing else, and says sign-in isn't set up yet until the plane's devices can sign in.
   A view-only dashboard may now run with no sign-in and no token for that, and `serve` takes its settings from
   `FLEETLAYER_DASHBOARD_CONFIG`.
+- **The provisioner gives each cell's dashboard address and public addresses:** `dashboard_address`, and `hooks_url`
+  and `dashboard_url` filled in from the new optional `provisioner.public` patterns (`{cell}` for the cell's name),
+  null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
 - **`children` rules go by the requesting session's own ID** (sc-9581). When two sessions share a tab (after a
