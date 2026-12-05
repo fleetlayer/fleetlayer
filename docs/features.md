@@ -86,6 +86,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
 - [An admin role that's off until you start a timed window](guides/admin-window.md)
 - [A plane's admins made and changed only on your own devices, with a recovery kit](plane-root.md)
+- [Browsers signed in to a view-only dashboard by the plane's owner, from the phone app](browser-keys.md)
 - [Envelopes sealed to each reader's own post-quantum key, so a plane stores what it can't read](envelopes.md)
 - [Summaries sealed to your nodes, so the control plane neither reads nor forges them](plugins/summaries.md#sealed-summaries)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)

@@ -2143,6 +2143,11 @@ pub fn dashboard_is(address: Option<String>) {
     let _ = DASHBOARD.set(address);
 }
 
+/// The dashboard's address from `control.yaml`, if it names one.
+pub fn dashboard() -> Option<&'static str> {
+    DASHBOARD.get().and_then(|d| d.as_deref())
+}
+
 /// Every other name the fleet's own services answer to, from `control.yaml` (`other_names`), set once at start.
 pub fn other_names_are(names: Vec<String>) {
     let _ = OTHER_NAMES.set(names);

@@ -418,6 +418,10 @@ pub async fn post_signed_out(
     let before = r.before.min(crate::db::now_ms());
     let tenant = crate::db::DEFAULT_TENANT;
     let ids = crate::devices::signed_out(&app.db, tenant, &r.person, before, &r.sids).await.map_err(internal)?;
+    // Their browser keys enrolled by then are revoked too
+    crate::browser_keys::signed_out(&app.db, tenant, &r.person, before, &format!("signin:{by}"))
+        .await
+        .map_err(internal)?;
     if ids.is_empty() {
         return Ok(Json(json!({"removed": 0})));
     }

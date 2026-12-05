@@ -705,7 +705,8 @@ isn't one of the tenant's people, is refused, and so are the routes that don't f
 subscriptions, endpoints, links, a handoff by ID), as for a read token scoped to one. The control plane refuses it every change, whoever it names, an admin
 included: deciding or closing anything, saying, stopping or resuming in a session, starting one, sharing, people,
 links, guests, notification settings, approver keys and policy. So a dashboard's view-only mode doesn't rest on the
-dashboard alone: a compromised view-only dashboard still can't change anything.
+dashboard alone: a compromised view-only dashboard still can't change anything. Without a sign-in service, the plane's owner signs a browser in to it
+with a [browser key](browser-keys.md).
 
 **A read token for one person.** A service that shows one person their fleet and events (a deck, a bridge) gets a read
 token scoped to them, not one that reads everything: `fleetlayer-control token add deck --scope read --owner sam

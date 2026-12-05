@@ -254,6 +254,11 @@ pub async fn run(app: Arc<App>) {
             Ok(n) => tracing::info!(devices = n, "signed out devices unused for 90 days"),
             Err(e) => tracing::warn!("removing expired devices: {e}"),
         }
+        match crate::browser_keys::expire_idle(&app.db).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(browser_keys = n, "revoked browser keys unused for 90 days"),
+            Err(e) => tracing::warn!("revoking expired browser keys: {e}"),
+        }
         tokio::time::sleep(SWEEP_EVERY).await;
     }
 }

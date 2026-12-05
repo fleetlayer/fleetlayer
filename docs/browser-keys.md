@@ -1,0 +1,124 @@
+# Browser keys
+
+A browser key signs a browser in to a plane's [view-only dashboard](dashboard.md) as one person, when the plane has no
+[sign-in service](sso.md): a hosted cell before its owner sets one up, for example. The plane's owner adds it from the
+Fleetlayer phone app with their [plane root](plane-root.md) admin key. The control plane takes a browser key only in a
+statement signed by a current admin of the plane's root, so the admin token, and whoever runs the plane's machines with
+it, can't add one.
+
+Two things are trusted at pairing. Whoever serves the pairing page (for a hosted cell, the hosting provider) makes the
+key in your browser and shows you its fingerprint, so a page that lied could hand you its own key to approve. And
+before the plane has a root, whoever holds its setup code decides who its admins are: set the root up from your own
+phone first.
+
+A browser key is for viewing only. The dashboard it signs in to reads as its person with a `view` token
+([access control](access-control.md)), so nothing it does changes the fleet.
+
+## Pairing a browser
+
+1. The dashboard's pairing page makes an ECDSA P-256 key in the browser with WebCrypto. The key can't be exported,
+   and only pages from the dashboard's own address can use it. The page shows the key as a QR code, a **Copy code**
+   button, and the key's fingerprint:
+
+   ```
+   fleetlayer-browser:1?plane=<plane ID>&key=<public key>&origin=<the dashboard's origin>&label=<what the browser calls itself>
+   ```
+
+   `key` is the uncompressed point (65 bytes, starting `0x04`) in base64url without padding. `origin` is
+   `https://host[:port]`, as the browser's `location.origin` writes it (no default port). `label` is at most 64
+   bytes.
+2. In the Fleetlayer app, the owner scans the code (or pastes it, for a browser on the phone itself). The app refuses a
+   plane it holds no admin key for, and any origin but that of the dashboard the plane names in
+   `/.well-known/fleetlayer` (`dashboard`, its origin taken as a browser takes it: no path or default port). It shows the label as the browser's own claim, and the fingerprint to
+   compare with the one on the pairing page.
+3. The owner picks who the browser is for: someone the plane already has, or a new person, whom the plane makes on first
+   use (a person who never signs in, as [`people add`](access-control.md) makes). The app signs an enrol statement
+   with the owner's admin key and sends it to the plane.
+4. The pairing page signs in with the key ([Signing in](#signing-in)).
+
+The app takes codes only from its own scanner or paste box. It doesn't register `fleetlayer-browser:` as a link, so a
+web page can't open its confirm screen.
+
+## Statements
+
+Statements use the plane root's format: a header line, then one `name length:value` line per field, where `length`
+is the value's length in bytes, and each line ends with `\n`. Times are in seconds. The signature is over those bytes:
+ASN.1 DER for an ES256 admin key (as the Secure Enclave makes them), 64 bytes for EdDSA. Both are sent as base64url
+without padding.
+
+**Enrol.** Header `fleetlayer browser key v1`, then these fields, in this order:
+
+| Field    | Value                                                                                     |
+| -------- | ----------------------------------------------------------------------------------------- |
+| `plane`  | the plane's ID (`fp_…`)                                                                   |
+| `root`   | the plane root's ID (`fr_…`)                                                              |
+| `key`    | the browser's public key, as in the code                                                  |
+| `origin` | the dashboard's origin, as in the code                                                    |
+| `label`  | the browser's label, 1 to 64 bytes, no control or invisible formatting characters         |
+| `handle` | the person's handle: lowercase letters, digits, `.`, `_` and `-`, at most 64, not `p_…`   |
+| `person` | `new` (the handle must be free) or `existing` (the plane must have it)                    |
+| `name`   | a new person's display name, 1 to 100 characters; empty for an existing person            |
+| `scope`  | `view`                                                                                    |
+| `at`     | when it was signed                                                                        |
+| `by`     | the signing admin key's ID                                                                |
+
+`POST /v1/browser_keys` with `{"statement": {…the fields…}, "sig": "…"}` (`at` a JSON number, the rest strings).
+A bearer token sent with a statement is ignored: the statement alone decides. The control plane takes it only when:
+
+- `by` is an admin of the root's latest version, and the signature is good;
+- `plane` and `root` are this plane's;
+- `at` is within five minutes of the control plane's clock, so a statement can't be kept and used much later;
+- `origin` is the dashboard `control.yaml` names (`dashboard`), and `scope` is `view`;
+- the key was never enrolled before. A revoked key stays on record, so sending a statement again does nothing;
+- the person has fewer than 10 active browser keys.
+
+It answers `{kid, person, handle, label, fingerprint}`, or a status with a plain-text reason: 400 for a malformed
+statement, 403 for a signature, admin, plane, root, time or origin it refuses, 404 for an `existing` person it doesn't
+have, and 409 for a key enrolled before, a `new` handle that's taken, too many keys, or a plane with no root or no
+dashboard. Each key added is on the audit record, with its fingerprint.
+
+**Revoke.** Header `fleetlayer browser key revoke v1`, fields `plane`, `root`, `kid`, `at`, `by`. Send it as the body
+of `DELETE /v1/browser_keys/<kid>`.
+
+**List.** Header `fleetlayer browser keys list v1`, fields `plane`, `root`, `at`, `by`. `POST /v1/browser_keys/list`
+with it answers every key, for the app's list of paired browsers.
+
+## Listing and revoking
+
+`GET /v1/browser_keys` answers `{keys: [{kid, handle, label, origin, status, createdAt, lastUsedAt, fingerprint}]}`:
+every key for the admin token, and their own for a person's device. `DELETE /v1/browser_keys/<kid>` revokes a key, with
+the admin token, the device of the person it's for, or a signed revoke statement. A key is also revoked when its person
+is signed out everywhere or removed, and after 90 days unused, as a device is.
+
+## Signing in
+
+The dashboard's sign-in with a browser key (a single-use challenge the browser signs, bound to the dashboard's origin)
+comes in a later release.
+
+## Test vector
+
+From `crates/fleetlayer-control/src/browser_keys_tests.rs`. The enrol statement for these fields, with
+`by 16:a5sbjwybk7ijhmhg`:
+
+```
+fleetlayer browser key v1
+plane 29:fp_abcdefghijklmnopqrstuvwxyz
+root 29:fr_abcdefghijklmnopqrstuvwxyz
+key 87:BM4NSUEPcqvdXqYZl0hPk_t8PyYmSVJjjjFJh0avbrmwea-DkGxwP6SFy1G8Q0Kxw2GVG8pm9O8H2QNr8SRfhbk
+origin 24:https://dash.example.com
+label 13:Chrome on Mac
+handle 3:lee
+person 3:new
+name 8:Lee Park
+scope 4:view
+at 10:1765000000
+by 16:a5sbjwybk7ijhmhg
+```
+
+- The browser key's fingerprint: `ae24 62ea faf6 cd6f 6e21 c9ae 5cb1 3ad5`.
+- ES256 admin key `BLnsPArJ01K8_bw3uO7K6OIdymEbQTW-lZ79tkSTr-uyDeXhv7MI8pkblOjXBLG33tlHnmqXSw4X-pN3Qmm5G8U` (kid
+  `a5sbjwybk7ijhmhg`). One good signature (ECDSA signatures differ each time):
+  `MEUCIQC5Rz2yWcUPY0EYavTcHCd6s6vPlRue3ILfvMTVN2N2aAIgXAl-_3b9DKVFoKCMaGFQwDd8-rAgzVUn4x-qkwUNQ1w`.
+- EdDSA admin key from the seed of 32 bytes of `0x07` (kid `72asyextvngonlc5`): the same statement with
+  `by 16:72asyextvngonlc5` has the signature
+  `KLdc2FQcONBuMVZrEiYge8aEJRCd_spYYTXKmYkcp1atHOBwut1kKItU6njetXo9Lk_qDu4bi20BTBnKx1TtAQ`.

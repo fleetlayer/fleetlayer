@@ -39,8 +39,16 @@ fn random_id(n: usize) -> String {
     (0..n).map(|_| ALPHABET[rand::random_range(0..ALPHABET.len())] as char).collect()
 }
 
-/// Queue an audit entry for the running control plane to chain ([`crate::audit::drain_outbox`]).
-pub async fn log(db: &Db, tenant: &str, by: &str, verb: &str, target: &str, reason: &str) -> anyhow::Result<()> {
+/// Queue an audit entry for the running control plane to chain ([`crate::audit::drain_outbox`]). `db` is the database or
+/// a transaction, so an entry can commit with the change it records.
+pub async fn log<'e, E: sqlx::SqliteExecutor<'e>>(
+    db: E,
+    tenant: &str,
+    by: &str,
+    verb: &str,
+    target: &str,
+    reason: &str,
+) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT INTO audit_outbox (tenant, at, decision, subject, verb, target, reason) VALUES (?, ?, 'changed', ?, ?, ?, ?)",
     )
@@ -374,6 +382,7 @@ pub async fn member_remove(db: &Db, tenant: &str, handle: &str, by: &str) -> any
         .bind(&person)
         .execute(db)
         .await?;
+    crate::browser_keys::revoke_person(db, tenant, &person, by, "removed from the tenant").await?;
     // Their own nodes' agents lose this tenant (they keep their other tenants); team and tenant nodes stay.
     let own: Vec<String> = sqlx::query("SELECT name FROM nodes WHERE owner = ?")
         .bind(&person)

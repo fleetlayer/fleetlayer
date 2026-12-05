@@ -42,6 +42,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Browser keys, first part: adding and revoking them** (sc-9994). The plane's owner adds a browser's own key from the
+  Fleetlayer app with a statement their plane-root admin key signs, for viewing as one person (made on first use).
+  The control plane takes it only from a current root admin, for its own plane, root and dashboard, signed within five
+  minutes, and only once per key. It revokes keys on request, when their person is signed out everywhere, and after 90
+  days unused. The dashboard's sign-in with them comes next. [Browser keys](browser-keys.md).
 - **Taking over a session's browser tab from your phone, first part: the control plane** (sc-9817). A signed-in
   device asks `POST /v1/sessions/browser/view` for a session's open browser. It's decided as your own use of that
   browser and your attach on the session, never through a share, and always asked, for that one view. The control
