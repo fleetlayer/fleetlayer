@@ -120,6 +120,10 @@ pub mod method {
     /// recovery key's public half the owner's app sent (`PlaneInit` → `{plane}`), same grant. Asking again with the
     /// same key answers the same plane; another key is refused.
     pub const PLANE_INIT: &str = "link/plane_init";
+    /// Control plane → node: the signer plugin's storage key for one purpose (`PlaneStorageKey` → `{from, key}`, the
+    /// key sealed to the request's own X25519 key), same grant: what the control plane seals its push handles with at
+    /// rest.
+    pub const PLANE_STORAGE_KEY: &str = "link/plane_storage_key";
     /// Node → control plane: a session posts a reply in a page's chat, or reads its history (`fleetlayer pages reply`,
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
@@ -1261,6 +1265,16 @@ pub struct PlaneCard {
 pub struct PlaneInit {
     pub plugin: String,
     pub recovery_public: String,
+}
+
+/// `link/plane_storage_key`: the signer plugin, the purpose (`push-handles`), and the X25519 public key (base64url)
+/// the control plane made for this request, which the key comes sealed to (`{from, key}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaneStorageKey {
+    pub plugin: String,
+    pub purpose: String,
+    pub to: String,
 }
 
 /// `link/plane_join`: the signer plugin and the join step to pass it, as is.

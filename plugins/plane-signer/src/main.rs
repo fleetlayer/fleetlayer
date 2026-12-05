@@ -37,6 +37,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 mod promote;
+mod storage;
 
 /// The most cards signed in an hour; past it the signer refuses and says so.
 const CARDS_PER_HOUR: usize = 30;
@@ -1098,6 +1099,30 @@ impl Handler for SignerHandler {
                         Err(RpcError::refused(why))
                     }
                 }
+            }
+            ext::method::PLANE_STORAGE_KEY => {
+                let Some(dir) = self.0.dir.lock().await.clone() else {
+                    return Err(RpcError::refused("the signer isn't set up"));
+                };
+                #[derive(Deserialize)]
+                struct Ask {
+                    purpose: String,
+                    to: String,
+                }
+                let ask: Ask = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
+                let to = plane::public_from_b64(&ask.to).map_err(RpcError::invalid_params)?;
+                if !plane::storage::PURPOSES.contains(&ask.purpose.as_str()) {
+                    return Err(RpcError::refused(format!("no storage key for {:?}", ask.purpose)));
+                }
+                let _held = self.0.dir.lock().await;
+                let secret = zeroize::Zeroizing::new(
+                    storage::secret(&dir).map_err(|e| RpcError::internal(format!("the storage secret: {e}")))?,
+                );
+                let key =
+                    zeroize::Zeroizing::new(plane::storage::derive(&secret, &ask.purpose).expect("a known purpose"));
+                let (from, sealed) = plane::storage::wrap(&key, &to).map_err(RpcError::invalid_params)?;
+                log(&dir, json!({"event": "storage_key", "purpose": ask.purpose}));
+                Ok(json!({"from": from, "key": sealed}))
             }
             ext::method::PLANE_CARD => {
                 let Some(dir) = self.0.dir.lock().await.clone() else {

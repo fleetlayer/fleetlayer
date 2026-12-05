@@ -24,7 +24,8 @@ security: >-
   Runs on a node of its own Unix user: its key never leaves that user's state directory, and the control plane only
   asks it for a freshly signed card or a join proof. It builds the card from its own keys and history, signs at most 30
   cards and 5 join proofs an hour, keeps its own list of the planes it joined, and logs every signature. Rotation is a command on its own machine. The recovery key is handed out once at setup and
-  never kept.
+  never kept. It also gives the control plane the key it seals phones' push handles under at rest, derived from a
+  secret of its own that never leaves it.
 docs: plane-identity
 description: |
   Gives a control plane an identity for connecting to other planes and for phones to pin: an ID that never changes,

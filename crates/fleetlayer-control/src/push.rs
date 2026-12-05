@@ -5,8 +5,11 @@
 //! (`age1pq1…`) whose identity never leaves the phone. Each notification is sealed to that recipient here, so the
 //! relay, Apple and Google see only that something arrived for the phone; the phone opens it and shows the text.
 //!
-//! - **The handle is the one secret kept in clear.** It can do nothing but send that one phone sealed pushes, the phone
-//!   can revoke it, and the relay rate-limits it (AGENTS.md names it beside webhook signing secrets).
+//! - **The handle is a secret the plane must keep.** It can do nothing but send that one phone sealed pushes, the phone
+//!   can revoke it, and the relay rate-limits it (AGENTS.md names it beside webhook signing secrets). A plane with a
+//!   [signer](crate::plane) keeps it sealed at rest, under a key from the signer that's only in memory here
+//!   (`fleetlayer_plane::storage`): a copy of the database (its replica, a backup) holds no handle in clear. A plane
+//!   without one keeps it in clear.
 //! - **Only relays `control.yaml` allows** (`push_relays`; [`DEFAULT_RELAY`] when absent, none when empty): a device
 //!   token can't make the plane call any other address.
 //! - **Who's told:** of a blocked session, each person with push on a device who may read the session and hasn't
@@ -40,6 +43,12 @@ const QUEUE_MAX: usize = 1000;
 static RELAYS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static CONFIGURED: OnceLock<()> = OnceLock::new();
 static QUEUE: OnceLock<mpsc::Sender<(String, Event)>> = OnceLock::new();
+/// The key handles are sealed under, from the plane signer, once it has given it.
+static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+/// The signer's key opened none of the handles sealed here (`/healthz` says so).
+static WRONG_KEY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Woken when the plane signer's node links, so the key is asked for at once.
+pub static SIGNER_LINKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 type ApiResult = Result<Json<Value>, (StatusCode, String)>;
 
@@ -82,6 +91,156 @@ pub fn start(app: Arc<App>) {
             notify(&app, &tenant, &e).await;
         }
     });
+}
+
+/// With a plane signer: ask it for the key handles are sealed under (until it answers), then seal the handles stored
+/// before, in clear.
+pub async fn run_key(app: Arc<App>) {
+    let Some((node, plugin)) = crate::plane::signer_plugin() else { return };
+    let mut wait = Duration::from_secs(5);
+    let key = loop {
+        match fetch_key(&app, &node, &plugin).await {
+            Ok(k) => break k,
+            Err(e) => tracing::warn!("push handles stay as stored until the plane signer gives their key: {e}"),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(wait) => {}
+            _ = SIGNER_LINKED.notified() => {}
+        }
+        // Pushes to handles sealed before wait for the key: try again within a minute.
+        wait = (wait * 2).min(Duration::from_secs(60));
+    };
+    let _ = KEY.set(key);
+    match seal_stored(&app, &key).await {
+        Ok((_, _, true)) => WRONG_KEY.store(true, std::sync::atomic::Ordering::Relaxed),
+        Ok((0, 0, false)) => {}
+        Ok((sealed, cleared, false)) => tracing::info!(sealed, cleared, "push handles sealed at rest"),
+        Err(e) => tracing::warn!("sealing the push handles stored in clear: {e}"),
+    }
+}
+
+async fn fetch_key(app: &App, node: &str, plugin: &str) -> Result<[u8; 32], String> {
+    let peer = app
+        .links
+        .peer(DEFAULT_TENANT, node)
+        .await
+        .ok_or_else(|| format!("the plane signer's node {node} isn't linked"))?;
+    // The key comes sealed to a key made for this request only, so recording the link doesn't give it.
+    let mine = fleetlayer_plane::link::Ephemeral::generate()?;
+    let ask = fleetlayer_protocol::link::PlaneStorageKey {
+        plugin: plugin.to_string(),
+        purpose: fleetlayer_plane::storage::PUSH_HANDLES.to_string(),
+        to: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mine.public()),
+    };
+    let v: Value = peer
+        .request_within(fleetlayer_protocol::link::method::PLANE_STORAGE_KEY, &ask, Duration::from_secs(15))
+        .await
+        .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
+    fleetlayer_plane::storage::unwrap(
+        &mine,
+        v["from"].as_str().unwrap_or_default(),
+        v["key"].as_str().unwrap_or_default(),
+    )
+    .ok_or_else(|| "the plane signer's answer doesn't open".to_string())
+}
+
+/// What a handle is bound to when sealed: its row.
+fn context(tenant: &str, device: &str) -> String {
+    format!("push_handle/{tenant}/{device}")
+}
+
+/// A handle as it's stored: sealed once this plane has a key, else as it came.
+fn to_store(tenant: &str, device: &str, handle: &str) -> anyhow::Result<String> {
+    match KEY.get() {
+        Some(key) => fleetlayer_plane::storage::seal(key, &context(tenant, device), handle.as_bytes())
+            .map_err(|e| anyhow::anyhow!(e)),
+        None => Ok(handle.to_string()),
+    }
+}
+
+/// A stored handle, opened.
+#[derive(Debug, PartialEq)]
+enum Stored {
+    Handle(String),
+    /// Sealed, and the key hasn't come yet.
+    NoKeyYet,
+    /// Sealed under a key this plane no longer has (its signer's folder was lost), or damaged.
+    Lost,
+}
+
+fn from_store(key: Option<&[u8; 32]>, tenant: &str, device: &str, stored: &str) -> Stored {
+    if !fleetlayer_plane::storage::is_sealed(stored) {
+        return Stored::Handle(stored.to_string());
+    }
+    let Some(key) = key else { return Stored::NoKeyYet };
+    match fleetlayer_plane::storage::open(key, &context(tenant, device), stored).map(String::from_utf8) {
+        Some(Ok(h)) => Stored::Handle(h),
+        _ => Stored::Lost,
+    }
+}
+
+/// Seal every handle stored in clear, and clear the sealed ones `key` doesn't open (damaged), but only when it opens
+/// at least one: a key that opens none is the wrong key (a signer folder lost or swapped), and wiping every phone's
+/// handle on its word would be worse than keeping them. (sealed, cleared, whether it's the wrong key).
+async fn seal_stored(app: &App, key: &[u8; 32]) -> anyhow::Result<(usize, usize, bool)> {
+    let rows: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT tenant, id, push_handle FROM devices WHERE push_handle IS NOT NULL")
+            .fetch_all(&app.db)
+            .await?;
+    let sealed_rows = rows.iter().filter(|(_, _, s)| fleetlayer_plane::storage::is_sealed(s)).count();
+    let opened = rows
+        .iter()
+        .filter(|(t, d, s)| {
+            fleetlayer_plane::storage::is_sealed(s) && matches!(from_store(Some(key), t, d, s), Stored::Handle(_))
+        })
+        .count();
+    let wrong_key = sealed_rows > 0 && opened == 0;
+    if wrong_key {
+        tracing::error!(
+            sealed_rows,
+            "the plane signer's storage key opens none of the push handles sealed here: kept as they are, and \
+             those phones get no pushes until the signer's storage.key is restored or they turn push on again"
+        );
+    }
+    let (mut sealed, mut cleared) = (0, 0);
+    for (tenant, device, stored) in rows {
+        match from_store(Some(key), &tenant, &device, &stored) {
+            Stored::Handle(h) if !fleetlayer_plane::storage::is_sealed(&stored) => {
+                let s = fleetlayer_plane::storage::seal(key, &context(&tenant, &device), h.as_bytes())
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                // Only if it's still the handle read: a phone registering meanwhile keeps its new one.
+                sqlx::query("UPDATE devices SET push_handle = ? WHERE tenant = ? AND id = ? AND push_handle = ?")
+                    .bind(&s)
+                    .bind(&tenant)
+                    .bind(&device)
+                    .bind(&stored)
+                    .execute(&app.db)
+                    .await?;
+                sealed += 1;
+            }
+            Stored::Lost if !wrong_key => {
+                tracing::warn!(%device, "a push handle that doesn't open (damaged): push is off for this phone until it \
+                    registers again");
+                cleared += clear_if(app, &tenant, &device, &stored).await?;
+            }
+            Stored::Lost => {}
+            Stored::Handle(_) | Stored::NoKeyYet => {}
+        }
+    }
+    Ok((sealed, cleared, wrong_key))
+}
+
+/// What `/healthz` reports degraded: a signer key that opens none of the handles sealed here.
+pub fn problems() -> Vec<String> {
+    if WRONG_KEY.load(std::sync::atomic::Ordering::Relaxed) {
+        vec![
+            "the plane signer's storage key opens none of the push handles sealed here (its storage.key was lost or \
+              replaced): those phones get no pushes until it's restored or they turn push on again"
+                .into(),
+        ]
+    } else {
+        vec![]
+    }
 }
 
 /// Called for every event published: the ones that tell a person something go to the sender.
@@ -293,7 +452,19 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
     };
     let mut decided: std::collections::HashMap<String, bool> = Default::default();
     let text = plaintext(&note, e.at.as_millisecond());
-    for (device, person, relay, handle, recipient) in list {
+    for (device, person, relay, stored, recipient) in list {
+        let handle = match from_store(KEY.get(), tenant, &device, &stored) {
+            Stored::Handle(h) => h,
+            Stored::NoKeyYet => {
+                tracing::warn!(%device, "a push wasn't sent: this phone's handle is sealed and the plane signer hasn't given its key yet");
+                continue;
+            }
+            // Left as it is: the start-up pass decides what to forget, and only when the key opens others.
+            Stored::Lost => {
+                tracing::warn!(%device, "a push wasn't sent: this phone's handle doesn't open with the plane signer's key");
+                continue;
+            }
+        };
         let yes = match decided.get(&person) {
             Some(y) => *y,
             None => {
@@ -316,13 +487,27 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
             Sent::Yes => {}
             Sent::Gone => {
                 tracing::info!(%device, "the push relay forgot this phone's handle: push is off for it until it registers again");
-                if let Err(err) = clear(app, tenant, &device).await {
+                if let Err(err) = clear_if(app, tenant, &device, &stored).await {
                     tracing::warn!(%device, "forgetting a gone push handle: {err}");
                 }
             }
             Sent::No(why) => tracing::warn!(%device, "a push wasn't delivered: {why}"),
         }
     }
+}
+
+/// Forget a device's handle only if it's still `stored`: a phone that registered meanwhile keeps its new one.
+async fn clear_if(app: &App, tenant: &str, device: &str, stored: &str) -> anyhow::Result<usize> {
+    let r = sqlx::query(
+        "UPDATE devices SET push_relay = NULL, push_handle = NULL, push_recipient = NULL
+         WHERE tenant = ? AND id = ? AND push_handle = ?",
+    )
+    .bind(tenant)
+    .bind(device)
+    .bind(stored)
+    .execute(&app.db)
+    .await?;
+    Ok(r.rows_affected() as usize)
 }
 
 async fn clear(app: &App, tenant: &str, device: &str) -> anyhow::Result<()> {
@@ -374,9 +559,10 @@ pub async fn put(State(app): State<Arc<App>>, headers: HeaderMap, Json(p): Json<
     if p.recipient.parse::<age::pq::Recipient>().is_err() {
         return Err((StatusCode::BAD_REQUEST, "recipient is an age post-quantum recipient (age1pq1…)".to_string()));
     }
+    let stored = to_store(DEFAULT_TENANT, &d.id, &p.handle).map_err(internal)?;
     sqlx::query("UPDATE devices SET push_relay = ?, push_handle = ?, push_recipient = ? WHERE tenant = ? AND id = ?")
         .bind(&relay)
-        .bind(&p.handle)
+        .bind(&stored)
         .bind(&p.recipient)
         .bind(DEFAULT_TENANT)
         .bind(&d.id)

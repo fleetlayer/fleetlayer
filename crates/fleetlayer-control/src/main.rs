@@ -1155,6 +1155,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!(node, "added from join_at_start: it joins with its one-time token");
             }
             tokio::spawn(plane::run(app.clone()));
+            tokio::spawn(push::run_key(app.clone()));
             tokio::spawn(peers::run(app.clone()));
             tokio::spawn(peer_link::run_dialler(app.clone()));
             peer_msgs::reconcile(&app.db).await;

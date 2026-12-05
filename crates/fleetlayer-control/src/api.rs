@@ -2232,6 +2232,7 @@ pub async fn healthz(
     degraded.extend(app.audit.degraded());
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
     degraded.extend(crate::revocation::problems(&app));
+    degraded.extend(crate::push::problems());
     if db_free {
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);

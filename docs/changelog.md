@@ -123,6 +123,17 @@ Most releases need only the installer or a node's own update. These need more, o
   routes that would change something aren't served (they answer 404), their forms and the New session button aren't
   shown, and every page says the dashboard is view-only. For a hosted cell's dashboard, and anywhere people should
   watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
+- **Push handles are sealed at rest on a plane with a signer** (sc-9507). The plane signer keeps a random secret
+  (`storage.key` in its state directory) and gives the control plane a key derived from it for push handles only
+  (`link/plane_storage_key`, asked at each start). The control plane seals each phone's handle under it, bound to the
+  device, and seals the handles stored before at once, so a copy of its database (a hosted cell's replica, a backup)
+  holds none in clear. A signer that loses its state directory loses the key: the handles it sealed are forgotten and
+  each phone turns push on again. Update the signer before or with the control plane: until it has the key, a control
+  plane stores handles as they come and sends to them, but a handle already sealed waits for the key, so while a
+  plane's signer is down after a restart, those phones get no pushes. A key that opens none of the sealed handles
+  (a signer whose `storage.key` was lost) forgets none of them and shows in `/healthz`. An older control plane
+  reads a sealed handle as a handle: rolling back without the database from before the upgrade turns push off on
+  every phone until it's turned on again. Planes without a signer are unchanged.
 - **Each hosted cell runs its own view-only dashboard,** in a pod of its own (the Deployment and Service `dashboard`,
   port 7690) when the release names a `dashboard` image; the node image now carries `fleetlayer-dashboard`. It reads
   the cell's control plane and nothing else, and says sign-in isn't set up yet until the plane's devices can sign in.

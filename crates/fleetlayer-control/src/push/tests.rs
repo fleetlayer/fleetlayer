@@ -204,3 +204,74 @@ fn only_blocked_sessions_and_approvals_are_pushed() {
     assert!(!wanted(&event("session.idle", json!({}))));
     assert!(!wanted(&event("access.decided", json!({}))));
 }
+
+#[tokio::test]
+async fn handles_are_sealed_at_rest_under_the_signers_key_and_one_it_cant_open_is_forgotten() {
+    let app = app().await;
+    let (relay, _) = fake_relay(StatusCode::ACCEPTED).await;
+    let admin = join(&app, "boss", "admin").await;
+    let mut devices = Vec::new();
+    for handle in ["ph_one", "ph_two"] {
+        let (device, token) =
+            crate::devices::add(&app.db, DEFAULT_TENANT, &admin, "phone", None, "admin").await.unwrap();
+        let recipient = age::pq::Identity::generate().to_public().to_string();
+        let p = PutPush { relay: relay.clone(), handle: handle.into(), recipient };
+        let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
+        devices.push(device);
+    }
+    let stored = |device: String| {
+        let app = app.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT push_handle FROM devices WHERE id = ?")
+                .bind(device)
+                .fetch_one(&app.db)
+                .await
+                .unwrap()
+        }
+    };
+    // Before the signer gives its key (or on a plane without one), as they came.
+    assert_eq!(stored(devices[0].clone()).await, "ph_one");
+
+    let key = fleetlayer_plane::storage::derive(&[3; 32], fleetlayer_plane::storage::PUSH_HANDLES).unwrap();
+    assert_eq!(seal_stored(&app, &key).await.unwrap(), (2, 0, false));
+    let one = stored(devices[0].clone()).await;
+    assert!(fleetlayer_plane::storage::is_sealed(&one) && !one.contains("ph_one"), "{one}");
+    assert_eq!(from_store(Some(&key), DEFAULT_TENANT, &devices[0], &one), Stored::Handle("ph_one".into()));
+    assert_eq!(from_store(None, DEFAULT_TENANT, &devices[0], &one), Stored::NoKeyYet);
+    assert_eq!(from_store(Some(&key), DEFAULT_TENANT, &devices[1], &one), Stored::Lost, "moved to another row");
+    assert_eq!(seal_stored(&app, &key).await.unwrap(), (0, 0, false), "nothing to do twice");
+
+    // A damaged handle beside one that opens: that one is forgotten (the phone registers again), the other kept.
+    sqlx::query("UPDATE devices SET push_handle = ? WHERE id = ?")
+        .bind(fleetlayer_plane::storage::seal(&key, "elsewhere", b"ph_two").unwrap())
+        .bind(&devices[1])
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(seal_stored(&app, &key).await.unwrap(), (0, 1, false));
+    assert!(is_on(&app, DEFAULT_TENANT, &devices[0]).await && !is_on(&app, DEFAULT_TENANT, &devices[1]).await);
+}
+
+#[tokio::test]
+async fn a_key_that_opens_none_of_the_handles_forgets_none() {
+    let app = app().await;
+    let (relay, _) = fake_relay(StatusCode::ACCEPTED).await;
+    let admin = join(&app, "boss", "admin").await;
+    let (device, token) = crate::devices::add(&app.db, DEFAULT_TENANT, &admin, "phone", None, "admin").await.unwrap();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    let p = PutPush { relay: relay.clone(), handle: "ph_kept".into(), recipient };
+    let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
+    let key = fleetlayer_plane::storage::derive(&[5; 32], fleetlayer_plane::storage::PUSH_HANDLES).unwrap();
+    assert_eq!(seal_stored(&app, &key).await.unwrap(), (1, 0, false));
+    // A signer whose folder was swapped: its key opens nothing here, so nothing is forgotten.
+    let wrong = fleetlayer_plane::storage::derive(&[6; 32], fleetlayer_plane::storage::PUSH_HANDLES).unwrap();
+    assert_eq!(seal_stored(&app, &wrong).await.unwrap(), (0, 0, true), "the wrong key: /healthz says so");
+    assert!(is_on(&app, DEFAULT_TENANT, &device).await);
+    // The right key again opens it.
+    let stored: String = sqlx::query_scalar("SELECT push_handle FROM devices WHERE id = ?")
+        .bind(&device)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(from_store(Some(&key), DEFAULT_TENANT, &device, &stored), Stored::Handle("ph_kept".into()));
+}

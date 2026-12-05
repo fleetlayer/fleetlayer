@@ -168,6 +168,16 @@ there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plan
   only accepted, a plane joined as a guest only dialled; guests within their own limits, 4 an hour each and 100 in
   all, collaborators 12 an hour each and 40 in all), each counted only once the entry checks out, and the limits are
   kept on disk (`limits.json`).
+- **It keeps the control plane's push handles sealed at rest.** The signer holds a random secret of its own
+  (`storage.key` in its state directory, made at first use) and gives the control plane a key derived from it for one
+  purpose only, the push handles of people's phones (`link/plane_storage_key`; each request is in `signer.log`). The
+  control plane keeps that key in memory and stores each handle sealed (ChaCha20-Poly1305, bound to its device), so a
+  copy of its database (a hosted cell's replica in its bucket, a backup) holds none in clear. The key travels sealed
+  to a key the control plane makes for each request, so recording the link doesn't give it. The secret isn't
+  replicated, and isn't rotated: a signer that loses its state directory makes a new one, the control plane finds that
+  it opens none of the handles, keeps them, and `/healthz` says so until the old `storage.key` is restored or the
+  phones turn push on again. A backup that copies the signer's state directory together with the database holds both
+  halves, so keep them apart. A plane without a signer keeps the handles in clear.
 - **When the signer is unreachable**, the last card keeps being served until it expires. `/healthz` warns 12 hours
   before that and fails once it has, so whoever watches the plane hears in time.
 - **Moving.** The key moves with the signer's node (stop it, copy its state directory, start it elsewhere), and the

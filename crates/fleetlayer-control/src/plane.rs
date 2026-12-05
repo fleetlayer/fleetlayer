@@ -357,6 +357,11 @@ pub fn has_signer() -> bool {
     signer().is_some()
 }
 
+/// The plane signer's node and plugin, when this plane has one.
+pub fn signer_plugin() -> Option<(String, String)> {
+    signer().map(|(node, plugin, _)| (node.clone(), plugin.clone()))
+}
+
 /// Woken when the plane signer's node links, so a fresh card follows at once instead of at the next retry.
 static SIGNER_LINKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
@@ -365,6 +370,7 @@ static SIGNER_LINKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 pub fn linked(tenant: &str, name: &str) {
     if tenant == crate::db::DEFAULT_TENANT && signer().is_some_and(|(node, _, _)| node == name) {
         SIGNER_LINKED.notify_one();
+        crate::push::SIGNER_LINKED.notify_one();
     }
 }
 

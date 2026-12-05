@@ -109,6 +109,11 @@ pub mod method {
     /// `{plane}`, the plane's keys made around the recovery key's public half the owner holds the private half of.
     /// The same key again answers the same plane; another is refused.
     pub const PLANE_INIT: &str = "_fleetlayer.dev/plane/init";
+    /// Node → the plane signer plugin: `{purpose, to}` → `{from, key}`, the control plane's key for one kind of data
+    /// it keeps sealed at rest, derived from a secret that never leaves the signer and sealed to `to`, an X25519 key
+    /// the control plane made for this request (`fleetlayer_plane::storage::wrap`). Only the purposes the signer
+    /// knows.
+    pub const PLANE_STORAGE_KEY: &str = "_fleetlayer.dev/plane/storage_key";
     pub const ACTION_RUN: &str = "_fleetlayer.dev/action/run";
     pub const ACTION_PROGRESS: &str = "_fleetlayer.dev/action/progress";
     pub const SYNC_PUBLISH: &str = "_fleetlayer.dev/sync/publish";

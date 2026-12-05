@@ -19,6 +19,12 @@ pub async fn init(node: &Node, req: l::PlaneInit) -> Result<Value, RpcError> {
     ask(node, &req.plugin, ext::method::PLANE_INIT, serde_json::json!({"recoveryPublic": req.recovery_public})).await
 }
 
+/// The control plane's key for one kind of data it keeps sealed at rest, from the same plugin under the same grant.
+pub async fn storage_key(node: &Node, req: l::PlaneStorageKey) -> Result<Value, RpcError> {
+    let p = serde_json::json!({"purpose": req.purpose, "to": req.to});
+    ask(node, &req.plugin, ext::method::PLANE_STORAGE_KEY, p).await
+}
+
 /// One step of a join (federation stage 2), passed as is to the same plugin under the same grant.
 pub async fn join(node: &Node, req: l::PlaneJoin) -> Result<Value, RpcError> {
     ask(node, &req.plugin, ext::method::PLANE_JOIN, req.step).await
