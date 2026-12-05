@@ -234,9 +234,12 @@ and passes their messages through unchanged, adding a few of its own:
   Chrome sometimes lets the attach through while the frame is still there and then fails every command, or refuses a
   command ("Cannot access a chrome-extension:// URL of different extension") without taking the tab away at all: either
   way the bridge counts the tab as still taken, lets go and tries again a second later, and writes Chrome's reason
-  in its log once each time it changes. A tab that can't be got back within ten minutes (one minute when the bridge
-  let go itself after such a refused command, since a frame like that can stay in the page for good), or that you
-  moved out of the session's group, is reported gone (see below).
+  in its log once each time it changes. A tab that can't be got back within ten minutes while you're at it (you
+  clicked or typed in it since the agent last did, or the agent showed it to you to sign in), or within one minute
+  when you aren't, or that you moved out of the session's group, is reported gone (see below), and the agent goes on in
+  a new tab. A frame in a tab nobody is looking at has nobody to close it: a password manager's offer to save what
+  the agent copied with a page's "copy" button can stay there for good. The busy answer says so too: if it lasts a
+  minute and you aren't signing in there, open a new tab.
 
   How the menus are kept out: the bridge has Chrome run a small script in every page of a session's tabs, in a world of its own that the page's scripts can't see, which
   gives each form field the attributes 1Password, LastPass and Bitwarden read as "don't offer to fill here"
@@ -283,7 +286,8 @@ in a file the node reads (`browser.bridge-….events`, beside the log). When Pla
 gone ("Target page, context or browser has been closed", "No open pages available"), the node looks there:
 
 - **Chrome took the tab away** (`target_closed`, and the tab is still open): the bridge first tries to get it back,
-  once a second for ten minutes, and Playwright hears nothing while it does. Only when it can't (another extension's
+  once a second for ten minutes while you're at the tab (one minute when you aren't), and Playwright hears nothing
+  while it does. Only when it can't (another extension's
   frame stayed in the tab, or you moved the tab out of the session's group, which ends the session's hold on it) does
   Playwright report the page gone, and the node adds to the answer that the tab was taken away rather than closed,
   and that the agent should open the page again. Each one counts in the reading's

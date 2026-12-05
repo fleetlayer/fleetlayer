@@ -46,6 +46,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Slack: a rotated token works without a restart.** The plugin reads its token files again at every check (every 5
   minutes), so a new bot token written to its file takes effect within 5 minutes, as the refused-token message says.
 - **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").
+- **Shared browser: a tab taken away while nobody is at it is given up after a minute**, not ten. Ten minutes stay
+  for a tab the person is at (they clicked or typed in it since the agent last did, or `browser_focus` showed it to
+  them with `password_manager: true`), since they may be filling a sign-in. A password manager's frame in a tab the
+  person never looked at (its offer to save what the agent copied with a page's "copy" button) has nobody to close it,
+  and the agent's commands answered "busy" for ten minutes. The busy answer now says to open a new tab if it lasts a
+  minute and the person isn't signing in there.
 - **Witnesses cosign the audit log.** List witnesses in control.yaml (`audit_witnesses`: each one's address and
   cosignature key) and the control plane sends them each new checkpoint with a consistency proof, in the C2SP
   tlog-witness protocol, keeps their cosignatures and publishes them with the checkpoint; a witness behind for 15

@@ -166,11 +166,15 @@ fn agent_input(method: &str, params: &Value) -> bool {
         || (method == "Runtime.callFunctionOn"
             && params["functionDeclaration"].as_str().is_some_and(|f| FIELD_CALLS.iter().any(|c| f.contains(c))))
 }
-/// How long the bridge keeps trying to get back a tab Chrome took away while it's still open.
+/// How long the bridge keeps trying to get back a tab Chrome took away while it's still open, when the person is at
+/// it (they clicked or typed in it, or `browser_focus` showed it to them with `password_manager: true`): long enough
+/// to fill a sign-in form.
 const REATTACH_FOR: Duration = Duration::from_secs(600);
-/// How long the bridge tries to get back a tab it let go of itself because a command was refused for another
-/// extension's frame (no detach from Chrome). Shorter: such a frame can stay for good (3 Dec 2026, 01:51Z: ten minutes
-/// of failed attaches while the agent's commands failed as busy), and then the agent does better with a new tab.
+/// How long the bridge tries to get back a tab nobody is at: one it let go of itself because a command was refused for
+/// another extension's frame (no detach from Chrome), or one Chrome took away while only the agent was using it.
+/// Shorter: such a frame can stay for good, with nobody to close it (3 Dec 2026, 01:51Z: ten minutes of failed attaches
+/// while the agent's commands failed as busy; 5 Dec: a password manager's offer after the agent clicked a page's
+/// "copy token" button, in a tab the person never saw), and then the agent does better with a new tab.
 const REATTACH_FRAME_FOR: Duration = Duration::from_secs(60);
 /// How long between tries (another extension's frame in the tab refuses the attach until it's gone).
 const REATTACH_EVERY: Duration = Duration::from_secs(1);
@@ -180,7 +184,8 @@ const HOLD: Duration = Duration::from_secs(20);
 pub const BUSY: &str = "Fleetlayer: Chrome took this tab away from you for a moment: a password manager's menu or \
     another extension's frame is open in it, most likely because the person is signing in there. Fleetlayer gets it \
     back for you as soon as that closes. Wait a little and try the same step again in this tab; don't open the page \
-    again or close the tab.";
+    again or close the tab. If it's still busy after a minute and the person isn't signing in there, open a new tab \
+    and go on there.";
 
 /// What the bridge writes to [`EVENTS_ENV`]'s file, one a line after the time in Unix seconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -1384,7 +1389,11 @@ impl Bridge {
         }
         let taken: Vec<i64> = self.tabs.iter().filter(|(_, t)| t.back.is_some()).map(|(tab, _)| *tab).collect();
         for tab in taken {
-            let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) else { continue };
+            let Some(t) = self.tabs.get_mut(&tab) else { continue };
+            // The person clicked or typed in the tab since the agent last did, or was shown it to sign in: they may be
+            // filling it from their password manager. Nobody else will close a frame in it.
+            let person = t.person;
+            let Some(back) = t.back.as_mut() else { continue };
             // Commands that have waited long enough fail with what the agent should do; the rest keep waiting.
             let (late, kept): (Vec<_>, Vec<_>) =
                 back.held.drain(..).partition(|(at, _)| now.duration_since(*at) >= HOLD);
@@ -1395,6 +1404,8 @@ impl Bridge {
             }
             if back.let_go && now.duration_since(back.since) >= REATTACH_FRAME_FOR {
                 self.give_up(tab, "another extension's frame stayed in it for a minute", &mut out);
+            } else if !person && now.duration_since(back.since) >= REATTACH_FRAME_FOR {
+                self.give_up(tab, "still taken after a minute, with nobody at it to close what took it", &mut out);
             } else if now.duration_since(back.since) >= REATTACH_FOR {
                 self.give_up(tab, "still taken after ten minutes", &mut out);
             } else if back.next.is_some_and(|next| now >= next) {
@@ -2226,15 +2237,20 @@ mod tests {
         assert_eq!(relay[1], json!({"method": ON_DETACH, "params": [{"tabId": 7}, "target_closed"]}));
         assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "target_closed".into() }], "the node explains it");
 
-        // Still taken (the person keeps the menu open): a command fails after a while with what to do, and the bridge
-        // keeps trying, for ten minutes.
+        // Still taken while the person keeps the menu open: a command fails after a while with what to do, and the
+        // bridge keeps trying, for ten minutes.
         let mut b = attached_to_7();
+        let person = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Runtime.bindingCalled",
+            {"name": PERSON_BINDING, "payload": "", "executionContextId": 30}]});
+        b.on_extension(person.to_string());
         let start = Instant::now();
         b.on_extension(detach(7, "target_closed"));
         b.on_relay(command(6, 7, "Runtime.callFunctionOn", json!({})));
         let out = b.expire(start + HOLD + Duration::from_millis(10));
         let busy: Value = serde_json::from_str(&out.relay[0]).unwrap();
         assert_eq!(busy, json!({"id": 6, "error": BUSY}));
+        let out = b.expire(start + REATTACH_FRAME_FOR + Duration::from_millis(10));
+        assert!(out.relay.is_empty(), "the person may still be filling: {out:?}");
         let out = b.expire(start + REATTACH_FOR + Duration::from_millis(10));
         assert_eq!(out.relay, vec![detach(7, "target_closed")]);
         assert_eq!(b.notes.len(), 1);
@@ -2269,6 +2285,40 @@ mod tests {
 
     /// The person can fill the tab from their password manager: the marks come off when it's shown to them, or when
     /// they click or type in it, and go back on just before the agent acts on its fields again.
+    #[test]
+    fn a_tab_taken_away_that_nobody_touched_is_given_up_after_a_minute() {
+        // The agent clicked a page's "copy" button and a password manager's offer took the tab, in a tab the person
+        // never looked at: nobody will close it, so the agent hears the tab went and opens a new one.
+        let mut b = attached_to_7();
+        b.on_relay(command(5, 7, "Input.dispatchMouseEvent", json!({})));
+        let start = Instant::now();
+        b.on_extension(detach(7, "target_closed"));
+        b.on_relay(command(6, 7, "Runtime.callFunctionOn", json!({})));
+        let out = b.expire(start + HOLD + Duration::from_millis(10));
+        assert_eq!(serde_json::from_str::<Value>(&out.relay[0]).unwrap(), json!({"id": 6, "error": BUSY}));
+        assert!(BUSY.contains("open a new tab"), "the agent knows what to do if it lasts");
+        b.on_relay(command(7, 7, "Runtime.callFunctionOn", json!({})));
+        let out = b.expire(start + REATTACH_FRAME_FOR - Duration::from_millis(10));
+        assert_eq!(out.relay, vec![json!({"id": 7, "error": BUSY}).to_string()], "not given up yet");
+        let out = b.expire(start + REATTACH_FRAME_FOR + Duration::from_millis(10));
+        assert_eq!(out.relay, vec![detach(7, "target_closed")], "Playwright hears the tab went");
+        assert!(b.events.iter().any(|e| e.contains("couldn't get tab 7 back") && e.contains("nobody at it")));
+        assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "target_closed".into() }]);
+
+        // Shown to the person to sign in (browser_focus with password_manager: true): ten minutes, as before.
+        let mut b = Bridge::new(Some("secret".into()));
+        b.on_relay(attach(1, 7));
+        b.on_extension(r#"{"id":1,"result":{}}"#.to_string());
+        let own = sent(&b.on_relay(eval(40, &marker("secret", 1, &format!("{PENDING}{WITH_PASSWORD_MANAGER}")))));
+        b.on_extension(answer(&own[0]["id"], json!({})));
+        let start = Instant::now();
+        b.on_extension(detach(7, "target_closed"));
+        let out = b.expire(start + REATTACH_FRAME_FOR + Duration::from_millis(10));
+        assert!(!out.relay.iter().any(|m| m.contains(ON_DETACH)), "the person is signing in: {out:?}");
+        let out = b.expire(start + REATTACH_FOR + Duration::from_millis(10));
+        assert!(out.relay.iter().any(|m| m.contains(ON_DETACH)));
+    }
+
     #[test]
     fn the_marks_come_off_for_the_person_and_go_back_on_for_the_agent() {
         let mut b = Bridge::new(Some("secret".into()));

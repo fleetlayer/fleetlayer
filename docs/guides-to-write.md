@@ -1550,6 +1550,12 @@ managers, machines that sleep.
   long as it never hears `chrome.debugger.onDetach`. Two traps: the extension also reports `target_closed` when the
   person drags a tab out of the session's group (re-attaching then fails with "not owned by this client", which
   ends the attempt), and a Chrome setting to keep the debugger through another extension's frame doesn't exist.
+  And a third (5 Dec 2026): the marks are on form fields only, so a page's "copy token" button can still bring up a
+  password manager's frame (most likely its offer to save what was copied) in a tab the person never looks at. The
+  bridge waited ten minutes for it to close, as it does for a person filling a sign-in, and the agent's every call
+  answered "busy". Now a tab nobody is at (no click or key press of the person's since the agent's last, no
+  `browser_focus` with `password_manager: true`) is given up after a minute, and the busy answer says to open a new
+  tab if it lasts. Written in the same places.
 
 ## Stopping an agent and its queued messages from a phone: Claude Code's keys and its transcript
 
