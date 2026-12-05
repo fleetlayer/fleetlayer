@@ -33,7 +33,8 @@
 #
 # The checkout is the one the current directory is in (the main one or a worktree); its name there is its directory's.
 #
-# The build hosts come from $FLEETLAYER_DEV_HOST, or from .dev-host at the checkout's root (gitignored): one SSH host
+# The build hosts come from $FLEETLAYER_DEV_HOST, else .dev-host at the checkout's root (gitignored), else the machine's
+# shared list, ${XDG_CONFIG_HOME:-~/.config}/fleetlayer/dev-hosts (one file for every worktree on it): one SSH host
 # with Rust (rustup) and rsync per line, optionally followed by its build-slot name and the memory for heavy and light
 # commands (`build-a build-a 12G 6G`; heavy '-' means light commands only), then optionally `slice=<unit>` (the build's
 # scope goes inside that systemd slice) and `cpus=<list|all>` (the cores it's pinned to, 0-7 by default; all: none), or
@@ -46,8 +47,12 @@
 set -euo pipefail
 dir=$(git rev-parse --show-toplevel)
 name=$(basename "$dir")
-hosts=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$dir/.dev-host" 2>/dev/null || true)}
-[ -n "$hosts" ] || { echo "scripts/on-dev: set FLEETLAYER_DEV_HOST or write the build host to .dev-host" >&2; exit 2; }
+shared_hosts=${XDG_CONFIG_HOME:-$HOME/.config}/fleetlayer/dev-hosts
+if [ -n "${FLEETLAYER_DEV_HOST:-}" ]; then hosts_from=FLEETLAYER_DEV_HOST
+elif [ -f "$dir/.dev-host" ]; then hosts_from=$dir/.dev-host
+else hosts_from=$shared_hosts; fi
+hosts=${FLEETLAYER_DEV_HOST:-$(grep -v '^[[:space:]]*\(#\|$\)' "$hosts_from" 2>/dev/null || true)}
+[ -n "$hosts" ] || { echo "scripts/on-dev: no build hosts: set FLEETLAYER_DEV_HOST, or write them to .dev-host (this checkout) or $shared_hosts (every checkout on this machine)" >&2; exit 2; }
 pool=${FLEETLAYER_DEV_POOL:-$(printf '%s\n' "$hosts" | awk '$1 == "pool" {print $2; exit}')}
 hosts=$(printf '%s\n' "$hosts" | awk '$1 != "pool"')
 
@@ -60,7 +65,7 @@ cmd=$1; shift
 # test, lock, sync, clean) go to the hosts that take them, picked the same way.
 case "$cmd" in fmt | format | check | clippy | swift-test | android-core | android-test | android-essentials | android-app | kmp) class=light ;; *) class=heavy ;; esac
 candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" || $3 != "-"')
-[ -n "$candidates" ] || die "no build host in .dev-host takes $class commands"
+[ -n "$candidates" ] || die "no build host in $hosts_from takes $class commands"
 count=$(printf '%s\n' "$candidates" | wc -l)
 pick=$(( $(printf '%s' "$name" | cksum | cut -d' ' -f1) % count + 1 ))
 line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
@@ -70,7 +75,7 @@ if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_L
   line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
   # A line with words this script doesn't know (one written for a newer copy of it) counts as missing too.
   if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i !~ /^(slice=|cpus=|os=(linux|macos)$)/) bad = 1} END {exit !bad}'; then
-    echo "on-dev: the .dev-host line for $got has words this script doesn't know (only slice=, cpus= and os=linux|macos after the memory); asking the pool again without it." >&2
+    echo "on-dev: the line for $got in $hosts_from has words this script doesn't know (only slice=, cpus= and os=linux|macos after the memory); asking the pool again without it." >&2
     [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
     exit 75
   fi
@@ -84,7 +89,7 @@ if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_L
   esac
   if [ -z "$line" ]; then
     # Not a build that fails: the slot goes back and the pool is asked again without this member (the outer run).
-    echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, which no line in .dev-host names; asking the pool again without it. Add a line for $got to build there too." >&2
+    echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, which no line in $hosts_from names; asking the pool again without it. Add a line for $got to build there too." >&2
     [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
     exit 75
   fi
@@ -98,12 +103,12 @@ for word in ${extra:-}; do
     slice=*) slice=${word#slice=} ;;
     cpus=*) cpus=${word#cpus=} ;;
     os=linux | os=macos) os=${word#os=} ;;
-    *) die "unknown word $word on the .dev-host line for ${slot_name:-$host} (slice=<unit>, cpus=<list|all> and os=linux|macos are known)" ;;
+    *) die "unknown word $word on the line for ${slot_name:-$host} in $hosts_from (slice=<unit>, cpus=<list|all> and os=linux|macos are known)" ;;
   esac
 done
 # A Mac has no systemd or cgroups: no slice, no pinning (taskset), and no Docker commands.
 if [ "$os" = macos ]; then
-  [ -z "$slice" ] || die "slice= is for a Linux host's systemd; the .dev-host line for ${slot_name:-$host} says os=macos"
+  [ -z "$slice" ] || die "slice= is for a Linux host's systemd; the line for ${slot_name:-$host} in $hosts_from says os=macos"
   cpus=all
   case $cmd in swift-test | android-* | kmp) die "$cmd runs in Docker on a Linux build host; ${slot_name:-$host} is a Mac (os=macos): pick a Linux host (FLEETLAYER_DEV_HOST)" ;; esac
 fi

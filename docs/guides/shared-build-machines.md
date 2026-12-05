@@ -232,8 +232,9 @@ When the heavy queue is long most of the day, the next step is another build hos
 slots on one host means less memory per build or a host that runs out.
 
 The shape: one pair of kinds per host (`build-a`, `build-a-light`, `build-b`, `build-b-light`), each sized for that
-host's memory. `.dev-host` (or `$FLEETLAYER_DEV_HOST`) lists the hosts, one per line, each with its slot name and the
-memory for heavy and light commands:
+host's memory. `~/.config/fleetlayer/dev-hosts` lists the hosts for every checkout on the machine, one per line,
+each with its slot name and the memory for heavy and light commands (a checkout's own `.dev-host`, or
+`$FLEETLAYER_DEV_HOST`, takes its place for that checkout):
 
 ```text
 build-a  build-a  12G 6G
@@ -270,6 +271,10 @@ the Mac's disk, since a `target/` grows to tens of GB.
 checkout's copy and its warm `target/`, so moving between hosts for each command would cost a cold build every time.
 With a dozen worktrees, the names spread them over the hosts. It then takes that host's slot (heavy or light) and runs
 inside that host's memory limits. `scripts/build-images` uses the first host.
+
+Keep the list in the one shared file. With a copy in each worktree, a new pool member reaches only the copies someone
+remembers to edit, and the pool hands it out to the rest anyway: they ask again without it (exit 75), so nothing fails,
+but the new box sits idle for most checkouts.
 
 **Check:** `fleetlayer lease list` shows one pair of kinds per host, and each host's builds hold only that host's kind
 (the reason names the checkout).

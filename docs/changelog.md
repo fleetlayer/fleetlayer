@@ -42,6 +42,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **One build host list for every checkout on a machine.** `scripts/on-dev` reads
+  `~/.config/fleetlayer/dev-hosts` when a checkout has no `.dev-host` (and `$FLEETLAYER_DEV_HOST` isn't set), and
+  names the file it read when a pool member has no line or a line has words it doesn't know.
 - **`scripts/on-dev` builds on a Mac.** `os=macos` on a `.dev-host` line keeps the copy under
   `~/.local/state/fleetlayer-builds` and runs cargo under `nice`, with no memory cap or pinning (a Mac has neither; the
   lease's admission guards it). The Docker commands don't run there, and a pool that gives a Mac for one asks again
