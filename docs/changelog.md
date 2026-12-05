@@ -43,6 +43,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Bigger lease pools.** A pool can have up to 16 members, up from 5, for fleets with more build machines.
 - **Nodes say where they run.** The `node.status` reading carries `placement`: whether the node is a physical machine,
   a VM or a container (and the hypervisor, container engine or cloud, when it can tell), the IPv4 networks it's on
   (tailnet, VPN, LAN with its prefix, or public) and the TCP ports it listens on beyond loopback. node.yaml's

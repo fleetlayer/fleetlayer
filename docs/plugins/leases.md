@@ -408,7 +408,7 @@ pools:
 ```
 
 - A pool's name is used wherever a kind's is: `fleetlayer lease acquire build --wait`, `lease run build -- …`. It
-  can't share a name with a kind.
+  can't share a name with a kind. A pool has one to 16 members.
 - A lease of the pool takes any free slot among the members that are up, at once, the lowest tier first among those
   free at that moment. A build never waits for a tier: it waits only when every member that's up is full, and then
   in every member's line at once, as `--or` does, taking whichever frees first.

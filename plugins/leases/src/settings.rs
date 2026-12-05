@@ -102,7 +102,7 @@ pub struct Member {
 }
 
 /// At most this many members in a pool (a lease of it waits in each one's line).
-pub const MAX_POOL: usize = 5;
+pub const MAX_POOL: usize = 16;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

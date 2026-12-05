@@ -1620,7 +1620,7 @@ fn pools_are_checked() {
         bad("pools:\n  b:\n    members: [{kind: nope}]\n    overflow_after: 5m\n").contains("no kind is called 'nope'")
     );
     assert!(bad("pools:\n  b:\n    members: [{kind: gmail-filter}]\n    overflow_after: 5m\n").contains("approval"));
-    assert!(bad("pools:\n  b:\n    members: []\n    overflow_after: 5m\n").contains("one to 5"));
+    assert!(bad("pools:\n  b:\n    members: []\n    overflow_after: 5m\n").contains("one to 16"));
     assert!(
         bad("pools:\n  b:\n    members: [{kind: build-server}]\n    overflow_after: soon\n").contains("overflow_after")
     );
