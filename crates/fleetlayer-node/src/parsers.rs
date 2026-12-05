@@ -459,15 +459,15 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
         let sample = |n: &str| serde_json::from_slice::<Value>(&std::fs::read(dir.join(n)).unwrap()).unwrap();
         let mut req = request();
         req.body = sample("gatus-sample.json");
-        let got = run(&dir.join("gatus.py"), &dir, &req, TIMEOUT).await.unwrap();
+        let got = run(&dir.join("gatus.py"), dir, &req, TIMEOUT).await.unwrap();
         assert_eq!(got[0].summary, "[TRIGGERED] api is down: healthcheck failed 3 times (context deadline exceeded)");
         assert_eq!(got[0].subject.as_deref(), Some("api"));
         req.body = json!({"something": "else"});
-        assert!(run(&dir.join("gatus.py"), &dir, &req, TIMEOUT).await.unwrap().is_empty());
+        assert!(run(&dir.join("gatus.py"), dir, &req, TIMEOUT).await.unwrap().is_empty());
 
         req.body = sample("circleci-sample.json");
         req.headers.insert("circleci-event-type".into(), "workflow-completed".into());
-        let got = run(&dir.join("circleci.py"), &dir, &req, TIMEOUT).await.unwrap();
+        let got = run(&dir.join("circleci.py"), dir, &req, TIMEOUT).await.unwrap();
         assert_eq!(got[0].subject.as_deref(), Some("example-org/app@main"));
         assert!(got[0].summary.starts_with("nightly failed on example-org/app@main 1dc6aa6 \"Description of change\""));
     }
