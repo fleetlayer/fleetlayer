@@ -9,3 +9,11 @@ vulnerabilities:
       distroless/cc-debian12 still ships libssl3 3.0.20 (Debian has 3.0.22); none of these images' programs link
       OpenSSL (they use rustls), and the fix arrives when distroless rebuilds and the base image's digest is bumped
     expired_at: 2027-01-05
+  - id: CVE-2026-116587
+    purls:
+      - pkg:golang/github.com/go-jose/go-jose/v4
+    statement: >-
+      only in the cells image's litestream binary (v0.5.19, the latest release, pins go-jose v4.1.4 as an indirect
+      dependency of its cloud storage clients); a denial of service when parsing a hostile JWT, and litestream only
+      talks to the one bucket endpoint its cell is configured with. Drop this when a litestream release takes 4.1.6
+    expired_at: 2027-01-05
