@@ -148,9 +148,10 @@ impl State {
     }
 }
 
+/// A hidden temporary name beside `path`, short whatever `path`'s name is (a long name plus a prefix could pass the
+/// filesystem's limit).
 pub fn temp_beside(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    path.with_file_name(format!("{}{name}.{}", crate::scan::TEMP_PREFIX, Uuid::new_v4()))
+    path.with_file_name(format!("{}{}", crate::scan::TEMP_PREFIX, Uuid::new_v4().simple()))
 }
 
 #[cfg(test)]

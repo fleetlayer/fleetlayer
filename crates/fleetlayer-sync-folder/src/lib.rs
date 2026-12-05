@@ -18,6 +18,7 @@
 //! `name (conflict <device>).ext`, named after the device that found the conflict. With [Options::stamper], each
 //! version this device sends carries a signed record of who wrote it ([writer]).
 
+pub mod replace;
 pub mod scan;
 pub mod state;
 pub mod writer;
@@ -40,6 +41,7 @@ use uuid::Uuid;
 pub use scan::{DiskInfo, Ignore};
 pub use state::{Entry, Hash, Paused, State};
 
+use replace::{Displaced, Seen};
 use scan::{absolute, is_under, join, mtime_of, name_of, parent_of};
 
 /// How a [Mirror] behaves.
@@ -265,7 +267,9 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
     /// here (unless edited here since).
     pub async fn approve_deletes(&mut self) -> Result<(), Error> {
         let paused = std::mem::take(&mut self.state.paused);
-        self.delete_in_core(paused.local).await;
+        let tree = self.core_tree().await?;
+        let local = self.keep_unseen(paused.local, &tree);
+        self.delete_in_core(local).await;
         let tree = self.core_tree().await?;
         self.delete_on_disk(paused.remote, &tree);
         self.state.save(&self.state_path)?;
@@ -288,7 +292,7 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             }
             let Some(hmac) = tree.files.get(&id).and_then(|file| file.hmac) else { continue };
             match self.lb.read_document(id, false).await {
-                Ok(content) => self.write_disk(id, &entry.path, &content, Some(hmac))?,
+                Ok(content) => self.write_disk(id, &entry.path, &content, Some(hmac), None, false)?,
                 Err(err) => self.error("restore", &entry.path, &err),
             }
         }
@@ -393,29 +397,75 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
     // ------------------------------------------------------------------------------------------------------------
     // the disk's side
 
-    /// Writes `content` to `path` whole and notes it, so the next scan doesn't send it back.
-    fn write_disk(&mut self, id: Uuid, path: &str, content: &[u8], base: Option<DocumentHmac>) -> std::io::Result<()> {
+    /// Writes `content` to `path` whole and notes it, so the next scan doesn't send it back. `expect` is the file the
+    /// mirror last saw there (`None`: nothing): one that changed since is kept as a conflict copy, never overwritten
+    /// ([replace]). `pending`: the core has this version from here and no sync has carried it yet.
+    fn write_disk(
+        &mut self,
+        id: Uuid,
+        path: &str,
+        content: &[u8],
+        base: Option<DocumentHmac>,
+        expect: Option<Seen>,
+        pending: bool,
+    ) -> std::io::Result<()> {
         let target = absolute(&self.dir, path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let temp = state::temp_beside(&target);
         std::fs::write(&temp, content)?;
-        std::fs::rename(&temp, &target)?;
-        let metadata = std::fs::metadata(&target)?;
+        // the size and time of what this wrote, before anything else can touch the path: noting whatever is at the path
+        // afterwards would take someone's write made just after for this one, and never send it
+        let swapped = std::fs::metadata(&temp)
+            .map(|metadata| Seen::of(&metadata))
+            .and_then(|written| Ok((written, replace::swap_in(&temp, &target, expect)?)));
+        let (written, displaced) = match swapped {
+            Ok(swapped) => swapped,
+            Err(err) => {
+                let _ = std::fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        if let Displaced::Changed(kept) = displaced {
+            self.keep_aside(&kept, path);
+        }
         self.state.track(
             id,
             Entry {
                 path: path.to_string(),
                 is_dir: false,
                 hash: Some(sha(content)),
-                size: metadata.len(),
-                mtime: mtime_of(&metadata),
+                size: written.size,
+                mtime: written.mtime,
                 base,
-                pending: false,
+                pending,
             },
         );
         Ok(())
+    }
+
+    /// Keeps a file someone wrote while the mirror replaced or removed it, at `kept`, as a conflict copy beside `path`
+    /// (it goes up on the next push).
+    fn keep_aside(&mut self, kept: &Path, path: &str) {
+        if kept == absolute(&self.dir, path) {
+            return; // back at its own path
+        }
+        let copy = self.conflict_path(path, &HashMap::new());
+        // a short name when the usual one won't do (too long for the filesystem), so the file never stays hidden
+        let short = join(parent_of(path), &format!("conflict {}", &Uuid::new_v4().simple().to_string()[..8]));
+        for copy in [copy, short] {
+            match std::fs::rename(kept, absolute(&self.dir, &copy)) {
+                Ok(()) => {
+                    self.stats.conflict_copies += 1;
+                    tracing::warn!(dir = %self.dir.display(), path, copy, "a file written while the mirror replaced it is kept as a copy");
+                    return;
+                }
+                Err(err) => {
+                    tracing::warn!(dir = %self.dir.display(), path, copy, %err, "keeping a file written meanwhile failed")
+                }
+            }
+        }
     }
 
     /// Whether the file at `path` is still as the entry last saw it.
@@ -460,11 +510,15 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             let Some(entry) = self.state.untrack(id) else { continue };
             if entry.is_dir {
                 dirs.push(entry.path);
-            } else if !entry.pending
-                && self.disk_unchanged(&entry)
-                && std::fs::remove_file(absolute(&self.dir, &entry.path)).is_ok()
-            {
-                self.stats.pulled_deletes += 1;
+            } else if !entry.pending && self.disk_unchanged(&entry) {
+                // moved away in one step, then checked: one written since the check stays
+                let seen = Seen { size: entry.size, mtime: entry.mtime };
+                match replace::take_away(&absolute(&self.dir, &entry.path), seen) {
+                    Ok(Displaced::AsSeen) => self.stats.pulled_deletes += 1,
+                    Ok(Displaced::Changed(kept)) => self.keep_aside(&kept, &entry.path),
+                    Ok(Displaced::Nothing) => {}
+                    Err(err) => tracing::warn!(path = entry.path, %err, "removing a file deleted elsewhere failed"),
+                }
             }
         }
         dirs.sort_by_key(|dir| std::cmp::Reverse(dir.len()));
@@ -492,7 +546,7 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
         let gone = self.push_file_moves(&disk, &held).await;
         self.push_creates(&disk, &tree).await?;
         self.push_edits(&disk).await;
-        self.push_deletes(gone).await;
+        self.push_deletes(gone, &tree).await;
         Ok(())
     }
 
@@ -748,17 +802,22 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             Ok((hmac, merged)) => {
                 self.stats.pushed_writes += 1;
                 if merged {
-                    // the core merged this edit with changes it already had: put the result on disk
+                    // the core merged this edit with changes it already had: put the result on disk, pending until a
+                    // sync carries it (a delete from elsewhere can still drop it, and then the file stays)
                     self.stats.merged += 1;
-                    if let Ok(content) = self.lb.read_document(id, false).await {
-                        let seen = Entry { size: info.size, mtime: info.mtime, ..entry.clone() };
-                        if self.disk_unchanged(&seen) {
-                            if let Err(err) = self.write_disk(id, &entry.path, &content, hmac) {
-                                tracing::warn!(path = entry.path, %err, "writing a merge failed");
-                            }
-                            return;
+                    let seen = Entry { size: info.size, mtime: info.mtime, ..entry.clone() };
+                    if let Ok(content) = self.lb.read_document(id, false).await
+                        && self.disk_unchanged(&seen)
+                    {
+                        let expect = Some(Seen { size: info.size, mtime: info.mtime });
+                        if let Err(err) = self.write_disk(id, &entry.path, &content, hmac, expect, true) {
+                            tracing::warn!(path = entry.path, %err, "writing a merge failed");
                         }
                     }
+                    // Changed again meanwhile (or the write failed): the note keeps the version the file started from,
+                    // so the next push merges from there. Noting the merge as its base would leave the other side's
+                    // changes off this disk, and the next merge from that base would undo them.
+                    return;
                 }
                 if let Some(entry) = self.state.get_mut(&id) {
                     entry.hash = Some(hash);
@@ -793,7 +852,7 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             Ok(ids) => {
                 if let Some(copy_id) = ids.first() {
                     let hmac = self.lb.get_file_by_id(*copy_id).await.ok().and_then(|file| file.document_hmac);
-                    if let Err(err) = self.write_disk(*copy_id, &copy, &theirs, hmac) {
+                    if let Err(err) = self.write_disk(*copy_id, &copy, &theirs, hmac, None, false) {
                         tracing::warn!(path = copy, %err, "writing a conflict copy failed");
                     }
                     self.stats.conflict_copies += 1;
@@ -816,9 +875,34 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
         self.stats.pushed_writes += 1;
     }
 
+    /// Takes out of `ids` (deleted here) what was deleted without seeing the core's newer version: a file whose core
+    /// version isn't the one on disk, and a folder holding such a file, or one this mirror never had. Those are
+    /// untracked instead of deleted, and the pull writes them back.
+    fn keep_unseen(&mut self, ids: Vec<Uuid>, tree: &CoreTree) -> Vec<Uuid> {
+        let state = &self.state;
+        let newer = |id: &Uuid, file: &CoreFile| {
+            !file.is_dir && file.hmac.is_some() && state.get(id).is_none_or(|entry| entry.base != file.hmac)
+        };
+        let (unseen, deleted): (Vec<Uuid>, Vec<Uuid>) = ids.into_iter().partition(|id| {
+            let (Some(entry), Some(core)) = (state.get(id), tree.files.get(id)) else { return false };
+            if entry.is_dir {
+                tree.files.iter().any(|(id, file)| is_under(&file.path, &core.path) && newer(id, file))
+            } else {
+                newer(id, core)
+            }
+        });
+        for id in unseen {
+            if let Some(entry) = self.state.untrack(id) {
+                tracing::info!(path = entry.path, "deleted here, but a newer version came meanwhile: kept");
+            }
+        }
+        deleted
+    }
+
     /// Deletes, behind the guard.
-    async fn push_deletes(&mut self, gone: Vec<Uuid>) {
+    async fn push_deletes(&mut self, gone: Vec<Uuid>, tree: &CoreTree) {
         let gone: Vec<Uuid> = gone.into_iter().filter(|id| self.state.get(id).is_some()).collect();
+        let gone = self.keep_unseen(gone, tree);
         let files = gone.iter().filter(|id| self.state.get(id).is_some_and(|entry| !entry.is_dir)).count();
         if files > self.options.guard {
             self.stats.paused_batches += 1;
@@ -930,10 +1014,13 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
                     continue;
                 }
             };
+            // its size and time before its content: read after, they could be of a write made just after the read,
+            // and that write would be taken for this content and never sent
+            let before = std::fs::metadata(&target).ok().filter(|metadata| metadata.is_file());
             if let Ok(existing) = std::fs::read(&target) {
                 if sha(&existing) == sha(&content) {
                     // the same file on both sides: adopt it
-                    if let Ok(metadata) = std::fs::metadata(&target) {
+                    if let Some(metadata) = before {
                         self.state.track(
                             id,
                             Entry {
@@ -956,7 +1043,7 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
             } else if target.is_dir() {
                 continue; // a folder of this device's holds it: left for a person
             }
-            match self.write_disk(id, &file.path, &content, Some(hmac)) {
+            match self.write_disk(id, &file.path, &content, Some(hmac), None, false) {
                 Ok(()) => self.stats.pulled_creates += 1,
                 Err(err) => tracing::warn!(path = file.path, %err, "writing a new file failed"),
             }
@@ -993,7 +1080,8 @@ impl<S: Server, D: LocalDocuments> Mirror<S, D> {
                 self.stats.waiting_for_local += 1;
                 continue;
             }
-            match self.write_disk(id, &entry.path, &content, Some(hmac)) {
+            let expect = Some(Seen { size: entry.size, mtime: entry.mtime });
+            match self.write_disk(id, &entry.path, &content, Some(hmac), expect, false) {
                 Ok(()) => self.stats.pulled_writes += 1,
                 Err(err) => tracing::warn!(path = entry.path, %err, "writing a change failed"),
             }

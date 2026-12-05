@@ -1,0 +1,165 @@
+# Internals: what's checked by trying every ordering
+
+Some of Fleetlayer's parts go wrong only when steps happen in an unlucky order: two devices editing the same file, a
+person saving while a sync is halfway through, a message arriving twice. Tests rarely hit those orders. So for these
+parts Fleetlayer keeps a small model of the protocol, in Rust, and a model checker
+([stateright](https://github.com/stateright/stateright)) tries every ordering of its steps for a small setup and
+reports the shortest run that breaks a rule. The models live in `crates/fleetlayer-models`, and their checks run with
+the tests on every push, so a model can't quietly drift from the code it describes. The diagrams on this page are
+drawn from the models by those same tests.
+
+## Folder sync: no write is lost
+
+Fleetlayer's own folder sync (in development: nothing uses it yet) mirrors a plain folder into an end-to-end
+encrypted sync engine on each device. Each round the mirror pushes what changed on disk into the engine, syncs with the server, and pulls what
+changed elsewhere back to disk. People and agents keep writing files the whole time, between any two of those steps.
+
+**The model:** two devices, one file, the server. A person on each device may write the file twice or delete it once,
+at any moment. Each mirror runs its round one disk or engine operation at a time: scan, read, sync, check, write,
+note. The engine behaves as the real one does: a sync is one transaction, two edits merge, and a delete beats an edit
+the server received after it. A second setup links a device that already has its own file at the same path.
+
+**The rule:** no write is lost. Every version a person wrote must, at every moment, still be somewhere (on a disk, in
+an engine, on the server, in a conflict copy) or have been merged into something that is, unless a person deleted it
+after seeing it. Keeping every version on the server isn't enough: a version only the history remembers is lost to
+the people using the folder.
+
+**The steps** each device's mirror takes, as the checker found them:
+
+<!-- generated: sync-folder-steps -->
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Adopt --> Idle
+    Idle --> Read
+    Idle --> Sync
+    Merged --> Sync
+    Merged --> Write
+    Note --> Idle
+    Pull --> Adopt
+    Pull --> Idle
+    Pull --> Remove
+    Pull --> Write
+    Read --> Merged
+    Read --> Sync
+    Remove --> Idle
+    Sync --> Pull
+    Write --> Note
+```
+<!-- end generated -->
+
+### What it found
+
+The first model of the mirror as it was found runs that lose a write. Each fix below is in the mirror or the engine
+now, and the model keeps each as a switch: turn any one off and the checker finds a run that loses a write again (the
+test `each_guard_prevents_a_lost_write`).
+
+- **Swap, then check.** The mirror checked a file was unchanged, then replaced or removed it. A save landing between
+  the two was overwritten. Now it swaps its file into place in one step (Linux's `RENAME_EXCHANGE`, macOS's
+  `RENAME_SWAP`), or moves the old file aside in one step, and checks what it displaced: a file changed since is kept
+  as a conflict copy, or put back.
+- **Note what it saw.** After writing a file, the mirror read the file's size and time from the path. A save made just
+  after the write was then taken for the mirror's own, and never sent. Now it notes the time of the file it wrote,
+  before it's in place; and when it adopts a file on first link, the time from before it read the file.
+- **A merge keeps its base.** When the engine merged an edit with changes it already had, and the file changed again
+  before the merge could be written to it, the mirror still recorded the merge as the file's base. The other device's
+  changes never reached this disk, and the next edit, merged from that base, undid them. Now the mirror keeps the base
+  the file started from, and the next round merges from there.
+- **A written merge stays pending.** A merge the mirror wrote to disk was marked as synced before any sync had carried
+  it. When a delete from another device reached the server first, the engine dropped the merge, and the mirror, seeing
+  nothing pending, removed the file and the edit with it. Now a written merge stays pending, and a delete that crosses
+  it leaves the file to be sent again.
+- **A delete only removes what it saw**, in two places. The mirror sent a delete made on disk even when its engine
+  already held a newer version from elsewhere; now it writes that version back instead. And the engine let a delete
+  win over an edit the server had received before it, from a device that never saw the edit; now the edit wins,
+  for a file and for a folder holding it.
+
+Here is the shortest run that lost a write with the fourth fix turned off. A person on A writes the file (v1), A's
+mirror sends it, and the person deletes it. Meanwhile a person on B edits B's copy (v2). B's engine takes v1, merges it
+with B's edit (v3), and the mirror writes the merge to disk. When B syncs, A's delete is already on the server, so the
+engine drops the merge; the mirror, seeing nothing pending, removes the file, and v2 is gone:
+
+<!-- generated: sync-folder-lost-merge -->
+```mermaid
+sequenceDiagram
+    participant PA as Person on A
+    participant A as Mirror on A
+    participant S as Server
+    participant B as Mirror on B
+    participant PB as Person on B
+    PA ->> A: writes v1
+    A ->> A: Read: core v1, pending
+    PA ->> A: deletes the file
+    A ->> S: Sync: server v1
+    A ->> A: Pull: not pending
+    A ->> A: Idle: core nothing, untracked
+    PB ->> B: writes v2
+    B ->> B: Sync: core v1
+    A ->> S: Sync: server nothing
+    B ->> B: Read: core v3
+    B ->> B: Write: disk v3
+    B ->> S: Sync: core nothing, server nothing
+    B ->> B: Pull: untracked
+    B ->> B: Remove: disk nothing
+    Note over PA,PB: lost: v2
+```
+<!-- end generated -->
+
+### What the model leaves out
+
+One file, two devices and three changes keep the run count small (tens of thousands of states, about a second). Some
+things are outside it: folders, renames, the delete guard's approval, and filesystems whose timestamps are too coarse
+to tell two saves apart. The mirror and the engine apply the delete rule to folders too (a folder deleted on one device
+while a file in it is edited on another keeps the folder and the edit, where the engine Fleetlayer's sync is forked
+from let the delete win), and to deletes approved after the guard paused them, but the model doesn't check those. A save made through a file the editor still holds
+open, after the mirror has swapped it out, lands in the conflict copy rather than at the path. And the delete rule
+errs on the side of keeping: a file deleted just after a merge the mirror couldn't write to it comes back once, since
+the merge never reached the disk the delete was made on; deleting it again removes it.
+
+## Leases: a lock that ran out can't finish its write
+
+A lease of a kind with one slot is a lock, and a lock can end without its holder knowing: its machine slept past the
+TTL, a step ran longer than the idle limit, or its process looked gone. Each lease gets a fencing number when it
+starts ([Leases](plugins/leases.md#fencing-numbers-a-lock-that-ran-out-cant-finish-its-write)), so a write from a
+holder whose lock ended can be refused. The model (`crates/fleetlayer-models/src/leases.rs`) has two holders that each
+take the lock once, write the thing it guards and release it. Between any two of their steps the lock may run out, the
+authority's save may fail (it logs the failure and goes on), the authority may restart from its state file or from
+nothing, and the clock may move on.
+
+The rule it checks: **no write from a lease that ended lands after the next holder's write.** It holds when the thing
+written stores the highest fencing number it has seen and refuses a write carrying a lower one. It doesn't hold when
+the holder only runs `fleetlayer lease check` before writing: the check passes, the holder pauses, its lock runs out,
+the next holder writes, and the first write lands after it. The shortest such run:
+
+<!-- generated: leases-check-only -->
+```mermaid
+sequenceDiagram
+    participant A as Holder A
+    participant L as Leases
+    participant T as The thing written
+    participant B as Holder B
+    A ->> L: acquire
+    B ->> L: acquire
+    Note over L: starts A's lease, fencing number 1
+    L -->> A: held, fencing number 1
+    A ->> L: lease check: holds
+    Note over L: A's lease runs out (A is paused)
+    Note over L: starts B's lease, fencing number 2
+    L -->> B: held, fencing number 2
+    B ->> L: lease check: holds
+    B ->> T: write with 2
+    A ->> T: write with 1
+    Note over A,B: an ended lease's write landed after the next holder's
+```
+<!-- end generated -->
+
+So a check before the write narrows the window and the stored number closes it, as the Leases page says.
+
+The numbers themselves rise as long as a restart that loses some of the authority's state (a save that failed, a lost
+state file) comes after the clock has passed the numbers given before it: each number is at least the time in
+milliseconds, so a restart that takes longer than a millisecond for each lease started just before it is enough. With
+a clock that may lag behind, the checker finds a restart that gives a number again, and a stale write that a stored
+number can't refuse.
+
+The model leaves out kinds with several slots, queues with priorities and pools, payloads, and approvals: none of
+them changes who holds a lock or which number it carries.

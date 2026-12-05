@@ -251,6 +251,91 @@ async fn a_file_deleted_elsewhere_but_edited_here_stays() {
     assert_eq!(b.read("notes.md"), "one\nedited on b\n");
 }
 
+/// An edit here crossed by a change and then a delete from elsewhere: the base the edit started from can't be read any
+/// more (the server deleted the file), so nothing merges; both versions stay, and the delete removes neither. The
+/// order in which a merge is written and then crossed by a delete can't be set up from a test (a cycle pushes, syncs and
+/// pulls in one go): the folder mirror's model checks it ("written merge stays pending", `crates/fleetlayer-models`).
+#[tokio::test]
+async fn an_edit_crossed_by_a_change_and_a_delete_keeps_both_versions() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\ntwo\nthree\n");
+    settle(&mut a, &mut b).await;
+
+    // b's core takes a's change, b's disk is edited before it's written there, and a deletes the file
+    a.write("notes.md", "one\ntwo\nthree\nfrom a\n");
+    a.cycle().await;
+    b.mirror.lb().sync().await.unwrap();
+    b.write("notes.md", "from b\none\ntwo\nthree\n");
+    std::fs::remove_file(a.path("notes.md")).unwrap();
+    a.cycle().await;
+    settle(&mut a, &mut b).await;
+
+    for device in [&a, &b] {
+        assert_eq!(device.read("notes.md"), "from b\none\ntwo\nthree\n");
+        assert_eq!(device.read("notes (conflict b).md"), "one\ntwo\nthree\nfrom a\n");
+    }
+}
+
+/// A delete made on a disk that hadn't been given the core's newer version yet doesn't delete that version: it's
+/// written back. Found by the folder mirror's model ("mirror skips unseen delete").
+#[tokio::test]
+async fn a_delete_of_an_older_version_keeps_the_newer_one() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\n");
+    settle(&mut a, &mut b).await;
+
+    a.write("notes.md", "one\nedited on a\n");
+    a.cycle().await;
+    b.mirror.lb().sync().await.unwrap();
+    std::fs::remove_file(b.path("notes.md")).unwrap();
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(a.read("notes.md"), "one\nedited on a\n");
+    assert_eq!(b.read("notes.md"), "one\nedited on a\n");
+}
+
+#[tokio::test]
+async fn a_folder_delete_keeps_a_newer_version_inside_it() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes/edited.md", "one\n");
+    a.write("notes/plain.md", "two\n");
+    settle(&mut a, &mut b).await;
+
+    a.write("notes/edited.md", "one\nedited on a\n");
+    a.cycle().await;
+    b.mirror.lb().sync().await.unwrap();
+    std::fs::remove_dir_all(b.path("notes")).unwrap();
+    settle(&mut a, &mut b).await;
+
+    for side in [&a, &b] {
+        assert_eq!(side.read("notes/edited.md"), "one\nedited on a\n");
+        assert!(!side.path("notes/plain.md").exists(), "the file it saw is deleted");
+    }
+}
+
+#[tokio::test]
+async fn an_approved_folder_delete_keeps_a_newer_version_inside_it() {
+    let (mut a, mut b) = pair_with(options("a"), Options { guard: 1, ..options("b") }).await;
+    for name in ["edited", "x", "y"] {
+        a.write(&format!("notes/{name}.md"), "one\n");
+    }
+    settle(&mut a, &mut b).await;
+
+    std::fs::remove_dir_all(b.path("notes")).unwrap();
+    b.cycle().await;
+    assert!(!b.mirror.paused().is_empty());
+    a.write("notes/edited.md", "one\nedited on a\n");
+    a.cycle().await;
+    b.mirror.lb().sync().await.unwrap();
+    b.mirror.approve_deletes().await.unwrap();
+    settle(&mut a, &mut b).await;
+
+    for side in [&a, &b] {
+        assert_eq!(side.read("notes/edited.md"), "one\nedited on a\n");
+        assert!(!side.path("notes/x.md").exists());
+    }
+}
+
 #[tokio::test]
 async fn many_deletes_here_wait_for_approval() {
     let (mut a, mut b) = pair_with(Options { guard: 3, ..options("a") }, options("b")).await;

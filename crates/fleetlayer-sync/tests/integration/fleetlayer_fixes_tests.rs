@@ -501,3 +501,113 @@ async fn the_same_content_from_two_devices_settles_on_one_stamp() {
     assert_eq!(c2.read_stamp(id).await.unwrap().1.as_deref(), Some(&b"one"[..]));
     assert_eq!(c1.read_stamp(id).await.unwrap().1.as_deref(), Some(&b"one"[..]));
 }
+
+/// Fleetlayer: a delete made without seeing an edit that reached the server meanwhile loses to the edit. Lockbook's
+/// engine let the delete win, and every device then dropped a version nobody had seen deleted (found by the folder
+/// mirror's model, `crates/fleetlayer-models`).
+#[tokio::test]
+async fn an_edit_beats_a_delete_that_never_saw_it() {
+    let c1 = test_core_with_account().await;
+    let id = c1
+        .write_files(&files(&[("/notes.md", "one\n")]))
+        .await
+        .unwrap()[0];
+    c1.sync().await.unwrap();
+    let c2 = another_client(&c1).await;
+    c2.sync().await.unwrap();
+
+    // edited on one device and synced, deleted on the other before it heard
+    c1.write_document(id, b"two\n").await.unwrap();
+    c1.sync().await.unwrap();
+    c2.delete(&id).await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    for core in [&c1, &c2] {
+        assert_eq!(core.read_document(id, false).await.unwrap(), b"two\n");
+    }
+
+    // a delete that saw the latest version still deletes
+    c2.delete(&id).await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    assert!(c1.get_file_by_id(id).await.is_err());
+}
+
+/// Fleetlayer: the same for a folder: deleting it on a device that never saw an edit (or a new file) inside it keeps
+/// the folder and what changed in it.
+#[tokio::test]
+async fn an_edit_inside_a_folder_beats_a_delete_of_the_folder_that_never_saw_it() {
+    let c1 = test_core_with_account().await;
+    let ids = c1
+        .write_files(&files(&[("/notes/a.md", "one\n"), ("/notes/b.md", "b\n")]))
+        .await
+        .unwrap();
+    c1.sync().await.unwrap();
+    let c2 = another_client(&c1).await;
+    c2.sync().await.unwrap();
+    let folder = c2.get_by_path("/notes").await.unwrap().id;
+
+    c1.write_document(ids[0], b"two\n").await.unwrap();
+    c1.sync().await.unwrap();
+    c2.delete(&folder).await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    for core in [&c1, &c2] {
+        assert_eq!(core.read_document(ids[0], false).await.unwrap(), b"two\n");
+    }
+
+    // once seen, the folder goes
+    c2.delete(&folder).await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    assert!(c1.get_by_path("/notes/a.md").await.is_err());
+}
+
+/// Fleetlayer: a file this device moved into a folder before deleting the folder counts as inside it, so an edit to
+/// that file made elsewhere meanwhile keeps the folder and the edit.
+#[tokio::test]
+async fn an_edit_to_a_file_moved_into_a_deleted_folder_is_kept() {
+    let c1 = test_core_with_account().await;
+    let ids = c1
+        .write_files(&files(&[("/x.md", "one\n"), ("/notes/b.md", "b\n")]))
+        .await
+        .unwrap();
+    c1.sync().await.unwrap();
+    let c2 = another_client(&c1).await;
+    c2.sync().await.unwrap();
+    let folder = c2.get_by_path("/notes").await.unwrap().id;
+
+    c1.write_document(ids[0], b"two\n").await.unwrap();
+    c1.sync().await.unwrap();
+    c2.move_file(&ids[0], &folder).await.unwrap();
+    c2.delete(&folder).await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    for core in [&c1, &c2] {
+        assert_eq!(core.read_document(ids[0], false).await.unwrap(), b"two\n");
+    }
+}
+
+/// Fleetlayer: a file moved into a folder elsewhere, which this device never saw there, keeps the folder this device
+/// deleted.
+#[tokio::test]
+async fn a_file_moved_into_a_folder_elsewhere_survives_its_unseen_delete() {
+    let c1 = test_core_with_account().await;
+    let ids = c1
+        .write_files(&files(&[("/notes/a.md", "one\n"), ("/old/b.md", "b\n")]))
+        .await
+        .unwrap();
+    c1.sync().await.unwrap();
+    let c2 = another_client(&c1).await;
+    c2.sync().await.unwrap();
+    let old = c1.get_by_path("/old").await.unwrap().id;
+
+    c1.move_file(&ids[0], &old).await.unwrap();
+    c1.sync().await.unwrap();
+    c2.delete(&old).await.unwrap();
+    c2.sync().await.unwrap();
+    c1.sync().await.unwrap();
+    for core in [&c1, &c2] {
+        assert_eq!(core.read_document(ids[0], false).await.unwrap(), b"one\n");
+    }
+}

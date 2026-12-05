@@ -340,9 +340,10 @@ async fn move_then_delete_new_parent() {
     move_by_path(&c1, "/document", "/parent/").await.unwrap();
     delete_path(&c2, "/parent/").await.unwrap();
 
+    // Fleetlayer: the folder's delete never saw the file moved into it, so the folder and the file stay
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(&c2, &["/", "/parent/", "/parent/document"]).await;
+    assert::all_document_contents(&c2, &[("/parent/document", b"")]).await;
 }
 
 #[tokio::test]
@@ -401,9 +402,11 @@ async fn move_then_move_edit_and_delete_new_parent() {
         .await
         .unwrap();
 
+    // Fleetlayer: the folder's delete never saw the file moved into it, so the folder and the file stay, with this
+    // device's edit (Lockbook deleted both, edit and all)
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/", "/parent2/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(&c2, &["/", "/parent/", "/parent/document.md", "/parent2/"]).await;
+    assert::all_document_contents(&c2, &[("/parent/document.md", b"document content")]).await;
 }
 
 #[tokio::test]
@@ -587,9 +590,10 @@ async fn create_then_delete_parent() {
     c1.create_at_path("/parent/document").await.unwrap();
     delete_path(&c2, "/parent/").await.unwrap();
 
+    // Fleetlayer: the folder's delete never saw the file created in it, so the folder and the file stay
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(&c2, &["/", "/parent/", "/parent/document"]).await;
+    assert::all_document_contents(&c2, &[("/parent/document", b"")]).await;
 }
 
 #[tokio::test]
@@ -623,9 +627,10 @@ async fn create_then_delete_grandparent() {
         .unwrap();
     delete_path(&c2, "/grandparent/").await.unwrap();
 
+    // Fleetlayer: the folder's delete never saw the file created in it, so the folder and the file stay
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(&c2, &["/", "/grandparent/", "/grandparent/parent/", "/grandparent/parent/document"]).await;
+    assert::all_document_contents(&c2, &[("/grandparent/parent/document", b"")]).await;
 }
 
 #[tokio::test]
@@ -992,9 +997,10 @@ async fn edit_content_then_delete() {
         .unwrap();
     delete_path(&c2, "/document.md").await.unwrap();
 
+    // Fleetlayer: the edit reached the server first, and the delete never saw it: the edit wins
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(&c2, &["/", "/document.md"]).await;
+    assert::all_document_contents(&c2, &[("/document.md", b"document content 2")]).await;
 }
 
 #[tokio::test]
@@ -1036,9 +1042,10 @@ async fn edit_content_then_delete_parent() {
         .unwrap();
     delete_path(&c2, "/parent/").await.unwrap();
 
+    // Fleetlayer: the edit reached the server first, and the folder's delete never saw it: the edit wins
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(&c2, &["/", "/parent/", "/parent/document.md"]).await;
+    assert::all_document_contents(&c2, &[("/parent/document.md", b"document content 2")]).await;
 }
 
 #[tokio::test]
@@ -1084,9 +1091,18 @@ async fn edit_content_then_delete_grandparent() {
         .unwrap();
     delete_path(&c2, "/grandparent/").await.unwrap();
 
+    // Fleetlayer: as above, two folders up
     sync_and_assert(&c1, &c2).await;
-    assert::all_paths(&c2, &["/"]).await;
-    assert::all_document_contents(&c2, &[]).await;
+    assert::all_paths(
+        &c2,
+        &["/", "/grandparent/", "/grandparent/parent/", "/grandparent/parent/document.md"],
+    )
+    .await;
+    assert::all_document_contents(
+        &c2,
+        &[("/grandparent/parent/document.md", b"document content 2")],
+    )
+    .await;
 }
 
 #[tokio::test]

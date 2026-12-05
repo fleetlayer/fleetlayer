@@ -576,7 +576,39 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                     for id in db.local_metadata.ids() {
                         let local_file = local.find(&id)?.clone();
                         let parent = *remote.maybe_find(&id).unwrap_or(&local_file).parent();
+                        // Fleetlayer: a document edited (or added) elsewhere since this device last synced
+                        // keeps that edit; this device's delete of it, or of a folder holding it, made
+                        // without seeing it, is dropped. A folder holds what's under it on the server
+                        // and what this device moved into it; a document moved into it on the server
+                        // since counts as unseen too.
+                        let mut descendants = HashSet::new();
+                        if local_file.explicitly_deleted() {
+                            if remote.maybe_find(&id).is_some_and(|file| file.is_folder()) {
+                                descendants.extend(remote.descendants(&id)?);
+                            }
+                            if remote_with_moves.maybe_find(&id).is_some_and(|file| file.is_folder()) {
+                                descendants.extend(remote_with_moves.descendants(&id)?);
+                            }
+                        }
+                        let unseen = |id: &Uuid, moved_counts: bool| {
+                            let (base_file, Some(remote_file)) = (base.maybe_find(id), remote.maybe_find(id))
+                            else {
+                                return false;
+                            };
+                            if !remote_file.is_document() || remote_file.explicitly_deleted() {
+                                return false;
+                            }
+                            let edited = remote_file.document_hmac().is_some()
+                                && base_file.and_then(|file| file.document_hmac())
+                                    != remote_file.document_hmac();
+                            let moved = moved_counts
+                                && base_file.is_none_or(|file| file.parent() != remote_file.parent());
+                            edited || moved
+                        };
+                        let edited_since = unseen(&id, false)
+                            || descendants.iter().any(|descendant| unseen(descendant, true));
                         if local_file.explicitly_deleted()
+                            && !edited_since
                             && !lost_access(&local, &remote, me, &id)?
                             && may_write_in(&local, &remote, me, &parent)?
                         {

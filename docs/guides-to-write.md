@@ -3264,3 +3264,41 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   characters or more, gets FTS5's `*` prefix.
 - **Where it lives now:** `docs/protocol.md` (Transcript search), `crates/fleetlayer-node/src/index.rs`
   (`without_blobs`, `quoted`).
+
+## Model-checking a file sync's mirror: the races tests never hit
+
+- **What it is:** a mirror between a plain folder and a sync engine reads, checks and writes files while people and
+  agents keep saving them. The orders that lose a save are rare, and ordinary tests never set them up. A small model
+  in stateright (MIT, a Rust crate) of two devices, one file and the server, with a person able to save or delete
+  between any two of the mirror's disk or engine operations, found five in code that passed every test. Each is fixed
+  and kept in the model as a switch, so a test shows each fix is needed. Gotchas found on the way:
+  - Check-then-replace can't be made safe with plain renames: there's always a moment between the check and the
+    rename. Swap in one step instead (`renameat2` with `RENAME_EXCHANGE` on Linux, `renamex_np` with `RENAME_SWAP` on
+    macOS, both in `rustix::fs::renameat_with`), then check what was swapped out and keep it if it changed. For a
+    delete, rename the file aside in one step, check it, then remove it or put it back with a hard link (which won't
+    replace anything that appeared meanwhile).
+  - Note the size and time of the temporary file before renaming it into place, never of the path after: a save
+    made just after the rename is otherwise taken for your own write and never sent.
+  - A three-way merge whose result can't be written back must keep the old base. Recording the merge as the base
+    makes the next merge, from a file that never saw the other side's changes, undo them.
+  - A version the mirror wrote but no sync has carried is still pending: a delete from elsewhere can drop it in the
+    engine, and the mirror must then keep the file, not remove it as synced.
+  - "Delete wins" loses edits the deleter never saw: an edit that reached the server first should beat a delete
+    made from an older version.
+  - Writing the model's rule needs care: "nothing lost" means every version a person wrote is still somewhere, or was
+    merged into something that is, unless a person deleted it after seeing it. Values that remember what they were
+    made from make that checkable in every state. Model the merge as a real three-way merge (our changes plus theirs
+    since the base); a merge that simply keeps both sides hides the base bug.
+  - The diagrams on the docs page are drawn from the model by a test, so the page can't drift from it.
+- **How it was solved:** sc-9734; the model, its checks and the generated diagrams in `crates/fleetlayer-models`, the
+  fixes in `crates/fleetlayer-sync-folder` (`src/replace.rs`, `src/lib.rs`) and the engine's syncer
+  (`crates/fleetlayer-sync/src/subscribers/syncer.rs`).
+- **Where it lives now:** `docs/internals.md` (the page), the blog idea sc-9854. To write into: a guide on checking a
+  sync design before shipping it.
+
+## A new crate and `scripts/on-dev lock -p`
+
+- **What it is:** `scripts/on-dev lock -p <crate>` fails for a crate the lock file doesn't have yet ("did not match any
+  packages"). `scripts/on-dev lock --workspace` adds it without touching other versions, but also rewrites
+  `plugins/matrix/Cargo.lock` (its own workspace): check that diff and leave it out if it's unrelated.
+- **Where it lives now:** here, until `scripts/on-dev lock` learns new crates.

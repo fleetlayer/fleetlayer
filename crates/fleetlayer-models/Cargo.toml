@@ -1,0 +1,15 @@
+[package]
+name = "fleetlayer-models"
+description = "Models of Fleetlayer's protocols, checked by trying every ordering of their steps for a small setup."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+stateright = "0.31.0"
+
+[lints]
+workspace = true

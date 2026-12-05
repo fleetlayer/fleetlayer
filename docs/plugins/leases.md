@@ -225,7 +225,8 @@ milliseconds, so even a state file started afresh never gives an old one again):
   has ended, run out, or never had that number. The `check` tool answers the same as `{current, why}`.
 - Check just before a write the lease guards. Where the thing written can keep a number (a tag on the resource, a
   field in its state), store the fence with each write and refuse one lower than stored: that also stops a write that
-  was already on its way when the lease ended, which no check before it can.
+  was already on its way when the lease ended, which no check before it can. A model checks both
+  ([Internals](../internals.md#leases-a-lock-that-ran-out-cant-finish-its-write)).
 
 ## Approval
 

@@ -93,6 +93,18 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
   five-kind limit now applies only to a caller's own `--or`.
+- **Folder sync no longer loses a write in an unlucky order.** A model of the folder mirror ([Internals](internals.md)),
+  whose checker tries every ordering of two devices' steps and people's saves, found five ways a write could be lost,
+  now fixed: a file is swapped into place in one step and what it displaced checked (a save made in between is kept as
+  a conflict copy, not overwritten), and a file deleted elsewhere is moved aside before it's checked and removed; the
+  mirror notes the time of the file it wrote, not of whatever is at the path afterwards; a merge that couldn't be
+  written to disk keeps the version the file started from, so the next merge doesn't undo the other device's changes;
+  a merge written to disk stays pending until a sync carries it, so a delete that crosses it keeps the file; and a
+  delete removes only a version its device saw, in the mirror and in the sync engine (an edit that reached the server
+  first now beats a delete that never saw it, where the engine used to let the delete win; the same holds for a
+  folder deleted while a file in it was edited, or moved into it, elsewhere). The model's checks run with the tests.
+  A second model checks leases' fencing numbers: a lock that ran out can't land its write after the next holder's
+  when the thing written stores the number, through expiries, failed saves and restarts.
 - **A stop no longer leaves your message stuck in Claude Code's input line.** Stopping a turn before it answered put
   the message back in the box, and every message after it waited behind "unsent text in its input line". The node now
   clears it after the stop when it's text Fleetlayer typed, and leaves a draft typed in the terminal alone.
