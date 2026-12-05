@@ -2751,7 +2751,7 @@ dependencies = [
  "hmac 0.11.0",
  "http",
  "indexmap 2.14.2",
- "itertools 0.10.5",
+ "itertools 0.15.0",
  "libsecp256k1",
  "rand 0.8.8",
  "reqwest",
@@ -2794,7 +2794,7 @@ dependencies = [
  "db-rs 0.4.5",
  "db-rs-derive",
  "fleetlayer-sync",
- "itertools 0.10.5",
+ "itertools 0.15.0",
  "libsecp256k1",
  "semver",
  "serde",
@@ -3833,15 +3833,6 @@ name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
-
-[[package]]
-name = "itertools"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
-]
 
 [[package]]
 name = "itertools"
