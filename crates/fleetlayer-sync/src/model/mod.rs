@@ -7,8 +7,8 @@
 
 pub mod access_info;
 pub mod account;
-pub mod b64;
 pub mod api;
+pub mod b64;
 pub mod clock;
 pub mod compression_service;
 pub mod core_config;
@@ -43,5 +43,6 @@ pub mod tree_like;
 pub mod usage;
 pub mod validate;
 pub mod wire;
+pub mod wire_key;
 
 pub use lazy::ValidationFailure;

@@ -105,7 +105,7 @@ impl fmt::Display for FileMetadata {
 }
 
 #[derive(Serialize, Deserialize, Eq, PartialEq, Clone, Copy)]
-pub struct Owner(pub PublicKey);
+pub struct Owner(#[serde(deserialize_with = "crate::model::wire_key::deserialize")] pub PublicKey);
 
 impl Hash for Owner {
     fn hash<H: Hasher>(&self, state: &mut H) {

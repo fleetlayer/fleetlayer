@@ -35,7 +35,7 @@ use fleetlayer_sync::model::pubkey;
 use fleetlayer_sync::model::wire::{WIRE_FORMAT_HEADER, WireFormat};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
 
@@ -120,11 +120,14 @@ where
 {
     let state = Arc::new(state);
     let uploads = Arc::new(Semaphore::new(MAX_UPLOADS));
+    // Decoding runs on the blocking pool, where a client hanging up can't stop it, so the upload slot (released when
+    // the request is dropped) doesn't bound it: each upload's decode holds a permit of its own until it ends.
+    let upload_decodes = Arc::new(Semaphore::new(MAX_UPLOADS));
 
     /// One route: decode and check the request, call the handler, encode its answer.
     macro_rules! route {
         ($router:expr, $request:ty, $handler:ident) => {
-            route!(@ $router, $request, $handler, DefaultBodyLimit::max(MAX_SMALL_REQUEST))
+            route!(@ $router, $request, $handler, DefaultBodyLimit::max(MAX_SMALL_REQUEST), None)
         };
         ($router:expr, $request:ty, $handler:ident, upload) => {
             route!(
@@ -133,32 +136,41 @@ where
                 $handler,
                 tower::ServiceBuilder::new()
                     .layer(GlobalConcurrencyLimitLayer::with_semaphore(uploads.clone()))
-                    .layer(DefaultBodyLimit::max(max_request))
+                    .layer(DefaultBodyLimit::max(max_request)),
+                Some(upload_decodes.clone())
             )
         };
-        (@ $router:expr, $request:ty, $handler:ident, $limit:expr) => {
+        (@ $router:expr, $request:ty, $handler:ident, $limit:expr, $decodes:expr) => {{
+            let decodes: Option<Arc<Semaphore>> = $decodes;
             $router.route(
                 <$request>::ROUTE,
                 on(
                     filter(<$request>::METHOD),
-                    |State(state): State<Arc<ServerState<D>>>,
+                    move |State(state): State<Arc<ServerState<D>>>,
                      ConnectInfo(ip): ConnectInfo<SocketAddr>,
                      headers: HeaderMap,
-                     body: Bytes| async move {
+                     body: Bytes| {
+                      let decodes = decodes.clone();
+                      async move {
                         let format = format_of(&headers);
+                        let permit = match decodes {
+                            Some(decodes) => Some(decodes.acquire_owned().await.expect("never closed")),
+                            None => None,
+                        };
                         let answer: Result<
                             <$request as Request>::Response,
                             ErrorWrapper<<$request as Request>::Error>,
-                        > = match decode::<$request>(format, &body, ip) {
+                        > = match decode_off_runtime::<$request>(format, body, ip, permit).await {
                             Ok(context) => state.$handler(context).await.map_err(wrap),
                             Err(err) => Err(err),
                         };
                         encode(format, &answer)
+                      }
                     },
                 )
                 .layer($limit),
             )
-        };
+        }};
     }
 
     let router = Router::new().route("/health", get(health::<D>));
@@ -212,6 +224,30 @@ fn format_of(headers: &HeaderMap) -> WireFormat {
             .get(WIRE_FORMAT_HEADER)
             .and_then(|value| value.to_str().ok()),
     )
+}
+
+/// [decode] on tokio's blocking pool. Decoding and checking a request up to the size cap takes a fraction of a second
+/// of CPU and never yields, so on the runtime it would hold up every other request on its worker, `/health` included,
+/// and the request timeout couldn't interrupt it (sc-9986). The work is bounded because keys are read only in their
+/// full form (`fleetlayer_sync::model::wire_key`), and an upload's decode holds `permit`, one of [MAX_UPLOADS], until it
+/// ends, even when its client has gone.
+async fn decode_off_runtime<T>(
+    format: WireFormat, body: Bytes, ip: SocketAddr, permit: Option<OwnedSemaphorePermit>,
+) -> Result<RequestContext<T>, ErrorWrapper<T::Error>>
+where
+    T: Request + DeserializeOwned + Send + 'static,
+    T::Error: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
+        let decoded = decode::<T>(format, &body, ip);
+        drop(permit);
+        decoded
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::error!("decoding a request: {err}");
+        Err(ErrorWrapper::InternalError)
+    })
 }
 
 /// The request in `body`, once its signature and time check out.

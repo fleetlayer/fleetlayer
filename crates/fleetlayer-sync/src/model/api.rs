@@ -233,6 +233,7 @@ pub struct GetPublicKeyRequest {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub struct GetPublicKeyResponse {
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub key: PublicKey,
 }
 
@@ -251,6 +252,7 @@ impl Request for GetPublicKeyRequest {
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub struct GetUsernameRequest {
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub key: PublicKey,
 }
 
@@ -356,6 +358,7 @@ impl Request for GetUpdatesRequestV2 {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct NewAccountRequestV2 {
     pub username: Username,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub public_key: PublicKey,
     pub root_folder: SignedMeta,
 }
@@ -398,6 +401,7 @@ pub enum NewAccountError {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct NewSubAccountRequest {
     pub username: Username,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub public_key: PublicKey,
     pub root_folder: SignedMeta,
     pub counter: u32,
@@ -435,6 +439,7 @@ pub struct ListSubAccountsResponse {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub struct SubAccountInfo {
     pub username: Username,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub public_key: PublicKey,
     pub counter: u32,
     pub usage: u64,

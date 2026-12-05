@@ -10,8 +10,8 @@ use fleetlayer_sync::io::network::Network;
 use fleetlayer_sync::model::account::Account;
 use fleetlayer_sync::model::api::{
     DeleteAccountRequest, ErrorWrapper, GetDocHistoryError, GetDocHistoryRequest, GetDocRequest,
-    GetDocVersionRequest, GetDocumentError, GetFileIdsRequest, GetUsernameRequest, NewAccountError, NewAccountRequestV2,
-    Request, RequestWrapper, RoutedRequest,
+    GetDocVersionRequest, GetDocumentError, GetFileIdsRequest, GetUsernameRequest, NewAccountError,
+    NewAccountRequestV2, Request, RequestWrapper, RoutedRequest,
 };
 use fleetlayer_sync::model::clock::{TimeGetter, Timestamp, get_time};
 use fleetlayer_sync::model::core_config::Config as CoreConfig;
@@ -424,4 +424,127 @@ async fn every_version_is_kept_for_the_retention_a_deleted_files_too() {
     two.sync().await.unwrap();
     assert_eq!(two.read_document(kept, false).await.unwrap(), b"final\n");
     server.stop().await;
+}
+
+/// An upload near the size cap packed with access entries, signed by nobody: `entries` copies of one access entry in
+/// one file's metadata, with its two keys in their compressed form when `compressed`. Signed before the copies go in,
+/// so its signature doesn't match.
+fn packed_upload(compressed: bool) -> Vec<u8> {
+    use fleetlayer_sync::model::api::ChangeDocRequestV2;
+    use fleetlayer_sync::model::crypto::AESEncrypted;
+    use fleetlayer_sync::model::file_like::FileLike;
+    use fleetlayer_sync::model::file_metadata::FileDiff;
+
+    let account = Account::new("mallory".into(), "http://localhost".into());
+    let meta = Meta::create_root(&account, &Entropy::default())
+        .unwrap()
+        .sign_with(&account)
+        .unwrap();
+    let entry = bincode::serialize(&meta.user_access_keys()[0]).unwrap();
+    let request = ChangeDocRequestV2 {
+        diff: FileDiff { old: None, new: meta },
+        new_content: AESEncrypted {
+            value: vec![0; 16],
+            nonce: vec![0; 12],
+            _t: Default::default(),
+        },
+    };
+    let body = WireFormat::Bincode
+        .serialize(&signed(&account.private_key, request, get_time))
+        .unwrap();
+
+    // the entry, after its list's length (1)
+    let at = body
+        .windows(entry.len())
+        .position(|w| w == entry.as_slice())
+        .unwrap();
+    assert_eq!(body[at - 8..at], 1u64.to_le_bytes());
+    let mut copy = entry.clone();
+    if compressed {
+        let public = account.public_key();
+        let mut full = 65u64.to_le_bytes().to_vec();
+        full.extend(public.serialize());
+        let mut short = 33u64.to_le_bytes().to_vec();
+        short.extend(public.serialize_compressed());
+        while let Some(i) = copy.windows(full.len()).position(|w| w == full.as_slice()) {
+            copy.splice(i..i + full.len(), short.iter().copied());
+        }
+        assert_eq!(copy.len(), entry.len() - 2 * 32);
+    }
+    let entries = (DEFAULT_MAX_REQUEST - body.len() - 4096) / copy.len();
+    let mut packed = Vec::with_capacity(DEFAULT_MAX_REQUEST);
+    packed.extend(&body[..at - 8]);
+    packed.extend((entries as u64).to_le_bytes());
+    for _ in 0..entries {
+        packed.extend(&copy);
+    }
+    packed.extend(&body[at + entry.len()..]);
+    packed
+}
+
+/// Posts a packed upload and checks the server keeps answering `/health` while it's in flight; returns its answer and
+/// how long it took.
+async fn post_packed(
+    addr: SocketAddr, body: Vec<u8>,
+) -> (Result<(), ErrorWrapper<fleetlayer_sync::model::api::ChangeDocError>>, std::time::Duration) {
+    use fleetlayer_sync::model::api::ChangeDocRequestV2;
+    let started = std::time::Instant::now();
+    let upload = tokio::spawn(async move {
+        post::<ChangeDocRequestV2>(addr, ChangeDocRequestV2::ROUTE, body)
+            .await
+            .map(|_| ())
+    });
+    let client = reqwest::Client::new();
+    while !upload.is_finished() {
+        let asked = std::time::Instant::now();
+        let health = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.get(format!("http://{addr}/health")).send(),
+        )
+        .await
+        .expect("/health didn't answer within 2s while an upload was being decoded")
+        .unwrap();
+        assert!(health.status().is_success());
+        assert!(asked.elapsed() < std::time::Duration::from_secs(2));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    (upload.await.unwrap(), started.elapsed())
+}
+
+/// A server on a runtime of its own with one worker thread, as a busy server's worker is: work that holds it holds
+/// `/health` too, which the test, on its own thread, sees. It stops when the test ends.
+fn serve_on_one_worker(dir: &Path) -> SocketAddr {
+    let dir = dir.to_owned();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (addr, server) = serve(&dir, 0, true).await;
+                tx.send(addr).unwrap();
+                let _ = server.task.await;
+            })
+    });
+    rx.recv().unwrap()
+}
+
+/// An unsigned upload near the size cap, packed with access entries, is refused fast and doesn't stop the server
+/// answering while it's read (sc-9986): compressed keys, each costing 5µs to read where a full one costs 0.1µs, are
+/// refused at the first; full ones are read in well under the request timeout, off the runtime.
+#[tokio::test]
+async fn a_packed_unsigned_upload_is_refused_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = serve_on_one_worker(dir.path());
+
+    let (answer, took) = post_packed(addr, packed_upload(true)).await;
+    eprintln!("compressed keys: {answer:?} in {took:?}");
+    assert_eq!(answer, Err(ErrorWrapper::BadRequest));
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+
+    let (answer, took) = post_packed(addr, packed_upload(false)).await;
+    eprintln!("full keys: {answer:?} in {took:?}");
+    assert_eq!(answer, Err(ErrorWrapper::InvalidAuth));
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
 }

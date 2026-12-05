@@ -19,7 +19,9 @@ pub enum UserAccessMode {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct UserAccessInfo {
     pub mode: UserAccessMode,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub encrypted_by: PublicKey,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub encrypted_for: PublicKey,
     pub access_key: EncryptedUserAccessKey,
     pub deleted: bool,

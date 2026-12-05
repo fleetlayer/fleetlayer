@@ -52,6 +52,10 @@ Most releases need only the installer or a node's own update. These need more, o
   the control plane refuses it every change, whoever it names. Until now a view-only dashboard's token was a delegate
   token, which could approve. A token scope this release doesn't know (a newer one's, after a rollback) now reads
   nothing, where it used to read like `read`. See [Access control](access-control.md).
+- **The sync server can't be kept busy by an unsigned upload.** It reads a request before checking its signature, and a
+  request packed with public keys in their compressed form, each costing 50 times a full key to read, could hold one of
+  its threads for tens of seconds. Keys are now read only in the full form Fleetlayer has always written, and requests
+  are read off the threads that answer the others, so `/health` keeps answering while a large upload is read.
 - **A smoke test for a control plane you've just deployed**: `scripts/smoke <api-url> [--hooks <url>] [--commit <sha>]`
   waits for `/healthz` to answer healthy, checks `/version` names the commit you deployed and the webhooks port answers,
   and fails with the reason. Each release's control image passes it before it's signed

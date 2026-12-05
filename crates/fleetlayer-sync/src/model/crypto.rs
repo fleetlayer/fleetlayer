@@ -37,5 +37,6 @@ pub struct ECSigned<T> {
     pub timestamped_value: Timestamped<T>,
     #[serde(with = "serde_bytes")]
     pub signature: Vec<u8>,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
     pub public_key: PublicKey,
 }
