@@ -5,12 +5,10 @@ import ai.fleetlayer.mobile.core.PushRegistration
 import ai.fleetlayer.mobile.ui.toByteArray
 import ai.fleetlayer.mobile.ui.toNSData
 import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.reinterpret
-import kotlinx.cinterop.usePinned
 import kotlinx.cinterop.value
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +25,6 @@ import platform.Foundation.dataWithContentsOfFile
 import platform.Security.SecItemAdd
 import platform.Security.SecItemCopyMatching
 import platform.Security.SecItemDelete
-import platform.Security.SecRandomCopyBytes
 import platform.Security.errSecSuccess
 import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessible
@@ -36,7 +33,6 @@ import platform.Security.kSecAttrAccount
 import platform.Security.kSecAttrService
 import platform.Security.kSecClass
 import platform.Security.kSecClassGenericPassword
-import platform.Security.kSecRandomDefault
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
 import platform.UserNotifications.UNAuthorizationOptionAlert
@@ -126,11 +122,9 @@ class IosPush(private val group: String?) : PushPlatform {
         withTimeoutOrNull(30_000) { arrived.await() }.also { IosPushBridge.waiting = null }
     }
 
-    override fun newSeed(): ByteArray {
-        val seed = ByteArray(32)
-        seed.usePinned { SecRandomCopyBytes(kSecRandomDefault, 32u, it.addressOf(0)) }
-        return seed
-    }
+    // Checked: an unchecked failure would leave 32 zero bytes, a key anyone can work out, and the relay could read
+    // every push.
+    override fun newSeed(): ByteArray = secureBytes(32)
 
     override fun listen(tokenChanged: () -> Unit, tapped: (fleet: String, open: String?) -> Unit) {
         IosPushBridge.changed = tokenChanged
