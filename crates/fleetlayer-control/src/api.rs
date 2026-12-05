@@ -2991,6 +2991,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_tenant_s_admins_read_the_access_map() {
+        let app = app().await;
+        let db = &app.db;
+        let mut ids = vec![];
+        for (handle, role) in [("sam", "admin"), ("lee", "member")] {
+            let i = crate::people::NewInvite { handle, role, teams: &[], person: None };
+            let code = crate::people::invite(db, DEFAULT_TENANT, i, "admin").await.unwrap();
+            let r = crate::people::invite_redeem(db, &code, crate::people::Redeemer::New { display_name: handle });
+            ids.push(r.await.unwrap().person);
+        }
+        crate::authz::store(db, DEFAULT_TENANT, "version: 2\ndefault: deny\n").await.unwrap();
+        let delegate = db::add_token(db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let as_ = |person: &str| {
+            let mut h = bearer(&delegate);
+            h.insert(PERSON_HEADER, person.parse().unwrap());
+            h
+        };
+        let refused = |r: ApiResult| r.unwrap_err().0;
+        // A member, a delegate token naming nobody, and every token that isn't an admin's: refused.
+        assert_eq!(refused(get_access(State(app.clone()), as_(&ids[1])).await), StatusCode::FORBIDDEN);
+        assert_eq!(refused(get_access(State(app.clone()), bearer(&delegate)).await), StatusCode::FORBIDDEN);
+        for scope in ["read", "send", "speak"] {
+            let t = db::add_token(db, DEFAULT_TENANT, scope, scope).await.unwrap();
+            assert_eq!(refused(get_access(State(app.clone()), bearer(&t)).await), StatusCode::FORBIDDEN, "{scope}");
+        }
+        assert_eq!(refused(get_access(State(app.clone()), bearer("nobody's")).await), StatusCode::UNAUTHORIZED);
+        // A node's own token isn't an API token at all.
+        db::enrol(db, DEFAULT_TENANT, "laptop").await.unwrap();
+        let node = crate::node_tokens::rotate_now(db, DEFAULT_TENANT, "laptop").await.unwrap();
+        assert_eq!(refused(get_access(State(app.clone()), bearer(&node)).await), StatusCode::UNAUTHORIZED);
+        // The tenant's admin, through the dashboard, and the admin token.
+        assert!(get_access(State(app.clone()), as_(&ids[0])).await.is_ok());
+        assert!(get_access(State(app.clone()), bearer("admin-token")).await.is_ok());
+    }
+
+    #[tokio::test]
     async fn a_speak_token_only_speaks_resumes_and_reads_the_fleet() {
         let app = app().await;
         let db = &app.db;
