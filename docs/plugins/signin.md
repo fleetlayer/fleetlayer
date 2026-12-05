@@ -113,6 +113,13 @@ true}`: on a public provider that would let in anyone on the internet.
   `https://signin.example.com/upstream/<name>/callback`. For Google: Google Cloud console, APIs & Services,
   Credentials, Create OAuth client ID, Web application; an Internal consent screen keeps it to the Workspace.
 - The sign-in page offers **Continue with Google**, and the invite page **Join with Google**.
+- **Google's account chooser** shows only the Workspace's accounts, and always shows, even to someone signed in to
+  one account already: a `google` upstream asks with `hd=<domain>` and `prompt=select_account`. That's a hint to
+  Google only; the `hd` claim and the verified email, checked when Google sends them back, are what keep other
+  accounts out.
+- **A refused sign-in** (an account outside the domain, an email not verified) is logged as one line with the
+  upstream's name and the reason, never anything from the token: `refused a sign-in through acme-google: this
+  account isn't in acme.example`.
 - **Linking:** the first time, by an invite opened with "Join with Google" (or by `join`, for someone from the
   domain). After that, by the account's issuer and subject. Never by email, which can change hands.
 - **One place only:** signing in with Acme's Google gives tokens for Acme. Someone who's also in another place signs

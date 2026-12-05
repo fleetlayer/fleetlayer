@@ -50,6 +50,8 @@ Most releases need only the installer or a node's own update. These need more, o
   lease check <id> --fence <n>` (the `check` tool) says whether it still holds, so a holder whose lock ran out stops
   before its write; storing the number with each write lets the thing written refuse an older one.
   [Fencing numbers](plugins/leases.md#fencing-numbers-a-lock-that-ran-out-cant-finish-its-write).
+
+- **Google's account chooser offers only the Workspace's accounts.** A `google` upstream with a `domain` sends `hd=<domain>` and `prompt=select_account`, so someone also signed in to a personal account picks the right one; the `hd` claim check stays what refuses other accounts. A refused upstream sign-in is now logged with the upstream and the reason (never the token's contents).
 - **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").
 - **Shared browser: a tab taken away while nobody is at it is given up after a minute**, not ten. Ten minutes stay
   for a tab the person is at (they clicked or typed in it since the agent last did, or `browser_focus` showed it to

@@ -1201,6 +1201,68 @@ async fn a_workspace_account_outside_the_domain_or_unverified_is_refused() {
     assert!(a.store.people.lock().await.people.is_empty(), "nothing linked");
 }
 
+/// A Workspace upstream asks Google's chooser for that domain's accounts and always shows it; an OIDC upstream doesn't.
+#[tokio::test]
+async fn a_workspace_upstream_hints_its_domain_to_googles_account_chooser() {
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (a, _f) = with_upstream(dir.path(), &control, true).await;
+    let pairs = |a: &Arc<web::App>| {
+        let a = a.clone();
+        async move {
+            let r = call(&a, "GET", "/upstream/acme-google/start?return=%2F", None, None, "").await;
+            let to = Url::parse(&r.location.expect("off to the provider")).unwrap();
+            to.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<std::collections::HashMap<_, _>>()
+        }
+    };
+    let q = pairs(&a).await;
+    assert_eq!(q.get("hd").map(String::as_str), Some("acme.example"), "{q:?}");
+    assert_eq!(q.get("prompt").map(String::as_str), Some("select_account"), "{q:?}");
+    assert!(q.contains_key("state") && q.contains_key("code_challenge"), "the provider's own parameters stay: {q:?}");
+    let a = {
+        let mut a = Arc::try_unwrap(a).ok().expect("one owner");
+        a.upstreams[0].hd = false;
+        Arc::new(a)
+    };
+    let q = pairs(&a).await;
+    assert!(!q.contains_key("hd") && !q.contains_key("prompt"), "{q:?}");
+}
+
+/// A refused upstream sign-in is logged with the upstream and the reason, and nothing from the token.
+#[tokio::test]
+async fn a_refused_upstream_sign_in_is_logged_with_its_reason() {
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (a, f) = with_upstream(dir.path(), &control, true).await;
+    let r = via_upstream(&a, &f, |n| {
+        let mut c = workspace_claims(&f, n);
+        c["hd"] = json!("other.example");
+        c["email"] = json!("sam@other.example");
+        c
+    })
+    .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let line = text.lines().find(|l| l.contains("refused a sign-in")).unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains("acme-google") && line.contains("isn't in acme.example"), "{line}");
+    assert!(!line.contains("sam@other.example") && !line.contains("google-123"), "no claims: {line}");
+}
+
 #[tokio::test]
 async fn without_join_an_unlinked_account_needs_an_invite() {
     let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;

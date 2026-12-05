@@ -3102,3 +3102,15 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   and device tokens expire after 90 days unused.
 - **Where it lives now:** `plugins/signin/src/logout.rs` (`queue_device_signout`), `crates/fleetlayer-control/src/devices.rs`
   (`remove_all`, `IDLE_EXPIRY_MS`), `docs/plugins/signin.md` (Signing out), `docs/protocol.md` (section 4).
+
+## Google sign-in picks the wrong account
+
+- **What it is:** someone signed in to Google with a personal account as well as their work one clicks "Continue
+  with Google", Google signs them in with whichever account it last used, and the sign-in is refused ("this account
+  isn't in <domain>") with nothing in the logs to say why.
+- **How it was solved:** a Workspace upstream adds `hd=<domain>` and `prompt=select_account` to the authorize
+  address, so Google's chooser offers only that domain's accounts and always asks; the `hd` claim check on the way
+  back stays the real gate (`hd` in the request is only a hint anyone can remove). Each refused upstream sign-in logs
+  one line with the upstream and the reason, never the token's contents.
+- **Where it lives now:** `plugins/signin/src/upstream.rs` (`chooser_hint`, `accepted`), `docs/plugins/signin.md`
+  (Upstream providers). To write into: the sign-in guide's Google Workspace section.

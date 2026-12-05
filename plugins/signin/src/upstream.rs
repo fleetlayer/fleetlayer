@@ -90,7 +90,7 @@ pub async fn start(State(app): State<Arc<App>>, Path(name): Path<String>, Query(
     let next = json!({"return": crate::web::safe_return(q.ret.as_deref()), "invite": q.invite}).to_string();
     match u.oidc.start(&next).await {
         Ok((url, state)) => {
-            let mut resp = Redirect::to(&url).into_response();
+            let mut resp = Redirect::to(&chooser_hint(u, url)).into_response();
             resp.headers_mut().append(header::SET_COOKIE, state_cookie(&app, &state, 600));
             resp
         }
@@ -102,6 +102,20 @@ pub async fn start(State(app): State<Arc<App>>, Path(name): Path<String>, Query(
                 &format!("<p>{} can't be reached right now.</p>", esc(&u.label)),
             )
         }
+    }
+}
+
+/// For a Google Workspace domain, asks Google's account chooser to offer only that domain's accounts (`hd`) and to
+/// always show it (`prompt=select_account`), so someone signed in to a personal account too picks the right one. Only a
+/// hint: the `hd` claim checked on the way back (`accepted`) is what keeps other accounts out.
+fn chooser_hint(u: &Upstream, url: String) -> String {
+    let (true, Some(domain)) = (u.hd, &u.domain) else { return url };
+    match url::Url::parse(&url) {
+        Ok(mut to) => {
+            to.query_pairs_mut().append_pair("hd", domain).append_pair("prompt", "select_account");
+            to.into()
+        }
+        Err(_) => url,
     }
 }
 
@@ -164,6 +178,8 @@ pub async fn callback(
         }
     };
     if let Err(why) = accepted(u, &claims) {
+        // The upstream and the reason only: never the token or its claims.
+        tracing::warn!(upstream = %name, "refused a sign-in through {name}: {why}");
         return fail(
             StatusCode::FORBIDDEN,
             &format!("{} vouched for someone this sign-in doesn't accept: {why}.", u.label),
