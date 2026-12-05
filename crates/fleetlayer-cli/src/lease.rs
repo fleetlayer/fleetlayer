@@ -335,7 +335,8 @@ async fn take(
     // to go without: until the authority answers, or for a day of trying. The authority keeps the request in line for
     // a minute with nobody waiting on it, so the pauses between tries stay well under that.
     let asking = async {
-        let deadline = tokio::time::Instant::now() + RECONNECT_FOR;
+        let began = tokio::time::Instant::now();
+        let deadline = began + RECONNECT_FOR;
         let mut backoff = Duration::from_secs(2);
         loop {
             let r = call_following(socket, target, "acquire", args.clone(), |leases| {
@@ -353,7 +354,8 @@ async fn take(
             .await;
             match r {
                 Err(e) if wait && transient(&e) && tokio::time::Instant::now() < deadline => {
-                    eprintln!("{e}; asking again in {}s", backoff.as_secs());
+                    // How long it has gone on, so a blip (a deploy) reads differently from an outage.
+                    eprintln!("{e}; asking again in {}s ({} so far)", backoff.as_secs(), so_far(began.elapsed()));
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_secs(15));
                 }
@@ -538,12 +540,13 @@ const FIND_FOR: Duration = Duration::from_secs(10 * 60);
 /// shares the tool) is looked for again rather than failing the wait, which would send the caller to the back of the
 /// line (cigen-agents, 5 Dec 2026).
 async fn target_waiting(socket: &Path, at: &At) -> anyhow::Result<(String, String)> {
-    let deadline = tokio::time::Instant::now() + FIND_FOR;
+    let began = tokio::time::Instant::now();
+    let deadline = began + FIND_FOR;
     let mut backoff = Duration::from_secs(2);
     loop {
         match target(socket, at).await {
             Err(e) if transient(&e) && tokio::time::Instant::now() < deadline => {
-                eprintln!("{e}; looking again in {}s", backoff.as_secs());
+                eprintln!("{e}; looking again in {}s ({} so far)", backoff.as_secs(), so_far(began.elapsed()));
                 tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(Duration::from_secs(15));
             }
@@ -816,6 +819,16 @@ fn only_holder(v: &mut Value, pattern: &str) {
 /// How long a wait cut off by restarts keeps asking again: as long as anyone would wait for a slot.
 const RECONNECT_FOR: Duration = Duration::from_secs(24 * 3600);
 
+/// How long a retry has gone on, in the unit that reads best: `40s`, `3m 10s`, `1h 5m`.
+fn so_far(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {}s", s / 60, s % 60),
+        _ => format!("{}h {}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 /// The authority couldn't be reached or went away mid-call: worth asking again.
 fn transient(e: &anyhow::Error) -> bool {
     let m = e.to_string();
@@ -1086,6 +1099,13 @@ mod tests {
         let session = json!({"id": 8, "kind": "gmail-filter", "expiresAt": "2026-12-02T00:00:00Z",
             "tie": {"kind": "session"}});
         assert!(held_line(&session).contains("Release it when you're done: fleetlayer lease release 8"));
+    }
+
+    #[test]
+    fn a_retry_says_how_long_it_has_gone_on() {
+        assert_eq!(so_far(Duration::from_secs(40)), "40s");
+        assert_eq!(so_far(Duration::from_secs(190)), "3m 10s");
+        assert_eq!(so_far(Duration::from_secs(3900)), "1h 5m");
     }
 
     #[test]
