@@ -43,6 +43,13 @@ jobs:
           echo "131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd  $RUNNER_TEMP/bao.tar.gz" | sha256sum -c
           tar xzf "$RUNNER_TEMP/bao.tar.gz" -C "$RUNNER_TEMP" bao
           scripts/test-openbao-config target/debug/fleetlayer "$RUNNER_TEMP/bao"
+      # The cell manager's admission policies, in a real API server (k3s in Docker, pinned): a pod its templates render
+      # is admitted, every change to it is refused, and its service account stays inside cell-* namespaces
+      # (docs/cells.md).
+      - name: Cell manager admission policies
+        run: |
+          python3 -c 'import yaml' || pip install --user pyyaml
+          scripts/cells-policy-test target/debug/fleetlayer-cells
       # fleetlayer-tmux's tests drive a real tmux (it's on GitHub's Ubuntu images; installed if a new image drops it).
       - run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
       - run: cargo test --locked --workspace

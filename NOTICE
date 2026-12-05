@@ -74,6 +74,9 @@ License 2.0), which brings in as_variant, eyeball, eyeball-im, imbl, imbl-sized-
 under the Mozilla Public License 2.0, used unmodified as libraries; their source is available from crates.io. No MPL
 code is copied into Fleetlayer's own files. Its release binary includes SQLite (public domain), built from source.
 
+The cells image (deploy/Dockerfile.cells) carries an unmodified Litestream release (https://github.com/benbjohnson/litestream),
+under the Apache License 2.0, downloaded by version and checked against its SHA-256 when the image is built.
+
 fleetlayer-dashboard (plugins/dashboard/src/icons.rs) includes icon path data from Tabler Icons
 (https://github.com/tabler/tabler-icons), unchanged, under the MIT License:
 

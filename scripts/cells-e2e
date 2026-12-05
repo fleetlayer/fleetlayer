@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# The cell manager end to end, on a real two-node cluster: k3s in Docker (a server and an agent), an S3 server over
+# TLS (SeaweedFS, Apache-2.0) as each cell's bucket, the real fleetlayer-control and cells images, and the manager
+# running in the cluster under its admission policies. One cell is started, written to, then moved to the other node,
+# upgraded in a rollout, sent a broken release (rolled back by the manager), failed over from a stopped node and
+# deleted; after each step the rows written before it must still be there.
+#
+#   scripts/cells-e2e <fleetlayer-cells binary> <fleetlayer-control binary>
+#
+# Needs Docker, Python 3 and OpenSSL. K3S_IMAGE and S3_IMAGE override the pinned versions. KEEP=1 leaves everything
+# running for a look (docker ps; the kubeconfig's path is printed).
+set -euo pipefail
+cells=$(realpath "${1:?the fleetlayer-cells binary}")
+control=$(realpath "${2:?the fleetlayer-control binary}")
+k3s_image=${K3S_IMAGE:-rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
+s3_image=${S3_IMAGE:-chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d}
+repo=$(cd "$(dirname "$0")/.." && pwd)
+id=$$
+net=fl-cells-e2e-$id
+srv=fl-cells-srv-$id
+agt=fl-cells-agt-$id
+s3=fl-cells-s3-$id
+subnet_octet=$((200 + id % 50))
+subnet=172.31.$subnet_octet.0/24
+s3_ip=172.31.$subnet_octet.10
+work=$(mktemp -d)
+export KUBECONFIG=$work/kubeconfig
+
+cleanup() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "--- S3"
+    docker logs "$s3" 2>&1 | grep -m1 -B8 -A3 '^panic\|^fatal\|^F[0-9]\{4\} \|^SIG' || docker logs --tail 15 "$s3" 2>&1 || true
+    echo "--- the manager"
+    docker exec "$srv" kubectl get pods -n fleetlayer-cells -o wide 2>/dev/null || true
+    docker exec "$srv" kubectl get events -A --field-selector type=Warning 2>/dev/null | tail -20 || true
+    echo "--- the manager's log"
+    docker exec "$srv" kubectl logs -n fleetlayer-cells deploy/manager --tail=80 2>/dev/null || true
+    echo "--- cell-acme"
+    docker exec "$srv" kubectl get pods,pvc,cm -n cell-acme -o wide 2>/dev/null || true
+    docker exec "$srv" kubectl get cell acme -o yaml 2>/dev/null | sed -n '/^status:/,$p' || true
+    for c in restore litestream control; do
+      echo "--- $c"
+      docker exec "$srv" kubectl logs -n cell-acme deploy/control -c "$c" --tail=30 2>/dev/null || true
+    done
+  fi
+  if [ -n "${KEEP:-}" ]; then
+    echo "left running (KEEP): KUBECONFIG=$KUBECONFIG"
+    return
+  fi
+  docker rm -f "$srv" "$agt" "$s3" >/dev/null 2>&1 || true
+  docker network rm "$net" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+
+step() { echo "== $*"; }
+k() { docker exec -i "$srv" kubectl "$@"; }
+
+step "network $subnet, S3 on $s3_ip"
+docker network create --subnet "$subnet" "$net" >/dev/null
+mkdir "$work/s3"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=s3" -addext "subjectAltName=IP:$s3_ip" \
+  -keyout "$work/s3/s3.key" -out "$work/s3/s3.crt" 2>/dev/null
+cat >"$work/s3/s3.json" <<'EOF'
+{"identities": [{"name": "e2e", "credentials": [{"accessKey": "e2e-key", "secretKey": "e2e-secret"}],
+  "actions": ["Admin", "Read", "Write", "List", "Tagging"]}]}
+EOF
+# SeaweedFS runs as its own user: its folder (a test key only) must be readable to it, unlike the rest of $work.
+chmod 755 "$work/s3" && chmod 644 "$work/s3/"*
+docker run -d --name "$s3" --network "$net" --ip "$s3_ip" -v "$work/s3:/cfg:ro" "$s3_image" \
+  server -s3 -s3.port=8333 -s3.config=/cfg/s3.json -s3.cert.file=/cfg/s3.crt -s3.key.file=/cfg/s3.key >/dev/null
+
+step "k3s: a server and an agent ($k3s_image)"
+k3s_args=(--privileged --tmpfs /run --tmpfs /var/run -e K3S_TOKEN=cells-e2e)
+docker run -d --name "$srv" --hostname srv --network "$net" "${k3s_args[@]}" "$k3s_image" server \
+  --disable=traefik,metrics-server --disable-helm-controller --node-name srv >/dev/null
+docker run -d --name "$agt" --hostname agt --network "$net" "${k3s_args[@]}" -e K3S_URL="https://$srv:6443" \
+  "$k3s_image" agent --node-name agt >/dev/null
+
+step "images"
+mkdir -p "$work/cells-ctx" "$work/control-ctx" "$work/broken-ctx"
+cp "$cells" "$work/cells-ctx/fleetlayer-cells"
+cp "$control" "$work/control-ctx/fleetlayer-control"
+# The release images, on the base that matches the build server's glibc: binaries built there (Debian 13) don't run
+# on Debian 12's, which the release builds target.
+sed 's#distroless/cc-debian12#distroless/cc-debian13#' "$repo/deploy/Dockerfile.cells" >"$work/cells-ctx/Dockerfile"
+sed 's#distroless/cc-debian12#distroless/cc-debian13#' "$repo/deploy/Dockerfile.prebuilt" >"$work/control-ctx/Dockerfile"
+docker build -q -t docker.io/fleetlayer-test/cells:e2e "$work/cells-ctx" >/dev/null
+docker build -q -t docker.io/fleetlayer-test/control:e2e "$work/control-ctx" >/dev/null
+# A release that never gets healthy: the same server, started with an argument it refuses.
+printf 'FROM docker.io/fleetlayer-test/control:e2e\nCMD ["serve", "--no-such-flag"]\n' >"$work/broken-ctx/Dockerfile"
+docker build -q -t docker.io/fleetlayer-test/control-broken:e2e "$work/broken-ctx" >/dev/null
+
+for _ in $(seq 1 90); do
+  k get --raw /readyz >/dev/null 2>&1 && [ "$(k get nodes --no-headers 2>/dev/null | grep -c ' Ready')" = 2 ] && break
+  sleep 2
+done
+[ "$(k get nodes --no-headers | grep -c ' Ready')" = 2 ] || { k get nodes; echo "the cluster didn't come up"; exit 1; }
+for img in cells control control-broken; do
+  docker save "docker.io/fleetlayer-test/$img:e2e" >"$work/$img.tar"
+  for node in "$srv" "$agt"; do docker exec -i "$node" ctr -n k8s.io images import - <"$work/$img.tar" >/dev/null; done
+done
+digest() {
+  docker exec "$srv" ctr -n k8s.io images ls "name==docker.io/fleetlayer-test/$1:e2e" |
+    awk 'NR == 2 { for (i = 1; i <= NF; i++) if ($i ~ /^sha256:/) { print $i; exit } }'
+}
+# An imported image has no repo digest in the CRI until it's also named by its digest: without that, a pod naming
+# it by digest (as every cell's does) tries to pull it from Docker Hub.
+for img in cells control control-broken; do
+  d=$(digest "$img")
+  for node in "$srv" "$agt"; do
+    docker exec "$node" ctr -n k8s.io images tag "docker.io/fleetlayer-test/$img:e2e" "docker.io/fleetlayer-test/$img@$d" >/dev/null
+  done
+done
+tools_ref=docker.io/fleetlayer-test/cells@$(digest cells)
+control_ref=docker.io/fleetlayer-test/control@$(digest control)
+broken_ref=docker.io/fleetlayer-test/control-broken@$(digest control-broken)
+echo "tools $tools_ref"
+
+srv_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$srv")
+docker exec "$srv" cat /etc/rancher/k3s/k3s.yaml | sed "s#https://127.0.0.1:6443#https://$srv_ip:6443#" >"$KUBECONFIG"
+
+cat >"$work/config.yaml" <<EOF
+releases:
+  - { name: "1.0.0", control: "$control_ref", tools: "$tools_ref" }
+  - { name: "1.0.1", control: "$control_ref", tools: "$tools_ref" }
+  - { name: "1.0.2", control: "$broken_ref", tools: "$tools_ref" }
+replica:
+  endpoint: https://$s3_ip:8333
+  region: us-east-1
+  bucket: "cells-{cell}"
+  skip_verify: true
+storage:
+  keep_old_volumes_hours: 0
+network:
+  egress:
+    - { cidr: "$subnet", ports: [8333] }
+health:
+  interval_secs: 5
+  soak_secs: 10
+  timeout_secs: 90
+EOF
+
+step "install the manager"
+"$cells" install --config "$work/config.yaml" --image "$tools_ref" | k apply -f - >/dev/null
+# On the server, which the failover below keeps running: the agent is the node it stops.
+k patch -n fleetlayer-cells deploy/manager --type merge \
+  -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"srv"}}}}}' >/dev/null
+k rollout status -n fleetlayer-cells deploy/manager --timeout=120s >/dev/null
+
+step "create cell acme on srv"
+docker exec "$s3" sh -c 'echo "s3.bucket.create -name cells-acme" | weed shell -master=localhost:9333' >/dev/null
+printf e2e-key >"$work/key-id"
+printf e2e-secret >"$work/secret"
+"$cells" create acme --config "$work/config.yaml" --release 1.0.0 --node srv \
+  --replica-key-id-file "$work/key-id" --replica-secret-file "$work/secret" --sse-key-file "$work/sse-key"
+[ -s "$work/sse-key" ] || { echo "create didn't write the replica's key"; exit 1; }
+
+field() { k get cell acme -o jsonpath="{.status.$1}"; }
+# wait_for <what> <timeout s> <jsonpath conditions as field=value...>
+wait_for() {
+  local what=$1 timeout=$2
+  shift 2
+  local deadline=$((SECONDS + timeout)) ok
+  while :; do
+    ok=1
+    for cond in "$@"; do
+      [ "$(field "${cond%%=*}" 2>/dev/null)" = "${cond#*=}" ] || { ok=; break; }
+    done
+    [ -n "$ok" ] && { echo "   $what"; return 0; }
+    if [ $SECONDS -gt $deadline ]; then
+      echo "timed out waiting for: $what (phase $(field phase), generation $(field generation), message: $(field message))"
+      return 1
+    fi
+    sleep 2
+  done
+}
+add_node() { k exec -n cell-acme deploy/control -c control -- fleetlayer-control node add "$1" >/dev/null; }
+# has_nodes <names...>: the cell's database has these rows (written before the step that just ran).
+has_nodes() {
+  local list
+  list=$(k exec -n cell-acme deploy/control -c control -- fleetlayer-control node list)
+  for n in "$@"; do
+    grep -qw "$n" <<<"$list" || { echo "the cell lost node $n; it has:"; echo "$list"; return 1; }
+  done
+  echo "   rows kept: $*"
+}
+# Litestream syncs every second; give it a few before a step that restores.
+settle() { sleep 6; }
+
+wait_for "running and healthy on 1.0.0" 180 phase=Running healthy=true release=1.0.0 node=srv generation=1
+add_node e2e-1
+settle
+
+step "move to agt"
+"$cells" move acme --to agt
+wait_for "running on agt, restored from generation 1" 180 phase=Running healthy=true node=agt generation=2
+has_nodes e2e-1
+# keep_old_volumes_hours is 0 here: the first placement's volume goes once the cell is healthy on agt.
+for _ in $(seq 1 30); do [ "$(k get pvc -n cell-acme --no-headers | wc -l)" = 1 ] && break; sleep 2; done
+[ "$(k get pvc -n cell-acme --no-headers | wc -l)" = 1 ] || { k get pvc -n cell-acme; echo "the old volume wasn't deleted"; exit 1; }
+add_node e2e-2
+settle
+
+step "rollout to 1.0.1"
+"$cells" rollout 1.0.1 --waves 100%
+wait_for "running on 1.0.1, generation 3" 30 phase=Running release=1.0.1 generation=3
+has_nodes e2e-1 e2e-2
+settle
+
+step "rollout to the broken 1.0.2: rolled back"
+if "$cells" rollout 1.0.2 --waves 100% --wave-timeout 300; then
+  echo "the rollout to a broken release succeeded"
+  exit 1
+fi
+wait_for "back on 1.0.1, restored from generation 3" 180 phase=Running healthy=true release=1.0.1 failedRelease=1.0.2 generation=5
+has_nodes e2e-1 e2e-2
+add_node e2e-3
+settle
+
+step "failover from a stopped agt to srv"
+docker stop "$agt" >/dev/null
+"$cells" failover acme --to srv
+wait_for "running on srv after the failover" 240 phase=Running healthy=true node=srv generation=6
+has_nodes e2e-1 e2e-2 e2e-3
+
+step "the manager's health"
+k get --raw "/api/v1/namespaces/fleetlayer-cells/services/manager:health/proxy/healthz"
+echo
+
+step "delete"
+"$cells" delete acme --yes
+for _ in $(seq 1 60); do
+  k get namespace cell-acme >/dev/null 2>&1 || break
+  sleep 2
+done
+if k get namespace cell-acme >/dev/null 2>&1; then
+  echo "cell-acme is still there"
+  exit 1
+fi
+echo "every step passed"

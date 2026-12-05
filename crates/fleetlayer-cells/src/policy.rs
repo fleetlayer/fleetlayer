@@ -1,0 +1,397 @@
+//! What installs the cell manager, and what limits it: `fleetlayer-cells install` prints these objects for
+//! `kubectl apply`, by whoever administers the cluster (never by the manager itself).
+//!
+//! **Its rights.** Cluster-wide, the manager may only read and update `Cell` resources and read nodes. Everything
+//! else it does inside a cell's namespace, through a RoleBinding that `fleetlayer-cells create` makes there with the
+//! administrator's credentials, to the role `fleetlayer-cells-cell`: the objects of one cell, never Secrets, RBAC,
+//! namespaces or pod creation of its own. It can't make that binding itself, so it can't reach a namespace that isn't
+//! a cell's.
+//!
+//! **Two ValidatingAdmissionPolicies**, enforced by the API server whatever the manager asks:
+//!
+//! - **`fleetlayer-cells-templates`**: a pod in a `cell-*` namespace is admitted only if its containers are exactly one
+//!   approved release's `restore`, `litestream` and `control`, in that order, each matching its template line
+//!   (`render::signature`: name, image by digest, command, arguments, environment, mounts), with no field that would
+//!   change what they do or what they can reach (no exec or remote-host probes, lifecycle hooks, envFrom, subPath,
+//!   termination message from logs or from another file, shared process namespace, host namespaces, DNS overrides),
+//!   running as the `cell` service account with no token, and mounting only the volumes the templates use. So neither
+//!   the manager nor a stolen copy of its token can run an image CI didn't build, or get a cell's secrets into a
+//!   container, a log or a status it can read. The approved lines are parameters in a ConfigMap in
+//!   `fleetlayer-cells-policy`, a namespace the manager can't write.
+//! - **`fleetlayer-cells-scope`**: belt and braces for the rights above: the manager's writes stay in `cell-*`
+//!   namespaces and on `Cell` resources, and its Services are plain ClusterIP ones (no external IPs, node ports or
+//!   load balancers).
+//!
+//! What a cell's database is streamed to, and with which keys, is in the cell's `cell-replica` Secret, which the
+//! restore step turns into Litestream's settings: the manager only says which generation runs.
+
+use serde_json::{Value, json};
+
+use crate::config::{Config, NAMESPACE_PREFIX};
+use crate::render;
+
+pub const POLICY_NAMESPACE: &str = "fleetlayer-cells-policy";
+pub const PARAMS: &str = "fleetlayer-cells-templates";
+pub const SERVICE_ACCOUNT: &str = "manager";
+/// The Secret (in the manager's namespace) the heartbeat token comes from, and where the manager's pod mounts it:
+/// `heartbeat.token_file: /secrets/heartbeat/token` reads its `token` key.
+pub const HEARTBEAT_SECRET: &str = "fleetlayer-cells-heartbeat";
+pub const HEARTBEAT_DIR: &str = "/secrets/heartbeat";
+pub const CELL_ROLE: &str = "fleetlayer-cells-cell";
+
+pub fn manager_user(config: &Config) -> String {
+    format!("system:serviceaccount:{}:{SERVICE_ACCOUNT}", config.manager_namespace)
+}
+
+/// The admission policy's parameters: each approved release's three container lines, as `r<n>.<container>`.
+pub fn params(config: &Config) -> Value {
+    let mut data = serde_json::Map::new();
+    for (n, release) in config.releases.iter().enumerate() {
+        for sig in render::release_signatures(release, config) {
+            let name = sig.split('|').next().unwrap_or_default().to_string();
+            data.insert(format!("r{n:03}.{name}"), json!(sig));
+        }
+    }
+    json!({
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": { "name": PARAMS, "namespace": POLICY_NAMESPACE },
+        "data": data
+    })
+}
+
+/// The CEL that builds a container's line: the same as `render::signature`.
+const SIGNATURE_CEL: &str = "c.name + '|' + c.image + '|' \
+    + (has(c.command) ? c.command.join(' ') : '') + '|' \
+    + (has(c.args) ? c.args.join(' ') : '') + '|' \
+    + (has(c.env) ? c.env.map(e, (has(e.valueFrom) && has(e.valueFrom.secretKeyRef)) \
+        ? e.name + '<' + e.valueFrom.secretKeyRef.name + '/' + e.valueFrom.secretKeyRef.key \
+        : e.name + '=' + (has(e.value) ? e.value : '')).join(',') : '') + '|' \
+    + (has(c.volumeMounts) ? c.volumeMounts.map(m, m.name + ':' + m.mountPath + ':' \
+        + ((has(m.readOnly) && m.readOnly) ? 'ro' : 'rw')).join(',') : '') + '|' \
+    + (has(c.restartPolicy) ? c.restartPolicy : '')";
+
+/// A probe that only asks the container itself over HTTP: no command run in it, no other host.
+fn probe_ok(p: &str) -> String {
+    format!(
+        "(!has(c.{p}) || (has(c.{p}.httpGet) && !has(c.{p}.httpGet.host) && !has(c.{p}.exec) \
+         && !has(c.{p}.tcpSocket) && !has(c.{p}.grpc)))"
+    )
+}
+
+pub fn templates_policy() -> Value {
+    let containers = "(has(object.spec.initContainers) ? object.spec.initContainers : []) + object.spec.containers";
+    // One release's three lines, in order: the prefix of a `<r>.control` key names the release.
+    let release = "params.data.exists(k, k.endsWith('.control') \
+        && (k.substring(0, k.size() - 8) + '.restore') in params.data \
+        && (k.substring(0, k.size() - 8) + '.litestream') in params.data \
+        && variables.signatures == [params.data[k.substring(0, k.size() - 8) + '.restore'], \
+            params.data[k.substring(0, k.size() - 8) + '.litestream'], params.data[k]])";
+    let fields = format!(
+        "variables.containers.all(c, !has(c.envFrom) && !has(c.lifecycle) && !has(c.volumeDevices) \
+         && {} && {} && {} \
+         && (!has(c.terminationMessagePolicy) || c.terminationMessagePolicy == 'File') \
+         && (!has(c.terminationMessagePath) || c.terminationMessagePath == '/dev/termination-log') \
+         && (!has(c.volumeMounts) || c.volumeMounts.all(m, !has(m.subPath) && !has(m.subPathExpr))))",
+        probe_ok("livenessProbe"),
+        probe_ok("readinessProbe"),
+        probe_ok("startupProbe")
+    );
+    let pod = "!(has(object.spec.hostNetwork) && object.spec.hostNetwork) \
+        && !(has(object.spec.hostPID) && object.spec.hostPID) \
+        && !(has(object.spec.hostIPC) && object.spec.hostIPC) \
+        && !(has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace) \
+        && !has(object.spec.hostAliases) && !has(object.spec.dnsConfig) \
+        && (!has(object.spec.dnsPolicy) || object.spec.dnsPolicy == 'ClusterFirst') \
+        && !has(object.spec.runtimeClassName) && !has(object.spec.resourceClaims) \
+        && !has(object.spec.imagePullSecrets) \
+        && (request.operation != 'CREATE' || !has(object.spec.nodeName))";
+    let volumes = "!has(object.spec.volumes) || object.spec.volumes.all(v, \
+        (v.name == 'data' && has(v.persistentVolumeClaim)) \
+        || (v.name == 'cell' && has(v.configMap) && v.configMap.name.matches('^cell-g[0-9]+$') \
+            && !has(v.configMap.items)) \
+        || (v.name == 'replica' && has(v.secret) && v.secret.secretName == 'cell-replica' && !has(v.secret.items)) \
+        || (v.name == 'cell-secrets' && has(v.secret) && v.secret.secretName == 'cell-secrets' \
+            && !has(v.secret.items)) \
+        || (v.name == 'tmp' && has(v.emptyDir)))";
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+        "metadata": { "name": PARAMS },
+        "spec": {
+            "failurePolicy": "Fail",
+            "paramKind": { "apiVersion": "v1", "kind": "ConfigMap" },
+            "matchConstraints": { "resourceRules": [{
+                "apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"],
+                "resources": ["pods", "pods/ephemeralcontainers"]
+            }]},
+            "matchConditions": [{
+                "name": "in-a-cell",
+                "expression": format!("request.namespace.startsWith('{NAMESPACE_PREFIX}')")
+            }],
+            "variables": [
+                { "name": "containers", "expression": containers },
+                { "name": "signatures", "expression": format!("variables.containers.map(c, {SIGNATURE_CEL})") },
+            ],
+            "validations": [
+                { "expression": "!has(request.subResource) || request.subResource != 'ephemeralcontainers'",
+                  "message": "a cell's pods take no ephemeral containers" },
+                { "expression": release,
+                  "messageExpression": "'a cell runs exactly one approved release\\'s restore, litestream and \
+                      control, in that order; lines not approved: ' + \
+                      variables.signatures.filter(s, !params.data.exists(k, params.data[k] == s)).join('; ')" },
+                { "expression": fields,
+                  "message": "a cell's containers take no envFrom, lifecycle hooks, volume devices, subPath mounts, \
+                      probes other than HTTP to themselves, or termination message other than the default file" },
+                { "expression": "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'cell' \
+                      && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken",
+                  "message": "a cell's pod runs as the service account cell, with no token mounted" },
+                { "expression": pod,
+                  "message": "a cell's pod uses no host namespaces, shared process namespace, host aliases, DNS \
+                      settings, runtime class, resource claims, pull secrets or node name of its own" },
+                { "expression": volumes,
+                  "message": "a cell's pod mounts only its volume, its cell-g<n> ConfigMap, cell-replica, \
+                      cell-secrets and an emptyDir, whole" },
+            ]
+        }
+    })
+}
+
+pub fn templates_binding() -> Value {
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+        "metadata": { "name": PARAMS },
+        "spec": {
+            "policyName": PARAMS,
+            "validationActions": ["Deny"],
+            "paramRef": { "name": PARAMS, "namespace": POLICY_NAMESPACE, "parameterNotFoundAction": "Deny" }
+        }
+    })
+}
+
+pub fn scope_policy(config: &Config) -> Value {
+    let where_ =
+        format!("request.namespace.startsWith('{NAMESPACE_PREFIX}') || request.resource.group == 'fleetlayer.dev'");
+    let services = "request.resource.resource != 'services' || request.operation == 'DELETE' \
+        || ((!has(object.spec.type) || object.spec.type == 'ClusterIP') && !has(object.spec.externalIPs))";
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
+        "metadata": { "name": "fleetlayer-cells-scope" },
+        "spec": {
+            "failurePolicy": "Fail",
+            "matchConstraints": { "resourceRules": [{
+                "apiGroups": ["*"], "apiVersions": ["*"], "operations": ["CREATE", "UPDATE", "DELETE"],
+                "resources": ["*/*"]
+            }]},
+            "matchConditions": [{
+                "name": "is-the-manager",
+                "expression": format!("request.userInfo.username == '{}'", manager_user(config))
+            }],
+            "validations": [
+                { "expression": where_,
+                  "message": "the cell manager changes only what's in cell-* namespaces, and Cells" },
+                { "expression": services,
+                  "message": "the cell manager's Services are ClusterIP ones, with no external IPs" },
+            ]
+        }
+    })
+}
+
+pub fn scope_binding() -> Value {
+    json!({
+        "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicyBinding",
+        "metadata": { "name": "fleetlayer-cells-scope" },
+        "spec": { "policyName": "fleetlayer-cells-scope", "validationActions": ["Deny"] }
+    })
+}
+
+/// The manager's rights across the cluster: Cells, and reading nodes. Nothing else.
+pub fn cluster_role() -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+        "metadata": { "name": "fleetlayer-cells-manager" },
+        "rules": [
+            { "apiGroups": ["fleetlayer.dev"], "resources": ["cells", "cells/status"],
+              "verbs": ["get", "list", "watch", "patch", "update"] },
+            { "apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list", "watch"] },
+        ]
+    })
+}
+
+/// Its rights inside one cell's namespace, bound there by `fleetlayer-cells create`: the objects a cell's templates
+/// make, and deleting its pods (a failover). No Secrets, no pods of its own, no RBAC, no reading anything it didn't
+/// make.
+pub fn cell_role() -> Value {
+    let make = ["create", "patch", "delete"];
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
+        "metadata": { "name": CELL_ROLE },
+        "rules": [
+            { "apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch", "delete"] },
+            { "apiGroups": [""], "resources": ["configmaps", "persistentvolumeclaims"],
+              "verbs": ["get", "list", "create", "patch", "delete"] },
+            { "apiGroups": [""], "resources": ["serviceaccounts", "services"], "verbs": make },
+            { "apiGroups": ["apps"], "resources": ["deployments"], "verbs": make },
+            { "apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies"], "verbs": make },
+        ]
+    })
+}
+
+/// The RoleBinding that lets the manager into one cell's namespace.
+pub fn cell_role_binding(config: &Config, cell: &str) -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "RoleBinding",
+        "metadata": { "name": "fleetlayer-cells-manager", "namespace": crate::config::namespace(cell) },
+        "roleRef": { "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": CELL_ROLE },
+        "subjects": [{ "kind": "ServiceAccount", "name": SERVICE_ACCOUNT, "namespace": config.manager_namespace }]
+    })
+}
+
+/// Everything to apply, in order.
+pub fn install(config: &Config, config_yaml: &str, image: &str) -> anyhow::Result<Vec<Value>> {
+    anyhow::ensure!(
+        crate::config::is_digest_ref(image),
+        "--image must be named by digest (<image>@sha256:…), as the releases are"
+    );
+    let ns = &config.manager_namespace;
+    let crd = serde_json::to_value(<crate::crd::Cell as kube::CustomResourceExt>::crd())?;
+    let labels = json!({ "app.kubernetes.io/name": "fleetlayer-cells" });
+    Ok(vec![
+        crd,
+        json!({ "apiVersion": "v1", "kind": "Namespace", "metadata": { "name": ns,
+            "labels": { "pod-security.kubernetes.io/enforce": "restricted" } } }),
+        json!({ "apiVersion": "v1", "kind": "Namespace", "metadata": { "name": POLICY_NAMESPACE } }),
+        json!({ "apiVersion": "v1", "kind": "ServiceAccount",
+            "metadata": { "name": SERVICE_ACCOUNT, "namespace": ns } }),
+        cluster_role(),
+        cell_role(),
+        json!({
+            "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+            "metadata": { "name": "fleetlayer-cells-manager" },
+            "roleRef": { "apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole",
+                "name": "fleetlayer-cells-manager" },
+            "subjects": [{ "kind": "ServiceAccount", "name": SERVICE_ACCOUNT, "namespace": ns }]
+        }),
+        params(config),
+        templates_policy(),
+        templates_binding(),
+        scope_policy(config),
+        scope_binding(),
+        json!({ "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": { "name": "fleetlayer-cells-config", "namespace": ns },
+            "data": { "config.yaml": config_yaml } }),
+        json!({
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": { "name": "manager", "namespace": ns, "labels": labels },
+            "spec": {
+                "replicas": 1,
+                "strategy": { "type": "Recreate" },
+                "selector": { "matchLabels": labels },
+                "template": {
+                    "metadata": { "labels": labels },
+                    "spec": {
+                        "serviceAccountName": SERVICE_ACCOUNT,
+                        // The manager is what fails a cell over from a lost node: if it was on that node too, it
+                        // moves within a minute, not the default five.
+                        "tolerations": [
+                            { "key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute",
+                                "tolerationSeconds": 30 },
+                            { "key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute",
+                                "tolerationSeconds": 30 }
+                        ],
+                        "securityContext": { "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532,
+                            "seccompProfile": { "type": "RuntimeDefault" } },
+                        "containers": [{
+                            "name": "manager",
+                            "image": image,
+                            "command": ["fleetlayer-cells", "serve", "--config", "/etc/fleetlayer-cells/config.yaml"],
+                            "ports": [{ "name": "health", "containerPort": 7700 }],
+                            "readinessProbe": { "httpGet": { "path": "/healthz", "port": "health" } },
+                            "livenessProbe": { "httpGet": { "path": "/livez", "port": "health" },
+                                "periodSeconds": 20 },
+                            "securityContext": { "allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true,
+                                "capabilities": { "drop": ["ALL"] } },
+                            "resources": { "requests": { "cpu": "20m", "memory": "64Mi" },
+                                "limits": { "memory": "256Mi" } },
+                            "volumeMounts": [
+                                { "name": "config", "mountPath": "/etc/fleetlayer-cells", "readOnly": true },
+                                { "name": "heartbeat", "mountPath": HEARTBEAT_DIR, "readOnly": true }
+                            ]
+                        }],
+                        "volumes": [
+                            { "name": "config", "configMap": { "name": "fleetlayer-cells-config" } },
+                            // The heartbeat endpoint's token, if the administrator makes this Secret: the manager
+                            // can't read Secrets through the API, only this one, mounted.
+                            { "name": "heartbeat", "secret": { "secretName": HEARTBEAT_SECRET, "optional": true } }
+                        ]
+                    }
+                }
+            }
+        }),
+        json!({
+            "apiVersion": "v1", "kind": "Service",
+            "metadata": { "name": "manager", "namespace": ns, "labels": labels },
+            "spec": { "selector": labels, "ports": [{ "name": "health", "port": 7700, "targetPort": "health" }] }
+        }),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::sample;
+
+    #[test]
+    fn params_list_every_container_of_every_release_by_name() {
+        let p = params(&sample());
+        let data = p["data"].as_object().unwrap();
+        let keys: Vec<&String> = data.keys().collect();
+        assert_eq!(
+            keys,
+            ["r000.restore", "r000.litestream", "r000.control", "r001.restore", "r001.litestream", "r001.control"]
+        );
+        assert!(
+            data["r001.control"]
+                .as_str()
+                .unwrap()
+                .starts_with("control|registry.example/fleetlayer/control@sha256:3333")
+        );
+    }
+
+    #[test]
+    fn the_manager_gets_no_rights_on_secrets_rbac_namespaces_or_admission() {
+        for role in [cluster_role(), cell_role()] {
+            let rules = role["rules"].to_string();
+            for forbidden in
+                ["secrets", "rbac", "admissionregistration", "namespaces", "pods/exec", "\"*\"", "escalate", "bind"]
+            {
+                assert!(!rules.contains(forbidden), "{forbidden} in {rules}");
+            }
+        }
+        // Across the cluster: only Cells and nodes.
+        let rules = cluster_role()["rules"].to_string();
+        for forbidden in ["pods", "configmaps", "deployments"] {
+            assert!(!rules.contains(forbidden), "{forbidden} cluster-wide in {rules}");
+        }
+        // It can't make pods of its own, only delete a cell's.
+        let pods = &cell_role()["rules"][0];
+        assert_eq!(pods["resources"][0], "pods");
+        assert!(!pods["verbs"].to_string().contains("create"));
+    }
+
+    #[test]
+    fn the_role_binding_names_the_manager_in_the_cell_namespace() {
+        let b = cell_role_binding(&sample(), "acme");
+        assert_eq!(b["metadata"]["namespace"], "cell-acme");
+        assert_eq!(b["roleRef"]["name"], CELL_ROLE);
+        assert_eq!(b["subjects"][0]["namespace"], "fleetlayer-cells");
+    }
+
+    #[test]
+    fn install_refuses_a_tagged_manager_image() {
+        let c = sample();
+        assert!(install(&c, "", "registry.example/fleetlayer/cells:latest").is_err());
+        let objs = install(&c, "", &c.releases[1].tools).unwrap();
+        let kinds: Vec<&str> = objs.iter().map(|o| o["kind"].as_str().unwrap()).collect();
+        assert_eq!(kinds[0], "CustomResourceDefinition");
+        assert!(kinds.contains(&"ValidatingAdmissionPolicyBinding"));
+    }
+}

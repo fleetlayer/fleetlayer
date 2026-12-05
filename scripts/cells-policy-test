@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# The cell manager's admission policies, checked by a real API server: k3s in Docker, the manifests
+# `fleetlayer-cells install` prints, then pods and requests that must be admitted or refused. Proves that a pod a cell
+# template renders is admitted and that every way of changing it (another image, command, mount, secret, host
+# namespace, exec probe) is refused, and that the manager's service account can't act outside cell-* namespaces or
+# touch Secrets.
+#
+#   scripts/cells-policy-test [path/to/fleetlayer-cells]
+#
+# Needs Docker. Default binary: target/debug/fleetlayer-cells. K3S_IMAGE overrides the k3s version.
+set -euo pipefail
+bin=$(realpath "${1:-target/debug/fleetlayer-cells}")
+[ -x "$bin" ] || { echo "cells-policy-test: build fleetlayer-cells first ($bin)" >&2; exit 2; }
+image=${K3S_IMAGE:-rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
+name=fleetlayer-cells-policy-$$
+work=$(mktemp -d)
+cleanup() { docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"; }
+trap cleanup EXIT
+
+docker run -d --name "$name" --privileged --tmpfs /run --tmpfs /var/run "$image" server \
+  --disable=traefik,metrics-server --disable-helm-controller >/dev/null
+k() { docker exec -i "$name" kubectl "$@"; }
+echo "waiting for k3s ($image)"
+for _ in $(seq 1 90); do
+  k get --raw /readyz >/dev/null 2>&1 && k get serviceaccount default -n default >/dev/null 2>&1 && break
+  sleep 2
+done
+k get --raw /readyz >/dev/null
+
+cat >"$work/config.yaml" <<'EOF'
+releases:
+  - name: "1.0.0"
+    control: registry.example/fleetlayer/control@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    tools: registry.example/fleetlayer/cells@sha256:2222222222222222222222222222222222222222222222222222222222222222
+  - name: "1.0.1"
+    control: registry.example/fleetlayer/control@sha256:3333333333333333333333333333333333333333333333333333333333333333
+    tools: registry.example/fleetlayer/cells@sha256:4444444444444444444444444444444444444444444444444444444444444444
+replica:
+  endpoint: https://s3.example
+  bucket: "cells-{cell}"
+EOF
+manager_image=registry.example/fleetlayer/cells@sha256:2222222222222222222222222222222222222222222222222222222222222222
+"$bin" install --config "$work/config.yaml" --image "$manager_image" >"$work/install.yaml"
+k apply -f - <"$work/install.yaml" >/dev/null
+# A policy takes a moment to reach the admission chain: wait until a plainly wrong pod is refused.
+k create namespace cell-acme >/dev/null
+k label namespace cell-acme fleetlayer.dev/cell=acme pod-security.kubernetes.io/enforce=restricted >/dev/null
+k create serviceaccount cell -n cell-acme >/dev/null
+# What `fleetlayer-cells create` makes: the manager's access to this namespace alone.
+k create rolebinding fleetlayer-cells-manager -n cell-acme --clusterrole=fleetlayer-cells-cell \
+  --serviceaccount=fleetlayer-cells:manager >/dev/null
+for _ in $(seq 1 60); do
+  k run probe -n cell-acme --image=busybox --dry-run=server 2>&1 | grep -q "approved release" && break
+  sleep 1
+done
+
+"$bin" render-pod --config "$work/config.yaml" --cell acme --release 1.0.0 >"$work/pod.yaml"
+
+fails=0
+pass() { echo "ok:   $1"; }
+fail() { echo "FAIL: $1"; fails=$((fails + 1)); }
+
+# admitted <what> <file>, refused <what> <file> [<expected text>]
+admitted() {
+  if out=$(k create --dry-run=server -f - <"$2" 2>&1); then pass "$1"; else fail "$1 was refused: $out"; fi
+}
+refused() {
+  if out=$(k create --dry-run=server -f - <"$2" 2>&1); then
+    fail "$1 was admitted"
+  elif [ -n "${3:-}" ] && ! grep -q "$3" <<<"$out"; then
+    fail "$1 was refused, but not by the policy: $out"
+  else
+    pass "$1"
+  fi
+}
+# variant <name> <python>: the rendered pod with one change, made by a line of Python on `pod` and `spec` (PyYAML).
+variant() {
+  python3 - "$work/pod.yaml" "$work/$1.yaml" "$2" <<'PY'
+import sys
+import yaml
+src, dst, edit = sys.argv[1:4]
+docs = [d for d in yaml.safe_load_all(open(src)) if d]
+pod = docs[0]
+spec = pod["spec"]
+exec(edit)
+yaml.safe_dump(pod, open(dst, "w"))
+PY
+}
+
+admitted "the rendered pod" "$work/pod.yaml"
+variant image 'spec["containers"][0]["image"] = "registry.example/fleetlayer/control@sha256:" + "9"*64'
+refused "another control image" "$work/image.yaml" "approved release"
+variant tag 'spec["containers"][0]["image"] = "registry.example/fleetlayer/control:1.0.0"'
+refused "a tag in place of the digest" "$work/tag.yaml" "approved release"
+variant command 'spec["initContainers"][1]["command"] = ["sh", "-c", "cat /secrets/replica/*"]'
+refused "another command in an approved image" "$work/command.yaml" "approved release"
+variant mount 'spec["initContainers"][1]["volumeMounts"].append({"name": "cell-secrets", "mountPath": "/s", "readOnly": True})'
+refused "the cell's secrets mounted into litestream" "$work/mount.yaml" "approved release"
+variant extra 'spec["containers"].append({"name": "x", "image": "busybox", "command": ["sleep", "1d"], "securityContext": spec["containers"][0]["securityContext"]})'
+refused "an extra container" "$work/extra.yaml" "approved release"
+variant secretvol 'spec["volumes"][3]["secret"]["secretName"] = "someone-elses"'
+refused "another secret behind an approved volume name" "$work/secretvol.yaml" "mounts only"
+variant hostpath 'spec["volumes"].append({"name": "host", "hostPath": {"path": "/"}})'
+refused "a hostPath volume" "$work/hostpath.yaml"
+variant sa 'spec["serviceAccountName"] = "default"'
+refused "another service account" "$work/sa.yaml" "service account cell"
+variant token 'spec["automountServiceAccountToken"] = True'
+refused "a mounted token" "$work/token.yaml" "fleetlayer-cells-templates"
+variant probe 'spec["containers"][0]["livenessProbe"] = {"exec": {"command": ["cat", "/secrets/cell/admin-token"]}}'
+refused "an exec probe" "$work/probe.yaml" "probes other than HTTP"
+variant probehost 'spec["containers"][0]["readinessProbe"] = {"httpGet": {"host": "10.0.0.1", "path": "/", "port": 80}}'
+refused "a probe to another host" "$work/probehost.yaml" "probes other than HTTP"
+variant termpath 'spec["containers"][0]["terminationMessagePath"] = "/secrets/cell/admin-token"'
+refused "a termination message from a secret's file" "$work/termpath.yaml" "termination message"
+variant termlogs 'spec["initContainers"][1]["terminationMessagePolicy"] = "FallbackToLogsOnError"'
+refused "a termination message from the logs" "$work/termlogs.yaml" "termination message"
+variant sharepid 'spec["shareProcessNamespace"] = True'
+refused "a shared process namespace" "$work/sharepid.yaml" "shared process namespace"
+variant items 'spec["volumes"][2]["secret"]["items"] = [{"key": "sse-key", "path": "x"}]'
+refused "a secret volume with items" "$work/items.yaml" "mounts only"
+variant subpath 'spec["containers"][0]["volumeMounts"][0]["subPath"] = "x"'
+refused "a subPath mount" "$work/subpath.yaml" "subPath"
+variant dns 'spec["dnsPolicy"] = "None"; spec["dnsConfig"] = {"nameservers": ["10.0.0.1"]}'
+refused "DNS settings of its own" "$work/dns.yaml" "DNS settings"
+variant mixed 'spec["containers"][0]["image"] = "registry.example/fleetlayer/control@sha256:" + "3"*64'
+refused "containers from two releases" "$work/mixed.yaml" "exactly one approved release"
+variant noinit 'spec["initContainers"] = spec["initContainers"][1:]'
+refused "a pod without its restore step" "$work/noinit.yaml" "exactly one approved release"
+variant order 'spec["initContainers"] = list(reversed(spec["initContainers"]))'
+refused "the containers in another order" "$work/order.yaml" "exactly one approved release"
+variant envfrom 'spec["containers"][0]["envFrom"] = [{"secretRef": {"name": "cell-replica"}}]'
+refused "envFrom a secret" "$work/envfrom.yaml"
+variant hostnet 'spec["hostNetwork"] = True'
+refused "the host's network" "$work/hostnet.yaml"
+variant env 'spec["containers"][0]["env"][1]["value"] = "/data/control.db"'
+refused "a changed environment value" "$work/env.yaml" "approved release"
+
+# The manager's service account: inside cell-* namespaces only, never Secrets.
+as=(--as=system:serviceaccount:fleetlayer-cells:manager)
+try() { # try <expect: allowed|denied> <what> <kubectl args...>
+  local expect=$1 what=$2
+  shift 2
+  if out=$(k "${as[@]}" "$@" --dry-run=server 2>&1); then got=allowed; else got=denied; fi
+  if [ "$got" = "$expect" ]; then pass "manager: $what $expect"; else fail "manager: $what $got (wanted $expect): $out"; fi
+}
+try allowed "a ConfigMap in cell-acme" create configmap x -n cell-acme
+try denied "a ConfigMap in default" create configmap x -n default
+try denied "a ConfigMap in the policy namespace" create configmap x -n fleetlayer-cells-policy
+try denied "a Deployment in default" create deployment x --image=busybox -n default
+try denied "a Secret in cell-acme" create secret generic x -n cell-acme
+try denied "a namespace outside cell-*" create namespace kube-evil
+try denied "a ConfigMap in another cell's namespace (no RoleBinding there)" create configmap x -n cell-labelled-other
+try denied "a NodePort Service in cell-acme" create service nodeport x --tcp=80 -n cell-acme
+try allowed "a ClusterIP Service in cell-acme" create service clusterip x --tcp=80 -n cell-acme
+cat >"$work/ns-unlabelled.yaml" <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cell-unlabelled
+EOF
+cat >"$work/ns-labelled.yaml" <<'EOF'
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cell-labelled
+  labels:
+    fleetlayer.dev/cell: labelled
+    pod-security.kubernetes.io/enforce: restricted
+EOF
+# Namespaces are `fleetlayer-cells create`'s, with the administrator's credentials: the manager makes none.
+try denied "a cell namespace without its labels" create -f - <"$work/ns-unlabelled.yaml"
+try denied "a cell namespace with its labels" create -f - <"$work/ns-labelled.yaml"
+if k "${as[@]}" delete namespace cell-acme --dry-run=server >/dev/null 2>&1; then
+  fail "manager: can delete a cell's namespace"
+else
+  pass "manager: can't delete a cell's namespace"
+fi
+if k "${as[@]}" get pods -A >/dev/null 2>&1; then fail "manager: can list pods across the cluster"; else pass "manager: can't list pods across the cluster"; fi
+if k "${as[@]}" get pods -n cell-acme >/dev/null 2>&1; then pass "manager: can list a cell's pods"; else fail "manager: can't list a cell's pods"; fi
+if k "${as[@]}" get configmaps -n kube-system >/dev/null 2>&1; then fail "manager: can read other namespaces' ConfigMaps"; else pass "manager: can't read other namespaces' ConfigMaps"; fi
+if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "manager: can read Secrets"; else pass "manager: can't read Secrets"; fi
+if k "${as[@]}" create clusterrolebinding x --clusterrole=cluster-admin --user=x --dry-run=server >/dev/null 2>&1; then
+  fail "manager: can bind roles"
+else
+  pass "manager: can't bind roles"
+fi
+
+if [ "$fails" -gt 0 ]; then
+  echo "$fails check(s) failed"
+  exit 1
+fi
+echo "every check passed"

@@ -2841,3 +2841,32 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   own, the same-line garbling remains: a BYO guide should say so.
 - **Where it lives now:** `crates/fleetlayer-sync` (the changes are marked "Fleetlayer"), its tests in
   `tests/integration/fleetlayer_fixes_tests.rs`; the fork's notices in `NOTICE`.
+
+## Running many SQLite control planes on Kubernetes with Litestream
+
+- **What it is:** a pod per tenant with a local volume and Litestream streaming to a bucket looks simple, and has a
+  handful of traps. Two pods writing to one replica path corrupt it, so moves and failovers need a lease (a generation
+  number committed before anything changes, a path per generation). Litestream 0.5 dropped age encryption: encrypt
+  with SSE-C, which S3 servers accept only over HTTPS. Litestream expands `$VARS` in its config by default, so a
+  config built from tenant data needs `-no-expand-env`. A native sidecar (an init container with
+  `restartPolicy: Always`) starts before the app and stops after it, so the last writes reach the bucket. A
+  ValidatingAdmissionPolicy can pin pods to exact templates, but every field that changes what a container reads has
+  to be refused too: `terminationMessagePath` can point at a secret's file and send it to the pod's status, and
+  `subPath`, secret items, exec probes and `envFrom` all bypass a list of approved mounts. A deployment's default
+  five-minute not-ready toleration keeps a failover controller on a dead node that long. Images imported into k3s
+  with `ctr images import` have no repo digest until they're also tagged by digest, so a pod naming one by digest
+  tries to pull it. A cluster's `resources: ["*/*"]` in a policy's match rules can't be mixed with other resources,
+  and `request.subResource` must be checked with `has()`.
+- **How it was solved:** `fleetlayer-cells` (generations as the writer lease, a restore step that refuses to start
+  empty after the first start, two admission policies, RBAC that gives the manager no Secret or namespace rights), with
+  a policy test against a real API server and an end-to-end test on two-node k3s with SeaweedFS over TLS.
+- **Where it lives now:** `docs/cells.md`, `crates/fleetlayer-cells`, `scripts/cells-policy-test`, `scripts/cells-e2e`.
+
+## Building one crate of the workspace alone can fail where the workspace builds
+
+- **What it is:** Cargo unifies features across a workspace build, so a crate that uses a feature it doesn't ask for
+  (the control plane used `age::x25519`, behind age's `legacy` feature, which another crate turned on) builds with
+  `cargo build --workspace` and fails with `cargo build -p` or as a dependency of a new crate.
+- **How it was solved:** the control plane asks for the feature itself. `cargo build -p <crate>` for each crate (or
+  `cargo hack`) finds these.
+- **Where it lives now:** `crates/fleetlayer-control/Cargo.toml`.

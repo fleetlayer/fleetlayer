@@ -33,7 +33,7 @@ base64 = "0.23.1"
 hex = "0.4"
 ring = "0.17"
 rand = "0.9"
-age = { version = "=0.13.0", default-features = false, features = ["armor"] }
+age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 subtle = "2.6"
 futures = "0.3"
 yaml_serde = "0.10.7"

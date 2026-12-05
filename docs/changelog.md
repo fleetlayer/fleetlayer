@@ -118,6 +118,12 @@ Most releases need only the installer or a node's own update. These need more, o
   documents a device hasn't downloaded are announced; a new file's content goes up with its metadata, so no device
   sees it empty; a device can keep no second copy of files it has synced; and a burst of new files goes in as one
   change, validated once, in place of a database transaction and a check of the whole tree for every file.
+- **[Many control planes on one cluster](cells.md)** (sc-9505): `fleetlayer-cells` runs a control plane per team or
+  customer on one Kubernetes cluster, each a cell with its SQLite database on a local volume, streamed by Litestream
+  to a bucket of its own (encrypted with the cell's own key). It moves cells between nodes, fails them over from a lost
+  node, and upgrades them in health-checked waves that roll a failing cell back. Admission policies let it start only
+  the releases you approved and act only inside the cells' namespaces; it never holds the cells' secrets. The cells
+  image is `deploy/Dockerfile.cells`.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

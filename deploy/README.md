@@ -142,3 +142,15 @@ image `ghcr.io/fleetlayer/fleetlayer-demo:<commit>` from the Demo workflow. Port
 `GET /healthz` for probes. No volumes, no environment, no secrets, no egress: the root filesystem can be read-only.
 It reads the visitor's address from `CF-Connecting-IP`, so put it only behind a proxy that sets that header and that
 nothing else can reach. See [the dashboard's Try it section](../docs/dashboard.md#try-it).
+
+## The cell manager
+
+`deploy/Dockerfile.cells`: `fleetlayer-cells` and an unmodified Litestream release (pinned by version and SHA-256) on
+distroless `nonroot` (uid and gid 65532), no entrypoint. One image for three uses: the manager
+(`fleetlayer-cells serve`, health on port 7700, `/healthz` and `/livez`), each cell's restore step
+(`fleetlayer-cells cell-init`) and its replication sidecar (`litestream replicate`). `fleetlayer-cells install` prints
+everything the cluster needs, images by digest; the manager reads its settings from
+`/etc/fleetlayer-cells/config.yaml` (a ConfigMap) and a heartbeat token, if any, from the Secret
+`fleetlayer-cells-heartbeat` mounted at `/secrets/heartbeat`. Each cell's pod runs the control plane image above with
+`FLEETLAYER_CONTROL_DB=/data/control.db` and its admin token and audit key from files. See
+[Many control planes on one cluster](../docs/cells.md).
