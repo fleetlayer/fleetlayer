@@ -50,7 +50,7 @@ pub struct Seen {
 
 static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
 
-async fn fleet(node: &Node) -> Option<Value> {
+pub(crate) async fn fleet(node: &Node) -> Option<Value> {
     if let Some((at, v)) = FLEET.lock().unwrap_or_else(|e| e.into_inner()).clone()
         && at.elapsed() < Duration::from_secs(60)
     {
@@ -191,7 +191,7 @@ async fn sealed_event(node: &Node, r: &SummaryRecord) -> Option<Value> {
 }
 
 /// The anchored pins: each node whose keys a person confirmed at the sign-in service, with its pin.
-async fn anchored(node: &Node) -> Vec<(String, crate::pq::Pin)> {
+pub(crate) async fn anchored(node: &Node) -> Vec<(String, crate::pq::Pin)> {
     let _guard = node.sync.lock.lock().await;
     crate::sync::read_map(&crate::sync::state_dir(node).join("known-keys.json"))
         .into_iter()
@@ -213,7 +213,7 @@ async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, Strin
 
 /// Each sender this node believes, by key ID, with its node: itself, and each node whose sign key (as the fleet lists
 /// it) is the workload key its anchor names.
-async fn senders(node: &Node) -> HashMap<String, (String, Admin)> {
+pub(crate) async fn senders(node: &Node) -> HashMap<String, (String, Admin)> {
     let mut out = HashMap::new();
     if let Some(s) = node.audit.envelope_signer() {
         let a = envelope::Signer::admin(&s).clone();

@@ -86,6 +86,9 @@ pub mod method {
     pub const READING_UPDATE: &str = "link/reading_update";
     /// Control plane → node: deliver to one of its sessions. `DeliverRequest` → `Delivered`.
     pub const DELIVER: &str = "link/deliver";
+    /// Control plane → node: the session a sealed address names there (sc-9581: with `sealed_names`, the plane never
+    /// reads the name). `ResolveRequest` → `{sessionId}`, or the node's refusal in words.
+    pub const RESOLVE: &str = "link/resolve";
     /// Control plane → node: deliver an event to one of its plugins (a subscription's target `plugin:<name>@<node>`).
     /// `EventDeliverRequest` → `{}`.
     pub const EVENT_DELIVER: &str = "link/event_deliver";
@@ -630,6 +633,16 @@ pub struct SendRequest {
     /// entry's fires).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_key: Option<String>,
+    /// With `sealed_names`: the session's name sealed to the target node (a `session.address` envelope), `to` being
+    /// `@<node>`. The control plane asks that node to resolve it ([`method::RESOLVE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
+}
+
+/// [`method::RESOLVE`]: a sealed address, as the sender sealed it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolveRequest {
+    pub address: serde_json::Value,
 }
 
 /// Deliver to the session `name` names on the receiving node, in parts: that node builds the text for its route
@@ -663,6 +676,10 @@ pub struct DeliverRequest {
     /// ([`crate::ext::frame`]): the node puts the marks in the delivery's `_meta`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_token: Option<String>,
+    /// The message's sealed address ([`SendRequest::address`]), passed on: the receiving node reads the sender's label
+    /// from inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 /// A session paused for usage (`link/usage_paused`).

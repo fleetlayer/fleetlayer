@@ -338,6 +338,32 @@ pub async fn contained_local(db: &Db, tenant: &str, from: &str, to: &str) -> Res
     Ok(true)
 }
 
+/// [`contained_local`] before the target is known (a sealed address, sc-9581): a contained node may ask only about a
+/// node it has a paired session on.
+pub async fn contained_on(db: &Db, tenant: &str, from: &str, node: &str) -> Result<(), RpcError> {
+    let own = node_of(from);
+    if !contained(db, tenant, own).await {
+        return Ok(());
+    }
+    let paired: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM peer_pairs WHERE tenant = ?1 AND plane = '' AND local_node = ?2 AND send = 'start'
+           AND substr(remote, -length('@' || ?3)) = '@' || ?3",
+    )
+    .bind(tenant)
+    .bind(own)
+    .bind(node)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+    if paired == 0 {
+        return Err(RpcError::refused(format!(
+            "node {own} hosts an agent that talks to other fleets, so its sessions may write only to the sessions an \
+             admin paired it with, and none is on {node}"
+        )));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- checks on a paired or opened agent
 
 /// Who changes pairs and opened agents: the admin's name, the plane signer's node (`plane_signer` in control.yaml), and
@@ -1218,6 +1244,7 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
         queue: false,
         repeat_key: None,
         outside_token: None,
+        address: None,
     };
     match crate::route::deliver(app, tenant, to, d).await {
         Ok(_) => {
@@ -1303,6 +1330,7 @@ async fn to_interview(
         queue: false,
         repeat_key: None,
         outside_token: None,
+        address: None,
     };
     match crate::route::deliver(app, tenant, &session, d).await {
         Ok(_) => {

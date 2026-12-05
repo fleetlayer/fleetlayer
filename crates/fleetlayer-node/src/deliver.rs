@@ -198,6 +198,29 @@ pub async fn send(
     marks: Marks,
 ) -> Result<Delivered, RpcError> {
     let (name, target_node) = parse_address(to);
+    let mut address = None;
+    let mut to = to.to_string();
+    let delivery_id = node.deliveries.new_id(&node.name);
+    if let Some(n) = target_node
+        && n != node.name
+        && crate::sealed_names::sealing(node).await?
+    {
+        // Names are sealed: the plane never reads the target's name (sc-9581). The sender is named as before; it's
+        // sealed with step 4 of sc-9581, once the policy can't hold name rules the plane would check.
+        if name.contains('@') {
+            return Err(RpcError::refused(
+                "session names are sealed on this fleet, and a connected fleet's sessions can't be named by sealed \
+                 address yet, so nothing was sent",
+            ));
+        }
+        let a = crate::sealed_names::Address {
+            to: name.to_string(),
+            from_session: from.session_id.clone(),
+            delivery: Some(delivery_id.clone()),
+        };
+        address = Some(crate::sealed_names::seal(node, n, &a).await?);
+        to = format!("@{n}");
+    }
     if let Some(n) = target_node
         && n != node.name
     {
@@ -207,8 +230,8 @@ pub async fn send(
             ))
         })?;
         let req = fleetlayer_protocol::link::SendRequest {
-            to: to.into(),
-            delivery_id: node.deliveries.new_id(&node.name),
+            to: to.clone(),
+            delivery_id,
             from,
             text: text.into(),
             justification: why,
@@ -216,6 +239,7 @@ pub async fn send(
             subkind: marks.subkind,
             queue: marks.queue,
             repeat_key: marks.repeat_key,
+            address,
         };
         return peer.request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12)).await;
     }
@@ -224,6 +248,14 @@ pub async fn send(
         // A bare name no session here has: the control plane looks on the other nodes (a unique tab anywhere wins).
         Err(e) if e.code == code::NO_SUCH && target_node.is_none() => {
             let Some(peer) = node.link.peer().await else { return Err(e) };
+            // Looked up on the other nodes by name: not with names sealed, where only the node a session is on reads
+            // its name.
+            if crate::sealed_names::sealing(node).await? {
+                return Err(RpcError::refused(format!(
+                    "no session named '{name}' here, and session names are sealed on this fleet: name its node too \
+                     ({name}@<node>)"
+                )));
+            }
             let req = fleetlayer_protocol::link::SendRequest {
                 to: name.into(),
                 delivery_id: node.deliveries.new_id(&node.name),
@@ -234,6 +266,7 @@ pub async fn send(
                 subkind: marks.subkind.clone(),
                 queue: marks.queue,
                 repeat_key: marks.repeat_key.clone(),
+                address: None,
             };
             return match peer
                 .request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12))

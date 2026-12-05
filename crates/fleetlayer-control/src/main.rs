@@ -1030,6 +1030,7 @@ async fn main() -> anyhow::Result<()> {
     plane::configure(settings.plane_signer.clone());
     push::configure(settings.push_relays.clone());
     summaries::seal(settings.sealed_summaries);
+    route::seal_names(settings.sealed_names);
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     node_tokens::trust_proxies(settings.trusted_proxies.clone());
     unheard::configure(settings.trouble_fallback.clone());

@@ -5,8 +5,9 @@ name, a webhook body. Its sender signs it and seals it to each reader's own key,
 and each of them can tell who sent it and that nobody changed it on the way. A plane run for you by someone else sees
 who sent an envelope and how many readers it has, never what's inside.
 
-This page describes the format and the keys. The first payload to use it is session summaries, with
-[`sealed_summaries`](plugins/summaries.md#sealed-summaries) in control.yaml (off until you turn it on).
+This page describes the format and the keys. Two payloads use it so far, each off until you turn it on in
+control.yaml: session summaries, with [`sealed_summaries`](plugins/summaries.md#sealed-summaries), and the names of the
+sessions messages go to, with [`sealed_names`](#sealed-session-names).
 
 ## What the plane sees, and what's inside
 
@@ -66,6 +67,41 @@ Two checks are the reader's and the sender's, not the plane's, since the plane i
 
 There's no forward secrecy: a reader that has left can still open what was sealed to it while it was a reader, if it
 kept a copy. Replacing a sealing key protects what comes after.
+
+## Sealed session names
+
+With `sealed_names: true` in control.yaml, a message to a session on another node no longer tells the plane which
+session it's for by name. The sending node seals the session's name (its tab) to the target node's key alone, and
+sends the message to `@<node>` with that sealed address. The plane can't read the address, so it asks the target node
+which session it names (`link/resolve`), and goes on with the session ID it answers: access control, the reply window,
+the audit log and delivery all work by `<session id>@<node>`. The sender is named as before, by its tab, because
+access rules are written by tab; it's sealed too once the policy can no longer hold name rules the plane would check.
+
+- **Only the target node reads it.** The address is sealed to the key the sender anchored at the sign-in service for
+  that node. A node whose keys aren't anchored there can't be sent to by name while names are sealed: the send is
+  refused, never sent in the clear.
+- **Only the fleet's nodes can ask.** A node resolves only addresses signed by a node it trusts through its own
+  anchor, so a plane can't learn names by sealing guesses and asking. An address more than ten minutes old isn't
+  resolved.
+- **An address belongs to one message.** It's sealed for the sending session and the delivery's ID, and the
+  receiving node checks both, and that it names the session the plane delivered to, before delivering, so an
+  address can't be reused for another message or another session. Until names stop reaching the plane in the clear
+  (session lists, the plane's own notices), a plane could still deliver to a session by name without one.
+- **An offline node** gets the same refusal as without sealed names: the message isn't held for it.
+- **A name that matches no session there, or several,** gets that node's refusal, in words that don't repeat the
+  name, suggest others or list session IDs, since the plane passes them on. A sender the policy doesn't let message
+  every session on that node gets one refusal for a name that's missing, ambiguous, stopped or denied to it ("may
+  message no session by that name"), and a node that may write only to sessions an admin paired it with is held to
+  those before anything is asked, so asking teaches nobody more than sending would.
+- **A connected fleet's sessions** (`<tab>@<node>@<fleet>`) can't be named by sealed address yet: such a send is
+  refused rather than sent in the clear.
+- **A bare name** (`review`, with no `@<node>`) still reaches a session on the sender's own node. The plane can't look
+  one up across the fleet any more, so a name no session here has is refused: name its node too.
+- **The switch is one-way on each node:** once a node has heard that names are sealed, it seals them from then on, and
+  records it in `sealed-names` in its state folder. Deleting that file is how a person turns it back off there.
+
+Starting sessions, watches, transcripts and session lists still carry names the plane reads; they move to sealed
+addresses in later releases.
 
 ## The API
 

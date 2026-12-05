@@ -2856,6 +2856,14 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **Where the knowledge lives:** `docs/envelopes.md`, `crates/fleetlayer-plane/src/envelope.rs`,
   `apps/mobile/core/Sources/FleetlayerCore/Envelope.swift`.
   Sealed summaries: `crates/fleetlayer-node/src/sealed.rs`, `docs/plugins/summaries.md`.
+- **Sealed session names** (`sealed_names: true` in control.yaml): the plane routes a message by node and asks the
+  target node to resolve the sealed name, so names never have to be readable on a hosted plane. Footguns: a bare name
+  (no `@<node>`) only reaches sessions on the sender's own node, since the plane can't search names any more; a node
+  whose keys aren't anchored can't be sent to by name; a node's refusals must name nothing (the plane relays them),
+  and resolving must come after the checks a sender would meet anyway, or asking becomes a way to probe names; a
+  connected fleet's sessions can't be reached by sealed address yet; once on, a node keeps sealing until
+  `~/.local/state/fleetlayer/sealed-names` is deleted. Knowledge: `docs/envelopes.md#sealed-session-names`,
+  `crates/fleetlayer-node/src/sealed_names.rs`, `crates/fleetlayer-control/src/route.rs` (`resolve_sealed`).
 
 ## An audit log a host can't quietly rewrite: a Merkle tree, checkpoints and somewhere else to keep them
 

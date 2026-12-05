@@ -20,6 +20,7 @@
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
 //! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
+//! sealed_names: true                     # optional: nodes name sessions on other nodes by sealed addresses
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
 //! ```
 
@@ -67,6 +68,8 @@ struct File {
     trusted_proxies: Vec<String>,
     #[serde(default)]
     sealed_summaries: bool,
+    #[serde(default)]
+    sealed_names: bool,
     push_relays: Option<Vec<String>>,
     trouble_fallback: Option<String>,
 }
@@ -159,6 +162,9 @@ pub struct Settings {
     /// `sealed_summaries`: nodes seal summaries to the fleet's nodes, and the control plane keeps no summary it can
     /// read (`crate::summaries`).
     pub sealed_summaries: bool,
+    /// `sealed_names`: nodes name a session on another node by a sealed address, which only that node opens, and the
+    /// control plane asks it which session it names (`crate::route::resolve_sealed`, sc-9581).
+    pub sealed_names: bool,
     /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
     /// fallback of their own (`crate::unheard`). It wins over `fleetlayer-control fallback --trouble`.
     pub trouble_fallback: Option<String>,
@@ -214,6 +220,7 @@ impl Settings {
             audit_key_file: f.audit_key_file.as_deref().map(expand),
             audit_anchor_dir: f.audit_anchor_dir.as_deref().map(expand),
             sealed_summaries: f.sealed_summaries,
+            sealed_names: f.sealed_names,
             audit_witnesses: f
                 .audit_witnesses
                 .iter()

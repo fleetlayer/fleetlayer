@@ -582,8 +582,13 @@ impl Handler for FromControl {
             l::method::CATCHUP => {
                 self.node.ask_observer(ext::method::SUMMARY_CATCHUP, &p, Duration::from_secs(480)).await
             }
+            l::method::RESOLVE => crate::sealed_names::resolve(&self.node, params(p)?).await,
             l::method::DELIVER => {
-                let r: DeliverRequest = params(p)?;
+                let mut r: DeliverRequest = params(p)?;
+                // A message by sealed address: only if the address was sealed for this very message (sc-9581).
+                if let Some(raw) = r.address.take() {
+                    crate::sealed_names::check_delivery(&self.node, &raw, &r).await?;
+                }
                 let session = crate::deliver::resolve(&self.node, &r.name).await?;
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };

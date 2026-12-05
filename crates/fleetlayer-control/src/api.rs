@@ -441,6 +441,10 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
         // Nodes seal summaries while this is on (docs/envelopes.md).
         out["sealedSummaries"] = json!(true);
     }
+    if crate::route::names_sealed() {
+        // Nodes name sessions on other nodes by sealed addresses while this is on (sc-9581).
+        out["sealedNames"] = json!(true);
+    }
     Ok(out)
 }
 

@@ -107,6 +107,88 @@ pub async fn deliver(app: &App, tenant: &str, target: &str, mut d: DeliverReques
     peer.request_within(l::method::DELIVER, &d, DELIVER_TIMEOUT).await
 }
 
+static SEALED_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `sealed_names` (sc-9581): nodes say so in the fleet listing, and seal the names of sessions they send to on other
+/// nodes from then on.
+pub fn seal_names(on: bool) {
+    SEALED_NAMES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn names_sealed() -> bool {
+    SEALED_NAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How long a node gets to resolve a sealed address: its restart window (a session coming back in its tab) included.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `<session id>@<node>` for a sealed address to `@<node>`, as that node resolves it (`link/resolve`). Its refusals
+/// (no such session, a name several have) reach the sender in its words; an offline node is refused as a delivery to
+/// it is.
+pub async fn resolve_sealed(app: &App, tenant: &str, to: &str, address: &Value) -> Result<String, RpcError> {
+    let node = to
+        .strip_prefix('@')
+        .filter(|n| !n.is_empty() && !n.contains('@'))
+        .ok_or_else(|| RpcError::invalid_params(format!("a sealed address goes to @<node>, not {to}")))?;
+    let Some(peer) = app.links.peer(tenant, node).await else {
+        let known = crate::db::nodes(&app.db, tenant).await.map_err(RpcError::internal)?;
+        if known.iter().any(|n| n.name == node) {
+            return Err(RpcError::not_here(format!("node {node} is offline, so the session can't be reached now")));
+        }
+        let names: Vec<String> = known.into_iter().map(|n| n.name).collect();
+        return Err(RpcError::no_such(&format!("no node named '{node}'"), suggest_nodes(&names, node)));
+    };
+    let r: Value = peer
+        .request_within(l::method::RESOLVE, &l::ResolveRequest { address: address.clone() }, RESOLVE_TIMEOUT)
+        .await?;
+    let id = r["sessionId"].as_str().filter(|id| !id.is_empty() && !id.contains(['@', ' ', '\n']));
+    let id =
+        id.ok_or_else(|| RpcError::internal(format!("node {node} answered a sealed address with no session ID")))?;
+    Ok(format!("{id}@{node}"))
+}
+
+/// [`resolve_sealed`] for a message from `from`, which mustn't learn more by asking than it could by sending: a node
+/// that may write only to paired sessions is held to them before anything is asked, and a sender the policy doesn't
+/// let message every session on the target node gets [`not_yours`] whatever the node answers, as it does for a session
+/// it's denied once resolved, so it can't tell a denied name from a missing one.
+async fn resolve_for(app: &App, tenant: &str, from: &str, to: &str, address: &Value) -> Result<String, RpcError> {
+    let node = to.strip_prefix('@').unwrap_or(to);
+    crate::peer_msgs::contained_on(&app.db, tenant, from, node).await?;
+    // Only the node's own answer can say anything about a name; an offline or unknown node is said as before.
+    let linked = app.links.peer(tenant, node).await.is_some();
+    match resolve_sealed(app, tenant, to, address).await {
+        Ok(id) => Ok(id),
+        Err(e) if !linked || e.code == fleetlayer_protocol::rpc::code::INVALID_PARAMS => Err(e),
+        Err(e) => {
+            if may_message_all_on(app, tenant, from, node).await {
+                Err(e)
+            } else {
+                Err(not_yours(from, node))
+            }
+        }
+    }
+}
+
+/// The one refusal a sender that may not message every session on `node` gets for a sealed address that doesn't
+/// reach a session it may message: missing, ambiguous, stopped and denied alike.
+fn not_yours(from: &str, node: &str) -> RpcError {
+    RpcError::refused(format!("{from} may message no session by that name on {node}"))
+}
+
+/// Whether `from` may message every running session on `node` (and so learns nothing from the node's own answer).
+async fn may_message_all_on(app: &App, tenant: &str, from: &str, node: &str) -> bool {
+    let Ok(sessions) = crate::db::node_sessions(&app.db, tenant, node).await else { return false };
+    for s in sessions {
+        let running = s["ended"].is_null() && s["meta"]["running"] != json!(false);
+        let Some(id) = s["sessionId"].as_str().filter(|id| running && !id.is_empty()) else { continue };
+        let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
+        if !crate::authz::may_names(app, tenant, from, "message", &names, false).await {
+            return false;
+        }
+    }
+    true
+}
+
 /// Hand an event to a plugin on `node` that subscribes to its channel.
 pub async fn deliver_to_plugin(
     app: &App,
@@ -1367,6 +1449,11 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         check_name("the sender's name", n).map_err(RpcError::invalid_params)?;
     }
     let from = format!("{}@{from_node}", s.from.name.as_deref().unwrap_or("-"));
+    // A sealed address (sc-9581): the target node says which of its sessions it names, and from here on it's a
+    // message to that session's ID. This plane never reads the name.
+    if let Some(address) = s.address.clone() {
+        s.to = resolve_for(app, tenant, &from, &s.to, &address).await?;
+    }
     // `<tab>@<node>@<peer>`: an agent of a connected fleet (sc-8088). It never touches the local message log.
     if let Some((peer, remote)) = crate::peer_msgs::peer_target(app, tenant, &s.to).await {
         return crate::peer_msgs::send(app, tenant, from_node, &from, s, peer, remote).await;
@@ -1374,7 +1461,16 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     if !s.to.contains('@') {
         s.to = resolve_anywhere(app, tenant, &from, from_node, &s.to).await?;
     }
-    crate::authz::check_why(app, tenant, &from, "message", &s.to, s.justification.as_deref()).await?;
+    if let Err(e) = crate::authz::check_why(app, tenant, &from, "message", &s.to, s.justification.as_deref()).await {
+        // By sealed address, a session the policy denies looks like one that isn't there (see `resolve_for`).
+        if s.address.is_some() && e.code == fleetlayer_protocol::rpc::code::REFUSED {
+            let names = crate::authz::session_names(app, tenant, &s.to).await;
+            if !crate::authz::may_names(app, tenant, &from, "message", &names, false).await {
+                return Err(not_yours(&from, s.to.rsplit_once('@').map_or("", |(_, n)| n)));
+            }
+        }
+        return Err(e);
+    }
     // A node hosting an agent that talks to other fleets writes only to sessions an admin paired it with, and what it
     // writes is outside data: it may be passing on another fleet's words.
     let from_opened = crate::peer_msgs::contained_local(&app.db, tenant, &from, &s.to).await?;
@@ -1407,6 +1503,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         queue: s.queue,
         repeat_key: s.repeat_key,
         outside_token: None,
+        address: s.address,
     };
     deliver(app, tenant, &s.to, d).await
 }
@@ -1452,6 +1549,7 @@ pub async fn send_as_service(
         queue: false,
         repeat_key: None,
         outside_token: None,
+        address: None,
     };
     deliver(app, tenant, to, d).await
 }
@@ -1734,6 +1832,7 @@ pub async fn deliver_event_with(
             None => render_event(e, source, &token),
         },
         outside_token: Some(token.clone()),
+        address: None,
         outside_data: false,
         untrusted_sender: false,
         queue: line.is_some(),
@@ -1914,6 +2013,16 @@ mod tests {
                 }
                 if method == l::method::DELIVER {
                     return Ok(json!({"via": "harness_channel"}));
+                }
+                // A fake sealed address: the node's answer to a name it has, has twice, or doesn't have.
+                if method == l::method::RESOLVE {
+                    return match p["address"]["fake"].as_str() {
+                        Some("review") => Ok(json!({"sessionId": "s1"})),
+                        Some("twins") => Err(RpcError::refused(
+                            "that name is ambiguous on home: several sessions have it; send to a session ID instead",
+                        )),
+                        _ => Err(RpcError::no_such("no session by that name on home", vec![])),
+                    };
                 }
                 if method == l::method::TRANSCRIPT_SERVE && p["subagents"] == true {
                     use base64::Engine;
@@ -3878,6 +3987,103 @@ mod tests {
             n.served.lock().await.iter().filter(|p| p.get("deliveryId").is_some()).cloned().collect()
         }
 
+        /// A message by sealed address (sc-9581): the target node says which session it names, and from there it's a
+        /// message to that session's ID, its sender by session ID too; the target node's refusals reach the sender in
+        /// its words, and an offline node is refused as a delivery is.
+        #[tokio::test]
+        async fn a_sealed_address_is_resolved_by_its_node_and_routed_by_id() {
+            let (app, home) = fleet().await;
+            let policy = |extra: &str| format!("version: 2\ndefault: allow\nask: []\n{extra}");
+            crate::authz::store(&app.db, "default", &policy("untrusted: [\"planning@laptop\"]\n")).await.unwrap();
+            let live = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[live("p1", "planning")]).await.unwrap();
+            crate::db::replace_sessions(&app.db, "default", "home", &[live("s1", "review")]).await.unwrap();
+            let msg = |to: &str, name: &str| SendRequest {
+                to: to.into(),
+                delivery_id: format!("d-{name}"),
+                from: From {
+                    label: "planning (laptop)".into(),
+                    name: Some("planning".into()),
+                    session_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                text: "green".into(),
+                justification: None,
+                untrusted: false,
+                subkind: None,
+                queue: false,
+                repeat_key: None,
+                address: Some(json!({"fake": name})),
+            };
+            send(&app, "default", "laptop", msg("@home", "review")).await.unwrap();
+            let got = deliveries(&home).await;
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0]["name"], "s1", "delivered to the session the node named");
+            assert_eq!(got[0]["address"]["fake"], "review", "passed on for the node to check it against the message");
+            assert_eq!(got[0]["deliveryId"], "d-review");
+            assert_eq!(got[0]["from"]["sessionId"], "p1");
+            // The sender is decided by its tab, as rules are written: the policy's mark stays on.
+            assert_eq!(got[0]["from"]["label"], "planning (laptop) (reads untrusted input)");
+            assert_eq!(got[0]["untrustedSender"], true);
+            // The reply window and the audit log have both sides by session ID.
+            assert!(crate::acl::replying(&app.db, "default", "s1@home", "p1@laptop").await.unwrap());
+            let targets: Vec<String> = sqlx::query_scalar("SELECT target FROM audit_log WHERE verb = 'message'")
+                .fetch_all(&app.db)
+                .await
+                .unwrap();
+            assert!(!targets.is_empty() && targets.iter().all(|t| t == "s1@home"), "{targets:?}");
+            // The node's refusals, in its words, which name nothing.
+            let e = send(&app, "default", "laptop", msg("@home", "twins")).await.unwrap_err();
+            assert!(e.message.contains("that name is ambiguous on home"), "{}", e.message);
+            let e = send(&app, "default", "laptop", msg("@home", "nobody")).await.unwrap_err();
+            assert!(e.message.contains("no session by that name on home"), "{}", e.message);
+            // An offline node, and one that doesn't exist.
+            let e = send(&app, "default", "laptop", msg("@laptop", "review")).await.unwrap_err();
+            assert!(e.message.contains("node laptop is offline"), "{}", e.message);
+            let e = send(&app, "default", "laptop", msg("@nowhere", "review")).await.unwrap_err();
+            assert!(e.message.contains("no node named 'nowhere'"), "{}", e.message);
+            // A sender the policy lets message nothing on home learns nothing from home's answer, and is refused as
+            // before when the name is right.
+            crate::authz::store(
+                &app.db,
+                "default",
+                &policy("deny:\n  - { who: \"planning@laptop\", can: message, to: [\"*@home\"] }\n"),
+            )
+            .await
+            .unwrap();
+            for name in ["nobody", "twins", "review"] {
+                let e = send(&app, "default", "laptop", msg("@home", name)).await.unwrap_err();
+                assert_eq!(e.message, "planning@laptop may message no session by that name on home", "{name}");
+            }
+            // Denied only the one session: the same answer whether the name is that session's or no session's.
+            crate::db::replace_sessions(&app.db, "default", "home", &[live("s1", "review"), live("s2", "deploy")])
+                .await
+                .unwrap();
+            crate::authz::store(
+                &app.db,
+                "default",
+                &policy("deny:\n  - { who: \"planning@laptop\", can: message, to: [\"review@home\"] }\n"),
+            )
+            .await
+            .unwrap();
+            for name in ["nobody", "review"] {
+                let e = send(&app, "default", "laptop", msg("@home", name)).await.unwrap_err();
+                assert_eq!(e.message, "planning@laptop may message no session by that name on home", "{name}");
+            }
+            // A node that may write only to paired sessions is held to them before home is asked.
+            crate::authz::store(&app.db, "default", &policy("")).await.unwrap();
+            sqlx::query(
+                "INSERT INTO peer_opened (tenant, local, local_node, level, privileged, shared, created_by, created_at)
+                 VALUES ('default', 'planning@laptop', 'laptop', 'read', '', '', 'admin', 0)",
+            )
+            .execute(&app.db)
+            .await
+            .unwrap();
+            let e = send(&app, "default", "laptop", msg("@home", "review")).await.unwrap_err();
+            assert!(e.message.contains("none is on home"), "{}", e.message);
+            assert_eq!(deliveries(&home).await.len(), 1, "nothing else was delivered");
+        }
+
         #[tokio::test]
         async fn a_message_travels_in_parts_and_the_policy_marks_an_untrusted_sender() {
             let (app, home) = fleet().await;
@@ -3898,6 +4104,7 @@ mod tests {
                 subkind: None,
                 queue: false,
                 repeat_key: None,
+                address: None,
             };
             send(&app, "default", "laptop", msg("ci")).await.unwrap();
             send(&app, "default", "laptop", msg("inbox")).await.unwrap();
@@ -3941,6 +4148,7 @@ mod tests {
                 subkind: None,
                 queue: false,
                 repeat_key: None,
+                address: None,
             };
             send(&app, "default", "laptop", msg("ci")).await.unwrap();
             let got = deliveries(&home).await;

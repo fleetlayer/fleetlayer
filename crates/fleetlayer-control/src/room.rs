@@ -536,6 +536,7 @@ async fn tell_waiters(app: &App, tenant: &str, table: &[NodeRoom], now: i64) {
             queue: true,
             repeat_key: None,
             outside_token: None,
+            address: None,
         };
         if let Err(e) = crate::route::deliver(app, tenant, &format!("{tab}@{node}"), d).await {
             tracing::info!(%caller, "telling a session refused for room that there's room now: {}", e.message);

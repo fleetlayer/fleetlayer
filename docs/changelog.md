@@ -42,6 +42,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **[Sealed session names](envelopes.md#sealed-session-names)** (sc-9581, step 2). With `sealed_names: true` in
+  control.yaml, a message to a session on another node carries its name sealed to that node alone; the control plane
+  asks the target node which session it names (`link/resolve`) and routes, checks and logs the message by session
+  ID. Only addresses signed by the fleet's own nodes are resolved, and each is tied to its one message, so a plane
+  can't learn names by asking or reuse an address; refusals don't repeat the name, and a sender with restrictions on
+  that node can't tell a name denied to it from a missing one. A bare name no session on the sender's node has is
+  refused while names are sealed ("name its node too"), and so is a connected fleet's session. Off by default; once a
+  node has seen it on, it keeps sealing names.
 - **New Session offers what each machine has.** The Harness menu lists only the harnesses installed on the chosen
   machine (or named in its `node.yaml`), and the Model row is a menu of the harness's models (Claude Code's `opus`,
   `sonnet`, `haiku`, or a `models:` list you give a harness in `node.yaml`), with Other… to type one. A start can still

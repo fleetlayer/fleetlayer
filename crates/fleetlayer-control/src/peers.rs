@@ -1649,6 +1649,7 @@ pub(crate) mod tests {
             subkind: None,
             queue: false,
             repeat_key: None,
+            address: None,
         }
     }
 
