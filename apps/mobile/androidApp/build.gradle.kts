@@ -34,6 +34,10 @@ android {
                 providers.environmentVariable("SHOTS").orNull?.let {
                     test.systemProperty("roborazzi.test.record", "true")
                     test.environment("SHOTS", it)
+                    // The pictures aren't the task's outputs: never take it from the cache or call it up to date, or
+                    // no test runs and the folder stays empty.
+                    test.outputs.upToDateWhen { false }
+                    test.outputs.cacheIf { false }
                 }
             }
         }

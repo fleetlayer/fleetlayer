@@ -269,7 +269,14 @@ fun ValueRow(place: Place, title: String, value: String, mono: Boolean = false) 
 }
 
 /** How a field's keyboard is set up. */
-enum class FieldKind { TEXT, ADDRESS, SECRET }
+enum class FieldKind {
+    /** Names, filters and handles: typed as they are, with no autocorrect. */
+    TEXT,
+    ADDRESS,
+    SECRET,
+    /** Words to a session: the keyboard's suggestions, autocorrect and capitals, as in the message box. */
+    MESSAGE,
+}
 
 /** A row that's a text field, with grey words in it until something's typed. */
 @Composable
@@ -316,12 +323,12 @@ fun Field(
             singleLine = true,
             visualTransformation = if (kind == FieldKind.SECRET) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                autoCorrectEnabled = false,
+                capitalization = if (kind == FieldKind.MESSAGE) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+                autoCorrectEnabled = kind == FieldKind.MESSAGE,
                 keyboardType = when (kind) {
                     FieldKind.ADDRESS -> KeyboardType.Uri
                     FieldKind.SECRET -> KeyboardType.Password
-                    FieldKind.TEXT -> KeyboardType.Text
+                    FieldKind.TEXT, FieldKind.MESSAGE -> KeyboardType.Text
                 },
                 imeAction = if (done != null) ImeAction.Done else ImeAction.Default,
             ),

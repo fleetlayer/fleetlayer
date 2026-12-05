@@ -82,7 +82,7 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                     return@FormScroll
                 }
                 FormSection(gap = 16.dp) {
-                    row { place -> FieldRow(place, "Add a message", text, { text = it }) }
+                    row { place -> FieldRow(place, "Add a message", text, { text = it }, FieldKind.MESSAGE) }
                 }
                 if (share.fleets.size > 1) {
                     val shown = share.fleet
