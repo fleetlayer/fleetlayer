@@ -326,7 +326,7 @@ impl Local {
                                 let c = self.caller(s.caller.as_ref()).await.ok_or_else(|| {
                                     RpcError::refused("run this from a session, or say which one with --target")
                                 })?;
-                                format!("{}@{}", c.tab().unwrap_or(&c.session_id), node.name)
+                                format!("{}@{}", c.name(), node.name)
                             }
                         };
                         let m = if method == "node/subscribe" { l::method::SUBSCRIBE } else { l::method::UNSUBSCRIBE };
@@ -354,7 +354,7 @@ impl Local {
                 // As the calling session, or the node's shell when it isn't one.
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let caller = format!("{caller}@{}", node.name);
                 if method == "node/endpoints" {
                     return peer.request::<_, Value>(l::method::ENDPOINTS, &json!({"caller": caller})).await;
@@ -392,7 +392,7 @@ impl Local {
                     .await
                     .ok_or_else(|| RpcError::refused("run this from a session: a proposal is a session's"))?;
                 let r = l::InstructionsPropose {
-                    caller: c.tab().unwrap_or(&c.session_id).to_string(),
+                    caller: c.name().to_string(),
                     part: p["part"].as_str().unwrap_or("everyone").to_string(),
                     text: p["text"].as_str().ok_or_else(|| RpcError::invalid_params("text"))?.to_string(),
                     why: p["why"].as_str().unwrap_or("").to_string(),
@@ -415,7 +415,7 @@ impl Local {
                                 RpcError::refused("run this from a session: a watch tells the session that set it")
                             })?;
                         let mut w: l::WatchRequest = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
-                        w.target = format!("{}@{}", c.tab().unwrap_or(&c.session_id), node.name);
+                        w.target = format!("{}@{}", c.name(), node.name);
                         peer.request::<_, Value>(l::method::WATCH, &w).await
                     }
                     "node/unwatch" => peer.request::<_, Value>(l::method::UNWATCH, &json!({"id": p["id"]})).await,
@@ -436,7 +436,7 @@ impl Local {
                             .ok_or_else(|| {
                                 RpcError::refused("run this from a session, or say which one with --target")
                             })?;
-                        format!("{}@{}", c.tab().unwrap_or(&c.session_id), node.name)
+                        format!("{}@{}", c.name(), node.name)
                     }
                 };
                 let req = l::EventsRequest {
@@ -524,7 +524,7 @@ impl Local {
             "node/me" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let mut local = json!({"node": node.name, "caller": caller, "address": format!("{caller}@{}", node.name),
                     "harness": c.as_ref().and_then(|s| s.meta.harness.clone())});
                 match node.link.peer().await {
@@ -565,8 +565,7 @@ impl Local {
                 if let (Some(within), Some(id), Some(true)) =
                     (wait, started.session_id.as_deref(), started.prompt_delivered)
                 {
-                    let name =
-                        caller.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                    let name = caller.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                     let r = crate::start::await_reply(node, id, &started.node, within, name).await;
                     v["reply"] = r["reply"].clone();
                     v["replyStatus"] = r["replyStatus"].clone();
@@ -580,8 +579,7 @@ impl Local {
                 // says so.
                 let set_already = started.tier.is_some() || started.tier_error.is_some();
                 if let Some(tier) = o.tier.filter(|_| !set_already) {
-                    let name =
-                        caller.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                    let name = caller.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                     let to = format!(
                         "{}@{}",
                         v["sessionId"].as_str().or(v["tab"].as_str()).unwrap_or_default(),
@@ -622,7 +620,7 @@ impl Local {
             "node/transcript_search" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let query: l::TranscriptQuery = serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
                 if p["all"].as_bool() == Some(true) {
                     return answer(&crate::transcripts::search_all(node, query, caller).await?);
@@ -632,7 +630,7 @@ impl Local {
             "node/transcript_read" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("say which session"))?.to_string();
                 let why = p["why"].as_str().map(str::to_string);
                 let range: l::TranscriptRange = serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
@@ -645,7 +643,7 @@ impl Local {
             | "node/session_send_now" => {
                 let a: SessionAct = params(p)?;
                 let caller = self.caller(a.caller.as_ref()).await;
-                let name = caller.as_ref().and_then(|c| c.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+                let name = crate::sessions::Session::caller(caller.as_ref()).to_string();
                 let action = match method {
                     "node/session_close" => l::SessionAction::Close { discard_draft: a.discard_draft },
                     "node/session_interrupt" => l::SessionAction::Interrupt,
@@ -666,12 +664,12 @@ impl Local {
                 let caller: Option<Caller> = serde_json::from_value(p["caller"].clone()).ok();
                 let ask: crate::drain::Ask = params(p)?;
                 let caller = self.caller(caller.as_ref()).await;
-                let name = caller.as_ref().and_then(|c| c.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+                let name = crate::sessions::Session::caller(caller.as_ref()).to_string();
                 // Its messages come from the session that drains, or the shell, as any message from here would.
                 let from = match &caller {
                     Some(c) => From {
-                        label: format!("{} ({})", c.tab().unwrap_or(&c.session_id), node.name),
-                        name: c.tab().map(str::to_string),
+                        label: format!("{} ({})", c.name(), node.name),
+                        name: c.tab().map(|_| c.name().to_string()),
                         node: Some(node.name.clone()),
                         session_id: Some(c.session_id.clone()),
                     },
@@ -714,7 +712,7 @@ impl Local {
             "node/session_tier" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let peer = node.link.peer().await.ok_or_else(|| {
                     RpcError::not_here(format!("{} isn't linked to a control plane now, which keeps tiers", node.name))
                 })?;
@@ -730,7 +728,7 @@ impl Local {
             "node/role_activate" | "node/role_deactivate" | "node/role_list" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
+                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let peer = node.link.peer().await.ok_or_else(|| {
                     RpcError::not_here(format!(
                         "{} isn't linked to a control plane now, which holds role windows",
@@ -777,7 +775,7 @@ impl Local {
             "node/share" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().and_then(|s| s.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+                let caller = crate::sessions::Session::caller(c.as_ref()).to_string();
                 crate::pages::share(node, p, caller).await
             }
             // An interviewer's answer or note (sc-9183): only from a session this node runs, on an interviewer node,
@@ -809,7 +807,7 @@ impl Local {
             "node/pages_chat" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().and_then(|s| s.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+                let caller = crate::sessions::Session::caller(c.as_ref()).to_string();
                 let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
                 let text = p["text"].as_str().map(str::to_string);
                 let why = p["why"].as_str().map(str::to_string);
@@ -821,8 +819,8 @@ impl Local {
                 let caller = self.caller(s.caller.as_ref()).await;
                 let from = match &caller {
                     Some(c) => From {
-                        label: format!("{} ({})", c.tab().unwrap_or(&c.session_id), node.name),
-                        name: c.tab().map(str::to_string),
+                        label: format!("{} ({})", c.name(), node.name),
+                        name: c.tab().map(|_| c.name().to_string()),
                         node: Some(node.name.clone()),
                         session_id: Some(c.session_id.clone()),
                     },

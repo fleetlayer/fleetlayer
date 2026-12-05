@@ -44,6 +44,13 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
   policy trusts more than the agents beside it (a runner of approved actions, a service with wider grants) runs under a
   different Unix user, with its own node, whose token and key the agents can't read. Never give a plugin on an
   untrusted agent's node rights its agent mustn't have.
+- **Who's calling comes from the connection, never from what the caller sends.** A node is its link's token, a person
+  a device or a signed-in cookie checked on the server, a session what its own node vouches for. A name the caller
+  chooses (a header, a `from` field, a terminal tab's label) never becomes a person, a team, a role or a plugin:
+  `ext::reserved_name` and `ext::reserved_tab` guard every place a tab turns into `<name>@<node>`, and a proxy's
+  forwarded address (X-Forwarded-For) only ever sets rate limits and what's shown, never access.
+- **A secret Fleetlayer creates is shown once.** Tokens (API, node, join), login links and keys go back in the
+  answer that made them and are kept only as hashes, so nothing can show one again; a lost one is replaced.
 - **Everything in the background is monitored.** Every daemon, sync or scheduled job gets a health check or heartbeat
   that catches real failure (it stopped doing its job, not only that it stopped running), in the same change.
 

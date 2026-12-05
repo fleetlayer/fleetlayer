@@ -2762,7 +2762,7 @@ async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>
         (None, Some(a)) => node.registry.by_address(a).await,
         (None, None) => None,
     };
-    caller.as_ref().and_then(|c| c.tab().map(str::to_string))
+    caller.as_ref().and_then(|c| c.tab().map(|_| c.name().to_string()))
 }
 
 pub(crate) async fn open(

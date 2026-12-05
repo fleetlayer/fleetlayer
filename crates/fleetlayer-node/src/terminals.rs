@@ -248,7 +248,7 @@ async fn open_remote(
         (None, Some(a)) => node.registry.by_address(a).await,
         (None, None) => None,
     };
-    let caller = caller.as_ref().and_then(|c| c.tab().map(str::to_string)).unwrap_or_else(|| "-".into());
+    let caller = crate::sessions::Session::caller(caller.as_ref()).to_string();
     let opened: ToolOpened = node
         .link
         .ask_through_restart(

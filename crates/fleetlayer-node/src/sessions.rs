@@ -62,6 +62,20 @@ impl Session {
     pub fn tab(&self) -> Option<&str> {
         self.meta.tab.as_deref()
     }
+    /// The name it acts under (`<name>@<node>`): its tab, or its session ID when it has none or the tab reads like
+    /// something else the access policy knows (`person:…`, `plugin:…`: `ext::reserved_tab`), since whoever can rename
+    /// a terminal tab chooses that name.
+    pub fn name(&self) -> &str {
+        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_tab(t)).unwrap_or(&self.session_id)
+    }
+    /// The caller to send the control plane when it acts: its name, or `-` when it has no tab or nothing it could
+    /// safely act under (an ID that itself reads like a reserved name; the control plane leaves such a session out).
+    pub fn caller(session: Option<&Session>) -> &str {
+        match session {
+            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_tab(s.name()) => s.name(),
+            _ => "-",
+        }
+    }
     /// What the node can do with it now, as the registry worked it out (nothing for a session that didn't come from
     /// the registry).
     pub fn capabilities(&self) -> ext::SessionCapabilities {
@@ -1364,6 +1378,43 @@ mod tests {
         let want = [("amp", true), ("claude", false), ("codex", true), ("gemini", false)];
         assert_eq!(list, want.map(|(n, m)| (n.to_string(), m)));
         assert_eq!(super::program("cursor"), "cursor-agent");
+    }
+
+    /// A session acts under its tab, unless whoever renamed the terminal tab made it read like a person, a team, a
+    /// role or a plugin: then under its session ID (sc-9592).
+    #[tokio::test]
+    async fn a_session_whose_tab_reads_like_a_person_or_a_plugin_acts_under_its_id() {
+        crate::test_watchdog::watch();
+        let r = Registry::default();
+        let tabs = [
+            ("s1", "review"),
+            ("s2", "plugin:runner"),
+            ("s3", "Person:nathan"),
+            ("s4", " team:ops"),
+            ("plugin:x", "plugin:y"),
+        ];
+        r.replace("herdr", Role::Manager, tabs.iter().map(|(id, t)| info(id, t, json!({}))).collect()).await;
+        let name = |id: &'static str| {
+            let r = &r;
+            async move { r.get(id).await.unwrap().name().to_string() }
+        };
+        assert_eq!(name("s1").await, "review");
+        assert_eq!(name("s2").await, "s2");
+        assert_eq!(name("s3").await, "s3");
+        assert_eq!(name("s4").await, "s4");
+        // Its tab is still its tab, for showing and for finding it.
+        assert_eq!(r.get("s2").await.unwrap().tab(), Some("plugin:runner"));
+        // What the node sends the control plane as the caller when it acts (starts, handoffs, closes, shares):
+        // never the reserved tab, and `-` when even its ID reads like a reserved name.
+        let caller = |id: &'static str| {
+            let r = &r;
+            async move { Session::caller(r.get(id).await.as_ref()).to_string() }
+        };
+        assert_eq!(caller("s1").await, "review");
+        assert_eq!(caller("s2").await, "s2");
+        assert_eq!(caller("s3").await, "s3");
+        assert_eq!(caller("plugin:x").await, "-");
+        assert_eq!(Session::caller(None), "-");
     }
 
     #[tokio::test]

@@ -63,7 +63,7 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
     })?;
     let cwd =
         old.cwd.clone().ok_or_else(|| RpcError::invalid_params("its folder isn't known, so it can't be switched"))?;
-    let caller_name = caller.and_then(Session::tab).unwrap_or("-").to_string();
+    let caller_name = Session::caller(caller).to_string();
     let answer = json!({"switching": format!("{tab}@{}", node.name), "to": ask.harness,
         "when": "once it's idle: if it's you, end your turn now"});
     tokio::spawn(run(node.clone(), old, tab, cwd, from_harness, ask, caller_name));

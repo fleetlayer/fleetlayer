@@ -105,7 +105,7 @@ pub async fn send(
         start: SessionStart {
             node: ask.to,
             spec,
-            caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
+            caller: Session::caller(caller).to_string(),
             justification: ask.why,
             tier: None,
         },
@@ -139,16 +139,12 @@ pub async fn get(node: &Node, id: &str, caller: Option<&Session>, why: Option<St
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    let req = l::HandoffGet {
-        id: id.to_string(),
-        caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
-        justification: why,
-    };
+    let req = l::HandoffGet { id: id.to_string(), caller: Session::caller(caller).to_string(), justification: why };
     peer.request(l::method::HANDOFF_GET, &req).await
 }
 
 fn address(node: &Node, s: &Session) -> String {
-    format!("{}@{}", s.tab().unwrap_or(&s.session_id), node.name)
+    format!("{}@{}", s.name(), node.name)
 }
 
 /// `h` and 16 hex digits, from the process's random hasher seed and the time.

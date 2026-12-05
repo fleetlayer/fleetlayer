@@ -1447,6 +1447,16 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     check_name("the sender's label", &s.from.label).map_err(RpcError::invalid_params)?;
     if let Some(n) = &s.from.name {
         check_name("the sender's name", n).map_err(RpcError::invalid_params)?;
+        // The link refuses such a `caller`, but a message names its sender here: never a person, a team or a role,
+        // and a session's never a plugin (an older node names a session by a tab anyone could rename).
+        let posing = crate::authz::reserved_caller(n)
+            || (s.from.session_id.is_some() && fleetlayer_protocol::ext::reserved_tab(n));
+        if posing {
+            return Err(RpcError::refused(format!(
+                "a session named {n:?} can't send through the control plane: rename its tab (names starting person:, \
+                 team:, role:, group:, service:, owned-by: or plugin: aren't a session's)"
+            )));
+        }
     }
     let from = format!("{}@{from_node}", s.from.name.as_deref().unwrap_or("-"));
     // A sealed address (sc-9581): the target node says which of its sessions it names, and from here on it's a
@@ -3785,6 +3795,20 @@ mod tests {
             let mut bad = json!({"sessionId": "person:nathan", "meta": {"tab": "x"}});
             assert!(!crate::link::unreserve(&app, "default", "laptop", &mut bad));
             assert!(crate::authz::reserved_caller("person:nathan"), "and the link refuses it as a caller");
+            // A tab named like a plugin is renamed too: `plugin:<name>@<node>` is how a node's plugins act.
+            let mut plugin = json!({"sessionId": "s10", "meta": {"tab": "plugin:runner"}});
+            assert!(crate::link::unreserve(&app, "default", "laptop", &mut plugin));
+            assert_eq!(plugin["meta"]["tab"].as_str(), Some("tab-plugin:runner"));
+            // While it's listed, an older node sending that tab as its caller doesn't act as the plugin (sc-9592).
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[plugin]).await.unwrap();
+            assert!(crate::link::posing_as_plugin(&app.db, "default", "laptop", "plugin:runner").await);
+            assert!(crate::link::posing_as_plugin(&app.db, "default", "laptop", " Plugin:Runner").await);
+            assert!(!crate::link::posing_as_plugin(&app.db, "default", "laptop", "plugin:other").await);
+            assert!(!crate::link::posing_as_plugin(&app.db, "default", "home", "plugin:runner").await);
+            assert!(!crate::link::posing_as_plugin(&app.db, "default", "laptop", "review").await);
+            // A session whose ID is named like a plugin is left out, as one named like a person.
+            let mut id = json!({"sessionId": "plugin:runner", "meta": {"tab": "x"}});
+            assert!(!crate::link::unreserve(&app, "default", "laptop", &mut id));
         }
 
         #[test]
@@ -3985,6 +4009,39 @@ mod tests {
         /// The requests a fake node got that delivered something to a session.
         async fn deliveries(n: &FakeNode) -> Vec<Value> {
             n.served.lock().await.iter().filter(|p| p.get("deliveryId").is_some()).cloned().collect()
+        }
+
+        /// A sender named like a person, team or role is refused, and a session named like a plugin too: a tab is
+        /// whatever its terminal was renamed to, and `person:nathan@laptop` or `plugin:runner@laptop` would be read
+        /// as that person or that plugin (sc-9592). A plugin's own `plugin:` name still sends.
+        #[tokio::test]
+        async fn a_sender_named_like_a_person_or_a_sessions_tab_named_like_a_plugin_is_refused() {
+            let (app, home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let msg = |name: &str, session: Option<&str>| SendRequest {
+                to: "review@home".into(),
+                delivery_id: format!("d-{name}-{session:?}"),
+                from: From {
+                    label: format!("{name} (laptop)"),
+                    name: Some(name.into()),
+                    session_id: session.map(str::to_string),
+                    ..Default::default()
+                },
+                text: "hi".into(),
+                justification: None,
+                untrusted: false,
+                subkind: None,
+                queue: false,
+                repeat_key: None,
+                address: None,
+            };
+            for (name, session) in [("person:nathan", Some("s1")), ("Team:ops", None), ("plugin:runner", Some("s2"))] {
+                let e = send(&app, "default", "laptop", msg(name, session)).await.unwrap_err();
+                assert!(e.message.contains("can't send through the control plane"), "{name}: {}", e.message);
+            }
+            send(&app, "default", "laptop", msg("plugin:runner", None)).await.unwrap();
+            send(&app, "default", "laptop", msg("review-bot", Some("s3"))).await.unwrap();
+            assert_eq!(deliveries(&home).await.len(), 2, "only the plugin's and the ordinary session's arrive");
         }
 
         /// A message by sealed address (sc-9581): the target node says which session it names, and from there it's a

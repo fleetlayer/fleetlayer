@@ -399,7 +399,7 @@ async fn through_harness(
         _ => return Ok(None),
     };
     let Some((peer, _)) = harness_of(node, session).await.filter(|(_, r)| wants(r)) else { return Ok(None) };
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let harness = session.meta.harness.as_deref().unwrap_or("unknown");
     let address = session.meta.address.clone();
     match action {
@@ -731,7 +731,7 @@ async fn say_into(
     deadline: std::time::Instant,
     paths: &[std::path::PathBuf],
 ) -> Result<(), RpcError> {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let sid = &session.session_id;
     let n = paths.len();
     let typed = |word: &str, mut e: RpcError| {
@@ -862,7 +862,7 @@ async fn withdraw(
     session: &Session,
     id: &str,
 ) -> Result<(&'static str, Vec<String>), RpcError> {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let sid = &session.session_id;
     let Some(l) = node.says.left(sid).filter(|l| l.names(id)) else {
         return Ok((if node.says.is_gone(id) { "gone" } else { "nothing" }, vec![]));
@@ -959,7 +959,7 @@ async fn unqueue(
     caller: &str,
     deadline: std::time::Instant,
 ) -> Result<Option<Unqueued>, RpcError> {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let sid = &session.session_id;
     let refuse = |reason: &str, message: String| Err(why(reason, busy(message)));
     if !node.registry.has_said(sid, id) {
@@ -1280,7 +1280,7 @@ async fn type_in(
 ) -> Result<(), RpcError> {
     let n = paths.len();
     let adopting = adopt.is_some();
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let working = session.meta.status == Some(ext::Status::Working);
     let harness = session.meta.harness.as_deref().unwrap_or("claude");
     // Busy, not refused: it goes once the session is idle (a page's chat and the phone try again then).
@@ -1585,7 +1585,7 @@ async fn take_back(
     pill_ok: bool,
     pills: &[u32],
 ) -> bool {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let Ok(shown) = screen(peer, session.manager_session_id(), true).await else { return false };
     let Some(line) = input_line(&shown) else { return false };
     if menu_showing(&shown) || no_prompt_now(node, &session.session_id, name).await.is_err() {
@@ -1685,7 +1685,7 @@ async fn interrupt(
     roles: &ext::SessionManagerRole,
     session: &Session,
 ) -> Result<bool, RpcError> {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let at_prompt = || busy(format!("{name} is waiting on a prompt: Esc would answer it, so nothing was pressed"));
     if !session.capabilities().interrupt {
         return Err(RpcError::refused(format!("{name}'s session manager can't interrupt its sessions")));
@@ -1784,7 +1784,7 @@ async fn clear_input(
     roles: &ext::SessionManagerRole,
     session: &Session,
 ) -> Result<bool, RpcError> {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let harness = session.meta.harness.as_deref().unwrap_or("unknown");
     if !roles.keys {
         return Err(RpcError::refused(format!("{name}'s session manager can't type into its sessions")));
@@ -1836,7 +1836,7 @@ async fn send_now(
     roles: &ext::SessionManagerRole,
     session: &Session,
 ) -> Result<bool, RpcError> {
-    let name = session.tab().unwrap_or(&session.session_id);
+    let name = session.name();
     let harness = session.meta.harness.as_deref().unwrap_or("claude");
     if !session.capabilities().queue.is_some_and(|q| q.send_now) {
         return Err(RpcError::refused(format!(

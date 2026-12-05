@@ -22,9 +22,7 @@ use crate::policy::{Compiled, Scope};
 /// something else: a person, a team, a role, a group, a service or an owner. `<caller>@<node>` must never pass as
 /// one of those.
 pub fn reserved_caller(caller: &str) -> bool {
-    const RESERVED: [&str; 6] = ["person:", "team:", "role:", "group:", "service:", "owned-by:"];
-    let c = caller.trim().to_ascii_lowercase();
-    RESERVED.iter().any(|r| c.starts_with(r))
+    fleetlayer_protocol::ext::reserved_name(caller)
 }
 
 /// Every link method a node can call, and the verb it needs (None: needs none, it only concerns the node itself).

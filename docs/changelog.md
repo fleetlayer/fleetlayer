@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A session's tab never makes it a person, a team, a role or a plugin.** Whoever can rename a terminal tab chooses
+  its label, and a session acted as `<tab>@<node>`, so a tab renamed `person:…` or `plugin:…` could send, start,
+  hand off or close sessions under that name. A session whose tab starts with a name the access policy reserves
+  (`person:`, `team:`, `role:`, `group:`, `service:`, `owned-by:`) or with `plugin:` now acts under its session ID.
+  The control plane lists such a tab as `tab-<name>`, refuses a message sent under it, and, for nodes not yet
+  updated, refuses anything done as `plugin:<name>` while a session on that node has a tab of that name.
 - **[Sealed session names](envelopes.md#sealed-session-names)** (sc-9581, step 2). With `sealed_names: true` in
   control.yaml, a message to a session on another node carries its name sealed to that node alone; the control plane
   asks the target node which session it names (`link/resolve`) and routes, checks and logs the message by session

@@ -227,14 +227,14 @@ async fn close_sessions(node: &Node) -> Vec<String> {
     for s in node.registry.all().await {
         if s.manager.is_none() {
             // Nothing can close it from here (a session no session manager reports).
-            problems.push(format!("session {} has no session manager to close it", s.tab().unwrap_or(&s.session_id)));
+            problems.push(format!("session {} has no session manager to close it", s.name()));
             continue;
         }
         if let Err(e) =
             crate::act::here(node, &s.session_id, SessionAction::Close { discard_draft: true }, "the window's end")
                 .await
         {
-            problems.push(format!("closing session {}: {}", s.tab().unwrap_or(&s.session_id), e.message));
+            problems.push(format!("closing session {}: {}", s.name(), e.message));
         }
     }
     problems

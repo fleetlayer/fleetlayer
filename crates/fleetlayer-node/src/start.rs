@@ -59,15 +59,15 @@ pub async fn open(
     let Some(target) = target else {
         let (notify, prompted, via) =
             (spec.notify, spec.prompt.is_some(), if spec.resume.is_some() { "resume" } else { "start" });
-        let from = caller.map(|c| format!("{}@{}", c.tab().unwrap_or(&c.session_id), node.name));
-        room_here(node, caller.and_then(Session::tab).unwrap_or("-")).await?;
+        let from = caller.map(|c| format!("{}@{}", c.name(), node.name));
+        room_here(node, Session::caller(caller)).await?;
         let started = here(node, spec, from.as_deref()).await?;
         // Who started it, for the control plane to record (starts through it are recorded there).
         if let Some(peer) = node.link.peer().await {
             let p = l::SessionParent {
                 tab: started.tab.clone(),
                 session_id: started.session_id.clone(),
-                caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
+                caller: Session::caller(caller).to_string(),
                 via: via.into(),
                 notify,
                 prompted,
@@ -82,7 +82,7 @@ pub async fn open(
     let req = SessionStart {
         node: target.clone(),
         spec,
-        caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
+        caller: Session::caller(caller).to_string(),
         justification: why,
         // Bound to the start's approval and set by the control plane (sc-9655).
         tier,
@@ -137,10 +137,10 @@ pub fn start_turn(from: Option<&str>, at: jiff::Timestamp) -> ext::Turn {
 pub fn sender(node: &Node, caller: Option<&Session>) -> From {
     match caller {
         Some(c) => {
-            let name = c.tab().unwrap_or(&c.session_id);
+            let name = c.name();
             From {
                 label: format!("{name} ({})", node.name),
-                name: c.tab().map(str::to_string),
+                name: c.tab().map(|_| c.name().to_string()),
                 node: Some(node.name.clone()),
                 session_id: Some(c.session_id.clone()),
             }

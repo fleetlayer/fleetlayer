@@ -1364,6 +1364,21 @@ pub fn std_token() -> String {
 /// The longest name shown or accepted for a sender, a node, a channel or a source.
 pub const MAX_NAME: usize = 128;
 
+/// Whether a name starts like a subject the access policy reads as something other than an agent: a person, a team,
+/// a role, a group, a service or an owner. `<name>@<node>` must never pass as one of those.
+pub fn reserved_name(name: &str) -> bool {
+    const RESERVED: [&str; 6] = ["person:", "team:", "role:", "group:", "service:", "owned-by:"];
+    let n = name.trim().to_ascii_lowercase();
+    RESERVED.iter().any(|r| n.starts_with(r))
+}
+
+/// Whether a session's tab mustn't name it as a caller: [`reserved_name`], or `plugin:`, which is how a node's
+/// plugins call (`plugin:<name>@<node>`). Anyone who can rename a terminal tab picks its name, so a session whose tab
+/// reads like that is named by its session ID instead.
+pub fn reserved_tab(tab: &str) -> bool {
+    reserved_name(tab) || tab.trim().to_ascii_lowercase().starts_with("plugin:")
+}
+
 /// A name that's shown to agents as Fleetlayer's own words (a sender, a node, a channel): no control characters or
 /// line breaks, and at most [`MAX_NAME`] characters (sc-9161).
 pub fn check_name(what: &str, s: &str) -> Result<(), String> {

@@ -648,11 +648,12 @@ fn approved_sync<'a>(subject: &'a str, target: &'a str) -> Option<(&'a str, &'a 
 /// kept in `meta.tabReserved`), and an `access.reserved_name` event names it once; a session whose ID is named so is
 /// left out. False: leave it out.
 pub(crate) fn unreserve(app: &std::sync::Arc<App>, tenant: &str, node: &str, s: &mut Value) -> bool {
-    if s["sessionId"].as_str().is_some_and(crate::authz::reserved_caller) {
-        tracing::warn!(node, "left out a session whose ID is named like a person, team or role");
+    if s["sessionId"].as_str().is_some_and(fleetlayer_protocol::ext::reserved_tab) {
+        tracing::warn!(node, "left out a session whose ID is named like a person, team, role or plugin");
         return false;
     }
-    let Some(tab) = s["meta"]["tab"].as_str().filter(|t| crate::authz::reserved_caller(t)).map(str::to_string) else {
+    let Some(tab) = s["meta"]["tab"].as_str().filter(|t| fleetlayer_protocol::ext::reserved_tab(t)).map(str::to_string)
+    else {
         return true;
     };
     let renamed = format!("tab-{tab}");
@@ -678,6 +679,20 @@ pub(crate) fn unreserve(app: &std::sync::Arc<App>, tenant: &str, node: &str, s: 
     true
 }
 
+/// Whether `caller` (`plugin:<name>`) is the name of a session `node` lists, its tab renamed by `unreserve`: a node
+/// from before sc-9592 sends a session's tab as its caller, and a tab renamed `plugin:runner` would act as that
+/// plugin. Such a caller is refused while the session is listed (the plugin itself too, until the tab is renamed).
+pub(crate) async fn posing_as_plugin(db: &crate::db::Db, tenant: &str, node: &str, caller: &str) -> bool {
+    let norm = |n: &str| n.trim().to_ascii_lowercase();
+    let c = norm(caller);
+    if !c.starts_with("plugin:") {
+        return false;
+    }
+    // Fail closed: sessions that can't be read count as posing.
+    let Ok(sessions) = crate::db::node_sessions(db, tenant, node).await else { return true };
+    sessions.iter().any(|s| s["meta"]["tabReserved"].as_str().is_some_and(|t| norm(t) == c))
+}
+
 #[async_trait]
 impl Handler for FromNode {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
@@ -696,6 +711,15 @@ impl Handler for FromNode {
             return Err(RpcError::refused(format!(
                 "a session named {c:?} can't act through the control plane: rename its tab (names starting person:, \
                  team:, role:, group:, service: or owned-by: are the access policy's)"
+            )));
+        }
+        if let Some(c) = p.get("caller").and_then(Value::as_str)
+            && posing_as_plugin(&app.db, tenant, &self.node, c).await
+        {
+            tracing::warn!(node = %self.node, method, "refused a plugin caller that a session's tab is named as");
+            return Err(RpcError::refused(format!(
+                "{c:?} is also the tab of a session on this node, so nothing acts as {c:?} until that tab is renamed \
+                 (and the node updated): names starting plugin: are its plugins'"
             )));
         }
         // A node hosting an agent that talks to other fleets is served only messages and its own events (sc-8088).
