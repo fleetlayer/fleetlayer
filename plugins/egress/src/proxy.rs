@@ -10,12 +10,13 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::audit::Line;
@@ -300,22 +301,47 @@ impl Server {
         if !first.is_empty() {
             upstream.write_all(first).await?;
         }
-        let (up, down) = match client_limit {
-            None => tokio::io::copy_bidirectional(&mut client, &mut upstream).await.unwrap_or((0, 0)),
-            // Plain HTTP: the rest of this one request's body goes up, and nothing after it; the answer comes back
-            // until the server closes (it was asked to, with `Connection: close`).
-            Some(n) => {
-                let (mut cr, mut cw) = client.split();
-                let (mut ur, mut uw) = upstream.split();
-                let upward = async { tokio::io::copy(&mut (&mut cr).take(n), &mut uw).await.unwrap_or(0) };
-                let downward = async {
-                    let got = tokio::io::copy(&mut ur, &mut cw).await.unwrap_or(0);
-                    let _ = cw.shutdown().await;
-                    got
-                };
-                tokio::join!(upward, downward)
+        // Both ways at once, counted as it goes, so a tunnel closed early still logs its bytes. Plain HTTP
+        // (`client_limit`): the rest of this one request's body goes up, and nothing after it; the answer comes back
+        // until the server closes (it was asked to, with `Connection: close`).
+        let (up_n, down_n) = (AtomicU64::new(0), AtomicU64::new(0));
+        {
+            let (mut cr, mut cw) = client.split();
+            let (mut ur, mut uw) = upstream.split();
+            let copy = async {
+                tokio::join!(
+                    pump(&mut cr, &mut uw, client_limit, &up_n, client_limit.is_none()),
+                    pump(&mut ur, &mut cw, None, &down_n, true)
+                )
+            };
+            tokio::pin!(copy);
+            // Decided again when what's allowed narrows, and every minute: a host no longer allowed closes the
+            // tunnel (sc-9907). Deciding again also marks an approved host in use, so its approval is checked.
+            let mut every = tokio::time::interval(Duration::from_secs(60));
+            every.tick().await;
+            let mut warned = false;
+            loop {
+                tokio::select! {
+                    _ = &mut copy => break,
+                    _ = self.engine.narrowed.notified() => {}
+                    _ = every.tick() => {}
+                }
+                let now = self.engine.decide(user.as_deref(), &t).await;
+                if !now.go {
+                    d.word = now.word;
+                    d.reason = format!("closed while open: {}", now.reason);
+                    tracing::info!(host = %t, reason = %now.reason, "closing a tunnel to a host that's no longer allowed");
+                    break;
+                }
+                // Log mode lets it run, and says once that enforcing would have closed it.
+                if now.word == "would_deny" && !warned {
+                    warned = true;
+                    let w = Decision { reason: format!("would close while open: {}", now.reason), ..now };
+                    self.log(&user, &w, via, &t, 0, 0, started.elapsed().as_millis() as u64).await;
+                }
             }
-        };
+        }
+        let (up, down) = (up_n.load(Ordering::Relaxed), down_n.load(Ordering::Relaxed));
         let ms = started.elapsed().as_millis() as u64;
         self.log(&user, &d, via, &t, up + first.len() as u64, down, ms).await;
         Ok(())
@@ -465,6 +491,38 @@ async fn read_head(s: &mut TcpStream) -> anyhow::Result<(Vec<u8>, usize)> {
         let n = tokio::time::timeout(READ_TIMEOUT, s.read(&mut chunk)).await??;
         anyhow::ensure!(n > 0, "closed mid-request");
         buf.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Copy `r` to `w` until `r` ends (or `limit` bytes), counting into `n`; then shut `w` down when `shutdown`.
+async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    r: &mut R,
+    w: &mut W,
+    limit: Option<u64>,
+    n: &AtomicU64,
+    shutdown: bool,
+) {
+    let mut buf = vec![0u8; 16 * 1024];
+    let mut left = limit;
+    loop {
+        let max = left.map_or(buf.len(), |l| usize::try_from(l).unwrap_or(usize::MAX).min(buf.len()));
+        if max == 0 {
+            break;
+        }
+        let k = match r.read(&mut buf[..max]).await {
+            Ok(0) | Err(_) => break,
+            Ok(k) => k,
+        };
+        if w.write_all(&buf[..k]).await.is_err() {
+            break;
+        }
+        n.fetch_add(k as u64, Ordering::Relaxed);
+        if let Some(l) = left.as_mut() {
+            *l -= k as u64;
+        }
+    }
+    if shutdown {
+        let _ = w.shutdown().await;
     }
 }
 

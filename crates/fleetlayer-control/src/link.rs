@@ -1097,6 +1097,7 @@ impl Handler for FromNode {
                     .create(&app.db, tenant, &t.tool, &self.node, &t.node, &caller)
                     .await
                     .map_err(RpcError::internal)?;
+                app.streams.granted(&id, &caller, "use_tool", &target).await;
                 if let Some(at) = until {
                     app.streams.end_at(&id, at).await;
                 }
@@ -1158,6 +1159,7 @@ impl Handler for FromNode {
                     .create(&app.db, tenant, &format!("command:{}", c.command), &self.node, &c.node, &caller)
                     .await
                     .map_err(RpcError::internal)?;
+                app.streams.granted(&id, &caller, "run", &target).await;
                 let (app2, id2) = (app.clone(), id.clone());
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(60)).await;
@@ -1237,6 +1239,7 @@ impl Handler for FromNode {
                     .create(&app.db, tenant, &format!("terminal:{}", t.session), &self.node, &t.node, &caller)
                     .await
                     .map_err(RpcError::internal)?;
+                app.streams.granted(&id, &caller, verb, &target).await;
                 let (app2, id2) = (app.clone(), id.clone());
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(60)).await;

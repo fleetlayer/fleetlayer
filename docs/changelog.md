@@ -42,6 +42,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An open stream or tunnel closes when the policy stops allowing it.** A tool, command, terminal or pages stream ran
+  until it closed or went quiet, whatever `acl apply` changed since it opened; now what opened it is decided again every
+  30 seconds, quietly, and a stream it no longer allows closes with code 4003 and the reason. The egress plugin checks an
+  approved host in use every minute instead of once a day, and closes tunnels open to a host whose approval was
+  withdrawn or that left its role's list.
 - **A subscription stops when the grant it was made under goes.** A session's subscription was checked against its
   `subscribe` grant only when it was made, so revoking the grant left it delivering until someone unsubscribed. The
   grant is now decided again, quietly, before each event (no approval asked or audit entry per event), and `acl apply`

@@ -1130,6 +1130,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(windows::run(app.clone()));
             tokio::spawn(instructions::run(app.clone()));
             tokio::spawn(node_tokens::run(app.clone()));
+            tokio::spawn(streams::run_recheck(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             push::start(app.clone());

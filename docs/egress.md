@@ -129,7 +129,9 @@ A role whose only job is keeping the lists (an "allowlist keeper") subscribes to
 refuses requests with an admin token (`POST /v1/approvals/<id>`). Give it nothing else.
 
 The proxy checks a waiting request every minute for the first hour, then every ten minutes for a day. An approved host
-in use is checked again once a day, which renews its approval and drops it if a person revoked it.
+in use is checked again every minute, which renews its approval and drops it if a person revoked it. A tunnel open
+to a host that stops being allowed (its approval withdrawn, or the host taken off its role's list) is closed within about
+two minutes, however busy it is.
 
 ## Commands
 

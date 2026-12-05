@@ -296,6 +296,8 @@ pub async fn start(engine: Arc<Engine>, settings_path: PathBuf, peer: Option<Pee
                             || s.ports.dns != ports.dns;
                         e.log.lock().await.set_keep_days(s.keep_days);
                         *e.settings.write().await = Arc::new(s);
+                        // A host taken off a list closes the tunnels to it.
+                        e.narrowed.notify_waiters();
                         *e.settings_problem.lock().await = ports_changed
                             .then(|| "the ports changed: restart the egress plugin to listen on them".to_string());
                         tracing::info!("read {} again", settings_path.display());

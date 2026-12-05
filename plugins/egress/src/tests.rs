@@ -350,6 +350,64 @@ async fn the_proxy_tunnels_allowed_hosts_and_explains_refusals() {
     assert!(lines.iter().any(|l| l.decision == "denied" && l.host == "pastebin.com"));
 }
 
+/// An open tunnel to an approved host closes once the approval is withdrawn, found by the minute's recheck of hosts in
+/// use, and one to a host taken off the list closes when the settings are read again (sc-9907).
+#[tokio::test]
+async fn an_open_tunnel_closes_when_its_host_stops_being_allowed() {
+    let up = echo().await;
+    let text = |listed: bool| {
+        let hosts = if listed { format!("    hosts: [\"127.0.0.1:{}\"]\n", up.port()) } else { String::new() };
+        format!(
+            "mode: enforce\nroles:\n  triage:\n    users: [triage]\n    node: agents-triage\n    networks: [127.0.0.0/8]\n{hosts}"
+        )
+    };
+    let open = |proxy: SocketAddr| async move {
+        let mut s = TcpStream::connect(proxy).await.unwrap();
+        s.write_all(format!("CONNECT 127.0.0.1:{} HTTP/1.1\r\n\r\nhello", up.port()).as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 64];
+        let mut got = String::new();
+        while !got.ends_with("hello") {
+            let n = s.read(&mut buf).await.unwrap();
+            assert!(n > 0, "{got}");
+            got.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+        s
+    };
+    let closed = |mut s: TcpStream| async move {
+        let mut buf = [0u8; 16];
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), s.read(&mut buf)).await;
+        matches!(r, Ok(Ok(0)) | Ok(Err(_)))
+    };
+
+    // Approved, then withdrawn.
+    let (e, _dir) = engine(&text(false));
+    *e.asker.write().await = Arc::new(FakeAsker {
+        answers: StdMutex::new(vec![Answer::Allowed, Answer::Refused("deny[0]".into())]),
+        asked: StdMutex::default(),
+    });
+    let why = "the vendor's API for the invoice import";
+    assert_eq!(e.ask("triage", &t("127.0.0.1", up.port()), why).await.status, "allowed");
+    let proxy = serve(e.clone(), crate::proxy::Kind::Proxy, "triage", up).await;
+    let s = open(proxy).await;
+    {
+        let mut state = e.state.lock().await;
+        let a = state.roles.get_mut("triage").unwrap().approved.values_mut().next().unwrap();
+        a.checked_at -= jiff::SignedDuration::from_secs(120);
+        a.used_at = Some(jiff::Timestamp::now());
+    }
+    e.recheck().await;
+    assert!(closed(s).await, "the tunnel closed when its approval was withdrawn");
+
+    // Listed, then taken off the list.
+    let (e, _dir) = engine(&text(true));
+    let proxy = serve(e.clone(), crate::proxy::Kind::Proxy, "triage", up).await;
+    let s = open(proxy).await;
+    *e.settings.write().await = Arc::new(settings::parse(&text(false)).unwrap());
+    e.narrowed.notify_waiters();
+    assert!(closed(s).await, "the tunnel closed when its host left the list");
+}
+
 #[tokio::test]
 async fn redirected_tls_is_decided_by_its_server_name_and_never_decrypted() {
     let up = echo().await;

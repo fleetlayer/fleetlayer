@@ -95,6 +95,7 @@ pub async fn open(app: &Arc<App>, tenant: &str, node: &str, t: PagesOpen) -> Res
         .create(&app.db, tenant, &format!("pages:{}/{}", t.space, t.name), node, &host, &caller)
         .await
         .map_err(RpcError::internal)?;
+    app.streams.granted(&id, &caller, "write", &target).await;
     // A stream nobody opens is forgotten.
     let (app2, id2) = (app.clone(), id.clone());
     tokio::spawn(async move {

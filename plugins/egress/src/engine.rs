@@ -80,7 +80,14 @@ pub struct Engine {
     pub dns_logged: Mutex<HashMap<(String, String, &'static str), std::time::Instant>>,
     /// When each user last asked for a new host, so a hijacked agent can't flood its person with requests.
     pub asks: Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
+    /// Told when what's allowed may have narrowed (an approval withdrawn, the settings read again): open tunnels decide
+    /// again and close when they're no longer allowed (sc-9907).
+    pub narrowed: tokio::sync::Notify,
 }
+
+/// How often an approved host still in use is asked about again, so one whose approval was withdrawn stops working
+/// within about a minute, open tunnels included (sc-9907). It was a day.
+pub const APPROVED_RECHECK_SECS: i64 = 60;
 
 /// New host requests a user may file in an hour.
 pub const ASKS_PER_HOUR: usize = 10;
@@ -103,6 +110,7 @@ impl Engine {
             dns_failures: Mutex::default(),
             dns_logged: Mutex::default(),
             asks: Mutex::default(),
+            narrowed: tokio::sync::Notify::new(),
         })
     }
 
@@ -334,7 +342,9 @@ impl Engine {
                 }
                 Ok(Answer::NotAsked) => {
                     rs.pending.remove(target);
-                    rs.approved.remove(target);
+                    if rs.approved.remove(target).is_some() {
+                        self.narrowed.notify_waiters();
+                    }
                     AskResult {
                         status: "not_asked",
                         message: format!(
@@ -346,7 +356,9 @@ impl Engine {
                 }
                 Ok(Answer::Refused(r)) => {
                     rs.pending.remove(target);
-                    rs.approved.remove(target);
+                    if rs.approved.remove(target).is_some() {
+                        self.narrowed.notify_waiters();
+                    }
                     AskResult { status: "refused", message: format!("refused: {r}"), request: None }
                 }
                 Err(e) => AskResult {
@@ -361,7 +373,8 @@ impl Engine {
     }
 
     /// Check waiting requests again (every minute for the first hour, then every ten minutes, giving up after a day),
-    /// and approved hosts in use once a day (which keeps their approval from lapsing, and drops a revoked one).
+    /// and approved hosts in use every [`APPROVED_RECHECK_SECS`] (which keeps their approval from lapsing, and drops a
+    /// revoked one, closing its open tunnels).
     pub async fn recheck(&self) {
         let now = Timestamp::now();
         let settings = self.settings().await;
@@ -380,7 +393,7 @@ impl Engine {
                 }
                 for a in rs.approved.values() {
                     let used_since = a.used_at.is_some_and(|u| u > a.checked_at);
-                    if used_since && now.duration_since(a.checked_at).as_secs() >= 86_400 {
+                    if used_since && now.duration_since(a.checked_at).as_secs() >= APPROVED_RECHECK_SECS {
                         due.push((role_name.clone(), node.clone(), a.target.clone(), "still in use".into()));
                     }
                 }

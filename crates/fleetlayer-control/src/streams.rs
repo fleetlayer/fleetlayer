@@ -28,6 +28,8 @@ struct Pending {
     until: Option<i64>,
     /// The tool it reaches (for [`Streams::end_tool`]).
     tool: String,
+    /// The decision it was opened under, decided again while it runs ([`recheck`], sc-9907).
+    grant: Option<Grant>,
     /// The first side to arrive waits here for the other's socket.
     waiting: Option<(Side, oneshot::Sender<WebSocket>)>,
 }
@@ -39,8 +41,23 @@ pub enum Side {
     Serve,
 }
 
-/// A stream being copied: (tenant, the tool's node, tool), and what ends it at once.
-type Active = ((String, String, String), tokio::sync::watch::Sender<bool>);
+/// Who was allowed to do what to what for a stream to open: `(who, verb, target)`.
+pub type Grant = (String, String, String);
+
+/// Why a stream was ended from outside, once it is: what its copy reports.
+pub type Stop = Option<&'static str>;
+
+/// Why a stream ends when its tool becomes sensitive.
+pub const TOOL_SENSITIVE: &str = "its tool became sensitive";
+/// Why a stream ends when the policy no longer allows it.
+pub const REVOKED: &str = "access control no longer allows it";
+
+/// A stream being copied: (tenant, the tool's node, tool), the decision it was opened under, and what ends it at once.
+struct Active {
+    key: (String, String, String),
+    grant: Option<Grant>,
+    stop: tokio::sync::watch::Sender<Stop>,
+}
 
 #[derive(Default)]
 pub struct Streams {
@@ -80,6 +97,7 @@ impl Streams {
                 serve_node: serve_node.into(),
                 until: None,
                 tool: tool.into(),
+                grant: None,
                 waiting: None,
             },
         );
@@ -93,12 +111,40 @@ impl Streams {
         }
     }
 
+    /// Record the decision stream `id` is opened under, so it closes once the policy no longer allows it (sc-9907):
+    /// set before either node connects.
+    pub async fn granted(&self, id: &str, who: &str, verb: &str, target: &str) {
+        if let Some(p) = self.pending.lock().await.get_mut(id) {
+            p.grant = Some((who.into(), verb.into(), target.into()));
+        }
+    }
+
     /// End every stream to `tool` on `node` now (it became sensitive, sc-9039): their callers open new ones, which are
     /// decided afresh. How many it ended.
     pub async fn end_tool(&self, tenant: &str, node: &str, tool: &str) -> usize {
         let key = (tenant.to_string(), node.to_string(), tool.to_string());
         let active = self.active.lock().await;
-        active.values().filter(|(k, _)| *k == key).map(|(_, stop)| stop.send(true)).filter(Result::is_ok).count()
+        active.values().filter(|a| a.key == key).map(|a| a.stop.send(Some(TOOL_SENSITIVE))).filter(Result::is_ok).count()
+    }
+
+    /// The streams being copied that were opened under a decision: (ID, tenant, grant).
+    async fn granted_streams(&self) -> Vec<(String, String, Grant)> {
+        let active = self.active.lock().await;
+        active.iter().filter_map(|(id, a)| Some((id.clone(), a.key.0.clone(), a.grant.clone()?))).collect()
+    }
+
+    /// A stream being copied, as `join` records it, without its sockets: what its copy would see.
+    #[cfg(test)]
+    pub(crate) async fn running(&self, id: &str, tenant: &str, grant: Grant) -> tokio::sync::watch::Receiver<Stop> {
+        let (stop, rx) = tokio::sync::watch::channel(None);
+        let key = (tenant.to_string(), "laptop".to_string(), "x".to_string());
+        self.active.lock().await.insert(id.into(), Active { key, grant: Some(grant), stop });
+        rx
+    }
+
+    /// End stream `id` now, for `why`. Whether it was running.
+    async fn end(&self, id: &str, why: &'static str) -> bool {
+        self.active.lock().await.get(id).is_some_and(|a| a.stop.send(Some(why)).is_ok())
     }
 
     pub async fn forget(&self, id: &str) {
@@ -161,6 +207,7 @@ async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
                 tokio::time::Instant::now() + Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0))
             });
             let key = (p.tenant.clone(), p.serve_node.clone(), p.tool.clone());
+            let grant = p.grant.clone();
             drop(pending);
             let other = match tokio::time::timeout(PAIR_WITHIN, rx).await {
                 Ok(Ok(s)) => s,
@@ -174,8 +221,8 @@ async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
                 Side::Use => (socket, other),
                 Side::Serve => (other, socket),
             };
-            let (stop_tx, stop) = tokio::sync::watch::channel(false);
-            app.streams.active.lock().await.insert(id.clone(), (key, stop_tx));
+            let (stop_tx, stop) = tokio::sync::watch::channel(None);
+            app.streams.active.lock().await.insert(id.clone(), Active { key, grant, stop: stop_tx });
             let (to_tool, from_tool, why) = copy(use_ws, serve_ws, app.links.closing(), until, stop).await;
             app.streams.active.lock().await.remove(&id);
             finish(&app, &id, to_tool, from_tool, why).await;
@@ -196,7 +243,7 @@ async fn copy(
     serve_ws: WebSocket,
     closing: tokio::sync::watch::Receiver<bool>,
     until: Option<tokio::time::Instant>,
-    stop: tokio::sync::watch::Receiver<bool>,
+    stop: tokio::sync::watch::Receiver<Stop>,
 ) -> (i64, i64, &'static str) {
     let (use_tx, use_rx) = use_ws.split();
     let (serve_tx, serve_rx) = serve_ws.split();
@@ -204,14 +251,14 @@ async fn copy(
 }
 
 /// Until `until`, or `stop` says to end it now, whichever comes first; for ever without either.
-async fn until_deadline(until: Option<tokio::time::Instant>, stop: &mut tokio::sync::watch::Receiver<bool>) {
+async fn until_deadline(until: Option<tokio::time::Instant>, stop: &mut tokio::sync::watch::Receiver<Stop>) {
     let at = async {
         match until {
             Some(t) => tokio::time::sleep_until(t).await,
             None => std::future::pending().await,
         }
     };
-    let stopped = async { stop.wait_for(|s| *s).await.is_ok() };
+    let stopped = async { stop.wait_for(Option::is_some).await.is_ok() };
     tokio::select! {
         _ = at => {}
         // Its sender gone (the stream is ending anyway): only the deadline is left.
@@ -231,13 +278,26 @@ pub fn approval_ended() -> Message {
 /// Why a stream ended when its deadline passed.
 pub const APPROVAL_ENDED: &str = "its approval ended";
 
+/// The close frame both legs get when a stream ends early: its approval's deadline passed, its tool turned sensitive
+/// (both 4003, so the caller's node opens a new stream, decided afresh), or the policy no longer allows it (4003 too:
+/// the new stream is refused, with the reason).
+fn ended_frame(stop: &tokio::sync::watch::Receiver<Stop>) -> Message {
+    match *stop.borrow() {
+        Some(REVOKED) => Message::Close(Some(axum::extract::ws::CloseFrame {
+            code: 4003,
+            reason: "access control no longer allows this stream".into(),
+        })),
+        _ => approval_ended(),
+    }
+}
+
 async fn relay<UT, UR, ST, SR, E>(
     mut use_tx: UT,
     mut use_rx: UR,
     mut serve_tx: ST,
     mut serve_rx: SR,
     closing: tokio::sync::watch::Receiver<bool>,
-    (until, stop): (Option<tokio::time::Instant>, tokio::sync::watch::Receiver<bool>),
+    (until, stop): (Option<tokio::time::Instant>, tokio::sync::watch::Receiver<Stop>),
 ) -> (i64, i64, &'static str)
 where
     UT: futures::Sink<Message> + Unpin,
@@ -260,7 +320,7 @@ where
                         break;
                     }
                     _ = until_deadline(until, &mut stop) => {
-                        let _ = serve_tx.send(approval_ended()).await;
+                        let _ = serve_tx.send(ended_frame(&stop)).await;
                         break;
                     }
                 };
@@ -290,7 +350,7 @@ where
                         break;
                     }
                     _ = until_deadline(until, &mut stop) => {
-                        let _ = use_tx.send(approval_ended()).await;
+                        let _ = use_tx.send(ended_frame(&stop)).await;
                         break;
                     }
                 };
@@ -318,8 +378,9 @@ where
             "the tool closed"
         }
     };
-    let why = if *stop.borrow() {
-        "its tool became sensitive"
+    let stopped: Stop = *stop.borrow();
+    let why = if let Some(why) = stopped {
+        why
     } else if until.is_some_and(|t| tokio::time::Instant::now() >= t) {
         APPROVAL_ENDED
     } else {
@@ -334,6 +395,33 @@ fn len(m: &Message) -> i64 {
         Message::Text(t) => t.len() as i64,
         _ => 0,
     }
+}
+
+/// How often the streams being copied are decided again: within a minute of a policy change, an open stream the policy
+/// no longer allows is closed (sc-9907's target), however busy it is.
+const RECHECK_EVERY: Duration = Duration::from_secs(30);
+
+/// Decide every open stream again, every [`RECHECK_EVERY`].
+pub async fn run_recheck(app: Arc<App>) {
+    loop {
+        tokio::time::sleep(RECHECK_EVERY).await;
+        recheck(&app).await;
+    }
+}
+
+/// Close the open streams whose decision no longer holds (`authz::may_still`), telling both legs why. How many.
+pub async fn recheck(app: &App) -> usize {
+    let mut ended = 0;
+    for (id, tenant, (who, verb, target)) in app.streams.granted_streams().await {
+        // Closed only when it's decided no: one the database couldn't decide now is left for the next round.
+        if crate::authz::may_still(app, &tenant, &who, &verb, &target).await == Some(false)
+            && app.streams.end(&id, REVOKED).await
+        {
+            tracing::info!(stream = %&id[..8], %who, %verb, %target, "closing a stream access control no longer allows");
+            ended += 1;
+        }
+    }
+    ended
 }
 
 pub async fn finish(app: &App, id: &str, to_tool: i64, from_tool: i64, outcome: &str) {
@@ -380,8 +468,8 @@ mod relay_tests {
     use futures::channel::mpsc;
 
     /// A stop that never fires (its sender kept alive for the test).
-    fn never() -> tokio::sync::watch::Receiver<bool> {
-        let (tx, rx) = tokio::sync::watch::channel(false);
+    fn never() -> tokio::sync::watch::Receiver<Stop> {
+        let (tx, rx) = tokio::sync::watch::channel(None);
         std::mem::forget(tx);
         rx
     }
@@ -467,11 +555,11 @@ mod relay_tests {
         let (use_feed, use_rx, use_tx, mut use_out) = leg();
         let (_serve_feed, serve_rx, serve_tx, mut serve_out) = leg();
         let (_closing_tx, closing) = tokio::sync::watch::channel(false);
-        let (stop_tx, stop) = tokio::sync::watch::channel(false);
+        let (stop_tx, stop) = tokio::sync::watch::channel(None);
         let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, stop)));
         use_feed.unbounded_send(Message::Binary(b"x".to_vec().into())).unwrap();
         assert!(matches!(serve_out.next().await, Some(Message::Binary(_))));
-        stop_tx.send(true).unwrap();
+        stop_tx.send(Some(TOOL_SENSITIVE)).unwrap();
         let ended = |m: Option<Message>| matches!(m, Some(Message::Close(Some(f))) if f.code == 4003);
         assert!(ended(serve_out.next().await));
         assert!(ended(use_out.next().await));

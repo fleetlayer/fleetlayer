@@ -1644,6 +1644,47 @@ pub async fn may_quietly(app: &App, home: &str, who: &str, verb: &str, target: &
     true
 }
 
+/// Whether what `who` was allowed to do to `target` with `verb` when something long-lived opened (a tool, command,
+/// terminal or pages stream: sc-9907) is still allowed, quietly: nothing asked, recorded or published. Decided as
+/// [`check_names`] decides it, under every name the target goes by (a deny under any refuses), with its shares, role
+/// windows and sensitive tools, except that an `ask:` or `justify:` rule isn't put to anyone again: it was met when it
+/// opened. (A strong approval for a while closes its stream when it ends, `Streams::end_at`; an ordinary approval's
+/// hold doesn't.) None when it can't be told now (the database didn't answer): never a reason to close anything.
+pub async fn may_still(app: &App, home: &str, who: &str, verb: &str, target: &str) -> Option<bool> {
+    // A session share is matched to the session `target` names, as when it opened (`check_why`).
+    crate::shares::addressing(target, may_still_in(app, home, who, verb, target)).await
+}
+
+async fn may_still_in(app: &App, home: &str, who: &str, verb: &str, target: &str) -> Option<bool> {
+    let names = session_names(app, home, target).await;
+    let Some(canonical) = names.first() else { return Some(false) };
+    let fleet = app.authz.fleet(&app.db).await.ok()?;
+    let deciders = name_deciders(&fleet, home, who, &names);
+    if deciders.is_empty() {
+        return Some(false);
+    }
+    let reply = crate::acl::replying(&app.db, home, who, canonical).await.ok()?;
+    let child = child_if_used(app, &deciders, Some(home), who, &names).await;
+    for id in &deciders {
+        if let Some((say, _)) = say_in(app, &fleet, id, Some(home), (who, verb, canonical), reply, child).await.ok()?
+            && !say.allowed
+        {
+            return Some(false);
+        }
+    }
+    for alias in names.iter().skip(1) {
+        for id in &deciders {
+            if let Some((say, _)) = say_in(app, &fleet, id, Some(home), (who, verb, alias), reply, child).await.ok()?
+                && !say.allowed
+                && say.deny_rule
+            {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
 /// Whether a session share opens `who`'s `read` of `target`, which no rule decides (`names`: the session's, when the
 /// caller knows them). The quiet filters ask it as `say_in` does, so a shared session shows in lists and events.
 async fn shared_read(app: &App, scope: Scope<'_>, who: &str, target: &str, names: Option<&[String]>) -> bool {
@@ -2131,6 +2172,37 @@ mod tests {
         let logged = log(&app.db, "default").await;
         assert!(logged.contains(&"allowed recipes@laptop call tool:executor/search@laptop".to_string()), "{logged:?}");
         assert!(logged.contains(&"denied recipes@laptop call tool:executor/execute@laptop".to_string()), "{logged:?}");
+    }
+
+    /// An open stream closes once the policy no longer allows what it was opened for, whatever else it reaches, and one
+    /// still allowed keeps running; nothing is asked or recorded to decide it (sc-9907).
+    #[tokio::test]
+    async fn an_open_stream_the_policy_stops_allowing_is_closed() {
+        let (app, _) = example().await;
+        store(&app.db, "default", "version: 2\ndefault: allow\nask:\n  - { who: \"*\", can: run, for: 1h }\n")
+            .await
+            .unwrap();
+        let grant = |verb: &str, target: &str| ("recipes@laptop".to_string(), verb.to_string(), target.to_string());
+        let tool = app.streams.running("s1", "default", grant("use_tool", "tool:x@laptop")).await;
+        let command = app.streams.running("s2", "default", grant("run", "command:deploy@laptop")).await;
+        let page = app.streams.running("s3", "default", grant("write", "page:notes/today")).await;
+        assert_eq!(crate::streams::recheck(&app).await, 0, "all still allowed: an ask isn't put again");
+        let audited = log(&app.db, "default").await.len();
+        store(
+            &app.db,
+            "default",
+            "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"*\", can: use_tool, to: \"tool:x@laptop\" }\n  \
+             - { who: \"*\", can: run }\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(crate::streams::recheck(&app).await, 2);
+        assert_eq!(*tool.borrow(), Some(crate::streams::REVOKED));
+        assert_eq!(*command.borrow(), Some(crate::streams::REVOKED));
+        assert_eq!(*page.borrow(), None, "still allowed");
+        assert_eq!(log(&app.db, "default").await.len(), audited, "decided quietly");
+        let asked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals").fetch_one(&app.db).await.unwrap();
+        assert_eq!(asked, 0);
     }
 
     /// Review of the MCP gate: an approval `for: once` is spent by exactly one call, however many identical calls
