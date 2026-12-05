@@ -38,4 +38,5 @@ from them on every push to main. Work on Fleetlayer is described in [AGENTS.md](
 
 ## Licence
 
-The Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+The Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Nothing is held back for a paid edition; the few parts of the hosted service
+that stay private for now are listed in [docs/open-source.md](docs/open-source.md).

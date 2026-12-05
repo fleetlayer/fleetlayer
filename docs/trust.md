@@ -12,7 +12,8 @@ what you install, what each piece can read, and where the boundaries are.
 - **The release pipeline.** Binaries are built by GitHub Actions from the tagged source, in the public repository.
   Whoever can push a release tag there can ship code to every machine that updates itself (below).
 - **Source you can read.** Everything is in [the repository](https://github.com/fleetlayer/fleetlayer), under the
-  Apache License 2.0.
+  Apache License 2.0. [What's open source, and what stays private](open-source.md) lists the small part of the hosted
+  service that isn't.
 
 ## `curl … | sh`, and how to check a release first
 

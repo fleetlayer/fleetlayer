@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid
+  edition, and the docs now list the small part of the hosted service that stays private for now (billing, our own
+  cloud accounts and app credentials, abuse handling, our infrastructure's configuration).
+
 - **A public demo at [demo.fleetlayer.ai](https://demo.fleetlayer.ai/)**: the dashboard with a made-up fleet, live
   and moving, to click around with no sign-in. `fleetlayer-dashboard demo --public` serves it: a banner on every
   page, a limit per address, and every action answered with a demo notice that only its own visitor sees. The image
