@@ -234,9 +234,33 @@ run() {
       remote_run "$quoted"
     status=$?
   fi
+  # rustc through kache exited 1 with no diagnostic at all (6 Dec 2026: three failed clippy and test builds that
+  # passed without the wrapper and through kache again later, no bad cache entry found): run it once more without
+  # the compile cache, and say so with the time and the host, so a recurrence is visible.
+  if [ "$status" -ne 0 ] && [ "$1" = cargo ] && silent_kache_failure "$log"; then
+    local when
+    when=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    echo "on-dev: rustc through kache failed with no diagnostic ($when, $host); running once more without kache. If this keeps happening, run the command with KACHE_LOG=debug and leave target/ alone, so kache's maintainers get the key and the restore." >&2
+    mkdir -p "${XDG_STATE_HOME:-$HOME/.local/state}/fleetlayer" &&
+      printf '%s %s %s\n' "$when" "$host" "$quoted" >> "${XDG_STATE_HOME:-$HOME/.local/state}/fleetlayer/on-dev-kache-failures.log"
+    remote_run "env -u RUSTC_WRAPPER $quoted"
+    status=$?
+  fi
   rm -f "$log"
   set -e
   return "$status"
+}
+
+# Whether a failed cargo run's output (file $1) is a rustc run through kache that exited with no diagnostic: a
+# `process didn't exit successfully` line naming kache, and no compiler error or lint before it (cargo's own
+# "could not compile", "test failed" and "target failed" lines aren't diagnostics).
+silent_kache_failure() {
+  grep -Eq "process didn't exit successfully: \`[^\`]*kache[^\`]*\` \(exit status: 1\)" "$1" || return 1
+  # A diagnostic other than cargo's own summary means rustc said why it failed. Captured rather than piped into
+  # `grep -q`, which under pipefail fails the pipeline when the first grep is cut off.
+  local diag
+  diag=$(grep -E '^(error|warning)(\[[A-Za-z0-9_:-]+\])?: ' "$1" | grep -Ev '^error: (could not compile|test failed|[0-9]+ targets? failed)' || true)
+  [ -z "$diag" ]
 }
 
 case $cmd in

@@ -1346,6 +1346,12 @@ managers, machines that sleep.
   off workspace members (`RUSTC_WORKSPACE_WRAPPER` only adds one), so `scripts/on-dev` now recovers by itself: on
   E0460/E0463 naming a workspace crate it cleans only the workspace's own crates (dependencies stay cached) and runs
   the command once more. Written: `scripts/on-dev`. For the guide on build servers and compile caches.
+- **A compile cache can fail a build without saying why.** Now and then rustc run through kache exits 1 with no
+  diagnostic at all (cargo prints only "process didn't exit successfully: `kache rustc …` (exit status: 1)"), and the
+  same command passes when run again. `scripts/on-dev` now spots that shape (kache in the failing command, no
+  `error:` or `warning:` line besides cargo's own summary), runs the command once more without `RUSTC_WRAPPER`, and
+  logs each case to `~/.local/state/fleetlayer/on-dev-kache-failures.log` so a pattern shows. To report it upstream,
+  rerun with `KACHE_LOG=debug` and leave `target/` alone. Written: `scripts/on-dev` (sc-9924). For the same guide.
 - **macOS asks "would like to access data from other apps" at every browser connection.** Playwright MCP's extension
   mode opens its connect page by starting Chrome's binary; started by a background service (the node, the cookies
   plugin), that Chrome counts as the service's, and macOS's privacy checks ask the person each time. Solved: Fleetlayer
