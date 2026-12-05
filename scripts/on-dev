@@ -213,7 +213,8 @@ case $cmd in
   test) sync
     case " $* " in *" --manifest-path "*) ;; *) run cargo build -q --locked -j 8 --workspace --bins ;; esac
     run cargo test -q --locked -j 8 --workspace "$@" ;;
-  format) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
+  # Never .git: a worktree's .git is a file, and a .git folder on the host (empty or not) would be copied over it.
+  format) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --exclude=.git --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
     # The workspaces of their own (plugins/matrix): their lockfiles too.
     for m in plugins/matrix; do
