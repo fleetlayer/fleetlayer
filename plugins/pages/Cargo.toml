@@ -31,7 +31,7 @@ tokio-util = { version = "0.7.20", features = ["io"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # Pages' history: kept files compressed (sc-8878).
 flate2 = "1.1"
-similar = { version = "2.7.0", default-features = false, features = ["text"] }
+similar = { version = "3.2.1", default-features = false, features = ["text"] }
 # Three-way merge of a person's draft with an agent's change to the same page.
 diffy = "0.5"
 # Signing people in through the sign-in service (shared with the hub).

@@ -34,7 +34,7 @@ serde_json = { version = "1.0.44", features = ["preserve_order"] }
 sha2 = "0.11"
 # libsecp256k1's SharedSecret takes a digest 0.9 hash: get_aes_key keeps sha2 0.9 for it alone (sc-9724).
 sha2-09 = { package = "sha2", version = "0.9.9" }
-similar = { version = "2.6.0", features = ["unicode"] }
+similar = { version = "3.2.1", features = ["unicode"] }
 time = "0.3.20"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1.5"
