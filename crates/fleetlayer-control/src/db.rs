@@ -146,6 +146,7 @@ pub async fn enrol(db: &Db, tenant: &str, name: &str) -> anyhow::Result<String> 
     sqlx::query(
         "INSERT INTO nodes (tenant, name, token_hash, created_at, enrolment) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, public_key = NULL, pq_public_key = NULL,
+         sign_key = NULL,
          enrolment = excluded.enrolment, pending_token_hash = NULL",
     )
     .bind(tenant)
@@ -191,6 +192,43 @@ pub async fn check_pq_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyho
              again with fleetlayer-control node add {name}"
         ))),
     }
+}
+
+/// Record a node's sign key (Ed25519, base64url) the first time; afterwards, only the same key is accepted.
+pub async fn check_sign_key(db: &Db, tenant: &str, name: &str, key: &str) -> anyhow::Result<Result<(), String>> {
+    let done = sqlx::query("UPDATE nodes SET sign_key = ? WHERE tenant = ? AND name = ? AND sign_key IS NULL")
+        .bind(key)
+        .bind(tenant)
+        .bind(name)
+        .execute(db)
+        .await?;
+    if done.rows_affected() == 1 || node_sign_key(db, tenant, name).await?.as_deref() == Some(key) {
+        // Its history, for `audit verify` (kept again each time, in case the first try stopped half-way).
+        let kid = crate::node_statements::kid(key).map_err(|e| anyhow::anyhow!(e))?;
+        sqlx::query("INSERT OR IGNORE INTO node_sign_keys (tenant, node, kid, key, first_seen) VALUES (?, ?, ?, ?, ?)")
+            .bind(tenant)
+            .bind(name)
+            .bind(kid)
+            .bind(key)
+            .bind(now_ms())
+            .execute(db)
+            .await?;
+        return Ok(Ok(()));
+    }
+    Ok(Err(format!(
+        "node {name} presented a different sign key than the one it had; if it was rebuilt, enrol it again with \
+         fleetlayer-control node add {name}"
+    )))
+}
+
+/// A node's sign key, once its hello named one.
+pub async fn node_sign_key(db: &Db, tenant: &str, name: &str) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT sign_key FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(name)
+        .fetch_optional(db)
+        .await?
+        .flatten())
 }
 
 /// Record a node's public key the first time; afterwards, only the same key is accepted. Err names the mismatch.

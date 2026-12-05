@@ -418,6 +418,7 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         pq_public_key: node.pq_public_key.clone(),
         windows: node.windows.watched(),
         capacity: Some(node.capacity.clone()).filter(|c| !c.is_empty()),
+        sign_key: node.audit.sign_key(),
     };
     let welcome: Welcome = peer.request(l::method::HELLO, &hello).await.map_err(|e| anyhow::anyhow!("{e}"))?;
     if welcome.node != node.name {

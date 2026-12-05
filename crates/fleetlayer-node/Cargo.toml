@@ -17,6 +17,8 @@ base64 = "0.23.1"
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 fleetlayer-secrets.workspace = true
+fleetlayer-tlog = { path = "../fleetlayer-tlog" }
+fleetlayer-plane = { path = "../fleetlayer-plane" }
 fleetlayer-timeline.workspace = true
 serde.workspace = true
 serde_json.workspace = true

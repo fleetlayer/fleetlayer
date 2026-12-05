@@ -1092,6 +1092,13 @@ where
             return;
         }
     }
+    // Signed into the audit log before it runs, so the plane can't later drop or change that it ran (sc-9496).
+    if let Err(why) = crate::audit::record(&node, "run", &format!("command:{}", cmd.name), &audit).await {
+        tracing::warn!(command = %cmd.name, caller = %req.caller, "a command run wasn't recorded: {why}");
+        node.command_runs.refused(&cmd.name, &req.caller);
+        out.send(refuse(format!("{} couldn't record the run in the audit log: {why}", node.name))).await;
+        return;
+    }
     let id = request_id(&req.stream_id);
     let dir = node.home.join(".local/state/fleetlayer/commands").join(&id);
     let _cleanup = Cleanup(dir.clone());

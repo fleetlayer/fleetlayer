@@ -94,7 +94,7 @@ impl NodeKey {
         Ok(NodeKey(SigningKey::from_bytes(&seed)))
     }
 
-    #[cfg(test)]
+    /// A key from its seed (tests elsewhere sign statements with one).
     pub fn from_seed(seed: [u8; 32]) -> NodeKey {
         NodeKey(SigningKey::from_bytes(&seed))
     }
@@ -144,6 +144,71 @@ impl NodeKey {
         let sig = self.0.sign(format!("{BINDING_DOMAIN}{body}").as_bytes());
         (body, B64.encode(sig.to_bytes()))
     }
+}
+
+/// What a node's statement for the audit log starts with when signed: never a request's or a binding's domain.
+pub const STATEMENT_DOMAIN: &str = "fleetlayer-node-statement/1";
+
+/// What a node says it did, signed with its workload key and kept in the control plane's audit log as it was signed
+/// (`fleetlayer_tlog::Actor`), so the control plane can't put words in its mouth and can't leave it out unnoticed: the
+/// node keeps the receipt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Statement {
+    /// The audit log it's for (its key's name, `fleetlayer-audit/<id>`), so it can't be put in another plane's log.
+    pub log: String,
+    pub node: String,
+    /// Above the node's last statement, and never signed twice (a statement whose send failed leaves a gap): the
+    /// control plane refuses one that isn't above the last it took. The node's receipts, not the gaps, prove a drop.
+    pub seq: u64,
+    /// Unix seconds.
+    pub at: i64,
+    /// What it did (`run`), on what (`command:deploy`), and the detail an auditor needs.
+    pub verb: String,
+    pub target: String,
+    pub detail: String,
+}
+
+/// The most a signed statement may take.
+pub const MAX_STATEMENT: usize = 16 * 1024;
+
+impl NodeKey {
+    /// The statement signed: the 64-byte signature over `STATEMENT_DOMAIN || 0x00 || json`, then the JSON.
+    pub fn sign_statement(&self, s: &Statement) -> Vec<u8> {
+        let json = serde_json::to_vec(s).unwrap_or_default();
+        let mut msg = STATEMENT_DOMAIN.as_bytes().to_vec();
+        msg.push(0);
+        msg.extend_from_slice(&json);
+        let mut out = self.0.sign(&msg).to_bytes().to_vec();
+        out.extend_from_slice(&json);
+        out
+    }
+
+    /// The raw public key.
+    pub fn public_bytes(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+}
+
+/// Check a signed statement with `public`; its statement.
+pub fn verify_statement(signed: &[u8], public: &[u8; 32]) -> Result<Statement, String> {
+    if signed.len() < 64 || signed.len() > MAX_STATEMENT {
+        return Err("a signed statement is a signature and at most 16 KiB of JSON".into());
+    }
+    let (sig, json) = signed.split_at(64);
+    let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
+    let mut msg = STATEMENT_DOMAIN.as_bytes().to_vec();
+    msg.push(0);
+    msg.extend_from_slice(json);
+    let sig: [u8; 64] = sig.try_into().expect("64 bytes");
+    vk.verify_strict(&msg, &Signature::from_bytes(&sig))
+        .map_err(|_| "the statement's signature doesn't match the node's key".to_string())?;
+    let s: Statement = serde_json::from_slice(json).map_err(|e| format!("the statement isn't readable: {e}"))?;
+    // Only the bytes `sign_statement` makes: no padding, no other spellings of the same statement.
+    if serde_json::to_vec(&s).ok().as_deref() != Some(json) {
+        return Err("the statement isn't in its canonical form".into());
+    }
+    Ok(s)
 }
 
 /// A binding read without checking it (to find which key to check it with).
@@ -374,6 +439,47 @@ pub fn issuer_line(issuer: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_statement_verifies_only_with_its_key_and_unchanged() {
+        let k = NodeKey::from_seed([3; 32]);
+        let st = Statement {
+            log: "fleetlayer-audit/0123456789abcdef".into(),
+            node: "laptop".into(),
+            seq: 7,
+            at: 1,
+            verb: "run".into(),
+            target: "command:deploy".into(),
+            detail: "for a@b".into(),
+        };
+        let signed = k.sign_statement(&st);
+        assert_eq!(verify_statement(&signed, &k.public_bytes()).unwrap(), st);
+        assert!(verify_statement(&signed, &NodeKey::from_seed([4; 32]).public_bytes()).is_err());
+        let mut changed = signed.clone();
+        *changed.last_mut().unwrap() = b' ';
+        assert!(verify_statement(&changed, &k.public_bytes()).is_err());
+        // The same statement padded, signed by the right key, isn't taken: only its canonical bytes are.
+        let json = format!("{} ", serde_json::to_string(&st).unwrap());
+        let mut msg = STATEMENT_DOMAIN.as_bytes().to_vec();
+        msg.push(0);
+        msg.extend_from_slice(json.as_bytes());
+        let mut padded = k.0.sign(&msg).to_bytes().to_vec();
+        padded.extend_from_slice(json.as_bytes());
+        assert!(verify_statement(&padded, &k.public_bytes()).unwrap_err().contains("canonical"));
+        // A binding's or a request's signature is never a statement's.
+        let (body, sig) = k.sign_binding(&Binding {
+            tenant: "t".into(),
+            node: "n".into(),
+            kid: "k".into(),
+            x25519: "x".into(),
+            pq: "p".into(),
+            at: 0,
+        });
+        let mut forged = B64.decode(sig).unwrap();
+        forged.extend_from_slice(body.as_bytes());
+        assert!(verify_statement(&forged, &k.public_bytes()).is_err());
+    }
+
     use super::*;
 
     fn req(iat: i64) -> Request {

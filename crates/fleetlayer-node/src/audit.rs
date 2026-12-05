@@ -1,0 +1,574 @@
+//! What this node did, signed with its sign key and put in the control plane's audit log (sc-9496): before it runs a
+//! shared command, it signs a statement saying so, sends it (`link/audit_append`) and checks the receipt: the entry
+//! carries its statement unchanged and says what it says, sits in a tree the log's key signed, and that tree contains
+//! the last one it checked. It keeps each receipt, so a plane that later drops or rewrites the entry can't show a tree
+//! that matches it. Every ten minutes it checks the log's latest checkpoint still contains the last one it saw. A log
+//! that doesn't hold up is a problem in the node's health until it restarts: it's evidence.
+//! `docs/access-control.md` ("Statements nodes sign") describes it.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use base64::Engine;
+use fleetlayer_protocol::link as l;
+use fleetlayer_protocol::rpc::code;
+use fleetlayer_secrets::workload::{NodeKey, Statement};
+use fleetlayer_tlog::{AuditEntry, Checkpoint, NoteVerifier, Receipt, tree};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::Node;
+
+/// How often the log's latest checkpoint is checked against the last one seen.
+const CHECK_EVERY: Duration = Duration::from_secs(600);
+/// How long a statement's answer may take.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
+/// The control plane's code for a statement whose seq isn't above the node's last one (`node_statements::STALE_SEQ`).
+const STALE_SEQ: i64 = -32020;
+/// The most of a statement's detail the control plane takes (`node_statements::MAX_DETAIL`): longer ones are cut, with
+/// a hash of the whole.
+const MAX_DETAIL: usize = 4096;
+/// What to do when the log broke on purpose, said with each piece of evidence.
+const RECOVER: &str = "If the control plane was restored from a backup, rolled back to a version without audit \
+                       statements, or its audit key replaced on purpose, remove ~/.local/state/fleetlayer/audit/state.json \
+                       on this machine (the receipts stay); otherwise keep it as evidence and look into the control plane";
+/// The decision of a statement's entry (`node_statements::DECISION`).
+const DECISION: &str = "statement";
+
+/// What's kept between runs: the last seq used (taken before it's sent, so it's never signed twice), the log's key
+/// (pinned by the first receipt that holds), and the last checkpoint checked.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    log_key: Option<String>,
+    #[serde(default)]
+    size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+}
+
+pub struct NodeAudit {
+    key: Option<NodeKey>,
+    dir: PathBuf,
+    /// Held across a statement's round trip, so seqs go out in order.
+    lock: tokio::sync::Mutex<()>,
+    /// Why statements aren't sent (no key, an older control plane): cleared once one is.
+    notice: std::sync::Mutex<Option<String>>,
+    /// A log that didn't hold up: kept until the node restarts.
+    evidence: std::sync::Mutex<Option<String>>,
+}
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+/// `detail` cut to what the control plane takes, ending with the SHA-256 of the whole when it's cut.
+fn fit_detail(detail: &str) -> String {
+    if detail.len() <= MAX_DETAIL {
+        return detail.to_string();
+    }
+    let tail = format!("… (sha256 {})", hex::encode(Sha256::digest(detail.as_bytes())));
+    let mut end = MAX_DETAIL - tail.len();
+    while !detail.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{tail}", &detail[..end])
+}
+
+/// The seq to sign next after the control plane said its last is `last`, when this node had taken `taken`: a plane
+/// that claims less than the node already used is lying, or lost entries.
+fn after_stale(taken: u64, last: Option<u64>) -> Result<u64, String> {
+    let last = last.ok_or("the control plane refused the statement's seq without saying its last")?;
+    if last < taken {
+        return Err(format!(
+            "the audit log says this node's last statement is {last}, and this node has already signed {taken}"
+        ));
+    }
+    last.checked_add(1).ok_or_else(|| "the audit log's last seq for this node is out of range".into())
+}
+
+impl NodeAudit {
+    /// `dir` keeps the state and the receipts (`~/.local/state/fleetlayer/audit`). Without a key, statements aren't
+    /// sent (`record` answers `Ok(None)`): `notice` says why.
+    pub fn new(key: Option<NodeKey>, dir: PathBuf, notice: Option<String>) -> NodeAudit {
+        NodeAudit {
+            key,
+            dir,
+            lock: Default::default(),
+            notice: std::sync::Mutex::new(notice),
+            evidence: Default::default(),
+        }
+    }
+
+    /// The sign key's public half for the hello (base64url).
+    pub fn sign_key(&self) -> Option<String> {
+        self.key.as_ref().map(NodeKey::public)
+    }
+
+    pub fn problems(&self) -> Vec<String> {
+        let get = |m: &std::sync::Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        get(&self.evidence).into_iter().chain(get(&self.notice)).collect()
+    }
+
+    fn set_notice(&self, p: Option<String>) {
+        *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    fn set_evidence(&self, why: &str) {
+        tracing::error!("audit: {why}");
+        *self.evidence.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{why}. {RECOVER}"));
+    }
+
+    fn load(&self) -> Result<State, String> {
+        match std::fs::read(self.dir.join("state.json")) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("the audit state: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+            Err(e) => Err(format!("reading the audit state: {e}")),
+        }
+    }
+
+    fn save(&self, s: &State) -> Result<(), String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?;
+        let tmp = self.dir.join(format!("state.json.{}", std::process::id()));
+        let path = self.dir.join("state.json");
+        let mut f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        f.write_all(&serde_json::to_vec_pretty(s).unwrap_or_default())
+            .and_then(|()| f.sync_all())
+            .map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn keep_receipt(&self, statement: &Statement, r: &l::AuditReceipt) -> Result<(), String> {
+        let path = self.dir.join("receipts.jsonl");
+        let line = serde_json::json!({"statement": statement, "receipt": r});
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        writeln!(f, "{line}").and_then(|()| f.sync_all()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The log's key from an answer: the pinned one, or (in a copy of the state the caller keeps only if everything
+    /// else holds) pinned now.
+    fn log_key(state: &mut State, given: &str) -> Result<NoteVerifier, String> {
+        let log = NoteVerifier::parse(given).map_err(|e| format!("the audit log's key: {e}"))?;
+        match &state.log_key {
+            Some(k) if k != given => Err(format!(
+                "the audit log's key changed from {k} to {given}: its entries can't be checked against the receipts \
+                 this node kept"
+            )),
+            Some(_) => Ok(log),
+            None => {
+                state.log_key = Some(given.to_string());
+                Ok(log)
+            }
+        }
+    }
+
+    /// Check `cp` contains the last checkpoint checked (with `proof`), then remember it.
+    fn advance(state: &mut State, cp: &Checkpoint, proof: &[String]) -> Result<(), String> {
+        if cp.size < state.size {
+            return Err(format!(
+                "the audit log's tree has {} entries, fewer than the {} this node saw",
+                cp.size, state.size
+            ));
+        }
+        if state.size > 0 {
+            let old = state
+                .root
+                .as_deref()
+                .and_then(|r| b64().decode(r).ok())
+                .and_then(|b| tree::Hash::try_from(b).ok())
+                .ok_or("the audit state's root isn't readable")?;
+            let proof = Receipt { index: 0, checkpoint: String::new(), proof: proof.to_vec() }.proof_hashes()?;
+            tree::verify_consistency(state.size, cp.size, &old, &cp.root, &proof).map_err(|e| {
+                format!(
+                    "the audit log's tree of {} doesn't contain the tree of {} this node saw: {e}",
+                    cp.size, state.size
+                )
+            })?;
+        }
+        state.size = cp.size;
+        state.root = Some(b64().encode(cp.root));
+        Ok(())
+    }
+
+    /// Check a receipt for `statement` (signed as `signed`) and the log it came from. Returns the state to keep: the
+    /// caller's `state` isn't changed, so a receipt that doesn't hold pins nothing.
+    fn check_receipt(
+        &self,
+        state: &State,
+        statement: &Statement,
+        signed: &[u8],
+        r: &l::AuditReceipt,
+    ) -> Result<State, String> {
+        let mut next = state.clone();
+        let log = Self::log_key(&mut next, &r.log_key)?;
+        let entry = b64().decode(&r.entry).map_err(|_| "the receipt's entry isn't base64")?;
+        let e = AuditEntry::decode(&entry)?;
+        let kid = self.key.as_ref().map(|k| fleetlayer_plane::kid(&k.public_bytes()));
+        let actor_ok =
+            e.actor.as_ref().is_some_and(|a| a.alg == "EdDSA" && Some(&a.kid) == kid.as_ref() && a.signed == signed);
+        if !actor_ok {
+            return Err("the audit log's entry doesn't carry this node's statement as it signed it".into());
+        }
+        if e.decision != DECISION
+            || e.subject != statement.node
+            || e.verb != statement.verb
+            || e.target != statement.target
+            || e.reason != statement.detail
+        {
+            return Err("the audit log's entry doesn't say what this node's statement says".into());
+        }
+        if log.name != statement.log {
+            return Err(format!("the receipt is from the audit log {}, not {}", log.name, statement.log));
+        }
+        let receipt = Receipt { index: r.index, checkpoint: r.checkpoint.clone(), proof: r.proof.clone() };
+        let cp = receipt.verify(&entry, &log)?;
+        if cp.size != r.index + 1 {
+            return Err(format!("the receipt's checkpoint ({}) isn't the tree its entry {} ended", cp.size, r.index));
+        }
+        Self::advance(&mut next, &cp, &r.consistency)?;
+        Ok(next)
+    }
+}
+
+/// The audit log's key name, for a statement: the pinned key's, or asked for (`link/audit_checkpoint`) before the
+/// first statement. `Ok(None)` when the control plane doesn't take statements (an older one).
+async fn log_name(node: &Node, state: &State) -> Result<Option<String>, String> {
+    let key = match &state.log_key {
+        Some(k) => k.clone(),
+        None => {
+            let r: Result<l::AuditCheckpointReply, _> = node
+                .link
+                .ask_through_restart(l::method::AUDIT_CHECKPOINT, &l::AuditCheckpoint::default(), ANSWER_WITHIN, true)
+                .await;
+            match r {
+                Ok(r) => r.log_key,
+                Err(e) if e.code == code::METHOD_NOT_FOUND => return Ok(None),
+                Err(e) => return Err(format!("the audit log's key: {}", e.message)),
+            }
+        }
+    };
+    Ok(Some(NoteVerifier::parse(&key).map_err(|e| format!("the audit log's key: {e}"))?.name))
+}
+
+/// Sign and send a statement that this node did `verb` to `target`, and check its receipt. `Ok(None)` when it wasn't
+/// sent because the node has no sign key, or its control plane doesn't take statements and never has (an older
+/// one), each a problem in the node's health; `Err` when the log refused it or its receipt doesn't hold, and the
+/// caller doesn't go ahead.
+pub async fn record(node: &Node, verb: &str, target: &str, detail: &str) -> Result<Option<u64>, String> {
+    let a = &node.audit;
+    let Some(key) = &a.key else { return Ok(None) };
+    let _order = a.lock.lock().await;
+    let mut state = a.load()?;
+    let Some(log) = log_name(node, &state).await? else {
+        a.set_notice(Some("the control plane doesn't take audit statements yet (update it)".into()));
+        return Ok(None);
+    };
+    let mut statement = Statement {
+        log,
+        node: node.name.clone(),
+        seq: state.seq + 1,
+        at: jiff::Timestamp::now().as_second(),
+        verb: verb.into(),
+        target: target.into(),
+        detail: fit_detail(detail),
+    };
+    for attempt in 0..2 {
+        // Taken before it's sent: whatever happens next, no other statement is signed under this seq.
+        state.seq = statement.seq;
+        a.save(&state)?;
+        let signed = key.sign_statement(&statement);
+        let req = l::AuditAppend { statement: b64().encode(&signed), since: (state.size > 0).then_some(state.size) };
+        let r: Result<l::AuditReceipt, _> =
+            node.link.ask_through_restart(l::method::AUDIT_APPEND, &req, ANSWER_WITHIN, true).await;
+        match r {
+            Ok(r) => {
+                let next = a
+                    .check_receipt(&state, &statement, &signed, &r)
+                    .inspect_err(|why| a.set_evidence(why))
+                    .map_err(|why| format!("{why}. {RECOVER}"))?;
+                a.save(&next)?;
+                a.keep_receipt(&statement, &r)?;
+                a.set_notice(None);
+                return Ok(Some(r.index));
+            }
+            Err(e) if e.code == code::METHOD_NOT_FOUND && state.log_key.is_some() => {
+                let why = "the control plane stopped taking audit statements after giving receipts";
+                a.set_evidence(why);
+                return Err(format!("{why}. {RECOVER}"));
+            }
+            Err(e) if e.code == code::METHOD_NOT_FOUND => {
+                a.set_notice(Some("the control plane doesn't take audit statements yet (update it)".into()));
+                return Ok(None);
+            }
+            Err(e) if e.code == STALE_SEQ && attempt == 0 => {
+                // The control plane has later statements than this node remembers (its state was lost): carry on
+                // after them.
+                let last = e.data.as_ref().and_then(|d| d.get("lastSeq")).and_then(serde_json::Value::as_u64);
+                statement.seq = after_stale(state.seq, last).inspect_err(|why| {
+                    // A last below what this node already signed is the log forgetting it; a missing one is only a
+                    // malformed answer.
+                    if last.is_some() {
+                        a.set_evidence(why)
+                    }
+                })?;
+            }
+            Err(e) => return Err(format!("the audit log didn't take this node's statement: {}", e.message)),
+        }
+    }
+    Err("the audit log refused this node's statement twice".into())
+}
+
+/// Check the log's latest checkpoint contains the last one this node saw. A check that couldn't run is only logged.
+pub async fn check(node: &Node) -> Result<(), String> {
+    let a = &node.audit;
+    if a.key.is_none() {
+        return Ok(());
+    }
+    let _order = a.lock.lock().await;
+    let state = a.load()?;
+    if state.log_key.is_none() {
+        // No receipt yet: nothing to hold the log to.
+        return Ok(());
+    }
+    let req = l::AuditCheckpoint { since: Some(state.size) };
+    let r: l::AuditCheckpointReply =
+        match node.link.ask_through_restart(l::method::AUDIT_CHECKPOINT, &req, ANSWER_WITHIN, true).await {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("audit: couldn't check the log's checkpoint: {}", e.message);
+                return Ok(());
+            }
+        };
+    let mut next = state.clone();
+    let held = NodeAudit::log_key(&mut next, &r.log_key).and_then(|log| {
+        let signed = r.checkpoint.as_deref().ok_or("the audit log has no checkpoint now, after giving receipts")?;
+        let (cp, _) = Checkpoint::open(signed, &log).map_err(|e| format!("the audit log's checkpoint: {e}"))?;
+        NodeAudit::advance(&mut next, &cp, &r.proof)
+    });
+    if let Err(why) = held {
+        a.set_evidence(&why);
+        return Err(why);
+    }
+    a.save(&next)
+}
+
+/// Check every [`CHECK_EVERY`].
+pub async fn run(node: std::sync::Arc<Node>) {
+    loop {
+        tokio::time::sleep(CHECK_EVERY).await;
+        if let Err(why) = check(&node).await {
+            tracing::warn!("audit: {why}");
+        }
+    }
+}
+
+/// Where the state and receipts are kept.
+pub fn dir(home: &Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/audit")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleetlayer_tlog::tree::MemoryTree;
+    use fleetlayer_tlog::{Actor, NoteSigner};
+
+    const SEED: [u8; 32] = [5; 32];
+
+    /// A log the test plays: entries in a tree, checkpoints signed by its key.
+    struct Log {
+        tree: MemoryTree,
+        signer: NoteSigner,
+    }
+
+    impl Log {
+        fn new(seed: u8) -> Log {
+            Log { tree: MemoryTree::new(), signer: NoteSigner::from_seed("test-log", &[seed; 32]).unwrap() }
+        }
+
+        fn checkpoint(&self, size: u64) -> String {
+            let cp =
+                Checkpoint { origin: "test-log".into(), size, root: self.tree.root(size).unwrap(), extensions: vec![] };
+            cp.sign(&self.signer).unwrap().to_string()
+        }
+
+        /// Append `entry` and answer as the control plane does, with a consistency proof from `since`.
+        fn append(&mut self, entry: &AuditEntry, since: u64) -> l::AuditReceipt {
+            let entry = entry.encode();
+            let index = self.tree.push(&entry);
+            let size = index + 1;
+            let enc = |v: Vec<tree::Hash>| v.iter().map(|h| b64().encode(h)).collect();
+            l::AuditReceipt {
+                entry: b64().encode(&entry),
+                index,
+                checkpoint: self.checkpoint(size),
+                proof: enc(self.tree.inclusion(index, size).unwrap()),
+                consistency: if since > 0 { enc(self.tree.consistency(since, size).unwrap()) } else { vec![] },
+                log_key: self.signer.verifier().to_string(),
+            }
+        }
+    }
+
+    fn statement(seq: u64, detail: &str) -> Statement {
+        Statement {
+            log: "test-log".into(),
+            node: "n".into(),
+            seq,
+            at: 1,
+            verb: "run".into(),
+            target: "command:x".into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// The entry the control plane writes for `s`, signed as `signed`.
+    fn entry_for(s: &Statement, signed: &[u8]) -> AuditEntry {
+        AuditEntry {
+            tenant: "default".into(),
+            at: 1,
+            decision: DECISION.into(),
+            subject: s.node.clone(),
+            verb: s.verb.clone(),
+            target: s.target.clone(),
+            reason: s.detail.clone(),
+            count: 1,
+            actor: Some(Actor {
+                alg: "EdDSA".into(),
+                kid: fleetlayer_plane::kid(&NodeKey::from_seed(SEED).public_bytes()),
+                signed: signed.to_vec(),
+            }),
+        }
+    }
+
+    fn audit(home: &Path) -> NodeAudit {
+        NodeAudit::new(Some(NodeKey::from_seed(SEED)), dir(home), None)
+    }
+
+    #[test]
+    fn a_receipt_holds_only_for_its_statement_as_signed_in_a_tree_that_contains_the_last_one() {
+        let home = tempfile::tempdir().unwrap();
+        let a = audit(home.path());
+        let key = NodeKey::from_seed(SEED);
+        let mut log = Log::new(1);
+        log.tree.push(b"someone else's entry");
+
+        let s1 = statement(1, "for agent@laptop");
+        let b1 = key.sign_statement(&s1);
+        let r = log.append(&entry_for(&s1, &b1), 0);
+        let state = a.check_receipt(&State::default(), &s1, &b1, &r).unwrap();
+        assert_eq!((state.size, state.log_key.clone()), (2, Some(log.signer.verifier().to_string())));
+
+        // The entry must carry this statement byte for byte, under this node's kid, and say what it says.
+        let s2 = statement(2, "next");
+        let b2 = key.sign_statement(&s2);
+        let tampered: [fn(&mut AuditEntry); 7] = [
+            |e| e.subject = "other".into(),
+            |e| e.decision = "allowed".into(),
+            |e| e.target = "command:other".into(),
+            |e| e.reason = "something else".into(),
+            |e| e.actor.as_mut().unwrap().kid = "someone".into(),
+            |e| e.actor.as_mut().unwrap().signed = b"not mine".to_vec(),
+            |e| e.actor = None,
+        ];
+        for change in &tampered {
+            let mut e = entry_for(&s2, &b2);
+            change(&mut e);
+            let r = log.append(&e, 2);
+            assert!(a.check_receipt(&state, &s2, &b2, &r).is_err());
+        }
+
+        // A later statement, consistent with the last tree.
+        let r = log.append(&entry_for(&s2, &b2), 2);
+        let state = a.check_receipt(&state, &s2, &b2, &r).unwrap();
+        assert_eq!(state.size, 10);
+
+        // A proof that's missing, or a log that was rebuilt without the entries this node saw.
+        let s3 = statement(3, "third");
+        let b3 = key.sign_statement(&s3);
+        let mut r = log.append(&entry_for(&s3, &b3), 10);
+        r.consistency.clear();
+        assert!(a.check_receipt(&state, &s3, &b3, &r).is_err());
+        let mut forked = Log::new(1);
+        for i in 0..10 {
+            forked.tree.push(format!("rewritten {i}").as_bytes());
+        }
+        let r = forked.append(&entry_for(&s3, &b3), 10);
+        let e = a.check_receipt(&state, &s3, &b3, &r).unwrap_err();
+        assert!(e.contains("doesn't contain the tree of 10"), "{e}");
+
+        // A checkpoint signed by another key, and a smaller tree.
+        let mut other = Log::new(2);
+        let r = other.append(&entry_for(&s3, &b3), 0);
+        assert!(a.check_receipt(&state, &s3, &b3, &r).unwrap_err().contains("key changed"));
+        let mut small = Log::new(1);
+        let r = small.append(&entry_for(&s3, &b3), 0);
+        assert!(a.check_receipt(&state, &s3, &b3, &r).unwrap_err().contains("fewer than"));
+    }
+
+    #[test]
+    fn a_first_receipt_that_doesn_t_hold_pins_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let a = audit(home.path());
+        let key = NodeKey::from_seed(SEED);
+        let s = statement(1, "d");
+        let b = key.sign_statement(&s);
+        let mut e = entry_for(&s, &b);
+        e.reason = "words of the plane's own".into();
+        let r = Log::new(9).append(&e, 0);
+        let fresh = State::default();
+        assert!(a.check_receipt(&fresh, &s, &b, &r).is_err());
+        assert_eq!(fresh.log_key, None);
+        // A statement for another log isn't proved by this one's receipt.
+        let mut s = statement(1, "d");
+        s.log = "another-log".into();
+        let b = key.sign_statement(&s);
+        let r = Log::new(1).append(&entry_for(&s, &b), 0);
+        assert!(a.check_receipt(&fresh, &s, &b, &r).unwrap_err().contains("another-log"));
+    }
+
+    #[test]
+    fn a_stale_seq_carries_on_after_the_plane_s_last_but_never_reuses_one() {
+        assert_eq!(after_stale(3, Some(7)), Ok(8));
+        assert_eq!(after_stale(3, Some(3)), Ok(4));
+        assert!(after_stale(3, Some(2)).is_err());
+        assert!(after_stale(3, None).is_err());
+        assert!(after_stale(3, Some(u64::MAX)).is_err());
+    }
+
+    #[test]
+    fn a_long_detail_is_cut_with_a_hash_of_the_whole() {
+        assert_eq!(fit_detail("short"), "short");
+        let long = "é".repeat(5000);
+        let cut = fit_detail(&long);
+        assert!(cut.len() <= MAX_DETAIL, "{}", cut.len());
+        assert!(cut.ends_with(&format!("(sha256 {})", hex::encode(Sha256::digest(long.as_bytes())))));
+    }
+
+    #[test]
+    fn the_state_and_receipts_are_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let a = audit(home.path());
+        let s = State { seq: 4, log_key: Some("k".into()), size: 9, root: Some("r".into()) };
+        a.save(&s).unwrap();
+        assert_eq!(audit(home.path()).load().unwrap(), s);
+        let st = statement(1, "d");
+        let r = Log::new(1).append(&entry_for(&st, b"s"), 0);
+        a.keep_receipt(&st, &r).unwrap();
+        a.keep_receipt(&st, &r).unwrap();
+        let kept = std::fs::read_to_string(dir(home.path()).join("receipts.jsonl")).unwrap();
+        assert_eq!(kept.lines().count(), 2);
+        assert!(audit(home.path()).sign_key().is_some());
+        // Evidence stays; a notice clears.
+        a.set_notice(Some("older plane".into()));
+        a.set_evidence("the log shrank");
+        a.set_notice(None);
+        assert_eq!(a.problems(), vec![format!("the log shrank. {RECOVER}")]);
+    }
+}

@@ -114,6 +114,14 @@ pub mod method {
     /// `fleetlayer pages chat`), after `write` (a reply) or `read` (the history) on `page:<space>/<folder>`.
     /// `PagesChat` → the pages plugin's answer.
     pub const PAGES_CHAT: &str = "link/pages_chat";
+    /// Node → control plane: put a statement the node signed with its sign key (`Hello::sign_key`) in the audit log
+    /// (sc-9496). `AuditAppend` → `AuditReceipt`, or an error whose data is `{lastSeq}` when its `seq` isn't above the
+    /// node's last one. Sending the same signed bytes again answers the receipt it already has, with a fresh
+    /// consistency proof.
+    pub const AUDIT_APPEND: &str = "link/audit_append";
+    /// Node → control plane: the audit log's latest checkpoint, with a consistency proof from `since` when given.
+    /// `AuditCheckpoint` → `AuditCheckpointReply`.
+    pub const AUDIT_CHECKPOINT: &str = "link/audit_checkpoint";
     /// A session opens a page or a session to a person or a team, ends that, or lists the shares of one
     /// (`fleetlayer pages share`, `fleetlayer session share`). `ShareRequest` → `{share}`, `{pending, reason}`,
     /// `{ended}` or `{shares}`.
@@ -393,6 +401,54 @@ pub struct Hello {
     /// handoff onto it while it's full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity: Option<crate::room::Limits>,
+    /// The node's Ed25519 sign key (base64url, 32 bytes), which signs the statements it puts in the audit log
+    /// (`method::AUDIT_APPEND`). Kept like `publicKey`: the first one seen, a different one refused.
+    #[serde(rename = "signKey", default, skip_serializing_if = "Option::is_none")]
+    pub sign_key: Option<String>,
+}
+
+/// `link/audit_append`: a statement signed by the node's sign key (base64 of the signature followed by its JSON,
+/// `fleetlayer_secrets::workload::NodeKey::sign_statement`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditAppend {
+    pub statement: String,
+    /// The tree size of the last checkpoint the node checked: the receipt then carries a consistency proof from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// The audit log's receipt for one entry: the entry as the log encoded it (base64), its index, the signed checkpoint
+/// of the tree that ends with it, the inclusion proof (base64 hashes) and the log's verifier key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditReceipt {
+    pub entry: String,
+    pub index: u64,
+    pub checkpoint: String,
+    pub proof: Vec<String>,
+    /// The consistency proof from `AuditAppend::since` to the checkpoint (base64 hashes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consistency: Vec<String>,
+    pub log_key: String,
+}
+
+/// `link/audit_checkpoint`: `since` is the tree size the node last saw.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// The latest signed checkpoint, the consistency proof from `since` to it (base64 hashes, empty without `since`), and
+/// the log's verifier key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditCheckpointReply {
+    /// None while the log has no signed entry yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<String>,
+    pub proof: Vec<String>,
+    pub log_key: String,
 }
 
 /// `link/moved`: the control plane's new link URL (`wss://…/v1/link`), and the proof the new address must hold

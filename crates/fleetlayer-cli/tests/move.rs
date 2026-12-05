@@ -327,6 +327,7 @@ fn a_node_moves_with_its_name_and_key() {
     wait_until("the node to link", 30, || f.a.linked());
     let key = f.a.status().unwrap()["publicKey"].as_str().unwrap().to_string();
     let pq_before = f.a.read(".config/fleetlayer/node-pq-key");
+    let sign_before = f.a.read(".config/fleetlayer/node-sign-key");
 
     // A secret sealed to the node before the move, with both layers as nodes seal them: its post-quantum key inside.
     let pq_text = pq_before.lines().find(|l| l.starts_with("AGE-SECRET-KEY-PQ-")).unwrap().to_string();
@@ -367,6 +368,7 @@ fn a_node_moves_with_its_name_and_key() {
     assert!(!f.a.path(".config/fleetlayer/node-key").exists());
     assert!(!f.a.path(".config/fleetlayer/node-pq-key").exists());
     assert_eq!(f.b.read(".config/fleetlayer/node-pq-key"), pq_before, "the post-quantum key moved too");
+    assert_eq!(f.b.read(".config/fleetlayer/node-sign-key"), sign_before, "and its sign key, which the plane pins");
     // Its plugins' files came along, and node.yaml names them in the new home.
     assert_eq!(f.b.read(".local/state/fleetlayer/ai-auth-hub-login"), "l".repeat(48));
     assert!(

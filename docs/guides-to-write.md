@@ -2780,11 +2780,19 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
     published checkpoint with one for a smaller tree: that file is the evidence.
   - Tiles are hashes only; entry bundles carry the entries themselves. Publish those only once they're sealed to an
     auditor's key.
+  - A log that signs everything itself still decides what happened. Have each actor sign its own statement, carry it
+    in the entry byte for byte, and give it back a receipt it checks and keeps: then dropping or rewriting its entry
+    contradicts something outside the host. The actor must pin the log's key the first time it sees it, and burn a
+    sequence number once it has signed under it, even when the receipt fails, so it never signs two statements with
+    one number.
+  - Every key a component pins on the other side must move with it. Moving a node without its sign key made the
+    control plane refuse it as a different node; the move's end-to-end test caught it.
 - **How it was solved:** the standard formats (C2SP signed-note, tlog-checkpoint, tlog-tiles), so public witnesses
   can cosign the checkpoints and existing tools can read the tiles. The signed-note specification's example key and
   signature, and the RFC 6962 test vectors, are the first tests.
-- **Where it lives now:** `crates/fleetlayer-tlog`, `crates/fleetlayer-control/src/audit.rs`; `docs/access-control.md`
-  ("The audit log").
+- **Where it lives now:** `crates/fleetlayer-tlog`, `crates/fleetlayer-control/src/audit.rs` and
+  `node_statements.rs`, `crates/fleetlayer-node/src/audit.rs`; `docs/access-control.md` ("The audit log", "Statements
+  nodes sign").
 
 ## Replacing a program's files in place without ever running a mix of two versions
 

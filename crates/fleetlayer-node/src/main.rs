@@ -4,6 +4,7 @@
 
 mod acp_host;
 mod act;
+mod audit;
 mod browser_bridge;
 mod browser_guard;
 mod capabilities;
@@ -174,6 +175,8 @@ pub struct Node {
     /// The person's own instruction files this node may change (`own_instructions:` in node.yaml, `own_files.rs`).
     pub own_instructions: Vec<config::OwnInstructionsConfig>,
     pub openbao: Option<config::OpenBaoConfig>,
+    /// Its sign key and the receipts of the statements it put in the audit log (`audit.rs`).
+    pub audit: audit::NodeAudit,
 }
 
 #[cfg(test)]
@@ -244,6 +247,8 @@ impl Node {
             workload_identity: None,
             own_instructions: vec![],
             openbao: None,
+            // No key: commands run without a control plane to record them in (`audit.rs` tests give one).
+            audit: audit::NodeAudit::new(None, audit::dir(home), None),
         })
     }
 }
@@ -366,6 +371,14 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     let (tools_listener, _tools_socket_file) = socket::claim(&tools_socket, socket::WAIT)?;
     let key = keys::load_or_create(&config::config_dir().join("node-key"))?;
     let pq = keys::load_or_create_pq(&config::config_dir().join("node-pq-key"))?;
+    // The sign key (shared with the workload identity, `openbao::key_path`): made on every node, for its audit
+    // statements. A key file that's there but unreadable leaves the node running without them (a health problem).
+    let sign_key =
+        fleetlayer_secrets::workload::NodeKey::load_or_create(&config::home().join(".config/fleetlayer/node-sign-key"))
+            .map_err(|e| {
+                tracing::error!("the node's sign key: {e}");
+                format!("the node's sign key can't be used ({e}), so its audit statements aren't sent")
+            });
     let node = Arc::new(Node {
         name: cfg.name(),
         config_path,
@@ -432,6 +445,13 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             }
             cfg.openbao.clone()
         },
+        audit: {
+            let (key, problem) = match sign_key {
+                Ok(k) => (Some(k), None),
+                Err(p) => (None, Some(p)),
+            };
+            audit::NodeAudit::new(key, audit::dir(&config::home()), problem)
+        },
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");
     for p in &node.plugins {
@@ -441,6 +461,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         Some(control) => {
             tokio::spawn(link::run(node.clone(), control));
             tokio::spawn(heartbeat::report_status(node.clone()));
+            tokio::spawn(audit::run(node.clone()));
         }
         None => tracing::info!("no control: section in node.yaml, so this node works on its own"),
     }

@@ -725,6 +725,14 @@ impl Handler for FromNode {
                     .await
                     .map_err(RpcError::internal)?
                     .map_err(RpcError::refused)?;
+                if let Some(key) = &h.sign_key {
+                    fleetlayer_secrets::workload::public_key(key)
+                        .map_err(|_| RpcError::invalid_params("signKey isn't an Ed25519 key in base64url"))?;
+                    db::check_sign_key(&app.db, tenant, &self.node, key)
+                        .await
+                        .map_err(RpcError::internal)?
+                        .map_err(RpcError::refused)?;
+                }
                 db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;
@@ -1260,6 +1268,12 @@ impl Handler for FromNode {
             }
             l::method::PAGES_OPEN => answer(&crate::pages::open(app, tenant, &self.node, params(p)?).await?),
             l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
+            l::method::AUDIT_APPEND => {
+                answer(&crate::node_statements::append(&app.db, &app.audit, tenant, &self.node, params(p)?).await?)
+            }
+            l::method::AUDIT_CHECKPOINT => {
+                answer(&crate::node_statements::checkpoint(&app.db, &app.audit, params(p)?).await?)
+            }
             // Only from a guest's own interviewer session, by its node and recorded session ID.
             l::method::INTERVIEW_REPLY => answer(&crate::interviews::reply(app, tenant, &self.node, params(p)?).await?),
             l::method::INTERVIEW_NOTE => answer(&crate::interviews::note(app, tenant, &self.node, params(p)?).await?),

@@ -246,7 +246,8 @@ anything, since the outer layer still needs the node's own X25519 key.
 - **A key can't be stripped.** Once a source has pinned a node's post-quantum key, a fleet listing without it counts
   as a changed key and is refused.
 - **Back up a node's keys only encrypted.** `~/.config/fleetlayer/node-key` and `node-pq-key` open every secret sealed
-  to the node: a plain backup of the node's home holds them in the clear. Keep them in a password manager (as a fleet
+  to the node, and `node-sign-key` signs as it (the control plane pins it: a node rebuilt with a new one isn't let in
+  until it's enrolled again): a plain backup of the node's home holds them in the clear. Keep them in a password manager (as a fleet
   playbook can, restoring them at 0600 before the node starts) or in an encrypted backup, and leave them out of plain
   ones.
 - **Moving a node** (`fleetlayer move node`) seals what it carries, keys included, to a one-off post-quantum key the

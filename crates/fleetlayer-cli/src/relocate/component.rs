@@ -505,11 +505,17 @@ pub fn inspect(here: &Here, kind: &Kind, announced: &[Value]) -> anyhow::Result<
                 pq.display()
             );
             i.state.push(pq);
+            // And its sign key (its workload identity and its audit statements), which the control plane pins.
+            let sign = here.layout.config.join("node-sign-key");
+            if sign.exists() {
+                i.state.push(sign);
+            }
             if let Some(t) = v["control"]["token_file"].as_str().map(|s| here.expand(s)).filter(|p| p.exists()) {
                 i.state.push(t);
             }
             let st = here.home.join(".local/state/fleetlayer");
-            for f in ["known-keys.json", "applied.json", "tools"] {
+            // `audit`: its last seq, the audit log's pinned key and its receipts.
+            for f in ["known-keys.json", "applied.json", "tools", "audit"] {
                 if st.join(f).exists() {
                     i.state.push(st.join(f));
                 }

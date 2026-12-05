@@ -88,6 +88,9 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     // Only from a guest door's interviewer session, checked by its node and session ID (`interviews`), never by policy.
     (m::INTERVIEW_REPLY, None),
     (m::INTERVIEW_NOTE, None),
+    // The node's own statements, signed by its own key, and the log's checkpoint (`node_statements`), never by policy.
+    (m::AUDIT_APPEND, None),
+    (m::AUDIT_CHECKPOINT, None),
     // `share` on `page:<space>/<folder>`, or on the session shared (`shares::from_session`).
     (m::SHARE, Some("share")),
     (m::SESSION_START, Some("start")),
@@ -2566,6 +2569,8 @@ mod tests {
             m::PAGES_CHAT,
             m::INTERVIEW_REPLY,
             m::INTERVIEW_NOTE,
+            m::AUDIT_APPEND,
+            m::AUDIT_CHECKPOINT,
             m::SHARE,
             m::SESSION_START,
             m::ROOM_CHECK,

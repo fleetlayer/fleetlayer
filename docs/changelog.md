@@ -43,6 +43,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Nodes sign what they run into the audit log.** Before a node runs a shared command, it signs a statement saying
+  so with its own key (made on every node) and puts it in the audit log, then checks and keeps the receipt: its
+  statement in the entry, the log's signed checkpoint, and proof that the tree still contains every tree it saw before.
+  A command whose receipt doesn't hold doesn't run, and every ten minutes the node checks the log hasn't shrunk or been
+  rewritten since, as a problem in its health if it has. New link methods `link/audit_append` and
+  `link/audit_checkpoint`, and `signKey` in the hello.
 - **A waiting lease keeps its turn through an authority restart.** `fleetlayer lease acquire --wait` and `fleetlayer
   lease run` look again for up to ten minutes when no node shares the leases tool for a moment (its node redeploying),
   instead of failing with "no leases authority found" and sending the caller to the back of the line.

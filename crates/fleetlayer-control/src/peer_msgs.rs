@@ -79,6 +79,9 @@ pub const LINK_METHODS_CONTAINED: &[&str] = &[
     l::method::EVENTS,
     l::method::WATCHES,
     l::method::INSTRUCTIONS_SHOW,
+    // Its own statements about what it did (at a lower rate, `node_statements`), and the log's checkpoint.
+    l::method::AUDIT_APPEND,
+    l::method::AUDIT_CHECKPOINT,
 ];
 
 /// The link methods an interviewer node is served (`role: interviewer`, sc-9183): its hello. An interviewer's reply

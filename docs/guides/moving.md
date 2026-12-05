@@ -74,7 +74,7 @@ slept, the connection dropped), a new move of the same piece waits, and:
 | Piece | What moves | Afterwards |
 |---|---|---|
 | `control` | `control.yaml` and its folder (the database, the admin token, the audit key) | Nodes switch to the new address by themselves (below) |
-| `node` | `node.yaml`, the node's key and token, and the files its plugins use | Same name and key, so the control plane accepts it and secrets sealed to it still open |
+| `node` | `node.yaml`, the node's keys (age, post-quantum and sign key) and token, its audit receipts, and the files its plugins use | Same name and key, so the control plane accepts it and secrets sealed to it still open |
 | `gateway` | `gateway.yaml` and its folder | This machine's node checks it at its new address |
 | `hub` | The hub's folder (sign-ins, setup tokens) and its login key | The gateway here routes `ai-auth-hub` to it |
 | `pages` (or `apps`) | Its login key, and the space folders unless they're already there | The gateway here routes `pages` and the apps' names to it |

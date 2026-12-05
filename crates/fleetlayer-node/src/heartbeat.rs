@@ -59,6 +59,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(crate::fds::problem());
     // An update refused for its signature (`update.verify_signature`): the node stays on its version.
     problems.extend(crate::update::problem());
+    // The audit log's receipts: no sign key, a control plane that doesn't take statements, or a log that didn't hold.
+    problems.extend(node.audit.problems());
     if has_control && node.link.peer().await.is_none() {
         problems.push("not linked to the control plane".into());
     }

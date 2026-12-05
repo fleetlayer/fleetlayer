@@ -28,6 +28,7 @@ mod me;
 mod memory;
 mod mentions;
 mod new_session;
+mod node_statements;
 mod node_tokens;
 mod notifications;
 mod pages;

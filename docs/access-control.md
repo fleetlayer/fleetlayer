@@ -806,6 +806,43 @@ entry's signature and every published checkpoint. The server does the same for a
 `GET /v1/audit/verify`. Entries written before the log became a tree keep their HMAC chain, which `audit verify`
 still checks.
 
+### Statements nodes sign
+
+Before a node runs a shared command, it signs a statement saying it's about to and puts it in the audit log. That
+makes the log hold the plane to what the node said, not only to what the plane says happened:
+
+- **The node's sign key.** Every node makes an Ed25519 key at `~/.config/fleetlayer/node-sign-key` (the same key as
+  its workload identity) and names it in its hello. The control plane keeps the first one it sees and refuses a
+  different one until the node is enrolled again, as it does with the node's age keys. It keeps every key a node has
+  had, so statements signed before a re-enrolment can still be checked.
+- **The entry carries the statement.** Its decision is `statement`, its subject the node, and its actor the node's
+  signed statement byte for byte: the log it's for, the node, a sequence number, the time, what it did and to what.
+  The control plane refuses a statement for another log or one whose sequence number isn't above the node's last, and
+  `audit verify` checks each statement's signature and that its entry says what the node signed.
+- **The node keeps a receipt.** The control plane answers with the entry, the signed checkpoint of the tree it ended,
+  an inclusion proof and a consistency proof from the last tree the node checked. The node checks all of it: its own
+  bytes and words in the entry, the log's key (pinned by its first receipt), and that the new tree contains the old
+  one. It keeps each receipt in `~/.local/state/fleetlayer/audit/receipts.jsonl`. If the receipt doesn't hold, or a
+  plane that gave receipts stops taking statements, the command doesn't run.
+- **Checked while it runs.** Every ten minutes the node checks the log's latest checkpoint still contains the last
+  one it saw. A log that got smaller, changed key or was rewritten is a problem in the node's health until it
+  restarts. It shows in `fleetlayer status` on that machine and fails the node's own heartbeat check, if it has one
+  (`heartbeat:` in node.yaml), which doesn't go through the control plane.
+
+What this proves: someone holding a node's receipts and its public key (taken from the node, not from the plane) can
+show that the plane dropped or rewrote one of its statements, and the plane can't write a statement in the node's
+name that passes that check. What it doesn't prove yet: that the plane shows everyone the same log. It could show
+the node one tree and an auditor another, until the checkpoints the node sees are compared with the published ones
+(`audit_anchor_dir`) or cosigned by witnesses. A statement records that the node was about to run the command, not
+that it finished.
+
+A node refuses to go on, on purpose, when the log looks rewritten. These ordinary operations look the same to it:
+restoring the control plane from a backup (a smaller tree), rolling it back to a version without audit statements,
+and replacing its audit key file. After one of them, remove `~/.local/state/fleetlayer/audit/state.json` on each node
+(a playbook can); the receipts stay, and the node pins the log again with its next statement. The node's refusal and
+its health problem say the same. Agents on a node can read its sign key, as they can its token: the node is the trust
+boundary, so they can also use up its 120 statements a minute (10 on a node that talks to other fleets).
+
 ## Tools at the level of their own tools
 
 A shared tool is often an MCP server with many tools of its own. The machine sharing it can allow or deny them one by

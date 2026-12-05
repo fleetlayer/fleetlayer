@@ -275,10 +275,12 @@ impl Audit {
     /// Append one row. When the database is busy or locked (another process holds its write lock), it's tried again
     /// up to [`WRITE_TRIES`] times in all; a write that still fails marks the audit log degraded (`/healthz`).
     pub async fn write(&self, db: &Db, tenant: &str, e: &Entry, count: i64) -> anyhow::Result<()> {
-        self.append(db, tenant, e, count, None).await.map(|_| ())
+        self.append(db, tenant, e, count, None, None).await.map(|_| ())
     }
 
-    /// Append one row, with the signed statement of whoever acted; returns its leaf index.
+    /// Append one row, with the signed statement of whoever acted; returns its leaf index. A node's statement (its
+    /// name and seq) is recorded in `node_statements` in the same transaction, so the row and that record exist
+    /// together or not at all.
     pub async fn append(
         &self,
         db: &Db,
@@ -286,9 +288,10 @@ impl Audit {
         e: &Entry,
         count: i64,
         actor: Option<Actor>,
+        statement: Option<(&str, u64)>,
     ) -> anyhow::Result<u64> {
         let _guard = self.write.lock().await;
-        let r = retry_busy(|| self.append_once(db, tenant, e, count, actor.clone())).await;
+        let r = retry_busy(|| self.append_once(db, tenant, e, count, actor.clone(), statement)).await;
         match &r {
             Err(err) => {
                 tracing::error!("audit: a decision couldn't be written: {err}");
@@ -306,7 +309,9 @@ impl Audit {
                         "the stored tree didn't match what row {row} signed: rows up to {row} were changed"
                     ),
                 };
-                if let Err(err) = retry_busy(|| self.append_once(db, crate::db::DEFAULT_TENANT, &e, 1, None)).await {
+                if let Err(err) =
+                    retry_busy(|| self.append_once(db, crate::db::DEFAULT_TENANT, &e, 1, None, None)).await
+                {
                     tracing::error!("audit: recording the mismatch: {err}");
                 }
             }
@@ -322,6 +327,7 @@ impl Audit {
         e: &Entry,
         count: i64,
         actor: Option<Actor>,
+        statement: Option<(&str, u64)>,
     ) -> anyhow::Result<(u64, Option<u64>)> {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         let last =
@@ -386,6 +392,16 @@ impl Audit {
         .bind(sig)
         .execute(&mut *tx)
         .await?;
+        if let (Some((node, seq)), Some(a)) = (statement, &entry.actor) {
+            sqlx::query("INSERT INTO node_statements (tenant, node, seq, idx, signed) VALUES (?, ?, ?, ?, ?)")
+                .bind(&entry.tenant)
+                .bind(node)
+                .bind(seq as i64)
+                .bind(index as i64)
+                .bind(&a.signed)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok((index, mismatch))
     }
@@ -467,6 +483,16 @@ impl Audit {
         let note = self.checkpoint_of(size, root).note(&self.verifier(), &sig);
         anyhow::ensure!(note.verified_by(&self.verifier()), "the stored tree doesn't match what row {size} signed");
         Ok(Some(note.to_string()))
+    }
+
+    /// The entry at leaf `index`, encoded as its leaf was (`AuditEntry::encode`).
+    pub async fn entry(&self, db: &Db, index: u64) -> anyhow::Result<Option<Vec<u8>>> {
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {ROW_COLUMNS} FROM audit_log WHERE seq = ?")))
+            .bind(index as i64 + 1)
+            .fetch_optional(db)
+            .await?;
+        row.map(|r| row_entry(&r).map(|e| e.encode()).map_err(|why| anyhow::anyhow!("audit row {}: {why}", index + 1)))
+            .transpose()
     }
 
     /// The latest signed checkpoint, if any.
@@ -707,6 +733,32 @@ fn read_published(
 /// Check the log: every row against the tree's stored hashes and its signature, the HMAC chain of rows from before the
 /// tree, and the checkpoints and tiles published in `anchors`, if given. Returns the report's lines and whether it's
 /// intact.
+/// What's wrong with a node's statement in `e`, if anything: a statement entry must carry the node's signed statement,
+/// signed by a sign key the node had (by the actor's kid), for this log, and its own fields must say what the node
+/// signed, so the control plane can't attach a node's signature to words of its own.
+fn statement_problem(e: &AuditEntry, log: &str, keys: &HashMap<(String, String, String), String>) -> Option<String> {
+    use fleetlayer_secrets::workload as wl;
+    let is_statement = e.decision == crate::node_statements::DECISION;
+    let a = match (&e.actor, is_statement) {
+        (None, false) => return None,
+        (None, true) => return Some("a node's statement entry without the node's signed statement".into()),
+        (Some(a), _) if a.alg != "EdDSA" => return Some(format!("its actor's signature is {}, not a node's", a.alg)),
+        (Some(_), false) => return Some("a node's signed statement on an entry that isn't a statement".into()),
+        (Some(a), true) => a,
+    };
+    let Some(key) = keys.get(&(e.tenant.clone(), e.subject.clone(), a.kid.clone())) else {
+        return Some(format!("signed by key {} of node {}, which isn't on record", a.kid, e.subject));
+    };
+    let s = match wl::public_key(key).and_then(|k| wl::verify_statement(&a.signed, &k)) {
+        Ok(s) => s,
+        Err(why) => return Some(format!("node {}'s statement doesn't check out: {why}", e.subject)),
+    };
+    if s.log != log || s.node != e.subject || s.verb != e.verb || s.target != e.target || s.detail != e.reason {
+        return Some(format!("its fields don't say what node {} signed", e.subject));
+    }
+    None
+}
+
 pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::Result<(Vec<String>, bool)> {
     let log = audit.verifier();
     let mut problems = Problems::default();
@@ -723,6 +775,14 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     let mut frontier = Frontier::new();
     let (mut legacy_rows, mut legacy_prev, mut in_legacy) = (0u64, LEGACY_GENESIS.to_string(), true);
     let mut signed = 0u64;
+    // Every sign key nodes have had, for their statements: (tenant, node, kid) → key.
+    let node_keys: HashMap<(String, String, String), String> =
+        sqlx::query("SELECT tenant, node, kid, key FROM node_sign_keys")
+            .fetch_all(db)
+            .await?
+            .into_iter()
+            .map(|r| ((r.get(0), r.get(1), r.get(2)), r.get(3)))
+            .collect();
     loop {
         let page = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {ROW_COLUMNS}, legacy_prev_hash, legacy_hash FROM audit_log WHERE seq > ? ORDER BY seq LIMIT ?"
@@ -756,6 +816,9 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                 problems.add(format!("row {seq}: {why}"));
                 empty_entry()
             });
+            if let Some(why) = statement_problem(&entry, &log.name, &node_keys) {
+                problems.add(format!("row {seq}: {why}"));
+            }
             // The HMAC chain of rows from before the tree: they come first, one after another.
             match (r.get::<Option<String>, _>("legacy_prev_hash"), r.get::<Option<String>, _>("legacy_hash")) {
                 (Some(prev), Some(hash)) => {
@@ -963,6 +1026,48 @@ pub async fn run(app: std::sync::Arc<crate::App>, anchors: Option<PathBuf>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_statement_row_must_say_what_its_node_signed() {
+        use fleetlayer_secrets::workload::{NodeKey, Statement};
+        let key = NodeKey::from_seed([4; 32]);
+        let s = Statement {
+            log: "L".into(),
+            node: "build".into(),
+            seq: 1,
+            at: 1,
+            verb: "run".into(),
+            target: "command:x".into(),
+            detail: "d".into(),
+        };
+        let kid = crate::node_statements::kid(&key.public()).unwrap();
+        let keys = HashMap::from([(("t".to_string(), "build".to_string(), kid.clone()), key.public())]);
+        let e = AuditEntry {
+            tenant: "t".into(),
+            at: 1,
+            decision: crate::node_statements::DECISION.into(),
+            subject: "build".into(),
+            verb: "run".into(),
+            target: "command:x".into(),
+            reason: "d".into(),
+            count: 1,
+            actor: Some(Actor { alg: "EdDSA".into(), kid, signed: key.sign_statement(&s) }),
+        };
+        assert_eq!(statement_problem(&e, "L", &keys), None);
+        assert!(statement_problem(&e, "another log", &keys).is_some());
+        let mut changed = e.clone();
+        changed.target = "command:other".into();
+        assert!(statement_problem(&changed, "L", &keys).is_some());
+        let mut unsigned = e.clone();
+        unsigned.actor = None;
+        assert!(statement_problem(&unsigned, "L", &keys).is_some());
+        let mut unknown = e.clone();
+        unknown.actor.as_mut().unwrap().kid = "nobody".into();
+        assert!(statement_problem(&unknown, "L", &keys).unwrap().contains("isn't on record"));
+        let mut not_statement = e.clone();
+        not_statement.decision = "allowed".into();
+        assert!(statement_problem(&not_statement, "L", &keys).is_some());
+    }
+
     use super::*;
 
     fn e(decision: &str, target: &str) -> Entry {
