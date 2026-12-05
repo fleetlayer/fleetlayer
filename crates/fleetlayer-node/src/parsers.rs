@@ -447,7 +447,15 @@ echo "{\"summary\":\"from $FLEETLAYER_ENDPOINT in $(basename "$PWD")\",\"body\":
             eprintln!("no python3: skipped");
             return;
         }
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/webhook-parsers");
+        // Copies outside the repository: a parser runs with a cleared environment, so where `python3` is a mise shim
+        // (a build server), the repository's mise.toml would be untrusted and the shim would refuse to run it.
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/webhook-parsers");
+        let copy = tempfile::tempdir().unwrap();
+        for f in std::fs::read_dir(&examples).unwrap() {
+            let f = f.unwrap().path();
+            std::fs::copy(&f, copy.path().join(f.file_name().unwrap())).unwrap();
+        }
+        let dir = copy.path();
         let sample = |n: &str| serde_json::from_slice::<Value>(&std::fs::read(dir.join(n)).unwrap()).unwrap();
         let mut req = request();
         req.body = sample("gatus-sample.json");

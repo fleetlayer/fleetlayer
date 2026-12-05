@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`scripts/on-dev` says when the build's memory cap killed it** (sc-9816). A build or test that ran past its memory
+  scope used to fail with no error at all (systemd stops the whole scope, so cargo dies without a word). Now on-dev
+  reads the scope's result and says it ran out of memory, or which signal killed it. The example parsers' test no
+  longer fails on a build host whose `python3` is a mise shim: it runs copies of them outside the repository.
 - **Spend: a credentials file that arrives late costs no read.** On a new billing node the 1Password plugin writes the
   key files a minute or two after the spend plugin starts. The first read used to fail for every account and wait its
   whole interval (six hours for AWS). An account isn't asked now until its file is there, the file is looked for every

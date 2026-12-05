@@ -42,6 +42,11 @@ systemd-run --scope -q -p MemoryMax=12G -p MemorySwapMax=0 \
   before the host itself runs short. The agent sees a failed build, not a frozen machine.
 - `MemorySwapMax=0` stops the scope from swapping its way past the limit. A build that swaps is slower than one that
   fails and gets retried, and it drags the whole host down with it.
+- **Say when the limit was the cause.** Once the kernel kills one process in the scope, systemd stops the whole scope,
+  so cargo dies without printing an error and the build just fails. Name the scope (`--unit=<name>`) and, after a
+  failure, read `systemctl show <name>.scope -p Result`: `oom-kill` means the limit killed it, so tell the agent that
+  instead of leaving it to hunt for a bug that isn't there. Then `systemctl reset-failed <name>.scope`.
+  `scripts/on-dev` does this.
 - `taskset` keeps builds on some cores and leaves the rest for other work (a CI runner, the host's services).
 - `-j` matches the CPUs and the memory: fewer jobs, fewer rustc processes holding memory at the same time.
 

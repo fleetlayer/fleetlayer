@@ -182,8 +182,11 @@ run() {
   log=$(mktemp)
   # The checkout's mise.toml (the lint tools) is new to mise in every copy here, and a host whose python3 or node is a
   # mise shim then refuses to run them ("Config files ... are not trusted"): trust this copy for the command.
+  # The scope is named, so that after a failure its result says whether the memory cap killed it: systemd then stops
+  # the whole scope, and cargo dies without a word.
   remote_run() {
-    ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS='$remote' && { $cache true; } && systemd-run --scope -q $scope_opts -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 $pin $1" 2>&1 |
+    local unit="fleetlayer-on-dev-$$-$RANDOM"
+    ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS='$remote' && { $cache true; } && { systemd-run --scope -q --unit=$unit $scope_opts -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 $pin $1; s=\$?; r=\$(systemctl show $unit.scope -p Result --value 2>/dev/null); systemctl reset-failed $unit.scope 2>/dev/null; if [ \"\$r\" = oom-kill ]; then echo \"on-dev: out of memory: the build's cap ($mem on $host) killed it, so the failure above (or the lack of one) isn't the code's. Run fewer tests at once (-p <crate>, or -- --test-threads 2), or run it again when the host is quieter.\" >&2; elif [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
       grep --line-buffered -v setlocale | tee "$log"
     return "${PIPESTATUS[0]}"
   }
