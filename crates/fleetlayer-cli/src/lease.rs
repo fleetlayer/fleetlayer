@@ -175,7 +175,7 @@ pub struct At {
 pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow::Result<()> {
     match command {
         LeaseCommand::Acquire { kind, reason, payload, wait, or, exclude, ttl, idle, pid, priority, at } => {
-            let target = target(socket, &at).await?;
+            let target = if wait { target_waiting(socket, &at).await? } else { target(socket, &at).await? };
             let payload = parse_payload(payload)?;
             let caller = crate::caller();
             let in_session = !caller["sessionId"].is_null() || !caller["address"].is_null();
@@ -206,7 +206,7 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
         }
         LeaseCommand::Run { kind, reason, payload, or, exclude, ttl, priority, at, command } => {
             let payload = parse_payload(payload)?;
-            let target = target(socket, &at).await?;
+            let target = target_waiting(socket, &at).await?;
             let reason = reason.unwrap_or_else(|| {
                 let c = command.join(" ");
                 if c.chars().count() > 120 { format!("{}…", c.chars().take(120).collect::<String>()) } else { c }
@@ -528,6 +528,28 @@ fn report(lease: &Value, as_json: bool) {
 /// The authority's tool and node, `(tool, node)`.
 async fn target(socket: &Path, at: &At) -> anyhow::Result<(String, String)> {
     find_tool(socket, at.at.as_deref(), "leases", "leases authority", "FLEETLAYER_LEASES").await
+}
+
+/// How long a waiting command keeps looking for an authority that isn't there (its node redeploying): long enough
+/// for a restart, short enough that a fleet with no authority at all hears so the same hour.
+const FIND_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// [`target`] for a command that waits anyway: an authority missing for a moment (its node restarting, so no node
+/// shares the tool) is looked for again rather than failing the wait, which would send the caller to the back of the
+/// line (cigen-agents, 5 Dec 2026).
+async fn target_waiting(socket: &Path, at: &At) -> anyhow::Result<(String, String)> {
+    let deadline = tokio::time::Instant::now() + FIND_FOR;
+    let mut backoff = Duration::from_secs(2);
+    loop {
+        match target(socket, at).await {
+            Err(e) if transient(&e) && tokio::time::Instant::now() < deadline => {
+                eprintln!("{e}; looking again in {}s", backoff.as_secs());
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(15));
+            }
+            other => break other,
+        }
+    }
 }
 
 /// The node sharing tool `name` that this session may use, or the one `at` names (`<node>` or `<tool>@<node>`):
