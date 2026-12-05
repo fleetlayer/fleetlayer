@@ -36,7 +36,10 @@
 # The build hosts come from $FLEETLAYER_DEV_HOST, or from .dev-host at the checkout's root (gitignored): one SSH host
 # with Rust (rustup) and rsync per line, optionally followed by its build-slot name and the memory for heavy and light
 # commands (`build-a build-a 12G 6G`; heavy '-' means light commands only), then optionally `slice=<unit>` (the build's
-# scope goes inside that systemd slice) and `cpus=<list|all>` (the cores it's pinned to, 0-7 by default; all: none). With several hosts, each checkout always
+# scope goes inside that systemd slice) and `cpus=<list|all>` (the cores it's pinned to, 0-7 by default; all: none), or
+# `os=macos` for a Mac (`laptop laptop-build 12G 6G os=macos`): the copy goes under ~/.local/state/fleetlayer-builds and
+# cargo runs under nice with no memory cap or pinning (a Mac has no cgroups: the lease's admission is the guard), and
+# the Docker commands (swift-test, android-*, kmp) don't run there. With several hosts, each checkout always
 # uses the same one for each class (picked from its name), so its target/ stays warm there. A line `pool <name>` (or
 # $FLEETLAYER_DEV_POOL) takes the slot from that lease pool instead and builds on the line whose slot name is the member
 # the pool gave (own machines first, a rented box only as overflow: docs/plugins/leases.md).
@@ -65,12 +68,20 @@ line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
 if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
   got=${FLEETLAYER_LEASE_KIND%-light}
   line=$(printf '%s\n' "$candidates" | awk -v k="$got" '$2 == k {print; exit}')
-  # A line with words this script doesn't know (a macOS host's, for a builder still to come) counts as missing too.
-  if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i !~ /^(slice|cpus)=/) bad = 1} END {exit !bad}'; then
-    echo "on-dev: the .dev-host line for $got has words this script doesn't know (only slice= and cpus= after the memory); asking the pool again without it." >&2
+  # A line with words this script doesn't know (one written for a newer copy of it) counts as missing too.
+  if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i !~ /^(slice=|cpus=|os=(linux|macos)$)/) bad = 1} END {exit !bad}'; then
+    echo "on-dev: the .dev-host line for $got has words this script doesn't know (only slice=, cpus= and os=linux|macos after the memory); asking the pool again without it." >&2
     [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
     exit 75
   fi
+  # A Mac's line for a command that runs in Docker on Linux: the same, so a Linux member builds it.
+  case $cmd in swift-test | android-* | kmp)
+    if [ -n "$line" ] && printf '%s\n' "$line" | awk '{for (i = 5; i <= NF; i++) if ($i == "os=macos") m = 1} END {exit !m}'; then
+      echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, a Mac, and $cmd runs in Docker on Linux; asking the pool again without it." >&2
+      [ -n "${FLEETLAYER_DEV_SLOT_MISSING:-}" ] && printf '%s\n' "$FLEETLAYER_LEASE_KIND" >> "$FLEETLAYER_DEV_SLOT_MISSING"
+      exit 75
+    fi ;;
+  esac
   if [ -z "$line" ]; then
     # Not a build that fails: the slot goes back and the pool is asked again without this member (the outer run).
     echo "on-dev: the $pool pool gave $FLEETLAYER_LEASE_KIND, which no line in .dev-host names; asking the pool again without it. Add a line for $got to build there too." >&2
@@ -81,14 +92,21 @@ fi
 read -r host slot_name heavy_mem light_mem extra <<<"$line"
 # Optional words after the memory: slice=<unit> runs the build's scope inside that slice (the host's own cap on all
 # builds, which keeps room for sshd), cpus=<list|all> the cores it may use (0-7 by default; all: no pinning).
-slice='' cpus=0-7
+slice='' cpus=0-7 os=linux
 for word in ${extra:-}; do
   case $word in
     slice=*) slice=${word#slice=} ;;
     cpus=*) cpus=${word#cpus=} ;;
-    *) die "unknown word $word on the .dev-host line for ${slot_name:-$host} (slice=<unit> and cpus=<list|all> are known)" ;;
+    os=linux | os=macos) os=${word#os=} ;;
+    *) die "unknown word $word on the .dev-host line for ${slot_name:-$host} (slice=<unit>, cpus=<list|all> and os=linux|macos are known)" ;;
   esac
 done
+# A Mac has no systemd or cgroups: no slice, no pinning (taskset), and no Docker commands.
+if [ "$os" = macos ]; then
+  [ -z "$slice" ] || die "slice= is for a Linux host's systemd; the .dev-host line for ${slot_name:-$host} says os=macos"
+  cpus=all
+  case $cmd in swift-test | android-* | kmp) die "$cmd runs in Docker on a Linux build host; ${slot_name:-$host} is a Mac (os=macos): pick a Linux host (FLEETLAYER_DEV_HOST)" ;; esac
+fi
 case $slice in *[!A-Za-z0-9_.@-]*) die "slice=$slice isn't a unit name" ;; esac
 case $cpus in "" | *[!0-9,-]*) [ "$cpus" = all ] || die "cpus=$cpus isn't all or a list like 0-7" ;; esac
 scope_opts=
@@ -104,6 +122,8 @@ export FLEETLAYER_DEV_SLOT_RESOURCE=${slot_name:-}
 heavy_mem=${heavy_mem:-12G}
 light_mem=${light_mem:-6G}
 remote_root=/opt/code/fleetlayer/checkouts
+# On a Mac, the one folder its build setup allows (relative to the home folder, where ssh and rsync start).
+[ "$os" = macos ] && remote_root=.local/state/fleetlayer-builds
 remote=$remote_root/$name
 
 sync() {
@@ -186,6 +206,12 @@ run() {
   # the whole scope, and cargo dies without a word.
   remote_run() {
     local unit="fleetlayer-on-dev-$$-$RANDOM"
+    if [ "$os" = macos ]; then
+      # No memory scope on a Mac: nice keeps the person's own work ahead of the build, and a kill still says so.
+      ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:/opt/homebrew/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS=\$HOME/'$remote' && { $cache true; } && { nice -n 10 $1; s=\$?; if [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
+        grep --line-buffered -v setlocale | tee "$log"
+      return "${PIPESTATUS[0]}"
+    fi
     ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS='$remote' && { $cache true; } && { systemd-run --scope -q --unit=$unit $scope_opts -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 $pin $1; s=\$?; r=\$(systemctl show $unit.scope -p Result --value 2>/dev/null); systemctl reset-failed $unit.scope 2>/dev/null; if [ \"\$r\" = oom-kill ]; then echo \"on-dev: out of memory: the build's cap ($mem on $host) killed it, so the failure above (or the lack of one) isn't the code's. Run fewer tests at once (-p <crate>, or -- --test-threads 2), or run it again when the host is quieter.\" >&2; elif [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
       grep --line-buffered -v setlocale | tee "$log"
     return "${PIPESTATUS[0]}"

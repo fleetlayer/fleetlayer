@@ -253,6 +253,19 @@ at once wants `cpus=all`, or both share the same eight cores while the rest sit 
 build-c  build-c  24G 12G slice=builds.slice cpus=all
 ```
 
+A Mac can take builds too, with `os=macos` on its line:
+
+```text
+laptop  laptop-build  12G 6G os=macos
+```
+
+A Mac has no systemd or cgroups, so its builds run under `nice` with no memory cap and no pinning: the lease's own
+admission is the guard (give the kinds a capacity check that admits builds only on power and with memory to spare). The
+checkout's copy goes under `~/.local/state/fleetlayer-builds`, so the SSH key's account needs nothing outside it, and
+`slice=` is refused there. The commands that run in Docker on Linux (`swift-test`, `android-*`, `kmp`) don't run on a
+Mac: given one, a pool asks again without it, and a single Mac host refuses them and says to pick a Linux host. Watch
+the Mac's disk, since a `target/` grows to tens of GB.
+
 `scripts/on-dev` gives each checkout one host, picked from the checkout's name, and keeps it: that host already has the
 checkout's copy and its warm `target/`, so moving between hosts for each command would cost a cold build every time.
 With a dozen worktrees, the names spread them over the hosts. It then takes that host's slot (heavy or light) and runs

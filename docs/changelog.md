@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`scripts/on-dev` builds on a Mac.** `os=macos` on a `.dev-host` line keeps the copy under
+  `~/.local/state/fleetlayer-builds` and runs cargo under `nice`, with no memory cap or pinning (a Mac has neither; the
+  lease's admission guards it). The Docker commands don't run there, and a pool that gives a Mac for one asks again
+  without it. See [Shared build machines](guides/shared-build-machines.md).
 - **A session's tab never makes it a person, a team, a role or a plugin.** Whoever can rename a terminal tab chooses
   its label, and a session acted as `<tab>@<node>`, so a tab renamed `person:…` or `plugin:…` could send, start,
   hand off or close sessions under that name. A session whose tab starts with a name the access policy reserves

@@ -2371,6 +2371,19 @@ kernel's memory pressure, and the swap-out rate over the last minute (`pswpout` 
 `vm_stat`, both counted in pages: multiply by the page size, 16 KiB on Apple silicon). Solved by `max_swap_rate` and
 the plugin's `swapOutRate` and `swap_out_mb_s` watch; `max_swap` stays for whoever wants it, documented as lagging.
 
+## Building Rust on a Mac over SSH, from a Linux agent machine
+
+A small agent VM can't build a big Rust workspace, and the person's Mac often has the cores and memory to spare. A build
+script written for Linux build servers trips on a Mac at once: no `systemd-run` scope for a memory cap, no `taskset`
+for pinning, no `docker --cgroup-parent`, and a build folder under `/opt` the SSH account can't (and shouldn't) write.
+Solved in `scripts/on-dev` by an `os=macos` word on the `.dev-host` line (sc-9876): the copy goes under
+`~/.local/state/fleetlayer-builds` (the one folder the Mac's build key may use, with `from=` and no pty or forwarding
+in `authorized_keys`), cargo runs under `nice -n 10` with Homebrew's rsync and the person's rustup on PATH, and the
+Docker commands are refused (a pool asks again without the Mac). The memory cap is replaced by the lease's admission,
+which lets laptop builds in only on power with room. A cold `cargo check` of one crate took about four minutes. Watch
+the disk: the first Mac used was 95% full. Where it lives: `docs/guides/shared-build-machines.md` (5), the script's
+header.
+
 ## Emptying a machine of agents before it's paused
 
 Pausing or deleting a rented machine with sessions on it loses their work in progress, and a session nobody told
