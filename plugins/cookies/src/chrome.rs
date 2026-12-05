@@ -517,3 +517,22 @@ mod tests {
         assert_eq!(chrome_time_to_unix(13_253_932_800_000_000), Some(1_609_459_200));
     }
 }
+
+#[cfg(test)]
+mod golden {
+    /// Keys and a cookie made with the crates before an upgrade (sc-9724: pbkdf2 0.12, sha1 0.10, aes 0.8, cbc 0.1)
+    /// come out the same: the browser's format doesn't change with them.
+    #[test]
+    fn keys_and_a_cookie_open_the_same() {
+        assert_eq!(hex::encode(super::derive(b"peanuts", 1)), "fd621fe5a2b402539dfa147ca9272778");
+        assert_eq!(hex::encode(super::derive(b"keychain pw", 1003)), "99e4dfbd47203ff0fcdd72ddb5ce3402");
+        let k = super::derive(b"peanuts", 1);
+        let sealed = hex::decode(
+            "763130a3c999045e826b9675c4f6efd36718ac607716481b40c352f67471dabe6595ead877a97ebeb1dbaf7b2210e61f99bb87",
+        )
+        .unwrap();
+        assert_eq!(super::fixture::encrypt(&k, b"v10", "example.com", "cookie-value", true), sealed);
+        let keys = super::Keys { v10: vec![k], v11: vec![] };
+        assert_eq!(super::decrypt("example.com", "", &sealed, &keys, true).unwrap(), "cookie-value");
+    }
+}

@@ -2977,3 +2977,14 @@ mod tests {
         assert_eq!(raise(None, false), None);
     }
 }
+
+#[cfg(test)]
+mod golden {
+    /// A fill sealed before a crypto crate upgrade opens the same after it (sc-9724; made with chacha20poly1305 0.10).
+    #[test]
+    fn a_fill_sealed_before_opens() {
+        let sealed = "020202020202020202020202bb462da2c24eecdc16df6a53d56ffcb5090ceddb9db8f84d809564b70c";
+        assert_eq!(super::open_fill("focus", 3, sealed).unwrap().as_slice(), br#"{"value":"x"}"#);
+        assert!(super::open_fill("focus", 4, sealed).is_none(), "bound to its marker");
+    }
+}

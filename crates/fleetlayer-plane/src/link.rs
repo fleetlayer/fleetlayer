@@ -370,3 +370,22 @@ mod tests {
         assert_ne!(PROTOCOL, "fleetlayer-peer-link/1", "the hybrid link is a new protocol");
     }
 }
+
+#[cfg(test)]
+mod golden {
+    //! A link's frames seal to the same bytes across crypto crate upgrades (sc-9724; made with chacha20poly1305 0.10).
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn frames_seal_and_open_the_same() {
+        let (one, two) = ("f876df95f6fa3b2a10c22e445b0245dc90a2c2fd8b0951c38f", "9a410482a54ee202c3455e3f1cb2d3f14156fcc3afd061047d");
+        let mut s = super::Sealer::new(&[9; 32]);
+        assert_eq!(s.seal(b"frame one").unwrap(), unhex(one));
+        assert_eq!(s.seal(b"frame two").unwrap(), unhex(two));
+        let mut o = super::Opener::new(&[9; 32]);
+        assert_eq!(o.open(&unhex(one)).unwrap(), b"frame one");
+        assert_eq!(o.open(&unhex(two)).unwrap(), b"frame two");
+    }
+}
