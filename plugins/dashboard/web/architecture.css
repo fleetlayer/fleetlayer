@@ -5,21 +5,21 @@
   --a-bg: #ffffff; --a-panel: #f8fafc; --a-card: #ffffff; --a-line: #e2e8f0; --a-strong: #cbd5e1;
   --a-ink: #0f172a; --a-ink2: #334155; --a-mute: #64748b; --a-accent: #2f5bd3; --a-accent-bg: #eef2fd;
   --a-agents: #3b82f6; --a-agents-bg: #eff6ff; --a-signed: #16a34a; --a-secret: #d97706; --a-link: #64748b;
-  --a-out: #94a3b8; --a-disc: #ffffff;
+  --a-out: #94a3b8; --a-disc: #ffffff; --a-deny: #dc2626; --a-some: #2563eb;
   font-family: Inter, sans-serif;
 }
 .arch.t-dark {
   --a-bg: #0b0d12; --a-panel: #11141b; --a-card: #151922; --a-line: #1f2430; --a-strong: #2a3140;
   --a-ink: #e6e8ec; --a-ink2: #b6becb; --a-mute: #8b94a3; --a-accent: #8aa6f0; --a-accent-bg: #151b2e;
   --a-agents: #60a5fa; --a-agents-bg: #111a2b; --a-signed: #22c55e; --a-secret: #f59e0b; --a-link: #7d8696;
-  --a-out: #556072; --a-disc: #e6e8ec;
+  --a-out: #556072; --a-disc: #e6e8ec; --a-deny: #f87171; --a-some: #60a5fa;
 }
 @media (prefers-color-scheme: dark) {
   .arch.t-auto {
     --a-bg: #0b0d12; --a-panel: #11141b; --a-card: #151922; --a-line: #1f2430; --a-strong: #2a3140;
     --a-ink: #e6e8ec; --a-ink2: #b6becb; --a-mute: #8b94a3; --a-accent: #8aa6f0; --a-accent-bg: #151b2e;
     --a-agents: #60a5fa; --a-agents-bg: #111a2b; --a-signed: #22c55e; --a-secret: #f59e0b; --a-link: #7d8696;
-    --a-out: #556072; --a-disc: #e6e8ec;
+    --a-out: #556072; --a-disc: #e6e8ec; --a-deny: #f87171; --a-some: #60a5fa;
   }
 }
 .arch text { font-family: Inter, sans-serif; fill: var(--a-ink); }
@@ -92,3 +92,18 @@
 .arch-panel { padding: 0; overflow: hidden; }
 .arch-scroll { overflow-x: auto; }
 .arch-scroll .arch { display: block; width: 100%; min-width: 60rem; height: auto; }
+
+/* Access: the matrix's cells, each a state. */
+.arch .a-stripe { fill: var(--a-panel); }
+.arch .a-mark.a-agents { fill: var(--a-agents); }
+.arch .a-mark.c-denied { fill: var(--a-deny); }
+.arch .a-cell { fill-opacity: .12; stroke-opacity: .55; stroke-width: 1; }
+.arch .a-cell.c-allowed { fill: var(--a-signed); stroke: var(--a-signed); }
+.arch .a-cell.c-ask { fill: var(--a-secret); stroke: var(--a-secret); }
+.arch .a-cell.c-some { fill: var(--a-some); stroke: var(--a-some); }
+.arch .a-cell.c-denied { fill: var(--a-deny); stroke: var(--a-deny); }
+.arch .a-cell-t { font-size: 11.5px; font-weight: 650; }
+.arch .a-cell-t.c-allowed { fill: var(--a-signed); }
+.arch .a-cell-t.c-ask { fill: var(--a-secret); }
+.arch .a-cell-t.c-some { fill: var(--a-some); }
+.arch .a-cell-t.c-denied { fill: var(--a-deny); }

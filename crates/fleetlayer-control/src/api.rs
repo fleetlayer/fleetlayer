@@ -1963,6 +1963,14 @@ pub async fn get_policy(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiR
     Ok(Json(json!({"text": text, "builtin": builtin, "policy": policy})))
 }
 
+/// `GET /v1/access` (admin token, or a delegate token for one of the tenant's admins): the access map, each node's
+/// reach across the fleet as the policy decides it now ([`crate::access_map`]).
+pub async fn get_access(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    people_actor(&app, &headers, "policy").await?;
+    let map = crate::access_map::build(&app, DEFAULT_TENANT).await.map_err(internal)?;
+    Ok(Json(serde_json::to_value(map).map_err(|e| internal(e.into()))?))
+}
+
 /// `/livez`: 200 while the server answers requests at all, touching nothing else (not the database). For a liveness
 /// probe: restarting the server doesn't make a busy disk faster, so liveness never depends on the database; readiness
 /// and uptime checks use `/healthz`.

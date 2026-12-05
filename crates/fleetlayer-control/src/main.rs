@@ -6,6 +6,7 @@
 //! Self-hosted: one binary and a SQLite file. The API and node links listen on one port; webhooks on another, so only
 //! that one needs to face the internet.
 
+mod access_map;
 mod acl;
 mod api;
 mod approvals;
@@ -2707,6 +2708,7 @@ async fn serve(
         .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
         .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))
         .route("/v1/policy", get(api::get_policy))
+        .route("/v1/access", get(api::get_access))
         .route("/v1/links", get(api::get_links).post(api::post_link))
         .route("/v1/nodes/ownerless", get(api::get_ownerless))
         .route("/v1/nodes/join", axum::routing::post(node_tokens::post_join))

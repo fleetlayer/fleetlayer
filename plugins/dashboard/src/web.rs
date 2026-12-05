@@ -235,8 +235,15 @@ impl App {
     }
 
     /// The snapshot with the control plane's webhook endpoints, for the Architecture page: read each time (a
-    /// handful of rows), never kept.
-    pub async fn with_endpoints(&self, v: &Viewer, snap: Arc<crate::model::Snapshot>) -> Arc<crate::model::Snapshot> {
+    /// handful of rows), never kept. With `access`, the access map too (`GET /v1/access`, for the Access layout only:
+    /// it decides every role against everything, so it isn't asked for the other layouts). A viewer the control plane
+    /// won't show it to gets the layout's own note instead of an error.
+    pub async fn with_endpoints(
+        &self,
+        v: &Viewer,
+        snap: Arc<crate::model::Snapshot>,
+        access: bool,
+    ) -> Arc<crate::model::Snapshot> {
         let Source::Control(c) = &self.source else { return snap };
         let mut mine = (*snap).clone();
         match c.get_for("/v1/endpoints", self.acting_as(v)).await {
@@ -244,6 +251,10 @@ impl App {
             Err(e) => {
                 mine.errors.insert("endpoints", e.to_string());
             }
+        }
+        if access {
+            mine.access =
+                c.get_for("/v1/access", self.acting_as(v)).await.ok().and_then(|v| serde_json::from_value(v).ok());
         }
         Arc::new(mine)
     }
@@ -690,9 +701,9 @@ async fn architecture_svg(State(app): St, headers: HeaderMap, Query(q): Query<Pa
         Ok(v) => v,
         Err(r) => return r,
     };
-    let snap = app.with_endpoints(&v, app.snapshot(&v).await).await;
-    let f = crate::arch::Fleet::from(&snap);
     let which = crate::arch::layout(q.layout.as_deref());
+    let snap = app.with_endpoints(&v, app.snapshot(&v).await, which == "access").await;
+    let f = crate::arch::Fleet::from(&snap);
     let theme = crate::arch::Theme::parse(q.theme.as_deref());
     let body = crate::arch::standalone(&f, which, theme, "Fleet architecture");
     let name =
@@ -773,7 +784,12 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         (snap, None)
     };
     let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
-    let snap = if which == Page::Architecture { app.with_endpoints(&v, snap).await } else { snap };
+    let snap = if which == Page::Architecture {
+        let access = crate::arch::layout(q.layout.as_deref()) == "access";
+        app.with_endpoints(&v, snap, access).await
+    } else {
+        snap
+    };
     let stepup = |id: &str| if powers.windows { app.stepup_url(&v, id) } else { None };
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now: views::now_ms(), stepup: &stepup, here: path };
     let mut main = match which {

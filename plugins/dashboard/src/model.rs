@@ -323,6 +323,45 @@ pub struct NotifyKind {
     pub routes: Vec<String>,
 }
 
+/// Who may use what across the fleet (`GET /v1/access`): a row per node, a column per kind of reach and per shared
+/// thing, each cell as the access policy decides it now.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AccessMap {
+    pub columns: Vec<AccessColumn>,
+    pub rows: Vec<AccessRow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AccessColumn {
+    pub key: String,
+    pub label: String,
+    /// `sessions`, `tool`, `command` or `pages`.
+    pub kind: String,
+    pub node: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AccessRow {
+    pub node: String,
+    pub decided_as: String,
+    pub sessions: usize,
+    pub untrusted: bool,
+    pub cells: BTreeMap<String, AccessCell>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct AccessCell {
+    /// `allowed`, `ask`, `some` or `denied`.
+    pub state: String,
+    pub allowed: usize,
+    pub ask: usize,
+    pub total: usize,
+}
+
 /// A webhook endpoint (`GET /v1/endpoints`): never its address or secrets, only what it is and how it's protected.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -406,6 +445,9 @@ pub struct Snapshot {
     pub usage_trend: Option<Value>,
     /// The webhook endpoints (`GET /v1/endpoints`), fetched for the Architecture page only.
     pub endpoints: Vec<Endpoint>,
+    /// The access map (`GET /v1/access`), fetched for the Architecture page's Access layout only; None without it (a
+    /// viewer who isn't an admin, or a control plane without it).
+    pub access: Option<AccessMap>,
 }
 
 impl Snapshot {

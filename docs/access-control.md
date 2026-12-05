@@ -25,8 +25,9 @@ agents they limit can't change.
    actually did.
 4. **Untrusted input stays marked.** A message from an agent in an untrusted group arrives labelled as outside data,
    so the agent that receives it treats it as it would treat the email itself.
-5. **Every decision can be explained and tested.** `acl explain` names the rules behind a decision; `acl test` checks
-   a file of expected decisions, in CI, before a change ships.
+5. **Every decision can be explained and tested.** The dashboard's Architecture page draws the whole policy as a
+   matrix (its Access layout: every node against everything it could reach), `acl explain` names the rules behind a
+   decision; `acl test` checks a file of expected decisions, in CI, before a change ships.
 
 ## Who and what
 

@@ -651,8 +651,50 @@ impl Demo {
             {"label": "uptime-gatus", "channel": "alerts", "eventCount": 17, "signed": false, "config": {}},
         ]))
         .expect("demo endpoints");
+        s.access = Some(demo_access());
         s
     }
+}
+
+/// The demo's access map (`GET /v1/access`): the reviewer reads strangers' pull requests, so a policy keeps it to
+/// messaging and away from shared tools; the edge node asks before it starts sessions elsewhere.
+fn demo_access() -> crate::model::AccessMap {
+    let cell = |state: &str, allowed: usize, ask: usize, total: usize| json!({"state": state, "allowed": allowed, "ask": ask, "total": total});
+    let all = |n: usize| cell("allowed", n, 0, n);
+    let none = |n: usize| cell("denied", 0, 0, n);
+    let (yes, ask, no) = (all(1), cell("ask", 0, 1, 1), none(1));
+    let row = |node: &str, tab: &str, sessions: usize, untrusted: bool, cells: Value| {
+        json!({"node": node, "decidedAs": format!("{tab}@{node}"), "sessions": sessions, "untrusted": untrusted,
+               "cells": cells})
+    };
+    let cols = |m: &Value, r: &Value, a: &Value, st: &Value, b: &Value, f: &Value, d: &Value, p: &Value| {
+        json!({"message": m, "read": r, "answer": a, "start": st, "tool:browser@laptop": b,
+               "tool:shared-folders@laptop": f, "command:deploy@build": d, "page:handbook/*": p})
+    };
+    serde_json::from_value(json!({
+        "columns": [
+            {"key": "message", "label": "Message sessions", "kind": "sessions"},
+            {"key": "read", "label": "Read sessions", "kind": "sessions"},
+            {"key": "answer", "label": "Answer prompts", "kind": "sessions"},
+            {"key": "start", "label": "Start sessions", "kind": "sessions"},
+            {"key": "tool:browser@laptop", "label": "browser on laptop", "kind": "tool", "node": "laptop"},
+            {"key": "tool:shared-folders@laptop", "label": "shared-folders on laptop", "kind": "tool", "node": "laptop"},
+            {"key": "command:deploy@build", "label": "deploy on build", "kind": "command", "node": "build"},
+            {"key": "page:handbook/*", "label": "Pages: handbook", "kind": "pages", "node": "edge"},
+        ],
+        "rows": [
+            row("workers", "api", 5, false, cols(&all(5), &all(5), &all(5), &all(6), &ask, &ask, &yes, &yes)),
+            row("reviewer", "review", 1, true,
+                cols(&cell("some", 2, 0, 5), &none(5), &none(5), &none(6), &no, &no, &no, &no)),
+            row("build", "ci", 2, false, cols(&all(5), &all(5), &none(5), &all(6), &ask, &no, &yes, &yes)),
+            row("laptop", "notes", 2, false, cols(&all(5), &all(5), &all(5), &all(6), &no, &no, &ask, &yes)),
+            row("studio", "design", 1, false, cols(&all(5), &all(5), &all(5), &all(6), &ask, &ask, &ask, &yes)),
+            row("edge", "edge", 1, false,
+                cols(&all(5), &all(5), &none(5), &cell("ask", 0, 6, 6), &no, &no, &no, &yes)),
+            row("old-mini", "-", 0, false, cols(&all(5), &all(5), &all(5), &all(6), &ask, &ask, &yes, &yes)),
+        ],
+    }))
+    .expect("demo access map")
 }
 
 /// A demo account: its key, its week's figure now, its reset, and where its previous week ended.

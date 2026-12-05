@@ -30,7 +30,7 @@ const pages = [
 ];
 // Each Architecture layout on its own, as its export draws it (architecture/<layout>-<theme>-1440): the gallery's
 // Architecture tab.
-const layouts = ["cloud", "columns", "zones", "radial"];
+const layouts = ["cloud", "columns", "zones", "radial", "access"];
 const widths = [
   [1440, 900],
   [390, 844],

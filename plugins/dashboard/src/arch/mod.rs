@@ -7,6 +7,7 @@
 //! signature is checked and amber when only the secret in its address protects it; and the outside services the
 //! nodes' plugins call.
 
+mod access;
 mod cloud;
 mod columns;
 pub mod logos;
@@ -24,6 +25,11 @@ pub const LAYOUTS: &[(&str, &str, &str)] = &[
     ("columns", "Columns", "Left to right in the order a delivery travels"),
     ("zones", "Zones", "Trust zones with numbered flows and a table of them, for an audit report"),
     ("radial", "Radial", "The control plane in the middle, machines and outside services around it"),
+    (
+        "access",
+        "Access",
+        "Who may use what: every role against everything it could reach, as the access policy decides",
+    ),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,6 +133,8 @@ pub struct Fleet {
     pub machines: Vec<AMachine>,
     pub senders: Vec<Sender>,
     pub outbound: Vec<Outbound>,
+    /// The access map, when the control plane gave one (the Access layout only).
+    pub access: Option<crate::model::AccessMap>,
 }
 
 /// Plugins that mean a node runs agent sessions.
@@ -276,7 +284,7 @@ impl Fleet {
                 }
             }
         }
-        Fleet { machines, senders, outbound }
+        Fleet { machines, senders, outbound, access: s.access.clone() }
     }
 
     pub fn node_count(&self) -> usize {
@@ -441,6 +449,7 @@ pub fn svg(f: &Fleet, which: &str, theme: Theme, title: &str) -> String {
         "columns" => columns::draw(f, title),
         "zones" => zones::draw(f, title),
         "radial" => radial::draw(f, title),
+        "access" => access::draw(f, title),
         _ => cloud::draw(f, title),
     };
     format!(
@@ -557,6 +566,16 @@ mod tests {
         for (k, _, _) in LAYOUTS {
             for t in [Theme::Light, Theme::Dark] {
                 let g = svg(&f, k, t, "T");
+                if *k == "access" {
+                    // The Access matrix is about roles, not webhooks: a row for every node, and every state's colour.
+                    for n in s.nodes.iter() {
+                        assert!(g.contains(&format!(">{}<", esc(&n.name))), "access: {}", n.name);
+                    }
+                    for c in ["c-allowed", "c-ask", "c-some", "c-denied"] {
+                        assert!(g.contains(c), "access: {c}");
+                    }
+                    continue;
+                }
                 for x in &f.senders {
                     assert!(g.contains(&esc(&x.brand.name)), "{k}: {}", x.brand.name);
                 }

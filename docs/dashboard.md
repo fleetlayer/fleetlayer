@@ -75,8 +75,10 @@ Teams, Rules, Guests).
   1Password, Matrix, Slack). Each webhook's line says how it's protected: green with a lock when the control plane
   checks the sender's signature (GitHub, Sentry, CircleCI), amber when only the secret in the endpoint's address
   protects it. Four layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
-  travels), **Zones** (trust zones with numbered flows and a table of them) and **Radial** (the least detail); each in
-  a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
+  travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail) and
+  **Access** (who may use what: a row for each node, a column for each kind of reach and each shared tool, command and
+  pages space, every cell allowed, asks first, allowed to some of the other nodes, or denied, as the access policy
+  decides now; for the dashboard's admins, from `GET /v1/access`); each in a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
   styles inside, and **Export PNG** a picture of it at twice its size. Logos are from Simple Icons; a sender it doesn't
   recognise from the endpoint's reader or name gets a plain webhook mark. The address `/graph`, the page this replaced,
   opens it.
@@ -298,6 +300,8 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/token` | What its token is (scope) and which tenant it shows. |
 | `GET /v1/me/notifications` | The signed-in person's notification settings, as them, for Access (`PUT` saves them). |
 | `GET /v1/links` | Links to services Fleetlayer doesn't run, for Services (`POST /v1/links {name, url, description?}` and `DELETE /v1/links/<name>` for the tenant's admins). |
+| `GET /v1/endpoints` | The webhook endpoints (label, channel, whether each delivery's signature is checked), for Architecture. |
+| `GET /v1/access` | The access map, for Architecture's Access layout: each node's reach, decided as `fleetlayer me` decides it (no approval request, no audit entry). The tenant's admins only. |
 
 And for the People, Teams and Rules pages, as the signed-in person (`Fleetlayer-Person`, with the delegate token):
 `GET /v1/people`, `POST /v1/people/<action>` (`invite`, `invite_revoke`, `member_role`, `member_remove`, `team_add`,

@@ -43,6 +43,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An Access layout on the Architecture page** (sc-9416): who may use what, as a matrix. A row for each node (each
+  role), a column for messaging, reading, answering and starting sessions on the other nodes and for each shared tool,
+  command and pages space; each cell allowed, asks first, allowed to some of them, or denied. The control plane works
+  it out with the same dry decisions as `fleetlayer me` (no approval request, no audit entry): `GET /v1/access`, for
+  admins.
 - **The dashboard's Graph page is now Architecture**: the fleet as an architecture diagram for understanding it or for a
   report. Machines and their nodes with their plugins, the services that send webhooks with a green line and a lock
   when their signature is checked and an amber one when only the endpoint's secret address protects them, and the
