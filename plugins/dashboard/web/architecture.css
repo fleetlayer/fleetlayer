@@ -107,3 +107,12 @@
 .arch .a-cell-t.c-ask { fill: var(--a-secret); }
 .arch .a-cell-t.c-some { fill: var(--a-some); }
 .arch .a-cell-t.c-denied { fill: var(--a-deny); }
+
+/* Secrets: sealed deliveries through the control plane. */
+.arch .a-mono { font-family: 'JetBrains Mono', monospace; font-size: 12.5px; font-weight: 600; }
+.arch .e-sealed { stroke: var(--a-accent); stroke-width: 2.2; }
+.arch .e-ask { stroke: var(--a-secret); stroke-width: 2.2; stroke-dasharray: 6 4; }
+.arch .a-seal .a-lock rect { fill: var(--a-accent); }
+.arch .a-seal .a-lock path { stroke: var(--a-accent); }
+.arch .a-dot.d-sealed { fill: var(--a-accent); stroke: none; }
+.arch .a-dot.d-ask { fill: var(--a-secret); stroke: none; }

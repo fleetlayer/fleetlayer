@@ -12,6 +12,7 @@ mod cloud;
 mod columns;
 pub mod logos;
 mod radial;
+mod secrets;
 mod zones;
 
 use std::fmt::Write as _;
@@ -29,6 +30,11 @@ pub const LAYOUTS: &[(&str, &str, &str)] = &[
         "access",
         "Access",
         "Who may use what: every role against everything it could reach, as the access policy decides",
+    ),
+    (
+        "secrets",
+        "Secrets",
+        "Where each secret is kept, the node that sends it, and the nodes it reaches, sealed to each one",
     ),
 ];
 
@@ -135,6 +141,25 @@ pub struct Fleet {
     pub outbound: Vec<Outbound>,
     /// The access map, when the control plane gave one (the Access layout only).
     pub access: Option<crate::model::AccessMap>,
+    /// Where each secret is kept and how it reaches the nodes that use it, from the secrets plugins' readings.
+    pub secrets: Vec<Flow>,
+}
+
+/// One source of secrets: where they're kept, the node (its own Unix user) that sends them, and what each receiving
+/// node gets. Every delivery crosses the control plane sealed to the receiving node's key.
+pub struct Flow {
+    pub brand: Brand,
+    /// What this source holds or who it's for: a 1Password role, a cookie set.
+    pub about: String,
+    pub source_node: String,
+    pub deliveries: Vec<Delivery>,
+}
+
+pub struct Delivery {
+    pub node: String,
+    pub what: String,
+    /// Each use waits for the person's approval (1Password's "ask each time" items).
+    pub ask: bool,
 }
 
 /// Plugins that mean a node runs agent sessions.
@@ -205,6 +230,95 @@ fn os_logo(os: &str) -> Option<&'static str> {
     .iter()
     .find(|(w, _)| os.contains(w))
     .map(|(_, l)| *l)
+}
+
+/// The secrets flows, from the readings the secrets plugins publish:
+/// - `secrets.grants` (the 1Password plugin, one per role): its items, read ahead or asked for each run, and its nodes;
+/// - `cookies.share` (the cookies plugin, one per set): the sites' cookies, read from the browser, and the nodes they go
+///   to;
+/// - the AI auth hub (a node whose `ai-auth` plugin serves `hub`): Claude and Codex sign-ins for every node that runs
+///   them.
+fn flows(s: &Snapshot, machines: &[AMachine]) -> Vec<Flow> {
+    let mut out: Vec<Flow> = vec![];
+    let strs = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+    };
+    // One flow per 1Password source node, its roles in each delivery's words.
+    let mut grants: Vec<&crate::model::Reading> = s.readings.iter().filter(|r| r.kind == "secrets.grants").collect();
+    grants.sort_by(|a, b| (&a.node, &a.key).cmp(&(&b.node, &b.key)));
+    for r in grants {
+        let items = r.data["items"].as_array().cloned().unwrap_or_default();
+        let read = items.iter().filter(|i| i["access"] == "read").count();
+        let ask = items.iter().filter(|i| i["access"] == "ask").count();
+        let role = r.data["role"].as_str().unwrap_or("a role").to_string();
+        let i = match out.iter().position(|f| f.brand.logo == "1password" && f.source_node == r.node) {
+            Some(i) => i,
+            None => {
+                out.push(Flow {
+                    brand: Brand { name: "1Password".into(), logo: "1password" },
+                    about: String::new(),
+                    source_node: r.node.clone(),
+                    deliveries: vec![],
+                });
+                out.len() - 1
+            }
+        };
+        let fl = &mut out[i];
+        fl.about = if fl.about.is_empty() {
+            format!("role {role}")
+        } else {
+            format!("{}, {role}", fl.about.replacen("role ", "roles ", 1))
+        };
+        for n in strs(&r.data["nodes"]) {
+            if read > 0 {
+                let what = format!("{} ({role}) delivered ahead", count(read, "item", "items"));
+                fl.deliveries.push(Delivery { node: n.clone(), what, ask: false });
+            }
+            if ask > 0 {
+                let what = format!("{} ({role}): asks each run", count(ask, "item", "items"));
+                fl.deliveries.push(Delivery { node: n.clone(), what, ask: true });
+            }
+        }
+    }
+    let mut shares: Vec<&crate::model::Reading> = s.readings.iter().filter(|r| r.kind == "cookies.share").collect();
+    shares.sort_by(|a, b| a.key.cmp(&b.key));
+    for r in shares {
+        let set = r.data["set"].as_str().unwrap_or(&r.key);
+        let domains = strs(&r.data["domains"]).join(", ");
+        let what = if domains.is_empty() { format!("{set} cookies") } else { format!("{domains} cookies") };
+        out.push(Flow {
+            brand: Brand { name: "Browser cookies".into(), logo: "googlechrome" },
+            about: format!("set {set}, from the browser"),
+            source_node: r.node.clone(),
+            deliveries: strs(&r.data["to"])
+                .into_iter()
+                .map(|n| Delivery { node: n, what: what.clone(), ask: false })
+                .collect(),
+        });
+    }
+    let hub = s.nodes.iter().find(|n| {
+        n.status.as_ref().is_some_and(|st| {
+            st.plugins.iter().any(|p| p.enabled && p.name == "ai-auth" && p.services.iter().any(|x| x == "hub"))
+        })
+    });
+    if let Some(hub) = hub {
+        let mut deliveries = vec![];
+        for n in machines.iter().flat_map(|m| &m.nodes) {
+            if n.plugins.iter().any(|p| p == "claude-code") {
+                deliveries.push(Delivery { node: n.name.clone(), what: "Claude setup tokens".into(), ask: false });
+            }
+            if n.plugins.iter().any(|p| p == "codex") {
+                deliveries.push(Delivery { node: n.name.clone(), what: "Codex sign-in".into(), ask: false });
+            }
+        }
+        out.push(Flow {
+            brand: Brand { name: "Claude and Codex accounts".into(), logo: "claude" },
+            about: "sign-ins held by the AI auth hub".into(),
+            source_node: hub.name.clone(),
+            deliveries,
+        });
+    }
+    out
 }
 
 impl Fleet {
@@ -284,7 +398,8 @@ impl Fleet {
                 }
             }
         }
-        Fleet { machines, senders, outbound, access: s.access.clone() }
+        let secrets = flows(s, &machines);
+        Fleet { machines, senders, outbound, access: s.access.clone(), secrets }
     }
 
     pub fn node_count(&self) -> usize {
@@ -450,6 +565,7 @@ pub fn svg(f: &Fleet, which: &str, theme: Theme, title: &str) -> String {
         "zones" => zones::draw(f, title),
         "radial" => radial::draw(f, title),
         "access" => access::draw(f, title),
+        "secrets" => secrets::draw(f, title),
         _ => cloud::draw(f, title),
     };
     format!(
@@ -558,6 +674,36 @@ mod tests {
     }
 
     #[test]
+    fn secrets_flows_come_from_the_plugins_readings() {
+        let f = Fleet::from(&demo());
+        let names: Vec<(&str, &str, &str)> =
+            f.secrets.iter().map(|x| (x.brand.name.as_str(), x.about.as_str(), x.source_node.as_str())).collect();
+        assert_eq!(
+            names,
+            [
+                ("1Password", "roles agents, ci", "edge"),
+                ("Browser cookies", "set x, from the browser", "laptop"),
+                ("Claude and Codex accounts", "sign-ins held by the AI auth hub", "edge"),
+            ]
+        );
+        let agents: Vec<(&str, &str, bool)> =
+            f.secrets[0].deliveries.iter().map(|d| (d.node.as_str(), d.what.as_str(), d.ask)).collect();
+        assert_eq!(
+            agents,
+            [
+                ("workers", "3 items (agents) delivered ahead", false),
+                ("workers", "2 items (agents): asks each run", true),
+                ("studio", "3 items (agents) delivered ahead", false),
+                ("studio", "2 items (agents): asks each run", true),
+                ("build", "2 items (ci) delivered ahead", false),
+            ]
+        );
+        let hub = &f.secrets[2].deliveries;
+        assert!(hub.iter().any(|d| d.node == "build" && d.what == "Codex sign-in"));
+        assert!(hub.iter().any(|d| d.node == "laptop" && d.what == "Claude setup tokens"));
+    }
+
+    #[test]
     fn every_layout_draws_every_node_and_sender_in_both_themes() {
         let s = demo();
         let f = Fleet::from(&s);
@@ -566,6 +712,17 @@ mod tests {
         for (k, _, _) in LAYOUTS {
             for t in [Theme::Light, Theme::Dark] {
                 let g = svg(&f, k, t, "T");
+                if *k == "secrets" {
+                    // Every source, every receiving node, sealed lines with their locks, and the asks dashed.
+                    for fl in &f.secrets {
+                        assert!(g.contains(&esc(&fl.brand.name)), "secrets: {}", fl.brand.name);
+                        for d in &fl.deliveries {
+                            assert!(g.contains(&format!(">{}<", esc(&d.node))), "secrets: {}", d.node);
+                        }
+                    }
+                    assert!(g.contains("a-seal") && g.contains("e-ask"));
+                    continue;
+                }
                 if *k == "access" {
                     // The Access matrix is about roles, not webhooks: a row for every node, and every state's colour.
                     for n in s.nodes.iter() {

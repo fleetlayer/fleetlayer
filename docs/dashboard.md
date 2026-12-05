@@ -78,7 +78,10 @@ Teams, Rules, Guests).
   travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail) and
   **Access** (who may use what: a row for each node, a column for each kind of reach and each shared tool, command and
   pages space, every cell allowed, asks first, allowed to some of the other nodes, or denied, as the access policy
-  decides now; for the dashboard's admins, from `GET /v1/access`); each in a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
+  decides now; for the dashboard's admins, from `GET /v1/access`) and **Secrets** (where each secret is kept, the node
+  that sends it and the nodes that receive it: the 1Password plugin's grants, items delivered ahead or asked for each
+  run, the cookies plugin's shared sets, and the AI auth hub's Claude and Codex sign-ins, every delivery sealed to one
+  node's key through the control plane, from the readings those plugins publish); each in a light or dark theme, or Auto to follow your setting. **Export SVG** downloads the diagram with its fonts and
   styles inside, and **Export PNG** a picture of it at twice its size. Logos are from Simple Icons; a sender it doesn't
   recognise from the endpoint's reader or name gets a plain webhook mark. The address `/graph`, the page this replaced,
   opens it.

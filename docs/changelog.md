@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A Secrets layout on the Architecture page** (sc-9416): where each secret is kept, the node (its own Unix user) that
+  sends it, and the nodes that receive it, every delivery sealed to one node's key through the control plane. From the
+  readings the secrets plugins already publish: the 1Password plugin's grants per role (items delivered ahead, and
+  "ask each time" items dashed), the cookies plugin's shared sets, and the AI auth hub's Claude and Codex sign-ins.
 - **An Access layout on the Architecture page** (sc-9416): who may use what, as a matrix. A row for each node (each
   role), a column for messaging, reading, answering and starting sessions on the other nodes and for each shared tool,
   command and pages space; each cell allowed, asks first, allowed to some of them, or denied. The control plane works

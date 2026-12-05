@@ -599,6 +599,17 @@ impl Demo {
             {"kind": "gateway.services", "key": "workers", "node": "workers", "at": iso(now - 25_000), "data": {
                 "services": [
                     {"name": "pages", "address": "https://pages.fleet.example.com", "source": "pages", "up": true}]}},
+            // Secrets: edge's 1Password plugin sends two roles their items; laptop's browser shares its x.com cookies.
+            {"kind": "secrets.grants", "key": "1password/agents", "node": "edge", "at": iso(now - 60_000), "data": {
+                "source": "1password", "role": "agents", "nodes": ["workers", "studio"],
+                "items": [{"ref": "op://Agents/github/token", "access": "read"}, {"ref": "op://Agents/linear/key", "access": "read"},
+                          {"ref": "op://Agents/npm/token", "access": "read"},
+                          {"ref": "op://Production/database/url", "access": "ask"}, {"ref": "op://Production/stripe/key", "access": "ask"}]}},
+            {"kind": "secrets.grants", "key": "1password/ci", "node": "edge", "at": iso(now - 60_000), "data": {
+                "source": "1password", "role": "ci", "nodes": ["build"],
+                "items": [{"ref": "op://CI/registry/token", "access": "read"}, {"ref": "op://CI/signing/key", "access": "read"}]}},
+            {"kind": "cookies.share", "key": "x", "node": "laptop", "at": iso(now - 120_000), "data": {
+                "set": "x", "source": "browser", "domains": ["x.com"], "to": ["workers"]}},
             {"kind": "signin.clients", "key": "clients", "node": "edge", "at": iso(now - 3 * hour), "data": {
                 "issuer": "https://signin.fleet.example.com",
                 "clients": [{"name": "hub", "address": "https://hub.fleet.example.com"},
@@ -656,8 +667,9 @@ impl Demo {
     }
 }
 
-/// The demo's access map (`GET /v1/access`): the reviewer reads strangers' pull requests, so a policy keeps it to
-/// messaging and away from shared tools; the edge node asks before it starts sessions elsewhere.
+/// The demo's access map (`GET /v1/access`), for the demo's shared tools (laptop's browser and folders, build's GPU):
+/// the reviewer reads strangers' pull requests, so a policy keeps it to messaging and away from shared tools; the edge
+/// node asks before it starts sessions elsewhere.
 fn demo_access() -> crate::model::AccessMap {
     let cell = |state: &str, allowed: usize, ask: usize, total: usize| json!({"state": state, "allowed": allowed, "ask": ask, "total": total});
     let all = |n: usize| cell("allowed", n, 0, n);
@@ -669,7 +681,7 @@ fn demo_access() -> crate::model::AccessMap {
     };
     let cols = |m: &Value, r: &Value, a: &Value, st: &Value, b: &Value, f: &Value, d: &Value, p: &Value| {
         json!({"message": m, "read": r, "answer": a, "start": st, "tool:browser@laptop": b,
-               "tool:shared-folders@laptop": f, "command:deploy@build": d, "page:handbook/*": p})
+               "tool:folders@laptop": f, "tool:gpu@build": d, "page:handbook/*": p})
     };
     serde_json::from_value(json!({
         "columns": [
@@ -678,8 +690,8 @@ fn demo_access() -> crate::model::AccessMap {
             {"key": "answer", "label": "Answer prompts", "kind": "sessions"},
             {"key": "start", "label": "Start sessions", "kind": "sessions"},
             {"key": "tool:browser@laptop", "label": "browser on laptop", "kind": "tool", "node": "laptop"},
-            {"key": "tool:shared-folders@laptop", "label": "shared-folders on laptop", "kind": "tool", "node": "laptop"},
-            {"key": "command:deploy@build", "label": "deploy on build", "kind": "command", "node": "build"},
+            {"key": "tool:folders@laptop", "label": "folders on laptop", "kind": "tool", "node": "laptop"},
+            {"key": "tool:gpu@build", "label": "gpu on build", "kind": "tool", "node": "build"},
             {"key": "page:handbook/*", "label": "Pages: handbook", "kind": "pages", "node": "edge"},
         ],
         "rows": [

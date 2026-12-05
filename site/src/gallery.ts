@@ -68,6 +68,7 @@ const KNOWN: Record<string, [string, string]> = {
   "architecture/zones": ["Zones", "Trust zones with numbered flows and a table of them, for an audit report."],
   "architecture/radial": ["Radial", "The control plane in the middle, machines and outside services around it."],
   "architecture/access": ["Access", "Who may use what: every role against everything it could reach, as the policy decides."],
+  "architecture/secrets": ["Secrets", "Where each secret is kept, the node that sends it, and the nodes it reaches, sealed to each."],
   "pages-page": ["A page", "What an agent wrote for you: screenshots, results and what it needs you to decide."],
   "pages-edit": ["Editing a page", "The page's Markdown beside a live preview; on a phone, Source and Preview."],
   "pages-edit-preview": ["The preview", "On a phone, what the page will look like before you save."],
