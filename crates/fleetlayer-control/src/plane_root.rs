@@ -13,6 +13,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use fleetlayer_plane::envelope::Binding;
 use fleetlayer_plane::root::{self, Version};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -212,6 +213,87 @@ pub async fn post_version(
                    "recovered": s.recovered})))
 }
 
+/// The sealing keys bound to the root's current admins: only theirs, the newest each.
+pub async fn seal_keys(db: &Db) -> Result<Vec<Binding>, String> {
+    let Some(s) = state(db).await? else { return Ok(vec![]) };
+    let rows = sqlx::query("SELECT body FROM seal_keys WHERE tenant = ? ORDER BY signer")
+        .bind(DEFAULT_TENANT)
+        .fetch_all(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = vec![];
+    for r in rows {
+        let b: Binding = serde_json::from_str(&r.get::<String, _>(0)).map_err(|e| e.to_string())?;
+        if s.admins.contains(&b.signer) && b.check(&s.root, &b.signer).is_ok() {
+            out.push(b);
+        }
+    }
+    Ok(out)
+}
+
+/// Take a sealing key's binding: signed by one of the root's current admins, and newer than the one kept for it.
+pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<(), Refusal> {
+    let s =
+        state(db).await.map_err(internal)?.ok_or((StatusCode::CONFLICT, "this plane has no root yet".to_string()))?;
+    if !s.admins.contains(&b.signer) {
+        return Err((StatusCode::FORBIDDEN, format!("{} isn't one of the root's admins", b.signer.kid)));
+    }
+    b.check(&s.root, &b.signer).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    if b.at > at + root::SKEW_SECS {
+        return Err((StatusCode::BAD_REQUEST, "that binding is dated in the future".into()));
+    }
+    let taken: Option<String> =
+        sqlx::query_scalar("SELECT signer FROM seal_keys WHERE tenant = ? AND recipient = ? AND signer != ?")
+            .bind(DEFAULT_TENANT)
+            .bind(&b.recipient)
+            .bind(&b.signer.kid)
+            .fetch_optional(db)
+            .await
+            .map_err(internal)?;
+    if let Some(other) = taken {
+        return Err((StatusCode::CONFLICT, format!("that sealing key is bound to another device ({other})")));
+    }
+    let done = sqlx::query(
+        "INSERT INTO seal_keys (tenant, signer, recipient, body, at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, signer) DO UPDATE SET recipient = excluded.recipient, body = excluded.body, at = excluded.at
+         WHERE excluded.at > seal_keys.at",
+    )
+    .bind(DEFAULT_TENANT)
+    .bind(&b.signer.kid)
+    .bind(&b.recipient)
+    .bind(serde_json::to_string(b).map_err(internal)?)
+    .bind(b.at)
+    .execute(db)
+    .await
+    .map_err(internal)?;
+    if done.rows_affected() != 1 {
+        return Err((StatusCode::CONFLICT, "a newer binding for that device is kept already".into()));
+    }
+    Ok(())
+}
+
+/// `GET /v1/seal-keys`: the sealing keys bound to the root's admins, `{bindings}`. Public: public keys only.
+pub async fn get_seal_keys(State(app): State<Arc<App>>) -> Result<Json<Value>, Refusal> {
+    Ok(Json(json!({"bindings": seal_keys(&app.db).await.map_err(internal)?})))
+}
+
+/// `POST /v1/seal-keys`: one binding. Needs no token: only an admin's signature counts.
+pub async fn post_seal_key(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Result<Json<Value>, Refusal> {
+    if body.len() > MAX_BODY {
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "a binding is a few kilobytes at most".into()));
+    }
+    let b: Binding = serde_json::from_slice(&body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("not a sealing key binding: {e}")))?;
+    accept_seal_key(&app.db, &b, now()).await?;
+    let target = format!("seal-key:{}", b.signer.kid);
+    if let Err(e) =
+        record(&app, &format!("device:{}", b.signer.kid), "seal.key", &target, "a sealing key bound".into()).await
+    {
+        tracing::warn!("seal key: stored, but the audit entry wasn't written: {}", e.1);
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn record(app: &App, subject: &str, verb: &str, target: &str, reason: String) -> Result<(), Refusal> {
     let entry = crate::audit::Entry {
         decision: "changed".into(),
@@ -299,5 +381,43 @@ mod tests {
         assert_eq!(accept(&db, other, Some(&code), &first(), NOW).await.unwrap_err().0, StatusCode::BAD_REQUEST);
         // The code wasn't used up by the refusals.
         accept(&db, Some(PLANE), Some(&code), &first(), NOW).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_roots_admins_bind_sealing_keys() {
+        use fleetlayer_plane::envelope::EdSigner;
+        let db = crate::db::open_memory().await.unwrap();
+        let (k1, _) = ed(1);
+        let pq = age::pq::Identity::generate().to_public().to_string();
+        let admin = EdSigner::new(k1);
+        // No root yet.
+        let early = Binding::make("fr_aaaaaaaaaaaaaaaaaaaaaaaaaa", &admin, &pq, NOW).unwrap();
+        assert_eq!(accept_seal_key(&db, &early, NOW).await.unwrap_err().0, StatusCode::CONFLICT);
+        let (code, _) = new_setup_code(&db, NOW).await.unwrap();
+        accept(&db, Some(PLANE), Some(&code), &first(), NOW).await.unwrap();
+        let root = state(&db).await.unwrap().unwrap().root;
+        // Made for another root: refused.
+        assert_eq!(accept_seal_key(&db, &early, NOW).await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        let b = Binding::make(&root, &admin, &pq, NOW).unwrap();
+        accept_seal_key(&db, &b, NOW).await.unwrap();
+        assert_eq!(seal_keys(&db).await.unwrap(), vec![b.clone()]);
+        // Someone who isn't an admin.
+        let other = EdSigner::new(Key::from_seed(&[5; 32]));
+        let nb = Binding::make(&root, &other, &pq, NOW).unwrap();
+        assert_eq!(accept_seal_key(&db, &nb, NOW).await.unwrap_err().0, StatusCode::FORBIDDEN);
+        // An older binding doesn't replace a newer one; a newer one does.
+        let old = Binding::make(&root, &admin, &pq, NOW - 10).unwrap();
+        assert_eq!(accept_seal_key(&db, &old, NOW).await.unwrap_err().0, StatusCode::CONFLICT);
+        let newer = Binding::make(&root, &admin, &pq, NOW + 1).unwrap();
+        accept_seal_key(&db, &newer, NOW + 1).await.unwrap();
+        assert_eq!(seal_keys(&db).await.unwrap(), vec![newer]);
+        // Another device can't claim this device's sealing key as its own.
+        let s = state(&db).await.unwrap().unwrap();
+        let (k1, a1) = ed(1);
+        let (_, a5) = ed(5);
+        let v2 = root::next_by_admin(&s, &a1.kid.clone(), vec![a1, a5], NOW + 2).sign(&k1);
+        accept(&db, Some(PLANE), None, &v2, NOW + 2).await.unwrap();
+        let claimed = Binding::make(&root, &other, &pq, NOW + 2).unwrap();
+        assert_eq!(accept_seal_key(&db, &claimed, NOW + 2).await.unwrap_err().0, StatusCode::CONFLICT);
     }
 }

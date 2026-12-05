@@ -2674,6 +2674,7 @@ async fn serve(
         .route("/.well-known/fleetlayer-plane-root", get(plane_root::well_known))
         .route("/v1/plane/root", axum::routing::post(plane_root::post_version))
         .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
+        .route("/v1/seal-keys", get(plane_root::get_seal_keys).post(plane_root::post_seal_key))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))
         .route("/v1/peer/guest", get(guests::upgrade))

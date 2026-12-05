@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 use clap::Subcommand;
 use fleetlayer_plane::Key;
+use fleetlayer_plane::envelope::Binding;
 use fleetlayer_plane::root::{self, Admin, Alg, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +53,12 @@ pub enum RootCommand {
         /// what the plane serves the first time.
         #[arg(long)]
         root: Option<String>,
+    },
+    /// Publish this device's sealing key again (it's sent after `init` and `recover`), so envelopes can be sealed to
+    /// it. Asks for the device's passphrase.
+    SealKey {
+        #[arg(long)]
+        url: String,
     },
     /// Every admin device lost, or one stolen: use the recovery kit to make this device the only admin. Writes a new
     /// kit to `--kit-out`; the old one stops working.
@@ -178,22 +185,91 @@ fn create_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Seal a device key with a passphrase.
-pub fn seal_device_key(key: &Key, passphrase: &str) -> anyhow::Result<Vec<u8>> {
-    let r = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
-    let seed = zeroize::Zeroizing::new(key.seed());
-    age::encrypt(&r, seed.as_slice()).map_err(|e| anyhow!("sealing the device key: {e}"))
+/// This device's keys for one plane: the admin key that signs, and the sealing key envelopes are sealed to.
+pub struct DeviceKeys {
+    pub sign: Key,
+    pub seal: age::pq::Identity,
 }
 
-/// Open a sealed device key. Signing later versions from the CLI (adding a device, sc-9493) opens it.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<Key> {
+impl DeviceKeys {
+    fn generate() -> anyhow::Result<DeviceKeys> {
+        Ok(DeviceKeys { sign: Key::generate().map_err(|e| anyhow!(e))?, seal: age::pq::Identity::generate() })
+    }
+
+    /// The sealing key's binding to the admin key for plane root `root`, signed by it.
+    fn binding(&self, root: &str, at: i64) -> anyhow::Result<Binding> {
+        let admin = Admin::new(Alg::EdDSA, &self.sign.public()).map_err(|e| anyhow!(e))?;
+        let signer = Borrowed { key: &self.sign, admin };
+        Binding::make(root, &signer, &self.seal.to_public().to_string(), at).map_err(|e| anyhow!(e))
+    }
+}
+
+/// The admin key as a signer, borrowed so its seed isn't copied.
+struct Borrowed<'a> {
+    key: &'a Key,
+    admin: Admin,
+}
+
+impl fleetlayer_plane::envelope::Signer for Borrowed<'_> {
+    fn admin(&self) -> &Admin {
+        &self.admin
+    }
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        self.key.sign_raw(msg).to_vec()
+    }
+}
+
+/// Seal a device's keys with a passphrase: the admin key's seed (base64url) and the sealing key, a line each.
+pub fn seal_device_key(keys: &DeviceKeys, passphrase: &str) -> anyhow::Result<Vec<u8>> {
+    use age::secrecy::ExposeSecret;
+    let r = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    let seed = zeroize::Zeroizing::new(keys.sign.seed());
+    let seed_b64 = zeroize::Zeroizing::new(base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        seed.as_slice(),
+    ));
+    let text = zeroize::Zeroizing::new(format!("{}\n{}\n", seed_b64.as_str(), keys.seal.to_string().expose_secret()));
+    age::encrypt(&r, text.as_bytes()).map_err(|e| anyhow!("sealing the device key: {e}"))
+}
+
+/// Open a device's sealed keys. A file from before sealing keys (the admin key's 32-byte seed alone) opens with a new
+/// sealing key and `true`, for the caller to write back.
+pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<(DeviceKeys, bool)> {
+    use std::str::FromStr;
     let i = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
-    let seed = zeroize::Zeroizing::new(
+    let plain = zeroize::Zeroizing::new(
         age::decrypt(&i, sealed).map_err(|_| anyhow!("that passphrase doesn't open this device's key"))?,
     );
-    let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| anyhow!("the device key file is damaged"))?;
-    Ok(Key::from_seed(&seed))
+    if let Ok(seed) = <[u8; 32]>::try_from(plain.as_slice()) {
+        let seed = zeroize::Zeroizing::new(seed);
+        return Ok((DeviceKeys { sign: Key::from_seed(&seed), seal: age::pq::Identity::generate() }, true));
+    }
+    let text = std::str::from_utf8(&plain).map_err(|_| anyhow!("the device key file is damaged"))?;
+    let mut lines = text.lines();
+    let damaged = || anyhow!("the device key file is damaged");
+    let seed = zeroize::Zeroizing::new(
+        base64::Engine::decode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, lines.next().ok_or_else(damaged)?)
+            .map_err(|_| damaged())?,
+    );
+    let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| damaged())?;
+    let seal = age::pq::Identity::from_str(lines.next().ok_or_else(damaged)?.trim()).map_err(|_| damaged())?;
+    let seed = zeroize::Zeroizing::new(seed);
+    Ok((DeviceKeys { sign: Key::from_seed(&seed), seal }, false))
+}
+
+/// Publish this device's sealing key binding. Not fatal: `seal-key` sends it again.
+async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys) {
+    let sent = match keys.binding(root, now()) {
+        Ok(b) => {
+            post(client, &format!("{base}/v1/seal-keys"), None, serde_json::to_string(&b).unwrap_or_default()).await
+        }
+        Err(e) => Sent::Refused(e),
+    };
+    if let Sent::Refused(e) | Sent::Unknown(e) = sent {
+        eprintln!(
+            "fleetlayer: this device's sealing key wasn't published ({e}): run `fleetlayer plane root seal-key --url {base}`"
+        );
+    }
 }
 
 /// Read a line from the terminal, without echo when `hidden`. Never from stdin, so a pipe can't answer for the person.
@@ -446,16 +522,16 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 None => Secret::new(ask("The setup code from your plane's operator (frs_…): ", true)?),
             };
             let passphrase = new_passphrase(inputs.passphrase.as_deref())?;
-            let device = Key::generate().map_err(|e| anyhow!(e))?;
+            let keys = DeviceKeys::generate()?;
             let recovery = Key::generate().map_err(|e| anyhow!(e))?;
-            let admin = Admin::new(Alg::EdDSA, &device.public()).map_err(|e| anyhow!(e))?;
-            let v1 = root::first(&id, &admin, &recovery.public(), now()).sign(&device);
+            let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
+            let v1 = root::first(&id, &admin, &recovery.public(), now()).sign(&keys.sign);
             let root_id = root::root_id(&v1.draft.bytes());
             // The kit and the sealed key are written before the root is sent, so a root never exists without them.
             let kit = Secret::new(root::kit_text(&id, &root_id, &base, &recovery, &today()));
             create_private(&kit_out, kit.as_bytes())?;
             private_dir(&dir.join("devices"))?;
-            if let Err(e) = create_private(&device_path(&dir, &id), &seal_device_key(&device, &passphrase)?) {
+            if let Err(e) = create_private(&device_path(&dir, &id), &seal_device_key(&keys, &passphrase)?) {
                 let _ = std::fs::remove_file(&kit_out);
                 return Err(e);
             }
@@ -476,6 +552,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             }
             let s = root::check(None, &v1, now()).map_err(|e| anyhow!(e))?;
             let pin = pin_for(&s, &base, Some(admin.kid.clone()));
+            publish_binding(&client, &base, &s.root, &keys).await;
             write_pin(&dir, &id, pin.clone())?;
             print_state(&s, Some(&pin), json_out);
             if !json_out {
@@ -504,6 +581,34 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             write_pin(&dir, &id, pin.clone())?;
             print_state(&s, Some(&pin), json_out);
         }
+        RootCommand::SealKey { url } => {
+            let base = base_url(&url)?;
+            let (id, versions, s) = fetch_for(&client, &base).await?;
+            check_pin(read_pins(&dir)?.get(&id), &versions, &s)?;
+            let sealed = std::fs::read(device_path(&dir, &id))
+                .with_context(|| format!("this device has no key for plane {id}"))?;
+            let passphrase = match &inputs.passphrase {
+                Some(p) => Secret::new(p.clone()),
+                None => Secret::new(ask("This device's passphrase: ", true)?),
+            };
+            let (keys, upgraded) = open_device_key(&sealed, &passphrase)?;
+            let b = keys.binding(&s.root, now())?;
+            if !s.admins.contains(&b.signer) {
+                bail!("this device ({}) isn't one of the root's admins any more", b.signer.kid);
+            }
+            if upgraded {
+                // A key file from before sealing keys: keep the new sealing key beside the admin key, in its place.
+                let path = device_path(&dir, &id);
+                let staged = free_name(&path, "new");
+                create_private(&staged, &seal_device_key(&keys, &passphrase)?)?;
+                std::fs::rename(&staged, &path).with_context(|| format!("replacing {}", path.display()))?;
+                println!("Made this device a sealing key, kept with its admin key.");
+            }
+            match post(&client, &format!("{base}/v1/seal-keys"), None, serde_json::to_string(&b)?).await {
+                Sent::Taken(_) => println!("Published this device's sealing key ({}).", keys.seal.to_public()),
+                Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
+            }
+        }
         RootCommand::Recover { url, kit, kit_out } => {
             let base = base_url(&url)?;
             let (id, versions, s) = fetch_for(&client, &base).await?;
@@ -525,9 +630,9 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 bail!("that recovery code isn't this plane's current one (it may have been used already)");
             }
             let passphrase = new_passphrase(inputs.passphrase.as_deref())?;
-            let device = Key::generate().map_err(|e| anyhow!(e))?;
+            let keys = DeviceKeys::generate()?;
             let next_recovery = Key::generate().map_err(|e| anyhow!(e))?;
-            let admin = Admin::new(Alg::EdDSA, &device.public()).map_err(|e| anyhow!(e))?;
+            let admin = Admin::new(Alg::EdDSA, &keys.sign.public()).map_err(|e| anyhow!(e))?;
             let v =
                 root::next_by_recovery(&s, &recovery, vec![admin.clone()], &next_recovery.public(), now().max(s.at))
                     .sign(&recovery);
@@ -536,7 +641,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let staged = free_name(&path, &format!("age.v{}", v.draft.version));
             let kit = Secret::new(root::kit_text(&id, &s.root, &base, &next_recovery, &today()));
             create_private(&kit_out, kit.as_bytes())?;
-            if let Err(e) = create_private(&staged, &seal_device_key(&device, &passphrase)?) {
+            if let Err(e) = create_private(&staged, &seal_device_key(&keys, &passphrase)?) {
                 let _ = std::fs::remove_file(&kit_out);
                 return Err(e);
             }
@@ -565,6 +670,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             std::fs::rename(&staged, &path)?;
             let s2 = root::check(Some(&s), &v, now().max(s.at)).map_err(|e| anyhow!(e))?;
             let pin = pin_for(&s2, &base, Some(admin.kid.clone()));
+            publish_binding(&client, &base, &s2.root, &keys).await;
             write_pin(&dir, &id, pin.clone())?;
             print_state(&s2, Some(&pin), json_out);
             if !json_out {
@@ -632,9 +738,12 @@ mod tests {
 
     #[test]
     fn a_device_key_opens_only_with_its_passphrase() {
-        let k = Key::generate().unwrap();
+        let k = DeviceKeys::generate().unwrap();
         let sealed = seal_device_key(&k, "correct horse battery").unwrap();
-        assert_eq!(open_device_key(&sealed, "correct horse battery").unwrap().public(), k.public());
+        let (back, upgraded) = open_device_key(&sealed, "correct horse battery").unwrap();
+        assert!(!upgraded);
+        assert_eq!(back.sign.public(), k.sign.public());
+        assert_eq!(back.seal.to_public().to_string(), k.seal.to_public().to_string());
         assert!(open_device_key(&sealed, "wrong passphrase").is_err());
     }
 
@@ -678,12 +787,17 @@ mod tests {
 
     /// A stand-in control plane: the card, the root's chain and the one setup code, with the same paths, shapes and
     /// rules as `fleetlayer-control`'s `plane_root.rs` (whose own tests cover its storage).
+    fn id_root(fake: &std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
+        root::replay(&fake.lock().unwrap().versions, None, i64::MAX / 2).unwrap().root
+    }
+
     struct Fake {
         card: Value,
         versions: Vec<Version>,
         code: Option<String>,
         /// Store the next version, then answer 500 as if the reply were lost.
         fail_after_store: bool,
+        bindings: Vec<Binding>,
     }
 
     async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
@@ -766,6 +880,15 @@ mod tests {
                     Err(e) => (400, json!(e).to_string()),
                 }
             }
+            ["POST", "/v1/seal-keys"] => {
+                let b: Binding = serde_json::from_slice(body).unwrap();
+                let s = root::replay(&f.versions, None, at).unwrap();
+                if !s.admins.contains(&b.signer) || b.check(&s.root, &b.signer).is_err() {
+                    return (403, "\"no\"".into());
+                }
+                f.bindings.push(b);
+                (200, "{}".into())
+            }
             _ => (404, "\"no\"".into()),
         }
     }
@@ -795,6 +918,7 @@ mod tests {
             versions: vec![],
             code: Some("frs_good".into()),
             fail_after_store: false,
+            bindings: vec![],
         };
         (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
     }
@@ -825,8 +949,29 @@ mod tests {
         let pin = read_pins(&cfg).unwrap()[&id].clone();
         assert_eq!(pin.version, 1);
         let sealed = std::fs::read(device_path(&cfg, &id)).unwrap();
-        let device = open_device_key(&sealed, PASS).unwrap();
-        assert_eq!(pin.device.as_deref(), Some(device.kid().as_str()));
+        let (device, _) = open_device_key(&sealed, PASS).unwrap();
+        assert_eq!(pin.device.as_deref(), Some(device.sign.kid().as_str()));
+        // Its sealing key was published, bound to its admin key.
+        let bound = fake.lock().unwrap().bindings.clone();
+        assert_eq!(bound.len(), 1);
+        let admin = Admin::new(Alg::EdDSA, &device.sign.public()).unwrap();
+        assert_eq!(bound[0].check(&id_root(&fake), &admin).unwrap().recipient(), device.seal.to_public().to_string());
+        // `seal-key` publishes it again with the passphrase.
+        run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("")).await.unwrap();
+        assert_eq!(fake.lock().unwrap().bindings.len(), 2);
+        // A key file from before sealing keys (the seed alone) gets one, kept in the file, and publishes it.
+        let old = age::encrypt(
+            &age::scrypt::Recipient::new(age::secrecy::SecretString::from(PASS.to_string())),
+            &device.sign.seed(),
+        )
+        .unwrap();
+        std::fs::write(device_path(&cfg, &id), old).unwrap();
+        run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("")).await.unwrap();
+        let (again, upgraded) = open_device_key(&std::fs::read(device_path(&cfg, &id)).unwrap(), PASS).unwrap();
+        assert!(!upgraded);
+        assert_eq!(again.sign.public(), device.sign.public());
+        let last = fake.lock().unwrap().bindings.last().unwrap().clone();
+        assert_eq!(last.recipient, again.seal.to_public().to_string());
         // A second init finds the root already made.
         assert!(run_in(&cfg, init(), false, inputs("frs_good")).await.is_err());
 

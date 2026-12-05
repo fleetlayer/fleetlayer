@@ -68,6 +68,10 @@ plane, or someone who saw the setup code. Don't use that plane until you know wh
 whose code leaked. A dishonest operator could instead take your root and serve another one to others: pinning the
 root's ID on every device, as above, is what catches that.)
 
+`init` also makes this device a **sealing key**, kept in the same file, and publishes it to the plane, so
+[envelopes](envelopes.md) can be sealed to this device. If publishing fails, `fleetlayer plane root seal-key --url …`
+sends it again.
+
 ## Check it
 
 ```sh

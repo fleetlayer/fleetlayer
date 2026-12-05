@@ -87,6 +87,12 @@ Most releases need only the installer or a node's own update. These need more, o
   they're lost (`fleetlayer plane root recover`), and a used kit stops working. `show` checks the chain against the
   root this device pinned and refuses one that was swapped, rolled back or forked. The phone and Mac apps' core builds the
   same signed bytes, checked against a shared test vector.
+- **[Sealed envelopes](envelopes.md):** the format for payloads a control plane stores without reading them, signed
+  by their sender and sealed to each reader's post-quantum key (age `mlkem768x25519`). Each command-line admin device
+  now has a sealing key beside its admin key, bound to it by a signature and published to the plane after `init` and
+  `recover` (`fleetlayer plane root seal-key` publishes it again); the plane serves the bindings at `/v1/seal-keys`.
+  A device key file from before holds no sealing key: `fleetlayer plane root seal-key` makes one, keeps it in the
+  file and publishes it.
 - **The audit log is a Merkle tree** (RFC 6962 hashing, as in Certificate Transparency), in place of the HMAC chain.
   With every entry, the control plane signs a checkpoint of the tree (a C2SP signed note), so changing any entry
   breaks the signature of every entry after it. With `audit_anchor_dir`, it publishes the latest checkpoint and the

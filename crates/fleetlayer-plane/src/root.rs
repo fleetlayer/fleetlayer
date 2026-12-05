@@ -90,7 +90,7 @@ impl Admin {
     }
 
     /// Whether `sig` is this key's signature over `msg`.
-    fn verifies(&self, msg: &[u8], sig: &[u8]) -> Result<(), String> {
+    pub fn verifies(&self, msg: &[u8], sig: &[u8]) -> Result<(), String> {
         let public = self.public()?;
         let ok = match self.alg {
             Alg::EdDSA => {

@@ -4,7 +4,7 @@ import Testing
 @testable import FleetlayerCore
 
 /// SHA-256 (FIPS 180-4) for the tests, since Foundation on Linux has none; the apps pass the platform's.
-private func sha256(_ data: Data) -> Data {
+func sha256(_ data: Data) -> Data {
     let k: [UInt32] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
         0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
@@ -114,5 +114,61 @@ private func unb64url(_ s: String) -> Data {
         }
         #expect(throws: PlaneRoot.CodeError.prefix) { try PlaneRoot.parseRecoveryCode("hello", sha256: sha256) }
         #expect(throws: PlaneRoot.CodeError.length) { try PlaneRoot.parseRecoveryCode("FLR1-AAAAA", sha256: sha256) }
+    }
+}
+
+/// The vector `fleetlayer_plane::envelope::tests::vector` pins on the Rust side. Change both together.
+@Suite struct EnvelopeVector {
+    let a = PlaneRootAdmin(kid: "gr2q7gf5lh6pzfdn", alg: .EdDSA, key: "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w")
+    let epoch = "bfb811e3c8e34b1aa18e847268f02d2bf76194b0591ef5133573b7c16fa9b0bc"
+    let to = ["2222333344445555", "aaaabbbbccccdddd"]
+
+    @Test func epochSignedBytesAndBindingMatchRusts() {
+        #expect(Envelopes.epoch(["aaaabbbbccccdddd", "2222333344445555"], sha256: sha256) == epoch)
+        let bytes = Envelopes.signedBytes(
+            kind: "summary", subject: "fs_abc", from: a, seq: 3, at: 1_765_000_000, epoch: epoch, to: to, body: Data("hello".utf8),
+            sha256: sha256)
+        #expect(PlaneRoot.hex(bytes) == "666c6565746c6179657220656e76656c6f70652076310a6b696e6420373a73756d6d6172790a7375626a65637420363a66735f6162630a66726f6d2036363a67723271376766356c6836707a66646e20456444534120696f6a6a3358514a385a583955747374504c70646373706e436238646c42496238335349416251506231770a73657120313a330a61742031303a313736353030303030300a65706f63682036343a626662383131653363386533346231616131386538343732363866303264326266373631393462303539316566353133333537336237633136666139623062630a746f20313a320a7265616465722031363a323232323333333334343434353535350a7265616465722031363a616161616262626263636363646464640a626f64792d7368613235362036343a326366323464626135666230613330653236653833623261633562396532396531623136316535633166613734323565373330343333363239333862393832340a")
+        #expect(PlaneRoot.hex(Envelopes.bindingBytes(root: "fr_kxcqjhl3luc6xztrkjyuf2hvuh", signer: a, recipient: "age1pq1example", at: 1_765_000_000)) == "666c6565746c61796572207365616c206b65792076310a726f6f742032393a66725f6b7863716a686c336c756336787a74726b6a79756632687675680a7369676e65722036363a67723271376766356c6836707a66646e20456444534120696f6a6a3358514a385a583955747374504c70646373706e436238646c42496238335349416251506231770a726563697069656e742031343a616765317071316578616d706c650a61742031303a313736353030303030300a")
+    }
+
+    @Test func theOpenersChecksRefuseARelabelledOrMisdirectedEnvelope() throws {
+        let env = SealedEnvelope(v: 1, suite: "age-pq/1", kind: "summary", from: a.kid, epoch: epoch, to: to, sealed: "")
+        let inside = EnvelopeInside(
+            kind: "summary", subject: "fs_abc", from: a, seq: 3, at: 1_765_000_000, epoch: epoch, to: to, body: "aGVsbG8", sig: "c2ln")
+        let trust: (String) -> PlaneRootAdmin? = { $0 == a.kid ? a : nil }
+        // The verifier is handed the signer, the bytes the vector pins and the signature.
+        let good: (PlaneRootAdmin, Data, Data) -> Bool = { who, bytes, sig in
+            who == a && bytes.starts(with: Data("fleetlayer envelope v1\n".utf8)) && sig == Data("sig".utf8)
+        }
+        let body = try Envelopes.check(
+            env, inside: inside, me: to[1], trusted: trust, expect: ("summary", "fs_abc"), sha256: sha256, verify: good)
+        #expect(body == Data("hello".utf8))
+        #expect(throws: Envelopes.OpenError.signature) {
+            try Envelopes.check(
+                env, inside: inside, me: to[1], trusted: trust, expect: ("summary", "fs_abc"), sha256: sha256, verify: { _, _, _ in false })
+        }
+        // An epoch that isn't the readers' hash, even if outside and inside agree.
+        var wrongEpoch = (env, inside)
+        wrongEpoch.0.epoch = String(repeating: "0", count: 64)
+        wrongEpoch.1.epoch = wrongEpoch.0.epoch
+        #expect(throws: Envelopes.OpenError.relabelled) {
+            try Envelopes.check(
+                wrongEpoch.0, inside: wrongEpoch.1, me: to[1], trusted: trust, expect: ("summary", "fs_abc"), sha256: sha256, verify: good)
+        }
+        #expect(throws: Envelopes.OpenError.notAReader) {
+            try Envelopes.check(env, inside: inside, me: "zzzz", trusted: trust, expect: ("summary", "fs_abc"), sha256: sha256, verify: good)
+        }
+        var relabelled = env
+        relabelled.kind = "hook.body"
+        #expect(throws: Envelopes.OpenError.relabelled) {
+            try Envelopes.check(relabelled, inside: inside, me: to[1], trusted: trust, expect: ("hook.body", "fs_abc"), sha256: sha256, verify: good)
+        }
+        #expect(throws: Envelopes.OpenError.wrongSubject) {
+            try Envelopes.check(env, inside: inside, me: to[1], trusted: trust, expect: ("summary", "fs_other"), sha256: sha256, verify: good)
+        }
+        #expect(throws: Envelopes.OpenError.untrusted) {
+            try Envelopes.check(env, inside: inside, me: to[1], trusted: { _ in nil }, expect: ("summary", "fs_abc"), sha256: sha256, verify: good)
+        }
     }
 }

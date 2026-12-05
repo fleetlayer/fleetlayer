@@ -2766,6 +2766,18 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **Where the knowledge lives:** `docs/plane-root.md`, `crates/fleetlayer-plane/src/root.rs`,
   `apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift`.
 
+## Payloads a hosted plane can store but not read: envelopes sealed to each reader's key
+
+- **What it is:** a guide to sealed envelopes: why each reader needs a sealing key apart from its signing key (a
+  Secure Enclave can't hold ML-KEM), how a binding ties the two so a plane can't slip its own key in, and what
+  rotation does and doesn't protect (no forward secrecy: a reader that left still opens what it kept).
+- **How it was solved:** age's hybrid post-quantum recipient, one stanza per reader, inside a signed letter whose
+  readers' list is signed too; bindings published to `/v1/seal-keys` and checked against the plane root. Footguns: an
+  old device key file has no sealing key (`fleetlayer plane root seal-key` adds one); if publishing fails after `init`, run
+  `fleetlayer plane root seal-key`; an envelope is about 1.1 KB per reader, so large bodies to many readers want MLS.
+- **Where the knowledge lives:** `docs/envelopes.md`, `crates/fleetlayer-plane/src/envelope.rs`,
+  `apps/mobile/core/Sources/FleetlayerCore/Envelope.swift`.
+
 ## An audit log a host can't quietly rewrite: a Merkle tree, checkpoints and somewhere else to keep them
 
 - **What it is:** an HMAC chain proves nothing to anyone but the holder of its key, and the host holds it. A Merkle
