@@ -81,7 +81,7 @@ data class DemoOptions(
     val approver: Boolean = false,
     /**
      * Opens on one of the screens a person reaches by taps (`-demoPage icons`), for the pictures: `marks`,
-     * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `approver`,
+     * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `new` (New Session), `approver`,
      * `addfleet`, a request by its ID on the Approvals tab (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), `share` (the
      * Share sheet over the conversation `-place.sessions` opens), and with `-fresh` the sign-in screen's
      * `signin.service` and `signin.token`.
@@ -140,6 +140,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     private var view: JsonObject = obj("groups" to JsonArray(emptyList()), "icons" to JsonObject(emptyMap()))
     private var viewRev = 0
     private var rev = 1
+
+    /** Sessions started from the app's New Session pane, listed in the fleet after the made-up ones. */
+    private val started = mutableListOf<MutableMap<String, JsonElement>>()
     private var working = false
 
     /** Whether the session that asks for permission still does. */
@@ -271,6 +274,23 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             "GET" to "/v1/sessions/timeline" -> timeline(query)
             "GET" to "/v1/sessions/image" -> image(query)
             "POST" to "/v1/sessions/say" -> say(body)
+            "GET" to "/v1/sessions/start" -> 200 to START_OPTIONS
+            "POST" to "/v1/sessions/start" -> lock.withLock {
+                val node = body.str("node") ?: "server"
+                val tab = body.str("tab") ?: "new"
+                val id = "started-${started.size + 1}"
+                started += mutableMapOf(
+                    "node" to JsonPrimitive(node), "sessionId" to JsonPrimitive(id), "cwd" to JsonPrimitive(body.str("cwd") ?: "/home/sam"),
+                    "title" to JsonPrimitive(tab),
+                    "meta" to obj(
+                        "harness" to (body.str("harness") ?: "claude"), "tab" to tab, "status" to if (body.str("prompt") != null) "working" else "idle",
+                        "running" to true, "statusChangedAt" to time(Clock.System.now()),
+                    ),
+                    "mark" to obj("unread" to false, "muted" to false),
+                )
+                rev += 1
+                200 to obj("node" to node, "tab" to tab, "address" to "w9-1", "sessionId" to id)
+            }
             "POST" to "/v1/sessions/withdraw" -> lock.withLock {
                 val at = docsQueue.indexOfFirst { it.str("messageId") == body.str("messageId") }
                 if (at < 0) return@withLock 409 to obj("error" to "delivered", "message" to "It was delivered.")
@@ -693,6 +713,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             ),
         )
         sessions += review
+        sessions += started
         val nodes = mutableListOf(
             obj("name" to "server", "machine" to "server", "user" to "sam", "version" to "0.4.15", "online" to true),
             obj("name" to "studio", "machine" to "studio", "user" to "sam", "version" to "0.4.13", "online" to true),
@@ -831,3 +852,26 @@ private fun element(value: Any): JsonElement = when (value) {
 private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
 private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+
+/** Where the made-up fleet lets Sam start a session: the server with room, the studio full. */
+private val START_OPTIONS = obj(
+    "suggested" to "server",
+    "nodes" to JsonArray(
+        listOf(
+            obj(
+                "node" to "server", "harnesses" to JsonArray(listOf("claude", "codex", "pi").map(::JsonPrimitive)),
+                "managers" to JsonArray(listOf("herdr", "tmux").map(::JsonPrimitive)),
+                "folders" to JsonArray(listOf("/home/sam/app", "/home/sam/docs", "/home/sam/site").map(::JsonPrimitive)),
+                "full" to null, "room" to "4 of 12 sessions", "sessions" to 4, "maxSessions" to 12,
+                "memAvailable" to 44_023_414_784L, "memTotal" to 68_719_476_736L, "ask" to false,
+            ),
+            obj(
+                "node" to "studio", "harnesses" to JsonArray(listOf("claude", "codex").map(::JsonPrimitive)),
+                "managers" to JsonArray(listOf("herdr").map(::JsonPrimitive)),
+                "folders" to JsonArray(listOf("/Users/sam/code/app").map(::JsonPrimitive)),
+                "full" to "6 of its 6 sessions are open (capacity.max_sessions)", "room" to "6 of 6 sessions", "sessions" to 6, "maxSessions" to 6,
+                "memAvailable" to 3_221_225_472L, "memTotal" to 34_359_738_368L, "ask" to false,
+            ),
+        ),
+    ),
+)

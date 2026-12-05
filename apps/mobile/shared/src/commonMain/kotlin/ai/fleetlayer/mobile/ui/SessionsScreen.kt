@@ -134,6 +134,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
     var searchOn by remember { mutableStateOf(startSearch != null) }
     var found by remember { mutableStateOf<Found?>(null) }
     var choosingView by remember { mutableStateOf(startPage == "view" || startPage == "view.custom" || startPage == "groups") }
+    var startingNew by remember { mutableStateOf(startPage == "new") }
     var iconFor by remember { mutableStateOf<Session?>(null) }
     // The planning session's icon (`-demoPage icon`), once the list has it.
     if (startPage == "icon") {
@@ -198,6 +199,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
                 focus.clearFocus()
             },
             chooseView = { choosingView = true },
+            newSession = { startingNew = true },
         )
         Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() }) {
           CompositionLocalProvider(LocalDrag provides lifting) {
@@ -261,6 +263,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
             }
         }
     }
+    if (startingNew) NewSessionSheet(dismiss = { startingNew = false }, open = open)
     if (choosingView) ViewSheet(dismiss = { choosingView = false }, start = if (startPage == "groups") Route.Groups else null)
     iconFor?.let { session ->
         val address = session.address
@@ -290,6 +293,7 @@ private fun Top(
     submit: () -> Unit,
     cancel: () -> Unit,
     chooseView: () -> Unit,
+    newSession: () -> Unit,
 ) {
     val model = LocalModel.current
     val requester = remember { FocusRequester() }
@@ -341,6 +345,12 @@ private fun Top(
                 Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = chooseView),
                 contentAlignment = Alignment.Center,
             ) { Symbol(Symbols.filter, colours.accent, 24.dp) }
+            if (model.loaded && model.client != null) {
+                Box(
+                    Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = newSession),
+                    contentAlignment = Alignment.Center,
+                ) { Symbol(Symbols.plus, colours.accent, 22.dp) }
+            }
         }
     }
 }

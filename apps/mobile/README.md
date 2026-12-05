@@ -60,8 +60,8 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   `-demoLocked` puts the lock screen over the app, its prompt always cancelled; `-demoApprover` sets the phone up to
   approve, so the Approvals tab shows with its two made-up requests. `-demoPage <page>` opens on a screen reached by
   taps: `marks`, `mark.working`, `icons`, `rule`, `approver` and `addfleet` under Settings; `icon` (the planning
-  session's icon), `view`, `view.custom` and `groups` (the Custom grouping with one group) over Sessions; `ap_1`,
-  `ap_2` and `ap_3` (a request, with `-demoApprover`); `share` (the Share sheet over the conversation `-place.sessions`
+  session's icon), `view`, `view.custom`, `groups` (the Custom grouping with one group) and `new` (New Session) over
+  Sessions; `ap_1`, `ap_2` and `ap_3` (a request, with `-demoApprover`); `share` (the Share sheet over the conversation `-place.sessions`
   opens); and with `-fresh`, `signin.service` and `signin.token`. With `-demo` the phone's keys, keychain, sign-in
   sheet and lock are stand-ins (`DemoSigner`, `MemoryTokens`, `DemoSignIn`, `OpenLock`) that sign and keep nothing
   real. On iOS pass them to `xcrun simctl launch`; on Android as

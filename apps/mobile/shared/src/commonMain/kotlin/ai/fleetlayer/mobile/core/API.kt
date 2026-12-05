@@ -143,6 +143,10 @@ class APIRequest(
             return APIRequest(method = "POST", path = "v1/sessions/mark", body = requestBody(body))
         }
 
+        val startOptions: APIRequest = APIRequest(path = "v1/sessions/start")
+
+        fun start(session: NewSession): APIRequest = APIRequest(method = "POST", path = "v1/sessions/start", body = requestBody(session.toJson()))
+
         fun resume(session: Session): APIRequest = APIRequest(
             method = "POST", path = "v1/sessions/resume",
             body = requestBody(jsonObjectOf("node" to session.node.json, "sessionId" to session.sessionId.json)),
@@ -414,6 +418,12 @@ class Client<T : Transport>(val transport: T) {
 
     suspend fun mark(session: Session, read: Boolean? = null, muted: Boolean? = null): SessionMark =
         get(APIRequest.mark(session, read, muted)) { json -> json.asObject().required("mark") { SessionMark.fromJson(it) } }
+
+    /** Where the person may start a new session, and with what. */
+    suspend fun startOptions(): StartOptions = get(APIRequest.startOptions) { StartOptions.fromJson(it) }
+
+    /** Starts a new session as the person. */
+    suspend fun start(session: NewSession): Started = get(APIRequest.start(session)) { Started.fromJson(it) }
 
     suspend fun resume(session: Session) {
         raw(APIRequest.resume(session))

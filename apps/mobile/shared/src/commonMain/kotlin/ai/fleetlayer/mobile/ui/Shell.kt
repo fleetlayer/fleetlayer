@@ -107,7 +107,7 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
     val pageTab: Int?
         get() = when (page) {
             null -> null
-            "icon", "view", "view.custom", "groups" -> Tab.SESSIONS.number
+            "icon", "view", "view.custom", "groups", "new" -> Tab.SESSIONS.number
             "marks", "mark.working", "icons", "rule", "approver", "addfleet" -> Tab.SETTINGS.number
             else -> if (page.startsWith("ap_")) Tab.APPROVALS.number else null
         }

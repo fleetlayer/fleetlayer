@@ -43,6 +43,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Start a session from the phone app.** The + on Sessions opens New Session: a name, the machine (the one with the
+  most room first; a full one is marked and warned about, and can still be chosen), its harness, session manager and
+  model, the folder (that machine's recent ones offered), a first message and a usage tier. It opens the new
+  session's conversation once it's running. Behind it, `GET` and `POST /v1/sessions/start` let a person's device
+  start a session through the same checks as `fleetlayer session start`: the person's own `start` permission, start
+  limits and room. The first message is checked as anything the person says is, and only a harness the machine
+  offers can be named.
 - **Nodes sign what they run into the audit log.** Before a node runs a shared command, it signs a statement saying
   so with its own key (made on every node) and puts it in the audit log, then checks and keeps the receipt: its
   statement in the entry, the log's signed checkpoint, and proof that the tree still contains every tree it saw before.

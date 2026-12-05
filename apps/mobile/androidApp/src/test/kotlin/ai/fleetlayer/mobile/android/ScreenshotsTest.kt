@@ -43,6 +43,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
+            "newsession" to Screen(listOf("-demoPage", "new"), "Usage tier"),
             "approval" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes"),
             "proposal" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates"),
         )

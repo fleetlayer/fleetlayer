@@ -120,6 +120,19 @@ code point, and keep only the icon's name on the server, so another client can d
 inside a form row kept its old height when the results changed, leaving a gap; plain rows of fixed-height cells
 don't. `apps/mobile/ios/Fleetlayer/IconSet.swift`, `Icons.swift`, and the font's notice in `NOTICE`.
 
+## Starting a session from the phone
+
+The New Session pane (the + on Sessions) is filled from `GET /v1/sessions/start` ([protocol](../protocol.md)), never
+from lists in the app: each machine the person may start on, its harnesses, its session managers (the first is the
+one it uses when none is named, so the app doesn't name it), the folders its sessions worked in, and its room. The
+machine with the most room is chosen first, as the control plane orders them when it refuses a start onto a full one;
+a full machine is marked and warned about, and can still be chosen (the control plane has the last word). The start
+goes through the same checks as `fleetlayer session start`, as the person.
+
+The new session isn't in the fleet the moment the start answers: the pane waits for the fleet to list it (a few
+seconds at most) before opening its conversation, or the conversation would open on "This session is gone".
+`shared/.../app/NewSessionForm.kt`, `ui/NewSessionSheet.kt`.
+
 ## A website's icon from its address
 
 Asking a site for `/favicon.ico` gets a 16-pixel icon or nothing. Read the front page's `<link rel="…icon…">` tags

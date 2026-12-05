@@ -1,0 +1,144 @@
+package ai.fleetlayer.mobile.ui
+
+import ai.fleetlayer.mobile.app.NewSessionForm
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * New Session (sc-9584): a name, the machine (the one with the most room first; a full one warned about but allowed),
+ * its harness, session manager and model, the folder, an optional first message and a usage tier. Once it's started
+ * and the fleet lists it, its conversation opens.
+ */
+@Composable
+fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
+    val model = LocalModel.current
+    val client = model.client ?: return
+    val form = remember(client) { NewSessionForm(client) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(form) { form.load() }
+    val start: () -> Unit = {
+        scope.launch {
+            val started = form.start() ?: return@launch
+            // Opened once the fleet lists it (within a few seconds); a session it doesn't list shows in the list later.
+            repeat(40) {
+                NewSessionForm.find(model.fleet.sessions, started)?.let { session ->
+                    dismiss()
+                    open(session.id)
+                    return@launch
+                }
+                delay(250)
+            }
+            dismiss()
+        }
+    }
+    Sheet(
+        "New Session",
+        fraction = 0.92f,
+        dismiss = dismiss,
+        leading = SheetButton("Cancel", go = dismiss),
+        trailing = SheetButton("Start", prominent = true, enabled = form.canStart, go = start),
+    ) {
+        val options = form.options
+        if (options != null && options.nodes.isNotEmpty()) {
+            Form(form)
+        } else {
+            Box(Modifier.fillMaxSize()) {
+                when {
+                    options == null && form.loadFailed != null -> Unavailable(form.loadFailed ?: "", Symbols.wifiSlash)
+                    options == null -> Spinner(Modifier.align(Alignment.Center))
+                    else -> Unavailable("No machine you may start on", Symbols.machines)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Form(form: NewSessionForm) {
+    val options = form.options ?: return
+    val chosen = form.chosen
+    FormScroll {
+        FormSection {
+            row { FieldRow(it, "Name", form.name, { form.name = it }) }
+        }
+        FormSection(
+            footer = form.warning?.let { "Full: $it" } ?: chosen?.let { roomWords(it) },
+            footerColour = if (form.warning != null) colours.orange else null,
+        ) {
+            row {
+                MenuRow(
+                    it, "Machine", form.node ?: "",
+                    options.nodes.map { n ->
+                        MenuItem(
+                            if (n.full != null) "${n.node} (full)" else n.node,
+                            symbol = if (n.full != null) Symbols.exclamationTriangle else null,
+                            chosen = n.node == form.node,
+                        ) { form.choose(n.node) }
+                    },
+                )
+            }
+            if (chosen != null && chosen.harnesses.isNotEmpty()) {
+                row {
+                    MenuRow(it, "Harness", form.harness ?: "", chosen.harnesses.map { h -> MenuItem(h, chosen = h == form.harness) { form.harness = h } })
+                }
+            }
+            if (chosen != null && chosen.managers.size > 1) {
+                row {
+                    MenuRow(it, "Session manager", form.manager ?: "", chosen.managers.map { m -> MenuItem(m, chosen = m == form.manager) { form.manager = m } })
+                }
+            }
+            row { FieldRow(it, "Model", form.model, { form.model = it }) }
+        }
+        val folders = chosen?.folders.orEmpty()
+        FormSection(header = "Folder") {
+            row { FieldRow(it, "/path/to/project", form.folder, { form.folder = it }, FieldKind.ADDRESS) }
+            for (folder in folders.filter { it != form.folder }.take(6)) {
+                row {
+                    FormRow(it, onClick = { form.folder = folder }) {
+                        Symbol(Symbols.folder, colours.secondary, 16.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Txt(folder, Type.body, colours.secondary, Modifier.weight(1f), maxLines = 1)
+                    }
+                }
+            }
+        }
+        FormSection(footer = form.failed, footerColour = colours.red) {
+            row { FieldRow(it, "First message", form.prompt, { form.prompt = it }, FieldKind.MESSAGE) }
+            row {
+                MenuRow(
+                    it, "Usage tier", form.tier?.toString() ?: "None",
+                    listOf(MenuItem("None", chosen = form.tier == null) { form.tier = null }) +
+                        (1..9).map { t -> MenuItem("$t", chosen = form.tier == t) { form.tier = t } },
+                )
+            }
+        }
+        if (form.starting) {
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center) { Spinner() }
+        }
+    }
+}
+
+/** A machine's room: its sessions and free memory. */
+private fun roomWords(n: ai.fleetlayer.mobile.core.StartNode): String {
+    val sessions = n.maxSessions?.let { "${n.sessions} of $it sessions" } ?: "${n.sessions} sessions"
+    val free = n.memAvailable?.let { a -> n.memTotal?.let { t -> "${gb(a)} of ${gb(t)} free" } ?: "${gb(a)} free" }
+    return listOfNotNull(sessions, free).joinToString(" · ") + if (n.ask) " · asks your approval" else ""
+}
+
+private fun gb(bytes: Long): String {
+    val g = bytes / 1_073_741_824.0
+    return if (g >= 10) "${g.toInt()} GB" else "${(g * 10).toInt() / 10.0} GB"
+}
