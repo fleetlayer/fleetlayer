@@ -684,6 +684,19 @@ async fn send(app: &App, peer: &fleetlayer_plugin::Peer, tenant: &str, node: &st
             tx.commit().await?;
             return Ok(());
         }
+        // Still waiting: a `rotate-token`, a removal or a person's removal since `tick` read it ended it, and a token
+        // sent now would undo that.
+        let still_pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM token_rotations WHERE tenant = ? AND node = ? AND requested_at = ? AND state = 'pending')",
+        )
+        .bind(tenant)
+        .bind(node)
+        .bind(at)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !still_pending {
+            return Ok(());
+        }
         freeze_enrolment(&mut tx, tenant, node).await?;
         sqlx::query("UPDATE nodes SET pending_token_hash = ? WHERE tenant = ? AND name = ?")
             .bind(&new_hash)
@@ -708,6 +721,8 @@ async fn send(app: &App, peer: &fleetlayer_plugin::Peer, tenant: &str, node: &st
             let done = promote(&mut tx, tenant, node, &new_hash).await?;
             tx.commit().await?;
             if done {
+                // The link it answered over now counts as the new token, so it stays open.
+                app.links.token_rotated(tenant, node, &new_hash).await;
                 announce(app, tenant, "node.token_rotated", node, format!("{node}'s token was rotated")).await;
             }
         }
@@ -1100,15 +1115,39 @@ mod tests {
         assert!(node_for_token(db, &old).await.unwrap().is_some());
         // Linked: sent, kept, and the old one stops.
         let fake = link(&app, "w", "keep").await;
+        app.links.set_link_token(0, hash(&old));
         tick(&app).await.unwrap();
         let r = latest(db, "default", "w").await.unwrap().unwrap();
         assert_eq!((r.requested_at, r.state.as_str()), (at, "done"));
         let new = fake.kept.lock().await[0].clone();
         assert!(node_for_token(db, &old).await.unwrap().is_none(), "the old token stopped");
         assert!(node_for_token(db, &new).await.unwrap().is_some());
+        // The link it answered over counts as the new token now, so the check of an open link's token keeps it open.
+        let counts_as = app.links.link_token(0).unwrap();
+        assert_eq!(counts_as, hash(&new));
+        assert!(crate::link::token_still_valid(db, "default", "w", &counts_as).await.unwrap());
         assert_eq!(enrolment(db, "default", "w").await.unwrap().unwrap(), before, "a rotation keeps the enrolment");
         let events = db::recent_events_with_bodies(db, "default", 10).await.unwrap();
         assert!(events.iter().any(|e| e["kind"] == "node.token_rotated" && !e.to_string().contains(&new)));
+    }
+
+    /// A rotation `tick` read as waiting that a `rotate-token --print` ended before it went out isn't sent: the token
+    /// sent would undo the replacement.
+    #[tokio::test]
+    async fn a_rotation_ended_before_it_goes_out_isnt_sent() {
+        let app = app().await;
+        let db = &app.db;
+        db::enrol(db, "default", "w").await.unwrap();
+        let fake = link(&app, "w", "keep").await;
+        let at = request_rotation(db, "default", "w", "op").await.unwrap();
+        let printed = rotate_now(db, "default", "w").await.unwrap();
+        let peer = app.links.peer("default", "w").await.unwrap();
+        send(&app, &peer, "default", "w", at).await.unwrap();
+        assert!(fake.kept.lock().await.is_empty(), "nothing sent");
+        assert!(node_for_token(db, &printed).await.unwrap().is_some(), "the printed token still works");
+        let pending: Option<String> =
+            sqlx::query_scalar("SELECT pending_token_hash FROM nodes WHERE name = 'w'").fetch_one(db).await.unwrap();
+        assert!(pending.is_none());
     }
 
     #[tokio::test]

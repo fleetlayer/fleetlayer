@@ -1349,13 +1349,17 @@ pub async fn person_remove(db: &Db, person: &str, by: &str) -> anyhow::Result<Ve
         .collect();
     let mut nodes = vec![];
     for (node_tenant, n) in &rows {
-        // A token nobody knows: the node is offline until an admin enrols it again for someone.
-        sqlx::query("UPDATE nodes SET token_hash = ? WHERE tenant = ? AND name = ?")
+        // A token nobody knows: the node is offline until an admin enrols it again for someone. A rotation's token goes
+        // too, and a rotation under way ends: either would let the node link again.
+        let mut tx = db.begin().await?;
+        sqlx::query("UPDATE nodes SET token_hash = ?, pending_token_hash = NULL WHERE tenant = ? AND name = ?")
             .bind(hash(&new_secret()))
             .bind(node_tenant)
             .bind(n)
-            .execute(db)
+            .execute(&mut *tx)
             .await?;
+        crate::node_tokens::end_rotations(&mut tx, node_tenant, n, "failed", Some("its owner was removed")).await?;
+        tx.commit().await?;
         nodes.push(n.clone());
         for (t, _) in &tenants {
             log(db, t, by, "node.revoke", &format!("-@{n}"), "its owner was removed from the deployment").await?;
@@ -1923,8 +1927,22 @@ mod tests {
         node_owner(&db, "default", "house-vm", Some(&Owner::Tenant("default".into())), "admin", "default")
             .await
             .unwrap();
+        // A rotation under way, its new token already sent to the node.
+        crate::node_tokens::request_rotation(&db, "default", "b-laptop", "admin").await.unwrap();
+        let sent = format!("fln_{}", crate::db::new_secret());
+        sqlx::query("UPDATE nodes SET pending_token_hash = ? WHERE name = 'b-laptop'")
+            .bind(crate::db::hash(&sent))
+            .execute(&db)
+            .await
+            .unwrap();
         assert_eq!(person_remove(&db, &b, "admin").await.unwrap(), ["b-laptop"]);
         assert!(crate::db::node_for_token(&db, &token).await.unwrap().is_none(), "b's token no longer works");
+        assert!(crate::db::node_for_token(&db, &sent).await.unwrap().is_none(), "nor the one a rotation sent");
+        let state: String = sqlx::query_scalar("SELECT state FROM token_rotations WHERE node = 'b-laptop'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(state, "failed", "and the rotation ended, so nothing is sent");
         assert!(crate::db::node_for_token(&db, &tenant_token).await.unwrap().is_some());
         assert!(members(&db, "default").await.unwrap().iter().all(|m| m.handle != "b"));
     }
