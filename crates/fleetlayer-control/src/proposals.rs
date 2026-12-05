@@ -677,6 +677,7 @@ async fn tell(app: &App, tenant: &str, target: &str, text: &str) {
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("instructions-{tenant}-{target}-{}", now_ms()),
+        deadline_ms: None,
         kind: DeliveryKind::Message,
         subkind: Some("instructions.proposal".into()),
         untrusted: false,

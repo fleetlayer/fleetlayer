@@ -781,6 +781,7 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
         let d = fleetlayer_protocol::link::DeliverRequest {
             name: String::new(),
             delivery_id: format!("commit-deadline-{channel}-{subject}-{target}-{now}"),
+            deadline_ms: None,
             kind: fleetlayer_protocol::ext::DeliveryKind::Message,
             subkind: Some("subscription.expired".into()),
             untrusted: false,

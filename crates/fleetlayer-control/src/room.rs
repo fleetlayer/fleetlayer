@@ -526,6 +526,7 @@ async fn tell_waiters(app: &App, tenant: &str, table: &[NodeRoom], now: i64) {
         let d = fleetlayer_protocol::link::DeliverRequest {
             name: String::new(),
             delivery_id: format!("room-{tenant}-{caller}-{now}"),
+            deadline_ms: None,
             kind: fleetlayer_protocol::ext::DeliveryKind::Message,
             subkind: Some("room".into()),
             untrusted: false,

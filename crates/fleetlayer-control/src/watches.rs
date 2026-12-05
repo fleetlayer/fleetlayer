@@ -331,6 +331,7 @@ pub async fn expire(app: &App) -> anyhow::Result<usize> {
         let d = DeliverRequest {
             name: String::new(),
             delivery_id: format!("watch-end-{id}"),
+            deadline_ms: None,
             kind: DeliveryKind::Message,
             subkind: Some("watch.expired".into()),
             untrusted: false,

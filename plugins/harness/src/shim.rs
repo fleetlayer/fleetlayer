@@ -100,7 +100,11 @@ pub enum DeliverError {
     Gone(String),
     /// No answer on the socket: the agent may have just exited.
     NoChannel(String),
+    /// The agent refused it: nothing went in.
     Failed(String),
+    /// Sent, but no answer that says what became of it (the socket closed, an answer that doesn't read, a timeout):
+    /// it may have gone in (sc-9944).
+    Unsure(String),
 }
 
 pub async fn deliver(reg: &Registration, session: &str, text: &str) -> Result<(), DeliverError> {
@@ -142,9 +146,9 @@ async fn request(reg: &Registration, line: Value) -> Result<Value, DeliverError>
         BufReader::new(s.take(ANSWER_MAX))
             .read_line(&mut answer)
             .await
-            .map_err(|e| DeliverError::Failed(e.to_string()))?;
+            .map_err(|e| DeliverError::Unsure(e.to_string()))?;
         let v: Value = serde_json::from_str(&answer)
-            .map_err(|_| DeliverError::Failed(format!("the agent answered {:?}", answer.trim())))?;
+            .map_err(|_| DeliverError::Unsure(format!("the agent answered {:?}", answer.trim())))?;
         if v["ok"] == true {
             return Ok(v);
         }
@@ -159,7 +163,7 @@ async fn request(reg: &Registration, line: Value) -> Result<Value, DeliverError>
     // A request the agent took may still be answered late; the node reports a timeout as such, never as "not sent".
     tokio::time::timeout(Duration::from_secs(10), go)
         .await
-        .unwrap_or_else(|_| Err(DeliverError::Failed("the agent didn't answer within 10 seconds".into())))
+        .unwrap_or_else(|_| Err(DeliverError::Unsure("the agent didn't answer within 10 seconds".into())))
 }
 
 /// Follow one agent's sessions until its socket closes: each state line goes to `on_state` as (session, prompt).

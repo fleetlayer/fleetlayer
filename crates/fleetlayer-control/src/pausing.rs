@@ -496,6 +496,7 @@ async fn notify(app: &App, tenant: &str, node: &str, session_id: &str, subkind: 
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("{subkind}-{tenant}-{node}-{session_id}-{}", now_ms()),
+        deadline_ms: None,
         kind: DeliveryKind::Message,
         subkind: Some(subkind.into()),
         untrusted: false,

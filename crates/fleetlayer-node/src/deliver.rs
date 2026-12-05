@@ -2,14 +2,27 @@
 //! the address, renders the text, refuses repeats, and picks the plugin. A harness plugin that can reach the agent
 //! through its own channel goes first; the session manager typing it in is the fallback, and only after a definite
 //! "not delivered", never after a timeout. Nothing is queued or retried: the sender learns at once.
+//!
+//! What the sender hears is true (the local send model, `crates/fleetlayer-models/src/local_send.rs`, sc-9944):
+//! - the same text sent again by the same session to the same session within [`RESEND_WINDOW`] keeps its delivery
+//!   ID, so a resend after "it may still arrive" isn't delivered twice (a plugin's or a script's sends don't: a
+//!   scheduler entry may mean the same text again);
+//! - the target's node claims an ID before handing the message over and forgets it again only when the handover
+//!   failed for certain, so a resend after "not delivered" goes in, and one after "it may still arrive" doesn't; it
+//!   keeps the IDs in its state directory, so a restart doesn't forget them;
+//! - each send carries how long its sender still waits ([`Hold::deadline`], a link request's `deadlineMs`), and each
+//!   hop answers within it: a send whose sender has stopped waiting is never handed over.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use fleetlayer_protocol::ext::{self, Deliver, Delivered, DeliveryKind, From};
+use fleetlayer_protocol::ext::{self, Deliver, Delivered, DeliveryKind, From, Via};
 use fleetlayer_protocol::rpc::{RpcError, code};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use tokio::time::Instant;
 
 use crate::Node;
 use crate::sessions::Session;
@@ -17,31 +30,196 @@ use crate::sessions::Session;
 const SEEN_LIMIT: usize = 512;
 /// A delivery is cut off after this; the plugin's own tools time out sooner.
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the same text sent again to the same session keeps its delivery ID, and how long a node remembers one.
+pub const RESEND_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How long a send waits in all, when its sender doesn't say: less than the CLI's 90 seconds.
+pub const SEND_BUDGET: Duration = Duration::from_secs(60);
+/// A send's budget for a caller that waits less (a plugin's request, 20 to 30 seconds), or sends to one session after
+/// another (a drain).
+pub const SHORT_SEND_BUDGET: Duration = Duration::from_secs(15);
+/// Kept back at each hop for the answer's way back.
+pub const HOP_MARGIN: Duration = Duration::from_secs(1);
+
+/// What a node knows of a delivery ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "state")]
+pub enum Seen {
+    /// Being handed over now (after a restart: cut short, so [`Seen::Unsure`]).
+    Pending,
+    Delivered {
+        via: Via,
+    },
+    /// Handed over, or maybe: the harness didn't answer in time.
+    Unsure,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SeenAt {
+    #[serde(flatten)]
+    seen: Seen,
+    at: jiff::Timestamp,
+}
 
 #[derive(Default)]
 pub struct Deliveries {
-    seen: Mutex<VecDeque<String>>,
+    seen: Mutex<BTreeMap<String, SeenAt>>,
+    /// This node's sends by what they were (sender, target, text), with their ID and when it was first used.
+    sends: std::sync::Mutex<HashMap<u64, (String, Instant)>>,
     counter: AtomicU64,
+    /// `delivery-ids.json` in the state directory; none in tests.
+    path: Option<PathBuf>,
 }
 
 impl Deliveries {
+    /// The IDs remembered in `dir` (a file that can't be read starts empty).
+    pub fn new(dir: PathBuf) -> Deliveries {
+        let path = dir.join("delivery-ids.json");
+        let mut seen: BTreeMap<String, SeenAt> =
+            std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // a handover the restart cut short may have gone in
+        for s in seen.values_mut() {
+            if s.seen == Seen::Pending {
+                s.seen = Seen::Unsure;
+            }
+        }
+        Deliveries { seen: Mutex::new(seen), path: Some(path), ..Default::default() }
+    }
+
     pub fn new_id(&self, node: &str) -> String {
         let n = self.counter.fetch_add(1, Ordering::Relaxed);
         format!("{node}-{}-{n}", jiff::Timestamp::now().as_millisecond())
     }
 
-    /// False when this ID was delivered already.
-    async fn first_time(&self, id: &str) -> bool {
-        let mut seen = self.seen.lock().await;
-        if seen.iter().any(|s| s == id) {
-            return false;
+    /// The ID for `text` from `sender` to `to`: the first send's, when the same was sent within [`RESEND_WINDOW`].
+    /// The ID, and whether it's an earlier send's (a resend).
+    pub fn id_for(&self, node: &str, sender: &str, to: &str, text: &str) -> (String, bool) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (sender, to, text).hash(&mut h);
+        let key = h.finish();
+        let now = Instant::now();
+        let mut sends = self.sends.lock().unwrap_or_else(|e| e.into_inner());
+        sends.retain(|_, (_, at)| now.duration_since(*at) < RESEND_WINDOW);
+        if let Some((id, _)) = sends.get(&key) {
+            return (id.clone(), true);
         }
-        if seen.len() == SEEN_LIMIT {
-            seen.pop_front();
-        }
-        seen.push_back(id.into());
-        true
+        let id = self.new_id(node);
+        sends.insert(key, (id.clone(), now));
+        (id, false)
     }
+
+    /// Forgets which ID this node's send of `id` took: the next send of the same text is a new message.
+    pub fn forget_send(&self, id: &str) {
+        self.sends.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, (sent, _)| sent != id);
+    }
+
+    /// What's known of `id`, without claiming it.
+    pub async fn known(&self, id: &str) -> Option<Seen> {
+        self.seen.lock().await.get(id).map(|s| s.seen)
+    }
+
+    /// Claims `id` for a handover: None when it's new (now [`Seen::Pending`]), or what was known of it.
+    pub async fn claim(&self, id: &str) -> Option<Seen> {
+        let mut seen = self.seen.lock().await;
+        let now = jiff::Timestamp::now();
+        let window = jiff::SignedDuration::try_from(RESEND_WINDOW).unwrap_or_default();
+        seen.retain(|_, s| now.duration_since(s.at) < window);
+        if let Some(s) = seen.get(id) {
+            return Some(s.seen);
+        }
+        while seen.len() >= SEEN_LIMIT {
+            let Some(oldest) = seen.iter().min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone()) else { break };
+            seen.remove(&oldest);
+        }
+        seen.insert(id.into(), SeenAt { seen: Seen::Pending, at: now });
+        self.save(&seen);
+        None
+    }
+
+    /// What became of a claimed ID: delivered, maybe, or (None) not, for certain, so a resend goes in.
+    pub async fn settle(&self, id: &str, outcome: Option<Seen>) {
+        let mut seen = self.seen.lock().await;
+        match outcome {
+            Some(o) => {
+                if let Some(s) = seen.get_mut(id) {
+                    s.seen = o;
+                }
+            }
+            None => {
+                seen.remove(id);
+            }
+        }
+        self.save(&seen);
+    }
+
+    fn save(&self, seen: &BTreeMap<String, SeenAt>) {
+        let Some(path) = &self.path else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        let saved = serde_json::to_vec(seen).ok().is_some_and(|b| std::fs::write(&tmp, b).is_ok());
+        if !saved || std::fs::rename(&tmp, path).is_err() {
+            tracing::warn!("couldn't save {}", path.display());
+        }
+    }
+}
+
+/// Whether `e` says for certain that nothing went in: the session isn't there, refused it, has no channel, or the
+/// sender stopped waiting before it was handed over. A timeout, a closed connection or an unexpected error may have
+/// delivered it.
+pub fn not_delivered(e: &RpcError) -> bool {
+    let certain = [
+        code::NOT_HERE,
+        code::REFUSED,
+        code::NO_CHANNEL,
+        code::NO_SUCH,
+        code::BLOCKED,
+        code::BUSY,
+        code::HELD,
+        code::INVALID_PARAMS,
+        code::UNKNOWN_SESSION,
+    ];
+    certain.contains(&e.code) && !may_have_arrived(e)
+}
+
+fn being_delivered(id: &str) -> RpcError {
+    may_arrive(RpcError::refused(format!(
+        "this message (delivery {id}) is being delivered, or was moments ago, so it wasn't delivered again"
+    )))
+}
+
+/// Whether `e` says the message may have arrived (a timeout on the way, a closed connection, a resend of one that
+/// may have).
+pub fn may_have_arrived(e: &RpcError) -> bool {
+    e.data.as_ref().is_some_and(|d| d["mayHaveArrived"] == true)
+}
+
+/// `e` told as it is for the sender: it may still arrive, and sending it again won't deliver it twice.
+pub fn may_arrive(e: RpcError) -> RpcError {
+    if may_have_arrived(&e) {
+        return e;
+    }
+    let mut data = e.data.unwrap_or_else(|| serde_json::json!({}));
+    if let Some(d) = data.as_object_mut() {
+        d.insert("mayHaveArrived".into(), true.into());
+    }
+    RpcError {
+        code: e.code,
+        message: format!(
+            "{}: it may still arrive. An agent session sending the same text to the same session again, within {} \
+             minutes, won't deliver it twice (a plugin's or a script's send would); if that too says it may still \
+             arrive, ask the recipient instead of sending again",
+            e.message,
+            RESEND_WINDOW.as_secs() / 60
+        ),
+        data: Some(data),
+    }
+}
+
+/// The time left until `deadline`, less a hop's margin; None for no deadline.
+pub fn left(deadline: Option<Instant>) -> Option<Duration> {
+    deadline.map(|d| d.saturating_duration_since(Instant::now()).saturating_sub(HOP_MARGIN))
 }
 
 /// `<tab>@<node>`, `<tab>` or a session ID, split into the name and the node it names (None: this node).
@@ -76,6 +254,12 @@ pub fn suggest(sessions: &[Session], name: &str, node: &str) -> Vec<String> {
 
 /// The session on this node that `name` names.
 pub async fn resolve(node: &Node, name: &str) -> Result<Session, RpcError> {
+    resolve_within(node, name, None).await
+}
+
+/// [`resolve`], waiting for a session coming back in its tab only as long as `deadline` leaves for handing a message
+/// over.
+pub async fn resolve_within(node: &Node, name: &str, deadline: Option<Instant>) -> Result<Session, RpcError> {
     let mut found = node.registry.find(name).await;
     match found.len() {
         0 => {
@@ -87,7 +271,7 @@ pub async fn resolve(node: &Node, name: &str) -> Result<Session, RpcError> {
                 // (sc-8584: a send by tab name landed between a close and the resume). Wait for it a little.
                 let ended = last.ended.clone();
                 if ended.as_ref().is_some_and(|e| jiff::Timestamp::now().duration_since(e.at) < RESTART_WINDOW)
-                    && let Some(back) = back_in(node, name).await
+                    && let Some(back) = back_in(node, name, deadline).await
                 {
                     return Ok(back);
                 }
@@ -123,10 +307,14 @@ const RESTART_WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_secs(30)
 /// How long it waits at most.
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// A session running in tab `name` again within [`RESTART_WAIT`], or None.
-async fn back_in(node: &Node, name: &str) -> Option<Session> {
-    let until = tokio::time::Instant::now() + RESTART_WAIT;
-    while tokio::time::Instant::now() < until {
+/// A session running in tab `name` again within [`RESTART_WAIT`] (and in time to hand a message over before
+/// `deadline`), or None.
+async fn back_in(node: &Node, name: &str, deadline: Option<Instant>) -> Option<Session> {
+    let mut until = Instant::now() + RESTART_WAIT;
+    if let Some(d) = deadline {
+        until = until.min(d.checked_sub(DELIVER_TIMEOUT + HOP_MARGIN).unwrap_or_else(Instant::now));
+    }
+    while Instant::now() < until {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         let mut found = node.registry.find(name).await;
         if found.len() == 1 && found[0].running() {
@@ -186,6 +374,9 @@ pub struct Hold {
     /// The control plane's own usage notice, arrived over its link: never held. Nothing sent on this node sets it.
     pub pass: bool,
     pub repeat_key: Option<String>,
+    /// When the sender stops waiting: a delivery isn't handed over unless it can be answered by then. None: no sender
+    /// waits (an event, a release), and the harness gets its usual time.
+    pub deadline: Option<Instant>,
 }
 
 /// Send `text` to the session `to` names, from `from` (which names the sending session, when there is one).
@@ -197,13 +388,58 @@ pub async fn send(
     why: Option<String>,
     marks: Marks,
 ) -> Result<Delivered, RpcError> {
+    send_within(node, to, text, from, why, marks, SEND_BUDGET).await
+}
+
+/// [`send`] for a caller that waits `budget` for the answer (a plugin's request times out sooner than the CLI's):
+/// nothing outlasts it.
+pub async fn send_within(
+    node: &Node,
+    to: &str,
+    text: &str,
+    from: From,
+    why: Option<String>,
+    marks: Marks,
+    budget: Duration,
+) -> Result<Delivered, RpcError> {
+    // A session's resend of the same text to the same session keeps its ID while what it heard left it open ("it may
+    // still arrive"), so the resend isn't delivered twice. Once it heard "delivered" or a certain "not delivered", the
+    // same text again is a new message (a second "yes"). Plugins and scripts get a new ID each time.
+    let (delivery_id, resend) = match &from.session_id {
+        Some(sender) => node.deliveries.id_for(&node.name, sender, to, text),
+        None => (node.deliveries.new_id(&node.name), false),
+    };
+    let r = send_as(node, to, text, from, why, marks, Instant::now() + budget, delivery_id.clone()).await;
+    match r {
+        // A resend refused on the way (the session paused, the link down) says nothing of the send before it, which
+        // may have arrived: still "may arrive", and the ID kept for the next resend.
+        Err(e) if resend && e.code != code::HELD => Err(may_arrive(e)),
+        // Held, it arrives when the session carries on: a resend keeps its ID, so it's held once.
+        Err(e) if e.code == code::HELD || may_have_arrived(&e) => Err(e),
+        r => {
+            node.deliveries.forget_send(&delivery_id);
+            r
+        }
+    }
+}
+
+async fn send_as(
+    node: &Node,
+    to: &str,
+    text: &str,
+    from: From,
+    why: Option<String>,
+    marks: Marks,
+    deadline: Instant,
+    delivery_id: String,
+) -> Result<Delivered, RpcError> {
+    let deadline = Some(deadline);
     let (name, target_node) = parse_address(to);
     let mut address = None;
     let mut to = to.to_string();
-    let delivery_id = node.deliveries.new_id(&node.name);
     if let Some(n) = target_node
         && n != node.name
-        && crate::sealed_names::sealing(node).await?
+        && within(deadline, crate::sealed_names::sealing(node)).await?
     {
         // Names are sealed: the plane never reads the target's name (sc-9581). The sender is named as before; it's
         // sealed with step 4 of sc-9581, once the policy can't hold name rules the plane would check.
@@ -219,17 +455,18 @@ pub async fn send(
             delivery: Some(delivery_id.clone()),
             purpose: None,
         };
-        address = Some(crate::sealed_names::seal(node, n, &a).await?);
+        address = Some(within(deadline, crate::sealed_names::seal(node, n, &a)).await?);
         to = format!("@{n}");
     }
     if let Some(n) = target_node
         && n != node.name
     {
-        // Through a control-plane restart it waits for the link (sc-9875).
-        let peer = node.link.peer_or_wait(&node.name).await?;
+        // Through a control-plane restart it waits for the link (sc-9875), while there's time to deliver.
+        let peer = link_within(node, deadline).await?;
         let req = fleetlayer_protocol::link::SendRequest {
             to: to.clone(),
             delivery_id,
+            deadline_ms: budget_ms(deadline)?,
             from,
             text: text.into(),
             justification: why,
@@ -239,9 +476,9 @@ pub async fn send(
             repeat_key: marks.repeat_key,
             address,
         };
-        return peer.request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12)).await;
+        return send_on(&peer, &req, deadline).await;
     }
-    let session = match resolve(node, name).await {
+    let session = match resolve_within(node, name, deadline).await {
         Ok(s) => s,
         // A bare name no session here has: the control plane looks on the other nodes (a unique tab anywhere wins).
         Err(e) if e.code == code::NO_SUCH && target_node.is_none() => {
@@ -256,7 +493,8 @@ pub async fn send(
             }
             let req = fleetlayer_protocol::link::SendRequest {
                 to: name.into(),
-                delivery_id: node.deliveries.new_id(&node.name),
+                delivery_id,
+                deadline_ms: budget_ms(deadline)?,
                 from,
                 text: text.into(),
                 justification: why,
@@ -266,10 +504,7 @@ pub async fn send(
                 repeat_key: marks.repeat_key.clone(),
                 address: None,
             };
-            return match peer
-                .request_within(fleetlayer_protocol::link::method::SEND, &req, Duration::from_secs(12))
-                .await
-            {
+            return match send_on(&peer, &req, deadline).await {
                 Err(far) if far.code == code::NO_SUCH => {
                     // Both lists of suggestions: this node's and the others'.
                     let mut all = suggestions(&e);
@@ -287,9 +522,68 @@ pub async fn send(
     let body = ext::message_body(text, w, &token);
     let meta = marks.untrusted.then(|| ext::outside_meta(&token));
     let queue = marks.queue;
-    let hold = Hold { pass: false, repeat_key: marks.repeat_key.clone() };
-    let d = build(&session, node.deliveries.new_id(&node.name), DeliveryKind::Message, marks, from, body, meta);
+    let hold = Hold { pass: false, repeat_key: marks.repeat_key.clone(), deadline };
+    let d = build(&session, delivery_id, DeliveryKind::Message, marks, from, body, meta);
     deliver(node, &session, &d, queue, hold).await
+}
+
+/// `f`, given only what's left of `deadline` for the steps before the send (asking the control plane whether names are
+/// sealed, sealing): past it, nothing was sent.
+async fn within<T>(
+    deadline: Option<Instant>,
+    f: impl std::future::Future<Output = Result<T, RpcError>>,
+) -> Result<T, RpcError> {
+    let Some(left) = left(deadline) else { return f.await };
+    tokio::time::timeout(left.saturating_sub(DELIVER_TIMEOUT), f).await.unwrap_or_else(|_| {
+        Err(RpcError::not_here(
+            "the control plane didn't answer in time to deliver it before its sender stops waiting, so it wasn't \
+             sent: send it again",
+        ))
+    })
+}
+
+/// The link to the control plane, waited for through a restart only while `deadline` leaves time to deliver.
+async fn link_within(node: &Node, deadline: Option<Instant>) -> Result<fleetlayer_plugin::Peer, RpcError> {
+    if let Some(p) = node.link.peer().await {
+        return Ok(p);
+    }
+    let Some(d) = deadline else { return node.link.peer_or_wait(&node.name).await };
+    let until = d.checked_sub(DELIVER_TIMEOUT * 2 + HOP_MARGIN * 3).unwrap_or_else(Instant::now);
+    match node.link.peer_within(until.min(Instant::now() + crate::link::CALL_WAIT)).await {
+        Some(p) => Ok(p),
+        None => Err(RpcError::not_here(
+            "not linked to the control plane, and it didn't come back in time to deliver, so nothing was sent: send it \
+             again",
+        )),
+    }
+}
+
+/// What's left of `deadline` for the next hop, in milliseconds: refused for certain when nothing is left (the link
+/// came back too late).
+fn budget_ms(deadline: Option<Instant>) -> Result<Option<u64>, RpcError> {
+    match left(deadline) {
+        Some(left) if left < DELIVER_TIMEOUT => Err(RpcError::not_here(
+            "too little time was left to deliver it before its sender stops waiting (the link to the control plane, or \
+             finding the session, took the rest), so it wasn't sent: send it again",
+        )),
+        left => Ok(left.map(|l| l.as_millis() as u64)),
+    }
+}
+
+/// A send to another node, through the control plane, answered within `deadline`: a timeout says it may still arrive.
+async fn send_on(
+    peer: &fleetlayer_plugin::Peer,
+    req: &fleetlayer_protocol::link::SendRequest,
+    deadline: Option<Instant>,
+) -> Result<Delivered, RpcError> {
+    let within = deadline.map_or(Duration::from_secs(12), |d| d.saturating_duration_since(Instant::now()));
+    peer.request_within(fleetlayer_protocol::link::method::SEND, req, within).await.map_err(|e| {
+        if not_delivered(&e) || e.code == code::RATE_LIMITED || e.code == code::INVALID_REQUEST {
+            e
+        } else {
+            may_arrive(e)
+        }
+    })
 }
 
 /// The delivery a session gets, its texts built for every route from the body after the sender line.
@@ -326,6 +620,14 @@ pub async fn deliver(
     queue: bool,
     hold: Hold,
 ) -> Result<Delivered, RpcError> {
+    // A message delivered already is answered as it was, whatever has changed since (a hold, its deadline).
+    // One being delivered, or that may have been, is answered so whatever else stands in the way now: a refusal would
+    // read as "not delivered".
+    match node.deliveries.known(&d.delivery_id).await {
+        Some(Seen::Delivered { via }) => return Ok(Delivered { via }),
+        Some(Seen::Pending | Seen::Unsure) => return Err(being_delivered(&d.delivery_id)),
+        None => {}
+    }
     // A session paused for usage gets nothing automatic until it carries on: held, and the sender told.
     if !hold.pass
         && let Some(p) = node.holds.paused(&session.session_id).await
@@ -337,14 +639,39 @@ pub async fn deliver(
         node.registry.note_refused(&session.session_id, &d.from.label).await;
         return Err(refusal(session, &node.name));
     }
-    if !node.deliveries.first_time(&d.delivery_id).await {
-        return Err(RpcError::refused(format!("delivery {} was already delivered", d.delivery_id)));
+    // a sender that stops waiting before the harness could answer doesn't get it handed over
+    let within = match left(hold.deadline) {
+        None => DELIVER_TIMEOUT,
+        Some(left) if left >= Duration::from_secs(1) => left.min(DELIVER_TIMEOUT),
+        Some(_) => {
+            return Err(RpcError::not_here(format!(
+                "{} couldn't be handed the message before its sender stops waiting, so it wasn't delivered: send it \
+                 again",
+                session.session_id
+            )));
+        }
+    };
+    match node.deliveries.claim(&d.delivery_id).await {
+        None => {}
+        // the same message sent again: answered as the first was, never delivered twice
+        Some(Seen::Delivered { via }) => return Ok(Delivered { via }),
+        Some(Seen::Pending | Seen::Unsure) => return Err(being_delivered(&d.delivery_id)),
     }
-    let r = put_in_front(node, session, d).await;
-    if r.is_ok() {
-        node.registry.note_turn(&session.session_id, turn_of(d, jiff::Timestamp::now())).await;
+    let r = put_in_front(node, session, d, within).await;
+    let outcome = match &r {
+        Ok(delivered) => Some(Seen::Delivered { via: delivered.via }),
+        Err(e) if not_delivered(e) => None,
+        Err(_) => Some(Seen::Unsure),
+    };
+    node.deliveries.settle(&d.delivery_id, outcome).await;
+    match r {
+        Ok(delivered) => {
+            node.registry.note_turn(&session.session_id, turn_of(d, jiff::Timestamp::now())).await;
+            Ok(delivered)
+        }
+        Err(e) if outcome.is_some() => Err(may_arrive(e)),
+        Err(e) => Err(e),
     }
-    r
 }
 
 /// What a sender hears when a session is paused for usage: that it's held, until when, and the way on.
@@ -397,7 +724,7 @@ pub async fn release(node: &Node, r: crate::hold::Released) {
             )
             .await;
     }
-    let pass = Hold { pass: true, repeat_key: None };
+    let pass = Hold { pass: true, repeat_key: None, deadline: None };
     if r.dropped > 0 {
         let from = From { label: "Fleetlayer".into(), ..Default::default() };
         let text = format!(
@@ -488,9 +815,9 @@ pub fn turn_of(d: &Deliver, at: jiff::Timestamp) -> ext::Turn {
     }
 }
 
-async fn put_in_front(node: &Node, session: &Session, d: &Deliver) -> Result<Delivered, RpcError> {
+async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
     if let Some(h) = &session.harness_plugin {
-        match try_plugin(node, h, d).await {
+        match try_plugin(node, h, d, within).await {
             // Only a running session without a usable channel is typed into. A harness that says the session has
             // gone (NOT_HERE) means its terminal may be a plain shell now, where typed text would run as commands.
             Err(e) if e.code == code::NO_CHANNEL => {
@@ -512,18 +839,18 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver) -> Result<Del
     if session.manager_id.is_some() {
         let mut d = d.clone();
         d.session_id = session.manager_session_id().to_string();
-        return try_plugin(node, m, &d).await;
+        return try_plugin(node, m, &d, within).await;
     }
-    try_plugin(node, m, d).await
+    try_plugin(node, m, d, within).await
 }
 
-async fn try_plugin(node: &Node, plugin: &str, d: &Deliver) -> Result<Delivered, RpcError> {
+async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
     let p = node
         .plugin(plugin)
         .ok_or_else(|| RpcError::new(code::NO_CHANNEL, format!("plugin {plugin} isn't configured")))?;
     let peer =
         p.peer().await.ok_or_else(|| RpcError::new(code::NO_CHANNEL, format!("plugin {plugin} isn't running")))?;
-    peer.request_within(ext::method::SESSION_DELIVER, d, DELIVER_TIMEOUT).await
+    peer.request_within(ext::method::SESSION_DELIVER, d, within).await
 }
 
 #[cfg(test)]
@@ -856,11 +1183,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_delivery_id_is_accepted_once() {
+    async fn a_delivery_id_is_claimed_once_and_freed_only_by_a_certain_failure() {
         crate::test_watchdog::watch();
         let d = Deliveries::default();
-        assert!(d.first_time("a").await);
-        assert!(!d.first_time("a").await);
+        assert_eq!(d.claim("a").await, None);
+        assert_eq!(d.claim("a").await, Some(Seen::Pending), "being handed over");
+        d.settle("a", None).await;
+        assert_eq!(d.claim("a").await, None, "nothing went in: a resend goes in");
+        d.settle("a", Some(Seen::Unsure)).await;
+        assert_eq!(d.claim("a").await, Some(Seen::Unsure));
+        assert_eq!(d.claim("b").await, None);
+        d.settle("b", Some(Seen::Delivered { via: Via::Typed })).await;
+        assert_eq!(d.claim("b").await, Some(Seen::Delivered { via: Via::Typed }));
         assert_ne!(d.new_id("n"), d.new_id("n"));
+    }
+
+    #[test]
+    fn the_same_text_to_the_same_session_keeps_its_id() {
+        let d = Deliveries::default();
+        let (first, resend) = d.id_for("n", "s1", "ci@n", "hello");
+        assert!(!resend);
+        assert_eq!(d.id_for("n", "s1", "ci@n", "hello"), (first.clone(), true));
+        assert_ne!(d.id_for("n", "s1", "ci@n", "hello again").0, first);
+        assert_ne!(d.id_for("n", "s2", "ci@n", "hello").0, first);
+        assert_ne!(d.id_for("n", "s1", "cd@n", "hello").0, first);
+        d.forget_send(&first);
+        assert_ne!(d.id_for("n", "s1", "ci@n", "hello").0, first, "after delivered, a new message");
+    }
+
+    #[tokio::test]
+    async fn the_ids_survive_a_restart_and_one_cut_short_is_unsure() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let d = Deliveries::new(dir.path().into());
+        assert_eq!(d.claim("a").await, None);
+        d.settle("a", Some(Seen::Delivered { via: Via::HarnessChannel })).await;
+        assert_eq!(d.claim("b").await, None);
+        let again = Deliveries::new(dir.path().into());
+        assert_eq!(again.claim("a").await, Some(Seen::Delivered { via: Via::HarnessChannel }));
+        assert_eq!(again.claim("b").await, Some(Seen::Unsure), "its handover was cut short");
+    }
+
+    #[test]
+    fn a_timeout_tells_the_sender_it_may_still_arrive() {
+        let e = may_arrive(RpcError::new(code::INTERNAL_ERROR, "link/send didn't answer within 12s"));
+        assert!(may_have_arrived(&e) && !not_delivered(&e));
+        assert!(e.message.contains("may still arrive"), "{}", e.message);
+        assert_eq!(may_arrive(e.clone()).message, e.message, "said once");
+        assert!(not_delivered(&RpcError::new(code::NO_CHANNEL, "no channel")));
+        assert!(!not_delivered(&RpcError::new(code::CLOSED, "closed")));
     }
 }

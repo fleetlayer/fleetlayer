@@ -56,6 +56,28 @@ Most releases need only the installer or a node's own update. These need more, o
   request packed with public keys in their compressed form, each costing 50 times a full key to read, could hold one of
   its threads for tens of seconds. Keys are now read only in the full form Fleetlayer has always written, and requests
   are read off the threads that answer the others, so `/health` keeps answering while a large upload is read.
+
+- **A message to a session arrives once, and its sender is told the truth.** A model of local delivery (sc-9944)
+  found six ways a message could go in twice or its sender be misled. Now:
+  - a session's resend of the same text keeps its delivery ID, for up to ten minutes, while the last answer said it
+    may still arrive, and the target's node never hands an ID over twice, a restart included (the IDs are kept in
+    `delivery-ids.json`). After "delivered", the same text is a new message: a second "yes" isn't swallowed;
+  - a resend after a certain "not delivered" goes in, while one after "it may still arrive" doesn't;
+  - each send carries how long its sender still waits, and every hop answers within it, so a send the sender gave up
+    on can't arrive after its resend;
+  - a timeout says the message may still arrive, where before it read as a failure;
+  - a plugin's send gives up after 15 seconds, inside the plugin's own wait, and an event nobody waits on keeps the
+    node's times;
+  - a harness that went quiet after taking a message is "it may have arrived", never "refused", and the node doesn't
+    type it in as well; a started session whose first prompt may not have gone in says so;
+  - a started session's first prompt keeps one ID through its retries, and a message held for a paused session is
+    held once however often it's resent;
+  - Codex's channel doesn't start a turn after a steer that got no answer, and a message sent with `--queue` to a
+    thread Codex is asking a question in waits in the thread's own queue, never typed into the question;
+  - an event the node says may have arrived isn't retried.
+
+  The counterexamples are drawn on [Internals](internals.md#a-message-to-a-session-it-arrives-once-and-the-sender-is-told-the-truth).
+
 - **A smoke test for a control plane you've just deployed**: `scripts/smoke <api-url> [--hooks <url>] [--commit <sha>]`
   waits for `/healthz` to answer healthy, checks `/version` names the commit you deployed and the webhooks port answers,
   and fails with the reason. Each release's control image passes it before it's signed

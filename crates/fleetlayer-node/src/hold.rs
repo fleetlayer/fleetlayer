@@ -93,6 +93,8 @@ impl Holds {
         if let Some(k) = &repeat_key {
             list.retain(|h| h.repeat_key.as_ref() != Some(k));
         }
+        // a resend of the same message (its delivery ID) is held once, in its newest place
+        list.retain(|h| h.deliver.delivery_id != deliver.delivery_id);
         list.push(Held { deliver, repeat_key, at: jiff::Timestamp::now() });
         let over = list.len().saturating_sub(HELD_MAX);
         let gone: Vec<String> = list.drain(..over).map(|h| h.deliver.from.label).collect();
@@ -185,6 +187,19 @@ mod tests {
         assert_eq!(r[0].dropped, 2, "note and fire-2 went at the cap");
         assert_eq!(r[0].held[0].deliver.delivery_id, "m0");
         assert!(h.paused("s1").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_resent_message_is_held_once() {
+        crate::test_watchdog::watch();
+        let h = Holds::in_memory();
+        h.set(vec![paused("s1")]).await;
+        h.hold("s1", d("start-1"), None).await;
+        h.hold("s1", d("other"), None).await;
+        assert_eq!(h.hold("s1", d("start-1"), None).await, 2, "the resend took the first one's place");
+        let r = h.set(vec![]).await;
+        let ids: Vec<&str> = r[0].held.iter().map(|h| h.deliver.delivery_id.as_str()).collect();
+        assert_eq!(ids, ["other", "start-1"]);
     }
 
     #[tokio::test]

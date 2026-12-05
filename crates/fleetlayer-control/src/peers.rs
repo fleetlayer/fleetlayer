@@ -1669,6 +1669,7 @@ pub(crate) mod tests {
         fleetlayer_protocol::link::SendRequest {
             to: to.into(),
             delivery_id: format!("d-{}", rand::random::<u32>()),
+            deadline_ms: None,
             from: fleetlayer_protocol::ext::From { label: from.into(), name: Some(from.into()), ..Default::default() },
             text: text.into(),
             justification: None,

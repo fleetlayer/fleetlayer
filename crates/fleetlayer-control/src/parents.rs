@@ -508,6 +508,7 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
         let d = DeliverRequest {
             name: String::new(),
             delivery_id: format!("child-{what}-{tenant}-{id}"),
+            deadline_ms: None,
             kind: DeliveryKind::Message,
             subkind: Some(format!("session.child_{what}")),
             untrusted,

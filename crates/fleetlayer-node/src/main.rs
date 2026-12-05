@@ -412,7 +412,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             ));
             r
         },
-        deliveries: deliver::Deliveries::default(),
+        deliveries: deliver::Deliveries::new(config::home().join(".local/state/fleetlayer")),
         link: link::Link::default(),
         typing_fallback: cfg.typing_fallback,
         harnesses: cfg.harnesses.clone(),

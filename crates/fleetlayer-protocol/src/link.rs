@@ -619,7 +619,13 @@ pub struct SessionGone {
 pub struct SendRequest {
     /// `<name>@<node>`.
     pub to: String,
+    /// The same for the same text sent again by the same session to the same session within ten minutes: the target's
+    /// node delivers an ID once.
     pub delivery_id: String,
+    /// How long the sender still waits, in milliseconds: the control plane and the target's node answer within it,
+    /// and a message whose sender has stopped waiting is never handed over (sc-9944).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
     pub from: From,
     /// The sender's words only, without the line naming the sender.
     pub text: String,
@@ -659,6 +665,10 @@ pub struct ResolveRequest {
 pub struct DeliverRequest {
     pub name: String,
     pub delivery_id: String,
+    /// How long the control plane still waits for the answer, in milliseconds ([`SendRequest::deadline_ms`]). None:
+    /// the control plane's own delivery timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
     pub kind: DeliveryKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subkind: Option<String>,
@@ -1429,7 +1439,8 @@ pub struct SessionStarted {
     pub address: String,
     /// The harness's session ID; null until the agent reports one.
     pub session_id: Option<String>,
-    /// The session started, but its first prompt couldn't be typed in: why.
+    /// The session started, but its first prompt couldn't be typed in, or may not have gone in (its harness didn't
+    /// answer in time; with `prompt_delivered` unset): why.
     pub prompt_error: Option<String>,
     /// With a first prompt: whether its turn was seen to start (sc-8854). False with `prompt_error`, or when the text
     /// went in but no turn started in time (it may sit unsent in the input line).

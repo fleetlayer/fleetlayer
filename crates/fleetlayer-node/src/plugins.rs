@@ -780,7 +780,9 @@ impl Handler for FromPlugin {
                     queue: !m.refuse_if_blocked,
                     repeat_key: m.repeat_key.clone(),
                 };
-                let d = crate::deliver::send(&self.node, &m.to, &m.text, from, None, marks).await?;
+                // plugins wait 20 to 30 seconds for this answer: nothing here outlasts that (sc-9944)
+                let budget = crate::deliver::SHORT_SEND_BUDGET;
+                let d = crate::deliver::send_within(&self.node, &m.to, &m.text, from, None, marks, budget).await?;
                 answer(&d)
             }
             ext::method::SYNC_PUBLISH => {

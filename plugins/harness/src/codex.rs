@@ -105,7 +105,7 @@ impl Client {
             // Gone: whoever waits on an answer is told, and nothing more is sent.
             gone.store(true, Ordering::Relaxed);
             for (_, tx) in p.lock().expect("pending").drain() {
-                let _ = tx.send(Err("Codex's daemon closed the connection".into()));
+                let _ = tx.send(Err(format!("{NO_ANSWER}: the connection closed")));
             }
         });
         let client = Client { out, pending, next: Arc::new(AtomicU64::new(1)), closed };
@@ -121,6 +121,8 @@ impl Client {
     }
 
     /// A request, and its answer (or the daemon's error, in a sentence).
+    /// A request to the daemon. An error starting with [`NO_ANSWER`] means it may have been done: the connection closed
+    /// or the daemon didn't answer in time; any other is the daemon's own refusal.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -128,14 +130,14 @@ impl Client {
         let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         if self.is_closed() || self.out.send(line).is_err() {
             self.pending.lock().expect("pending").remove(&id);
-            return Err("Codex's daemon closed the connection".into());
+            return Err(format!("{NO_ANSWER}: the connection closed"));
         }
         match tokio::time::timeout(Duration::from_secs(15), rx).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("Codex's daemon closed the connection".into()),
+            Ok(Err(_)) => Err(format!("{NO_ANSWER}: the connection closed")),
             Err(_) => {
                 self.pending.lock().expect("pending").remove(&id);
-                Err(format!("Codex's daemon didn't answer {method} within 15 seconds"))
+                Err(format!("{NO_ANSWER} to {method} within 15 seconds"))
             }
         }
     }
@@ -199,6 +201,32 @@ const QUIET_FOR: Duration = Duration::from_secs(12 * 3600);
 /// The prefix of the message IDs this plugin gives the turns it starts, so their user message isn't taken for the
 /// person typing.
 const OURS: &str = "fleetlayer-";
+
+/// How [`Client::call`] starts an error that leaves it unknown whether the daemon did it.
+pub const NO_ANSWER: &str = "Codex's daemon didn't answer";
+
+/// Why words didn't go into a thread, as the node needs it: whether anything may have gone in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SayError {
+    /// Not attached to the daemon, or no such thread: nothing went in, and typing it in is the way.
+    NoChannel(String),
+    /// Codex waits on an answer in the thread: nothing went in, and nothing should be typed into its question.
+    Waiting(String),
+    /// The daemon refused it: nothing went in.
+    Refused(String),
+    /// No answer: it may have gone in.
+    Unsure(String),
+}
+
+impl std::fmt::Display for SayError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SayError::NoChannel(m) | SayError::Waiting(m) | SayError::Refused(m) | SayError::Unsure(m) => {
+                f.write_str(m)
+            }
+        }
+    }
+}
 
 /// What the plugin knows of one of the person's threads.
 #[derive(Debug, Clone)]
@@ -448,15 +476,38 @@ impl Follower {
         out
     }
 
+    /// A message from another session into a thread: as [`Follower::say`], or, while Codex waits on an answer in it,
+    /// into the thread's own queue, taken once it carries on (the node passes a message to a waiting session only when
+    /// its sender asked for that: `--queue`). `said`, `steered` or `queued`.
+    pub async fn deliver(&self, thread: &str, text: &str, id: &str) -> Result<String, SayError> {
+        let waiting = {
+            let threads = self.threads.lock().expect("threads");
+            let t =
+                threads.get(thread).ok_or_else(|| SayError::NoChannel(format!("Codex has no thread {thread} here")))?;
+            t.waiting.is_some()
+        };
+        if !waiting {
+            return self.say(thread, text, &[], Some(id)).await;
+        }
+        let client = self.client().map_err(SayError::NoChannel)?;
+        let add = json!({"threadId": thread, "input": input(text, &[]), "clientUserMessageId": format!("{OURS}{id}")});
+        match client.call("thread/queue/add", add).await {
+            Ok(_) => Ok("queued".into()),
+            Err(e) if e.starts_with(NO_ANSWER) => Err(SayError::Unsure(e)),
+            Err(e) => Err(SayError::Refused(e)),
+        }
+    }
+
     /// The person's words (and pictures) into a thread: a new turn when it's idle, steered into the running one when
     /// it works. `said` or `steered`.
-    pub async fn say(&self, thread: &str, text: &str, images: &[String], id: Option<&str>) -> Result<String, String> {
-        let client = self.client()?;
+    pub async fn say(&self, thread: &str, text: &str, images: &[String], id: Option<&str>) -> Result<String, SayError> {
+        let client = self.client().map_err(SayError::NoChannel)?;
         let running = {
             let threads = self.threads.lock().expect("threads");
-            let t = threads.get(thread).ok_or_else(|| format!("Codex has no thread {thread} here"))?;
+            let t =
+                threads.get(thread).ok_or_else(|| SayError::NoChannel(format!("Codex has no thread {thread} here")))?;
             if t.waiting.is_some() {
-                return Err("Codex is waiting on an answer in this thread: answer it first".into());
+                return Err(SayError::Waiting("Codex is waiting on an answer in this thread: answer it first".into()));
             }
             t.turn_id.clone()
         };
@@ -464,14 +515,20 @@ impl Follower {
         if let Some(turn) = running {
             let steer = json!({"threadId": thread, "expectedTurnId": turn, "input": input(text, images),
                 "clientUserMessageId": client_id});
-            if client.call("turn/steer", steer).await.is_ok() {
-                return Ok("steered".into());
+            match client.call("turn/steer", steer).await {
+                Ok(_) => return Ok("steered".into()),
+                // it may have been steered in: starting a turn as well could say it twice (sc-9944)
+                Err(e) if e.starts_with(NO_ANSWER) => return Err(SayError::Unsure(e)),
+                // The turn ended meanwhile: a new one takes it.
+                Err(_) => {}
             }
-            // The turn ended meanwhile: a new one takes it.
         }
         let start = json!({"threadId": thread, "input": input(text, images), "clientUserMessageId": client_id});
-        client.call("turn/start", start).await?;
-        Ok("said".into())
+        match client.call("turn/start", start).await {
+            Ok(_) => Ok("said".into()),
+            Err(e) if e.starts_with(NO_ANSWER) => Err(SayError::Unsure(e)),
+            Err(e) => Err(SayError::Refused(e)),
+        }
     }
 
     /// Whether it's attached to the daemon now.
@@ -1103,7 +1160,8 @@ mod tests {
     /// item the daemon starts itself just before Fleetlayer's delete reaches it.
     struct Queue {
         items: Vec<Value>,
-        steer: bool,
+        /// None: the connection closes on a steer, before any answer.
+        steer: Option<bool>,
         start: bool,
         taken: Option<String>,
     }
@@ -1134,7 +1192,8 @@ mod tests {
                         q.items.retain(|i| i["id"] != id);
                         Ok(json!({"deleted": before != q.items.len() && q.taken.as_deref() != Some(id)}))
                     }
-                    "turn/steer" if q.steer => Ok(json!({"turnId": p["expectedTurnId"]})),
+                    "turn/steer" if q.steer == Some(true) => Ok(json!({"turnId": p["expectedTurnId"]})),
+                    "turn/steer" if q.steer.is_none() => break,
                     "turn/steer" => Err("no active turn to steer"),
                     "turn/start" if q.start => Ok(json!({"turn": {"id": "u2"}})),
                     "turn/start" => Err("thread already has an active or pending turn"),
@@ -1211,9 +1270,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn words_whose_steer_got_no_answer_arent_started_again_or_typed() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![], steer: None, start: true, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        calls(&mut seen); // the client's own initialize
+        let e = f.say("t", "hello", &[], Some("d1")).await.unwrap_err();
+        assert!(matches!(&e, SayError::Unsure(m) if m.starts_with(NO_ANSWER)), "{e:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(calls(&mut seen), ["turn/steer hello"], "no turn/start after it");
+        // nothing attached now: the node may type it in
+        assert!(matches!(f.say("t", "hello", &[], None).await, Err(SayError::NoChannel(_))));
+    }
+
+    #[tokio::test]
+    async fn a_message_for_a_thread_waiting_on_an_answer_waits_in_its_queue_never_typed_into_the_question() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![], steer: Some(true), start: true, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        calls(&mut seen); // the client's own initialize
+        let asking = ask("item/permissions/requestApproval", json!({"threadId": "t", "reason": "network"}));
+        f.threads.lock().unwrap().get_mut("t").unwrap().waiting = Some(asking);
+        // the person is told to answer first
+        assert!(matches!(f.say("t", "hello", &[], None).await, Err(SayError::Waiting(_))));
+        assert!(calls(&mut seen).is_empty());
+        // a message another session sent with --queue waits in Codex's own queue
+        assert_eq!(f.deliver("t", "from ci", "d1").await.unwrap(), "queued");
+        assert_eq!(calls(&mut seen), ["thread/queue/add from ci"]);
+    }
+
+    #[tokio::test]
     async fn send_now_steers_each_queued_item_into_the_turn_once_it_is_out_of_the_queue() {
         let d = tempfile::tempdir().unwrap();
-        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: true, start: true, taken: None };
+        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: Some(true), start: true, taken: None };
         let (f, mut seen) = queue_daemon(d.path(), q).await;
         seen.recv().await.unwrap();
         f.send_now("t").await.unwrap();
@@ -1236,7 +1325,7 @@ mod tests {
     #[tokio::test]
     async fn send_now_racing_the_turns_end_starts_the_next_turn_with_the_same_words() {
         let d = tempfile::tempdir().unwrap();
-        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: false, start: true, taken: None };
+        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: Some(false), start: true, taken: None };
         let (f, mut seen) = queue_daemon(d.path(), q).await;
         seen.recv().await.unwrap();
         f.send_now("t").await.unwrap();
@@ -1254,7 +1343,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let q = Queue {
             items: vec![item("a", "one"), item("b", "two")],
-            steer: true,
+            steer: Some(true),
             start: true,
             taken: Some("a".into()),
         };
@@ -1277,7 +1366,8 @@ mod tests {
     #[tokio::test]
     async fn an_item_nothing_takes_goes_back_to_the_head_of_the_queue() {
         let d = tempfile::tempdir().unwrap();
-        let q = Queue { items: vec![item("a", "one"), item("b", "two")], steer: false, start: false, taken: None };
+        let q =
+            Queue { items: vec![item("a", "one"), item("b", "two")], steer: Some(false), start: false, taken: None };
         let (f, mut seen) = queue_daemon(d.path(), q).await;
         seen.recv().await.unwrap();
         assert!(f.send_now("t").await.unwrap_err().contains("put back"));

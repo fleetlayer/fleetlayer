@@ -660,7 +660,9 @@ impl Handler for FromControl {
                 if let Some(raw) = r.address.take() {
                     crate::sealed_names::check_delivery(&self.node, &raw, &r).await?;
                 }
-                let session = crate::deliver::resolve(&self.node, &r.name).await?;
+                // the control plane says how long it still waits: nothing here outlasts it (sc-9944)
+                let deadline = r.deadline_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
+                let session = crate::deliver::resolve_within(&self.node, &r.name, deadline).await?;
                 // This node builds the texts for its routes: the line naming a message's sender is added here.
                 let w = ext::Warnings { outside_data: r.outside_data, untrusted_sender: r.untrusted_sender };
                 let mut text = r.text.clone();
@@ -682,6 +684,7 @@ impl Handler for FromControl {
                 let hold = crate::deliver::Hold {
                     pass: r.subkind.as_deref().is_some_and(|k| k.starts_with("usage.")),
                     repeat_key: r.repeat_key.clone(),
+                    deadline,
                 };
                 let marks = crate::deliver::Marks {
                     untrusted: r.untrusted,

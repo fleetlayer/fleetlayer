@@ -339,14 +339,20 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     }
     let mut prompt_error = opened.prompt_error.clone();
     let mut prompt_delivered = None;
+    // the first prompt may or may not have gone in: neither delivered nor not
+    let mut unsure = false;
     if through_harness && let Some(prompt) = spec.prompt.clone() {
         match session_id.clone() {
             Some(id) => {
                 match first_prompt_through_harness(node, &id, &prompt).await {
                     // The turn is the starter's (detail start), not a message's.
-                    Ok(()) => {
+                    Ok(None) => {
                         node.registry.note_turn(&id, start_turn(from, opened_at)).await;
                         prompt_delivered = Some(true);
+                    }
+                    Ok(Some(why)) => {
+                        prompt_error = Some(why);
+                        unsure = true;
                     }
                     Err(e) => {
                         tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
@@ -368,7 +374,7 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         // The answer says whether the turn started (sc-8854): waited for here, a few seconds in the usual case.
         prompt_delivered = Some(make_sure_submitted(node.clone(), id, opened_at, prompt).await);
     }
-    if prompt_error.is_some() {
+    if prompt_error.is_some() && !unsure {
         prompt_delivered = Some(false);
     }
     Ok(SessionStarted {
@@ -416,10 +422,11 @@ async fn started_hosted(
     let mut prompt_delivered = None;
     if let Some(prompt) = spec.prompt.clone() {
         match first_prompt_through_harness(node, &id, &prompt).await {
-            Ok(()) => {
+            Ok(None) => {
                 node.registry.note_turn(&id, start_turn(from, opened_at)).await;
                 prompt_delivered = Some(true);
             }
+            Ok(Some(unsure)) => prompt_error = Some(unsure),
             Err(e) => {
                 tracing::warn!(tab = %plan.tab, "the session started but its first prompt didn't go in: {e}");
                 prompt_error = Some(e);
@@ -447,9 +454,13 @@ const FIRST_PROMPT_THROUGH_HARNESS: Duration = Duration::from_secs(60);
 /// Give a just-started session its first prompt through its harness plugin (as any message to it goes), as soon as
 /// the harness knows the session, trying again until [`FIRST_PROMPT_THROUGH_HARNESS`]. The prompt goes in as it is:
 /// a session's prompt was already written as a message from it.
-async fn first_prompt_through_harness(node: &Arc<Node>, id: &str, prompt: &str) -> Result<(), String> {
+/// None once it went in; `Some(why)` when it may have, or may not (the harness didn't answer in time): it isn't tried
+/// again, since that could deliver it twice.
+async fn first_prompt_through_harness(node: &Arc<Node>, id: &str, prompt: &str) -> Result<Option<String>, String> {
     let deadline = std::time::Instant::now() + FIRST_PROMPT_THROUGH_HARNESS;
     let mut last = "its harness didn't take it".to_string();
+    // One ID for every try: a try that timed out may have gone in, and the node never delivers an ID twice (sc-9944).
+    let delivery_id = format!("start-{}", uuid_like());
     while std::time::Instant::now() < deadline {
         if let Some(s) = node.registry.get(id).await
             && s.harness_plugin.is_some()
@@ -457,7 +468,7 @@ async fn first_prompt_through_harness(node: &Arc<Node>, id: &str, prompt: &str) 
             let d = ext::Deliver {
                 session_id: s.session_id.clone(),
                 address: s.meta.address.clone().unwrap_or_default(),
-                delivery_id: format!("start-{}", uuid_like()),
+                delivery_id: delivery_id.clone(),
                 kind: ext::DeliveryKind::Wake,
                 subkind: Some("start".into()),
                 untrusted: false,
@@ -467,7 +478,12 @@ async fn first_prompt_through_harness(node: &Arc<Node>, id: &str, prompt: &str) 
                 meta: None,
             };
             match crate::deliver::deliver(node, &s, &d, true, crate::deliver::Hold::default()).await {
-                Ok(_) => return Ok(()),
+                Ok(_) => return Ok(None),
+                // it may have gone in: trying again would only be refused, or could deliver it twice
+                Err(e) if !crate::deliver::not_delivered(&e) => {
+                    tracing::warn!(session = %id, "its first prompt may not have arrived: {}", e.message);
+                    return Ok(Some(format!("its first prompt may or may not have gone in: {}", e.message)));
+                }
                 Err(e) => last = e.message,
             }
         }

@@ -3443,3 +3443,27 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   from every HTML answer (a form added later needs no gate of its own), and says it's view-only on every page. A
   hosted cell runs one per cell in its own pod, with no token until sign-in works there.
 - **Where the knowledge lives now:** `docs/dashboard.md` (Set it up), `docs/cells.md`, `plugins/dashboard/src/view_only.rs`.
+
+## "Didn't answer in time" isn't "not delivered": messages between agents
+
+- **What it is:** an agent that messages another session and hears a timeout sends again, and the message arrives
+  twice. Or it hears "not delivered" when it was. Agent-to-agent messaging meets every distributed-systems trap at
+  once:
+  - retries with fresh IDs;
+  - a dedup record written before the attempt, so a retry after a real failure is answered "already delivered";
+  - dedup memory lost in a restart;
+  - timeouts that don't nest: a later hop waits longer than the one before it, so a message the sender gave up on
+    arrives after the retry's answer;
+  - a channel that falls back to typing into the terminal after an ambiguous failure, even into the agent's own
+    approval prompt.
+- **How it was solved:** a stateright model of the send path (`crates/fleetlayer-models/src/local_send.rs`) with one
+  switch per fix, each switch off giving its counterexample. Then:
+  - a session's resend keeps its delivery ID only while the last answer said it may still arrive: keeping one ID per
+    text for ten minutes, the obvious fix, swallows a second "yes" sent after the first was delivered;
+  - IDs claimed before the handover, forgotten only on a certain failure, and kept on disk;
+  - a deadline carried hop to hop, never handed over once it's passed;
+  - every ambiguous error marked "may have arrived";
+  - a Codex steer that got no answer is never followed by a new turn or by typing.
+- **Where it lives now:** `crates/fleetlayer-node/src/deliver.rs`, `docs/protocol.md` section 5,
+  [Internals](internals.md#a-message-to-a-session-it-arrives-once-and-the-sender-is-told-the-truth), and the
+  fleetlayer skill's Messages section.

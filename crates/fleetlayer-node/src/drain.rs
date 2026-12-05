@@ -62,7 +62,10 @@ pub async fn run(node: &Node, caller: &str, from: From, ask: Ask) -> Result<Valu
         let text = message(&target, &name, to.as_deref(), ask.why.as_deref(), whole);
         let marks =
             crate::deliver::Marks { untrusted: false, subkind: Some("drain".into()), queue: true, repeat_key: None };
-        let error = crate::deliver::send(node, &format!("{id}@{target}"), &text, from.clone(), ask.why.clone(), marks)
+        // one session after another, inside the caller's own wait: each gets a short budget
+        let address = format!("{id}@{target}");
+        let budget = crate::deliver::SHORT_SEND_BUDGET;
+        let error = crate::deliver::send_within(node, &address, &text, from.clone(), ask.why.clone(), marks, budget)
             .await
             .err()
             .map(|e| e.message);

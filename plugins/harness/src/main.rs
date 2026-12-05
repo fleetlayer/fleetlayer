@@ -293,10 +293,15 @@ impl Plugin {
     async fn deliver(&self, d: &Deliver) -> Result<Delivered, RpcError> {
         let s = self.s()?;
         if self.kind == Kind::Codex {
-            // Into the thread through the daemon, steered into a running turn: the text names who it's from.
-            return match self.codex.say(&d.session_id, &d.text, &[], None).await {
+            // Into the thread through the daemon, steered into a running turn, or queued while it waits on an answer:
+            // the text names who it's from. Only a thread the daemon can't reach is typed into; one that may have it
+            // already isn't.
+            return match self.codex.deliver(&d.session_id, &d.text, &d.delivery_id).await {
                 Ok(_) => Ok(Delivered { via: Via::HarnessChannel }),
-                Err(e) => Err(RpcError::new(code::NO_CHANNEL, e)),
+                Err(codex::SayError::NoChannel(m)) => Err(RpcError::new(code::NO_CHANNEL, m)),
+                Err(codex::SayError::Waiting(m)) => Err(RpcError::new(code::BLOCKED, m)),
+                Err(codex::SayError::Refused(m)) => Err(RpcError::refused(m)),
+                Err(codex::SayError::Unsure(m)) => Err(RpcError::internal(m)),
             };
         }
         if !self.kind.uses_shim() {
@@ -318,6 +323,8 @@ impl Plugin {
             Err(shim::DeliverError::Gone(m)) => Err(RpcError::not_here(m)),
             Err(shim::DeliverError::NoChannel(m)) => Err(RpcError::new(code::NO_CHANNEL, m)),
             Err(shim::DeliverError::Failed(m)) => Err(RpcError::refused(m)),
+            // it may have gone in: the node tells the sender so, and never types it in as well
+            Err(shim::DeliverError::Unsure(m)) => Err(RpcError::internal(m)),
         }
     }
 
@@ -338,7 +345,7 @@ impl Plugin {
         if self.kind == Kind::Codex {
             let images: Vec<String> = r.images.iter().map(|i| i.path.clone()).collect();
             let done = self.codex.say(&r.session_id, &r.text, &images, r.message_id.as_deref()).await;
-            return done.map(|done| ext::HarnessSaid { done }).map_err(RpcError::refused);
+            return done.map(|done| ext::HarnessSaid { done }).map_err(|e| RpcError::refused(e.to_string()));
         }
         if self.kind == Kind::Opencode {
             return Err(RpcError::refused("OpenCode takes no message as the person"));
@@ -1085,6 +1092,7 @@ fn shim_error(e: shim::DeliverError) -> RpcError {
         shim::DeliverError::Gone(m) => RpcError::not_here(m),
         shim::DeliverError::NoChannel(m) => RpcError::new(code::NO_CHANNEL, m),
         shim::DeliverError::Failed(m) => RpcError::refused(m),
+        shim::DeliverError::Unsure(m) => RpcError::internal(m),
     }
 }
 

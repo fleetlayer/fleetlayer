@@ -2,6 +2,7 @@
 //! the block to paste into the page.
 
 use fleetlayer_models::leases::{self, Guard, Leases, NO_STALE_WRITE};
+use fleetlayer_models::local_send::{self, Ids, LocalSend, RECEIVED_AT_MOST_ONCE};
 use fleetlayer_models::peer_link::{self, NO_FORK_PINNED, PeerLink};
 use fleetlayer_models::peer_send::{self, DELIVERED_AT_MOST_ONCE, LAST_WORD_TRUE, PeerSend};
 use fleetlayer_models::sync_folder::{Fixes, NO_WRITE_IS_LOST, SyncFolder, sequence_diagram, step_diagram};
@@ -41,6 +42,22 @@ fn the_internals_page_shows_the_models() {
     let misled = PeerSend { fx_from_first_send: true, pending_answered_as_pending: false };
     let misled = fleetlayer_models::shortest(&misled, LAST_WORD_TRUE).expect("misled");
 
+    // the shortest runs that deliver a resend twice, swallow a second "yes", and in which a send outlives its sender
+    let fixed = LocalSend {
+        ids: Ids::WhileUnsure,
+        claim_then_settle: true,
+        timeout_may_arrive: true,
+        seen_survives_restart: true,
+        deadline: true,
+        refused_resend_may_arrive: true,
+    };
+    let local_twice = fleetlayer_models::shortest(&LocalSend { ids: Ids::Fresh, ..fixed }, RECEIVED_AT_MOST_ONCE)
+        .expect("received twice");
+    let swallowed = fleetlayer_models::shortest(&LocalSend { ids: Ids::Sticky, ..fixed }, local_send::LAST_WORD_TRUE)
+        .expect("swallowed");
+    let outlived = LocalSend { deadline: false, ..fixed };
+    let outlived = fleetlayer_models::shortest(&outlived, local_send::LAST_WORD_TRUE).expect("outlived");
+
     let diagrams = [
         ("sync-folder-steps", step_diagram()),
         ("sync-folder-lost-merge", sequence_diagram(run)),
@@ -48,6 +65,9 @@ fn the_internals_page_shows_the_models() {
         ("peer-link-fork", peer_link::sequence_diagram(fork)),
         ("peer-send-twice", peer_send::sequence_diagram(twice)),
         ("peer-send-misled", peer_send::sequence_diagram(misled)),
+        ("local-send-twice", local_send::sequence_diagram(local_twice)),
+        ("local-send-swallowed", local_send::sequence_diagram(swallowed)),
+        ("local-send-outlived", local_send::sequence_diagram(outlived)),
     ];
     for (name, diagram) in diagrams {
         assert_eq!(

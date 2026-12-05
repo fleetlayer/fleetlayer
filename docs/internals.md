@@ -257,3 +257,124 @@ answered "pending", which the sender reports as "it may still arrive". With both
 leaves out the message's limits and pairs (a refusal stands for them all, so not a pair added between two sends of
 the same text, seconds apart) and a receiver that restarts while deciding,
 which leaves the ID pending for its week and answers "pending" to every retry: whether that one arrived can't be told.
+
+## A message to a session: it arrives once, and the sender is told the truth
+
+`crates/fleetlayer-models/src/local_send.rs` models a message to a session of the same fleet (`fleetlayer msg send`,
+the MCP `msg_send` tool), through the target's node and, between nodes, the control plane. The target's node
+remembers the delivery IDs it has seen and hands the message to the session's harness, which takes it, refuses it for
+certain (no channel, the session has gone), or doesn't answer in time although the message went in. The sender may
+stop waiting, and the target's node may restart. The agent sending may send the same text again when it didn't hear
+"delivered" (a resend), or later as a new message (a second "yes").
+
+The rules: **each message reaches the session at most once**, and **what the sender heard last of each is true**.
+Every send got a new ID, so a resend after "no answer" went in twice:
+
+<!-- generated: local-send-twice -->
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant N as Target's node
+    participant H as Session's harness
+    S ->> N: "yes", ID 1 (send 1)
+    N ->> H: hands over send 1
+    Note over N,H: restarts, after the handover went in
+    N -->> S: connection closed: it may still arrive (send 1)
+    S ->> N: again, ID 2 (send 2)
+    N ->> H: hands over send 2
+    H -->> N: took send 2
+    Note over S,H: the session got message twice
+```
+<!-- end generated -->
+
+Keeping the first send's ID for every send of the same text, the obvious fix, swallows a second "yes": it's answered
+"delivered", since its ID went in the first time.
+
+<!-- generated: local-send-swallowed -->
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant N as Target's node
+    participant H as Session's harness
+    S ->> N: "yes", ID 1 (send 1)
+    N ->> H: hands over send 1
+    H -->> N: took send 1
+    N -->> S: delivered (send 1)
+    S ->> N: "yes", a new message, ID 1 (send 2)
+    Note over N: ID 1 was seen already
+    N -->> S: delivered (send 2)
+    Note over S,H: told the second message was delivered, but it wasn't
+```
+<!-- end generated -->
+
+Five more ways it broke the second rule or the first:
+
+- **An ID recorded before trying.** A resend after a certain "not delivered" (the harness had no channel) was
+  answered "already delivered", though nothing had gone in.
+- **A timeout that read as failed.** A harness that took the message but answered late made the sender hear an
+  error, which reads as "not delivered".
+- **IDs forgotten in a restart.** The node kept them in memory, so a resend after a restart went in again.
+- **A refused resend that read as "not delivered".** After "it may still arrive", a resend refused on the way told
+  the sender "not delivered", and its next send, with a new ID, delivered the message again.
+- **A send that outlived its sender.** A hop could wait longer than the one before it: the control plane gave the
+  target's node 8 seconds, while that node waited up to 15 for a session coming back in its tab, and the sending node
+  waited up to 45 for the link through a control plane restart. A send the sender had given up on could arrive after
+  the resend's answer:
+
+<!-- generated: local-send-outlived -->
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant N as Target's node
+    participant H as Session's harness
+    S ->> N: "yes", ID 1 (send 1)
+    Note over S: stops waiting for send 1: it may still arrive
+    S ->> N: again, ID 1 (send 2)
+    Note over S: stops waiting for send 2: it may still arrive
+    S ->> N: again, ID 1 (send 3)
+    N ->> H: hands over send 3
+    H -->> N: refused send 3: nothing went in
+    N ->> H: hands over send 1
+    N -->> S: not delivered (send 3)
+    Note over N,H: restarts, after the handover went in
+    Note over S,H: told message wasn't delivered, but it was
+```
+<!-- end generated -->
+
+Now:
+
+- **Stable IDs, while it's open.** A session's resend of the same text to the same session keeps its delivery ID
+  only while what it last heard was "it may still arrive", for up to ten minutes. After "delivered" or a certain "not
+  delivered", the same text is a new message with a new ID. A plugin's or a script's sends get a new one each time.
+- **Claimed IDs.** The target's node claims an ID before handing the message over, and forgets it only when the
+  handover failed for certain. A resend of one that may have arrived is answered "it may still arrive".
+- **IDs kept.** They live in `delivery-ids.json` in the node's state directory; one whose handover a restart cut short
+  counts as "may have arrived".
+- **Deadlines.** Each send carries how long its sender still waits (`deadlineMs` on `link/send` and `link/deliver`).
+  Every hop answers within it, and a message whose sender has stopped waiting is never handed over.
+- **Honest timeouts.** A timeout tells the sender the message may still arrive.
+- **A refused resend stays open.** A resend refused on the way, before the target's node looked at its ID (the
+  session paused, the link down, too little time left), still says the message may arrive, since the send before it
+  may have. It keeps its ID, so the next resend can't deliver it a second time. The node also looks an ID up before
+  anything else that could refuse it.
+
+With all six, the checker finds neither break.
+
+A first prompt the node retries for a minute keeps one ID across its tries. Codex's channel no longer starts a turn
+after a steer that got no answer, and no longer has the node type into a question Codex is asking.
+
+The model leaves out:
+- held messages (a session paused for usage) and handoffs, which have models of their own;
+- what an agent does with a message once its harness has it: "delivered" means it's in the agent's input;
+- time on the wire. A deadline is relative, so a request that waits in a backed-up link spends time no hop counts,
+  beyond the second each hop keeps back for the answer's way back;
+- IDs expiring after ten minutes, or sooner when a node has seen more than 512 since. A resend later than that is a
+  new message;
+- two sends of the same text at once. The second finds the first's ID being handed over and hears "it may still
+  arrive";
+- messages to a connected fleet's sessions (`<tab>@<node>@<fleet>`), which don't carry the sender's deadline yet.
+
+A restart in the middle of a handover is modelled both ways: the message went in, or it didn't.
+
+A harness plugin must say "not delivered" only when nothing went in: an error after the message was written (a closed
+socket, an answer that doesn't read, a timeout) is "it may have arrived".

@@ -14,6 +14,10 @@ use crate::App;
 use crate::db;
 
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a send waits for the target's node when the sending node doesn't say (`SendRequest::deadline_ms`).
+const SEND_TIMEOUT: Duration = Duration::from_secs(12);
+/// Kept back at each hop for the answer's way back.
+const HOP_MARGIN: Duration = Duration::from_secs(1);
 const MAX_BODY_IN_TEXT: usize = 4000;
 
 /// Split `<name>@<node>`.
@@ -104,7 +108,18 @@ pub async fn deliver(app: &App, tenant: &str, target: &str, mut d: DeliverReques
         }
         return Err(RpcError::no_such(&format!("no node named '{node}'"), suggest_nodes(&known, node)));
     };
-    peer.request_within(l::method::DELIVER, &d, DELIVER_TIMEOUT).await
+    // A message's target node answers within what its sender still waits (sc-9944): told how long that is, less the
+    // way back, so it never hands over a message nobody waits for the answer to. An event or a notice nobody waits on
+    // keeps the node's own times (a session coming back in its tab is still waited for).
+    let wait = match d.deadline_ms {
+        Some(ms) => {
+            let wait = Duration::from_millis(ms);
+            d.deadline_ms = Some(wait.saturating_sub(HOP_MARGIN).as_millis() as u64);
+            wait
+        }
+        None => DELIVER_TIMEOUT,
+    };
+    peer.request_within(l::method::DELIVER, &d, wait).await
 }
 
 static SEALED_NAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1634,6 +1649,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(160);
 /// A message from a session (or plugin) on `from_node` to a session on another node, in parts: the receiving node
 /// builds its text.
 pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) -> Result<Delivered, RpcError> {
+    // When the sending node stops waiting, less the way back: every step here, the target's node included, fits in it.
+    let deadline = tokio::time::Instant::now()
+        + s.deadline_ms.map_or(SEND_TIMEOUT, Duration::from_millis).saturating_sub(HOP_MARGIN);
     // The sender's names are shown to the recipient as Fleetlayer's own words: one line each, of a sane length
     // (sc-9161).
     use fleetlayer_protocol::ext::check_name;
@@ -1655,7 +1673,10 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     // A sealed address (sc-9581): the target node says which of its sessions it names, and from here on it's a
     // message to that session's ID. This plane never reads the name.
     if let Some(address) = s.address.clone() {
-        s.to = resolve_for(app, tenant, &from, &s.to, &address, "message").await?;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        s.to = tokio::time::timeout(left, resolve_for(app, tenant, &from, &s.to, &address, "message"))
+            .await
+            .map_err(|_| too_late())??;
     }
     // `<tab>@<node>@<peer>`: an agent of a connected fleet (sc-8088). It never touches the local message log.
     if let Some((peer, remote)) = crate::peer_msgs::peer_target(app, tenant, &s.to).await {
@@ -1693,9 +1714,15 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     } else if to_tenant {
         sender.label = format!("{} (not one of the tenant's own agents)", sender.label);
     }
+    // too little left to hand it over before the sender stops waiting: refused for certain, never sent on with nothing
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if left < Duration::from_secs(2) {
+        return Err(too_late());
+    }
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: s.delivery_id,
+        deadline_ms: Some(left.as_millis() as u64),
         kind: DeliveryKind::Message,
         subkind: s.subkind,
         untrusted,
@@ -1709,6 +1736,21 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         address: s.address,
     };
     deliver(app, tenant, &s.to, d).await
+}
+
+/// Delivered, or the node said it may have been (`data.mayHaveArrived`). An answer that didn't come (a timeout, a
+/// closed link) isn't counted: the retry carries the same delivery ID, so the node answers it as delivered, or as
+/// maybe, and never delivers it twice.
+fn delivered_or_maybe(r: &Result<Delivered, RpcError>) -> bool {
+    match r {
+        Ok(_) => true,
+        Err(e) => e.data.as_ref().is_some_and(|d| d["mayHaveArrived"] == true),
+    }
+}
+
+/// A message the control plane couldn't pass on before its sender stops waiting: not delivered, for certain.
+fn too_late() -> RpcError {
+    RpcError::not_here("the message couldn't reach its session before its sender stops waiting, so it wasn't delivered")
 }
 
 /// A service sends to a session, as `service:<name>` (a `send` token): decided by the policy, audited and rate-limited
@@ -1742,6 +1784,7 @@ pub async fn send_as_service(
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("{from}-{}", jiff::Timestamp::now().as_millisecond()),
+        deadline_ms: None,
         kind: DeliveryKind::Message,
         subkind,
         untrusted,
@@ -2081,6 +2124,7 @@ pub async fn deliver_event_with(
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("event-{tenant}-{id}-{target}"),
+        deadline_ms: None,
         kind: DeliveryKind::Event,
         subkind: Some(e.kind.clone()),
         untrusted: true,
@@ -2098,11 +2142,14 @@ pub async fn deliver_event_with(
         repeat_key: Some(format!("event:{}:{}", e.channel, e.subject.as_deref().unwrap_or(&e.kind))),
     };
     let r = deliver(app, tenant, &target, d).await;
-    // Kept with the delivery: a session that missed it reads the line again when it catches up (sc-7967).
+    // Kept with the delivery: a session that missed it reads the line again when it catches up (sc-7967). One that may
+    // have arrived counts as delivered: its retries would only be refused while its node remembers the ID, and
+    // delivered again once it forgets (sc-9944).
+    let ok = delivered_or_maybe(&r);
     TargetResult {
         target,
-        ok: r.is_ok(),
-        error: r.err().map(|e| e.message),
+        ok,
+        error: r.err().filter(|_| !ok).map(|e| e.message),
         watch: line.map(str::to_string),
         proof: None,
     }
@@ -4573,6 +4620,7 @@ mod tests {
             let msg = |name: &str, session: Option<&str>| SendRequest {
                 to: "review@home".into(),
                 delivery_id: format!("d-{name}-{session:?}"),
+                deadline_ms: None,
                 from: From {
                     label: format!("{name} (laptop)"),
                     name: Some(name.into()),
@@ -4610,6 +4658,7 @@ mod tests {
             let msg = |to: &str, name: &str| SendRequest {
                 to: to.into(),
                 delivery_id: format!("d-{name}"),
+                deadline_ms: None,
                 from: From {
                     label: "planning (laptop)".into(),
                     name: Some("planning".into()),
@@ -4896,6 +4945,7 @@ mod tests {
             let msg = |from: &str| SendRequest {
                 to: "review@home".into(),
                 delivery_id: format!("d-{from}"),
+                deadline_ms: None,
                 from: From { label: format!("{from} (laptop)"), name: Some(from.into()), ..Default::default() },
                 text: "green".into(),
                 justification: None,
@@ -4940,6 +4990,7 @@ mod tests {
             let msg = |from: &str| SendRequest {
                 to: "hub@home".into(),
                 delivery_id: format!("d-{from}"),
+                deadline_ms: None,
                 from: From { label: format!("{from} (laptop)"), name: Some(from.into()), ..Default::default() },
                 text: "deploy it".into(),
                 justification: None,

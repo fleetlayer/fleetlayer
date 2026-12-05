@@ -1274,8 +1274,23 @@ Errors, so the sender can say what happened:
 
 **Nothing is queued or retried**: the sender learns at once and can do the work another way.
 
-**The node owns delivery order and deduplication.** It keeps the set of recent `deliveryId`s and refuses a repeat
-before choosing a plugin. It tries a `harness` plugin that claims the session first (its `session/list` entries carry
+**The node owns delivery order and deduplication.** It claims each `deliveryId` before choosing a plugin and never
+hands the same one over twice. A repeat of one that went in is answered as the first was ("delivered"); a repeat of
+one being handed over, or that may have gone in, is answered with `data.mayHaveArrived: true` and isn't delivered
+again. The node forgets an ID only when the handover failed for certain, so a resend after "not delivered" goes in.
+It keeps the IDs for ten minutes in `delivery-ids.json` in its state directory, so a restart doesn't forget them. A
+session's resend of the same text to the same session within those ten minutes keeps its ID while the last answer
+said it may still arrive. After "delivered" or a certain "not delivered", the same text is a new message with a new
+ID (a second "yes"), and so is every send of a plugin or a script. A resend refused on the way still answers
+`mayHaveArrived` and keeps its ID, since the send before it may have arrived. A message held for a paused session is
+held once per ID.
+
+**Each send carries its sender's deadline** (`deadlineMs` on `link/send` and `link/deliver`: how long the sender
+still waits; 60 seconds from the CLI or an agent, 15 from a plugin). The control plane and the target's node answer
+within it, and a message whose sender has stopped waiting is never handed over. An event or a notice nobody waits on
+carries none, and keeps the node's own times. Any error that leaves it open whether the message went in (a timeout, a closed
+connection) carries `data.mayHaveArrived: true` and tells the sender it may still arrive. The model of all this is
+in [Internals](internals.md#a-message-to-a-session-it-arrives-once-and-the-sender-is-told-the-truth). It tries a `harness` plugin that claims the session first (its `session/list` entries carry
 `"deliverable": true`), because that channel tells the agent who the message is from, and falls back to the session
 manager typing it in **only when the session is running but has no channel** (`-32013`). A harness that answers
 `-32010` says the session has ended: its terminal may be a plain shell now, where typed text would run as commands, so
