@@ -47,8 +47,7 @@ pub fn manager_user(config: &Config) -> String {
 pub fn params(config: &Config) -> Value {
     let mut data = serde_json::Map::new();
     for (n, release) in config.releases.iter().enumerate() {
-        for sig in render::release_signatures(release, config) {
-            let name = sig.split('|').next().unwrap_or_default().to_string();
+        for (name, sig) in render::release_signatures(release, config) {
             data.insert(format!("r{n:03}.{name}"), json!(sig));
         }
     }
@@ -60,15 +59,21 @@ pub fn params(config: &Config) -> Value {
 }
 
 /// The CEL that builds a container's line: the same as `render::signature`.
-const SIGNATURE_CEL: &str = "c.name + '|' + c.image + '|' \
-    + (has(c.command) ? c.command.join(' ') : '') + '|' \
-    + (has(c.args) ? c.args.join(' ') : '') + '|' \
-    + (has(c.env) ? c.env.map(e, (has(e.valueFrom) && has(e.valueFrom.secretKeyRef)) \
-        ? e.name + '<' + e.valueFrom.secretKeyRef.name + '/' + e.valueFrom.secretKeyRef.key \
-        : e.name + '=' + (has(e.value) ? e.value : '')).join(',') : '') + '|' \
-    + (has(c.volumeMounts) ? c.volumeMounts.map(m, m.name + ':' + m.mountPath + ':' \
-        + ((has(m.readOnly) && m.readOnly) ? 'ro' : 'rw')).join(',') : '') + '|' \
-    + (has(c.restartPolicy) ? c.restartPolicy : '')";
+// The line render::signature builds, in CEL: every string prefixed with its size, every list with its count.
+const SIGNATURE_CEL: &str = "string(c.name.size()) + ':' + c.name \
+    + (has(c.image) ? string(c.image.size()) + ':' + c.image : '0:') \
+    + (has(c.command) ? string(c.command.size()) + '#' + c.command.map(x, string(x.size()) + ':' + x).join('') \
+        : '0#') \
+    + (has(c.args) ? string(c.args.size()) + '#' + c.args.map(x, string(x.size()) + ':' + x).join('') : '0#') \
+    + (has(c.env) ? string(c.env.size()) + '#' + c.env.map(e, string(e.name.size()) + ':' + e.name \
+        + ((has(e.valueFrom) && has(e.valueFrom.secretKeyRef)) \
+            ? '<' + string(e.valueFrom.secretKeyRef.name.size()) + ':' + e.valueFrom.secretKeyRef.name \
+                + string(e.valueFrom.secretKeyRef.key.size()) + ':' + e.valueFrom.secretKeyRef.key \
+            : '=' + (has(e.value) ? string(e.value.size()) + ':' + e.value : '0:'))).join('') : '0#') \
+    + (has(c.volumeMounts) ? string(c.volumeMounts.size()) + '#' + c.volumeMounts.map(m, \
+        string(m.name.size()) + ':' + m.name + string(m.mountPath.size()) + ':' + m.mountPath \
+        + ((has(m.readOnly) && m.readOnly) ? 'r' : 'w')).join('') : '0#') \
+    + (has(c.restartPolicy) ? string(c.restartPolicy.size()) + ':' + c.restartPolicy : '0:')";
 
 /// A probe that only asks the container itself over HTTP: no command run in it, no other host.
 fn probe_ok(p: &str) -> String {
@@ -352,7 +357,7 @@ mod tests {
             data["r001.control"]
                 .as_str()
                 .unwrap()
-                .starts_with("control|registry.example/fleetlayer/control@sha256:3333")
+                .starts_with("7:control107:registry.example/fleetlayer/control@sha256:3333")
         );
     }
 

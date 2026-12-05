@@ -134,6 +134,11 @@ variant hostnet 'spec["hostNetwork"] = True'
 refused "the host's network" "$work/hostnet.yaml"
 variant env 'spec["containers"][0]["env"][1]["value"] = "/data/control.db"'
 refused "a changed environment value" "$work/env.yaml" "approved release"
+# One variable folded into another's value, which reads the same if the line were joined with plain separators.
+variant fold 'e = spec["containers"][0]["env"]; e[0]["value"] = e[0]["value"] + "," + e[1]["name"] + "=" + e[1]["value"]; del e[1]'
+refused "a variable folded into another's value" "$work/fold.yaml" "approved release"
+variant split 'spec["initContainers"][1]["command"] = [" ".join(spec["initContainers"][1]["command"][:2])] + spec["initContainers"][1]["command"][2:]'
+refused "two arguments joined into one" "$work/split.yaml" "approved release"
 
 # The manager's service account: inside cell-* namespaces only, never Secrets.
 as=(--as=system:serviceaccount:fleetlayer-cells:manager)

@@ -313,45 +313,60 @@ fn network_policies(ns: &str, labels: &Value, config: &Config) -> anyhow::Result
 /// parameters list (`policy::params`). Keep the two in step: the policy tests in CI run the real CEL against pods
 /// rendered here.
 pub fn signature(c: &Container) -> String {
-    let join = |v: &Option<Vec<String>>| v.as_deref().map(|v| v.join(" ")).unwrap_or_default();
-    let env = c
-        .env
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|e| match e.value_from.as_ref().and_then(|f| f.secret_key_ref.as_ref()) {
-            Some(r) => format!("{}<{}/{}", e.name, r.name, r.key),
-            None => format!("{}={}", e.name, e.value.as_deref().unwrap_or_default()),
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let mounts = c
-        .volume_mounts
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|m| format!("{}:{}:{}", m.name, m.mount_path, if m.read_only == Some(true) { "ro" } else { "rw" }))
-        .collect::<Vec<_>>()
-        .join(",");
+    // Every string is prefixed with its length in characters (CEL's size() counts characters too) and every list
+    // with its count, so the line is unambiguous: no value can carry a separator that splits it into two fields or
+    // folds one environment variable into another's value. SIGNATURE_CEL in policy.rs builds the same line.
+    fn s(v: &str) -> String {
+        format!("{}:{}", v.chars().count(), v)
+    }
+    fn list(v: &[String]) -> String {
+        format!("{}#{}", v.len(), v.iter().map(|x| s(x)).collect::<String>())
+    }
+    let env = c.env.as_deref().unwrap_or_default();
+    let env = format!(
+        "{}#{}",
+        env.len(),
+        env.iter()
+            .map(|e| match e.value_from.as_ref().and_then(|f| f.secret_key_ref.as_ref()) {
+                Some(r) => format!("{}<{}{}", s(&e.name), s(&r.name), s(&r.key)),
+                None => format!("{}={}", s(&e.name), s(e.value.as_deref().unwrap_or_default())),
+            })
+            .collect::<String>()
+    );
+    let mounts = c.volume_mounts.as_deref().unwrap_or_default();
+    let mounts = format!(
+        "{}#{}",
+        mounts.len(),
+        mounts
+            .iter()
+            .map(|m| format!("{}{}{}", s(&m.name), s(&m.mount_path), if m.read_only == Some(true) { "r" } else { "w" }))
+            .collect::<String>()
+    );
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
-        c.name,
-        c.image.as_deref().unwrap_or_default(),
-        join(&c.command),
-        join(&c.args),
+        "{}{}{}{}{}{}{}",
+        s(&c.name),
+        s(c.image.as_deref().unwrap_or_default()),
+        list(c.command.as_deref().unwrap_or_default()),
+        list(c.args.as_deref().unwrap_or_default()),
         env,
         mounts,
-        c.restart_policy.as_deref().unwrap_or_default()
+        s(c.restart_policy.as_deref().unwrap_or_default())
     )
 }
 
 /// Every container signature a release's pods may have.
-pub fn release_signatures(release: &Release, config: &Config) -> Vec<String> {
+/// Each container of a release's pod, by name, with its signature line, in the pod's order.
+pub fn release_signatures(release: &Release, config: &Config) -> Vec<(String, String)> {
     let status = CellStatus { release: release.name.clone(), generation: 1, volume: 1, ..Default::default() };
     let r = render("x", &status, None, 1, &Config { releases: vec![release.clone()], ..config.clone() })
         .expect("a listed release renders");
     let spec = r.deployment.spec.and_then(|s| s.template.spec).expect("the template has a pod");
-    spec.init_containers.unwrap_or_default().iter().chain(spec.containers.iter()).map(signature).collect()
+    spec.init_containers
+        .unwrap_or_default()
+        .iter()
+        .chain(spec.containers.iter())
+        .map(|c| (c.name.clone(), signature(c)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -411,7 +426,7 @@ mod tests {
     #[test]
     fn signatures_are_the_same_for_every_cell_on_a_release() {
         let c = sample();
-        let sigs = release_signatures(&c.releases[0], &c);
+        let sigs: Vec<String> = release_signatures(&c.releases[0], &c).into_iter().map(|(_, s)| s).collect();
         assert_eq!(sigs.len(), 3);
         for (cell, st) in [("a", status(1, None)), ("b", status(7, Some(5)))] {
             let st = CellStatus { pinned: Some("n2".into()), ..st };
@@ -421,8 +436,8 @@ mod tests {
                 pod.init_containers.unwrap().iter().chain(pod.containers.iter()).map(signature).collect();
             assert_eq!(got, sigs);
         }
-        assert!(sigs[0].starts_with("restore|registry.example/fleetlayer/cells@sha256:2222"));
-        assert!(sigs[1].ends_with("|Always"), "{}", sigs[1]);
+        assert!(sigs[0].starts_with("7:restore105:registry.example/fleetlayer/cells@sha256:2222"), "{}", sigs[0]);
+        assert!(sigs[1].ends_with("6:Always"), "{}", sigs[1]);
     }
 
     #[test]
@@ -440,5 +455,20 @@ mod tests {
         let st = CellStatus { release: "0.1.0".into(), generation: 1, volume: 1, ..Default::default() };
         let e = render("acme", &st, None, 1, &sample()).err().unwrap().to_string();
         assert!(e.contains("isn't an approved release"), "{e}");
+    }
+
+    #[test]
+    fn a_signature_cant_be_matched_by_moving_separators() {
+        use k8s_openapi::api::core::v1::EnvVar;
+        let var = |n: &str, v: &str| EnvVar { name: n.into(), value: Some(v.into()), ..Default::default() };
+        let two = Container { name: "c".into(), env: Some(vec![var("A", "1"), var("B", "2")]), ..Default::default() };
+        let folded = Container { name: "c".into(), env: Some(vec![var("A", "1,B=2")]), ..Default::default() };
+        assert_ne!(signature(&two), signature(&folded));
+        let args = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let apart = Container { name: "c".into(), command: args(&["a", "b"]), ..Default::default() };
+        let joined = Container { name: "c".into(), command: args(&["a b"]), ..Default::default() };
+        assert_ne!(signature(&apart), signature(&joined));
+        let moved = Container { name: "c".into(), command: args(&["a"]), args: args(&["b"]), ..Default::default() };
+        assert_ne!(signature(&apart), signature(&moved));
     }
 }
