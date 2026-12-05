@@ -163,6 +163,7 @@ provisioner:
   shared_key: true
   keys: [{ id: e2e, public_key: "$request_public" }]
   renew_interval_secs: 60
+  public: { dashboard_url: "https://{cell}.cells.test" }
 EOF
 
 step "install the manager"
@@ -247,19 +248,32 @@ signer_linked || {
   echo "the signer's node never linked"; exit 1
 }
 echo "   the signer's node joined and linked"
-# The cell's dashboard: its own pod, view-only, saying sign-in isn't set up yet (no shared login).
+# Summaries and session names sealed: the fleet the control plane answers says so to every node.
+fleet=$(docker exec -i "$srv" sh -s <<'SH'
+token=$(kubectl get secret -n cell-acme cell-secrets -o jsonpath='{.data.admin-token}' | base64 -d)
+kubectl port-forward -n cell-acme deploy/control 17601:7600 >/dev/null 2>&1 &
+pf=$!
+for _ in $(seq 1 20); do wget -q -O- --header "Authorization: Bearer $token" http://127.0.0.1:17601/v1/fleet 2>/dev/null && break; sleep 0.5; done
+kill $pf
+SH
+)
+grep -q '"sealedSummaries":true' <<<"$fleet" && grep -q '"sealedNames":true' <<<"$fleet" || {
+  echo "the cell's fleet isn't sealed: $fleet"; exit 1
+}
+echo "   the cell runs with summaries and session names sealed"
+# The cell's dashboard: its own pod, view-only, sending browsers to pair with the plane's owner (no shared login).
 k rollout status -n cell-acme deploy/dashboard --timeout=120s >/dev/null || {
   k logs -n cell-acme deploy/dashboard --tail 20; echo "the cell's dashboard never got ready"; exit 1
 }
 dashboard_page=$(docker exec -i "$srv" sh -s <<'SH'
 kubectl port-forward -n cell-acme svc/dashboard 17690:7690 >/dev/null 2>&1 &
 pf=$!
-for _ in $(seq 1 20); do wget -q -O- http://127.0.0.1:17690/sessions 2>/dev/null && break; sleep 0.5; done
+for _ in $(seq 1 20); do wget -q -O- http://127.0.0.1:17690/_/browser 2>/dev/null && break; sleep 0.5; done
 kill $pf
 SH
 )
-grep -q "set up yet" <<<"$dashboard_page" || { echo "the dashboard answered: $dashboard_page"; exit 1; }
-echo "   the cell's dashboard runs in its own pod, view-only, and says sign-in isn't set up yet"
+grep -q "Pair this browser" <<<"$dashboard_page" || { echo "the dashboard answered: $dashboard_page"; exit 1; }
+echo "   the cell's dashboard runs in its own pod, view-only, and pairs browsers with the plane's owner"
 
 # The owner's first sign-in from the app: it sends the recovery key's public half with the setup code, the signer makes
 # the plane's keys, and the card appears. Reached through a port-forward, as the cell's NetworkPolicy lets nothing in.
@@ -284,6 +298,10 @@ recovery_public() {
 init_body() { printf '{"setup_code":"%s","recovery_public":"%s"}' "$1" "$2"; }
 if cell_http GET /.well-known/fleetlayer-plane >/dev/null 2>&1; then echo "a card before its owner set the plane up"; exit 1; fi
 recovery=$(recovery_public)
+cell_http GET /.well-known/fleetlayer | grep -q '"dashboard":"https://acme.cells.test"' || {
+  echo "the cell's control plane doesn't name its dashboard"; exit 1
+}
+echo "   its control plane names the dashboard's public address, from the cell's Secret"
 plane=$(cell_http POST /v1/plane/init "$(init_body "$setup_code" "$recovery")" | sed -n 's/.*"plane_id":"\([^"]*\)".*/\1/p')
 [ -n "$plane" ] || { echo "the plane's init answered no plane"; exit 1; }
 cell_http GET /.well-known/fleetlayer-plane | grep -q '"card"' || { echo "no card after the init"; exit 1; }

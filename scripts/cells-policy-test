@@ -186,8 +186,12 @@ FROM=dashboard variant dashenv 'spec["containers"][0]["env"][0]["value"] = spec[
 refused "the dashboard with other settings (not view-only)" "$work/dashenv.yaml" "approved release"
 FROM=dashboard variant dashsecrets 'spec["volumes"] = [{"name": "cell-secrets", "secret": {"secretName": "cell-secrets"}}]; spec["containers"][0]["volumeMounts"] = [{"name": "cell-secrets", "mountPath": "/s"}]'
 refused "the cell's secrets mounted in the dashboard" "$work/dashsecrets.yaml" "approved release"
-FROM=dashboard variant dashvolume 'spec["volumes"] = [{"name": "cell-secrets", "secret": {"secretName": "cell-secrets"}}]'
-refused "a volume in the dashboard's pod, even unmounted" "$work/dashvolume.yaml" "a dashboard pod none"
+FROM=dashboard variant dashvolume 'spec["volumes"].append({"name": "cell-secrets", "secret": {"secretName": "cell-secrets"}})'
+refused "another volume in the dashboard's pod, even unmounted" "$work/dashvolume.yaml" "a dashboard pod only the Secret dashboard"
+FROM=dashboard variant dashswap 'spec["volumes"][0]["secret"]["secretName"] = "cell-secrets"'
+refused "the cell's secrets under the dashboard volume's name" "$work/dashswap.yaml" "a dashboard pod only the Secret dashboard"
+variant controldashsecret 'spec["volumes"].append({"name": "dashboard", "secret": {"secretName": "dashboard"}})'
+refused "the dashboard's Secret in control's pod" "$work/controldashsecret.yaml" "a cell's pod mounts only"
 FROM=dashboard variant dashsa 'spec["serviceAccountName"] = "cell"'
 refused "the dashboard as the service account cell" "$work/dashsa.yaml" "dashboard pod: dashboard"
 FROM=dashboard variant dashunlabelled 'del pod["metadata"]["labels"]["fleetlayer.dev/template"]'
@@ -261,7 +265,7 @@ else
   pass "manager: can't bind roles"
 fi
 
-# The provisioner's service account: cells' namespaces, their two bindings and four Secrets, new Cells; nothing else.
+# The provisioner's service account: cells' namespaces, their two bindings and five Secrets, new Cells; nothing else.
 as=(--as=system:serviceaccount:fleetlayer-cells:provisioner)
 who=provisioner
 cat >"$work/ns-new.yaml" <<'EOF'
@@ -287,6 +291,7 @@ try denied "cluster-admin bound in cell-acme" create rolebinding m4 -n cell-acme
 try allowed "cell-replica in cell-acme" create secret generic cell-replica -n cell-acme --from-literal=a=b
 try allowed "the Secret signer in cell-acme" create secret generic signer -n cell-acme --from-literal=a=b
 try allowed "the Secret cell-setup in cell-acme" create secret generic cell-setup -n cell-acme --from-literal=a=b
+try allowed "the Secret dashboard in cell-acme" create secret generic dashboard -n cell-acme --from-literal=token=flt_x
 try denied "another Secret in cell-acme" create secret generic other -n cell-acme --from-literal=a=b
 try denied "a Secret in default" create secret generic cell-replica -n default --from-literal=a=b
 try denied "a ConfigMap in cell-acme" create configmap x -n cell-acme
@@ -317,6 +322,8 @@ k create secret generic cell-secrets -n cell-acme --from-literal=admin-token=x >
 k create secret generic cell-replica -n cell-acme --from-literal=a=b >/dev/null
 try denied "changing the signer's Secret" patch secret signer -n cell-acme -p '{"stringData":{"join-token":"flj_mine"}}'
 try denied "changing cell-secrets" patch secret cell-secrets -n cell-acme -p '{"stringData":{"admin-token":"mine"}}'
+k create secret generic dashboard -n cell-acme --from-literal=token=flt_x >/dev/null
+try denied "changing the dashboard's Secret" patch secret dashboard -n cell-acme -p '{"stringData":{"token":"flt_mine"}}'
 try allowed "renewing cell-replica" patch secret cell-replica -n cell-acme -p '{"stringData":{"a":"c"}}'
 k create secret generic cell-setup -n cell-acme --from-literal=setup-code-hash=x >/dev/null
 try allowed "a new setup code in cell-setup" patch secret cell-setup -n cell-acme -p '{"stringData":{"setup-code-hash":"y"}}'

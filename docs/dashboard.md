@@ -241,6 +241,7 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
 |---|---|
 | `listen` | Where it listens (`127.0.0.1:0` picks a free port and tells the gateway). |
 | `base_url` | The address people open. Required with `signin`. Plain `http://` only on `localhost`. |
+| `base_url_file` | In place of `base_url`, a file holding it, read at start (a hosted cell's dashboard reads it from its Secret). While the file isn't there, every page says sign-in isn't set up yet. |
 | `control` | `url` (the control plane's API) and `token_file`. `serve` with no file reads the settings (JSON) from `FLEETLAYER_DASHBOARD_CONFIG`. |
 | `signin` | `issuer`, `client` (default `dashboard`, also `service:<client>` in the policy) and `secret_file`. |
 | `login_file` | A login key, for a dashboard without the sign-in service. |

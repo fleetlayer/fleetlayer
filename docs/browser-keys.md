@@ -133,6 +133,19 @@ from these routes beyond the person behind a key ID it already holds. It still c
 `base_url` (the address browsers are paired on, which must be the dashboard the plane names) and a `view` token, and
 can be set with or without `signin` and `login_file`.
 
+A dashboard started beside its control plane (a [hosted cell's](cells.md)) gets both from files, so nobody runs a
+command: the dashboard reads `base_url_file`, and the control plane, in its control.yaml,
+
+```yaml
+dashboard_file: /secrets/cell/dashboard-url   # the dashboard's address, read at start, in place of dashboard:
+view_token_at_start: { name: dashboard, token_hash_file: /secrets/cell/view-token-hash }
+```
+
+`view_token_at_start` adds the `view` token whose SHA-256 (64 hex digits) is in the file, or replaces its hash when it
+changed, at each start, so a token deleted by hand comes back at the next one. It never makes or changes a token of
+another scope: if a token of that name has one, the control plane logs an error and sets no view token. A missing file
+adds nothing.
+
 - **`/_/browser`** pairs and signs in. Its script (`/_/assets/browser-key.js`, no inline script) makes the key the
   first time and keeps it in IndexedDB for the dashboard's origin. It asks for a challenge; while the key isn't paired
   yet the page shows the code, its QR code (drawn by the dashboard as an SVG), **Copy code** and the fingerprint, and

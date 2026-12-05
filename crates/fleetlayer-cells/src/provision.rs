@@ -102,6 +102,17 @@ impl PublicUrls {
                 );
             }
         }
+        // The dashboard's goes to its control plane (`dashboard_file`), which refuses to start on an address it can't
+        // take, and is its origin for browser keys: a host and nothing else.
+        if let Some(u) = &self.dashboard_url {
+            let host = u.strip_prefix("https://").unwrap_or_default();
+            ensure!(
+                !host.is_empty()
+                    && !host.contains(['?', '#', '@', '/', '\\'])
+                    && !u.chars().any(|c| c.is_whitespace() || c.is_control()),
+                "provisioner.public.dashboard_url {u:?} must be https://<host> and nothing else (no path, query or credentials)"
+            );
+        }
         Ok(())
     }
 }
@@ -413,15 +424,41 @@ pub async fn create_cell(
         .map(|b| String::from_utf8_lossy(&b.0).trim().to_string())
         .filter(|t| t.starts_with("flj_"))
         .ok_or_else(|| CreateError::Other(anyhow!("the cell's Secret {} holds no join token", render::SIGNER)))?;
+    // The dashboard's view token and its public address (when the ingress gives it one), the same way: its Secret
+    // first, then read back, so cell-secrets holds the hash of the token that's really there.
+    let dashboard_url = config
+        .provisioner
+        .as_ref()
+        .and_then(|p| p.public.dashboard_url.as_ref())
+        .map(|p| p.replace("{cell}", &new.name));
+    if secrets.get_opt(render::DASHBOARD_SECRET).await?.is_none() {
+        let mut data = json!({ render::DASHBOARD_TOKEN_KEY: format!("flt_{}", hex::encode(random_bytes(32))) });
+        if let Some(url) = &dashboard_url {
+            data[render::DASHBOARD_URL_KEY] = json!(url);
+        }
+        let dashboard: Secret =
+            serde_json::from_value(json!({ "metadata": { "name": render::DASHBOARD_SECRET }, "stringData": data }))?;
+        create_or_keep(&secrets, &dashboard).await?;
+    }
+    let dashboard = secrets.get(render::DASHBOARD_SECRET).await?;
+    let read = |key: &str| {
+        dashboard.data.as_ref().and_then(|d| d.get(key)).map(|b| String::from_utf8_lossy(&b.0).trim().to_string())
+    };
+    let view_token = read(render::DASHBOARD_TOKEN_KEY)
+        .filter(|t| t.starts_with("flt_"))
+        .ok_or_else(|| CreateError::Other(anyhow!("the cell's Secret {} holds no token", render::DASHBOARD_SECRET)))?;
     if secrets.get_opt(render::SECRETS).await?.is_none() {
-        let cell_secrets: Secret = serde_json::from_value(json!({
-            "metadata": { "name": render::SECRETS },
-            "stringData": {
-                "admin-token": random(48),
-                "audit-key": random(48),
-                render::SIGNER_JOIN_HASH_KEY: hex::encode(Sha256::digest(join.as_bytes())),
-            }
-        }))?;
+        let mut data = json!({
+            "admin-token": random(48),
+            "audit-key": random(48),
+            render::SIGNER_JOIN_HASH_KEY: hex::encode(Sha256::digest(join.as_bytes())),
+            render::VIEW_TOKEN_HASH_KEY: hex::encode(Sha256::digest(view_token.as_bytes())),
+        });
+        if let Some(url) = read(render::DASHBOARD_URL_KEY) {
+            data[render::DASHBOARD_URL_KEY] = json!(url);
+        }
+        let cell_secrets: Secret =
+            serde_json::from_value(json!({ "metadata": { "name": render::SECRETS }, "stringData": data }))?;
         create_or_keep(&secrets, &cell_secrets).await?;
     }
     // The plane's setup code: only its hash is kept, so only the call that writes it can answer it.
@@ -1136,6 +1173,9 @@ mod tests {
         assert_eq!(s["dashboard_url"], "https://acme.dash.example.com");
         assert!(PublicUrls { hooks_url: Some("http://hooks-{cell}.x".into()), ..none.clone() }.check().is_err());
         assert!(PublicUrls { dashboard_url: Some("https://dash.x".into()), ..none.clone() }.check().is_err());
+        for bad in ["https://x.example/{cell}", "https://{cell}.x?a", "https://u@{cell}.x", "https://{cell}.x #"] {
+            assert!(PublicUrls { dashboard_url: Some(bad.into()), ..none.clone() }.check().is_err(), "{bad}");
+        }
         assert!(public.check().is_ok());
         cell.status.as_mut().unwrap().phase = Phase::Suspended;
         assert_eq!(state(&cell, &config)["state"], "suspended");

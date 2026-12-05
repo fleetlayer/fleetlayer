@@ -3443,8 +3443,23 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
 - **How it was solved:** one setting, `view_only: true`. The dashboard leaves every route that changes something out
   of its router (they answer 404, so hiding a button can't be undone by posting the form), strips the forms for them
   from every HTML answer (a form added later needs no gate of its own), and says it's view-only on every page. A
-  hosted cell runs one per cell in its own pod, with no token until sign-in works there.
+  hosted cell runs one per cell in its own pod, signing people in with browser keys the plane's owner pairs.
 - **Where the knowledge lives now:** `docs/dashboard.md` (Set it up), `docs/cells.md`, `plugins/dashboard/src/view_only.rs`.
+
+## Per-instance secrets and addresses when the pod spec is pinned per release
+
+- **What it is:** an admission policy that pins every pod of a release exactly (image, command, environment, mounts)
+  can't take a per-customer value (a token, a public address) in the pod spec, yet each customer's dashboard needs
+  its own.
+- **How it was solved:** per-instance values live in a per-instance Secret, mounted at a fixed path; the settings, the
+  same for every instance, name files (`token_file`, `base_url_file`, `dashboard_file`), and the control plane takes a
+  token only as its hash (`view_token_at_start`). The Secret is made first and read back, so a retried create puts the
+  hash of the token that's really there beside it; a file that isn't there yet means "not set up", never a crash, and
+  a clash (a token of that name with another scope) is logged, not fatal, since a control plane that won't start can't
+  be asked to fix it. Check per-instance patterns (a public address) as strictly as the consumer will, at the place
+  that writes them.
+- **Where the knowledge lives now:** `docs/cells.md`, `docs/browser-keys.md` (The dashboard's side),
+  `crates/fleetlayer-cells/src/provision.rs`.
 
 ## "Didn't answer in time" isn't "not delivered": messages between agents
 

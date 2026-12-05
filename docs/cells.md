@@ -33,6 +33,12 @@ control plane never does. The two meet without anyone enrolling a node by hand:
   trades it for a token of its own.
 - The control plane takes the plane ID from the first card the signer sends and pins it (`plane_signer.id: first`).
   Until then the cell counts as healthy and waiting for setup.
+- Every cell runs with [summaries and session names sealed](envelopes.md) (`sealed_summaries`, `sealed_names`): its
+  nodes seal what they publish to each other, so the cell's database and backups never hold summaries' text or the
+  names of the sessions messages go to. A cell's access policy names sessions by node (`*@home`), not one by one.
+  The plane's operator chooses those settings; a customer who doesn't want to rely on them sets
+  `summaries: {sealed: true}` and `names: {sealed: true}` in every one of their nodes' node.yaml, so their nodes seal
+  whatever the plane says (a node seals names only to nodes that do too).
 
 The signer starts with no keys. `create` (or the provisioner) makes the plane's **setup code** and shows it once:
 only its hash is kept, in a Secret of its own (`cell-setup`), which the provisioner replaces when asked for a new
@@ -46,11 +52,25 @@ first ran on, like any pod on a local volume; a move or failover moves only the 
 
 When the release has a dashboard image (the node image carries `fleetlayer-dashboard`), the cell also runs its own
 **dashboard**: a third pod (the Deployment and Service `dashboard`, port 7690), [view-only](dashboard.md#set-it-up),
-under its own service account, with no volume and no Secret. It reaches nothing but the control plane's port, and only
-`network.ingress_namespaces` reach it, so your ingress routes the cell's dashboard hostname to it as it does the hooks.
-Its settings are in its pod spec, the same for every cell on a release, and a cell moved to a release without a
-dashboard image loses it. Until a plane's devices can sign in to it, it
-holds no token and every page says sign-in isn't set up yet: no login key is shared.
+under its own service account, mounting only its own Secret `dashboard`. It reaches nothing but the control plane's
+port, and only `network.ingress_namespaces` reach it, so your ingress routes the cell's dashboard hostname to it as it
+does the hooks. Its settings are in its pod spec, the same for every cell on a release, and a cell moved to a release
+without a dashboard image loses it. People sign in to it with [browser keys](browser-keys.md): the plane's owner pairs
+each browser from the Fleetlayer app, and no login key is shared.
+
+- The provisioner makes the Secret `dashboard` with a `view` token (`token`) and, when `provisioner.public.dashboard_url`
+  is set, the cell's dashboard address (`dashboard-url`). It puts the token's SHA-256 (`view-token-hash`) and the same
+  address in `cell-secrets`.
+- At start the control plane adds or updates the view token `dashboard` from that hash (`view_token_at_start`) and
+  names the dashboard from that address (`dashboard_file`), which the dashboard's origin must match for a browser to
+  pair.
+- The dashboard reads its token and address from its Secret (`token_file`, `base_url_file`). A cell made with no
+  `dashboard_url` gets a dashboard whose every page says sign-in isn't set up yet.
+- All of it is written when the cell is made, and never changed after (the provisioner can't change `cell-secrets`): a
+  cell made before dashboards had a Secret, or one whose `dashboard` Secret was edited by hand, needs both Secrets
+  deleted and the cell made again. `dashboard_url` must be `https://<host>` and nothing else.
+- Deleting the token `dashboard` at the control plane only lasts until it restarts, which sets it again: to keep a
+  cell's dashboard from reading, remove its `dashboard-url` and restart, or scale the dashboard to nothing.
 
 The manager (`fleetlayer-cells serve`, one replica in `fleetlayer-cells`) watches the `Cell` resources
 (`fleetlayer.dev/v1alpha1`, cluster-wide), renders each cell's objects, checks each cell's health every
@@ -240,8 +260,8 @@ To retire a release, move every cell off it, then remove it from `releases:` and
 The manager can't make cells: creating a namespace and writing Secrets are rights it doesn't have. The provisioner
 (`fleetlayer-cells provision`) does that on requests signed by an account service, so the account service never holds
 the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
-itself), its four Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
-four in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them) and
+itself), its five Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
+five in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them) and
 its setup code (when the account service asks for a new one). A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
 
 ```yaml

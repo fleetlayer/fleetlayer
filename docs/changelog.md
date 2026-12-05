@@ -96,6 +96,15 @@ Most releases need only the installer or a node's own update. These need more, o
   reads like a person, team, role or plugin already acted under its session ID. Now, when that ID itself reads like one
   (`plugin:x`, from a harness that lets a session choose its ID), the node names it `session-plugin-x`. So it can't
   subscribe or open tools as `plugin:x@node`. Today's harnesses give UUIDs, so nothing changes for them.
+- **A hosted cell's dashboard signs people in with browser keys** (sc-9507, sc-9994). The provisioner gives each cell's
+  dashboard its own Secret with a `view` token and, when `provisioner.public.dashboard_url` is set, its public address;
+  the control plane takes the token's hash and the address from `cell-secrets` at start (new settings
+  `view_token_at_start` and `dashboard_file`), and the dashboard reads its address from a file (`base_url_file`). The
+  plane's owner pairs each browser from the Fleetlayer app. The admission policy lets a dashboard pod mount only that
+  Secret. [Cells](cells.md), [browser keys](browser-keys.md#the-dashboards-side)
+- **Hosted cells run with session names sealed** too (`sealed_names: true` in the cell's control.yaml, beside
+  `sealed_summaries`), now that sealed names cover every place a plane named a session (sc-9581, sc-9507).
+
 - **Sign in to a view-only dashboard with a paired browser** (sc-9994). `browser_keys: true` in a view-only
   dashboard's settings adds `/_/browser`: the browser makes a key it can't export and shows it as a QR code to scan in
   the Fleetlayer app (Settings, Plane root, Browsers, Pair a browser), with a Copy code button and its fingerprint.

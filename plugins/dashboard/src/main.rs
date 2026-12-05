@@ -66,6 +66,10 @@ struct Config {
     /// The address people open (`https://dashboard.example.com`). Required with `signin`.
     #[serde(default)]
     base_url: Option<String>,
+    /// In place of `base_url`, a file holding it, read at start (a hosted cell's, from its own Secret: the settings
+    /// are the same for every cell). While the file isn't there, the dashboard says sign-in isn't set up yet.
+    #[serde(default)]
+    base_url_file: Option<PathBuf>,
     /// The control plane this dashboard shows.
     control: ControlConfig,
     /// Sign people in through Fleetlayer's sign-in service (`docs/plugins/signin.md`).
@@ -138,6 +142,24 @@ fn read_secret(home: &Path, f: &Path, what: &str) -> anyhow::Result<String> {
     let s = s.trim().to_string();
     anyhow::ensure!(!s.is_empty(), "{what} {} is empty", f.display());
     Ok(s)
+}
+
+/// Fill `base_url` from `base_url_file`: false while the file isn't there (or empty).
+fn base_url_from_file(cfg: &mut Config, home: &Path) -> anyhow::Result<bool> {
+    let Some(f) = cfg.base_url_file.as_deref() else {
+        return Ok(true);
+    };
+    anyhow::ensure!(cfg.base_url.is_none(), "base_url and base_url_file: give one or the other");
+    let f = expand(home, f);
+    match std::fs::read_to_string(&f) {
+        Ok(t) if !t.trim().is_empty() => {
+            cfg.base_url = Some(t.trim().to_string());
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => anyhow::bail!("reading base_url_file {}: {e}", f.display()),
+    }
 }
 
 fn check_base_url(base: Option<&str>) -> anyhow::Result<()> {
@@ -374,7 +396,11 @@ async fn main() {
                 std::env::var(CONFIG_ENV).ok().map(|c| Ok(c.into_bytes()))
             }) {
                 Some(config) => async {
-                    let cfg: Config = serde_json::from_slice(&config?)?;
+                    let mut cfg: Config = serde_json::from_slice(&config?)?;
+                    if !base_url_from_file(&mut cfg, &home)? {
+                        tracing::warn!("base_url_file isn't there yet, so sign-in isn't set up yet");
+                        return run_waiting(cfg.listen).await;
+                    }
                     if cfg.signin.is_none() && cfg.login_file.is_none() && !cfg.browser_keys {
                         anyhow::ensure!(
                             cfg.view_only,
@@ -455,6 +481,31 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use tower::ServiceExt;
+
+    #[test]
+    fn a_cells_base_url_comes_from_its_file_once_it_is_there() {
+        let d = std::env::temp_dir().join(format!("dashboard-base-url-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("base-url");
+        let _ = std::fs::remove_file(&f);
+        let parse = |extra: &str| -> crate::Config {
+            serde_json::from_str(&format!(
+                r#"{{"listen":"0.0.0.0:7690","control":{{"url":"http://control:7600"}},"view_only":true{extra}}}"#
+            ))
+            .unwrap()
+        };
+        let file = format!(r#","base_url_file":"{}""#, f.display());
+        let mut cfg = parse(&format!(r#","browser_keys":true{file}"#));
+        assert!(!crate::base_url_from_file(&mut cfg, &d).unwrap(), "not there: waiting");
+        std::fs::write(&f, "https://acme.cells.example\n").unwrap();
+        assert!(crate::base_url_from_file(&mut cfg, &d).unwrap());
+        assert_eq!(cfg.base_url.as_deref(), Some("https://acme.cells.example"));
+        let mut cfg = parse(&format!(r#","base_url":"https://x.example"{file}"#));
+        assert!(crate::base_url_from_file(&mut cfg, &d).is_err(), "one or the other");
+        let mut cfg = parse("");
+        assert!(crate::base_url_from_file(&mut cfg, &d).unwrap(), "no file named: as before");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     #[tokio::test]
     async fn a_dashboard_with_no_sign_in_says_so_on_every_page_and_shows_nothing_else() {

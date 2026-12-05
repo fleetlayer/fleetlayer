@@ -1032,7 +1032,7 @@ async fn main() -> anyhow::Result<()> {
     handoffs::keep_for(settings.handoff_days.unwrap_or(handoffs::DEFAULT_DAYS));
     status::keep_events_for(settings.event_days.unwrap_or(status::DEFAULT_EVENT_DAYS));
     api::signin_is(settings.signin.clone());
-    api::dashboard_is(settings.dashboard.clone());
+    api::dashboard_is(settings.dashboard_address()?);
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
     plane::configure(settings.plane_signer.clone());
@@ -1154,6 +1154,9 @@ async fn main() -> anyhow::Result<()> {
             plane_root::load_standing(settings.setup_code_hash_file.as_deref())?;
             for node in node_tokens::join_at_start(&app, db::DEFAULT_TENANT, &settings.join_at_start).await? {
                 tracing::info!(node, "added from join_at_start: it joins with its one-time token");
+            }
+            if let Some((name, file)) = &settings.view_token_at_start {
+                db::view_token_at_start(&app.db, db::DEFAULT_TENANT, name, file).await?;
             }
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(push::run_key(app.clone()));

@@ -22,6 +22,9 @@
 //! setup_code_hash_file: /secrets/setup   # optional: a setup code that works until the root is made (the file: its
 //!                                        # SHA-256, hex), handed to the plane's owner by whoever made the plane
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
+//! dashboard_file: /secrets/dashboard-url # optional, in place of dashboard: a file holding it, read at start
+//! view_token_at_start: { name: dashboard, token_hash_file: /secrets/view-token }   # optional: a view token added
+//!                                        # or updated at start (the file: its SHA-256, hex), for a view-only dashboard
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
 //! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
@@ -80,6 +83,15 @@ struct File {
     #[serde(default)]
     join_at_start: Vec<JoinAtStartFile>,
     setup_code_hash_file: Option<String>,
+    dashboard_file: Option<String>,
+    view_token_at_start: Option<ViewTokenFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ViewTokenFile {
+    name: String,
+    token_hash_file: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -191,6 +203,29 @@ pub struct Settings {
     /// `setup_code_hash_file`: a setup code made with the plane (a hosted cell's, by its provisioner), which works
     /// until the root is made, beside the 30-minute ones the admin token asks for (`crate::plane_root`).
     pub setup_code_hash_file: Option<PathBuf>,
+    /// `dashboard_file`: a file holding the dashboard's address, read at start in place of `dashboard` (a hosted
+    /// cell's, which its provisioner writes; the settings file is the same for every cell).
+    pub dashboard_file: Option<PathBuf>,
+    /// `view_token_at_start`: `(name, file holding the SHA-256 of a view token)`, added or updated at start
+    /// (`crate::db::view_token_at_start`), for a view-only dashboard started beside the control plane.
+    pub view_token_at_start: Option<(String, PathBuf)>,
+}
+
+impl Settings {
+    /// The dashboard's address: `dashboard`, or what `dashboard_file` holds (None while the file isn't there).
+    pub fn dashboard_address(&self) -> anyhow::Result<Option<String>> {
+        let Some(f) = &self.dashboard_file else {
+            return Ok(self.dashboard.clone());
+        };
+        match std::fs::read_to_string(f) {
+            Ok(text) => address("dashboard_file", "the dashboard's", Some(&text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(file = %f.display(), "dashboard_file: not there, so no dashboard address yet");
+                Ok(None)
+            }
+            Err(e) => anyhow::bail!("dashboard_file: reading {}: {e}", f.display()),
+        }
+    }
 }
 
 fn home() -> PathBuf {
@@ -358,6 +393,25 @@ impl Settings {
                 })
                 .collect::<anyhow::Result<_>>()?,
             setup_code_hash_file: f.setup_code_hash_file.as_deref().map(expand),
+            dashboard_file: {
+                anyhow::ensure!(
+                    f.dashboard.is_none() || f.dashboard_file.is_none(),
+                    "dashboard and dashboard_file: give one or the other"
+                );
+                f.dashboard_file.as_deref().map(expand)
+            },
+            view_token_at_start: f
+                .view_token_at_start
+                .map(|v| {
+                    anyhow::ensure!(
+                        crate::db::valid_name(&v.name),
+                        "view_token_at_start: {:?} isn't a token name (letters, digits, - and _)",
+                        v.name
+                    );
+                    anyhow::ensure!(!v.token_hash_file.is_empty(), "view_token_at_start: no token_hash_file");
+                    Ok((v.name, expand(&v.token_hash_file)))
+                })
+                .transpose()?,
         })
     }
 }
@@ -551,5 +605,25 @@ mod tests {
         assert_eq!(proof(&p, ""), None);
         std::fs::write(&p, format!("{{\"nonce\":\"{nonce}\",\"confirmed\":true}}")).unwrap();
         assert_eq!(proof(&p, &nonce), Some(true));
+    }
+
+    #[test]
+    fn a_cells_dashboard_address_and_view_token_come_from_files() {
+        let d = tempfile::tempdir().unwrap();
+        let url = d.path().join("dashboard-url");
+        let s = Settings::parse(&format!(
+            "dashboard_file: {}\nview_token_at_start: {{ name: dashboard, token_hash_file: /s/view }}\n",
+            url.display()
+        ))
+        .unwrap();
+        assert_eq!(s.view_token_at_start, Some(("dashboard".into(), PathBuf::from("/s/view"))));
+        assert_eq!(s.dashboard_address().unwrap(), None, "not there yet");
+        std::fs::write(&url, "https://acme.cells.example/\n").unwrap();
+        assert_eq!(s.dashboard_address().unwrap().as_deref(), Some("https://acme.cells.example"));
+        std::fs::write(&url, "https://acme.cells.example/?x").unwrap();
+        assert!(s.dashboard_address().is_err(), "checked as dashboard: is");
+        assert!(Settings::parse("dashboard: https://a.example\ndashboard_file: /f\n").is_err(), "one or the other");
+        assert!(Settings::parse("view_token_at_start: { name: \"a b\", token_hash_file: /f }\n").is_err());
+        assert_eq!(Settings::parse("dashboard: https://a.example\n").unwrap().dashboard_address().unwrap().as_deref(), Some("https://a.example"));
     }
 }

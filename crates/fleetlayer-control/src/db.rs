@@ -389,6 +389,52 @@ pub fn valid_channel_pattern(p: &str) -> bool {
     !stem.is_empty() && !stem.contains('*') && stem.chars().all(|c| c.is_ascii_alphanumeric() || "._-:/".contains(c))
 }
 
+/// `view_token_at_start`: the view token `name` whose SHA-256 (hex) `file` holds, added, or its hash replaced when it
+/// changed. Nothing when the file isn't there; refused when a token of that name has another scope, so a file can
+/// never make or change anything but a view token.
+pub async fn view_token_at_start(db: &Db, tenant: &str, name: &str, file: &std::path::Path) -> anyhow::Result<()> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            tracing::warn!(name, file = %file.display(), "view_token_at_start: no token hash, so no view token");
+            return Ok(());
+        }
+        Err(e) => anyhow::bail!("view_token_at_start: reading {}: {e}", file.display()),
+    };
+    let token_hash = text.trim().to_ascii_lowercase();
+    anyhow::ensure!(
+        token_hash.len() == 64 && token_hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "view_token_at_start: {} holds no SHA-256 (64 hex digits)",
+        file.display()
+    );
+    let scope: Option<String> = sqlx::query_scalar("SELECT scope FROM api_tokens WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(name)
+        .fetch_optional(db)
+        .await?;
+    if let Some(s) = scope.filter(|s| s != "view") {
+        // Logged, never fatal: a control plane that wouldn't start couldn't be asked to rename the token.
+        tracing::error!(name, scope = %s, "view_token_at_start: a token of this name has another scope, so it's left as it is and no view token is set: rename one of them");
+        return Ok(());
+    }
+    let changed = sqlx::query(
+        "INSERT INTO api_tokens (tenant, name, token_hash, scope, created_at) VALUES (?, ?, ?, 'view', ?)
+         ON CONFLICT (tenant, name) DO UPDATE SET token_hash = excluded.token_hash, owner = NULL, channels = NULL
+         WHERE api_tokens.scope = 'view' AND api_tokens.token_hash != excluded.token_hash",
+    )
+    .bind(tenant)
+    .bind(name)
+    .bind(&token_hash)
+    .bind(now_ms())
+    .execute(db)
+    .await?
+    .rows_affected();
+    if changed > 0 {
+        tracing::info!(name, "view_token_at_start: the view token is set from its hash");
+    }
+    Ok(())
+}
+
 /// Add a token. An approve token needs an `owner`, who it decides as; a read token may have one, and then reads only
 /// what that person may read, on `channels` when given (sc-7961).
 pub async fn add_scoped_token(
@@ -2393,6 +2439,27 @@ mod tests {
         assert_eq!(node_for_token(&db, &t1).await.unwrap(), None);
         assert!(node_for_token(&db, &t2).await.unwrap().is_some());
         assert!(enrol(&db, DEFAULT_TENANT, "bad name").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_view_token_comes_from_its_hash_at_start_and_never_another_scope() {
+        let db = open_memory().await.unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("view-token");
+        view_token_at_start(&db, DEFAULT_TENANT, "dashboard", &file).await.unwrap();
+        assert!(token_scope(&db, "flt_one").await.unwrap().is_none(), "no file, no token");
+        std::fs::write(&file, format!("{}\n", hash("flt_one"))).unwrap();
+        view_token_at_start(&db, DEFAULT_TENANT, "dashboard", &file).await.unwrap();
+        assert_eq!(token_scope(&db, "flt_one").await.unwrap(), Some(("default".into(), "view".into())));
+        std::fs::write(&file, hash("flt_two")).unwrap();
+        view_token_at_start(&db, DEFAULT_TENANT, "dashboard", &file).await.unwrap();
+        assert!(token_scope(&db, "flt_one").await.unwrap().is_none(), "the old one stops working");
+        assert_eq!(token_scope(&db, "flt_two").await.unwrap(), Some(("default".into(), "view".into())));
+        let admin = add_token(&db, DEFAULT_TENANT, "ops", "admin").await.unwrap();
+        view_token_at_start(&db, DEFAULT_TENANT, "ops", &file).await.unwrap();
+        assert_eq!(token_scope(&db, &admin).await.unwrap(), Some(("default".into(), "admin".into())));
+        std::fs::write(&file, "not a hash").unwrap();
+        assert!(view_token_at_start(&db, DEFAULT_TENANT, "dashboard", &file).await.is_err());
     }
 
     #[tokio::test]

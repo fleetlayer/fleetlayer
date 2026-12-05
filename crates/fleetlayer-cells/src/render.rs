@@ -76,6 +76,15 @@ pub const SETUP_DIR: &str = "/secrets/setup";
 pub const SETUP_CODE_HASH_KEY: &str = "setup-code-hash";
 /// In the Secret `signer`.
 pub const SIGNER_JOIN_KEY: &str = "join-token";
+/// The dashboard's Secret: its view token and its public address (when the ingress gives it one).
+pub const DASHBOARD_SECRET: &str = "dashboard";
+pub const DASHBOARD_TOKEN_KEY: &str = "token";
+/// The dashboard's public address, in its Secret and in cell-secrets (control's `dashboard_file`).
+pub const DASHBOARD_URL_KEY: &str = "dashboard-url";
+/// The view token's SHA-256 in cell-secrets (control's `view_token_at_start`).
+pub const VIEW_TOKEN_HASH_KEY: &str = "view-token-hash";
+/// Where the dashboard's pod mounts its Secret.
+pub const DASHBOARD_SECRETS_DIR: &str = "/secrets/dashboard";
 
 /// Everything the manager applies for a cell. Its namespace and secrets aren't here: `fleetlayer-cells create` makes
 /// those.
@@ -317,7 +326,7 @@ fn dashboard_pod_spec(image: &str) -> Value {
         "enableServiceLinks": false,
         "terminationGracePeriodSeconds": 10,
         "securityContext": {
-            "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532,
+            "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
             "seccompProfile": { "type": "RuntimeDefault" }
         },
         "containers": [{
@@ -325,6 +334,7 @@ fn dashboard_pod_spec(image: &str) -> Value {
             "image": image,
             "command": ["fleetlayer-dashboard", "serve"],
             "env": [{ "name": "FLEETLAYER_DASHBOARD_CONFIG", "value": dashboard_config() }],
+            "volumeMounts": [{ "name": DASHBOARD_SECRET, "mountPath": DASHBOARD_SECRETS_DIR, "readOnly": true }],
             "ports": [{ "name": "web", "containerPort": DASHBOARD_PORT }],
             "readinessProbe": { "httpGet": { "path": "/healthz", "port": "web" }, "periodSeconds": 10 },
             "securityContext": {
@@ -333,17 +343,26 @@ fn dashboard_pod_spec(image: &str) -> Value {
                 "capabilities": { "drop": ["ALL"] }
             },
             "resources": { "requests": { "cpu": "10m", "memory": "16Mi" }, "limits": { "memory": "128Mi" } }
-        }]
+        }],
+        // Optional: a cell made before dashboards had a Secret still starts, and says sign-in isn't set up yet.
+        "volumes": [{ "name": DASHBOARD_SECRET,
+            "secret": { "secretName": DASHBOARD_SECRET, "defaultMode": 0o440, "optional": true } }]
     })
 }
 
 /// The dashboard's settings, the same for every cell on a release: view-only, reading the cell's control plane by its
-/// Service. No sign-in yet: it says so until its plane's devices can sign in to it (sc-9994).
+/// Service with the view token in its Secret, and signing in browsers the plane's owner paired (docs/browser-keys.md)
+/// on the address in that Secret. Until the Secret has an address, it says sign-in isn't set up yet.
 pub fn dashboard_config() -> String {
     json!({
         "listen": format!("0.0.0.0:{DASHBOARD_PORT}"),
-        "control": { "url": format!("http://control:{API_PORT}") },
+        "control": {
+            "url": format!("http://control:{API_PORT}"),
+            "token_file": format!("{DASHBOARD_SECRETS_DIR}/{DASHBOARD_TOKEN_KEY}"),
+        },
+        "base_url_file": format!("{DASHBOARD_SECRETS_DIR}/{DASHBOARD_URL_KEY}"),
         "view_only": true,
+        "browser_keys": true,
     })
     .to_string()
 }
@@ -410,13 +429,16 @@ pub fn signer_node_config() -> String {
 }
 
 /// The cell's control.yaml, built into the tools image so the release pins it: the plane signer, pinned from its
-/// first card, added at start with the join token whose hash is in `cell-secrets`; summaries sealed.
+/// first card, added at start with the join token whose hash is in `cell-secrets`; summaries and session names sealed.
 pub fn control_config() -> String {
     format!(
         "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
          join_at_start:\n  - {{ node: {SIGNER}, token_hash_file: {CELL_SECRETS_DIR}/{SIGNER_JOIN_HASH_KEY} }}\n\
          setup_code_hash_file: {SETUP_DIR}/{SETUP_CODE_HASH_KEY}\n\
-         sealed_summaries: true\n"
+         dashboard_file: {CELL_SECRETS_DIR}/{DASHBOARD_URL_KEY}\n\
+         view_token_at_start: {{ name: {DASHBOARD}, token_hash_file: {CELL_SECRETS_DIR}/{VIEW_TOKEN_HASH_KEY} }}\n\
+         sealed_summaries: true\n\
+         sealed_names: true\n"
     )
 }
 
@@ -797,14 +819,20 @@ mod tests {
         assert_eq!(d.deployment.metadata.name.as_deref(), Some(DASHBOARD));
         let pod = d.deployment.spec.unwrap().template.spec.unwrap();
         assert_eq!(pod.service_account_name.as_deref(), Some(DASHBOARD));
-        assert!(pod.volumes.is_none(), "no volume, no Secret");
+        let volumes = serde_json::to_value(pod.volumes.as_ref().unwrap()).unwrap();
+        assert_eq!(volumes.as_array().unwrap().len(), 1, "only its own Secret");
+        assert_eq!(volumes[0]["secret"]["secretName"], DASHBOARD_SECRET);
+        assert_eq!(volumes[0]["secret"]["optional"], true, "a cell without one still starts");
         assert!(pod.init_containers.is_none());
         let web = &pod.containers[0];
         assert_eq!(web.command.as_deref(), Some(&["fleetlayer-dashboard".to_string(), "serve".to_string()][..]));
         let settings: Value = serde_json::from_str(&dashboard_config()).unwrap();
         assert_eq!(settings["view_only"], true);
         assert!(settings.get("signin").is_none() && settings.get("login_file").is_none(), "no shared login");
-        assert!(settings["control"].get("token_file").is_none(), "it holds no token");
+        assert_eq!(settings["browser_keys"], true, "browsers the owner paired sign in");
+        assert_eq!(settings["control"]["token_file"], "/secrets/dashboard/token");
+        assert_eq!(settings["base_url_file"], "/secrets/dashboard/dashboard-url");
+        assert_eq!(web.volume_mounts.as_ref().unwrap()[0].mount_path, DASHBOARD_SECRETS_DIR);
         assert_eq!(web.env.as_ref().unwrap()[0].value.as_deref(), Some(dashboard_config().as_str()));
         let service = serde_json::to_value(&d.service).unwrap();
         assert_eq!(service["spec"]["ports"][0]["port"], DASHBOARD_PORT);
@@ -862,6 +890,9 @@ mod tests {
         assert!(node_yaml.contains("await_init: true"), "it waits for its owner's recovery key");
         assert!(control_config().contains("id: first") && control_config().contains("join_at_start"));
         assert!(control_config().contains("setup_code_hash_file: /secrets/setup/setup-code-hash"));
+        assert!(control_config().contains("dashboard_file: /secrets/cell/dashboard-url"));
+        assert!(control_config().contains("sealed_summaries: true\nsealed_names: true"));
+        assert!(control_config().contains("token_hash_file: /secrets/cell/view-token-hash"));
     }
 
     #[test]
