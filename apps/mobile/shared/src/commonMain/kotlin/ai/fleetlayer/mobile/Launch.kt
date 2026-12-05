@@ -110,7 +110,7 @@ fun launch(
         crashReports = crashReports,
         push = phone.push,
         sharedSent = phone.handoff?.folder(SHARED_SENT),
-        planeRootsFor = planeRoots(phone.approverKeys, preferences),
+        planeRootsFor = planeRoots(phone.approverKeys, preferences, phone.secrets),
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -183,7 +183,7 @@ internal fun signers(hardware: ApproverHardware?): (Account) -> ApprovalSigner =
  * Each fleet's plane root: its admin key in the phone's secure hardware, the pins in the app's preferences. None for
  * the made-up fleets, or on a phone without secure hardware or the root's cryptography.
  */
-internal fun planeRoots(hardware: ApproverHardware?, preferences: Preferences): (Client<*>, Account) -> PlaneRoots? = { client, account ->
+internal fun planeRoots(hardware: ApproverHardware?, preferences: Preferences, secrets: TokenStore): (Client<*>, Account) -> PlaneRoots? = { client, account ->
     val crypto = platformPlaneRootCrypto()
     if (madeUp(account.address) || hardware == null || crypto == null) {
         null
@@ -192,6 +192,7 @@ internal fun planeRoots(hardware: ApproverHardware?, preferences: Preferences): 
             client, account.address, crypto, hardware, preferences,
             now = { kotlin.time.Clock.System.now().epochSeconds },
             today = { kotlin.time.Clock.System.now().toString().take(10) },
+            secrets = secrets,
         )
     }
 }

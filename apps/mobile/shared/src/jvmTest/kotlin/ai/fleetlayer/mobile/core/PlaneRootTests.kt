@@ -214,4 +214,15 @@ class PlaneRootTests {
         }
         assertTrue(PlaneRoot.ed25519Canonical(ByteArray(32) { 0xff.toByte() }.also { it[0] = 0xec.toByte(); it[31] = 0x7f }))
     }
+
+    @Test
+    fun theSignersRecoveryKeyComesFromTheKitsSeedByHkdf() {
+        val seed = ByteArray(32) { it.toByte() }
+        // HKDF-SHA256, no salt, info "fleetlayer-plane-signer-recovery/1", 32 bytes: worked out apart from this code.
+        assertEquals("907a5da62dd02ff6cb3a256113a675ef9375801f7d21f0fc644cf1b6c9a6582d", PlaneRoot.hex(PlaneRoot.signerRecoverySeed(seed)))
+        val bc = org.bouncycastle.crypto.generators.HKDFBytesGenerator(org.bouncycastle.crypto.digests.SHA256Digest())
+        bc.init(org.bouncycastle.crypto.params.HKDFParameters(seed, null, PlaneRoot.SIGNER_RECOVERY_INFO.encodeToByteArray()))
+        val out = ByteArray(32).also { bc.generateBytes(it, 0, 32) }
+        assertEquals(PlaneRoot.hex(out), PlaneRoot.hex(PlaneRoot.signerRecoverySeed(seed)))
+    }
 }

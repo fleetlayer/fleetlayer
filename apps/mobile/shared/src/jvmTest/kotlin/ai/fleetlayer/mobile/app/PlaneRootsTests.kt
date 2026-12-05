@@ -10,6 +10,7 @@ import ai.fleetlayer.mobile.core.PlaneRootVersion
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.TransportResponse
 import ai.fleetlayer.mobile.core.readJson
+import ai.fleetlayer.mobile.core.sha256
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
@@ -91,17 +92,51 @@ class PlaneRootsTests {
         /** The card's keys (fixed bytes): another genesis is another plane's card. */
         var genesis: Byte = 1
 
+        /** A hosted cell's plane, waiting for its owner: no card until `v1/plane/init` gives it its recovery key. */
+        var waiting = false
+
+        /** The recovery key the signer made the plane's keys around. */
+        var initKey: ByteArray? = null
+
+        /** Makes the keys but loses the init's answer. */
+        var loseInit = false
+
+        val recoveryHash: ByteArray get() = initKey?.let { sha256(it) } ?: ByteArray(32) { 2 }
+
+        val id: String get() = PlaneRoot.planeId(ByteArray(32) { genesis }, recoveryHash)
+
         override suspend fun send(request: APIRequest): TransportResponse = when (request.path) {
-            ".well-known/fleetlayer-plane" -> ok(
-                """{"card":{"payload":{"v":1,"id":"${PlaneRoot.planeId(ByteArray(32) { genesis }, ByteArray(32) { 2 })}",""" +
-                    """"genesis":"${PlaneRoot.base64url(ByteArray(32) { genesis })}",""" +
-                    """"recovery_hash":"${PlaneRoot.base64url(ByteArray(32) { 2 })}","history":[],"keys":[],"issued":0,"expires":0},"kid":"k","sig":"s"}}""",
-            )
+            ".well-known/fleetlayer-plane" -> if (waiting && initKey == null) {
+                TransportResponse(503, """{"state":"waiting"}""".encodeToByteArray())
+            } else {
+                ok(
+                    """{"card":{"payload":{"v":1,"id":"$id",""" +
+                        """"genesis":"${PlaneRoot.base64url(ByteArray(32) { genesis })}",""" +
+                        """"recovery_hash":"${PlaneRoot.base64url(recoveryHash)}","history":[],"keys":[],"issued":0,"expires":0},"kid":"k","sig":"s"}}""",
+                )
+            }
+            "v1/plane/init" -> init(request)
             ".well-known/fleetlayer-plane-root" ->
                 if (versions.isEmpty() || hideRoot) TransportResponse(404, ByteArray(0))
                 else ok(JsonObject(mapOf("versions" to JsonArray(versions.take(serve ?: versions.size).map { it.toJson() }))).toString())
             "v1/plane/root" -> take(request)
             else -> TransportResponse(404, ByteArray(0))
+        }
+
+        /** As `plane::init` does: the code checked and not used up, the same key answers the same plane, another gets 409. */
+        private fun init(request: APIRequest): TransportResponse {
+            val ask = readJson(request.body!!.decodeToString()) { it as JsonObject }
+            if ((ask["setup_code"] as JsonPrimitive).content != "frs_good") {
+                return TransportResponse(401, """{"error":"that setup code is wrong, used or expired"}""".encodeToByteArray())
+            }
+            val key = PlaneRoot.unbase64url((ask["recovery_public"] as JsonPrimitive).content)!!
+            initKey?.let { if (!it.contentEquals(key)) return TransportResponse(409, """{"error":"the plane signer: this plane's keys were made already, around another recovery key"}""".encodeToByteArray()) }
+            initKey = key
+            if (loseInit) {
+                loseInit = false
+                throw Exception("the connection dropped")
+            }
+            return ok("""{"plane_id":"$id"}""")
         }
 
         private fun take(request: APIRequest): TransportResponse {
@@ -125,8 +160,8 @@ class PlaneRootsTests {
         private fun ok(text: String) = TransportResponse(200, text.encodeToByteArray())
     }
 
-    private fun roots(server: Transport, hardware: SoftHardware, preferences: Preferences = MemoryPreferences()) =
-        PlaneRoots(Client(server), "https://fleet.example", crypto, hardware, preferences, { now }, { "2026-12-05" })
+    private fun roots(server: Transport, hardware: SoftHardware, preferences: Preferences = MemoryPreferences(), secrets: TokenStore = MemoryTokens()) =
+        PlaneRoots(Client(server), "https://fleet.example", crypto, hardware, preferences, { now }, { "2026-12-05" }, secrets)
 
     private suspend fun problem(block: suspend () -> Unit): String {
         try {
@@ -178,6 +213,53 @@ class PlaneRootsTests {
         assertTrue(made.admin)
         assertEquals(1, made.state.version)
         assertTrue("has a root already" in problem { roots.make(plane, "frs_good") })
+    }
+
+    @Test
+    fun aPlaneWaitingForItsOwnerIsSetUpAroundTheKitsRecoveryKey() = runTest {
+        val server = FakePlane().apply { waiting = true }
+        val hardware = SoftHardware()
+        val secrets = MemoryTokens()
+        val roots = roots(server, hardware, secrets = secrets)
+        assertEquals(RootStanding.Waiting, roots.standing())
+
+        assertTrue("wrong, used or expired" in problem { roots.setUp("frs_bad") })
+        assertEquals(RootStanding.Waiting, roots.standing())
+
+        // The answer is lost after the signer made the keys: asking again sends the same key and gets the same plane.
+        server.loseInit = true
+        assertTrue("Asking again is safe" in problem { roots.setUp("frs_good") })
+        val set = assertIs<RootStanding.None>(roots.setUp(" frs_good "))
+        assertEquals(server.id, set.plane)
+        assertEquals(set, roots.standing())
+
+        // A wrong code for the root: refused, and the next try uses the same kit, whose key the plane was made around.
+        val refused = roots.make(set.plane, "frs_bad")
+        assertTrue(refused.uncertain)
+        val kit = roots.make(set.plane, "frs_good")
+        assertFalse(kit.uncertain)
+        assertEquals(refused.code, kit.code)
+        val seed = PlaneRoot.parseRecoveryCode(kit.code)
+        assertEquals(server.state!!.recovery, PlaneRoot.recoveryHash(crypto.ed25519Public(seed)))
+        assertTrue(server.initKey!!.contentEquals(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(seed))))
+
+        // The root is there: the kit's seed isn't kept any more.
+        assertTrue(assertIs<RootStanding.Made>(roots.standing()).admin)
+        assertNull(secrets.token("planeSetup.https://fleet.example"))
+    }
+
+    @Test
+    fun aPlaneSomeoneElseSetUpIsRefused() = runTest {
+        val server = FakePlane().apply { waiting = true; initKey = ByteArray(32) { 9 } }
+        val roots = roots(server, SoftHardware())
+        assertTrue("someone else may have set it up first" in problem { roots.setUp("frs_good") })
+
+        // A plane that answers with keys made around another key than the one sent: not this phone's.
+        val lying = object : Transport {
+            override suspend fun send(request: APIRequest): TransportResponse =
+                if (request.path == "v1/plane/init") TransportResponse(200, """{"plane_id":"${server.id}"}""".encodeToByteArray()) else server.send(request)
+        }
+        assertTrue("someone else set it up first" in problem { roots(lying, SoftHardware()).setUp("frs_good") })
     }
 
     @Test

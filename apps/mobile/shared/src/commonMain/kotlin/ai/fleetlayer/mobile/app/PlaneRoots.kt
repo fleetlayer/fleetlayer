@@ -18,6 +18,7 @@ import ai.fleetlayer.mobile.core.jsonObjectOf
 import ai.fleetlayer.mobile.core.lenient
 import ai.fleetlayer.mobile.core.readJson
 import ai.fleetlayer.mobile.core.requestBody
+import ai.fleetlayer.mobile.core.sha256
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
@@ -58,20 +59,26 @@ data class KeptRoot(
     }
 }
 
-/** Where a fleet's plane root stands, as this phone checked it. */
+/**
+ * Where a fleet's plane root stands, as this phone checked it. `plane`: the plane's ID, from its card, which the person
+ * compares with the one their plane's page shows.
+ */
 sealed class RootStanding {
-    /** The plane's ID, from its card: the person compares it with the one their plane's page shows. */
-    abstract val plane: String
+    /**
+     * A plane waiting for its owner (a hosted cell): no keys and no card yet. Set up here with its setup code
+     * ([PlaneRoots.setUp]), around a recovery key that comes from the kit this phone makes for the root.
+     */
+    data object Waiting : RootStanding()
 
     /** No root yet: one is made here with the operator's setup code. */
-    data class None(override val plane: String) : RootStanding()
+    data class None(val plane: String) : RootStanding()
 
     /**
      * A root that checks out from version 1 and is the one this phone pinned. `admin`: this phone holds a key the root
      * lists. `keyGone`: the root lists this phone's key, and the key isn't in this phone's secure hardware any more (a
      * phone restored from a backup): it can't sign for the root.
      */
-    data class Made(override val plane: String, val state: PlaneRootState, val admin: Boolean, val keyGone: Boolean = false) : RootStanding()
+    data class Made(val plane: String, val state: PlaneRootState, val admin: Boolean, val keyGone: Boolean = false) : RootStanding()
 }
 
 /**
@@ -97,13 +104,20 @@ class PlaneRoots(
     private val now: () -> Long,
     /** Today's date as the kit shows it (`2026-12-05`). */
     private val today: () -> String,
+    /**
+     * Where a plane set up here keeps its kit's seed until its root is made: on this phone only (the Keychain, a file
+     * the Android Keystore seals), never in the share sheet's group. The plane's recovery key comes from it, so an app
+     * closed between the two steps can finish with the same key: another key would be refused for good.
+     */
+    private val secrets: TokenStore = MemoryTokens(),
 ) {
     /**
      * The plane's ID from its card (the same one this fleet's address showed before), its root's chain checked from
      * version 1 and against the pin; the pin moves on, and a version sent whose answer wasn't certain is settled.
      */
-    suspend fun standing(): RootStanding {
-        val plane = planeId()
+    suspend fun standing(): RootStanding = card()?.let { standingOf(it.id) } ?: RootStanding.Waiting
+
+    private suspend fun standingOf(plane: String): RootStanding {
         val kept = kept(plane)
         val versions = chain() ?: run {
             if (kept?.pin != null) {
@@ -147,6 +161,8 @@ class PlaneRoots(
                 sentHash = pending?.sentHash, sentKey = pending?.sentKey, sentVersion = pending?.sentVersion,
             ),
         )
+        // The root is there: a kit's seed kept from setting the plane up has been shown in its kit, and goes.
+        secrets.set(null, seedName)
         return RootStanding.Made(plane, state, admin, keyGone)
     }
 
@@ -154,19 +170,72 @@ class PlaneRoots(
     fun unavailable(): String? = hardware.unavailable()
 
     /**
+     * Sets up a plane that waits for its owner (a hosted cell, docs/plane-identity.md): a new kit seed, kept on this
+     * phone until the root is made, and the plane's recovery key derived from it ([PlaneRoot.signerRecoverySeed]),
+     * whose public half goes with the setup code. The plane's signer makes its keys around it and never holds the
+     * private half. Asking again (an answer lost, the app closed) sends the same key and gets the same plane. Then
+     * [make] makes the root with the same code and seed.
+     */
+    suspend fun setUp(setupCode: String): RootStanding {
+        val code = setupCode.trim()
+        if (!code.startsWith("frs_")) throw PlaneRootProblem("A setup code starts with frs_.")
+        // The root that follows needs this phone's secure hardware: never set a plane up that it can't finish.
+        hardware.unavailable()?.let { throw PlaneRootProblem(it) }
+        val seed = keptSeed() ?: crypto.random32().also { secrets.set(PlaneRoot.base64url(it), seedName) }
+        val public = crypto.ed25519Public(PlaneRoot.signerRecoverySeed(seed))
+        val plane = withContext(NonCancellable) { init(code, public) }
+        val card = card()
+            ?: throw PlaneRootProblem("The plane says it's set up as $plane, and doesn't show its card yet: try again in a moment.")
+        if (card.id != plane) throw PlaneRootProblem("The plane said it's $plane, and its card says ${card.id}: don't use it.")
+        if (!card.recoveryHash.contentEquals(sha256(public))) {
+            throw PlaneRootProblem("Plane $plane wasn't set up with this phone's recovery key: someone else set it up first. Don't use it.")
+        }
+        return standingOf(plane)
+    }
+
+    /** `POST v1/plane/init`: the plane's ID, or why not. */
+    private suspend fun init(code: String, recoveryPublic: ByteArray): String {
+        val body = jsonObjectOf("setup_code" to JsonPrimitive(code), "recovery_public" to JsonPrimitive(PlaneRoot.base64url(recoveryPublic)))
+        val answer = try {
+            client.transport.send(APIRequest(method = "POST", path = "v1/plane/init", body = requestBody(body)))
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw PlaneRootProblem("Couldn't reach the plane. Asking again is safe.")
+        }
+        val text = answer.body.decodeToString()
+        val reason = lenient { readJson(text) { it.asObject()["error"]?.asString() } }
+        return when (answer.status) {
+            in 200 until 300 -> lenient { readJson(text) { it.asObject()["plane_id"]?.asString() } }?.takeIf { it.startsWith("fp_") }
+                ?: throw PlaneRootProblem("The plane's answer couldn't be read. Asking again is safe.")
+            401 -> throw PlaneRootProblem("That setup code is wrong, used or expired.")
+            409 -> throw PlaneRootProblem(
+                "The plane refused this phone's recovery key: someone else may have set it up first. Don't use it." +
+                    (reason?.let { " ($it)" } ?: ""),
+            )
+            in 500 until 600 -> throw PlaneRootProblem("The plane isn't ready: try again in a minute." + (reason?.let { " ($it)" } ?: ""))
+            else -> throw PlaneRootProblem(reason ?: "The plane refused (${answer.status}).")
+        }
+    }
+
+    /**
      * Makes the plane's root: this phone's new admin key in its secure hardware, signed with the person's face or
-     * fingerprint, a new recovery key, version 1 sent with the setup code. `plane` is the ID the person checked.
+     * fingerprint, a new recovery key (or the one a plane set up here was made around), version 1 sent with the setup
+     * code. `plane` is the ID the person checked.
      */
     suspend fun make(plane: String, setupCode: String): RecoveryKit {
         val code = setupCode.trim()
         if (!code.startsWith("frs_")) throw PlaneRootProblem("A setup code starts with frs_.")
         val now = now()
-        val standing = standing()
-        if (standing.plane != plane) throw PlaneRootProblem("This address is now plane ${standing.plane}, not $plane: nothing was made.")
+        val card = card() ?: throw PlaneRootProblem("This plane isn't set up yet.")
+        if (card.id != plane) throw PlaneRootProblem("This address is now plane ${card.id}, not $plane: nothing was made.")
+        val standing = standingOf(plane)
         if (standing is RootStanding.Made) throw PlaneRootProblem("Plane $plane has a root already (${standing.state.root}).")
+        // A plane set up here: the kit's seed is the one its recovery key came from, so the one kit recovers both.
+        val seed = keptSeed()?.takeIf { card.recoveryHash.contentEquals(sha256(crypto.ed25519Public(PlaneRoot.signerRecoverySeed(it)))) }
+            ?: crypto.random32()
         val name = keyName(plane, 1)
         val held = newKey(name)
-        val seed = crypto.random32()
         val draft = PlaneRoot.first(plane, PlaneRootAdmin.of(PlaneRootAlg.ES256, held.publicKey), crypto.ed25519Public(seed), now)
         val v = draft.signed(signature(held, draft.bytes, "Make your plane's root"))
         val state = PlaneRoot.check(null, v, now, crypto)
@@ -252,14 +321,24 @@ class PlaneRoots(
             }
         }
 
-    private suspend fun planeId(): String {
-        val body = try {
-            client.raw(APIRequest(path = ".well-known/fleetlayer-plane"))
-        } catch (_: APIError.NotFound) {
-            throw PlaneRootProblem("This fleet's plane has no identity yet: its operator sets that up first.")
+    /** The plane's card; null while it waits for its owner to set it up (503 `{"state": "waiting"}`). */
+    private suspend fun card(): PlaneRoot.Card? {
+        val answer = try {
+            client.transport.send(APIRequest(path = ".well-known/fleetlayer-plane"))
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw APIError.Unreachable
         }
-        val id = lenient { readJson(body.decodeToString()) { PlaneRoot.planeIdFromCard(it) } }
+        val text = answer.body.decodeToString()
+        if (answer.status == 503 && lenient { readJson(text) { it.asObject()["state"]?.asString() } } == "waiting") return null
+        APIError.from(answer.status, answer.body)?.let { e ->
+            if (e is APIError.NotFound) throw PlaneRootProblem("This fleet's plane has no identity yet: its operator sets that up first.")
+            throw e
+        }
+        val card = lenient { readJson(text) { PlaneRoot.cardOf(it) } }
             ?: throw PlaneRootProblem("This plane's card couldn't be read.")
+        val id = card.id
         // The plane this fleet's address showed first: a card with another ID is another plane put in its place, and
         // its root would be checked against no pin at all.
         val seen = preferences.string(fleetKey)
@@ -270,10 +349,15 @@ class PlaneRoots(
             )
         }
         if (seen == null) preferences.set(fleetKey, id)
-        return id
+        return card
     }
 
     private val fleetKey get() = "planeRoot.fleet.$address"
+
+    /** The kit's seed of a plane set up here whose root isn't made yet, by the fleet's address. */
+    private val seedName get() = "planeSetup.$address"
+
+    private fun keptSeed(): ByteArray? = secrets.token(seedName)?.let(PlaneRoot::unbase64url)?.takeIf { it.size == 32 }
 
     /** The served versions; null before a root is made. */
     private suspend fun chain(): List<PlaneRootVersion>? {

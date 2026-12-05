@@ -25,7 +25,8 @@ private val monoValue = Type.body.mono().copy(letterSpacing = 0.sp, lineHeight =
 
 /**
  * The fleet's plane root (sc-9574, docs/plane-root.md): made here on a plane without one, with the operator's setup
- * code and this phone's secure-hardware key; where it stands; and recovery with the kit.
+ * code and this phone's secure-hardware key; where it stands; and recovery with the kit. A plane waiting for its owner
+ * (a hosted cell, docs/plane-identity.md) is set up here first, with the same code.
  */
 @Composable
 fun PlaneRootSettings(back: () -> Unit) {
@@ -63,6 +64,18 @@ fun PlaneRootSettings(back: () -> Unit) {
             when (val s = standing) {
                 null -> if (problem == null && roots != null) {
                     Box(Modifier.fillMaxSize().padding(top = 40.dp)) { Spinner(Modifier.align(Alignment.Center)) }
+                }
+                RootStanding.Waiting -> {
+                    val unavailable = roots?.unavailable()
+                    FormSection(footer = unavailable ?: "From your account page. This phone makes the plane's recovery kit and becomes its root's admin, with $presenceCheck.") {
+                        row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
+                        row {
+                            // The code stays filled in: the root that follows takes the same one.
+                            ButtonRow(it, "Set up the plane", enabled = !busy && unavailable == null && setupCode.isNotBlank()) {
+                                run { standing = roots?.setUp(setupCode) }
+                            }
+                        }
+                    }
                 }
                 is RootStanding.None -> {
                     FormSection(footer = "Check it's the ID your plane's page shows.") {

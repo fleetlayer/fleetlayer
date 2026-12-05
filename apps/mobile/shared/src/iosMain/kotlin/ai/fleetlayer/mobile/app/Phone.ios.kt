@@ -33,6 +33,7 @@ fun iosPhone(): Phone {
         release = release,
         debug = Platform.isDebugBinary,
         tokens = KeychainTokens(shared = appGroup()),
+        secrets = KeychainTokens(service = KeychainTokens.SECRETS),
         approverKeys = SecureEnclaveKeys(),
         sheet = WebSheet(),
         lock = PhoneLock(),

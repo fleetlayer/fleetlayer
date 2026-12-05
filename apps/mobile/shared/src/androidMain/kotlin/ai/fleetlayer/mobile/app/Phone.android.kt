@@ -33,6 +33,7 @@ fun androidPhone(context: Context): Phone {
         release = release,
         debug = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
         tokens = SealedTokens(files, keystoreSealer()),
+        secrets = SealedTokens(files, keystoreSealer(), file = "secrets.sealed"),
         approverKeys = KeystoreKeys(context),
         sheet = CustomTabSheet(),
         lock = PhoneLock(context),

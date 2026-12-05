@@ -119,6 +119,14 @@ renamed. Store the new kit as you did the first.
 
 On the phone app (iPhone and Android), **Settings, then Plane root**, for the fleet that's shown:
 
+- **A plane waiting for its owner** (a [hosted cell](cells.md), whose card answers `{"state": "waiting"}`): it takes
+  the setup code from your account page and sets the plane up ([Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)).
+  The app makes the recovery kit's seed first and sends only the public half of the plane's recovery key, derived from
+  it. It keeps the seed on this phone alone (the Keychain, or a file the Android Keystore seals; never in the share
+  sheet's group) until the root is made, so an app closed between the two steps finishes with the same key: the plane
+  refuses any other for good. It checks the card's ID and recovery key against what it sent, then goes on as below
+  with the same code filled in. A plane someone else set up first is refused with "someone else may have set it up
+  first": don't use it.
 - **No root yet:** it shows the plane's ID from its card (checked to come from the card's keys) for you to compare
   with your plane's page, and takes the setup code. Make the root makes this phone's admin key in its secure hardware
   (the Secure Enclave, or the Android Keystore's StrongBox or TEE), which signs only with your face or fingerprint,

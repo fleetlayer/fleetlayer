@@ -57,7 +57,7 @@ import platform.Security.kSecValueData
  * first time the app reads it. The extension reads the copy the same way (its query names no group either).
  */
 @OptIn(ExperimentalForeignApi::class)
-class KeychainTokens(private val shared: String? = null) : TokenStore {
+class KeychainTokens(private val shared: String? = null, private val service: String = SERVICE) : TokenStore {
     /** The tokens this run has checked have their copy in [shared]. */
     private val copied = mutableSetOf<String>()
 
@@ -82,7 +82,7 @@ class KeychainTokens(private val shared: String? = null) : TokenStore {
 
     private fun item(cf: Cf, name: String, group: String? = null): Array<Pair<CFTypeRef?, CFTypeRef?>> = listOfNotNull(
         kSecClass to kSecClassGenericPassword,
-        kSecAttrService to cf.string(SERVICE),
+        kSecAttrService to cf.string(service),
         kSecAttrAccount to cf.string(name),
         group?.let { kSecAttrAccessGroup to cf.string(it) },
     ).toTypedArray()
@@ -116,6 +116,9 @@ class KeychainTokens(private val shared: String? = null) : TokenStore {
     companion object {
         /** The iPhone app's `Keychain.service`. */
         const val SERVICE = "ai.fleetlayer.mobile.device-token"
+
+        /** Secrets the app keeps on this phone alone ([ai.fleetlayer.mobile.app.Phone.secrets]), with no copy in the App Group. */
+        const val SECRETS = "ai.fleetlayer.mobile.secrets"
     }
 }
 

@@ -131,6 +131,11 @@ class Phone(
     val debug: Boolean = false,
     /** Where each fleet's device token is kept: the Keychain on iOS, a file sealed by the Android Keystore. */
     val tokens: TokenStore = MemoryTokens(),
+    /**
+     * Secrets kept on this phone alone, never copied to the share sheet's group: a plane's kit seed between setting
+     * the plane up and making its root ([PlaneRoots]). The Keychain on iOS, a file sealed by the Android Keystore.
+     */
+    val secrets: TokenStore = MemoryTokens(),
     /** Where approver keys are made and used: the Secure Enclave, the Android Keystore; null where there's none. */
     val approverKeys: ApproverHardware? = null,
     /** The system's sign-in sheet: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android. */

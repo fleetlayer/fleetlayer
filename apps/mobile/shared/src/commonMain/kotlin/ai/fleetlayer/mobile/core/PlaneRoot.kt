@@ -257,6 +257,7 @@ object PlaneRoot {
     const val KIT_DOMAIN = "fleetlayer-recovery-kit/1"
     const val PLANE_ID_DOMAIN = "fleetlayer-plane-id/1"
     const val KIT_PREFIX = "FLR1"
+    const val SIGNER_RECOVERY_INFO = "fleetlayer-plane-signer-recovery/1"
     const val MAX_ADMINS = 16
 
     /** How far into the future a version's time may be, for clocks that disagree (`fleetlayer_plane::SKEW_SECS`). */
@@ -436,7 +437,12 @@ object PlaneRoot {
      * key and recovery hash (`fleetlayer_plane::plane_id_from_hash`). The card's signature and key history aren't
      * checked here: the person compares the ID with the one their plane's page shows.
      */
-    fun planeIdFromCard(answer: JsonElement): String {
+    fun planeIdFromCard(answer: JsonElement): String = cardOf(answer).id
+
+    /** A plane's card as the app reads it: the plane's ID, checked as [planeIdFromCard] says, and the recovery key's hash. */
+    class Card(val id: String, val recoveryHash: ByteArray)
+
+    fun cardOf(answer: JsonElement): Card {
         val card = (answer.asObject()["card"] ?: problem("no card")).asObject()
         val payload = (card["payload"] ?: problem("a card without its payload")).asObject()
         fun field(name: String) = (payload[name] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: problem("a card without $name")
@@ -445,7 +451,7 @@ object PlaneRoot {
         val genesis = unbase64url(field("genesis"))?.takeIf { it.size == 32 } ?: problem("a card's genesis key is 32 bytes")
         val recoveryHash = unbase64url(field("recovery_hash"))?.takeIf { it.size == 32 } ?: problem("a card's recovery hash is 32 bytes")
         if (planeId(genesis, recoveryHash) != id) problem("the card's ID doesn't come from its keys")
-        return id
+        return Card(id, recoveryHash)
     }
 
     /** A plane's ID from its genesis key and the recovery key's hash. */
@@ -454,6 +460,25 @@ object PlaneRoot {
 
     /** A recovery key's hash as a root holds it. */
     fun recoveryHash(recoveryPublic: ByteArray): String = hex(sha256(recoveryPublic))
+
+    /**
+     * The plane signer's recovery key (its 32-byte Ed25519 seed) from the root's recovery kit seed, for a plane set up
+     * by its owner's app (docs/plane-identity.md): HKDF-SHA256 (RFC 5869) with no salt, info [SIGNER_RECOVERY_INFO],
+     * 32 bytes. So the one kit recovers both, and the plane's host never holds either.
+     */
+    fun signerRecoverySeed(kitSeed: ByteArray): ByteArray {
+        require(kitSeed.size == 32) { "a kit's seed is 32 bytes" }
+        val prk = hmacSha256(ByteArray(32), kitSeed)
+        return hmacSha256(prk, SIGNER_RECOVERY_INFO.encodeToByteArray() + byteArrayOf(1))
+    }
+
+    /** HMAC-SHA256 (RFC 2104). */
+    internal fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
+        val k = (if (key.size > 64) sha256(key) else key).copyOf(64)
+        val inner = ByteArray(64) { (k[it].toInt() xor 0x36).toByte() }
+        val outer = ByteArray(64) { (k[it].toInt() xor 0x5c).toByte() }
+        return sha256(outer + sha256(inner + data))
+    }
 
     private fun check(seed: ByteArray): ByteArray = sha256(KIT_DOMAIN.encodeToByteArray() + byteArrayOf(0) + seed).copyOfRange(0, 2)
 
