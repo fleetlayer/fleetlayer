@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The checks of sending files from the phone across apps (UITests/FileTests.swift): sharing from Files and Photos into
 # the share extension, and the file picker, on the made-up fleet in a simulator. Puts the files they share in the
-# simulator first, then runs them. Usage: scripts/file-tests <simulator UDID> [folder for screenshots]
+# simulator first, then runs them. Usage: scripts/file-tests <simulator ID> [folder for screenshots]
 set -euo pipefail
-sim=${1:?usage: scripts/file-tests <simulator UDID> [screenshots folder]}
+sim=${1:?usage: scripts/file-tests <simulator ID> [screenshots folder]}
 shots=${2:-}
 cd "$(dirname "$0")/.."
 xcrun simctl boot "$sim" 2>/dev/null || true
