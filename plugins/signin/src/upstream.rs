@@ -145,6 +145,11 @@ fn accepted(u: &Upstream, c: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
+/// What a refused sign-in logs: the upstream and the reason only, never the token or its claims.
+pub(crate) fn refusal_line(upstream: &str, why: &str) -> String {
+    format!("refused a sign-in through {upstream}: {why}")
+}
+
 pub async fn callback(
     State(app): State<Arc<App>>,
     Path(name): Path<String>,
@@ -178,8 +183,7 @@ pub async fn callback(
         }
     };
     if let Err(why) = accepted(u, &claims) {
-        // The upstream and the reason only: never the token or its claims.
-        tracing::warn!(upstream = %name, "refused a sign-in through {name}: {why}");
+        tracing::warn!(upstream = %name, "{}", refusal_line(&name, &why));
         return fail(
             StatusCode::FORBIDDEN,
             &format!("{} vouched for someone this sign-in doesn't accept: {why}.", u.label),
