@@ -254,6 +254,10 @@
           "description": "The model, as the agent names it (claude: opus, sonnet or a full name; codex: gpt-6...). Default: its own",
           "type": "string"
         },
+        "preset": {
+          "description": "One of that node's presets (`presets:` in its node.yaml), by name: its harness, model, effort and arguments",
+          "type": "string"
+        },
         "notify": {
           "description": "When you hear from it: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
           "enum": [
