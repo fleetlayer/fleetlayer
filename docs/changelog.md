@@ -48,6 +48,10 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Clear a blocked input line from the phone.** When text in a session's input line holds your messages up, the chat
   says so above the message field, with a Clear button that empties the line and sends what waited (`POST
   /v1/sessions/clear-input`, checked as your `attach`).
+- **The share sheet's message box grows** with what you type, as the chat's does, and a message the session can't take
+  yet (it's busy, or unsent text sits in its input line) waits in the app, as one typed in the chat does: the share
+  sheet says why, and it goes from the app the next time you open it. Before, it went back to "Send to" with nothing
+  said.
 - **Needs you first.** The phone app keeps sessions waiting on a prompt at the top of the list (of each group), however
   long ago they changed. On by default; View → Needs you first turns it off.
 
@@ -710,9 +714,7 @@ branches' results, other GitHub events and webhook pings reach only their subscr
   pictures, with words if you add some, to a session of your fleet; the one you opened last is picked to start with,
   and the sessions you open show in the share sheet's top row (iOS's suggestions, Android's sharing shortcuts). Each
   session carries its status mark, in your colours, and a Filter box narrows the list by name or machine. iPhone
-  and Android, in the Kotlin Multiplatform app. Its message box grows with what you type, as the chat's does. A
-  message the session can't take yet (it's busy, or unsent text sits in its input line) waits in the app, as one
-  typed in the chat does, and the share sheet says why; it goes from the app the next time you open it.
+  and Android, in the Kotlin Multiplatform app.
 - **The phone app says when each turn finished**, as Claude Code's "done 12:25 PM" does: under a turn's last answer,
   "Done 2h ago (12:25 PM)", with the day once it isn't today and the date once it's a week ago. The newest turn gets
   it once the session is idle; a turn a message came into while it was still working doesn't.
