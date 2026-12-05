@@ -59,8 +59,13 @@ try {
     const page = await context.newPage();
     mkdirSync(`${out}/architecture`, { recursive: true });
     for (const layout of layouts) {
-      await page.goto(`${base}/architecture.svg?layout=${layout}&theme=${theme}`, { waitUntil: "networkidle" });
-      await page.screenshot({ path: `${out}/architecture/${layout}-${theme}-1440.png`, fullPage: true, animations: "disabled" });
+      // Chromium's full-page screenshot of a bare SVG document never finishes, so the SVG goes inside a page.
+      const res = await page.request.get(`${base}/architecture.svg?layout=${layout}&theme=${theme}`);
+      if (!res.ok()) throw new Error(`architecture.svg ${layout} ${theme}: ${res.status()}`);
+      const svg = (await res.text()).replace(/^<\?xml[^>]*>/, "");
+      await page.setContent(`<!doctype html><html><body style="margin:0">${svg}</body></html>`);
+      await page.evaluate(() => document.fonts.ready);
+      await page.locator("svg.arch").screenshot({ path: `${out}/architecture/${layout}-${theme}-1440.png`, animations: "disabled" });
     }
     await context.close();
   }

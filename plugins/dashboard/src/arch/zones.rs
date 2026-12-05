@@ -11,6 +11,9 @@ fn zone(s: &mut Svg, y: f64, h: f64, label: &str, about: &str) {
     let w = super::text_w(label, 7.2) + 20.0;
     s.rect(24.0, y, w, 22.0, 0.0, "a-zone-tag");
     s.text(34.0, y + 15.0, "a-zone-t", label);
+    // A strip of background behind the note, so a line crossing the zone's edge doesn't run through its words.
+    let aw = super::text_w(about, 6.2) + 12.0;
+    s.rect(W - 36.0 - aw + 6.0, y + 3.0, aw, 17.0, 0.0, "a-bg");
     s.text_end(W - 36.0, y + 15.0, "a-meta", about);
 }
 
