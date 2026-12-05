@@ -239,6 +239,22 @@ class ChatsTests {
     }
 
     @Test
+    fun aShareTheSessionCouldntTakeYetWaitsInTheOutboxUnderItsIDAndAShareThatWentDoesnt() = runTest {
+        val model = model { NoSaying(it) }
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        val at = DisplayClock.now
+        chats.adopt(SharedMessage(account, "share-1", planning.address, "Look", at, queued = true, waiting = "someone is typing in it"), emptyList())
+        chats.adopt(SharedMessage(account, "share-2", planning.address, "Went", at), emptyList())
+        chats.adopt(SharedMessage(account, "share-1", planning.address, "Look", at, queued = true), emptyList())
+        runCurrent()
+        val waiting = chats.outbox.messages.single()
+        assertEquals("share-1", waiting.id)
+        assertEquals("someone is typing in it", waiting.waiting)
+        assertEquals(listOf("share-1", "share-2"), chats.sent.map { it.id })
+    }
+
+    @Test
     fun whatsTypedIsKeptOnceTypingPauses() = runTest {
         val store = MemoryStore()
         val model = model(store)

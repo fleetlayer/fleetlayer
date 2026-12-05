@@ -187,12 +187,21 @@ class Chats(
 
     /**
      * A message the share sheet sent to one of this fleet's sessions, kept as if it were sent from here: the
-     * conversation shows its pictures over the session's copy. Its place is found by its words.
+     * conversation shows its pictures over the session's copy. Its place is found by its words. One the session
+     * couldn't take yet ([SharedMessage.queued]) goes into the outbox under the same ID, to be sent as this phone's own
+     * waiting messages are, with the share sheet's reason shown under it until then.
      */
     suspend fun adopt(message: SharedMessage, pictures: List<ByteArray>) {
-        if (sent.any { it.id == message.id }) return
+        if (sent.any { it.id == message.id } || outbox.messages.any { it.id == message.id }) return
         val names = pictures.mapNotNull { this.pictures.keep(it, ai.fleetlayer.mobile.core.SayImage.MAX_BYTES) }
-        keepSent(sent + SentMessage(message.id, message.to, message.text, after = null, at = message.at, images = names.ifEmpty { null }))
+        val images = names.ifEmpty { null }
+        keepSent(sent + SentMessage(message.id, message.to, message.text, after = null, at = message.at, images = images))
+        if (!message.queued) return
+        val waiting = OutboxMessage(
+            id = message.id, to = message.to, text = message.text, createdAt = message.at, ifStatusChangedAt = null, images = images,
+            unanswered = message.unanswered, waiting = message.waiting, left = message.left.takeIf { it },
+        )
+        change { it.enqueue(waiting) }
     }
 
     private fun keepSent(value: List<SentMessage>) {

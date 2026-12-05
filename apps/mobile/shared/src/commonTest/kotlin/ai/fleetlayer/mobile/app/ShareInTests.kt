@@ -181,4 +181,44 @@ class SharedMessageTests {
         assertContentEquals(png, pictures.single())
         assertTrue(folder.files.isEmpty(), "taken once")
     }
+
+    private val busy = """{"code":-32012,"message":"There's unsent text in api's input line that Fleetlayer didn't put there: send or clear it in its terminal"}"""
+
+    @Test
+    fun oneTheSessionCantTakeYetWaitsForTheAppWithItsReason() = runTest {
+        val folder = MemoryFolder()
+        val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+        val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
+        var said: String? = null
+        val share = ShareIn(handoff, tokens, { Scripted { r -> said = body(r); 409 to busy } }, { b, _ -> b }, sentFolder = folder)
+        assertTrue(share.send("Look at this", listOf(png)))
+        val queued = assertIs<ShareState.Queued>(share.state)
+        assertTrue(queued.why!!.startsWith("There's unsent text"), queued.why)
+        val (message, pictures) = SharedMessage.take(folder, home).single()
+        assertTrue(message.queued)
+        assertEquals(queued.why, message.waiting)
+        assertFalse(message.unanswered)
+        assertTrue("\"messageId\":\"${message.id}\"" in said!!, "the app sends it again under the ID the share sheet tried: $said")
+        assertContentEquals(png, pictures.single())
+    }
+
+    @Test
+    fun noAnswerWaitsForTheAppUnderTheSameID() = runTest {
+        val folder = MemoryFolder()
+        val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+        val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
+        val share = ShareIn(handoff, tokens, { Scripted { throw IllegalStateException("offline") } }, { b, _ -> b }, sentFolder = folder)
+        assertTrue(share.send("", listOf(png)))
+        assertIs<ShareState.Queued>(share.state)
+        assertTrue(SharedMessage.take(folder, home).single().first.unanswered)
+    }
+
+    @Test
+    fun withNowhereToLeaveItTheReasonIsShown() = runTest {
+        val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+        val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
+        val share = ShareIn(handoff, tokens, { Scripted { 409 to busy } }, { b, _ -> b })
+        assertFalse(share.send("hi", emptyList()))
+        assertTrue((share.state as ShareState.Failed).why.startsWith("There's unsent text"))
+    }
 }

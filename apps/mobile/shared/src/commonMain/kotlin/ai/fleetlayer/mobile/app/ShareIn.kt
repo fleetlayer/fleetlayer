@@ -15,6 +15,7 @@ import ai.fleetlayer.mobile.core.fold
 import ai.fleetlayer.mobile.core.lenient
 import ai.fleetlayer.mobile.core.statusMark
 import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.asBoolean
 import ai.fleetlayer.mobile.core.asObject
 import ai.fleetlayer.mobile.core.asString
 import ai.fleetlayer.mobile.core.json
@@ -235,17 +236,32 @@ class ShareIn(
             id = OutboxMessage.newID(), to = to, text = Sayable.normal(text), createdAt = Clock.System.now(), ifStatusChangedAt = null,
             images = images.indices.map { "shared-$it" }.ifEmpty { null },
         )
+        val shared = SharedMessage(shown.account, message.id, to, message.text, message.createdAt)
         return when (val outcome = client.say(message, images)) {
             SendOutcome.Sent -> {
-                sentFolder?.let { SharedMessage(shown.account, message.id, to, message.text, message.createdAt).leave(it, images) }
+                sentFolder?.let { shared.leave(it, images) }
                 state = ShareState.Sent
                 true
             }
-            SendOutcome.NoAnswer -> failed("Couldn't reach ${shown.account.host}. Try again.")
-            is SendOutcome.TryLater -> failed(outcome.why ?: "The session can't take it now. Try again.")
+            // As the chat does: kept to go again, here by the app, which takes it from the App Group when it next runs.
+            // The same ID goes again, so a try the control plane already holds isn't typed twice.
+            SendOutcome.NoAnswer -> queue(shared, images, "Couldn't reach ${shown.account.host}", unanswered = true)
+                ?: failed("Couldn't reach ${shown.account.host}. Try again.")
+            is SendOutcome.TryLater -> queue(shared, images, outcome.why, left = outcome.left)
+                ?: failed(outcome.why ?: "The session can't take it now. Try again.")
             is SendOutcome.Refused -> failed(outcome.why)
+            is SendOutcome.LeftGone -> failed(outcome.why)
             else -> failed(outcome.description)
         }
+    }
+
+    /** Leaves `shared` for the app to send once the session can take it; null when there's nowhere to leave it. */
+    private fun queue(shared: SharedMessage, images: List<SayImage>, why: String?, unanswered: Boolean = false, left: Boolean = false): Boolean? {
+        val folder = sentFolder ?: return null
+        val queued = shared.copy(queued = true, waiting = why, unanswered = unanswered, left = left)
+        if (!queued.leave(folder, images)) return null
+        state = ShareState.Queued(why)
+        return true
     }
 
     private fun failed(why: String): Boolean {
@@ -285,6 +301,9 @@ sealed interface ShareState {
     data object Ready : ShareState
     data object Sending : ShareState
     data object Sent : ShareState
+
+    /** Not delivered yet: left for the app, which sends it as it sends its own waiting messages. With why, if known. */
+    data class Queued(val why: String?) : ShareState
     data class Failed(val why: String) : ShareState
 }
 
@@ -293,7 +312,21 @@ sealed interface ShareState {
  * as one of its own sent messages, so the conversation shows its pictures over the session's copy, as it does for a
  * message sent from the app. Its pictures are files beside it, `<id>-<n>`.
  */
-data class SharedMessage(val account: Account, val id: String, val to: String, val text: String, val at: Instant) {
+data class SharedMessage(
+    val account: Account,
+    val id: String,
+    val to: String,
+    val text: String,
+    val at: Instant,
+    /** Not delivered yet: the app puts it in its outbox, to go as its own waiting messages do. */
+    val queued: Boolean = false,
+    /** Why the share sheet's try didn't go through, shown under it while it waits. */
+    val waiting: String? = null,
+    /** The share sheet's try got no answer: the control plane may hold this ID. */
+    val unanswered: Boolean = false,
+    /** The share sheet's try left its text in the session's input line. */
+    val left: Boolean = false,
+) {
     fun toJson(): JsonElement = jsonObjectOf(
         "fleet" to account.id.json,
         "address" to account.address.json,
@@ -302,16 +335,23 @@ data class SharedMessage(val account: Account, val id: String, val to: String, v
         "to" to to.json,
         "text" to text.json,
         "at" to at.toString().json,
+        "queued" to (if (queued) JsonPrimitive(true) else null),
+        "waiting" to waiting?.json,
+        "unanswered" to (if (unanswered) JsonPrimitive(true) else null),
+        "left" to (if (left) JsonPrimitive(true) else null),
     )
 
-    /** Leaves this message and its pictures in `folder`. Nothing is lost but the pictures over its copy if it fails. */
-    fun leave(folder: Folder, images: List<SayImage>) {
-        if (!fileName(id)) return
+    /**
+     * Leaves this message and its pictures in `folder`. False when it couldn't: a sent one then loses only its
+     * pictures over its copy; the share sheet says a queued one wasn't sent.
+     */
+    fun leave(folder: Folder, images: List<SayImage>): Boolean {
+        if (!fileName(id)) return false
         images.forEachIndexed { n, image ->
-            val bytes = runCatching { kotlin.io.encoding.Base64.Default.decode(image.data) }.getOrNull() ?: return
-            if (!folder.write("$id-$n", bytes)) return
+            val bytes = runCatching { kotlin.io.encoding.Base64.Default.decode(image.data) }.getOrNull() ?: return false
+            if (!folder.write("$id-$n", bytes)) return false
         }
-        folder.write("$id.json", toJson().toString().encodeToByteArray())
+        return folder.write("$id.json", toJson().toString().encodeToByteArray())
     }
 
     companion object {
@@ -328,6 +368,10 @@ data class SharedMessage(val account: Account, val id: String, val to: String, v
                         o.required("to") { it.asString() },
                         o.required("text") { it.asString() },
                         Instant.parse(o.required("at") { it.asString() }),
+                        queued = o.optional("queued") { it.asBoolean() } ?: false,
+                        waiting = o.optional("waiting") { it.asString() },
+                        unanswered = o.optional("unanswered") { it.asBoolean() } ?: false,
+                        left = o.optional("left") { it.asBoolean() } ?: false,
                     )
                 }
                 if (message != null && (message.account.id != account.id || message.account.address != account.address)) continue

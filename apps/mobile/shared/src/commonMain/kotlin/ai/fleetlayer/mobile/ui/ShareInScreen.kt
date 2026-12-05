@@ -54,6 +54,8 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
         val scope = rememberCoroutineScope()
         val state = share.state
         val sending = state == ShareState.Sending
+        val queued = state as? ShareState.Queued
+        val failed = state as? ShareState.Failed
         LaunchedEffect(share.fleet) { share.refresh() }
         LaunchedEffect(state) {
             if (state == ShareState.Sent) {
@@ -68,13 +70,25 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                 when (state) {
                     ShareState.Sending -> "Sending…"
                     ShareState.Sent -> "Sent"
-                    else -> "Send to"
+                    is ShareState.Queued -> "Waiting"
+                    is ShareState.Failed -> "Not Sent"
+                    ShareState.Ready -> "Send to"
                 },
-                leading = SheetButton("Cancel", enabled = !sending) { done(false) },
-                trailing = SheetButton("Send", prominent = true, enabled = share.chosen != null && !sending && state != ShareState.Sent) {
+                // Once it's waiting in the app, it's on its way: closing isn't cancelling it.
+                leading = if (queued != null) SheetButton("Done") { done(true) } else SheetButton("Cancel", enabled = !sending) { done(false) },
+                trailing = SheetButton("Send", prominent = true, enabled = share.chosen != null && !sending && (state == ShareState.Ready || failed != null)) {
                     scope.launch { share.send(text, pictures) }
                 },
             )
+            // Under the bar, where it's seen however far the list is scrolled.
+            val notice = when {
+                queued != null -> (queued.why?.let { "Not delivered yet: ${it.trimEnd('.')}. " } ?: "Not delivered yet. ") + "Fleetlayer sends it when you next open it."
+                failed != null -> failed.why
+                else -> null
+            }
+            if (notice != null) {
+                Txt(notice, Type.footnote, if (failed != null) colours.red else colours.secondary, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
+            }
             FormScroll {
                 Thumbs(pictures)
                 if (share.fleets.isEmpty()) {
@@ -82,7 +96,7 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                     return@FormScroll
                 }
                 FormSection(gap = 16.dp) {
-                    row { place -> FieldRow(place, "Add a message", text, { text = it }, FieldKind.MESSAGE) }
+                    row { place -> FieldRow(place, "Add a message", text, { text = it }, FieldKind.MESSAGE, lines = 6) }
                 }
                 if (share.fleets.size > 1) {
                     val shown = share.fleet
@@ -92,14 +106,13 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                         }
                     }
                 }
-                val failed = state as? ShareState.Failed
                 FormSection(gap = 16.dp) {
                     row { place -> FieldRow(place, "Filter", share.filter, share::filter) }
                 }
-                FormSection(gap = 16.dp, footer = failed?.why, footerColour = colours.red) {
+                FormSection(gap = 16.dp) {
                     for (session in share.listed) {
                         row { place ->
-                            FormRow(place, onClick = { if (!sending) share.chosen = session.address }) {
+                            FormRow(place, onClick = { if (!sending && queued == null) share.chosen = session.address }) {
                                 ShareRow(session, share.look, Modifier.weight(1f))
                                 if (share.chosen == session.address) {
                                     Spacer(Modifier.width(12.dp))

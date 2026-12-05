@@ -289,18 +289,23 @@ fun FieldRow(
     focus: FocusRequester? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    lines: Int = 1,
 ) {
     FormRow(place) {
         if (leading != null) {
             leading()
             Spacer(Modifier.width(7.dp))
         }
-        Field(placeholder, value, change, kind, Modifier.weight(1f), focus)
+        Field(placeholder, value, change, kind, Modifier.weight(1f), focus, lines = lines)
         if (trailing != null) trailing()
     }
 }
 
-/** A text field in the app's style: the body text, the accent's cursor, grey words until something's typed. */
+/**
+ * A text field in the app's style: the body text, the accent's cursor, grey words until something's typed. With
+ * `lines` above one it starts at one line and grows as the words wrap or Return is pressed, up to that many, then
+ * scrolls, as the message box does.
+ */
 @Composable
 fun Field(
     placeholder: String,
@@ -311,6 +316,7 @@ fun Field(
     focus: FocusRequester? = null,
     style: TextStyle = Type.body,
     done: (() -> Unit)? = null,
+    lines: Int = 1,
 ) {
     Box(modifier, contentAlignment = Alignment.CenterStart) {
         if (value.isEmpty()) Txt(placeholder, style, colours.tertiary, maxLines = 1)
@@ -320,7 +326,9 @@ fun Field(
             Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
             textStyle = style.copy(color = colours.label),
             cursorBrush = SolidColor(colours.accent),
-            singleLine = true,
+            singleLine = lines <= 1,
+            minLines = 1,
+            maxLines = maxOf(1, lines),
             visualTransformation = if (kind == FieldKind.SECRET) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(
                 capitalization = if (kind == FieldKind.MESSAGE) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
