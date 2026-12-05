@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.android
 
 import ai.fleetlayer.mobile.App
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
@@ -33,14 +34,15 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
     val compose = createComposeRule()
 
     /** Each screen's launch arguments, and words on it that say it has loaded. */
-    private class Screen(val arguments: List<String>, val shows: String)
+    /** `picture`: the caption of a picture on the screen, waited for until it's drawn (not its loading spinner). */
+    private class Screen(val arguments: List<String>, val shows: String, val picture: String? = null)
 
     companion object {
         private val SCREENS = linkedMapOf(
             "sessions" to Screen(listOf(), "Paused for usage until"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
             // A file sent with a message: named under it, never opened.
-            "conversation-file" to Screen(listOf("-demoExtras", "-place.sessions", "release-1@studio"), "error-rates.csv"),
+            "conversation-file" to Screen(listOf("-demoExtras", "-place.sessions", "release-1@studio"), "error-rates.csv", picture = "Build time by step"),
             "search" to Screen(listOf("-demoSearch", "build"), "Not searched"),
             "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
@@ -80,6 +82,12 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
         compose.setContent { App(arguments, null) }
         compose.waitUntil(timeoutMillis = 20_000) {
             compose.onAllNodesWithText(s.shows, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // A picture is decoded off the main thread: only once it's drawn does it carry its caption as a description.
+        s.picture?.let { caption ->
+            compose.waitUntil(timeoutMillis = 20_000) {
+                compose.onAllNodesWithContentDescription(caption).fetchSemanticsNodes().isNotEmpty()
+            }
         }
         // A beat for scrolling and transitions to settle.
         compose.mainClock.advanceTimeBy(1_500)
