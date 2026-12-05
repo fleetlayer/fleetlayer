@@ -102,8 +102,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
 - **The fleet's own pages are refused.** You can't open or use Fleetlayer's own pages in the person's browser: the
   control plane, the sign-in service or the dashboard. There you'd be acting as the person on Fleetlayer itself
   (approving requests, adding devices). A call there fails with "Fleetlayer refused this: it's one of the fleet's own
-  control pages…" or `ERR_BLOCKED_BY_CLIENT` with that note. Tell your person what you wanted to do there and let
-  them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
+  control pages…" or `ERR_BLOCKED_BY_CLIENT` with that note. A link or redirect that takes your tab there leaves it
+  on a page telling the person why, and your next call in that tab is refused: go back or use another tab for
+  anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
 - **Some tools may be missing.** The sharing machine can take tools away (`browser_run_code_unsafe` always is); a
   refused call names the rule. Don't look for a way around it.
 - **It's the person's identity.** You act as them on every site. Ask before anything that sends, buys, pays, deletes,

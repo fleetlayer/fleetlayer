@@ -10,7 +10,9 @@
 //!   interception for those origins, and every request to them fails as blocked by the client: a navigation, a
 //!   redirect, a link clicked, a form posted, a script's fetch. When Playwright enables `Fetch` itself (for its own
 //!   routes), its patterns are merged with the guard's, never replacing them, and a request to a refused origin is
-//!   failed here before Playwright sees it.
+//!   failed here before Playwright sees it. A navigation of the tab itself gets a page saying why instead of Chrome's
+//!   bare `ERR_BLOCKED_BY_CLIENT` ([`refused_page`], sc-9418): the person meets it when they use a tab in an agent's
+//!   group. It's written by the guard, never fetched, and the tab counts as on the fleet's pages from that moment.
 //! - **A tab already on one can't be used.** A tab whose page is on a refused origin (one the person gave the agent,
 //!   or one a page restored from the back-forward cache, which loads nothing) takes no input, runs no script, and
 //!   gives no snapshot or screenshot until it's somewhere else.
@@ -218,6 +220,50 @@ pub struct Guard {
     unknown_tabs: BTreeSet<i64>,
     /// Debuggees where Playwright enabled `Fetch` itself, with its patterns.
     playwright_fetch: HashMap<Debuggee, Value>,
+    /// Each tab's main frame (its target ID), from [`Guard::inspected`]: only a navigation of that frame gets
+    /// [`refused_page`], so the page never lands in a frame inside another site's page.
+    main_frames: HashMap<i64, String>,
+}
+
+/// The page the person sees in place of one of the fleet's own, in a tab an agent is using: what happened and what to
+/// do, with the address to open in a tab of their own. No script and nothing loaded (its own policy says so), so it
+/// does nothing on the origin it's shown under.
+pub fn refused_page(url: &str) -> String {
+    fleetlayer_web::pane_page(
+        "Open this in your own tab · Fleetlayer",
+        Some(fleetlayer_web::Mark::Locked),
+        "Open this in a tab of your own",
+        &format!(
+            "<p>This tab is in an agent's tab group, and Fleetlayer keeps its own pages (the control plane, sign-in \
+             and the dashboard) out of an agent's tabs, so an agent can't act as you on Fleetlayer itself.</p>\
+             <p>Open the address in a new tab outside the group:</p><p class=\"why\">{}</p>",
+            fleetlayer_web::esc(url)
+        ),
+    )
+}
+
+/// The policy [`refused_page`] is served with: the shared pages' own, with `sandbox`, so the document gets an opaque
+/// origin, not the fleet page's (whatever ran in it would reach none of that origin's cookies, storage or sockets),
+/// and no fonts, which would be requests to the refused host.
+fn refused_csp() -> String {
+    format!("{}; sandbox", fleetlayer_web::PAGE_CSP.replace("font-src 'self'", "font-src 'none'"))
+}
+
+/// [`refused_page`] as a `Fetch.fulfillRequest`'s parameters.
+fn fulfil_refused(request: &Value, url: &str) -> Value {
+    use base64::Engine;
+    json!({
+        "requestId": request,
+        "responseCode": 403,
+        "responseHeaders": [
+            {"name": "Content-Type", "value": "text/html; charset=utf-8"},
+            {"name": "Cache-Control", "value": "no-store"},
+            {"name": "Content-Security-Policy", "value": refused_csp()},
+            {"name": "X-Frame-Options", "value": "DENY"},
+            {"name": "X-Content-Type-Options", "value": "nosniff"},
+        ],
+        "body": base64::engine::general_purpose::STANDARD.encode(refused_page(url)),
+    })
 }
 
 impl Guard {
@@ -313,6 +359,9 @@ impl Guard {
 
     /// The answer to `Target.getTargetInfo` for a tab just attached.
     pub fn inspected(&mut self, tab: i64, answer: &Value) -> Option<String> {
+        if let Some(id) = answer["result"]["targetInfo"]["targetId"].as_str() {
+            self.main_frames.insert(tab, id.to_string());
+        }
         let url = answer["result"]["targetInfo"]["url"].as_str()?;
         self.page_at(tab, url)
     }
@@ -346,6 +395,7 @@ impl Guard {
     pub fn forget(&mut self, tab: i64) {
         self.blocked_tabs.remove(&tab);
         self.unknown_tabs.remove(&tab);
+        self.main_frames.remove(&tab);
         self.playwright_fetch.retain(|(t, _), _| *t != tab);
     }
 
@@ -449,14 +499,25 @@ impl Guard {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
                 let request = params["requestId"].clone();
                 if self.refuses(url) {
+                    let log = format!("refused a request to {} in tab {}", host(url).unwrap_or_default(), d.0);
+                    // The tab's own page going there: the person sees why. Anything else (a frame, a script's fetch,
+                    // an image) fails as blocked.
+                    let main = d.1.is_none()
+                        && params["resourceType"] == "Document"
+                        && params["frameId"]
+                            .as_str()
+                            .is_some_and(|f| self.main_frames.get(&d.0).is_some_and(|m| m == f));
+                    let (method, params) = if main {
+                        // Refused from now on, before the page commits: nothing of the agent's runs in it.
+                        self.blocked_tabs.insert(d.0);
+                        ("Fetch.fulfillRequest", fulfil_refused(&request, url))
+                    } else {
+                        ("Fetch.failRequest", json!({"requestId": request, "errorReason": "BlockedByClient"}))
+                    };
                     return FromExtension {
                         pass: false,
-                        commands: vec![Command {
-                            to: debuggee_value(&d),
-                            method: "Fetch.failRequest",
-                            params: json!({"requestId": request, "errorReason": "BlockedByClient"}),
-                        }],
-                        log: Some(format!("refused a request to {} in tab {}", host(url).unwrap_or_default(), d.0)),
+                        commands: vec![Command { to: debuggee_value(&d), method, params }],
+                        log: Some(log),
                     };
                 }
                 if self.playwright_fetch.contains_key(&d) {
@@ -705,6 +766,62 @@ mod tests {
         let out = g.on_event(&child);
         assert_eq!(out.commands[0].to, json!({"tabId": 7, "sessionId": "S1"}));
         assert_eq!(out.commands[0].method, "Fetch.enable");
+    }
+
+    #[test]
+    fn the_tab_going_to_a_refused_page_shows_why_and_nothing_else_does() {
+        let mut g = guard();
+        let info = json!({"id": 1, "result": {"targetInfo": {"targetId": "MAIN", "url": "https://example.com/"}}});
+        assert!(g.inspected(7, &info).is_none());
+        let url = "https://signin.example:8443/link?t=<x>";
+        let nav = |frame: &str, kind: &str| {
+            event(
+                7,
+                None,
+                "Fetch.requestPaused",
+                json!({"requestId": "r1", "frameId": frame, "resourceType": kind, "request": {"url": url}}),
+            )
+        };
+        // A frame inside the page, or the page's own script or image: failed as before.
+        for (frame, kind) in [("CHILD", "Document"), ("MAIN", "Fetch"), ("MAIN", "Image")] {
+            let out = g.on_event(&nav(frame, kind));
+            assert_eq!(out.commands[0].method, "Fetch.failRequest", "{frame} {kind}");
+        }
+        assert!(!g.blocked_tabs.contains(&7));
+        // The tab's own page: a page saying why, and the tab is refused before it commits.
+        let out = g.on_event(&nav("MAIN", "Document"));
+        assert!(!out.pass);
+        let c = &out.commands[0];
+        assert_eq!((c.method, &c.to), ("Fetch.fulfillRequest", &json!({"tabId": 7})));
+        assert_eq!(c.params["requestId"], "r1");
+        let headers = c.params["responseHeaders"].as_array().unwrap();
+        let header = |n: &str| headers.iter().find(|h| h["name"] == n).map(|h| h["value"].as_str().unwrap());
+        let csp = header("Content-Security-Policy").unwrap();
+        assert!(csp.starts_with("default-src 'none'") && !csp.contains("script"), "{csp}");
+        assert!(
+            csp.ends_with("; sandbox") && csp.contains("font-src 'none'"),
+            "an opaque origin, nothing loaded: {csp}"
+        );
+        assert_eq!(header("Cache-Control"), Some("no-store"));
+        use base64::Engine;
+        let body = base64::engine::general_purpose::STANDARD.decode(c.params["body"].as_str().unwrap()).unwrap();
+        let page = String::from_utf8(body).unwrap();
+        assert!(page.contains("https://signin.example:8443/link?t=&lt;x&gt;"), "the address, escaped");
+        assert!(!page.contains("<script"));
+        fleetlayer_web::check_page(&page, None).unwrap();
+        assert!(g.blocked_tabs.contains(&7));
+        let input = command(3, 7, "Input.dispatchMouseEvent", json!({}));
+        assert!(matches!(g.on_relay(&input, input.to_string()), FromRelay::Refuse(_)));
+        // A frame session's navigation never gets the page, nor a tab whose main frame isn't known.
+        let child = event(
+            7,
+            Some("S1"),
+            "Fetch.requestPaused",
+            json!({"requestId": "r2", "frameId": "MAIN", "resourceType": "Document", "request": {"url": url}}),
+        );
+        assert_eq!(g.on_event(&child).commands[0].method, "Fetch.failRequest");
+        g.forget(7);
+        assert_eq!(g.on_event(&nav("MAIN", "Document")).commands[0].method, "Fetch.failRequest");
     }
 
     #[test]

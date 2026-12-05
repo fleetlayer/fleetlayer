@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A fleet page refused in an agent's tab says why.** Opening the control plane, sign-in or the dashboard in a tab
+  of an agent's tab group (a link pasted there, a redirect) showed Chrome's bare "This page has been blocked by
+  Chrome" (`ERR_BLOCKED_BY_CLIENT`). The shared browser now shows a Fleetlayer page in its place: the tab is an
+  agent's, so the fleet's own pages open only in a tab of your own, with the address to open there. The page is
+  written by the browser bridge (no request reaches the service, no script runs) and the tab stays refused to the
+  agent (sc-9418).
 - **Sign-in and the dashboard wait out a control plane restart.** Signing in, or opening the dashboard, while a deploy
   restarted the control plane showed "Try again soon"; both now wait up to 20 seconds for it to answer. Only what's
   safe to send twice is tried again after it may have arrived (checks and reads, not redeeming an invite or adding a

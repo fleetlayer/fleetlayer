@@ -367,6 +367,10 @@ Fleetlayer's browser bridge enforces it, in the path between Playwright and its 
 - Each tab, and each frame in its own process, gets request interception for those origins, and every request to them
   fails: a navigation, a redirect, a clicked link, a form posted, a script's fetch. If Playwright turns on interception
   for its own routes, the guard's patterns stay in, and a refused request never reaches Playwright.
+- When the tab itself goes there (a link clicked, a redirect, an address you typed into a tab in the agent's group),
+  it shows a Fleetlayer page saying why, with the address to open in a tab of your own, in place of Chrome's bare
+  "This page has been blocked by Chrome" (`ERR_BLOCKED_BY_CLIENT`). The bridge writes that page itself: nothing
+  reaches the service, and the page runs no script.
 - A tab that's already on one of those pages (one you gave the agent, or one restored by Back) takes no clicks or
   typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
 - A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are
@@ -386,7 +390,8 @@ shared tool.
 
 It works only through the bridge. A connection that reached Chrome without it (an opener that couldn't start it) is
 already reported as a problem in `fleetlayer status`. The guard is in the agents' path only: you
-use those pages in the same Chrome as always.
+use those pages in the same Chrome as always, in any tab outside an agent's tab group. A tab inside one (one the agent
+opened, or one you opened from it) is the agent's, and refuses them for you too.
 
 Two settings on the tool, in `node.yaml`:
 

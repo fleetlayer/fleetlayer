@@ -2414,6 +2414,7 @@ dependencies = [
  "fleetlayer-secrets",
  "fleetlayer-timeline",
  "fleetlayer-tlog",
+ "fleetlayer-web",
  "futures",
  "getrandom 0.3.4",
  "hex",

@@ -435,6 +435,13 @@ enum Own {
         tab: i64,
         method: &'static str,
     },
+    /// The guard's page in place of a refused navigation: if Chrome won't take it, the request is failed as before,
+    /// never left hanging.
+    Fulfil {
+        tab: i64,
+        to: Value,
+        request: Value,
+    },
     /// The relay's command that carried marker `n`, held until the tab has come to the front.
     Focus {
         tab: i64,
@@ -606,7 +613,14 @@ impl Bridge {
     fn guard_commands(&mut self, tab: i64, commands: Vec<crate::browser_guard::Command>) -> Vec<String> {
         commands
             .into_iter()
-            .map(|c| self.own_to(Own::Guard { tab, method: c.method }, c.to, c.method, c.params))
+            .map(|c| {
+                let own = if c.method == "Fetch.fulfillRequest" {
+                    Own::Fulfil { tab, to: c.to.clone(), request: c.params["requestId"].clone() }
+                } else {
+                    Own::Guard { tab, method: c.method }
+                };
+                self.own_to(own, c.to, c.method, c.params)
+            })
             .collect()
     }
 
@@ -1297,6 +1311,14 @@ impl Bridge {
                     self.events.push(format!("the guard's {method} failed for tab {tab}"))
                 }
                 Own::Guard { .. } => {}
+                Own::Fulfil { tab, to, request } if failed => {
+                    self.events.push(format!("the guard's page for tab {tab} wasn't taken: failing the request"));
+                    let params = json!({"requestId": request, "errorReason": "BlockedByClient"});
+                    let fail =
+                        self.own_to(Own::Guard { tab, method: "Fetch.failRequest" }, to, "Fetch.failRequest", params);
+                    out.extension.push(fail);
+                }
+                Own::Fulfil { .. } => {}
                 Own::Focus { tab, held, n, window, pm, .. } => {
                     let settled = self.settle(held, n, window, !failed);
                     out.extension.push(settled);
@@ -1835,6 +1857,33 @@ mod tests {
         // Unread traffic still passes untouched.
         let other = command(3, 8, "Page.enable", json!({}));
         assert_eq!(b.on_relay(other.clone()).extension, vec![other]);
+    }
+
+    #[test]
+    fn the_tab_going_to_a_fleet_page_gets_the_guards_page_or_fails_as_before() {
+        let mut b = Bridge::new(None);
+        b.guard = crate::browser_guard::Guard::from_env_value("https://dash.example");
+        let _ = b.on_relay(attach(1, 7));
+        let out = b.on_extension(json!({"id": 1, "result": {}}).to_string());
+        let look = sent(&out).iter().find(|m| m["params"][1] == "Target.getTargetInfo").unwrap()["id"].clone();
+        let _ = b.on_extension(
+            json!({"id": look, "result": {"targetInfo": {"targetId": "T7", "url": "https://example.com/"}}})
+                .to_string(),
+        );
+        let paused = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Fetch.requestPaused",
+            {"requestId": "r", "frameId": "T7", "resourceType": "Document", "request": {"url": "https://dash.example/x"}}]});
+        let out = b.on_extension(paused.to_string());
+        assert!(out.relay.is_empty(), "Playwright never hears of it");
+        let fulfil = &sent(&out)[0];
+        assert_eq!(fulfil["params"][1], "Fetch.fulfillRequest");
+        // Chrome won't take it: the request fails as it did before, not left hanging.
+        let out =
+            b.on_extension(json!({"id": fulfil["id"], "error": {"message": "Invalid InterceptionId."}}).to_string());
+        let fail = &sent(&out)[0];
+        assert_eq!(fail["params"][0], json!({"tabId": 7}));
+        assert_eq!(fail["params"][1], "Fetch.failRequest");
+        assert_eq!(fail["params"][2], json!({"requestId": "r", "errorReason": "BlockedByClient"}));
+        assert!(out.relay.is_empty());
     }
 
     #[test]
