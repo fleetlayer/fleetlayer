@@ -7,6 +7,17 @@ import { visualci } from "../gallery";
 import { site, appStore } from "../../site.config.mjs";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
+// The Architecture section's layouts, from VisualCI's gallery (the architecture/* shots).
+const archLayouts = [
+  { key: "cloud", name: "Cloud", about: "Nested like a cloud provider's diagram", height: 712,
+    alt: "An architecture diagram of a demo fleet: GitHub, Sentry and CircleCI posting to the control plane on green lines with locks, Alertmanager and Gatus on amber ones, six machines with their nodes and plugins, and the outside services the nodes call." },
+  { key: "columns", name: "Columns", about: "In the order a delivery travels", height: 842,
+    alt: "The Columns layout: senders, the control plane, machines with a tile per node, and the services they call, left to right." },
+  { key: "zones", name: "Zones", about: "Trust zones, with a table of every flow", height: 1144,
+    alt: "The Zones layout: the internet, the control plane and the machines as trust zones, each flow numbered, and a table of every flow with how it's protected." },
+  { key: "radial", name: "Radial", about: "Everything at a glance", height: 1052,
+    alt: "The Radial layout: the control plane in the middle, machines on an inner ring and outside services on an outer ring." },
+];
 ---
 
 <Marketing title={title} description={site.summary} path="/" markdown="/index.md">
@@ -363,29 +374,46 @@ const title = "Fleetlayer: manage your AI agents across every machine";
         security review or a SOC 2 report.
       </p>
     </header>
-    <Shot class="arch__shot" name="architecture-cloud" width={1440} height={712}
-      light={visualci("architecture/cloud-light-1440")} dark={visualci("architecture/cloud-dark-1440")}
-      alt="An architecture diagram of a demo fleet: GitHub, Sentry and CircleCI posting to the control plane on green lines with locks, Alertmanager and Gatus on amber ones, six machines with their nodes and plugins, and the outside services the nodes call." />
-    <ul class="arch__more">
-      <li>
-        <Shot name="architecture-columns" width={1440} height={842} crop
-          light={visualci("architecture/columns-light-1440")} dark={visualci("architecture/columns-dark-1440")}
-          alt="The Columns layout: senders, the control plane, machines with a tile per node, and the services they call, left to right." />
-        <p>Columns, in the order a delivery travels</p>
-      </li>
-      <li>
-        <Shot name="architecture-zones" width={1440} height={842} crop
-          light={visualci("architecture/zones-light-1440")} dark={visualci("architecture/zones-dark-1440")}
-          alt="The Zones layout: the internet, the control plane and the machines as trust zones, with each flow numbered." />
-        <p>Zones, with a table of every flow for an audit</p>
-      </li>
-      <li>
-        <Shot name="architecture-radial" width={1440} height={842} crop
-          light={visualci("architecture/radial-light-1440")} dark={visualci("architecture/radial-dark-1440")}
-          alt="The Radial layout: the control plane in the middle, machines on an inner ring and outside services on an outer ring." />
-        <p>Radial, for a glance</p>
-      </li>
-    </ul>
+    <div class="arch__views">
+      {archLayouts.map((l, i) => (
+        <div class="arch__view" id={`arch-panel-${l.key}`} role="tabpanel" aria-labelledby={`arch-tab-${l.key}`} hidden={i > 0}>
+          <Shot name={`architecture-${l.key}`} width={1440} height={l.height}
+            light={visualci(`architecture/${l.key}-light-1440`)} dark={visualci(`architecture/${l.key}-dark-1440`)}
+            alt={l.alt} />
+        </div>
+      ))}
+    </div>
+    <div class="arch__tabs" role="tablist" aria-label="Diagram layout">
+      {archLayouts.map((l, i) => (
+        <button type="button" role="tab" id={`arch-tab-${l.key}`} aria-controls={`arch-panel-${l.key}`}
+          aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>
+          <span class="arch__tab-name">{l.name}</span>
+          <span class="arch__tab-about">{l.about}</span>
+        </button>
+      ))}
+    </div>
+    <script>
+      // The layout tabs under the diagram: click or arrow keys to show another layout.
+      const tabs = [...document.querySelectorAll<HTMLButtonElement>(".arch__tabs [role=tab]")];
+      const show = (tab: HTMLButtonElement) => {
+        for (const t of tabs) {
+          const on = t === tab;
+          t.setAttribute("aria-selected", String(on));
+          t.tabIndex = on ? 0 : -1;
+          document.getElementById(t.getAttribute("aria-controls")!)!.hidden = !on;
+        }
+      };
+      tabs.forEach((tab, i) => {
+        tab.addEventListener("click", () => show(tab));
+        tab.addEventListener("keydown", (e) => {
+          const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (!step) return;
+          const next = tabs[(i + step + tabs.length) % tabs.length];
+          show(next);
+          next.focus();
+        });
+      });
+    </script>
     <p class="section-more"><a href="/screenshots/">Every layout, light and dark <span aria-hidden="true">→</span></a></p>
   </section>
   <!-- Reserved for when sc-8333 ships: "Multiplayer AI agents" (a team working with the same agents). -->

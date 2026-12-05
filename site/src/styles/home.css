@@ -622,32 +622,75 @@ main > section {
   stroke-linejoin: round;
 }
 
-/* Architecture: one diagram large, the other layouts small under it. */
+/* Architecture: one diagram at a time, in one frame (a taller layout scales down to fit it), with the layouts as tabs under it. */
 .arch {
   padding-block: var(--space-3xl);
   border-top: var(--rule-hair) solid var(--color-rule);
 }
-.arch img {
+.arch__views {
+  aspect-ratio: 1440 / 900;
   border-radius: var(--radius-md);
   border: var(--rule-hair) solid var(--color-rule);
   box-shadow: var(--shadow-shot);
+  background: #ffffff;
+  overflow: hidden;
 }
-.arch__more {
-  list-style: none;
-  margin: var(--space-xl) 0 0;
-  padding: 0;
+@media (prefers-color-scheme: dark) {
+  .arch__views {
+    background: #0b0d12;
+  }
+}
+.arch__view,
+.arch__view .shot,
+.arch__view picture {
+  display: block;
+  height: 100%;
+  margin: 0;
+}
+.arch__view[hidden] {
+  display: none;
+}
+.arch__view img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top center;
+}
+.arch__tabs {
+  margin-top: var(--space-md);
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-lg);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-sm);
 }
-.arch__more p {
-  margin-top: var(--space-sm);
+.arch__tabs button {
+  display: grid;
+  gap: 0.15rem;
+  text-align: left;
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.arch__tabs button:hover {
+  border-color: var(--color-muted);
+}
+.arch__tabs button[aria-selected="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-wash);
+}
+.arch__tab-name {
+  font-weight: 600;
+}
+.arch__tab-about {
   font-size: var(--text-sm);
   color: var(--color-muted);
 }
 @media (min-width: 48rem) {
-  .arch__more {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .arch__tabs {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
