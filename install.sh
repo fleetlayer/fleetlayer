@@ -27,6 +27,22 @@ expected=$(awk -v f="$name.tar.gz" '$2 == f { print $1 }' "$tmp/SHA256SUMS")
 if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/$name.tar.gz" | cut -d' ' -f1)
 else actual=$(shasum -a 256 "$tmp/$name.tar.gz" | cut -d' ' -f1); fi
 [ -n "$expected" ] && [ "$actual" = "$expected" ] || { echo "fleetlayer: checksum mismatch for $name.tar.gz" >&2; exit 1; }
+# With cosign installed, SHA256SUMS must carry the release workflow's signature for this tag. Every release after
+# v0.4.27 has one (SHA256SUMS.sigstore.json); an older release installs on its checksum alone, with a note.
+if command -v cosign >/dev/null 2>&1; then
+  signed=$(echo "${version#v}" | awk -F'[.-]' '{ print ($1 * 1000000 + $2 * 1000 + $3 > 4027) ? "yes" : "" }')
+  if [ -n "$signed" ]; then
+    curl -fsSL -o "$tmp/SHA256SUMS.sigstore.json" "$base/SHA256SUMS.sigstore.json" ||
+      { echo "fleetlayer: couldn't download $version's signature, SHA256SUMS.sigstore.json" >&2; exit 1; }
+    cosign verify-blob --bundle "$tmp/SHA256SUMS.sigstore.json" "$tmp/SHA256SUMS" \
+      --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$version" \
+      --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null 2>"$tmp/cosign.err" ||
+      { cat "$tmp/cosign.err" >&2; echo "fleetlayer: $version's SHA256SUMS doesn't carry $repo's release workflow signature (cosign's answer above)" >&2; exit 1; }
+    echo "Signature checked: built by $repo's release workflow for $version."
+  else
+    echo "fleetlayer: $version was released before signing began; checked against SHA256SUMS only." >&2
+  fi
+fi
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
 lib="$HOME/.local/lib/fleetlayer"
 binaries="fleetlayer fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-control fleetlayer-gateway fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac"

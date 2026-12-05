@@ -1,0 +1,156 @@
+# A release's container images, built from the release's own Linux tarballs, signed and published:
+#   ghcr.io/fleetlayer/fleetlayer-control:<tag>   the control plane (deploy/Dockerfile.prebuilt), linux/amd64 and arm64
+#   ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>  the node's Linux binaries and the release's skills, FROM scratch
+# Each image is signed with cosign (keyless: the certificate names this workflow and the ref it ran from) and carries a
+# build provenance attestation. The release gets an IMAGES file (one `<image>:<tag>@<digest>` per line) and its signature
+# bundle, IMAGES.sigstore.json, so a deployer pins digests it can verify. docs/releasing.md says how to check them;
+# scripts/release/verify checks a whole release.
+#
+# Release runs it after publishing. Run it by hand to (re)build the images of a release that's already out.
+name: Images
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag (v0.4.27)"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: images-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      # A release tag and nothing else: it names checkouts, image tags and the signatures' annotation.
+      - name: Check the tag
+        run: '[[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }'
+      # The tag itself, never a branch that happens to share its name.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # The tarballs the release workflow built: checked against SHA256SUMS and against their build attestation, so
+      # the images hold exactly what the release workflow built from the tagged source.
+      - name: Fetch and check the Linux tarballs
+        run: |
+          set -euo pipefail
+          mkdir -p dl
+          gh release download "$TAG" --repo "$REPO" --dir dl --pattern SHA256SUMS --pattern "fleetlayer-$TAG-*-unknown-linux-gnu.tar.gz"
+          cd dl
+          grep -E "fleetlayer-$TAG-(x86_64|aarch64)-unknown-linux-gnu\.tar\.gz$" SHA256SUMS | sha256sum --check --strict
+          for t in x86_64 aarch64; do
+            gh attestation verify "fleetlayer-$TAG-$t-unknown-linux-gnu.tar.gz" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG"
+          done
+      # One folder per platform, as Docker names them: ctx/control/<arch>/fleetlayer-control and ctx/node-bin/<arch>/.
+      - name: Unpack
+        run: |
+          set -euo pipefail
+          for pair in x86_64:amd64 aarch64:arm64; do
+            t=${pair%%:*} arch=${pair##*:}
+            mkdir -p "x/$arch" "ctx/control/$arch" "ctx/node-bin/$arch"
+            tar -C "x/$arch" -xzf "dl/fleetlayer-$TAG-$t-unknown-linux-gnu.tar.gz" --strip-components 1
+            mv "x/$arch/fleetlayer-control" "ctx/control/$arch/"
+            mv "x/$arch/skills" "ctx/node-bin/$arch/skills"
+            rm "x/${arch:?}/LICENSE" "x/${arch:?}/NOTICE" "x/${arch:?}/README.md"
+            mkdir "ctx/node-bin/$arch/bin" && mv "x/$arch"/* "ctx/node-bin/$arch/bin/"
+          done
+          cp deploy/Dockerfile.prebuilt ctx/control/Dockerfile
+          # Exactly two layers, binaries then skills, as the deployer checks.
+          printf 'FROM scratch\nARG TARGETARCH\nCOPY $TARGETARCH/bin/ /\nCOPY $TARGETARCH/skills /skills\n' > ctx/node-bin/Dockerfile
+          # Dockerfile.prebuilt copies the binary from the context's top: point it at the platform's folder.
+          sed -i 's|^COPY fleetlayer-control |ARG TARGETARCH\nCOPY $TARGETARCH/fleetlayer-control |' ctx/control/Dockerfile
+          grep -q 'COPY $TARGETARCH/fleetlayer-control' ctx/control/Dockerfile
+      - id: control
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ctx/control
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ghcr.io/fleetlayer/fleetlayer-control:${{ inputs.tag }}
+      - id: nodebin
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ctx/node-bin
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ghcr.io/fleetlayer/fleetlayer-node-bin:${{ inputs.tag }}
+      - name: Check the images
+        env:
+          CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
+          NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --platform linux/amd64 "$CONTROL" --version
+          # Each platform's manifest, read from the registry: exactly two layers, binaries then skills.
+          for p in amd64 arm64; do
+            m=$(docker buildx imagetools inspect --raw "$NODEBIN" | jq -r --arg p "$p" '.manifests[] | select(.platform.architecture == $p) | .digest')
+            n=$(docker buildx imagetools inspect --raw "${NODEBIN%@*}@$m" | jq '.layers | length')
+            [ "$n" = 2 ] || { echo "node-bin for $p has $n layers, not 2" >&2; exit 1; }
+          done
+      - name: Sign
+        env:
+          CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
+          NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # The annotation binds each signature to this release, so an earlier release's images can't pass for it.
+          cosign sign --yes --recursive -a "release=$TAG" "$CONTROL"
+          cosign sign --yes --recursive -a "release=$TAG" "$NODEBIN"
+          # <image>:<tag>@<digest>: the tag inside the signed file, the digest what a deployer pins.
+          printf '%s\n%s\n' "${CONTROL%@*}:$TAG@${CONTROL#*@}" "${NODEBIN%@*}:$TAG@${NODEBIN#*@}" > IMAGES
+          cosign sign-blob --yes --bundle IMAGES.sigstore.json IMAGES
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-control
+          subject-digest: ${{ steps.control.outputs.digest }}
+          push-to-registry: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-node-bin
+          subject-digest: ${{ steps.nodebin.outputs.digest }}
+          push-to-registry: true
+      # What a deployer runs, here, before anyone relies on it.
+      - name: Verify
+        run: |
+          set -euo pipefail
+          id="^https://github\.com/${REPO//./\\.}/\.github/workflows/images\.yml@refs/(tags/${TAG//./\\.}|heads/main)\$"
+          iss=https://token.actions.githubusercontent.com
+          grep -c "^ghcr.io/fleetlayer/fleetlayer-[a-z-]*:$TAG@sha256:[0-9a-f]\{64\}$" IMAGES | grep -qx 2
+          while read -r image; do
+            cosign verify --certificate-identity-regexp "$id" --certificate-oidc-issuer "$iss" -a "release=$TAG" "$image" > /dev/null
+            gh attestation verify "oci://${image%%:*}@${image#*@}" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/images.yml" > /dev/null
+          done < IMAGES
+          cosign verify-blob --certificate-identity-regexp "$id" --certificate-oidc-issuer "$iss" --bundle IMAGES.sigstore.json IMAGES
+      - name: Add IMAGES to the release
+        run: |
+          gh release upload "$TAG" IMAGES IMAGES.sigstore.json --repo "$REPO" --clobber
+          { echo '```'; cat IMAGES; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

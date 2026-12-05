@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Checks that a release, and its container images, were built and signed by Fleetlayer's own workflows:
+#   scripts/release/verify <tag> [<repo>]       e.g. scripts/release/verify v0.5.0
+# - SHA256SUMS carries the release workflow's cosign signature for that tag;
+# - every tarball matches SHA256SUMS and has a build attestation from the release workflow at that tag;
+# - IMAGES (one <image>:<tag>@<digest> per line) carries the Images workflow's signature, and every image in it is signed
+#   by the Images workflow for that release (the signature's release annotation) and has its build attestation.
+# It prints the verified images last, one <image>:<tag>@<digest> per line, for a deployer to pin. Needs gh and cosign.
+# The repository defaults to fleetlayer/fleetlayer; a fork's releases are checked against the fork's own workflows.
+set -euo pipefail
+tag=${1:?usage: scripts/release/verify <tag> [<owner/repo>]}
+repo=${2:-fleetlayer/fleetlayer}
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "verify: not a release tag: $tag" >&2; exit 2; }
+for c in gh cosign; do command -v "$c" >/dev/null || { echo "verify: needs $c on PATH" >&2; exit 2; }; done
+iss=https://token.actions.githubusercontent.com
+tmp=$(mktemp -d)
+trap 'rm -rf "${tmp:?}"' EXIT
+gh release download "$tag" --repo "$repo" --dir "$tmp"
+cd "$tmp"
+
+[ -f SHA256SUMS.sigstore.json ] || { echo "verify: $tag has no SHA256SUMS.sigstore.json (released before signing began?)" >&2; exit 1; }
+cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS --certificate-oidc-issuer "$iss" \
+  --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$tag" >/dev/null 2>&1 ||
+  { echo "verify: SHA256SUMS isn't signed by $repo's release workflow for $tag" >&2; exit 1; }
+echo "ok  SHA256SUMS signed by release.yml@refs/tags/$tag"
+if command -v sha256sum >/dev/null; then sha256sum --check --strict --quiet SHA256SUMS; else shasum -a 256 --check --quiet SHA256SUMS; fi
+while read -r _ file; do
+  gh attestation verify "$file" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag" >/dev/null
+  echo "ok  $file"
+done < SHA256SUMS
+
+[ -f IMAGES ] || { echo "verify: $tag has no IMAGES yet (the Images workflow adds it after the release)" >&2; exit 1; }
+# Exactly the two images, each named with this release's tag.
+[ "$(grep -c "^ghcr\.io/[a-z0-9-]*/fleetlayer-[a-z-]*:$tag@sha256:[0-9a-f]\{64\}\$" IMAGES)" = 2 ] && [ "$(wc -l < IMAGES)" -eq 2 ] ||
+  { echo "verify: IMAGES isn't two images tagged $tag:" >&2; cat IMAGES >&2; exit 1; }
+# The Images workflow runs from the tag (called by the release) or from main (run by hand for an earlier release).
+id="^https://github\\.com/${repo//./\\.}/\\.github/workflows/images\\.yml@refs/(tags/${tag//./\\.}|heads/main)\$"
+cosign verify-blob --bundle IMAGES.sigstore.json IMAGES --certificate-oidc-issuer "$iss" \
+  --certificate-identity-regexp "$id" >/dev/null 2>&1 ||
+  { echo "verify: IMAGES isn't signed by $repo's Images workflow" >&2; exit 1; }
+while read -r image; do
+  # The signature's annotation names this release, so an earlier release's images can't pass for it.
+  cosign verify "$image" --certificate-oidc-issuer "$iss" --certificate-identity-regexp "$id" -a "release=$tag" >/dev/null 2>&1 ||
+    { echo "verify: $image isn't signed by $repo's Images workflow for $tag" >&2; exit 1; }
+  gh attestation verify "oci://${image%%:*}@${image#*@}" --repo "$repo" --signer-workflow "$repo/.github/workflows/images.yml" >/dev/null
+  echo "ok  $image"
+done < IMAGES
+echo
+cat IMAGES

@@ -2694,3 +2694,29 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   tunnel), and runs with no egress at all (a default-deny NetworkPolicy) on a read-only root filesystem. The uptime
   check looks for the demo's banner, so it fails if the wrong mode is running.
 - **Where it lives now:** `docs/dashboard.md` ("Try it"), `deploy/Dockerfile.demo`, `.github/workflows/demo.yml`.
+
+## Signing releases and images so a cluster can refuse anything CI didn't build
+
+- **What it is:** a checksum file only catches damaged downloads, since it comes from the same place as the tarball. To
+  let installers, nodes and a cluster's admission policy refuse anything the project's CI didn't build, every artifact
+  needs a signature tied to the workflow that built it, without a long-lived signing key to steal.
+- **How it was solved:** cosign keyless (Sigstore) in GitHub Actions: `cosign sign-blob --bundle` over `SHA256SUMS`,
+  `cosign sign --recursive` on each multi-arch image digest (index and every platform), and
+  `actions/attest-build-provenance` (`push-to-registry: true` for images). Footguns met on the way:
+  - In a reusable workflow (`workflow_call`), the certificate names the **called** workflow (`images.yml@refs/tags/…`),
+    not the caller; a run by hand from main names `@refs/heads/main`. A verify policy must allow exactly those refs.
+  - `gh attestation verify --repo` alone accepts any workflow in the repo; add `--signer-workflow` and `--source-ref` to
+    pin which one, and at which tag.
+  - Build images from the release's own tarballs (checked against `SHA256SUMS` and their attestation first), not a
+    second compile, so the binaries in the image are byte for byte the released ones.
+  - Deploy by digest, never by tag: an admission policy checks the signature on the digest the pod names.
+  - A new GitHub Container Registry package can start private even from a public repo; check it pulls anonymously
+    after the first push.
+  - An installer that checks signatures must require one for every release after the first signed one: if a missing
+    signature file only downgrades to checksum-only, whoever can swap the checksums can also delete the signature.
+  - Bind image signatures to the release (`cosign sign -a release=<tag>`, verified with `-a`): a signature names the
+    workflow and ref, not which release an image belongs to, so an image built by hand from main for an old release
+    could otherwise pass for a new one.
+  - Pin every action in a job holding `id-token: write` to a commit SHA: a moved tag could sign as your workflow.
+- **Where it lives now:** `docs/releasing.md` ("Container images", "Check a release"), `.github/workflows/images.yml`,
+  `.github/workflows/release.yml`, `scripts/release/verify`, `install.sh`.

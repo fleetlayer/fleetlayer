@@ -27,13 +27,18 @@ less install.sh
 sh install.sh                                  # FLEETLAYER_VERSION=v0.4.1 sh install.sh pins a release
 ```
 
-The checksum only catches a damaged download, since it comes from the same release as the tarball. To check that a
-tarball was built by Fleetlayer's own release workflow from the tagged source, download it from the
+The checksum only catches a damaged download, since it comes from the same release as the tarball. So the release
+workflow also signs `SHA256SUMS` with Sigstore (the signature names the workflow and the tag, and sits in a public
+log), and the installer checks that signature when `cosign` is installed. To check that a tarball was built by
+Fleetlayer's own release workflow from the tagged source, download it from the
 [releases page](https://github.com/fleetlayer/fleetlayer/releases) and verify its build attestation:
 
 ```sh
 gh attestation verify fleetlayer-v0.4.1-aarch64-apple-darwin.tar.gz --repo fleetlayer/fleetlayer
 ```
+
+`scripts/release/verify <tag>` checks a whole release, its container images included
+([Releases and updates](releasing.md#check-a-release)).
 
 The macOS binaries are signed with a Developer ID and notarised by Apple; `codesign` and `spctl` show it
 ([Releases and updates](releasing.md#check-a-release)). Or build from source: [Make it yours](guides/make-it-yours.md).
@@ -41,8 +46,8 @@ The macOS binaries are signed with a Developer ID and notarised by Apple; `codes
 ## Self-update is on by default
 
 A node the installer put in place checks for a new release every 6 hours and installs it by itself, after checking
-it against `SHA256SUMS`. It doesn't yet verify the attestation or a signature with a key it trusts, so it trusts the
-GitHub release as published. To choose the moment yourself, in each machine's `~/.config/fleetlayer/node.yaml`:
+it against `SHA256SUMS`. It doesn't yet verify the signature or the attestation, so it trusts the GitHub release as
+published. To choose the moment yourself, in each machine's `~/.config/fleetlayer/node.yaml`:
 
 ```yaml
 update:

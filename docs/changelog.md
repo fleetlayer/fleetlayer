@@ -43,6 +43,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Signed releases and images.** Each release's `SHA256SUMS` is signed with Sigstore's cosign
+  (`SHA256SUMS.sigstore.json`), and each release now publishes the control plane and the node's binaries as images,
+  `ghcr.io/fleetlayer/fleetlayer-control` and `ghcr.io/fleetlayer/fleetlayer-node-bin` (x86-64 and ARM), signed, with
+  build attestations and their digests in the release's `IMAGES` file. The demo image is signed too. The installer
+  checks the signature when `cosign` is installed, and `scripts/release/verify <tag>` checks a whole release
+  ([Releases and updates](releasing.md#check-a-release)).
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

@@ -1,16 +1,17 @@
 # On a version tag (v0.2.0), build every binary for Linux and macOS, sign and notarise the macOS ones, attest where
 # each came from, and publish them with SHA-256 checksums as a GitHub release. Nodes update themselves from these
-# releases. Signing: scripts/release/sign-macos.sh and docs/releasing.md.
+# releases. SHA256SUMS is signed with cosign (keyless, SHA256SUMS.sigstore.json), and the Images workflow then builds,
+# signs and attests the release's container images from its Linux tarballs. Signing: scripts/release/sign-macos.sh and
+# docs/releasing.md; scripts/release/verify checks a release.
 name: Release
 
 on:
   push:
     tags: ["v*"]
 
+# Each job asks for what it uses: the Rust builds can attest but not write the release or the registry.
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   build:
@@ -23,6 +24,10 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-apple-darwin, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     # Notarising usually takes a few minutes, but Apple's queue can take much longer
     timeout-minutes: 90
     env:
@@ -33,8 +38,8 @@ jobs:
         fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-gateway
         fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
           targets: ${{ matrix.target }}
@@ -71,10 +76,10 @@ jobs:
           cp LICENSE NOTICE README.md "dist/$name/"
           scripts/collect-skills "dist/$name/skills"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: dist/*.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.target }}
           path: dist/*.tar.gz
@@ -82,13 +87,25 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum *.tar.gz > SHA256SUMS
+      # One signature over every tarball's checksum: its certificate names this workflow and the tag it ran for.
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - name: Sign the checksums
+        run: |
+          cd dist
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -100,3 +117,14 @@ jobs:
           pre=""
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $pre
+
+  images:
+    needs: publish
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/images.yml
+    with:
+      tag: ${{ github.ref_name }}

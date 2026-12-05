@@ -6,8 +6,25 @@ release can need a backup or a look at its notes before you roll it out, so read
 breaks someone's work, and its notes say which.
 
 Each release on [GitHub](https://github.com/fleetlayer/fleetlayer/releases) has a tarball of every binary for each
-platform (Linux and macOS, x86-64 and ARM), a `SHA256SUMS` file, and a build attestation for each tarball. A tag with
-a `-` (`v0.4.0-rc.1`) is a prerelease: the installer and the nodes' own updates skip it.
+platform (Linux and macOS, x86-64 and ARM), a `SHA256SUMS` file with its signature (`SHA256SUMS.sigstore.json`), and a
+build attestation for each tarball. Its container images follow a few minutes later (below), listed with their digests
+in `IMAGES`, signed too. A tag with a `-` (`v0.4.0-rc.1`) is a prerelease: the installer and the nodes' own updates
+skip it.
+
+## Container images
+
+Each release also publishes two images for Linux (x86-64 and ARM), built from that release's own Linux tarballs:
+
+| Image | What's in it |
+| --- | --- |
+| `ghcr.io/fleetlayer/fleetlayer-control:<tag>` | The control plane on distroless `nonroot` ([Deploying Fleetlayer](https://github.com/fleetlayer/fleetlayer/blob/main/deploy/README.md)) |
+| `ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>` | The node's Linux binaries at `/` and the release's skills in `/skills`, `FROM scratch`, to copy out |
+
+Each is signed with cosign (the signature carries the release's tag as `release=<tag>`) and has a build attestation,
+and the release's `IMAGES` file lists them by digest (`ghcr.io/fleetlayer/fleetlayer-control:v0.4.28@sha256:…`). Deploy by digest, never by tag: a tag can be moved, a digest can't,
+and a cluster that admits only signed images checks the signature on the digest. The Images workflow
+(`.github/workflows/images.yml`) builds them after the release is published; it runs by hand for an earlier release
+too (`gh workflow run images.yml -f tag=v0.4.27`).
 
 ## How nodes update themselves
 
@@ -52,14 +69,47 @@ fleetlayer-<commit>-aarch64-apple-darwin`. The control plane's image comes from 
 ## Check a release
 
 The installer and the node check each tarball's SHA-256 against `SHA256SUMS`, which catches a damaged download. Both
-come from the same release, though, so to check that a tarball was built by Fleetlayer's own release workflow from
-the tagged source, verify its build attestation with GitHub's CLI:
+come from the same release, though, so Fleetlayer's workflows also sign what they build, with
+[Sigstore](https://www.sigstore.dev/) and no key of their own to steal: each signature's certificate names the
+workflow that made it and the tag or branch it ran for, and is recorded in Sigstore's public transparency log.
+
+| What | Signed by |
+| --- | --- |
+| `SHA256SUMS` (so every tarball in it) | `.github/workflows/release.yml` at the release's tag |
+| Each tarball's build attestation | `.github/workflows/release.yml` at the release's tag |
+| `IMAGES` and each image in it, with its build attestation | `.github/workflows/images.yml` at the release's tag, or on `main` for an image built later for an earlier release |
+| `ghcr.io/fleetlayer/fleetlayer-demo` | `.github/workflows/demo.yml` on `main` |
+
+To check a whole release (every signature, checksum and attestation, then the image digests to pin), with
+[`gh`](https://cli.github.com/) and [`cosign`](https://docs.sigstore.dev/cosign/system_config/installation/) installed:
 
 ```sh
-gh attestation verify fleetlayer-v0.4.0-aarch64-apple-darwin.tar.gz --repo fleetlayer/fleetlayer
+scripts/release/verify v0.4.28
 ```
 
-It prints the workflow and the commit that built it, or fails.
+Or check one piece by hand:
+
+```sh
+# The checksums, then the tarball against them
+cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/fleetlayer/fleetlayer/.github/workflows/release.yml@refs/tags/v0.4.28 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --check --ignore-missing SHA256SUMS
+
+# A tarball's build attestation: the workflow and commit that built it
+gh attestation verify fleetlayer-v0.4.28-aarch64-apple-darwin.tar.gz --repo fleetlayer/fleetlayer
+
+# An image
+cosign verify ghcr.io/fleetlayer/fleetlayer-control@sha256:… -a release=v0.4.28 \
+  --certificate-identity-regexp '^https://github\.com/fleetlayer/fleetlayer/\.github/workflows/images\.yml@refs/(tags/v0\.4\.28|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify oci://ghcr.io/fleetlayer/fleetlayer-control@sha256:… --repo fleetlayer/fleetlayer
+```
+
+With `cosign` on the path, the installer checks the `SHA256SUMS` signature itself, and refuses any release after
+v0.4.27 whose signature is missing or doesn't match; v0.4.27 and older were released before signing began, and
+install on their checksum alone, with a note. The node's
+own updates don't check the signature yet.
 
 On a Mac, also check the signature of the installed binaries:
 

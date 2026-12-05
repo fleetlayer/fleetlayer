@@ -18,6 +18,10 @@ Two parts:
   plus `<registry>/fleetlayer/node-bin:<short sha>` (a `FROM scratch` image holding the Linux `fleetlayer`,
   `fleetlayer-node`, `fleetlayer-herdr` and `fleetlayer-claude-code` binaries, to copy out). The registry comes from
   `.registry` at the repo root (gitignored) or `$FLEETLAYER_REGISTRY`.
+- Every release publishes it as `ghcr.io/fleetlayer/fleetlayer-control:<tag>` (and the node's binaries as
+  `ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>`), for x86-64 and ARM, signed with cosign, with a build attestation and
+  the digests in the release's `IMAGES` file. Pin the digest; `scripts/release/verify <tag>` checks the signatures and
+  prints the digests ([Releases and updates](../docs/releasing.md#container-images)).
 - Root filesystem can be read-only. It writes only to `/data`.
 
 ### Ports
