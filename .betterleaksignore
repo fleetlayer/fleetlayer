@@ -27,3 +27,5 @@ cc7e4100c62f8987111d7c5a988dccbb291fa643:crates/fleetlayer-node/src/transcripts.
 63f8613d111dbac6e810443d29f29bd9b9a60a6a:crates/fleetlayer-control/src/handoffs.rs:github-pat:285
 # plugins/egress/src/tests.rs: a made-up /etc/passwd in a test
 9e4b441f671529bd6bc4352a0ceb0d82006f3a96:plugins/egress/src/tests.rs:generic-password:103
+# crates/fleetlayer-node/src/index.rs: a made-up base64url sample ("foobarbaz…") in a test of the blob filter (later commits build it from pieces)
+faa2799f9eea54c5460ed08bbd65c78ddd7bc079:crates/fleetlayer-node/src/index.rs:generic-api-key:1168

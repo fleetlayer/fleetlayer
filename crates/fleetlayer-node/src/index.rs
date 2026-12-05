@@ -1164,9 +1164,9 @@ mod tests {
         assert_eq!(without_blobs(&format!("look: {png} done")), "look: data:image/png;base64,… done");
         let hex = "0123456789abcdef".repeat(8);
         assert_eq!(without_blobs(&format!("dump {hex}\nnext")), "dump …\nnext");
-        // A token in base64url (`-` and `_`), and MIME's lines of 76.
-        let token = "Zm9vYmFyYmF6_cXV4LXF1dXg-Y29yZ2U".repeat(3);
-        assert_eq!(without_blobs(&token), "…");
+        // Base64url (`-` and `_`), and MIME's lines of 76.
+        let url_safe = ["Zm9vYmFy", "YmF6_cXV4", "LXF1dXg-Y29y", "Z2U"].concat().repeat(3);
+        assert_eq!(without_blobs(&url_safe), "…");
         let mime = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0\nNTY3ODk=";
         assert_eq!(without_blobs(mime), "…\nNTY3ODk=");
         // Kept: a SHA-256, a UUID, a commit, a long path and a long name made of words, plain prose.
