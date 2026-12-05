@@ -49,6 +49,7 @@ mod provision;
 mod push;
 mod readers;
 mod readings;
+mod revocation;
 mod room;
 mod route;
 mod secret_asks;
@@ -112,7 +113,8 @@ enum Command {
         /// Default 127.0.0.1:7601.
         #[arg(long, env = "FLEETLAYER_CONTROL_HOOKS_LISTEN")]
         hooks_listen: Option<SocketAddr>,
-        /// A file holding the admin token for the read API. Without one, the API refuses every call.
+        /// A file holding the admin token for the read API, read again every 10 s (emptied or unreadable: the admin token
+        /// is refused). Without one, the API refuses every call.
         #[arg(long, env = "FLEETLAYER_CONTROL_ADMIN_TOKEN_FILE")]
         admin_token_file: Option<PathBuf>,
         /// A file holding the secret the audit log's signing key comes from (kept outside the database). Without one,
@@ -989,7 +991,8 @@ pub struct App {
     pub db: Db,
     pub links: link::Links,
     pub hook_limits: hooks::Limits,
-    pub admin_token_hash: Option<String>,
+    /// The admin token's hash, re-read from its file (`revocation::AdminToken`).
+    pub admin_token_hash: revocation::AdminToken,
     pub streams: streams::Streams,
     pub authz: authz::Authz,
     pub audit: audit::Audit,
@@ -1002,7 +1005,7 @@ fn cli_app(db: &db::Db) -> App {
         db: db.clone(),
         links: link::Links::default(),
         hook_limits: hooks::Limits::default(),
-        admin_token_hash: None,
+        admin_token_hash: Default::default(),
         streams: streams::Streams::default(),
         authz: authz::Authz::default(),
         audit: audit::Audit::new(None),
@@ -1105,8 +1108,8 @@ async fn main() -> anyhow::Result<()> {
                  and send witnesses another history first"
             );
             let admin_token_hash = match admin_token_file {
-                Some(f) => Some(db::hash(std::fs::read_to_string(&f)?.trim())),
-                None => None,
+                Some(f) => revocation::AdminToken::from_file(f)?,
+                None => revocation::AdminToken::default(),
             };
             let app = Arc::new(App {
                 db,
@@ -1130,6 +1133,8 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(windows::run(app.clone()));
             tokio::spawn(instructions::run(app.clone()));
             tokio::spawn(node_tokens::run(app.clone()));
+            tokio::spawn(revocation::run(app.clone()));
+            tokio::spawn(revocation::run_admin_reload(app.clone()));
             tokio::spawn(streams::run_recheck(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));

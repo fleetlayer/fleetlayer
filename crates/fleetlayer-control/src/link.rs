@@ -82,6 +82,8 @@ pub struct Links {
     /// Counts up whenever what `GET /v1/fleet` shows may have changed (a node's sessions, a node linking or
     /// unlinking, a summary, a person's mark), so a device waiting on the fleet is answered as soon as it does.
     pub fleet_changed: tokio::sync::watch::Sender<u64>,
+    /// The revocation canary's newest results (`revocation.rs`), for `/healthz`.
+    pub revocation: std::sync::Mutex<crate::revocation::Canary>,
     /// The `session.status` queue (`status.rs`), started with its first change.
     pub status_queue: std::sync::Mutex<Option<crate::status::Queue>>,
     /// How long a session missing from its node's list waits before it counts as gone, in milliseconds; 0 is
@@ -1704,7 +1706,7 @@ mod sync_tests {
             db,
             links: Default::default(),
             hook_limits: Default::default(),
-            admin_token_hash: None,
+            admin_token_hash: Default::default(),
             streams: Default::default(),
             authz: Default::default(),
             audit: crate::audit::Audit::new(None),

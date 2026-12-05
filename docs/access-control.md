@@ -1027,6 +1027,38 @@ holds for any server with a run-code tool (Playwright's `browser_run_code_unsafe
 The gate is off unless a tool says `check_calls: true`. Without it, a shared tool works as before: `use_tool` decides
 who may connect, and the node's own `tools:` list filters by name.
 
+## How fast a revocation takes effect
+
+Taking something away works on its next use everywhere, and on use already under way within the bound below. The
+control plane measures the first two rows itself: every five minutes it makes a throwaway API token and (when the tenant
+has a person) a throwaway device, opens a long-poll with each, revokes it and times how long the open request lasts.
+Over 15 seconds, a request still answered after its credential went, or no token measurement for 15 minutes shows in
+`/healthz` (and so in its heartbeat's alerts). `/healthz` reports the newest results under `revocation`, and each is a
+`revocation.canary` reading from `control-plane`. The canary's device is added to the tenant's first person for a few
+seconds and removed with its token; whatever a restart cut short is removed when the control plane starts again. A
+device that can't be made (no person, or one at the device limit) or measured (a fleet that changes faster than it can
+wait) shows in `/healthz`'s `revocation` without being a problem.
+
+| What's revoked | Takes effect on use already open |
+| --- | --- |
+| An API token (`token remove`) | Its next request is refused. An open `GET /v1/events?wait=` ends within 5 seconds. |
+| A device (removed, signed out everywhere, its person removed) | Its next request is refused. An open `GET /v1/fleet?wait=` ends within 5 seconds. |
+| The admin token (its file replaced or emptied) | Read again every 10 seconds. An unreadable or empty file refuses the admin token and says so in `/healthz`. |
+| A node's token (`node remove`, `node rotate-token`, its person removed) | Its open link closes at the next 30-second ping. |
+| A peer or guest (suspended, removed) | Its link closes within 2 seconds. |
+| A grant behind an open tool, command, terminal or pages stream | Decided again every 30 seconds; the stream closes with code 4003. |
+| A grant behind a stored subscription | Its next event isn't delivered, and `acl apply` lists the subscriptions it stops. |
+| An egress approval, or a host off a role's list | Approvals in use are re-checked every minute; open tunnels close within about 2 minutes. |
+| A role window ending | Within 5 seconds. |
+| A share | Its next request. |
+| A provisioner suspending a node | At once: the link is closed. |
+| Sign-in service: a member removed, a service's `sign_in` denied | Forward-auth, pages and the dashboard cache an answer for up to 60 seconds. |
+| Sign-in service: signing out | The sign-in cookie at once; services get a back-channel logout. One without it keeps its own session until its limit (at most 12 hours, as configured). |
+| Sign-in service: a workload token | It lasts its audience's `lifetime` (30 to 900 seconds, default 300) and isn't revoked early. |
+| Google Workspace: an account suspended or a group left | Noticed at the next sign-in, and within a day without one. |
+
+The bounds that aren't measured are the code's own (the intervals above), each covered by a test.
+
 ## Commands
 
 | Command | What it does |

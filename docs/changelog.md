@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Revocation is measured.** Every five minutes the control plane times how long an open long-poll outlives a revoked
+  API token and a revoked device, and `/healthz` reports anything over 15 seconds (or not measured for 15 minutes) as a
+  problem; each result is also a `revocation.canary` reading. Waiting `GET /v1/events` and `GET /v1/fleet` requests now
+  check their credential every 5 seconds instead of answering for up to 60 seconds after it was revoked, and the admin
+  token file is read again every 10 seconds. Every revocable thing and its bound is listed in access control's "How
+  fast a revocation takes effect".
 - **An open stream or tunnel closes when the policy stops allowing it.** A tool, command, terminal or pages stream ran
   until it closed or went quiet, whatever `acl apply` changed since it opened; now what opened it is decided again every
   30 seconds, quietly, and a stream it no longer allows closes with code 4003 and the reason. The egress plugin checks an

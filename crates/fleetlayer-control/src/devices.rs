@@ -555,22 +555,50 @@ const FLEET_RECHECK: Duration = Duration::from_secs(15);
 
 /// A device's fleet with its `etag`. With `unless=<etag>&wait=<seconds>`, the answer waits until the fleet differs
 /// from the one that etag named; if it never does, `{unchanged: true, etag}`.
-pub async fn fleet_when_changed(app: &App, device: &Device, q: &crate::api::FleetQuery) -> anyhow::Result<Value> {
+/// The request's device must still be signed in after each wait (`headers`, checked every
+/// [`RECHECK_WAIT`](crate::revocation::RECHECK_WAIT)): one removed meanwhile is refused (sc-9906).
+pub async fn fleet_when_changed(
+    app: &App,
+    device: &Device,
+    headers: &HeaderMap,
+    q: &crate::api::FleetQuery,
+) -> Result<Value, (StatusCode, String)> {
     // Subscribed before the first read, so a change in between still wakes the wait.
     let mut changed = app.links.fleet_changed.subscribe();
     let deadline =
         tokio::time::Instant::now() + Duration::from_secs(q.wait.unwrap_or(0).min(crate::api::MAX_EVENTS_WAIT_S));
+    let signed_in = || async {
+        match of(app, headers).await? {
+            Some(d) if d.id == device.id => Ok(()),
+            _ => Err((StatusCode::UNAUTHORIZED, "this device was signed out while the request waited".to_string())),
+        }
+    };
+    let mut first = true;
     loop {
+        if !std::mem::take(&mut first) {
+            signed_in().await?;
+        }
         changed.borrow_and_update();
-        let mut fleet = fleet_for(app, device).await?;
+        let mut fleet = fleet_for(app, device).await.map_err(crate::api::internal)?;
         let etag = fleet_etag(&fleet);
         if q.unless.as_deref() != Some(etag.as_str()) {
             fleet["etag"] = json!(etag);
             return Ok(fleet);
         }
-        let recheck = (tokio::time::Instant::now() + FLEET_RECHECK).min(deadline);
-        let woken = tokio::time::timeout_at(recheck, changed.changed()).await.is_ok();
+        // The fleet is made again on a change or every FLEET_RECHECK; in between, only the device is checked.
+        let remake = (tokio::time::Instant::now() + FLEET_RECHECK).min(deadline);
+        let woken = loop {
+            let recheck = (tokio::time::Instant::now() + crate::revocation::RECHECK_WAIT).min(remake);
+            if tokio::time::timeout_at(recheck, changed.changed()).await.is_ok() {
+                break true;
+            }
+            if recheck >= remake {
+                break false;
+            }
+            signed_in().await?;
+        };
         if tokio::time::Instant::now() >= deadline {
+            signed_in().await?;
             return Ok(json!({"unchanged": true, "etag": etag}));
         }
         if woken {
@@ -1197,7 +1225,7 @@ mod tests {
             db: db::open_memory().await.unwrap(),
             links: Default::default(),
             hook_limits: Default::default(),
-            admin_token_hash: Some(db::hash("admin-token")),
+            admin_token_hash: crate::revocation::AdminToken::fixed(Some(db::hash("admin-token"))),
             streams: Default::default(),
             authz: Default::default(),
             audit: crate::audit::Audit::new(None),

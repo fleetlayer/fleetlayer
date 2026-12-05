@@ -59,7 +59,7 @@ pub(crate) async fn acting_sid(app: &App, headers: &HeaderMap) -> Result<Option<
 /// The scope the request's bearer token has: the admin token file's, or an API token's.
 pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
     let token = headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")?;
-    if let Some(expected) = &app.admin_token_hash
+    if let Some(expected) = &app.admin_token_hash.hash()
         && bool::from(db::hash(token).as_bytes().ct_eq(expected.as_bytes()))
     {
         return Some(Scope::Admin);
@@ -382,7 +382,7 @@ async fn approver(
     }
 }
 
-fn internal(e: anyhow::Error) -> (StatusCode, String) {
+pub(crate) fn internal(e: anyhow::Error) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
@@ -461,7 +461,7 @@ pub struct FleetQuery {
 pub async fn get_fleet(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<FleetQuery>) -> ApiResult {
     // A person's own device sees what the policy lets that person read, with their marks.
     if let Some(device) = crate::devices::of(&app, &headers).await? {
-        return Ok(Json(crate::devices::fleet_when_changed(&app, &device, &q).await.map_err(internal)?));
+        return Ok(Json(crate::devices::fleet_when_changed(&app, &device, &headers, &q).await?));
     }
     // A speak token reads the sessions too: a page's chat shows whether its agent is idle, working or gone.
     if scope_of(&app, &headers).await != Some(Scope::Speak) {
@@ -533,6 +533,19 @@ pub struct EventsQuery {
     wait: Option<u64>,
 }
 
+impl EventsQuery {
+    /// A long-poll on `channel` after event `after`, waiting up to `wait` seconds (the revocation canary).
+    pub(crate) fn long_poll(after: i64, channel: &str, wait: u64) -> Self {
+        EventsQuery {
+            after: Some(after.to_string()),
+            channel: Some(channel.to_string()),
+            subject: None,
+            limit: None,
+            wait: Some(wait),
+        }
+    }
+}
+
 /// The longest `GET /v1/events?wait=` holds a request open.
 pub const MAX_EVENTS_WAIT_S: u64 = 60;
 
@@ -595,7 +608,13 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
     let mut seer = Seer::new(&app, &reader);
     // Pages read in which this reader may see nothing: bounded, so one request never walks the whole log.
     let mut hidden_pages = 0;
+    let mut first = true;
     loop {
+        // After any wait, what made the request must still be allowed: a token revoked meanwhile (or a scoped one's
+        // person removed) is refused here, before anything more is answered (sc-9906).
+        if !std::mem::take(&mut first) {
+            still_reading(&app, &headers, &reader).await?;
+        }
         // Every event up to this ID is stored already (one writer: IDs are committed in order).
         let seen = *newest.borrow_and_update();
         let events = db::events_after(&app.db, DEFAULT_TENANT, cursor, &channels, q.subject.as_deref(), limit)
@@ -629,10 +648,24 @@ pub async fn get_events(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         }
         // Nothing matched: what's stored after the cursor didn't, so the next read starts past it.
         cursor = cursor.max(seen);
-        if tokio::time::timeout_at(deadline, newest.changed()).await.is_err() {
+        // Woken by a new event, or every [`RECHECK_WAIT`](crate::revocation::RECHECK_WAIT) to check the token.
+        let recheck = (tokio::time::Instant::now() + crate::revocation::RECHECK_WAIT).min(deadline);
+        if tokio::time::timeout_at(recheck, newest.changed()).await.is_err() && recheck >= deadline {
+            still_reading(&app, &headers, &reader).await?;
             return Ok(Json(json!({"events": [], "next": cursor})));
         }
     }
+}
+
+/// Refuses a waiting events request whose token no longer reads as it did when the request came in.
+async fn still_reading(app: &App, headers: &HeaderMap, was: &Reader) -> Result<(), (StatusCode, String)> {
+    guard_reader(app, headers)
+        .await
+        .map_err(|_| (StatusCode::UNAUTHORIZED, "this token was revoked while the request waited".to_string()))?;
+    if reader(app, headers).await? != *was {
+        return Err((StatusCode::FORBIDDEN, "what this token may read changed while the request waited".into()));
+    }
+    Ok(())
 }
 
 /// Pages of events a person may see none of that one `GET /v1/events?after=` reads before it answers with only the
@@ -2141,6 +2174,7 @@ pub async fn healthz(
     let linked = app.links.nodes.lock().await.len();
     degraded.extend(app.audit.degraded());
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
+    degraded.extend(crate::revocation::problems(&app));
     if db_free {
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);
@@ -2174,6 +2208,7 @@ pub async fn healthz(
         status,
         Json(
             json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "statusWaiting": status_waiting,
+            "revocation": crate::revocation::summary(&app),
             "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit()}),
         ),
     ))
@@ -2820,7 +2855,7 @@ mod tests {
             db: db::open_memory().await.unwrap(),
             links: Default::default(),
             hook_limits: Default::default(),
-            admin_token_hash: Some(db::hash("admin-token")),
+            admin_token_hash: crate::revocation::AdminToken::fixed(Some(db::hash("admin-token"))),
             streams: Default::default(),
             authz: Default::default(),
             audit: crate::audit::Audit::new(None),

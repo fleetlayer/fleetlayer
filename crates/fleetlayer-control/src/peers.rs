@@ -1253,7 +1253,7 @@ pub(crate) mod tests {
             db: crate::db::open_memory().await.unwrap(),
             links: Default::default(),
             hook_limits: Default::default(),
-            admin_token_hash: None,
+            admin_token_hash: Default::default(),
             streams: Default::default(),
             authz: Default::default(),
             audit: crate::audit::Audit::new(None),
