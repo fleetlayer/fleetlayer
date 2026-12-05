@@ -674,9 +674,8 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
 }
 
 /// `start` on `target` for `caller`, the approval bound to the whole spec. A resume is also checked as `start` on the
-/// session it resumes, under every name it goes by, whatever tab it's given. It isn't checked as `read`: resuming shows
-/// the caller nothing of the session, and its done notices carry the session's words only to a parent that may read it
-/// ([`crate::parents`]). Answers the approvals to spend once the start is counted.
+/// session it resumes, under every name it goes by, whatever tab it's given, and as `close` and `read` of it, since
+/// resuming makes the caller its parent. Answers the approvals to spend once the start is counted.
 async fn check_start(
     app: &App,
     tenant: &str,
@@ -706,6 +705,26 @@ async fn check_start(
             return Err(e);
         }
         to_spend.extend(out.to_spend);
+        // A resume makes the caller the session's parent, with close and read of its whole history: only for a caller
+        // that may already do both (its parent, a rule naming it), never one whose only right is to start sessions on
+        // that node. Not asked of a person (a person's resume records no parent) nor of the session's own node's shell
+        // (a subscription's resume, inside that node's own trust boundary). Each approval asked here is for this one
+        // resume, never a standing right to close or read the session.
+        let own_shell = caller == format!("-@{}", t.node);
+        if !caller.starts_with("person:") && !own_shell {
+            let once = || crate::authz::CallContext { once: true, ..call() };
+            for verb in ["close", "read"] {
+                let out = crate::authz::check_names(app, tenant, caller, verb, &resumed_names, Some(once()), why).await?;
+                if let Some(e) = out.refusal {
+                    if out.pending.is_some() {
+                        return Err(e);
+                    }
+                    let message = format!("{} (resuming a session makes you its parent, so it needs close and read of it)", e.message);
+                    return Err(RpcError { message, ..e });
+                }
+                to_spend.extend(out.to_spend);
+            }
+        }
     }
     let out = crate::authz::check_names(app, tenant, caller, "start", &names, Some(call()), why).await?;
     if let Some(e) = out.refusal {
@@ -3054,10 +3073,10 @@ mod tests {
             assert!(home.served.lock().await.is_empty());
         }
 
-        /// Resuming needs `start` on the session, not `read`: a runner that may start sessions but read none (Quietdeck's
-        /// card runner) resumes one.
+        /// Resuming makes the caller the session's parent, which reads it: a runner that may start sessions but not read
+        /// this one can't resume it (it may still start new ones).
         #[tokio::test]
-        async fn a_resume_needs_start_on_the_session_not_read() {
+        async fn a_resume_needs_read_of_the_session_too() {
             let (app, home) = fleet().await;
             let s = json!({"sessionId": "id-notes", "meta": {"tab": "notes", "running": false}, "ended": null});
             crate::db::replace_sessions(&app.db, "default", "home", &[s]).await.unwrap();
@@ -3065,8 +3084,44 @@ mod tests {
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             let mut r = req("planning", "notes");
             r.spec.resume = Some("id-notes".into());
-            start_session(&app, "default", "laptop", r).await.unwrap();
+            let e = start_session(&app, "default", "laptop", r).await.unwrap_err();
+            assert!(e.message.contains("makes you its parent"), "{}", e.message);
+            assert!(home.served.lock().await.is_empty());
+            start_session(&app, "default", "laptop", req("planning", "fresh")).await.unwrap();
             assert_eq!(home.served.lock().await.len(), 1);
+        }
+
+        /// Resuming makes the caller the session's parent, so it needs the right to act on the session (`close`), not just
+        /// to start sessions there: a session that may only start sessions on home can't resume another's ended session
+        /// (and read it), while its parent can.
+        #[tokio::test]
+        async fn a_start_only_session_cant_resume_an_ended_session_it_didnt_start_but_its_parent_can() {
+            let (app, home) = fleet().await;
+            let lap = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[lap("p1", "planning"), lap("o1", "other")])
+                .await
+                .unwrap();
+            let gone = json!({"sessionId": "id-old", "meta": {"tab": "old", "running": false}, "ended": null});
+            crate::db::replace_sessions(&app.db, "default", "home", &[gone]).await.unwrap();
+            crate::parents::record(&app, "default", "home", "old", Some("id-old"), "planning@laptop", Some("p1"), "start", None, false)
+                .await
+                .unwrap();
+            let policy = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: [\"*@home\"] }\n  - { who: \"*\", can: [close, read], to: [children] }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let resume = |tab: &str, id: &'static str| {
+                let mut r = req(tab, "old");
+                r.caller_session_id = Some(id.into());
+                r.spec.resume = Some("id-old".into());
+                r
+            };
+            let e = start_session(&app, "default", "laptop", resume("other", "o1")).await.unwrap_err();
+            assert!(e.message.contains("makes you its parent"), "{}", e.message);
+            assert!(home.served.lock().await.is_empty(), "nothing reached home");
+            // Starting a new session there is still fine.
+            start_session(&app, "default", "laptop", req("other", "fresh")).await.unwrap();
+            // Its parent may resume it.
+            start_session(&app, "default", "laptop", resume("planning", "p1")).await.unwrap();
+            assert_eq!(home.served.lock().await.len(), 2);
         }
 
         /// A new tab name never takes a resume outside what the caller may start: the resumed session is decided as a

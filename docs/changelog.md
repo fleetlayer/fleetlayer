@@ -144,6 +144,11 @@ Most releases need only the installer or a node's own update. These need more, o
   null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
+- **A resume needs the right to act on the session** (sc-9581). Resuming makes the caller the session's parent, with
+  close and read of its whole history, so it's now checked as `close` and `read` of the session as well as `start`.
+  A session that may only start sessions on a node can't resume someone else's ended session there; its parent or a
+  rule naming it still can. People and subscriptions resume as before. A runner or a shell on another node that
+  resumes sessions it didn't start needs a rule granting it `close` and `read` of them, where `start` was enough.
 - **`children` rules work with sealed names** (sc-9581). The control plane decides them by session ID, so a policy
   with a `children` rule no longer stops `sealed_names` from being turned on, nor a sealed start.
 - **With sealed names, the sender is sealed too** (sc-9581). A session sends to another node as its session ID, with its

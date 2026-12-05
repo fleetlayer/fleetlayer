@@ -69,7 +69,9 @@ Allow rules and `only` lists are decided under the tab name it has now, the name
 session's ID that no rule names is never a reason to refuse. A session named by a tab it used to have is decided under
 the tab it has now. Its node sets its tab names, so an agent you don't trust to rename its tab belongs on a node of its
 own. A resume is decided as a start of the session it resumes, under that session's names, as well as of the tab it's
-given. Approvals and reasons are asked once, under the tab name.
+given, and needs `close` and `read` of that session too: resuming makes you its parent, so only someone who may already
+close and read it (its parent, a rule naming it) may resume it, never one who may only start sessions there. A person's
+resume and a subscription's (by the session's own node) are checked as `start` alone. Approvals and reasons are asked once, under the tab name.
 
 `*` matches any run of characters. A node is one machine, or one Unix user on a shared machine: the node is the trust
 boundary, because every process of that user can claim to be any of its sessions. Give an agent you trust less its
@@ -104,7 +106,7 @@ that one person only, says, answers and resumes as them under the same checks an
 `read` allows. A `speak` token does the same for a service that only speaks for people (a page's chat and Share pane): it says,
 resumes and shares pages (`/v1/shares`) as the person it names, reads the fleet's sessions, and nothing else. Either token resumes a session for the
 person it names (`POST /v1/sessions/resume`
-`{node, sessionId}`): checked as their `start` on `<sessionId>@<node>`, like any resume, rate-limited the same
+`{node, sessionId}`): checked as their `start` on `<sessionId>@<node>`, rate-limited the same
 way, and audited as them. They stop a session's turn (`POST /v1/sessions/interrupt` `{to}`, the person's Esc) and have
 it read its queued messages now (`POST /v1/sessions/send-now`), and empty its input line (`POST
 /v1/sessions/clear-input`), checked as that person's `attach`: what they could do at its terminal. An agent or a service does the same with `interrupt` on the session, asked for each press by
@@ -198,7 +200,8 @@ session ID, and a request counts only if every session it reaches is the asker's
   new one only, not of the earlier ones (their transcripts stay theirs). A name that reaches two live sessions needs
   both to be yours.
 - **A resume moves it.** Whoever resumed a session is its parent from then on, with close and read of its whole
-  history, so grant `start` (and with it `resume`) only as widely as that.
+  history. So a resume needs `close` and `read` of the session as well as `start`: a session that may only start
+  sessions on a node can't resume another's ended session there and read it.
 - **Only a start that reported its session.** A start counts when the session's ID came with it (the start's own
   answer, or the node's report of its own start). One that didn't (the node couldn't say yet) grants nothing for
   `children`, even once the session in its tab is matched to it for notices: that match is a guess.

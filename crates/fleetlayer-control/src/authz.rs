@@ -301,8 +301,9 @@ pub struct CallContext<'a> {
     /// Ask the person even where the policy allows it without asking (`ToolCall::always_ask`): approved once, or for
     /// an `ask:` rule's hold when one matches. Not skipped in a role's window either.
     pub always_ask: bool,
-    /// With `always_ask`: approved once, even where an `ask:` rule would hold it for a while (a browser takeover,
-    /// sc-9817: every one is asked).
+    /// Approved once, even where an `ask:` rule would hold it for a while: with `always_ask`, every one is asked (a
+    /// browser takeover, sc-9817); without it, an `ask:` rule's approval is for this call alone (a resume's `close`
+    /// and `read`, never a standing right to them).
     pub once: bool,
 }
 
@@ -888,7 +889,7 @@ async fn decide_in(
             let Some(t) = fleet.tenant(&s.tenant) else { continue };
             let scope = Scope { child, ..Scope::from_home(fleet, t, home) };
             let asked = s.policy.ask_for_in(Some(scope), who, verb, target);
-            let once = forced && call.is_some_and(|c| c.once);
+            let once = call.is_some_and(|c| c.once);
             let mut hold = match (asked, forced) {
                 (Some(_), _) if once => crate::policy::ONCE,
                 (Some(h), _) => h,
