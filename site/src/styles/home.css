@@ -622,6 +622,35 @@ main > section {
   stroke-linejoin: round;
 }
 
+/* Architecture: one diagram large, the other layouts small under it. */
+.arch {
+  padding-block: var(--space-3xl);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+.arch img {
+  border-radius: var(--radius-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  box-shadow: var(--shadow-shot);
+}
+.arch__more {
+  list-style: none;
+  margin: var(--space-xl) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-lg);
+}
+.arch__more p {
+  margin-top: var(--space-sm);
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+@media (min-width: 48rem) {
+  .arch__more {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* Keep what you use: the words left, the tools as chips right. */
 .keep {
   padding-block: var(--space-3xl);

@@ -353,6 +353,41 @@ const title = "Fleetlayer: manage your AI agents across every machine";
     </ul>
     <p class="section-more"><a href="/safety/">How Fleetlayer keeps agents in their lane <span aria-hidden="true">→</span></a></p>
   </section>
+  <section class="arch" aria-labelledby="arch-title">
+    <header class="section-head">
+      <h2 id="arch-title">See how your fleet fits together</h2>
+      <p>
+        The dashboard draws your fleet as an architecture diagram: every machine and the agents on it, the services that
+        send it webhooks, and how each of those deliveries is protected. A green line means Fleetlayer checks the
+        sender's signature, and an amber one means only a secret address protects it. Export it as SVG or PNG for a
+        security review or a SOC 2 report.
+      </p>
+    </header>
+    <Shot class="arch__shot" name="architecture-cloud" width={1440} height={712}
+      light={visualci("architecture/cloud-light-1440")} dark={visualci("architecture/cloud-dark-1440")}
+      alt="An architecture diagram of a demo fleet: GitHub, Sentry and CircleCI posting to the control plane on green lines with locks, Alertmanager and Gatus on amber ones, six machines with their nodes and plugins, and the outside services the nodes call." />
+    <ul class="arch__more">
+      <li>
+        <Shot name="architecture-columns" width={1440} height={842} crop
+          light={visualci("architecture/columns-light-1440")} dark={visualci("architecture/columns-dark-1440")}
+          alt="The Columns layout: senders, the control plane, machines with a tile per node, and the services they call, left to right." />
+        <p>Columns, in the order a delivery travels</p>
+      </li>
+      <li>
+        <Shot name="architecture-zones" width={1440} height={842} crop
+          light={visualci("architecture/zones-light-1440")} dark={visualci("architecture/zones-dark-1440")}
+          alt="The Zones layout: the internet, the control plane and the machines as trust zones, with each flow numbered." />
+        <p>Zones, with a table of every flow for an audit</p>
+      </li>
+      <li>
+        <Shot name="architecture-radial" width={1440} height={842} crop
+          light={visualci("architecture/radial-light-1440")} dark={visualci("architecture/radial-dark-1440")}
+          alt="The Radial layout: the control plane in the middle, machines on an inner ring and outside services on an outer ring." />
+        <p>Radial, for a glance</p>
+      </li>
+    </ul>
+    <p class="section-more"><a href="/screenshots/">Every layout, light and dark <span aria-hidden="true">→</span></a></p>
+  </section>
   <!-- Reserved for when sc-8333 ships: "Multiplayer AI agents" (a team working with the same agents). -->
 
   <section class="keep" aria-labelledby="keep-title">

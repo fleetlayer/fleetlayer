@@ -103,6 +103,14 @@ Give each agent only what its job needs. Your agent can set the rules up for you
 - **Secrets stay on your machines.** 1Password items reach only the roles you grant them to, and the control plane
   never stores them. Mark one "ask each time" and every run that needs it waits for your Touch ID or Face ID. https://fleetlayer.ai/docs/credentials/
 
+## See how your fleet fits together
+
+The dashboard draws your fleet as an architecture diagram: every machine and the agents on it, the services that send
+it webhooks, and how each of those deliveries is protected. A green line means Fleetlayer checks the sender's
+signature, and an amber one means only a secret address protects it. Export it as SVG or PNG for a security review or a
+SOC 2 report. It comes in four layouts: Cloud, Columns, Zones (with a table of every flow, for an audit) and Radial.
+https://fleetlayer.ai/screenshots/
+
 ## Keep everything you already use
 
 Fleetlayer works with the session manager you already run (herdr, tmux or Rex), and you keep using your terminal
