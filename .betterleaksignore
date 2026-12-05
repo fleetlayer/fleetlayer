@@ -29,3 +29,5 @@ cc7e4100c62f8987111d7c5a988dccbb291fa643:crates/fleetlayer-node/src/transcripts.
 9e4b441f671529bd6bc4352a0ceb0d82006f3a96:plugins/egress/src/tests.rs:generic-password:103
 # crates/fleetlayer-node/src/index.rs: a made-up base64url sample ("foobarbaz…") in a test of the blob filter (later commits build it from pieces)
 faa2799f9eea54c5460ed08bbd65c78ddd7bc079:crates/fleetlayer-node/src/index.rs:generic-api-key:1168
+# docs/browser-keys.md: a test vector's public P-256 key (browser_keys_tests.rs), not a secret
+8821c692774612268b3f86d7eb15b61bec099421:docs/browser-keys.md:generic-api-key:107
