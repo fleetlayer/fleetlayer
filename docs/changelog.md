@@ -59,7 +59,6 @@ Most releases need only the installer or a node's own update. These need more, o
   your weekly limit · resets …" now publishes `claude.token_health` as `ok: true` with `limited: true` and the limit,
   instead of `ok: false`, and `fleetlayer-claude-accounts` shows such an account as `ok` with its usage and reset times
   (also for an older node's `ok: false` limit answer), so CodexBar shows when it resets instead of "Token expired".
-
 - **Claude sessions start on the account with room (sc-9546).** Every session Fleetlayer starts or resumes now starts
   on the Claude account with the least of its week used, by the newest `claude.usage` readings, instead of Claude
   Code's own sign-in: the node asks ai-auth (its new `accounts` role, `_fleetlayer.dev/harness/account`) and opens the
@@ -69,18 +68,24 @@ Most releases need only the installer or a node's own update. These need more, o
   and the node closes it and resumes it on an account with room, telling it to carry on (once per session in 30
   minutes; with no room anywhere the menu stays). The menu's "Add funds" (and any option that spends money) is never
   offered as an answer. `_fleetlayer.dev/session/open` takes `env`.
-
 - **`scripts/on-dev` says when the build's memory cap killed it** (sc-9816). A build or test that ran past its memory
   scope used to fail with no error at all (systemd stops the whole scope, so cargo dies without a word). Now on-dev
   reads the scope's result and says it ran out of memory, or which signal killed it. The example parsers' test no
   longer fails on a build host whose `python3` is a mise shim: it runs copies of them outside the repository.
+- **Start approvals hash the same in every build.** What an approval of a session start is bound to (and a subscription's start) is now written in a fixed order by hand, so its hash no longer changes with serde_json's `preserve_order` feature, which any crate in a build can turn on. It's the order every release and image build already gave them (each builds a crate that turns the feature on), so approvals already given still match; only a build of the control plane alone hashed them with sorted keys (sc-9656).
+- **Kept by session, not by tab.** The reply window (a session may answer one that wrote to it within 24 hours),
+  watches, the policy's `children` (who started a session) and the audit log now record a session by its ID, with the
+  name it went by kept beside it for reading. A renamed session keeps its replies, watches and children, and a new
+  session that takes an old tab name inherits none of them. Subscriptions stay with their tab, and also remember the
+  session that made them: events follow it through a rename while it runs. `audit tail` shows the names. The first
+  step towards control planes that never see session names.
+
+## v0.4.28 (5 December 2026)
+
 - **Spend: a credentials file that arrives late costs no read.** On a new billing node the 1Password plugin writes the
   key files a minute or two after the spend plugin starts. The first read used to fail for every account and wait its
   whole interval (six hours for AWS). An account isn't asked now until its file is there, the file is looked for every
   minute, and a file still missing after ten minutes is a problem in the plugin's status.
-
-- **Start approvals hash the same in every build.** What an approval of a session start is bound to (and a subscription's start) is now written in a fixed order by hand, so its hash no longer changes with serde_json's `preserve_order` feature, which any crate in a build can turn on. It's the order every release and image build already gave them (each builds a crate that turns the feature on), so approvals already given still match; only a build of the control plane alone hashed them with sorted keys (sc-9656).
-
 - **Slack: a rotated token works without a restart.** The plugin reads its token files again at every check (every 5
   minutes), so a new bot token written to its file takes effect within 5 minutes, as the refused-token message says.
 - **Leases have fencing numbers** (sc-9592). Each lease that starts gets a number
@@ -97,12 +102,6 @@ Most releases need only the installer or a node's own update. These need more, o
   person never looked at (its offer to save what the agent copied with a page's "copy" button) has nobody to close it,
   and the agent's commands answered "busy" for ten minutes. The busy answer now says to open a new tab if it lasts a
   minute and the person isn't signing in there.
-- **Kept by session, not by tab.** The reply window (a session may answer one that wrote to it within 24 hours),
-  watches, the policy's `children` (who started a session) and the audit log now record a session by its ID, with the
-  name it went by kept beside it for reading. A renamed session keeps its replies, watches and children, and a new
-  session that takes an old tab name inherits none of them. Subscriptions stay with their tab, and also remember the
-  session that made them: events follow it through a rename while it runs. `audit tail` shows the names. The first
-  step towards control planes that never see session names.
 - **Witnesses cosign the audit log.** List witnesses in control.yaml (`audit_witnesses`: each one's address and
   cosignature key) and the control plane sends them each new checkpoint with a consistency proof, in the C2SP
   tlog-witness protocol, keeps their cosignatures and publishes them with the checkpoint; a witness behind for 15
