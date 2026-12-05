@@ -2911,6 +2911,7 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **How it was solved:** `scripts/format-rust` uses the local rustfmt, or streams the staged files through the build
   server's rustfmt over one SSH connection with each file's nearest `rustfmt.toml` and edition, and never blocks a
   commit. Lefthook runs the fixers one at a time with `stage_fixed: true`, every tool through mise at a pinned version.
+- **Setup per clone:** `mise install && lefthook install` (the hooks go in the git directory every worktree shares).
 - **Where it lives now:** `docs/guides/agents-building-software.md` ("Format in a git hook"), `lefthook.yml`,
   `scripts/format-rust`, `scripts/hook-tool`, `scripts/lint`.
 
