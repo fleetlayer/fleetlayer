@@ -44,6 +44,9 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
             "newsession" to Screen(listOf("-demoPage", "new"), "Usage tier"),
+            "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),
+            "prompt-plan" to Screen(listOf("-demoExtras", "-demoPrompt", "plan", "-place.sessions", "onboarding-1@server"), "Tell Claude what to change"),
+            "prompt-permission" to Screen(listOf("-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"), "No, and tell Claude what to do differently"),
             "approval" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes"),
             "proposal" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates"),
         )

@@ -272,6 +272,7 @@ pub fn blocked(p: &wire::Permission) -> BlockedPrompt {
                 n: i as u32 + 1,
                 label: o["name"].as_str().unwrap_or("").to_string(),
                 description: o["kind"].as_str().map(|k| k.replace('_', " ")),
+                preview: None,
             })
             .collect(),
         options_from: None,

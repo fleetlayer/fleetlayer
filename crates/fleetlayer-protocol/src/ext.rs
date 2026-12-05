@@ -946,6 +946,10 @@ pub struct PromptOption {
     pub label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// What the option would look like (a mock-up, a code snippet), when the asker gave one: Claude Code's
+    /// AskUserQuestion `preview`, Markdown in a fixed-width box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

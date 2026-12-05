@@ -215,6 +215,20 @@ data class Session(
         return prompt.kind.raw in only
     }
 
+    /** Whether its node takes one answer per question for a form of several (an older node says nothing: it does). */
+    val answersSeveralQuestions: Boolean get() = capabilities?.prompts?.answer?.let { it.multiQuestion == true } ?: true
+
+    /** Whether it takes several picks for one question. */
+    val answersMultipleChoice: Boolean get() = capabilities?.prompts?.answer?.let { it.multiSelect == true } ?: true
+
+    /** Whether it takes free text where a question offers it ("Type something"). */
+    val answersOther: Boolean get() = capabilities?.prompts?.answer?.let { it.other == true } ?: true
+
+    /** Whether every question of this prompt can be answered from here, as asked. */
+    fun canAnswerAll(prompt: BlockedPrompt): Boolean = canAnswer(prompt) &&
+        (prompt.questions.size <= 1 || answersSeveralQuestions) &&
+        (prompt.questions.none { it.multiSelect == true } || answersMultipleChoice)
+
     val listsSubagents: Boolean get() = capabilities?.let { it.subagents == true } ?: true
     val hasTranscript: Boolean get() = capabilities?.let { it.transcript == true } ?: true
 
@@ -438,8 +452,20 @@ data class BlockedPrompt(
         }
     }
 
-    data class Option(val n: Int, val label: String, val description: String? = null) {
+    data class Option(
+        val n: Int,
+        val label: String,
+        val description: String? = null,
+        /** What it would look like (a mock-up, a snippet), in a fixed-width box, when the asker gave one. */
+        val preview: String? = null,
+    ) {
         val id: Int get() = n
+
+        /** A plan's option that takes written feedback: "Tell Claude what to change". */
+        val takesFeedback: Boolean get() = label.startsWith("Tell Claude")
+
+        /** A permission prompt's "No, and tell Claude what to do differently": the words follow as a message. */
+        val refusesWithWords: Boolean get() = label.startsWith("No, and tell")
 
         companion object {
             fun fromJson(json: JsonElement): Option {
@@ -448,6 +474,7 @@ data class BlockedPrompt(
                     n = o.required("n") { it.asInt() },
                     label = o.required("label") { it.asString() },
                     description = o.optional("description") { it.asString() },
+                    preview = o.optional("preview") { it.asString() }?.takeIf { it.isNotBlank() },
                 )
             }
         }

@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile.ui
 import ai.fleetlayer.mobile.app.ChatEntry
 import ai.fleetlayer.mobile.app.Chats
 import ai.fleetlayer.mobile.app.Conversation
+import ai.fleetlayer.mobile.app.PromptForm
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.MessagePart
@@ -504,38 +505,26 @@ private fun ToolAsked(tool: BlockedPrompt.Tool) {
     }
 }
 
-/** What a blocked session is asking, with its options as buttons. */
+/**
+ * What a blocked session is asking, answered here as in its terminal: one card per question of a form (a pick, several
+ * for a multiple choice, or typed words for "Type something"), sent together once each has an answer; a single question
+ * with one pick goes on the tap. A plan's "Tell Claude what to change" and a permission prompt's "No, and tell Claude
+ * what to do differently" open a field for the words.
+ */
 @Composable
 private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     var problem by remember(prompt.id) { mutableStateOf<String?>(null) }
     var sending by remember(prompt.id) { mutableStateOf(false) }
+    val form = remember(prompt) { PromptForm(prompt, session.answersOther) }
     val scope = rememberCoroutineScope()
     val terminal = "Answer this one in its terminal."
-    fun options(options: List<BlockedPrompt.Option>, single: Boolean): @Composable () -> Unit = {
-        if (single) {
-            val can = session.canAnswer(prompt)
-            for (option in options) {
-                // A card of its own: a few lines of description stay left-aligned and readable.
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { alpha = if (sending) 0.5f else 1f }
-                        .background(colours.fillTertiary, RoundedCornerShape(12.dp))
-                        .clickable(remember { MutableInteractionSource() }, indication = null, enabled = !sending && can) {
-                            sending = true
-                            scope.launch {
-                                problem = chats.answer(session, prompt, listOf(PromptAnswer(pick = option.n)))
-                                sending = false
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Txt(option.label, Type.subheadline.weight(FontWeight.SemiBold))
-                    option.description?.let { Txt(it, Type.footnote, colours.secondary) }
-                }
-            }
-            if (!can && options.isNotEmpty()) Txt(terminal, Type.caption, colours.secondary)
+    val can = session.canAnswerAll(prompt)
+    fun send(answers: List<PromptAnswer>, then: String? = null) {
+        sending = true
+        scope.launch {
+            problem = chats.answer(session, prompt, answers)
+            if (problem == null && then != null) chats.say(then, session)
+            sending = false
         }
     }
     Column(
@@ -544,28 +533,108 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     ) {
         when (prompt.kind) {
             BlockedPrompt.Kind.QUESTION -> {
-                val single = prompt.questions.size == 1 && prompt.questions[0].multiSelect != true
-                prompt.questions.firstOrNull()?.let { q ->
-                    Txt(q.question, Type.subheadline.weight(FontWeight.SemiBold))
-                    options(q.options.filter { it.n != q.other }, single)()
+                val several = form.questions.size > 1
+                form.questions.forEachIndexed { q, question ->
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (several && !question.header.isNullOrBlank()) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
+                        Txt(question.question, Type.subheadline.weight(FontWeight.SemiBold))
+                        for (option in form.options(q)) {
+                            OptionCard(option, picked = form.picked(q, option.n), multi = form.isMulti(q), enabled = can && !sending) {
+                                if (form.answersOnTap) send(listOf(PromptAnswer(pick = option.n))) else form.tap(q, option.n)
+                            }
+                        }
+                        if (can && form.offersOther(q)) WordsField("Type something", form.typed(q), form.typing(q), !sending) { form.type(q, it) }
+                    }
                 }
-                if (prompt.questions.size > 1 || prompt.questions.firstOrNull()?.multiSelect == true) Txt(terminal, Type.caption, colours.secondary)
+                if (can && (!form.answersOnTap || form.typing(0))) {
+                    SendButton(if (form.isMulti(0) && !several) "Done" else "Send", form.complete && !sending) { form.answers()?.let { send(it) } }
+                }
+                if (!can) Txt(terminal, Type.caption, colours.secondary)
             }
-            BlockedPrompt.Kind.PERMISSION -> {
-                val tool = prompt.tool
-                if (tool != null) ToolAsked(tool) else Txt("Tool call", Type.subheadline.weight(FontWeight.SemiBold))
-                options(prompt.options, true)()
+            BlockedPrompt.Kind.PERMISSION, BlockedPrompt.Kind.PLAN -> {
+                if (prompt.kind == BlockedPrompt.Kind.PERMISSION) {
+                    val tool = prompt.tool
+                    if (tool != null) ToolAsked(tool) else Txt("Tool call", Type.subheadline.weight(FontWeight.SemiBold))
+                } else {
+                    Txt("Plan to approve", Type.subheadline.weight(FontWeight.SemiBold))
+                    prompt.plan?.let { Txt(it, Type.footnote, maxLines = 12) }
+                }
+                for (option in prompt.options) {
+                    val words = option.takesFeedback || option.refusesWithWords
+                    OptionCard(option, picked = words && form.wordsFor == option, multi = false, enabled = can && !sending) {
+                        if (words) form.askWords(option) else send(listOf(PromptAnswer(pick = option.n)))
+                    }
+                    if (form.wordsFor == option) {
+                        WordsField(if (option.takesFeedback) "What to change" else "What to do instead", form.words, true, !sending) { form.words = it }
+                        SendButton("Send", form.wordsAnswer() != null && !sending) { form.wordsAnswer()?.let { (answer, then) -> send(listOf(answer), then) } }
+                    }
+                }
                 // The node reads the choices off the session's screen a moment after the prompt shows.
-                if (prompt.options.isEmpty()) Txt(terminal, Type.caption, colours.secondary)
-            }
-            BlockedPrompt.Kind.PLAN -> {
-                Txt("Plan to approve", Type.subheadline.weight(FontWeight.SemiBold))
-                prompt.plan?.let { Txt(it, Type.footnote, maxLines = 12) }
-                options(prompt.options, true)()
+                if (!can || prompt.options.isEmpty()) Txt(terminal, Type.caption, colours.secondary)
             }
             BlockedPrompt.Kind.OTHER -> Txt("Waiting on a prompt in its terminal.", Type.footnote, colours.secondary)
         }
         problem?.let { Txt(it, Type.caption, colours.red) }
+    }
+}
+
+/** One option of a prompt, a card of its own so a few lines of description stay left-aligned; its preview below. */
+@Composable
+private fun OptionCard(option: BlockedPrompt.Option, picked: Boolean, multi: Boolean, enabled: Boolean, tap: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+            .background(if (picked) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
+            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled, onClick = tap)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (multi) {
+                Box(
+                    Modifier
+                        .size(20.dp)
+                        .background(if (picked) colours.accent else Color.Transparent, RoundedCornerShape(5.dp))
+                        .border(1.5.dp, if (picked) colours.accent else colours.tertiary, RoundedCornerShape(5.dp)),
+                    contentAlignment = Alignment.Center,
+                ) { if (picked) Symbol(Symbols.checkmark, Color.White, 12.dp) }
+                Spacer(Modifier.width(10.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Txt(option.label, Type.subheadline.weight(FontWeight.SemiBold))
+                option.description?.let { Txt(it, Type.footnote, colours.secondary) }
+            }
+            if (picked && !multi) {
+                Spacer(Modifier.width(8.dp))
+                Symbol(Symbols.checkmark, colours.accent, 14.dp)
+            }
+        }
+        option.preview?.let { preview ->
+            Box(Modifier.fillMaxWidth().background(colours.background, RoundedCornerShape(8.dp)).horizontalScroll(rememberScrollState())) {
+                Txt(preview, Type.caption.mono(), modifier = Modifier.padding(10.dp), maxLines = 20)
+            }
+        }
+    }
+}
+
+/** A field for a prompt's typed answer, lit while it's the one chosen. */
+@Composable
+private fun WordsField(placeholder: String, text: String, chosen: Boolean, enabled: Boolean, change: (String) -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, style = Type.subheadline)
+    }
+}
+
+@Composable
+private fun SendButton(title: String, enabled: Boolean, go: () -> Unit) {
+    BigButton(enabled = enabled, prominent = true, modifier = Modifier.fillMaxWidth(), height = 42.dp, go = go) { ink ->
+        Txt(title, Type.subheadline.weight(FontWeight.SemiBold), ink)
     }
 }
 

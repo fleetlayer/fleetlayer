@@ -43,6 +43,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Every prompt answered from the phone app.** A form of several questions gets a card per question, answered
+  together once each has an answer; a multiple choice has checkboxes and Done; "Type something" is a field on any
+  single-choice question; options show their previews; a plan's "Tell Claude what to change" and a permission
+  prompt's "No, and tell Claude what to do differently" take your words (the permission's are sent as a message after
+  the refusal). Before, only one question with one pick could be answered there. A prompt option now carries the
+  asker's `preview` (Claude Code's AskUserQuestion).
 - **Start a session from the phone app.** The + on Sessions opens New Session: a name, the machine (the one with the
   most room first; a full one is marked and warned about, and can still be chosen), its harness, session manager and
   model, the folder (that machine's recent ones offered), a first message and a usage tier. It opens the new

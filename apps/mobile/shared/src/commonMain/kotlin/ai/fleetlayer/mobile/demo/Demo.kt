@@ -87,6 +87,12 @@ data class DemoOptions(
      * `signin.service` and `signin.token`.
      */
     val page: String? = null,
+    /**
+     * With `-demoExtras`, what `onboarding` asks (`-demoPrompt form`): `form`, two questions (a multiple choice, and one
+     * with a preview on each option and "Type something"); `plan`, a plan to approve; `permission`, a command to allow,
+     * with "No, and tell Claude what to do differently". Without it, one question.
+     */
+    val prompt: String? = null,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -112,6 +118,7 @@ data class DemoOptions(
                 locked = "-demoLocked" in arguments,
                 approver = "-demoApprover" in arguments,
                 page = after("-demoPage"),
+                prompt = after("-demoPrompt"),
             )
         }
     }
@@ -147,6 +154,82 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** Whether the session that asks for permission still does. */
     private var asking = true
+
+    /** What `onboarding` asks with `-demoExtras` (`-demoPrompt`). */
+    private fun onboardingPrompt(): JsonObject {
+        fun option(n: Int, label: String, description: String? = null, preview: String? = null) =
+            obj("n" to n, "label" to label, "description" to description, "preview" to preview)
+        return when (options.prompt) {
+            "form" -> obj(
+                "id" to "ask-2", "kind" to "question", "source" to "hook",
+                "questions" to JsonArray(
+                    listOf(
+                        obj(
+                            "question" to "Which formatters should the generated workflows run?", "header" to "Formatters", "multiSelect" to true, "other" to 5,
+                            "options" to JsonArray(
+                                listOf(
+                                    option(1, "rustfmt", "Rust, with the repo's rustfmt.toml"),
+                                    option(2, "Prettier", "The site's TypeScript and Markdown"),
+                                    option(3, "Black", "The scripts folder"),
+                                    option(4, "shfmt", "Shell scripts"),
+                                    option(5, "Type something"),
+                                ),
+                            ),
+                        ),
+                        obj(
+                            "question" to "How should a failing check show in the pull request?", "header" to "Failures", "multiSelect" to false, "other" to 3,
+                            "options" to JsonArray(
+                                listOf(
+                                    option(1, "One summary comment", preview = "Checks: 2 failed\n  rustfmt   src/main.rs\n  Prettier  site/index.ts"),
+                                    option(2, "Inline annotations", preview = "src/main.rs:41\n  ~ fn main() {\n  rustfmt: wrong indent"),
+                                    option(3, "Type something"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            "plan" -> obj(
+                "id" to "ask-2", "kind" to "plan", "source" to "hook",
+                "plan" to "1. Add a welcome email with a link to the quick start.\n2. Send it when an account is made.\n3. Test it with the made-up mail server.",
+                "options" to JsonArray(
+                    listOf(
+                        option(1, "Yes, and auto-accept edits"),
+                        option(2, "Yes, and manually approve edits"),
+                        option(3, "Tell Claude what to change"),
+                    ),
+                ),
+            )
+            "permission" -> obj(
+                "id" to "ask-2", "kind" to "permission", "source" to "hook", "optionsFrom" to "screen",
+                "tool" to obj("name" to "Bash", "input" to obj("command" to "npm run send-test-email", "description" to "Send a test welcome email")),
+                "options" to JsonArray(
+                    listOf(
+                        option(1, "Yes"),
+                        option(2, "Yes, and don't ask again for npm run commands"),
+                        option(3, "No, and tell Claude what to do differently"),
+                    ),
+                ),
+            )
+            else -> obj(
+                "id" to "ask-2", "kind" to "question", "source" to "hook",
+                "questions" to JsonArray(
+                    listOf(
+                        obj(
+                            "question" to "Which guide should the welcome email link to?", "header" to "Guide", "multiSelect" to false, "other" to 3,
+                            "options" to JsonArray(
+                                listOf(
+                                    option(1, "The quick start", "Five steps, for one machine"),
+                                    option(2, "The full install guide", "Every option, for a team's own server"),
+                                    option(3, "Type something else"),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+    }
 
     /** With `-demoExtras`: whether `onboarding` still asks its question, and the two conversations it adds. */
     private var questioning = options.extras
@@ -658,23 +741,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 it["meta"] = JsonObject(
                     it.getValue("meta").jsonObject + mapOf(
                         "status" to JsonPrimitive("blocked"),
-                        "prompt" to obj(
-                            "id" to "ask-2", "kind" to "question", "source" to "hook",
-                            "questions" to JsonArray(
-                                listOf(
-                                    obj(
-                                        "question" to "Which guide should the welcome email link to?", "header" to "Guide", "multiSelect" to false, "other" to 3,
-                                        "options" to JsonArray(
-                                            listOf(
-                                                obj("n" to 1, "label" to "The quick start", "description" to "Five steps, for one machine"),
-                                                obj("n" to 2, "label" to "The full install guide", "description" to "Every option, for a team's own server"),
-                                                obj("n" to 3, "label" to "Type something else"),
-                                            ),
-                                        ),
-                                    ),
-                                ),
-                            ),
-                        ),
+                        "prompt" to onboardingPrompt(),
                     ),
                 )
             }

@@ -893,7 +893,7 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
         labels
             .iter()
             .enumerate()
-            .map(|(i, l)| PromptOption { n: i as u32 + 1, label: (*l).into(), description: None })
+            .map(|(i, l)| PromptOption { n: i as u32 + 1, label: (*l).into(), description: None, preview: None })
             .collect()
     };
     let base = |kind, tool, questions, opts: Vec<PromptOption>| BlockedPrompt {
@@ -956,13 +956,14 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
                             n: i as u32 + 1,
                             label: (*l).into(),
                             description: o["description"].as_str().filter(|d| !d.is_empty()).map(str::to_string),
+                            preview: None,
                         })
                         .collect();
                     // Free text: Codex's "other", or a question with no options at all.
                     let free = q["isOther"].as_bool().unwrap_or(false) || opts.is_empty();
                     let other = free.then(|| {
                         let n = opts.len() as u32 + 1;
-                        opts.push(PromptOption { n, label: "Type something".into(), description: None });
+                        opts.push(PromptOption { n, label: "Type something".into(), description: None, preview: None });
                         n
                     });
                     PromptQuestion {

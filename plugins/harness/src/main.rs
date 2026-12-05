@@ -993,6 +993,7 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
                     n: u32::try_from(o["n"].as_u64()?).ok()?,
                     label: o["label"].as_str()?.into(),
                     description: o["description"].as_str().map(str::to_string),
+                    preview: None,
                 })
             })
             .collect()

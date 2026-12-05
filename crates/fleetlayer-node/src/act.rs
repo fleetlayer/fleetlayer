@@ -2264,7 +2264,7 @@ pub fn parse_menu(screen: &str) -> Vec<PromptOption> {
         want += 1;
         i = j;
     }
-    found.into_iter().map(|(n, label)| PromptOption { n, label, description: None }).collect()
+    found.into_iter().map(|(n, label)| PromptOption { n, label, description: None, preview: None }).collect()
 }
 
 /// The start of the id of a prompt read off the screen: the rest is a hash of what the dialog says.
@@ -2472,7 +2472,7 @@ fn numbered_options(lines: &[&str]) -> Vec<PromptOption> {
     for l in lines {
         match numbered(l) {
             Some((n, label)) if n == options.len() as u32 + 1 => {
-                options.push(PromptOption { n, label, description: None });
+                options.push(PromptOption { n, label, description: None, preview: None });
                 under = true;
                 continue;
             }
@@ -2595,7 +2595,7 @@ fn read_claude_trust(screen: &str) -> Option<BlockedPrompt> {
         .take_while(|l| !l.is_empty() && !l.starts_with("Enter to confirm"))
         .map(|l| l.trim_start_matches('❯').trim())
         .enumerate()
-        .map(|(i, label)| PromptOption { n: i as u32 + 1, label: label.to_string(), description: None })
+        .map(|(i, label)| PromptOption { n: i as u32 + 1, label: label.to_string(), description: None, preview: None })
         .collect();
     if options.is_empty() {
         return None;
@@ -3093,7 +3093,7 @@ mod tests {
     fn menus_are_read_around_the_cursor() {
         let m = parse_menu(PERMISSION);
         assert_eq!(m.len(), 4);
-        assert_eq!(m[3], PromptOption { n: 4, label: "No".into(), description: None });
+        assert_eq!(m[3], PromptOption { n: 4, label: "No".into(), description: None, preview: None });
         // The plan's own numbered lines above aren't the menu.
         assert_eq!(
             labels(&parse_menu(PLAN)),
@@ -3305,7 +3305,9 @@ mod tests {
             header: "H".into(),
             question: "Which?".into(),
             multi_select: multi,
-            options: (1..=3).map(|n| PromptOption { n, label: format!("O{n}"), description: None }).collect(),
+            options: (1..=3)
+                .map(|n| PromptOption { n, label: format!("O{n}"), description: None, preview: None })
+                .collect(),
             other: Some(4),
         }
     }
@@ -5050,8 +5052,8 @@ pub(crate) mod live_tests {
             tool: None,
             plan: None,
             options: vec![
-                ext::PromptOption { n: 1, label: "Yes".into(), description: None },
-                ext::PromptOption { n: 2, label: "No".into(), description: None },
+                ext::PromptOption { n: 1, label: "Yes".into(), description: None, preview: None },
+                ext::PromptOption { n: 2, label: "No".into(), description: None, preview: None },
             ],
             options_from: Some("hook".into()),
             asked_by: None,

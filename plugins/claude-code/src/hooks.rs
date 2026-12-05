@@ -527,6 +527,7 @@ fn questions(input: &Value) -> Vec<PromptQuestion> {
                     n: i as u32 + 1,
                     label: o["label"].as_str().unwrap_or("").to_string(),
                     description: o["description"].as_str().map(str::to_string),
+                    preview: o["preview"].as_str().filter(|p| !p.trim().is_empty()).map(str::to_string),
                 })
                 .collect();
             PromptQuestion {
@@ -614,15 +615,19 @@ mod tests {
         let ask = ev(
             "PreToolUse",
             json!({"tool_name": "AskUserQuestion", "tool_use_id": "toolu_1", "tool_input": {"questions": [
-                {"question": "Which colour?", "header": "Colour", "options": [{"label": "Red", "description": "r"}, {"label": "Blue"}]},
+                {"question": "Which colour?", "header": "Colour", "options": [{"label": "Red", "description": "r", "preview": "[ red ]"}, {"label": "Blue"}]},
                 {"question": "Which sizes?", "header": "Sizes", "multiSelect": true, "options": [{"label": "S"}, {"label": "M"}]}
             ]}}),
         );
         assert_eq!(t.event(&ask, now).as_deref(), Some("s1"));
         let p = t.get("s1").unwrap().prompt.clone().unwrap();
         assert_eq!((p.id.as_str(), p.kind, p.source.as_str()), ("toolu_1", PromptKind::Question, "hook"));
-        assert_eq!(p.questions[0].options[1], PromptOption { n: 2, label: "Blue".into(), description: None });
+        assert_eq!(
+            p.questions[0].options[1],
+            PromptOption { n: 2, label: "Blue".into(), description: None, preview: None }
+        );
         assert_eq!((p.questions[0].other, p.questions[1].multi_select), (Some(3), true));
+        assert_eq!(p.questions[0].options[0].preview.as_deref(), Some("[ red ]"));
         // Another tool's PostToolUse doesn't clear it.
         assert_eq!(t.event(&ev("PostToolUse", json!({"tool_name": "Read", "tool_use_id": "toolu_0"})), now), None);
         assert!(

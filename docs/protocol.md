@@ -379,7 +379,9 @@ overseer agent speaking for them) can answer from anywhere:
   Codex's `exec_command` and Gemini CLI's `run_shell_command` are all `shell`, so an app reads `kind`, never the name.
   The node fills these in from one table for every harness (`fleetlayer_timeline::tool_kind`), and a prompt's tool also
   gets `description` (the harness's own line on what it's for); what a harness plugin set itself is kept.
-- `kind` is `question` (with `questions`; `other` is the option number for free text), `permission` (with `tool`:
+- `kind` is `question` (with `questions`; `other` is the option number for free text; an option's `preview` is what
+  it would look like, Markdown for a fixed-width box, when the asker gave one: Claude Code's AskUserQuestion
+  previews), `permission` (with `tool`:
   `{name, input}`) or `plan` (with `plan`, the text). For `permission` and `plan` the node reads the menu's `options`
   off the session's screen once it draws (`optionsFrom: "screen"`), since the agent's own report doesn't list them.
   A `permission` prompt also carries `askedBy` when a subagent asks ("the general-purpose agent", "the fork agent")
