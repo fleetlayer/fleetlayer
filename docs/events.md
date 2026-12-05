@@ -7,6 +7,14 @@ session when nobody subscribes (for GitHub's and CircleCI's webhooks, only CI th
 rest is kept and goes nowhere). Trouble nobody subscribes to, on a channel without a fallback, goes to the fleet's
 trouble fallback ([Events nobody hears](#events-nobody-hears)).
 
+A subscription or a watch a session makes rests on its `subscribe` grant on the channel ([Access control](access-control.md)), and
+that grant is decided again, quietly, before each event is delivered: once the policy stops allowing it (a deny, a
+narrower rule, a role window that closed), the subscription delivers nothing more, from the next event on. An `ask:` or
+`justify:` rule isn't put to anyone again per event: it was met when the subscription was made. One an admin made for a
+session (`fleetlayer-control subscribe`) keeps delivering whatever the session's own grants say, and so does one made before
+this was added, until the session subscribes again. `fleetlayer-control acl
+apply` (and `--check`) lists the subscriptions the new policy stops, and records each in the audit log.
+
 A session subscribes with `fleetlayer subscribe <channel> [--subject <s>]`, and reads the events it missed while it
 was offline with `fleetlayer events`. A subject matches exactly, with one widening: a repository's subject,
 `owner/repo`, also hears every `owner/repo@<branch or commit>` event (CircleCI jobs, GitHub runs on any branch), while

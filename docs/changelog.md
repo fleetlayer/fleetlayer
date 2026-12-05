@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A subscription stops when the grant it was made under goes.** A session's subscription was checked against its
+  `subscribe` grant only when it was made, so revoking the grant left it delivering until someone unsubscribed. The
+  grant is now decided again, quietly, before each event (no approval asked or audit entry per event), and `acl apply`
+  lists and records the subscriptions a new policy stops. Watches rest on the same grant. Subscriptions an admin made
+  with `fleetlayer-control subscribe` keep delivering, and so do subscriptions made before this release (an admin's and
+  a session's can't be told apart): a session's own follows its grant from the next time it subscribes again.
 - **A subscription to a repository hears its CI on every branch.** CI events are about `owner/repo@<branch>` (a
   CircleCI job, a GitHub run), and subjects matched exactly, so `fleetlayer subscribe ci --subject owner/repo
   --failures`, the form the docs give for a repository, never heard its failures, which went to the trouble fallback.

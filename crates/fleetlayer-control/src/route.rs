@@ -1792,12 +1792,13 @@ pub async fn publish_matching(
         subjects.push(s);
     }
     subjects.extend(also.iter().map(String::as_str));
-    let mut targets = if subjects.len() > 1 {
-        db::targets_any(&app.db, tenant, &e, &subjects).await
+    let matched = if subjects.len() > 1 {
+        db::matched_any(&app.db, tenant, &e, &subjects).await
     } else {
-        db::targets(&app.db, tenant, &e, subjects.first().copied()).await
+        db::matched(&app.db, tenant, &e, subjects.first().copied()).await
     }
     .map_err(RpcError::internal)?;
+    let mut targets = still_granted(app, tenant, &e.channel, matched).await;
     let readable = async |t: &str| may_have_event(app, tenant, &e.channel, e.subject.as_deref(), &e.body, t).await;
     // Decided and delivered for every target at once: one after another, a busy fleet's status events (each waiting on
     // every subscriber in turn, up to DELIVER_TIMEOUT each) came in faster than they went out, and the queue of
@@ -1847,7 +1848,13 @@ pub async fn publish_matching(
     let fallback_line = fallback.as_ref().and_then(|f| Some((f.target().to_string(), f.line()?)));
     // The watches it fires: only those whose session may read it are taken (removed, so each fires once).
     let matching = crate::watches::matching(&app.db, tenant, &e).await.map_err(RpcError::internal)?;
-    let may: Vec<bool> = futures::future::join_all(matching.iter().map(|w| readable(&w.target))).await;
+    // A watch rests on its session's `subscribe` grant as a subscription does, decided again now (sc-9905).
+    let may: Vec<bool> = futures::future::join_all(
+        matching
+            .iter()
+            .map(async |w| readable(&w.target).await && grant_holds(app, tenant, &w.target, &e.channel).await),
+    )
+    .await;
     let watching: Vec<_> = matching.iter().zip(may).filter(|(_, ok)| *ok).map(|(w, _)| w.id.clone()).collect();
     let fired = crate::watches::take(&app.db, tenant, &watching).await.map_err(RpcError::internal)?;
     let watched = futures::future::join_all(
@@ -1934,6 +1941,35 @@ pub async fn may_have_event(
         }
         None => true,
     }
+}
+
+/// Where the subscriptions an event matched still deliver: one an admin made always, and one its target made under its
+/// own `subscribe` grant only while the policy still allows that, decided again quietly (sc-9905: revoking the grant
+/// stops the subscription at the next event). Each target once.
+pub async fn still_granted(app: &App, tenant: &str, channel: &str, matched: Vec<db::Matched>) -> Vec<String> {
+    let mut own: Vec<&String> = matched.iter().filter_map(|m| m.own_grant_of.as_ref()).collect();
+    own.sort();
+    own.dedup();
+    // Decided for every target at once, as deliveries are: one after another held up busy channels (3 Dec 2026).
+    let ok = futures::future::join_all(own.iter().map(|t| grant_holds(app, tenant, t, channel))).await;
+    let held: std::collections::HashSet<&String> =
+        own.into_iter().zip(ok).filter(|(_, ok)| *ok).map(|(t, _)| t).collect();
+    let mut out: Vec<String> = matched
+        .iter()
+        .filter(|m| m.own_grant_of.as_ref().is_none_or(|t| held.contains(t)))
+        .map(|m| m.to.clone())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Whether `target` may still subscribe to `channel` as it did to make a subscription or a watch, decided quietly: its
+/// `subscribe` grant ([`crate::authz::may_quietly`]) and, on the channels whose events carry people's addresses, the
+/// rule naming it (`mentions::may_subscribe`).
+pub async fn grant_holds(app: &App, tenant: &str, target: &str, channel: &str) -> bool {
+    crate::mentions::may_subscribe(app, tenant, target, channel).await.is_ok()
+        && crate::authz::may_quietly(app, tenant, target, "subscribe", &format!("channel:{channel}")).await
 }
 
 /// [`deliver_event`], with a line of Fleetlayer's own after the event for a session (a fired watch says so).
@@ -2285,6 +2321,80 @@ mod tests {
                 missed[0]["watch"].as_str(),
                 Some(format!("This was your watch {id} (\"the deploy\"): it has fired and ended.").as_str())
             );
+        }
+
+        /// A subscription its target made under its own `subscribe` grant stops at the next event once the policy no
+        /// longer lets it subscribe; one an admin made keeps delivering. An `ask:` rule never asks per event (sc-9905).
+        #[tokio::test]
+        async fn a_revoked_subscribe_grant_stops_a_subscription_its_target_made() {
+            let (app, home) = fleet().await;
+            let store = |text: String| {
+                let db = app.db.clone();
+                async move { crate::authz::store(&db, "default", &text).await.unwrap() }
+            };
+            store("version: 2\ndefault: allow\nask: []\n".into()).await;
+            for (target, admin_made) in [("plugin:own@home", false), ("plugin:admin@home", true)] {
+                let s = crate::db::Subscription {
+                    channel: "rooms".into(),
+                    target: target.into(),
+                    admin_made,
+                    ..Default::default()
+                };
+                crate::db::subscribe(&app.db, "default", &s).await.unwrap();
+            }
+            let event = |text: &str| Event {
+                channel: "rooms".into(),
+                kind: "matrix.message".into(),
+                subject: Some("!ops".into()),
+                at: jiff::Timestamp::now(),
+                dedupe_key: None,
+                summary: format!("sam: {text}"),
+                body: json!({"text": text}),
+            };
+            let reached = async |text: &str| -> Vec<String> {
+                let r = publish(&app, "default", event(text), "matrix on home").await.unwrap();
+                let mut t: Vec<String> = r.deliveries.iter().filter(|d| d.ok).map(|d| d.target.clone()).collect();
+                t.sort();
+                t
+            };
+            assert_eq!(reached("one").await, ["plugin:admin@home", "plugin:own@home"]);
+            // An ask rule on subscribing: what was granted keeps delivering, and nobody is asked per event.
+            store(
+                "version: 2\ndefault: allow\nask:\n  - { who: \"plugin:own@home\", can: subscribe, for: 1h }\n".into(),
+            )
+            .await;
+            assert_eq!(reached("two").await, ["plugin:admin@home", "plugin:own@home"]);
+            let asked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals").fetch_one(&app.db).await.unwrap();
+            assert_eq!(asked, 0, "nobody was asked");
+            // The grant revoked: the target's own subscription stops at once, the admin's doesn't.
+            let deny = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"plugin:own@home\", can: subscribe }\n  - { who: \"watcher@laptop\", can: subscribe }\n";
+            // A watch rests on the same grant.
+            let w = fleetlayer_protocol::link::WatchRequest {
+                channel: "rooms".into(),
+                subject: Some("!ops".into()),
+                kinds: vec![],
+                target: "watcher@laptop".into(),
+                note: None,
+                for_secs: None,
+                address: None,
+            };
+            crate::watches::add(&app, "default", &w).await.unwrap();
+            let stopping = crate::policy_files::subscriptions_stopping(&app.db, "default", deny).await.unwrap();
+            assert_eq!(stopping.iter().map(|s| s.target.as_str()).collect::<Vec<_>>(), ["plugin:own@home"]);
+            store(deny.into()).await;
+            let r = publish(&app, "default", event("three"), "matrix on home").await.unwrap();
+            let to: Vec<&str> = r.deliveries.iter().map(|d| d.target.as_str()).collect();
+            assert_eq!(to, ["plugin:admin@home"], "neither the revoked subscription nor the watch");
+            let texts = |plugin: &str| -> Vec<String> {
+                let served = home.served.try_lock().unwrap().clone();
+                served
+                    .iter()
+                    .filter(|p| p["plugin"] == plugin)
+                    .filter_map(|p| p["event"]["body"]["text"].as_str().map(String::from))
+                    .collect()
+            };
+            assert_eq!(texts("own"), ["one", "two"]);
+            assert_eq!(texts("admin"), ["one", "two", "three"]);
         }
 
         /// An event goes to all its subscribers at once: one after another, slow subscribers held up every status

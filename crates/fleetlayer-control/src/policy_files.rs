@@ -147,6 +147,33 @@ pub async fn run(app: Arc<App>, sources: Vec<Source>) {
     }
 }
 
+/// The subscriptions in `tenant` made under their target's own `subscribe` grant that the policy in `text` stops: the
+/// stored policy allows them and `text` doesn't, decided in `tenant` (sc-9905: a revoked grant stops a subscription at
+/// its next event). What `acl apply` lists and records. Subscriptions an admin made aren't affected.
+pub async fn subscriptions_stopping(db: &Db, tenant: &str, text: &str) -> anyhow::Result<Vec<crate::db::Subscription>> {
+    let new = crate::policy::Compiled::parse(text)?;
+    let (old_text, _) = crate::authz::effective(db, tenant).await?;
+    let old = crate::policy::Compiled::parse(&old_text)?;
+    let fleet = crate::directory::Fleet::load(db).await?;
+    let Some(t) = fleet.tenant(tenant) else { return Ok(vec![]) };
+    let scope = Some(crate::policy::Scope::new(&fleet, t));
+    let mut out = vec![];
+    for s in crate::db::subscriptions(db, tenant).await? {
+        if s.admin_made {
+            continue;
+        }
+        let on = format!("channel:{}", s.channel);
+        let allowed = |p: &crate::policy::Compiled| {
+            p.decide_in(scope, &s.target, "subscribe", &on, false)
+                .is_ok_and(|d| d.allowed && p.people_refusal(&d, &s.target, "subscribe", &on).is_none())
+        };
+        if allowed(&old) && !allowed(&new) {
+            out.push(s);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

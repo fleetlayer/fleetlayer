@@ -454,8 +454,8 @@ pub fn fallback_takes(e: &Event) -> bool {
 async fn heard(app: &App, tenant: &str, e: &Event, also: &[String]) -> bool {
     let mut subjects: Vec<&str> = e.subject.iter().map(String::as_str).collect();
     subjects.extend(also.iter().map(String::as_str));
-    let subscribed = match db::targets_any(&app.db, tenant, e, &subjects).await {
-        Ok(t) => !t.is_empty(),
+    let subscribed = match db::matched_any(&app.db, tenant, e, &subjects).await {
+        Ok(m) => !crate::route::still_granted(app, tenant, &e.channel, m).await.is_empty(),
         Err(err) => {
             tracing::warn!("finding a webhook event's subscribers: {err}");
             true
@@ -711,6 +711,10 @@ async fn retry_results(
     within: i64,
     now: i64,
 ) -> anyhow::Result<()> {
+    // Made under the target's own grant: when that's gone, nothing more is delivered and it isn't renewed (sc-9905).
+    if !crate::route::grant_holds(app, tenant, target, channel).await {
+        return Ok(());
+    }
     let mut oldest_failing: Option<i64> = None;
     for (id, at) in db::undelivered(&app.db, tenant, target, done).await? {
         let Some((e, source)) = db::event(&app.db, id).await? else { continue };
@@ -1918,6 +1922,8 @@ mod tests {
                 audit: crate::audit::Audit::new(None),
             });
             db::enrol(&app.db, "default", "laptop").await.unwrap();
+            // Its sessions belong to the tenant, so their subscriptions (made under their own grant) still deliver.
+            crate::people::agent_admit(&app.db, "default", "*@laptop", "admin").await.unwrap();
             let (a_tx, a_rx) = mpsc::channel(64);
             let (b_tx, b_rx) = mpsc::channel(64);
             let inbox = Arc::new(Inbox::default());

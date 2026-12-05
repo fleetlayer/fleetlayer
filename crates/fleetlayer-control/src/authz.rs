@@ -1620,6 +1620,30 @@ pub async fn may_read(app: &App, home: &str, who: &str, target: &str) -> bool {
     true
 }
 
+/// Whether `who` may still `verb` `target` as a stored grant needs it at use (a subscription the target made under its
+/// own `subscribe` grant, decided again at each delivery: sc-9905), quietly: nothing asked, recorded or published. An
+/// `ask:` or `justify:` rule was met when the grant was used to make it, so it isn't met again per event; a rule that
+/// no longer allows it, a deny or a role window that's off refuses it, in any tenant that decides it.
+pub async fn may_quietly(app: &App, home: &str, who: &str, verb: &str, target: &str) -> bool {
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
+    let deciders = fleet.deciders_from(Some(home), who, target);
+    if deciders.is_empty() {
+        return false;
+    }
+    let child = child_of_target(app, &deciders, home, who, target).await;
+    for tenant in deciders {
+        let Ok(p) = app.authz.policy(&app.db, &tenant.id).await else { return false };
+        if !matches!(window_off(app, &tenant.id, &p, who, target).await, Ok(None)) {
+            return false;
+        }
+        let scope = Scope { child, ..Scope::from_home(&fleet, tenant, Some(home)) };
+        if !p.decide_in(Some(scope), who, verb, target, false).is_ok_and(|d| d.allowed) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Whether a session share opens `who`'s `read` of `target`, which no rule decides (`names`: the session's, when the
 /// caller knows them). The quiet filters ask it as `say_in` does, so a shared session shows in lists and events.
 async fn shared_read(app: &App, scope: Scope<'_>, who: &str, target: &str, names: Option<&[String]>) -> bool {

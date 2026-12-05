@@ -750,6 +750,11 @@ pub struct Subscription {
     /// The session that made it, `<session id>@<node>`, when the plane knew it (sc-9581).
     #[serde(skip)]
     pub session: Option<String>,
+    /// An admin made it for its target (`fleetlayer-control subscribe`): it keeps delivering whatever the target's own
+    /// grants say. Otherwise the target made it under its own `subscribe` grant, decided again at each delivery
+    /// (sc-9905). The newest to subscribe decides.
+    #[serde(skip)]
+    pub admin_made: bool,
     /// It starts its session when an event comes and the session isn't running (`starts.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<StartWith>,
@@ -895,7 +900,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     let session = session_subject(db, tenant, &s.target).await;
     let updated = sqlx::query(
         "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?, kinds = ?, failures = ?, actions = ?,
-         skip_bots = ?, skip_authors = ?, session = COALESCE(?, session)
+         skip_bots = ?, skip_authors = ?, session = COALESCE(?, session), admin_made = ?
          WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
     )
     .bind(start)
@@ -907,6 +912,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(s.skip_bots)
     .bind(&skip_authors)
     .bind(&session)
+    .bind(s.admin_made)
     .bind(tenant)
     .bind(&s.channel)
     .bind(&s.subject)
@@ -918,8 +924,8 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     }
     sqlx::query(
         "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
-         start_harness, kinds, failures, actions, skip_bots, skip_authors, session)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         start_harness, kinds, failures, actions, skip_bots, skip_authors, session, admin_made)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
@@ -935,6 +941,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(s.skip_bots)
     .bind(&skip_authors)
     .bind(&session)
+    .bind(s.admin_made)
     .execute(db)
     .await?;
     crate::unheard::heard(db, tenant, &s.channel, s.subject.as_deref()).await
@@ -1180,8 +1187,8 @@ pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Res
 pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscription>> {
     let rows = sqlx::query(
         "SELECT channel, subject, target, session, start, start_cwd, start_harness, starts, last_start_at,
-         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
-         WHERE tenant = ?
+         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors, admin_made
+         FROM subscriptions WHERE tenant = ?
          ORDER BY channel, target",
     )
     .bind(tenant)
@@ -1196,6 +1203,7 @@ pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscrip
                 target: r.get("target"),
                 session: r.get("session"),
                 start: start_with(r),
+                admin_made: r.get("admin_made"),
                 ..Default::default()
             }
             .with_filters(r)
@@ -1206,23 +1214,6 @@ pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscrip
 /// A subscription row's list in `column` (kinds, actions, skip_authors; `[]` when it holds anything else).
 fn list_of(r: &sqlx::sqlite::SqliteRow, column: &str) -> Vec<String> {
     serde_json::from_str(&r.get::<String, _>(column)).unwrap_or_default()
-}
-
-/// The targets event `e` goes to when it matches any of `subjects` (a GitHub workflow run matches its branch and its
-/// commit): each target once, whichever of its subscriptions takes it.
-pub async fn targets_any(
-    db: &Db,
-    tenant: &str,
-    e: &fleetlayer_protocol::ext::Event,
-    subjects: &[&str],
-) -> anyhow::Result<Vec<String>> {
-    let mut out = targets(db, tenant, e, subjects.first().copied()).await?;
-    for s in subjects.iter().skip(1) {
-        out.extend(targets(db, tenant, e, Some(s)).await?);
-    }
-    out.sort();
-    out.dedup();
-    Ok(out)
 }
 
 /// The repository a subject of the form `<owner>/<repo>@<branch or commit>` is about (a CircleCI job's, a GitHub run's,
@@ -1241,16 +1232,69 @@ pub fn whole_repo(subject: &str) -> Option<&str> {
     (!owner.is_empty() && !name.is_empty() && !name.contains('/') && !subject.contains('@')).then_some(subject)
 }
 
-/// The targets event `e` goes to as about `subject`: subscriptions to its whole channel, those to that subject, and
-/// for `owner/repo@…`, those to the whole repository ([`repo_of`]), whose filters take it ([`Subscription::wants`]).
+/// [`targets`] for every subject in `subjects`.
+#[cfg(test)]
+pub async fn targets_any(
+    db: &Db,
+    tenant: &str,
+    e: &fleetlayer_protocol::ext::Event,
+    subjects: &[&str],
+) -> anyhow::Result<Vec<String>> {
+    Ok(names(matched_any(db, tenant, e, subjects).await?))
+}
+
+/// The targets event `e` goes to as about `subject`, each once, before grants are decided again (`route::still_granted`).
+#[cfg(test)]
 pub async fn targets(
     db: &Db,
     tenant: &str,
     e: &fleetlayer_protocol::ext::Event,
     subject: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
+    Ok(names(matched(db, tenant, e, subject).await?))
+}
+
+/// One subscription an event matched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Matched {
+    /// Where it goes: the session that subscribed while it runs, under the name it goes by now; otherwise the target.
+    pub to: String,
+    /// The target that made it under its own `subscribe` grant, decided again before it's delivered (sc-9905); None
+    /// for one an admin made.
+    pub own_grant_of: Option<String>,
+}
+
+#[cfg(test)]
+fn names(m: Vec<Matched>) -> Vec<String> {
+    let mut out: Vec<String> = m.into_iter().map(|m| m.to).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// [`matched`] for every subject in `subjects` (a GitHub workflow run matches its branch and its commit).
+pub async fn matched_any(
+    db: &Db,
+    tenant: &str,
+    e: &fleetlayer_protocol::ext::Event,
+    subjects: &[&str],
+) -> anyhow::Result<Vec<Matched>> {
+    let mut out = matched(db, tenant, e, subjects.first().copied()).await?;
+    for s in subjects.iter().skip(1) {
+        out.extend(matched(db, tenant, e, Some(s)).await?);
+    }
+    Ok(out)
+}
+
+/// The subscriptions event `e` matches as about `subject`, as [`targets`] decides them, with how each was granted.
+pub async fn matched(
+    db: &Db,
+    tenant: &str,
+    e: &fleetlayer_protocol::ext::Event,
+    subject: Option<&str>,
+) -> anyhow::Result<Vec<Matched>> {
     let rows = sqlx::query(
-        "SELECT target, session, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
+        "SELECT target, session, kinds, failures, actions, skip_bots, skip_authors, admin_made FROM subscriptions
          WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ? OR subject = ?) ORDER BY target",
     )
     .bind(tenant)
@@ -1259,17 +1303,19 @@ pub async fn targets(
     .bind(subject.and_then(repo_of))
     .fetch_all(db)
     .await?;
-    let mut out: Vec<String> = vec![];
+    let mut out = vec![];
     for r in rows.iter().filter(|r| Subscription::filters_of(r).wants(e)) {
-        // To the session that subscribed while it runs, under the name it goes by now; otherwise to the tab.
         let running = match r.get::<Option<String>, _>("session") {
             Some(session) => running_name(db, tenant, &session).await,
             None => None,
         };
-        out.push(running.unwrap_or_else(|| r.get("target")));
+        let target: String = r.get("target");
+        let admin_made: bool = r.get("admin_made");
+        out.push(Matched {
+            to: running.unwrap_or_else(|| target.clone()),
+            own_grant_of: (!admin_made).then_some(target),
+        });
     }
-    out.sort();
-    out.dedup();
     Ok(out)
 }
 

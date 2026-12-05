@@ -1626,7 +1626,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Subscribe { channel, target, subject, start, cwd, harness } => {
             anyhow::ensure!(route::split_target(&target).is_some(), "{target} isn't <tab>@<node>");
             let start = start.then(|| db::StartWith { cwd, harness, ..Default::default() });
-            let s = Subscription { channel, subject, target, start, ..Default::default() };
+            let s = Subscription { channel, subject, target, start, admin_made: true, ..Default::default() };
             starts::check(&s).map_err(|e| anyhow::anyhow!("{}", e.message))?;
             db::subscribe(&db, t, &s).await
         }
@@ -2002,6 +2002,14 @@ async fn main() -> anyhow::Result<()> {
                     for g in &grants {
                         eprintln!("warning: {g}");
                     }
+                    // Decided against the stored policy, so before it's replaced.
+                    let stopping = match policy_files::subscriptions_stopping(&db, &pt, &text).await {
+                        Ok(s) => s,
+                        Err(e) => {
+                            eprintln!("warning: couldn't list the subscriptions this policy stops: {e}");
+                            vec![]
+                        }
+                    };
                     let diff = policy_files::apply_text(&db, &pt, &text, check)
                         .await
                         .map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
@@ -2011,6 +2019,15 @@ async fn main() -> anyhow::Result<()> {
                     };
                     for l in &diff {
                         println!("{l}");
+                    }
+                    // Subscriptions made under their target's own grant stop at their next event (sc-9905).
+                    let verb = if check { "would stop" } else { "stop" };
+                    for s in &stopping {
+                        let what = format!("{} {}", s.channel, s.subject.as_deref().unwrap_or("(every subject)"));
+                        println!("Subscription {verb}: {} to {what}: the policy no longer lets it subscribe.", s.target);
+                        if !check {
+                            people::log(&db, &pt, &cli.actor, "acl.subscription_stopped", &s.target, &what).await?;
+                        }
                     }
                     if check {
                         println!("Would apply {} (version 2).", file.display());

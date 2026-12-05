@@ -311,7 +311,8 @@ pub async fn move_listeners(
         }
         let starts: bool = r.get("start");
         let moved = sqlx::query(
-            "UPDATE OR IGNORE subscriptions SET target = ?, session = ?,
+            // Held now by a target the session chose, under that target's own grant (checked above), not an admin's.
+            "UPDATE OR IGNORE subscriptions SET target = ?, session = ?, admin_made = 0,
              start_cwd = CASE WHEN ? AND ? IS NOT NULL THEN ? ELSE start_cwd END WHERE id = ?",
         )
         .bind(to)
