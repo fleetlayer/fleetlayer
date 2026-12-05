@@ -986,7 +986,12 @@ pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
         "Sessions",
         &esc(&format!("{} running{in_}{where_}.", plural(live.len(), "session", "sessions"))),
     ));
-    o.push_str(&search_form(c.csrf, ""));
+    let _ = write!(
+        o,
+        r#"<div class="sessions-tools">{}<a class="btn btn-sm btn-primary" href="/sessions/new">{}New session</a></div>"#,
+        search_form(c.csrf, ""),
+        icon("plus")
+    );
     // The node filter keeps the manager filter, and the manager filter is one chip to take off.
     o.push_str(r#"<nav class="filters" aria-label="Filter by node">"#);
     if let Some(m) = manager {

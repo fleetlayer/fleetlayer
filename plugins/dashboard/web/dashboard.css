@@ -108,6 +108,7 @@ section { margin-top: 2.5rem; }
 .demo-banner .btn { flex: none; }
 .notice.is-bad { background: var(--color-bad-soft); color: var(--color-bad); }
 .notice.is-ok { background: var(--color-ok-soft); color: var(--color-ok); }
+.notice.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
 .notice-text { color: var(--color-ink); }
 
 /* The four numbers: one strip, cells divided by hairlines. The number stays ink; a small dot by the label says when one
@@ -273,6 +274,10 @@ section + .strip { margin-top: 2.5rem; }
   border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm); background: var(--color-surface);
   color: var(--color-ink); font: inherit; font-size: var(--text-sm);
 }
+/* Sessions: the search beside New session, which goes under it on a phone. */
+.sessions-tools { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2xs) var(--space-sm); margin: 0 0 var(--space-sm); }
+.sessions-tools .search { flex: 1 1 18rem; margin: 0; }
+.sessions-tools > .btn { flex: none; white-space: nowrap; }
 .search-hits { list-style: none; margin: 0 0 var(--space-md); padding: 0; }
 .search-hits li { padding: var(--space-xs) 0; border-bottom: 1px solid var(--color-rule); }
 .search-hits .hit-where { margin: 0; font-weight: 600; font-size: var(--text-sm); }
@@ -462,8 +467,20 @@ select.input { appearance: auto; }
 .share-form .label .sub { display: inline; }
 /* Agents read only: with Chat chosen, the box fades (the control plane refuses chat with agents). */
 .share-form:has(input[name="verb"][value="chat"]:checked) .choice-agents { opacity: 0.5; }
+/* New session (new_session.rs): the machine (a form of its own) over the rest, in one card. */
+.new-session {
+  display: grid; gap: var(--space-sm); max-width: 40rem; padding: var(--space-md);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card);
+}
+.new-session-form { display: grid; gap: var(--space-sm); }
+.new-session .notice, .new-session > .hint { margin: 0; }
+.new-session .field-wide { max-width: none; }
+.new-session .label .sub { display: inline; font-weight: 400; color: var(--color-ink-3); }
+.new-session .input.mono { font-family: var(--font-mono); font-size: var(--text-sm); }
+.new-session textarea.input { height: auto; min-height: 7rem; padding: var(--space-2xs) var(--space-xs); line-height: 1.5; resize: vertical; }
 .share-actions { display: flex; justify-content: flex-end; }
 @media (max-width: 40rem) {
   .share-form { padding: var(--space-sm); }
+  .new-session { padding: var(--space-sm); }
   .share-actions .btn { width: 100%; }
 }

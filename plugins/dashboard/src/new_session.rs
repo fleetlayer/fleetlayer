@@ -1,0 +1,315 @@
+//! New session (sc-9591): the dashboard's way to start a session, as the phone's New Session does (sc-9584). The
+//! machine (the one with the most room chosen first; a full one marked and warned about, and still allowed), a name,
+//! the folder (with that machine's recent ones), its harness, session manager and model, a first message and a usage
+//! tier, all from what `GET /v1/sessions/start` reports for the person signed in. Start is `POST /v1/sessions/start`
+//! as that person (the dashboard's delegate token naming them), so the control plane's checks are theirs: start
+//! limits, room, the policy's `start`, and the first message checked as their say is.
+
+use std::fmt::Write as _;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::icons::icon;
+use crate::views::{esc, page_head};
+
+/// The form, as the browser sends it. Blank fields are left to the node's defaults.
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct StartForm {
+    pub csrf: String,
+    #[serde(default)]
+    pub node: String,
+    #[serde(default)]
+    pub tab: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub harness: String,
+    #[serde(default)]
+    pub manager: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default)]
+    pub tier: String,
+}
+
+/// The longest first message the form takes (the control plane has its own limit, and says so).
+const MAX_PROMPT: usize = 20_000;
+
+/// `POST /v1/sessions/start`'s body, or what to fix first.
+pub fn body(f: &StartForm) -> Result<Value, String> {
+    let blank = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
+    let tab = blank(&f.tab).ok_or_else(|| "Give it a name.".to_string())?;
+    let cwd = blank(&f.cwd).ok_or_else(|| "Give it a folder to work in.".to_string())?;
+    if !cwd.starts_with('/') {
+        return Err("The folder is a full path, from /.".into());
+    }
+    let tier = match f.tier.trim() {
+        "" => None,
+        t => Some(t.parse::<u8>().ok().filter(|t| (1..=9).contains(t)).ok_or_else(|| "A tier is 1 to 9.".to_string())?),
+    };
+    if f.prompt.chars().count() > MAX_PROMPT {
+        return Err(format!("A first message is at most {MAX_PROMPT} characters."));
+    }
+    // Line endings as a browser sends them (CRLF) become the plain newlines a terminal paste takes.
+    let prompt = Some(f.prompt.replace("\r\n", "\n")).filter(|p| !p.trim().is_empty());
+    Ok(json!({
+        "node": blank(&f.node), "tab": tab, "cwd": cwd, "harness": blank(&f.harness), "manager": blank(&f.manager),
+        "model": blank(&f.model), "prompt": prompt, "tier": tier,
+    }))
+}
+
+/// What a start answers, in words for the Sessions page.
+pub fn done_words(answer: &Value) -> String {
+    let tab = answer["tab"].as_str().unwrap_or("the session");
+    match answer["node"].as_str() {
+        Some(node) => format!("Started {tab} on {node}. It shows here once {node} lists it."),
+        None => format!("Started {tab}."),
+    }
+}
+
+/// The machine the form is for: the one asked for, if the person may start there; else the one with the most room;
+/// else the first.
+fn chosen<'a>(options: &'a Value, asked: Option<&str>) -> Option<&'a Value> {
+    let nodes = options["nodes"].as_array()?;
+    let named = |n: Option<&str>| n.and_then(|n| nodes.iter().find(|x| x["node"].as_str() == Some(n)));
+    named(asked).or_else(|| named(options["suggested"].as_str())).or_else(|| nodes.first())
+}
+
+fn strings(v: &Value) -> Vec<&str> {
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
+}
+
+/// The page: the options for the person (or why there are none), with `kept` filled in again after a refusal
+/// (`problem`).
+pub fn page(
+    options: Result<&Value, &str>,
+    asked: Option<&str>,
+    csrf: &str,
+    kept: Option<&StartForm>,
+    problem: Option<&str>,
+) -> String {
+    let mut o = page_head("New session", "Start an agent session on one of your machines.");
+    if let Some(p) = problem {
+        let _ = write!(
+            o,
+            r#"<div class="notice is-bad" role="alert">{}<p class="notice-text">{}</p></div>"#,
+            icon("alert-triangle"),
+            esc(p)
+        );
+    }
+    let options = match options {
+        Ok(o) => o,
+        Err(why) => {
+            let _ = write!(o, r#"<p class="empty">{}</p>"#, esc(why));
+            return o;
+        }
+    };
+    let Some(node) = chosen(options, asked.or(kept.map(|k| k.node.as_str()))) else {
+        o.push_str(
+            r#"<p class="empty">There's no machine you may start a session on now: none is online with a harness, or the access rules don't let you start one.</p>"#,
+        );
+        return o;
+    };
+    let name = node["node"].as_str().unwrap_or_default();
+    let nodes = options["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+
+    // The machine is a form of its own (sent on change, or with its button without script), so the rest shows that
+    // machine's harnesses, managers and folders.
+    o.push_str(
+        r#"<div class="new-session"><form class="new-session-node" method="get" action="/sessions/new"><label class="field"><span class="label">Machine</span><select class="input" name="node" data-autosubmit>"#,
+    );
+    for n in nodes {
+        let n_name = n["node"].as_str().unwrap_or_default();
+        let room = n["room"].as_str().unwrap_or_default();
+        let label = match n["full"].as_str() {
+            Some(_) => format!("{n_name} (full)"),
+            None if room.is_empty() => n_name.to_string(),
+            None => format!("{n_name} ({room})"),
+        };
+        let _ = write!(
+            o,
+            r#"<option value="{}"{}>{}</option>"#,
+            esc(n_name),
+            if n_name == name { " selected" } else { "" },
+            esc(&label)
+        );
+    }
+    o.push_str(r#"</select></label><noscript><button class="btn btn-sm">Use this machine</button></noscript></form>"#);
+    if let Some(full) = node["full"].as_str() {
+        let other = options["suggested"].as_str().filter(|s| *s != name);
+        let _ = write!(
+            o,
+            r#"<div class="notice is-warn" role="note">{}<p class="notice-text">{} has no room: {}. A start there is refused until it has room{}.</p></div>"#,
+            icon("alert-triangle"),
+            esc(name),
+            esc(full),
+            other.map(|s| format!("; {} has room", esc(s))).unwrap_or_default()
+        );
+    }
+    if node["ask"] == true {
+        let _ = write!(
+            o,
+            r#"<p class="hint" role="note">Starting a session on {} waits for an admin's approval first.</p>"#,
+            esc(name)
+        );
+    }
+
+    let k = kept.filter(|k| k.node == name);
+    let val = |f: fn(&StartForm) -> &str| k.map(f).unwrap_or_default();
+    let folders = strings(&node["folders"]);
+    let _ = write!(
+        o,
+        r#"<form class="new-session-form" method="post" action="/_/sessions/start"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="node" value="{node}">
+<div class="form-fields"><label class="field"><span class="label">Name</span><input class="input" name="tab" required maxlength="60" value="{tab}" placeholder="docs-review" autocomplete="off" spellcheck="false"></label>
+<label class="field"><span class="label">Folder</span><input class="input mono" name="cwd" required value="{cwd}" list="new-session-folders" placeholder="/home/you/code/project" autocomplete="off" spellcheck="false"></label></div>
+<datalist id="new-session-folders">"#,
+        csrf = esc(csrf),
+        node = esc(name),
+        tab = esc(val(|k| &k.tab)),
+        cwd = esc(val(|k| &k.cwd)),
+    );
+    for f in &folders {
+        let _ = write!(o, r#"<option value="{}"></option>"#, esc(f));
+    }
+    o.push_str("</datalist>");
+
+    let select = |o: &mut String, field: &str, label: &str, items: &[&str], default: &str, kept: &str| {
+        let _ = write!(
+            o,
+            r#"<label class="field"><span class="label">{label}</span><select class="input" name="{field}">"#
+        );
+        let _ = write!(o, r#"<option value="">{}</option>"#, esc(default));
+        for i in items {
+            let _ = write!(
+                o,
+                r#"<option value="{}"{}>{}</option>"#,
+                esc(i),
+                if *i == kept { " selected" } else { "" },
+                esc(i)
+            );
+        }
+        o.push_str("</select></label>");
+    };
+    o.push_str(r#"<div class="form-fields">"#);
+    // The first harness and manager are the machine's defaults, which a blank field leaves to the node.
+    let harnesses = strings(&node["harnesses"]);
+    let first = harnesses
+        .first()
+        .map(|h| format!("{h} (the machine's default)"))
+        .unwrap_or_else(|| "The machine's default".into());
+    select(&mut o, "harness", "Harness", harnesses.get(1..).unwrap_or_default(), &first, val(|k| &k.harness));
+    let managers = strings(&node["managers"]);
+    let first = managers
+        .first()
+        .map(|m| format!("{m} (the machine's default)"))
+        .unwrap_or_else(|| "The machine's default".into());
+    select(&mut o, "manager", "Session manager", managers.get(1..).unwrap_or_default(), &first, val(|k| &k.manager));
+    o.push_str("</div><div class=\"form-fields\">");
+    let _ = write!(
+        o,
+        r#"<label class="field"><span class="label">Model <span class="sub">(optional)</span></span><input class="input" name="model" maxlength="100" value="{}" placeholder="The harness's default" autocomplete="off" spellcheck="false"></label>"#,
+        esc(val(|k| &k.model))
+    );
+    o.push_str(r#"<label class="field"><span class="label">Usage tier <span class="sub">(optional)</span></span><select class="input" name="tier"><option value="">None</option>"#);
+    for t in 1..=9u8 {
+        let words = match t {
+            1 => " (paused first)",
+            9 => " (paused last)",
+            _ => "",
+        };
+        let v = t.to_string();
+        let _ = write!(
+            o,
+            r#"<option value="{v}"{}>{v}{words}</option>"#,
+            if k.is_some_and(|k| k.tier == v) { " selected" } else { "" }
+        );
+    }
+    o.push_str("</select></label></div>");
+    let _ = write!(
+        o,
+        r#"<label class="field field-wide"><span class="label">First message <span class="sub">(optional: without one it starts idle)</span></span><textarea class="input" name="prompt" rows="5" maxlength="{MAX_PROMPT}" placeholder="What should it work on?">{}</textarea></label>
+<div class="share-actions"><button class="btn btn-primary">{}Start session</button></div></form></div>"#,
+        esc(val(|k| &k.prompt)),
+        icon("plus"),
+    );
+    o
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options() -> Value {
+        json!({"suggested": "workers", "nodes": [
+            {"node": "studio", "harnesses": ["claude"], "managers": ["herdr"], "folders": [], "full": "8 of 8 sessions",
+             "room": "8 of 8 sessions"},
+            {"node": "workers", "harnesses": ["claude", "codex"], "managers": ["herdr", "tmux"],
+             "folders": ["/srv/api", "/srv/docs"], "room": "2 of 8 sessions", "ask": true},
+        ]})
+    }
+
+    #[test]
+    fn the_machine_with_the_most_room_comes_first_and_a_full_one_is_warned_about() {
+        let o = options();
+        let page = page(Ok(&o), None, "c1", None, None);
+        assert!(page.contains(r#"<option value="workers" selected>workers (2 of 8 sessions)</option>"#), "{page}");
+        assert!(page.contains(r#"<option value="studio">studio (full)</option>"#));
+        assert!(page.contains(r#"<option value="codex">codex</option>"#), "the node's other harnesses");
+        assert!(page.contains(r#"<option value="/srv/api"></option>"#), "its recent folders");
+        assert!(page.contains("waits for an admin"), "the policy asks first there");
+        assert!(page.contains(r#"name="csrf" value="c1""#));
+        let full = page_for("studio");
+        assert!(full.contains("studio has no room: 8 of 8 sessions") && full.contains("workers has room"), "{full}");
+        assert!(full.contains(r#"<input type="hidden" name="node" value="studio">"#), "still allowed");
+        let none = super::page(Ok(&json!({"nodes": []})), None, "c", None, None);
+        assert!(none.contains("no machine you may start a session on"));
+        let refused = super::page(Err("Sign in with your account."), None, "c", None, None);
+        assert!(refused.contains("Sign in with your account.") && !refused.contains("<form"));
+    }
+
+    fn page_for(node: &str) -> String {
+        page(Ok(&options()), Some(node), "c", None, None)
+    }
+
+    #[test]
+    fn the_form_sends_what_was_chosen_and_leaves_blanks_to_the_node() {
+        let mut f = StartForm {
+            csrf: "c".into(),
+            node: "workers".into(),
+            tab: " docs-review ".into(),
+            cwd: "/srv/docs".into(),
+            prompt: "Read the docs\r\nand fix typos".into(),
+            ..Default::default()
+        };
+        let b = body(&f).unwrap();
+        assert_eq!(
+            b,
+            json!({"node": "workers", "tab": "docs-review", "cwd": "/srv/docs", "harness": null, "manager": null,
+                   "model": null, "prompt": "Read the docs\nand fix typos", "tier": null})
+        );
+        f.tier = "9".into();
+        f.harness = "codex".into();
+        assert_eq!(body(&f).unwrap()["tier"], 9);
+        assert_eq!(body(&f).unwrap()["harness"], "codex");
+        f.tier = "12".into();
+        assert!(body(&f).is_err());
+        f.tier = String::new();
+        f.tab = "  ".into();
+        assert_eq!(body(&f).unwrap_err(), "Give it a name.");
+        f.tab = "docs".into();
+        f.cwd = "~/code".into();
+        assert!(body(&f).unwrap_err().contains("full path"));
+        // What was typed comes back after a refusal, escaped.
+        f.tab = "<b>x</b>".into();
+        let kept = page(Ok(&options()), None, "c", Some(&f), Some("start limit reached"));
+        assert!(kept.contains("&lt;b&gt;x&lt;/b&gt;") && kept.contains("start limit reached"), "{kept}");
+        assert!(kept.contains(r#"<option value="codex" selected>"#));
+        assert_eq!(
+            done_words(&json!({"node": "workers", "tab": "docs-review"})),
+            "Started docs-review on workers. It shows here once workers lists it."
+        );
+    }
+}

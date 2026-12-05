@@ -1638,6 +1638,38 @@ mod tests {
         assert!(all["sessions"][0].get("mark").is_none(), "marks are a person's");
     }
 
+    /// Starting a session (sc-9591): from a device as its person, or from the dashboard as the person signed in (its
+    /// delegate token naming them); never as the dashboard's token itself, nor as anyone the tenant doesn't have.
+    #[tokio::test]
+    async fn a_session_is_started_by_a_device_or_the_dashboard_for_its_person() {
+        let (app, sam, token) = sam().await;
+        let Json(options) = crate::new_session::get(State(app.clone()), bearer(&token)).await.unwrap();
+        assert_eq!(options["nodes"], json!([]), "{options}");
+        let delegate = db::add_token(&app.db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+        let mut as_sam = bearer(&delegate);
+        as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        assert!(crate::new_session::get(State(app.clone()), as_sam.clone()).await.is_ok());
+        let e = crate::new_session::get(State(app.clone()), bearer(&delegate)).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "the dashboard's token on its own: {e:?}");
+        let mut as_nobody = bearer(&delegate);
+        as_nobody.insert(crate::api::PERSON_HEADER, "p_nobody".parse().unwrap());
+        let e = crate::new_session::get(State(app.clone()), as_nobody).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
+        let e = crate::new_session::get(State(app.clone()), bearer("admin-token")).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "an admin token isn't a person: {e:?}");
+        let read = db::add_token(&app.db, DEFAULT_TENANT, "reader", "read").await.unwrap();
+        let mut read_sam = bearer(&read);
+        read_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let e = crate::new_session::get(State(app.clone()), read_sam).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED, "only a delegate token acts for a person: {e:?}");
+        // A start as Sam goes through the same checks as from his phone: no node may take it here.
+        let start = |v: Value| Json(serde_json::from_value::<crate::new_session::PostStart>(v).unwrap());
+        let e = crate::new_session::post(State(app.clone()), as_sam, start(json!({"tab": "docs", "cwd": "~/code"})))
+            .await
+            .unwrap_err();
+        assert_eq!(e.0, StatusCode::CONFLICT, "{e:?}");
+    }
+
     #[tokio::test]
     async fn a_device_token_is_nothing_but_its_person() {
         let (app, sam, token) = sam().await;

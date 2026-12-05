@@ -411,6 +411,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/_/search", post(search))
+        .route("/sessions/new", get(page_new_session))
+        .route("/_/sessions/start", post(start_session))
         .route("/events", get(page_events))
         .route("/approvals", get(page_approvals))
         .route("/access", get(page_access))
@@ -999,6 +1001,88 @@ async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -
     };
     let main = views::search_results(&q, answer.as_ref().map_err(String::as_str), &v.csrf);
     Html(shell(Page::Sessions, &v, &app, "", &main)).into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct NewSessionQuery {
+    /// The machine chosen.
+    node: Option<String>,
+}
+
+/// The person a session is started as, or the words saying why there's none: the signed-in person, through the
+/// delegate token, never the login key or the dashboard's own rights. The control plane decides whether they may.
+fn starter<'a>(app: &App, v: &'a Viewer) -> Result<Option<&'a str>, String> {
+    match (&app.source, app.acting_as(v)) {
+        (Source::Demo(_), _) => Ok(None),
+        (Source::Control(_), Some(p)) => Ok(Some(p)),
+        (Source::Control(_), None) if v.person.is_none() => {
+            Err("A session is started by a person: sign in with your account rather than the login key.".into())
+        }
+        (Source::Control(_), None) => Err(
+            "Starting a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate)."
+                .into(),
+        ),
+    }
+}
+
+/// What the person may start (`GET /v1/sessions/start` as them), or why it can't be shown.
+async fn start_options(app: &App, v: &Viewer) -> Result<Value, String> {
+    match (&app.source, starter(app, v)?) {
+        (Source::Demo(d), _) => Ok(d.start_options()),
+        (Source::Control(c), person) => c.get_for("/v1/sessions/start", person).await.map_err(|e| failed_words(&e)),
+    }
+}
+
+/// `GET /sessions/new`: the New session page (new_session.rs), with what the person may start from the control plane.
+async fn page_new_session(State(app): St, headers: HeaderMap, Query(q): Query<NewSessionQuery>) -> Response {
+    let v = match viewer(&app, &headers, "/sessions/new").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    let options = start_options(&app, &v).await;
+    let main =
+        crate::new_session::page(options.as_ref().map_err(String::as_str), q.node.as_deref(), &v.csrf, None, None);
+    Html(shell(Page::Sessions, &v, &app, "", &main)).into_response()
+}
+
+/// `POST /_/sessions/start`: starts a session as the signed-in person (`POST /v1/sessions/start` with their
+/// Fleetlayer-Person), through the control plane's checks for a person's start (sc-9591, as the phone's). A form that's
+/// theirs (its CSRF field); on success back to Sessions with what started, on a refusal the form again with what they
+/// typed and the control plane's words. The first message is never logged here.
+async fn start_session(State(app): St, headers: HeaderMap, Form(f): Form<crate::new_session::StartForm>) -> Response {
+    let v = match viewer(&app, &headers, "/sessions/new").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, &f.csrf) {
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        );
+    }
+    let done = match (crate::new_session::body(&f), starter(&app, &v)) {
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Ok(body), Ok(person)) => match &app.source {
+            Source::Demo(d) => d.start(&body),
+            Source::Control(c) => c.post_for("/v1/sessions/start", &body, person).await,
+        }
+        .map_err(|e| failed_words(&e)),
+    };
+    match done {
+        Ok(answer) => {
+            app.cache.forget().await;
+            tracing::info!(who = %v.label(), node = ?answer["node"].as_str(), tab = ?answer["tab"].as_str(), "started a session from the dashboard");
+            let words = crate::new_session::done_words(&answer);
+            Redirect::to(&format!("/sessions?{}", flash_qs(&headers, "msg", &words))).into_response()
+        }
+        Err(e) => {
+            let options = start_options(&app, &v).await;
+            let main =
+                crate::new_session::page(options.as_ref().map_err(String::as_str), None, &v.csrf, Some(&f), Some(&e));
+            (StatusCode::UNPROCESSABLE_ENTITY, Html(shell(Page::Sessions, &v, &app, "", &main))).into_response()
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]

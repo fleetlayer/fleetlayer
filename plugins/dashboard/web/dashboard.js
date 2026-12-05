@@ -123,3 +123,6 @@
     }
   });
 })();
+
+// New session: choosing a machine shows its harnesses, managers and folders (the form works without script too).
+document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventListener("change", () => s.form.requestSubmit()));

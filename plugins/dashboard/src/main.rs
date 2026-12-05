@@ -31,6 +31,7 @@ mod demo;
 mod icons;
 mod managers;
 mod model;
+mod new_session;
 mod services;
 mod share;
 mod sync;

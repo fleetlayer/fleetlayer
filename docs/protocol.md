@@ -843,7 +843,9 @@ nothing else) (a page's chat does it when the person presses Resume). It's check
 and audited as them; nothing is typed in, nobody is told when it's done, and the person isn't recorded as its parent. Answers like `link/session_start`:
 `{node, tab, address, sessionId, promptError}`.
 
-**Starting a session, as the person.** A device (a phone or Mac app's token) starts a new session for its person:
+**Starting a session, as the person.** A device (a phone or Mac app's token) starts a new session for its person, and
+so does the dashboard for the person signed in to it (its delegate token, naming them in `Fleetlayer-Person`). Any
+other token is refused (401), and a delegate token naming nobody too:
 
 - `GET /v1/sessions/start` → where they may start one and with what: `{suggested, nodes: [{node, harnesses, managers,
   folders, full, room, sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with a harness that
@@ -855,7 +857,8 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
   their `start` on `<tab>@<node>` with the start bound to any approval, like `fleetlayer session start`: start limits,
   room, then the policy. No `node`: the suggested one. `cwd` is a full path on that node; `harness` one the node offers
   (`harnesses` above); `prompt` is typed in as their own message, checked as a say is (no control characters, no line
-  that starts with `/` or `!`) and, on a node they don't own, with the line naming them in front (none: it starts
+  that starts with `/` or `!`) and, on a node they don't own, with the line naming them (and the app, or the delegate
+  token's name such as `dashboard`) in front (none: it starts
   idle); `tier` 1 to 9 sets its usage tier. Nobody is told when it's done and the person
   isn't recorded as its parent. Answers like `link/session_start`; a full node's refusal names the nodes with room.
 

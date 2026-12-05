@@ -20,15 +20,33 @@ type ApiResult = Result<Json<Value>, (StatusCode, String)>;
 /// Recent folders listed for a node: its sessions' working folders, newest first.
 const FOLDERS: i64 = 12;
 
-/// `GET /v1/sessions/start` (a device token): `{suggested, nodes: [{node, harnesses, managers, folders, full, room,
+/// Who starts the session, where they typed it (for the line naming them) and through what (for the log): a device's person, or the person signed in to the
+/// dashboard, named by its delegate token in Fleetlayer-Person (sc-9591). Either way the same checks follow, as them.
+async fn starter(app: &App, headers: &HeaderMap) -> Result<(String, String, String), (StatusCode, String)> {
+    if let Some(device) = crate::devices::of(app, headers).await? {
+        return Ok((device.who(), "the Fleetlayer app".to_string(), format!("device {}", device.id)));
+    }
+    if let Some(who) = crate::api::delegated_person(app, headers).await? {
+        // Named by its token (`dashboard`, or whichever service holds a delegate token), as other delegate actions are.
+        let name = crate::db::token_info(&app.db, crate::api::bearer_of(headers))
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .map(|(_, _, n)| n)
+            .ok_or((StatusCode::UNAUTHORIZED, "unknown token".to_string()))?;
+        return Ok((who, name.clone(), format!("token {name}")));
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        "a person starts a session: a device's token, or a delegate token naming them in Fleetlayer-Person".to_string(),
+    ))
+}
+
+/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, managers, folders, full, room,
 /// sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with a harness that the person isn't
 /// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of those with
 /// room, as a refusal's suggestions are ordered; null when none has room.
 pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
-    let device = crate::devices::of(&app, &headers)
-        .await?
-        .ok_or((StatusCode::UNAUTHORIZED, "a device token is needed".to_string()))?;
-    let who = device.who();
+    let (who, _, _) = starter(&app, &headers).await?;
     options(&app, DEFAULT_TENANT, &who).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
@@ -124,14 +142,11 @@ pub struct PostStart {
     tier: Option<u8>,
 }
 
-/// `POST /v1/sessions/start` (a device token) `{node?, tab, cwd, harness?, model?, manager?, prompt?, tier?}`: starts
+/// `POST /v1/sessions/start` (a device token, or a delegate token acting for a person) `{node?, tab, cwd, harness?, model?, manager?, prompt?, tier?}`: starts
 /// a session as the person, through the same checks as `fleetlayer session start`. Answers what the node started
 /// (`{node, tab, address, sessionId, …}`); a refusal says why (a full node names those with room).
 pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PostStart>) -> ApiResult {
-    let device = crate::devices::of(&app, &headers)
-        .await?
-        .ok_or((StatusCode::UNAUTHORIZED, "a device token is needed".to_string()))?;
-    let who = device.who();
+    let (who, words, via) = starter(&app, &headers).await?;
     if r.tier.is_some_and(|t| !(1..=9).contains(&t)) {
         return Err((StatusCode::BAD_REQUEST, "a tier is 1 (pauses first) to 9".into()));
     }
@@ -161,9 +176,10 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
         notify: Some(l::Notify::Off),
         ..Default::default()
     };
-    tracing::info!(person = %device.handle, device = %device.id, node = %node, tab = ?r.tab.trim(), "a person starts a session");
-    let started =
-        crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec).await.map_err(crate::api::rpc_status)?;
+    tracing::info!(person = %who, via = %via, node = %node, tab = ?r.tab.trim(), "a person starts a session");
+    let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec, &words)
+        .await
+        .map_err(crate::api::rpc_status)?;
     if let (Some(tier), Some(id)) = (r.tier, started.session_id.as_deref())
         && let Err(e) = crate::pausing::tier_new_session(&app, DEFAULT_TENANT, &node, id, tier, &who).await
     {

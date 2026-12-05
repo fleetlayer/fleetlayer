@@ -27,6 +27,33 @@ impl Demo {
         self.snapshot_at(now_ms())
     }
 
+    /// Where the made-up fleet lets its person start a session (New session): workers with room and the most of it,
+    /// build with room, the laptop full.
+    pub fn start_options(&self) -> Value {
+        json!({"suggested": "workers", "nodes": [
+            {"node": "workers", "harnesses": ["claude", "codex"], "managers": ["herdr", "tmux"],
+             "folders": ["/home/agent/code/api-refactor", "/home/agent/code/docs-site", "/home/agent/code/billing"],
+             "full": null, "room": "5 of 12 sessions", "sessions": 5, "maxSessions": 12, "ask": false},
+            {"node": "build", "harnesses": ["claude"], "managers": ["tmux"], "folders": ["/home/agent/code/ci"],
+             "full": null, "room": "3 of 8 sessions", "sessions": 3, "maxSessions": 8, "ask": true},
+            {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
+             "folders": ["/Users/alex/code/site"], "full": "4 of its 4 sessions are open (capacity.max_sessions)",
+             "room": "4 of 4 sessions", "sessions": 4, "maxSessions": 4, "ask": false},
+        ]})
+    }
+
+    /// A start in the demo: answered as the node would, without anything starting (the made-up fleet doesn't change).
+    pub fn start(&self, body: &Value) -> Result<Value, crate::control::Failed> {
+        let node = body["node"].as_str().unwrap_or("workers");
+        if node == "laptop" {
+            return Err(crate::control::Failed::Refused(
+                "laptop has no room: 4 of its 4 sessions are open (capacity.max_sessions); workers (5 of 12 sessions) has room"
+                    .into(),
+            ));
+        }
+        Ok(json!({"node": node, "tab": body["tab"], "address": "w9-1", "sessionId": "demo-new"}))
+    }
+
     /// A search's answer in the demo: made-up hits for any text, and one node that couldn't be searched.
     pub fn search(&self, q: &str) -> serde_json::Value {
         serde_json::json!({

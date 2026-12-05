@@ -236,15 +236,17 @@ pub async fn resume_as_person(
     start_checked(app, tenant, person, t, "resume", None).await
 }
 
-/// A signed-in person starts a new session from a device (`POST /v1/sessions/start`): checked as their `start` on
-/// `<tab>@<node>` with the start's spec bound to any approval, like `fleetlayer session start`, and audited as them.
-/// Its first prompt is the person's own words. Nobody is told when it's done: the person's app watches its status.
+/// A signed-in person starts a new session from a device or the dashboard (`POST /v1/sessions/start`): checked as their
+/// `start` on `<tab>@<node>` with the start's spec bound to any approval, like `fleetlayer session start`, and audited
+/// as them. Its first prompt is the person's own words, with the line naming them (and `via`, where they typed it) in
+/// front on a node they don't own. Nobody is told when it's done: the person's app watches its status.
 pub async fn start_as_person(
     app: &App,
     tenant: &str,
     person: &str,
     node: &str,
     mut spec: l::StartSpec,
+    via: &str,
 ) -> Result<l::SessionStarted, RpcError> {
     if node.is_empty() || node.len() > 128 || node.contains('@') || node.chars().any(char::is_control) {
         return Err(RpcError::invalid_params("say which node"));
@@ -272,7 +274,7 @@ pub async fn start_as_person(
     // or a shell line, within its length), with the line naming them in front on a node they don't own.
     if let Some(p) = spec.prompt.take().filter(|p| !p.trim().is_empty()) {
         let p = l::sayable(&p).map_err(RpcError::invalid_params)?;
-        let p = match speaker_line(app, tenant, person, node, Some("the Fleetlayer app")).await? {
+        let p = match speaker_line(app, tenant, person, node, Some(via)).await? {
             Some(s) => {
                 let named = l::sayable(&format!("{}{p}", s.line))
                     .map_err(|e| RpcError::invalid_params(format!("{e} (with the line naming you in front)")))?;
@@ -2614,31 +2616,55 @@ mod tests {
                 notify: Some(l::Notify::Off),
                 ..Default::default()
             };
-            let e =
-                start_as_person(&app, "default", "person:dana", "home", spec("review", "/srv/app")).await.unwrap_err();
+            let e = start_as_person(
+                &app,
+                "default",
+                "person:dana",
+                "home",
+                spec("review", "/srv/app"),
+                "the Fleetlayer app",
+            )
+            .await
+            .unwrap_err();
             assert!(e.message.contains("person:dana may not start"), "{}", e.message);
             for (tab, cwd) in
                 [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~/app")]
             {
-                let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd)).await.unwrap_err();
+                let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd), "the Fleetlayer app")
+                    .await
+                    .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{tab} {cwd}: {}", e.message);
             }
             let resume = l::StartSpec { resume: Some("s0".into()), ..spec("review", "/srv/app") };
-            assert!(start_as_person(&app, "default", "person:nathan", "home", resume).await.is_err());
+            assert!(
+                start_as_person(&app, "default", "person:nathan", "home", resume, "the Fleetlayer app").await.is_err()
+            );
             // Only a harness the node offers: a session manager would run any other name as a program.
             let bash = l::StartSpec { harness: Some("bash".into()), ..spec("review", "/srv/app") };
-            let e = start_as_person(&app, "default", "person:nathan", "home", bash).await.unwrap_err();
+            let e = start_as_person(&app, "default", "person:nathan", "home", bash, "the Fleetlayer app")
+                .await
+                .unwrap_err();
             assert!(e.message.contains("doesn't offer the harness"), "{}", e.message);
             // The first prompt is checked as a say is: no shell line, no command, no control characters.
             for prompt in ["fix it\n  !rm -rf ~", "/clear", "hi\u{1b}[201~"] {
                 let p = l::StartSpec { prompt: Some(prompt.into()), ..spec("review", "/srv/app") };
-                let e = start_as_person(&app, "default", "person:nathan", "home", p).await.unwrap_err();
+                let e = start_as_person(&app, "default", "person:nathan", "home", p, "the Fleetlayer app")
+                    .await
+                    .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{prompt:?}: {}", e.message);
             }
             assert!(home.served.lock().await.is_empty());
 
-            let started =
-                start_as_person(&app, "default", "person:nathan", "home", spec("review", "/srv/app")).await.unwrap();
+            let started = start_as_person(
+                &app,
+                "default",
+                "person:nathan",
+                "home",
+                spec("review", "/srv/app"),
+                "the Fleetlayer app",
+            )
+            .await
+            .unwrap();
             assert_eq!((started.tab.as_str(), started.session_id.as_deref()), ("review", Some("s1")));
             let served = home.served.lock().await.clone();
             assert_eq!(served[0]["caller"], "person:nathan");
@@ -2651,7 +2677,9 @@ mod tests {
             let policy =
                 "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: person:dana, can: start, to: \"*@home\" }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
-            start_as_person(&app, "default", "person:dana", "home", spec("pairing", "/srv/app")).await.unwrap();
+            start_as_person(&app, "default", "person:dana", "home", spec("pairing", "/srv/app"), "the Fleetlayer app")
+                .await
+                .unwrap();
             let served = home.served.lock().await.clone();
             let prompt = served[1]["prompt"].as_str().unwrap_or_default();
             assert!(prompt.contains("dana") && prompt.ends_with("fix the build"), "{prompt}");

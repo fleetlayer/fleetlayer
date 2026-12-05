@@ -14,6 +14,9 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright")
 const pages = [
   ["overview", "/"],
   ["sessions", "/sessions"],
+  // New session (sc-9591): the machine with the most room chosen, and a full one with its warning.
+  ["session-new", "/sessions/new"],
+  ["session-new-full", "/sessions/new?node=laptop"],
   ["managers", "/managers"],
   ["session", "/sessions/workers/d1f0"],
   // The same page with its Share pane open (sc-9063).

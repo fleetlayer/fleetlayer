@@ -58,6 +58,15 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A build queue's alert no longer flaps at its threshold.** Once `lease.queue` has tripped, it clears only when the
   oldest wait is under half of `alert_wait_after` and five minutes have passed, and once cleared it trips again only
   five minutes later, so a pool running right at its threshold no longer wakes its subscriber every minute.
+  oldest wait is under half of `alert_wait_after` and five minutes have passed, so a pool running right at its
+  threshold no longer wakes its subscriber every minute.
+- **Start a session from the dashboard.** **New session** on the Sessions page asks what the phone app's New Session
+  does: the machine (the one with the most room first; a full one marked and warned about), a name, the folder (that
+  machine's recent ones offered), its harness, session manager and model, a first message and a usage tier. It starts
+  as the person signed in, through the control plane's checks for a person's start, and a refusal shows with what they
+  typed kept. `GET` and `POST /v1/sessions/start` now take the dashboard's delegate token naming the person in
+  `Fleetlayer-Person`, as well as a device's token; a first message on a machine they don't own names the token it came
+  through (`dashboard`).
 - **The cell manager's image ships with each release.** `ghcr.io/fleetlayer/fleetlayer-cells:<tag>` (x86-64 and ARM,
   each with its own platform's Litestream, checked against its SHA-256) is built, signed and attested with the other
   images and listed in `IMAGES`; `fleetlayer-cells` is in the release tarballs. `scripts/release/verify` expects the

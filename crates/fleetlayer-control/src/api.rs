@@ -89,7 +89,7 @@ pub enum Reader {
     As { who: String, channels: Option<Vec<String>> },
 }
 
-fn bearer_of(headers: &HeaderMap) -> &str {
+pub(crate) fn bearer_of(headers: &HeaderMap) -> &str {
     headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("")
 }
 
