@@ -185,6 +185,10 @@ session works in its own git worktree (`git worktree add ../fleetlayer-<tab> mai
 checkout. To reach another session, use its herdr tab name, which survives restarts: `fleetlayer msg send --to "<tab>@<node>"`.
 Claude Code's own session names (`fleetlayer-3d`) are random and change whenever the machine restarts.
 
+To squash your commits, `git reset --soft` only onto the commit you branched from (`git merge-base HEAD origin/main`),
+never onto an `origin/main` that has moved since: the new commit would undo everyone else's newer changes. Before
+every push, check that `git diff --stat origin/main...HEAD` lists only your own files.
+
 **Migrations** (`crates/fleetlayer-control/migrations/`) are numbered one after another, and parallel sessions reach
 for the same next number. Name yours after the highest on main. After every rebase, run `scripts/check-migrations`
 before pushing: it fails on a number used twice, a gap, or a new migration numbered at or below one main already has
