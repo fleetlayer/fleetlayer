@@ -13,8 +13,8 @@
 //! - **The view as described.** Its node is this one, its end is within the longest a view lasts, and the transcript
 //!   binds what the control plane told this node: a phone told something else fails the proofs.
 //!
-//! The tab itself (its pictures, taps and typing, the agent held off) comes with the bridge's half; until then a view
-//! that seals ends at once, saying so inside the seal.
+//! Once sealed, the view is live (`browser_view_live.rs`): this node passes the phone's input to the bridge serving
+//! the connection and its pictures back, all inside the seal.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -40,11 +40,26 @@ const WHOLE: Duration = Duration::from_secs(120);
 /// Slack on a view's end for clocks that differ.
 const CLOCK_SLACK_MS: i64 = 60_000;
 
-/// One browser connection being served: its tool and the session it's for (`<tab>@<node>`).
+/// One browser connection being served: its tool, the session it's for (`<tab>@<node>`), and where its bridge
+/// listens for a view (None: the connection went around the bridge, or has no socket).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub tool: String,
     pub caller: String,
+    pub bridge: Option<BridgeAt>,
+}
+
+/// A bridge's view socket and the connection's key, which proves this node to it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BridgeAt {
+    pub key: String,
+    pub path: std::path::PathBuf,
+}
+
+impl std::fmt::Debug for BridgeAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BridgeAt").field("path", &self.path).finish_non_exhaustive()
+    }
 }
 
 /// The browser connections this node serves now, by stream ID (each with the registration that made it), the views
@@ -71,9 +86,9 @@ impl Default for Targets {
 impl Targets {
     /// Register a browser connection while it runs; the guard takes it off when dropped (only its own registration,
     /// never a later one under the same ID).
-    pub fn add(self: &Arc<Self>, stream_id: &str, tool: &str, caller: &str) -> Registered {
+    pub fn add(self: &Arc<Self>, stream_id: &str, tool: &str, caller: &str, bridge: Option<BridgeAt>) -> Registered {
         let made = self.made.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let t = Target { tool: tool.into(), caller: caller.into() };
+        let t = Target { tool: tool.into(), caller: caller.into(), bridge };
         self.live.lock().unwrap_or_else(|p| p.into_inner()).insert(stream_id.into(), (made, t));
         Registered { targets: self.clone(), id: stream_id.into(), made }
     }
@@ -140,30 +155,46 @@ pub async fn serve(node: Arc<Node>, req: l::BrowserViewServe) -> Result<Value, R
         .try_acquire_owned()
         .map_err(|_| RpcError::refused("this node is connecting other phones now: try again in a moment"))?;
     tokio::spawn(async move {
-        let _held = (shaking, permit);
+        // One view a tab, for as long as it lasts; a handshake permit only while handshaking.
+        let _tab = shaking;
         let id = req.stream_id.clone();
+        let short = id[..8.min(id.len())].to_string();
+        let mut stream = None;
         let outcome = tokio::time::timeout(WHOLE, async {
-            match crate::tools::connect_stream(&node, &id, "serve").await {
-            Ok(mut ws) => {
-                let r = match crate::openbao::my_tenant(&node).await {
-                    Ok(tenant) => accept(&node, (&issuer, &tenant), view, &mut ws).await,
-                    Err(e) => Err(e),
-                };
-                if let Err(why) = &r {
-                    // The phone hears why in plain words (nothing about the sign-in service or keys); its stream ends.
-                    let _ = ws.send(Message::Text(json!({"refused": public_reason(why)}).to_string().into())).await;
+            let mut ws = crate::tools::connect_stream(&node, &id, "serve")
+                .await
+                .map_err(|e| format!("the stream didn't connect: {e}"))?;
+            let r = match crate::openbao::my_tenant(&node).await {
+                Ok(tenant) => accept(&node, (&issuer, &tenant), view.clone(), &mut ws).await,
+                Err(e) => Err(e),
+            };
+            match r {
+                Ok(sealed) => {
+                    stream = Some(ws);
+                    Ok(sealed)
                 }
-                let _ = ws.close(None).await;
-                r
-            }
-            Err(e) => Err(format!("the stream didn't connect: {e}")),
+                Err(why) => {
+                    // The phone hears why in plain words (nothing about the sign-in service or keys); its stream ends.
+                    let _ = ws.send(Message::Text(json!({"refused": public_reason(&why)}).to_string().into())).await;
+                    let _ = ws.close(None).await;
+                    Err(why)
+                }
             }
         })
         .await
         .unwrap_or_else(|_| Err("the handshake took longer than it may".into()));
-        match outcome {
-            Ok(who) => tracing::info!(stream = %&id[..8.min(id.len())], person = %who, "browser view sealed"),
-            Err(e) => tracing::warn!(stream = %&id[..8.min(id.len())], "browser view refused: {e}"),
+        drop(permit);
+        match (outcome, stream) {
+            (Ok(sealed), Some(ws)) => {
+                tracing::info!(stream = %short, person = %sealed.person, "browser view sealed");
+                let target = node.browser_views.get(&req.tool_stream_id);
+                crate::browser_view_live::run(&node, &view, target, ws, sealed).await;
+            }
+            (Err(e), _) => {
+                tracing::warn!(stream = %short, "browser view refused: {e}");
+                crate::browser_view_live::refused(&node, &view, &e).await;
+            }
+            (Ok(_), None) => {}
         }
     });
     Ok(json!({}))
@@ -202,7 +233,7 @@ fn check(node: &Node, req: &l::BrowserViewServe, now: i64) -> Result<View, RpcEr
 
 /// Be the accepting end: the phone's hello, this node's answer and proof, the phone's proof against a key the sign-in
 /// service at `issuer` pins in this node's `tenant` there. Answers the pin's person once the view is sealed.
-async fn accept<S>(node: &Node, (issuer, tenant): (&str, &str), view: View, ws: &mut S) -> Result<String, String>
+async fn accept<S>(node: &Node, (issuer, tenant): (&str, &str), view: View, ws: &mut S) -> Result<Sealed, String>
 where
     S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
         + futures::Sink<Message>
@@ -222,12 +253,21 @@ where
     let (answer, half) = answer(&view, &key, &hello, (&pin, tenant))?;
     send(ws, Message::Text(serde_json::to_string(&answer).unwrap_or_default().into())).await?;
     let prove: Prove = read_json(ws).await?;
-    let (mut seal, _open) = half.finish(&prove)?;
-    // Sealed: the tab itself comes with the bridge's half.
-    let why = format!("{} can't show its tabs to a phone yet: update Fleetlayer on it", node.name);
-    let frame = seal.seal(json!({"ended": {"why": why}}).to_string().as_bytes())?;
-    send(ws, Message::Binary(frame.into())).await?;
-    Ok(pin.person)
+    let (seal, open) = half.finish(&prove)?;
+    Ok(Sealed { person: pin.person, seal, open })
+}
+
+/// A view the phone and this node sealed: the pinned person's ID, and the two directions.
+pub struct Sealed {
+    pub person: String,
+    pub seal: Sealer,
+    pub open: Opener,
+}
+
+impl std::fmt::Debug for Sealed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sealed").field("person", &self.person).finish_non_exhaustive()
+    }
 }
 
 /// What the phone is told when its view is refused: plain words, never the sign-in service's address or a key.
@@ -462,8 +502,8 @@ mod tests {
         let soon = now + 60_000;
         let e = check(&node, &req("s1", "browser", "review@agents", soon), now).unwrap_err();
         assert!(e.message.contains("isn't open on this node"), "{}", e.message);
-        let held = node.browser_views.add("s1", "browser", "review@agents");
-        let _notes = node.browser_views.add("s2", "notes", "review@agents");
+        let held = node.browser_views.add("s1", "browser", "review@agents", None);
+        let _notes = node.browser_views.add("s2", "notes", "review@agents", None);
         let ok = check(&node, &req("s1", "browser", "review@agents", soon), now).unwrap();
         assert_eq!((ok.node.as_str(), ok.session.as_str(), ok.stream_id.as_str()), (node.name.as_str(), "review@agents", "view-1"));
         assert!(check(&node, &req("s1", "browser", "other@agents", soon), now).is_err(), "another session");
@@ -477,7 +517,7 @@ mod tests {
 
     /// The whole accepting end over a stream, against a sign-in service: the hello's approver key ID is what the pin is
     /// looked up by, the view's tenant must be the node's own there (`openbao::my_tenant`, cached for the whole process,
-    /// so given here), and the phone hears the node's sealed frame; an
+    /// so given here), and the node hands back a seal the phone opens; an
     /// ID the sign-in service doesn't pin is refused.
     #[tokio::test]
     async fn a_view_seals_over_a_stream_against_the_sign_in_service() {
@@ -523,10 +563,10 @@ mod tests {
         let a: Accept = serde_json::from_str(&a).unwrap();
         let (prove, _seal, mut open) = p.prove(&view, &node_key.public_bytes(), &a);
         client.send(Message::Text(serde_json::to_string(&prove).unwrap().into())).await.unwrap();
-        let Some(Ok(Message::Binary(frame))) = client.next().await else { panic!("no sealed frame") };
-        let said: Value = serde_json::from_slice(&open.open(&frame).unwrap()).unwrap();
-        assert!(said["ended"]["why"].as_str().unwrap().contains("can't show its tabs"), "{said}");
-        assert_eq!(accepting.await.unwrap().unwrap(), "p_nathan");
+        let mut sealed = accepting.await.unwrap().unwrap();
+        assert_eq!(sealed.person, "p_nathan");
+        let frame = sealed.seal.seal(br#"{"started":{"tab":7}}"#).unwrap();
+        assert_eq!(open.open(&frame).unwrap(), br#"{"started":{"tab":7}}"#, "the phone opens what the node seals");
         // An approver key ID the sign-in service doesn't pin.
         let (mut server, mut client) = pair().await;
         let (n, i, v2) = (node.clone(), issuer.clone(), view.clone());

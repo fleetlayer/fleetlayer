@@ -57,6 +57,8 @@ const REFUSED_ON_TAB: &[&str] = &[
     "Accessibility.",
     "Page.captureScreenshot",
     "Page.captureSnapshot",
+    "Page.startScreencast",
+    "Page.screencastFrameAck",
     "Page.printToPDF",
 ];
 
@@ -834,6 +836,7 @@ mod tests {
             "Runtime.callFunctionOn",
             "Runtime.evaluate",
             "Page.captureScreenshot",
+            "Page.startScreencast",
             "DOM.getDocument",
         ] {
             let c = command(2, 7, m, json!({}));

@@ -61,8 +61,15 @@ Most releases need only the installer or a node's own update. These need more, o
   device asks `POST /v1/sessions/browser/view` for a session's open browser. It's decided as your own use of that
   browser and your attach on the session, never through a share, and always asked, for that one view. The control
   plane relays the view's stream (one a tab, two a person, 15 minutes at most) and ends it when the session's
-  browser connection closes, the device signs out or access control no longer allows it. Nodes still refuse to show a
-  tab until their part ships ([protocol](protocol.md#taking-over-a-browser-tab)).
+  browser connection closes, the device signs out or access control no longer allows it
+  ([protocol](protocol.md#taking-over-a-browser-tab)).
+- **Taking over a session's browser tab, second part: the computer's side** (sc-9817). The node serving the browser
+  seals the view with the phone end to end (it accepts only a phone the fleet's sign-in service pins for that
+  person) and shows the agent's tab live: Chrome's screencast to the phone, and the phone's taps, scrolls, typing and
+  a few keys into the tab, with the page's address first and on every navigation. A tap aimed at a picture that's no
+  longer on the screen is dropped. While the person holds the tab, every call of the agent's in it is refused in words
+  saying why (nothing but what keeps the tab alive), and the session is told when the person takes the tab and when
+  they hand it back. The fleet's own pages are never shown. The phone apps' side comes next.
 - **A `view` token scope** for view-only dashboards. It reads as the person the request names, and only as them, and
   the control plane refuses it every change, whoever it names. Until now a view-only dashboard's token was a delegate
   token, which could approve. A token scope this release doesn't know (a newer one's, after a rollback) now reads

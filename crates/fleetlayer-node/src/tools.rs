@@ -502,6 +502,8 @@ struct Bridged {
     ready: std::path::PathBuf,
     /// The file the bridge writes its detaches and closed tabs to.
     notes: std::path::PathBuf,
+    /// The socket a person's view of the tab comes through (sc-9817); None where its path is too long for one.
+    view: Option<std::path::PathBuf>,
 }
 
 /// Why the caller's page went, as the bridge's notes tell it.
@@ -648,6 +650,9 @@ impl Focus {
         let _ = std::fs::remove_file(&b.notes);
         env.insert(READY_ENV.into(), b.ready.display().to_string());
         env.insert(EVENTS_ENV.into(), b.notes.display().to_string());
+        if let Some(view) = &b.view {
+            env.insert(crate::browser_bridge::VIEW_ENV.into(), view.display().to_string());
+        }
         Some(b)
     }
 
@@ -658,7 +663,10 @@ impl Focus {
         let id = &name[name.len().saturating_sub(14)..name.len() - 6];
         let ready = dir.join(format!("{tool}.bridge-{id}.ready"));
         let notes = dir.join(format!("{tool}.bridge-{id}.events"));
-        Bridged { key, ready, notes }
+        // Unix socket paths are short (104 bytes on a Mac, and the bridge makes it at a slightly longer one first): a
+        // longer one means no views, never a socket elsewhere.
+        let view = Some(dir.join(format!("{tool}.bridge-{id}.view"))).filter(|p| p.as_os_str().len() <= 92);
+        Bridged { key, ready, notes, view }
     }
 
     fn definition() -> Value {
@@ -1799,7 +1807,8 @@ async fn mcp_pipe<R, W, S>(
     let filter = Some(effective_filter(&config));
     let tool = config.name.clone();
     // A browser connection is one a person's phone may see while it runs (sc-9817).
-    let _view_target = config.is_browser().then(|| node.browser_views.add(&stream_id, &tool, &caller));
+    let at = bridged.as_ref().and_then(|b| Some(crate::browser_view::BridgeAt { key: b.key.clone(), path: b.view.clone()? }));
+    let _view_target = config.is_browser().then(|| node.browser_views.add(&stream_id, &tool, &caller, at));
     let node_name = node.name.clone();
     let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -3208,7 +3217,7 @@ mod liveness_tests {
                 std::fs::write(&ready, "").unwrap();
             }
             let notes = dir.path().join("notes");
-            let focus = focus.map(|key| Bridged { key: key.to_string(), ready, notes: notes.clone() });
+            let focus = focus.map(|key| Bridged { key: key.to_string(), ready, notes: notes.clone(), view: None });
             let (caller_name, stream) = ("ci@agents".to_string(), "s".repeat(8));
             let task =
                 tokio::spawn(mcp_pipe(stdout, stdin, ws_near, config, node, caller_name, stream, conn, focus, None));

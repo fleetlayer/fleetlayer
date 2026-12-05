@@ -8,6 +8,7 @@ mod act;
 mod audit;
 mod browser_bridge;
 mod browser_view;
+mod browser_view_live;
 mod browser_guard;
 mod browser_redact;
 mod capabilities;

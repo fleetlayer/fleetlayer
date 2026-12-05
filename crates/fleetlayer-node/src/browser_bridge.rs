@@ -38,6 +38,12 @@
 
 use std::collections::HashMap;
 use std::io::Write as _;
+
+#[path = "browser_bridge_view.rs"]
+mod view;
+pub use view::{VIEW_ENV, answer as view_answer};
+#[cfg(test)]
+pub(crate) use view::{FromNode as ViewFromNode, bind as view_bind, listen as view_listen};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -391,6 +397,8 @@ pub fn new_key() -> std::io::Result<String> {
 pub struct Out {
     pub extension: Vec<String>,
     pub relay: Vec<String>,
+    /// To the node's view connection (`browser_bridge_view.rs`).
+    pub view: Vec<String>,
 }
 
 enum Own {
@@ -459,6 +467,12 @@ enum Own {
     Fill {
         n: u64,
     },
+    /// A person's view's own command (`browser_bridge_view.rs`): its screencast, acks and input.
+    View {
+        what: &'static str,
+        /// Which hold it was sent for.
+        hold: u64,
+    },
 }
 
 /// The bridge's bookkeeping, apart from the sockets: which messages pass, and which it adds.
@@ -495,6 +509,10 @@ pub struct Bridge {
     tabs: HashMap<i64, Tab>,
     /// Playwright's init scripts not answered yet: the relay's command id to the tab and the setup entry's key.
     scripts: HashMap<u64, (i64, String)>,
+    /// The tab the agent last sent a command to: the one a person's view shows.
+    current: Option<i64>,
+    /// A person's view of a tab from their phone (`browser_bridge_view.rs`).
+    view: view::Views,
 }
 
 /// One attached tab.
@@ -603,6 +621,8 @@ impl Bridge {
             fills: HashMap::new(),
             tabs: HashMap::new(),
             scripts: HashMap::new(),
+            current: None,
+            view: Default::default(),
         }
     }
 
@@ -810,6 +830,10 @@ impl Bridge {
         } else {
             text
         };
+        // A tab a person holds from their phone takes almost nothing from the agent, focus markers and fills included.
+        if let Some(o) = self.view_relay(&text) {
+            return o;
+        }
         if text.contains(FILL_MARK)
             && let Some((n, sent, op)) = self.fill_marked(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
@@ -852,6 +876,9 @@ impl Bridge {
                 let top = v["params"][0].get("sessionId").is_none_or(Value::is_null);
                 if top && let Some(id) = id {
                     self.sent.insert(id, tab);
+                }
+                if top {
+                    self.current = Some(tab);
                 }
                 let renamed = if top { self.record(tab, id, &v) } else { None };
                 out.extension.push(renamed.unwrap_or(text));
@@ -984,6 +1011,7 @@ impl Bridge {
         if source.get("sessionId").is_some_and(|s| !s.is_null()) {
             return false;
         }
+        let phone = self.phone_input(tab);
         let Some(t) = self.tabs.get_mut(&tab) else { return false };
         let p = params.get(2).cloned().unwrap_or_default();
         match params.get(1).and_then(Value::as_str).unwrap_or_default() {
@@ -1012,7 +1040,8 @@ impl Bridge {
                 false
             }
             "Runtime.bindingCalled" if p["name"] == PERSON_BINDING => {
-                if !t.person {
+                // Trusted input from a person's phone isn't the person at the computer: the marks stay on.
+                if !t.person && !phone {
                     t.person = true;
                     self.events.push(format!("the person is using tab {tab}: their password manager may fill it"));
                 }
@@ -1087,6 +1116,7 @@ impl Bridge {
     /// A message from the extension, on its way to Playwright's relay.
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
+        let text = self.view_scrub(text);
         if self.guard.reads_extension(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
         {
@@ -1101,6 +1131,9 @@ impl Bridge {
                 return out;
             }
         }
+        if self.view.held.is_some() && self.view_event(&text, &mut out) {
+            return out;
+        }
         if (text.contains("Runtime.executionContext") || text.contains(PERSON_BINDING))
             && let Some(params) = event(&text, ON_EVENT)
             && self.runtime_event(&params, &mut out)
@@ -1109,6 +1142,9 @@ impl Bridge {
         }
         if let Some(params) = event(&text, ON_DETACH) {
             let tab = params.first().and_then(|p| p["tabId"].as_i64());
+            if let Some(tab) = tab {
+                self.view_tab_gone(tab, &mut out);
+            }
             let reason = params.get(1).and_then(Value::as_str).unwrap_or_default();
             // Taken away while still open (another extension's frame: the person's password manager, most likely):
             // the bridge gets it back, and Playwright never hears it went.
@@ -1191,6 +1227,10 @@ impl Bridge {
         }
         if let Some(own) = self.own.remove(&id) {
             match own {
+                Own::View { what, hold } => {
+                    let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                    self.view_answered((what, hold), &answer, failed, &mut out);
+                }
                 Own::Emulate { tab } if failed => self.events.push(format!("focus emulation failed for tab {tab}")),
                 Own::Emulate { .. } => {}
                 Own::QuietAutofill { tab } if failed => {
@@ -1556,6 +1596,8 @@ pub struct Settings {
     pub hide_password_managers: bool,
     /// [`FILL_ENV`].
     pub fill: bool,
+    /// [`VIEW_ENV`].
+    pub view: Option<std::path::PathBuf>,
 }
 
 impl Settings {
@@ -1573,6 +1615,7 @@ impl Settings {
             hide_password_managers: !var(HIDE_PASSWORD_MANAGERS_ENV)
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")),
             fill: var(FILL_ENV).is_some_and(|v| v == "1"),
+            view: var(VIEW_ENV).map(Into::into),
         }
     }
 }
@@ -1688,7 +1731,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill } = settings;
+    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill, view: view_path } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -1716,6 +1759,22 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     }
     log("the extension is connected");
 
+    // A person's view of the agent's tab comes through this socket, from the node (`browser_bridge_view.rs`).
+    let (view_tx, mut view_rx) = tokio::sync::mpsc::channel::<view::FromNode>(32);
+    let mut view_out: Option<tokio::sync::mpsc::Sender<String>> = None;
+    let view_path = match (view_path, key.clone().filter(|k| !k.is_empty())) {
+        (Some(path), Some(k)) => match view::bind(&path) {
+            Ok(listener) => {
+                tokio::spawn(view::listen(listener, k, view_tx.clone()));
+                Some(path)
+            }
+            Err(e) => {
+                log(&format!("no view socket, so no phone can see this browser's tabs: {e}"));
+                None
+            }
+        },
+        _ => None,
+    };
     let mut state = Bridge::new(key);
     state.hide_password_managers = hide_password_managers;
     state.fill = fill;
@@ -1736,7 +1795,18 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     // Why it ended, and the close message to pass on to the other side (its reason is what Playwright reports).
     let (why, to_extension, to_relay) = loop {
-        let out = tokio::select! {
+        let mut out = tokio::select! {
+            Some(m) = view_rx.recv() => match m {
+                view::FromNode::Connected(tx) => {
+                    view_out = Some(tx);
+                    continue;
+                }
+                view::FromNode::Line(l) => state.on_view(&l, Instant::now()),
+                view::FromNode::Gone => {
+                    view_out = None;
+                    state.view_gone()
+                }
+            },
             m = relay_rx.next() => match m {
                 Some(Ok(Message::Text(t))) => state.on_relay(t.as_str().to_string()),
                 Some(Ok(m @ Message::Binary(_))) => {
@@ -1759,8 +1829,34 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
                 Some(Ok(_)) => continue,
                 Some(Err(_)) => break ("the connection to the extension failed", None, Some(None)),
             },
-            _ = tick.tick() => state.expire(Instant::now()),
+            _ = tick.tick() => {
+                let mut o = state.expire(Instant::now());
+                let v = state.view_expire(Instant::now());
+                o.extension.extend(v.extension);
+                o.view.extend(v.view);
+                o
+            }
         };
+        // The person's input that waited for the agent's commands in flight.
+        let flushed = state.view_flush();
+        out.extension.extend(flushed.extension);
+        out.view.extend(flushed.view);
+        if let Some(tx) = &view_out {
+            let mut behind = false;
+            for l in out.view.drain(..) {
+                // Frames wait for the phone's ack, so the channel fills only when the node has stopped reading. A
+                // `dropped` may go missing; anything else lost would freeze the view, so it ends instead.
+                if tx.try_send(l.clone()).is_err() && !l.starts_with(r#"{"dropped""#) {
+                    behind = true;
+                    break;
+                }
+            }
+            if behind {
+                view_out = None;
+                let gone = state.view_gone();
+                out.extension.extend(gone.extension);
+            }
+        }
         for e in state.events.drain(..) {
             log(&e);
         }
@@ -1789,6 +1885,10 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         }
     };
     log(&format!("closing: {why}"));
+    drop(view_tx);
+    if let Some(path) = &view_path {
+        let _ = std::fs::remove_file(path);
+    }
     // The node reads the notes only while the connection lasts.
     if let Some(notes) = &notes {
         let _ = std::fs::remove_file(notes);
@@ -1893,11 +1993,11 @@ mod tests {
         let mut b = Bridge::new(Some("k".into()));
         b.hide_password_managers = true;
         let a = attach(1, 7);
-        assert_eq!(b.on_relay(a.clone()), Out { extension: vec![a], relay: vec![] });
+        assert_eq!(b.on_relay(a.clone()), Out { extension: vec![a], relay: vec![], view: vec![] });
         // Other traffic passes as it came, events included.
         let event =
             r#"{"method":"chrome.debugger.onEvent","params":[{"tabId":7},"Page.frameNavigated",{}]}"#.to_string();
-        assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event] });
+        assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event], view: vec![] });
         let ok = r#"{"id":1,"result":{}}"#.to_string();
         let out = b.on_extension(ok.clone());
         assert_eq!(out.relay, vec![ok]);
@@ -1964,7 +2064,7 @@ mod tests {
         let mut b = attached_to_7();
         // As the extension writes it: `JSON.stringify({method, params})` in its channel.ts.
         let event = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"canceled_by_user"]}"#.to_string();
-        assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event] });
+        assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event], view: vec![] });
         assert_eq!(b.events, ["Chrome detached the debugger from tab 7 (canceled_by_user)"]);
         assert_eq!(b.notes, [Note::Detached { tab: 7, reason: "canceled_by_user".into() }]);
         let mut b = attached_to_7();
@@ -2596,7 +2696,7 @@ mod tests {
         let mut b = Bridge::new(None);
         b.on_relay(attach(3, 9));
         let refused = r#"{"id":3,"error":"Tab 9 is not owned by this client"}"#.to_string();
-        assert_eq!(b.on_extension(refused.clone()), Out { extension: vec![], relay: vec![refused] });
+        assert_eq!(b.on_extension(refused.clone()), Out { extension: vec![], relay: vec![refused], view: vec![] });
     }
 
     fn eval(id: u64, text: &str) -> String {
@@ -2744,7 +2844,7 @@ mod tests {
         let mut b = Bridge::new(Some("secret".into()));
         let passes = |b: &mut Bridge, text: String| {
             let line = eval(9, &text);
-            assert_eq!(b.on_relay(line.clone()), Out { extension: vec![line], relay: vec![] }, "{text}");
+            assert_eq!(b.on_relay(line.clone()), Out { extension: vec![line], relay: vec![], view: vec![] }, "{text}");
         };
         // Made with another key, a made-up proof, or the right proof on another number.
         passes(&mut b, marker("guess", 1, PENDING));
@@ -2763,7 +2863,7 @@ mod tests {
         let mut none = Bridge::new(None);
         passes(&mut none, marker("secret", 1, PENDING));
         let odd = marker("secret", 7, PENDING);
-        assert_eq!(b.on_relay(odd.clone()), Out { extension: vec![odd], relay: vec![] });
+        assert_eq!(b.on_relay(odd.clone()), Out { extension: vec![odd], relay: vec![], view: vec![] });
     }
 
     #[test]
@@ -2866,6 +2966,7 @@ mod tests {
             refused: None,
             hide_password_managers: true,
             fill: false,
+            view: Some(dir.path().join("view.sock")),
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.
@@ -2907,6 +3008,8 @@ mod tests {
         assert_eq!(front["params"][1], "Page.bringToFront");
         ext.send(Message::Text(json!({"id": front["id"], "result": {}}).to_string().into())).await.unwrap();
         assert_eq!(text(ext.next().await)["params"][2]["expression"], format!("'{}'", marker("secret", 1, FOCUSED)));
+        // A person's view through the socket (`browser_bridge_view.rs`).
+        view::tests::hold_through_the_socket(&dir.path().join("view.sock"), &mut ext, &mut relay_ws).await;
         // Chrome takes tab 7 away: the bridge tries to get it back; when it can't (no longer the session's), it's
         // noted for the node before Playwright hears it.
         let detach = r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":7},"target_closed"]}"#;

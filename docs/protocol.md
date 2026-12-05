@@ -1171,8 +1171,8 @@ and reads nothing in it. `fleetlayer attach <tab>@<node>` is the reference clien
 ### Taking over a browser tab
 
 When an agent is stuck in a shared browser (a captcha, a sign-in it can't do), the person finishes it from their
-phone: they see the session's tab live and tap and type in it while the agent waits (sc-9817; being built in stages,
-so a node that can't show tabs yet refuses).
+phone: they see the session's tab live and tap and type in it while the agent waits (sc-9817; the phone apps' side is
+still being built).
 
 - **Asking.** The person's own signed-in device sends `POST /v1/sessions/browser/view {session, browser?}`, `session`
   being `<tab>@<node>` or `<session ID>@<node>`. Someone who couldn't take the session over is refused in the same
@@ -1195,8 +1195,7 @@ so a node that can't show tabs yet refuses).
   for the person the view is for: the control plane can't send one person's view to someone else's phone, though who
   may take over is still its decision. A node with no sign-in service shows no tab to a phone. A node runs at most
   four handshakes at once and one per tab, each within two minutes, and tells a refused phone why in plain words (a
-  hint only: it isn't sealed, so the control plane could change or drop it). The tab itself (its
-  pictures, taps and typing) is still being built: today a view that seals ends at once, saying so inside the seal.
+  hint only: it isn't sealed, so the control plane could change or drop it).
 - **The stream.** The answer's `streamId` is a stream like a shared tool's: the device connects to
   `/v1/stream/<streamId>?side=use` with its own token (the only stream a device joins, and only the view made for that
   device), and the node serving the browser gets `link/browser_view_serve` and connects as `serve`. The control plane
@@ -1213,11 +1212,38 @@ so a node that can't show tabs yet refuses).
   stream, session, person and their ID, until), the node's workload key and the device's approver key and its ID, and the whole exchange, so a relabelled view or a swapped key breaks the
   proofs. Keys come from both secrets together, one per direction, under the view's own labels; frames are
   ChaCha20-Poly1305 with a counter nonce, and one that doesn't open ends the view.
+- **The view, live.** Once sealed, the node connects to the browser connection's bridge over a socket only its own
+  Unix user can open, proving it holds the connection's key, and the bridge holds the tab the agent last sent a
+  command to, unless it's on one of the fleet's own pages or the agent is recording it. Inside the seal, the node
+  sends `started {tab, url}` and `at {url}` whenever the tab's top frame goes somewhere (nothing is shown before the
+  address, and the phone shows it, as a browser's address bar would), then `frame {n, jpeg, w, h}` (Chrome's
+  screencast, at most 1280 pixels a side, the next frame only after the phone's `ack {frame}`), `dropped {why}` and
+  `ended {why}`;
+  the phone sends `tap {frame, x, y}` and `scroll {frame, x, y, dx, dy}` (x and y fractions of that frame), `text {s}`,
+  `key {name}` (Enter, Backspace, Tab, Escape and the arrows), `ack {frame}`, `ping` and `end`. The node passes on only
+  those kinds, at most 8 KiB and 40 a second; a tap counts only against the newest frame or one showing the page at
+  the same scroll and scale, and is dropped otherwise. While the person holds the tab, the bridge refuses every
+  command of the agent's for it, in words saying so, except what keeps the tab alive (requests let through unchanged
+  or failed, domains switched on): no input, navigation, scripts, snapshots or screenshots, so the agent can't move
+  the person's focus or look at the page while they type. The requests the page makes while they hold it (and for two
+  seconds after) reach the agent's records without the data they post, and the agent can't ask for that data later;
+  what a page sends over a WebSocket isn't covered. Other extension calls naming the held tab, or no tab, are refused
+  too. It waits for the agent's commands already sent
+  before the person's input goes in, and the person's typing never lets the computer's password manager into the tab.
+  What the person typed stays in the page after they hand it back, where the agent can read it like anything else on
+  the page. The session is told when the person takes the tab and when they hand it back. The hold ends when the
+  phone ends it, when nothing comes from the phone for 10 seconds, when either connection or the tab goes, when the
+  agent detaches the tab, when it goes to one of the fleet's own pages, or when the page opens a dialog (the agent's
+  handler answers it). Processes of the browser machine's own Unix user can read the connection's key and reach the
+  bridge too, so they could hold a tab and type into it, past the guard that keeps agents off the fleet's own pages:
+  that machine is the trust boundary.
 - **Ending.** The view ends when either side closes, when the session's browser connection closes, when the device is
   signed out (removed, expired, signed out everywhere: within 30 seconds), when its time is up, or when access control
   no longer allows it (close code 4003 with the reason).
 - **On record.** The audit log has `browser.view` on the session, `allowed` before the node is asked, and `failed`
-  with why when the node is offline or refuses, or the view can't be made.
+  with why when the node is offline or refuses, or the view can't be made. The node serving the browser keeps its own
+  `view` entry on `tool:<tool>` for each view, sealed or refused: who, whose tab, for how long, whether they held it,
+  and how it ended. What the person types is never logged.
 
 ## 5. Delivering messages: the harness role
 
