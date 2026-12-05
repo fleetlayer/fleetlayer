@@ -62,6 +62,10 @@ pub struct Oidc {
     redirect_uri: String,
     /// `<base_url>/_/signed-out`, where signing out comes back to (registered as a `post_logout_redirect_uris`).
     after_logout: String,
+    /// The scopes it asks for, already URL-encoded: `openid profile` for a Fleetlayer service, `openid email profile`
+    /// for an upstream provider, which puts `email`, `email_verified` and Google's `hd` in the ID token only when
+    /// `email` is asked for.
+    scope: &'static str,
     http: reqwest::Client,
     meta: Mutex<Option<(Meta, Instant)>>,
     keys: Mutex<Keys>,
@@ -157,7 +161,15 @@ impl Oidc {
     /// signing out.
     pub fn new(issuer: &str, client: &str, secret: &str, base_url: &str) -> anyhow::Result<Oidc> {
         let base = base_url.trim_end_matches('/');
-        Oidc::with_redirect(issuer, client, secret, &format!("{base}/_/auth/callback"), &format!("{base}/_/signed-out"))
+        let mut o = Oidc::with_redirect(
+            issuer,
+            client,
+            secret,
+            &format!("{base}/_/auth/callback"),
+            &format!("{base}/_/signed-out"),
+        )?;
+        o.scope = "openid%20profile";
+        Ok(o)
     }
 
     /// A client with its own return addresses: the sign-in service as the client of an upstream provider (Google, an
@@ -179,6 +191,7 @@ impl Oidc {
             secret: secret.trim().to_string(),
             redirect_uri: redirect_uri.to_string(),
             after_logout: after_logout.to_string(),
+            scope: "openid%20email%20profile",
             http,
             meta: Mutex::default(),
             keys: Mutex::default(),
@@ -225,11 +238,12 @@ impl Oidc {
         }
         let sep = if meta.authorization_endpoint.contains('?') { '&' } else { '?' };
         let url = format!(
-            "{}{sep}response_type=code&client_id={}&redirect_uri={}&scope=openid%20profile&state={state}&nonce={nonce}\
+            "{}{sep}response_type=code&client_id={}&redirect_uri={}&scope={}&state={state}&nonce={nonce}\
              &code_challenge={challenge}&code_challenge_method=S256{}",
             meta.authorization_endpoint,
             enc(&self.client),
             enc(&self.redirect_uri),
+            self.scope,
             max_age.map(|m| format!("&max_age={m}")).unwrap_or_default(),
         );
         Ok((url, state))

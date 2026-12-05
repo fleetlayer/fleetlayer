@@ -1089,6 +1089,8 @@ async fn via_upstream(
     let to = r.location.expect("off to the provider");
     assert_eq!(param(&to, "code_challenge_method"), "S256");
     assert_eq!(param(&to, "redirect_uri"), format!("{ORIGIN}/upstream/acme-google/callback"));
+    // Google puts email, email_verified and hd in the ID token only when email is asked for (sc-8281).
+    assert_eq!(param(&to, "scope"), "openid email profile");
     let state = param(&to, "state");
     *f.token.lock().unwrap() = Some(good(f, claims(&param(&to, "nonce"))));
     call(

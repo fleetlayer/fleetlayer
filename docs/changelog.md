@@ -43,6 +43,7 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").
 - **Witnesses cosign the audit log.** List witnesses in control.yaml (`audit_witnesses`: each one's address and
   cosignature key) and the control plane sends them each new checkpoint with a consistency proof, in the C2SP
   tlog-witness protocol, keeps their cosignatures and publishes them with the checkpoint; a witness behind for 15

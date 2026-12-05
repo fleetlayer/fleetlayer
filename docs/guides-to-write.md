@@ -3035,3 +3035,15 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   it. `fleetlayer endpoints` lists the subjects nobody heard in the last day. The guide: set a trouble fallback on day
   one, mark your own alerts' severity, and check the unheard list when adding a service.
 - **Where it lives now:** `crates/fleetlayer-control/src/unheard.rs`, `docs/events.md` ("Events nobody hears").
+
+## Google sign-in limited to a Workspace domain refuses everyone: ask for the email scope
+
+- **What:** a sign-in service that lets people in through Google, limited to one Workspace domain, refused every
+  account: "Google vouched for someone this sign-in doesn't accept: this account isn't in <domain>". Google puts
+  `email`, `email_verified` and the Workspace domain claim `hd` in the ID token only when the request asks for the
+  `email` scope, and the service asked for `openid profile`.
+- **How it was solved:** the sign-in service asks every upstream provider for `openid email profile`; Fleetlayer's
+  own services still ask it for `openid profile`. A test checks the start redirect carries the email scope.
+- **Where it lives now:** `crates/fleetlayer-oidc/src/lib.rs` (`Oidc::with_redirect` sets the scope),
+  `plugins/signin/src/upstream.rs` (the `hd`, `email` and `email_verified` checks). To write into: the sign-in guide's
+  Google Workspace section.
