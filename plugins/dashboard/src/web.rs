@@ -459,6 +459,13 @@ async fn security_headers(mut res: Response) -> Response {
     if !h.contains_key(header::CACHE_CONTROL) {
         set(h, "cache-control", "no-store");
     }
+    // Every answer says no-transform too: a proxy in front (Cloudflare's analytics beacon, on the public demo) must
+    // not change the dashboard's pages, which the policy above would refuse anyway, with an error in the console.
+    if let Some(v) = h.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()).filter(|v| !v.contains("no-transform"))
+    {
+        let v = format!("{v}, no-transform");
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_str(&v).expect("a header value"));
+    }
     res
 }
 
@@ -2312,7 +2319,7 @@ mod tests {
         let req = Request::get("/sessions/laptop/s1").header(header::COOKIE, &sam).body(Body::empty()).unwrap();
         let r = router(app.clone()).oneshot(req).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store", "a conversation is never cached");
+        assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store, no-transform", "a conversation is never cached");
         let page = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
         assert!(page.contains("Shipped the api."), "{page}");
         assert!(page.contains("&lt;script&gt;") && !page.contains("<script>alert"), "a message is text: {page}");
@@ -2552,7 +2559,7 @@ mod tests {
         let app = demo();
         let (status, h, body) = get(&app, "/sessions/workers/d1f0", None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(h[header::CACHE_CONTROL], "no-store");
+        assert_eq!(h[header::CACHE_CONTROL], "no-store, no-transform");
         assert!(body.contains("api-refactor@workers") && body.contains("Handed over from"), "{body}");
         assert!(body.contains("cargo test -p billing"), "{body}");
         let (status, _, body) = get(&app, "/sessions/workers/d1f0?before=4120", None).await;

@@ -43,6 +43,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
+  Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid
   edition, and the docs now list the small part of the hosted service that stays private for now (billing, our own
   cloud accounts and app credentials, abuse handling, our infrastructure's configuration).
