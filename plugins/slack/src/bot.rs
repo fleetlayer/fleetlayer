@@ -782,7 +782,11 @@ pub async fn send_loop(shared: Arc<Shared>, node: Arc<dyn Node>) {
         shared.learn_names(m).await;
         let text = {
             let names = shared.names.lock().await;
-            render::session_text(m, &names, &shared.people, shared.tool.as_deref())
+            let note = match shared.convs.iter().find(|c| c.id == conv) {
+                Some(c) => c.note.as_deref(),
+                None => shared.cfg.dms.as_ref().and_then(|d| d.note.as_deref()),
+            };
+            render::session_text(m, &names, &shared.people, shared.tool.as_deref(), note.map(str::trim))
         };
         match node.send(session, &text).await {
             Ok(()) => {

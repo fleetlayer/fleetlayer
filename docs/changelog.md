@@ -52,6 +52,9 @@ Most releases need only the installer or a node's own update. These need more, o
   contains the latest one a quorum cosigned, and that each receipt is covered by a cosigned tree within an hour: a plane
   that shows one node a different log than everyone else can no longer hide it. `link/audit_checkpoint` takes
   `cosigned` and answers `witnessed` and `witnessedProof`.
+- **Slack: a note per conversation.** `note:` on a channel with `session:`, or on `dms:`, is one line every message
+  from there carries to the session, right after who wrote it, such as who reads the answers ("Everyone at Acme reads
+  this channel"). The Slack skill tells agents that everyone in a channel reads their answer.
 - **Bigger lease pools.** A pool can have up to 16 members, up from 5, for fleets with more build machines.
 - **Nodes say where they run.** The `node.status` reading carries `placement`: whether the node is a physical machine,
   a VM or a container (and the hypervisor, container engine or cloud, when it can tell), the IPv4 networks it's on

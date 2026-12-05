@@ -93,6 +93,10 @@ pub struct ChannelConfig {
     /// reach it too, without mentioning the bot again (for 24 hours after the last one). Default false.
     #[serde(default)]
     pub follow_threads: bool,
+    /// With `session`: a line every message from here carries to the session, from the config (so trusted), such as
+    /// who reads the answers: "Everyone at Acme reads this channel: nothing private".
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -103,6 +107,9 @@ pub struct DmConfig {
     /// Whose direct messages reach it: `people` (the default) or `anyone` in the workspace.
     #[serde(default)]
     pub from: From,
+    /// A line every direct message carries to the session (`ChannelConfig::note`).
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -141,6 +148,8 @@ pub struct Conversation {
     pub post: bool,
     /// Replies in a thread a mention started reach the session too (`ChannelConfig::follow_threads`).
     pub follow_threads: bool,
+    /// The config's line for the session about this conversation (`ChannelConfig::note`).
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -255,6 +264,14 @@ impl Config {
             if c.follow_threads && c.session.is_none() {
                 problems.push(format!("{}: follow_threads needs session (the session a thread's replies go to)", c.id));
             }
+            if let Some(n) = &c.note
+                && let Err(e) = note_ok(n)
+            {
+                problems.push(format!("{}: note {e}", c.id));
+            }
+            if c.note.is_some() && c.session.is_none() {
+                problems.push(format!("{}: note needs session (it's a line in each message to the session)", c.id));
+            }
             let mut routes = vec![];
             for (i, rt) in c.routes.iter().enumerate() {
                 match Regex::new(&rt.pattern) {
@@ -275,12 +292,16 @@ impl Config {
                 from: c.from,
                 post: c.post,
                 follow_threads: c.follow_threads,
+                note: c.note.as_ref().map(|n| n.trim().to_string()),
             });
         }
         if let Some(d) = &self.dms
             && !session_ok(&d.session)
         {
             problems.push(format!("dms: session {:?} isn't a session address", d.session));
+        }
+        if let Some(Err(e)) = self.dms.as_ref().and_then(|d| d.note.as_deref()).map(note_ok) {
+            problems.push(format!("dms: note {e}"));
         }
         if problems.is_empty() { Ok(out) } else { Err(problems.join("; ")) }
     }
@@ -298,6 +319,18 @@ impl Config {
     pub fn admits(&self, from: From, user: &str) -> bool {
         from == From::Anyone || self.people.contains_key(user)
     }
+}
+
+/// A `note:`: one line of up to 500 bytes with no control characters.
+fn note_ok(n: &str) -> Result<(), &'static str> {
+    let n = n.trim();
+    if n.is_empty() || n.len() > 500 {
+        return Err("must be 1 to 500 bytes");
+    }
+    if n.chars().any(char::is_control) {
+        return Err("must be one line, without control characters");
+    }
+    Ok(())
 }
 
 pub fn default_state_dir(home: &Path) -> PathBuf {
@@ -377,6 +410,19 @@ mod tests {
         let two =
             cfg(json!({"channels": [{"id": "C0123ABCDEF", "channel": "a"}, {"id": "C0456ABCDEF", "channel": "a"}]}));
         assert!(two.check().unwrap_err().contains("two Slack channels publish on channel a"));
+        let notes = cfg(json!({
+            "channels": [
+                {"id": "C0123ABCDEF", "channel": "a", "note": "x"},
+                {"id": "C0456ABCDEF", "session": "x@y", "note": "two\nlines"}
+            ],
+            "dms": {"session": "x@y", "note": ""}
+        }));
+        let e = notes.check().unwrap_err();
+        for part in
+            ["C0123ABCDEF: note needs session", "C0456ABCDEF: note must be one line", "dms: note must be 1 to 500"]
+        {
+            assert!(e.contains(part), "{part} in {e}");
+        }
     }
 
     #[test]

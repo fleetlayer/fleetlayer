@@ -99,7 +99,8 @@ workspace. Run it on a machine that's always on.
 | `routes` | In order, the first that matches wins: `match` (a regular expression on the message's text, attachments included; `(?i)` for any case), `sender` (only from this Slack user ID, bot ID or bot name), `subject`. A message no route matches has no subject. |
 | `from` | Whose mentions reach the session: `people` (only the Slack users listed under `people:`, the default) or `anyone` in the channel. |
 | `follow_threads` | With `session`: once a mention reaches the session, later replies in that thread reach it too, without mentioning the bot again, from the same people `from` admits and under the same hourly limit. A reply that mentions the bot goes once, as a mention; bots' replies and edits never go; anyone `from` doesn't admit is left alone. A thread is followed until a day after the last reply that reached the session. Default false, since it widens what reaches the session. |
-| `dms` | Direct messages to the bot: `session`, and `from` as above. Leave it out to ignore them. |
+| `note` | With `session`: one line every message from this conversation carries to the session, right after who wrote it, such as who reads the answers ("Everyone at Acme reads this channel: nothing from your person's private notes, and no company finances"). It comes from the config, so the agent can trust it; up to 500 bytes. |
+| `dms` | Direct messages to the bot: `session`, and `from` and `note` as above. Leave it out to ignore them. |
 | `people` | Slack user ID → Fleetlayer person handle. It's how a message says who wrote it, and how the policy decides. |
 | `tenant` | Ask the access policy in this tenant before a person's mention or DM reaches a session (below). |
 | `tool` | The name of the `tools:` entry that runs `fleetlayer-slack mcp`, for the reply line in each event and message. |

@@ -1399,6 +1399,14 @@ managers, machines that sleep.
   and the plugin runs its own small loop (pings every 30 s, a new connection after 90 s of silence). Written:
   `docs/plugins/slack.md`, `plugins/slack/skill/SKILL.md`. Still to write: the hosted path (a Marketplace app whose
   HTTP ingress seals bodies to the customer's node), and Slack's AI-app surfaces once the plugin uses them.
+- **An agent answering in a team channel doesn't know who reads the answer.** Connecting a person's own agent to a
+  channel their colleagues read means its answers reach the colleagues too, while the agent has the person's private
+  notes and the company's finances within reach. A rule only in the skill is easy to miss in the moment. Solved: the
+  Slack plugin's `note:` per conversation, a line from the config (so the agent can trust it) in every message from
+  there, right after who wrote it ("Everyone at Acme reads this channel: nothing private"), and the skill says that
+  everyone in a channel reads the answer. Setting it up end to end took one Socket Mode check
+  (`fleetlayer-slack check`), a DM and a mention from the person's account, and the agent's replies in each thread a
+  few seconds later. Lives in `docs/plugins/slack.md` (Settings) and `plugins/slack/skill/SKILL.md`.
 - **`fleetlayer-dashboard demo` times out on a machine that also runs sign-in.** The demo listens on 127.0.0.1:7690,
   and one setup ran the sign-in service on that same port behind a firewall rule that drops every connection to it
   except from the proxy (`tcp dport 7690 drop`, which matches loopback too). The demo starts and says it's listening,
