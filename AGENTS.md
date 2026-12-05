@@ -92,12 +92,12 @@ all first. Run with cargo directly, build them yourself (`cargo build --workspac
 ## Formatting, lints and the git hook
 
 Run `mise install && lefthook install` once per clone. The pre-commit hook formats each commit's Rust files
-(`scripts/format-rust`: this machine's rustfmt, or the build server's over SSH), fixes typos and scans for secrets,
-and stages its fixes. **CI never fails on formatting** (Nathan, 5 Dec 2026): don't add a `fmt --check` gate anywhere,
-and don't spend a push on formatting. `scripts/on-dev format` still formats everything when you want it. The typo
-fixer rewrites what looks like a misspelling even inside a string: a base64 literal in a test (`"ItBQ…"` became
-`"ItBQ…"` on 5 Dec 2026) silently changes, so encode test bytes in the test (`STANDARD.encode(b"…")`), never paste
-base64.
+(`scripts/format-rust`: this machine's rustfmt, or the build server's over SSH) and stages that, reports typos
+(fix them yourself; it never rewrites them) and scans for secrets. **CI never fails on formatting** (Nathan, 5 Dec
+2026): don't add a `fmt --check` gate anywhere, and don't spend a push on formatting. `scripts/on-dev format` still
+formats everything when you want it. The typo hook used to rewrite what looked like a misspelling even inside a string,
+after the tests had run, and so broke a base64 literal in a test on main (5 Dec 2026). Encode test bytes in the test
+(`STANDARD.encode(b"…")`) rather than pasting base64, and add a real false positive to `_typos.toml`.
 
 `scripts/lint` runs every lint CI's Lint workflow runs, with the same tools at the versions in `mise.toml`; the
 pre-push hook runs it (all but the history-wide secret scan). The tools and why each:

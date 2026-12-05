@@ -9,9 +9,9 @@ pre-commit:
       glob: "*.rs"
       run: scripts/format-rust {staged_files}
       stage_fixed: true
+    # Only reports: a fix written into staged files after the tests ran once broke a base64 test literal on main.
     typos:
-      run: scripts/hook-tool typos --write-changes --force-exclude {staged_files}
-      stage_fixed: true
+      run: scripts/hook-tool typos --force-exclude {staged_files}
     secrets:
       run: scripts/hook-tool betterleaks git --pre-commit --staged --no-banner --redact .
     actionlint:
