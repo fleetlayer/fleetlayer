@@ -63,6 +63,10 @@ pub struct Release {
     /// The cell tools image (`fleetlayer-cells` and `litestream`), by digest: the restore step and the replication
     /// sidecar.
     pub tools: String,
+    /// The node image (`fleetlayer-node` and its plugins), by digest: the cell's plane signer runs on it. A release
+    /// without one runs no signer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -263,7 +267,8 @@ impl Config {
         let mut names = BTreeSet::new();
         for r in &self.releases {
             ensure!(names.insert(&r.name), "releases: {} is listed twice", r.name);
-            for (what, image) in [("control", &r.control), ("tools", &r.tools)] {
+            let node = r.node.clone().unwrap_or_else(|| r.tools.clone());
+            for (what, image) in [("control", &r.control), ("tools", &r.tools), ("node", &node)] {
                 ensure!(
                     is_digest_ref(image),
                     "releases: {}'s {what} image {image} isn't named by digest (<image>@sha256:<64 hex>): a tag can \

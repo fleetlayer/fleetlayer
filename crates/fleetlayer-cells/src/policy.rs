@@ -94,12 +94,17 @@ fn probe_ok(p: &str) -> String {
 
 pub fn templates_policy() -> Value {
     let containers = "(has(object.spec.initContainers) ? object.spec.initContainers : []) + object.spec.containers";
-    // One release's three lines, in order: the prefix of a `<r>.control` key names the release.
-    let release = "params.data.exists(k, k.endsWith('.control') \
-        && (k.substring(0, k.size() - 8) + '.restore') in params.data \
-        && (k.substring(0, k.size() - 8) + '.litestream') in params.data \
-        && variables.signatures == [params.data[k.substring(0, k.size() - 8) + '.restore'], \
-            params.data[k.substring(0, k.size() - 8) + '.litestream'], params.data[k]])";
+    // A control pod: one release's three lines, in order (the prefix of a `<r>.control` key names the release). A
+    // signer pod: one release's two (`<r>.signer-init`, `<r>.node`).
+    let release = "variables.signer \
+        ? params.data.exists(k, k.endsWith('.node') \
+            && (k.substring(0, k.size() - 5) + '.signer-init') in params.data \
+            && variables.signatures == [params.data[k.substring(0, k.size() - 5) + '.signer-init'], params.data[k]]) \
+        : params.data.exists(k, k.endsWith('.control') \
+            && (k.substring(0, k.size() - 8) + '.restore') in params.data \
+            && (k.substring(0, k.size() - 8) + '.litestream') in params.data \
+            && variables.signatures == [params.data[k.substring(0, k.size() - 8) + '.restore'], \
+                params.data[k.substring(0, k.size() - 8) + '.litestream'], params.data[k]])";
     let fields = format!(
         "variables.containers.all(c, !has(c.envFrom) && !has(c.lifecycle) && !has(c.volumeDevices) \
          && {} && {} && {} \
@@ -119,14 +124,20 @@ pub fn templates_policy() -> Value {
         && !has(object.spec.runtimeClassName) && !has(object.spec.resourceClaims) \
         && !has(object.spec.imagePullSecrets) \
         && (request.operation != 'CREATE' || !has(object.spec.nodeName))";
-    let volumes = "!has(object.spec.volumes) || object.spec.volumes.all(v, \
-        (v.name == 'data' && has(v.persistentVolumeClaim)) \
+    // Each kind of pod mounts only its own: a control pod never the signer's volume or Secret, a signer pod never the
+    // cell's secrets, replica or database.
+    let volumes = "!has(object.spec.volumes) || (variables.signer ? object.spec.volumes.all(v, \
+        (v.name == 'state' && has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == 'signer-state') \
+        || (v.name == 'signer' && has(v.secret) && v.secret.secretName == 'signer' && !has(v.secret.items)) \
+        || (v.name == 'tmp' && has(v.emptyDir))) \
+      : object.spec.volumes.all(v, \
+        (v.name == 'data' && has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName.matches('^data-[0-9]+$')) \
         || (v.name == 'cell' && has(v.configMap) && v.configMap.name.matches('^cell-g[0-9]+$') \
             && !has(v.configMap.items)) \
         || (v.name == 'replica' && has(v.secret) && v.secret.secretName == 'cell-replica' && !has(v.secret.items)) \
         || (v.name == 'cell-secrets' && has(v.secret) && v.secret.secretName == 'cell-secrets' \
             && !has(v.secret.items)) \
-        || (v.name == 'tmp' && has(v.emptyDir)))";
+        || (v.name == 'tmp' && has(v.emptyDir))))";
     json!({
         "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
         "metadata": { "name": PARAMS },
@@ -142,6 +153,9 @@ pub fn templates_policy() -> Value {
                 "expression": format!("request.namespace.startsWith('{NAMESPACE_PREFIX}')")
             }],
             "variables": [
+                { "name": "signer", "expression": format!("has(object.metadata.labels) \
+                    && '{TEMPLATE}' in object.metadata.labels && object.metadata.labels['{TEMPLATE}'] == 'signer'",
+                    TEMPLATE = render::TEMPLATE_LABEL) },
                 { "name": "containers", "expression": containers },
                 { "name": "signatures", "expression": format!("variables.containers.map(c, {SIGNATURE_CEL})") },
             ],
@@ -149,21 +163,25 @@ pub fn templates_policy() -> Value {
                 { "expression": "!has(request.subResource) || request.subResource != 'ephemeralcontainers'",
                   "message": "a cell's pods take no ephemeral containers" },
                 { "expression": release,
-                  "messageExpression": "'a cell runs exactly one approved release\\'s restore, litestream and \
-                      control, in that order; lines not approved: ' + \
+                  "messageExpression": "'a cell\\'s pod runs exactly one approved release\\'s restore, litestream \
+                      and control (or, labelled signer, its signer-init and node), in that order; lines not \
+                      approved: ' + \
                       variables.signatures.filter(s, !params.data.exists(k, params.data[k] == s)).join('; ')" },
                 { "expression": fields,
                   "message": "a cell's containers take no envFrom, lifecycle hooks, volume devices, subPath mounts, \
                       probes other than HTTP to themselves, or termination message other than the default file" },
-                { "expression": "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'cell' \
+                { "expression": "has(object.spec.serviceAccountName) \
+                      && object.spec.serviceAccountName == (variables.signer ? 'signer' : 'cell') \
                       && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken",
-                  "message": "a cell's pod runs as the service account cell, with no token mounted" },
+                  "message": "a cell's pod runs as the service account cell (a signer pod: signer), with no token \
+                      mounted" },
                 { "expression": pod,
                   "message": "a cell's pod uses no host namespaces, shared process namespace, host aliases, DNS \
                       settings, runtime class, resource claims, pull secrets or node name of its own" },
                 { "expression": volumes,
-                  "message": "a cell's pod mounts only its volume, its cell-g<n> ConfigMap, cell-replica, \
-                      cell-secrets and an emptyDir, whole" },
+                  "message": "a cell's pod mounts only its volume data-<n>, its cell-g<n> ConfigMap, cell-replica, \
+                      cell-secrets and an emptyDir, whole; a signer pod only signer-state, the Secret signer and an \
+                      emptyDir" },
             ]
         }
     })
@@ -186,6 +204,17 @@ pub fn scope_policy(config: &Config) -> Value {
         format!("request.namespace.startsWith('{NAMESPACE_PREFIX}') || request.resource.group == 'fleetlayer.dev'");
     let services = "request.resource.resource != 'services' || request.operation == 'DELETE' \
         || ((!has(object.spec.type) || object.spec.type == 'ClusterIP') && !has(object.spec.externalIPs))";
+    // A claim the manager makes is empty: never a clone of another claim or a snapshot (which could copy the signer's
+    // keys into control's pod, or the database into the signer's), never bound to a volume it names. The signer's
+    // claim it never deletes: it holds the plane's keys, which nothing else does.
+    let claims = format!(
+        "request.resource.resource != 'persistentvolumeclaims' \
+         || (request.operation == 'DELETE' ? request.name != '{signer}' \
+             : (!has(object.spec.dataSource) && !has(object.spec.dataSourceRef) \
+                && (!has(object.spec.volumeName) || (request.operation == 'UPDATE' && has(oldObject.spec.volumeName) \
+                    && oldObject.spec.volumeName == object.spec.volumeName))))",
+        signer = crate::render::SIGNER_VOLUME
+    );
     json!({
         "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",
         "metadata": { "name": "fleetlayer-cells-scope" },
@@ -204,6 +233,9 @@ pub fn scope_policy(config: &Config) -> Value {
                   "message": "the cell manager changes only what's in cell-* namespaces, and Cells" },
                 { "expression": services,
                   "message": "the cell manager's Services are ClusterIP ones, with no external IPs" },
+                { "expression": claims,
+                  "message": "the cell manager's volume claims start empty (no data source or volume of their own), \
+                      and it never deletes the signer's" },
             ]
         }
     })
@@ -285,22 +317,26 @@ pub fn provisioner_cluster_role() -> Value {
     })
 }
 
-/// Its rights inside one cell's namespace: that cell's two Secrets. Not listing, not deleting.
+/// Its rights inside one cell's namespace: that cell's three Secrets. Not listing, not deleting.
 pub fn provisioner_cell_role() -> Value {
     json!({
         "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole",
         "metadata": { "name": PROVISIONER_CELL_ROLE },
         "rules": [
-            { "apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "patch"],
-              "resourceNames": [crate::render::SECRETS, crate::render::REPLICA_SECRET] },
-            // RBAC can't limit a create by name: the provisioner's policy allows only those two.
+            { "apiGroups": [""], "resources": ["secrets"], "verbs": ["get"],
+              "resourceNames": [crate::render::SECRETS, crate::render::REPLICA_SECRET, crate::render::SIGNER] },
+            // Only the replica's credentials change after a cell is made (renewed): the signer's join token and the
+            // control plane's Secret stay as they were written.
+            { "apiGroups": [""], "resources": ["secrets"], "verbs": ["patch"],
+              "resourceNames": [crate::render::REPLICA_SECRET] },
+            // RBAC can't limit a create by name: the provisioner's policy allows only those three.
             { "apiGroups": [""], "resources": ["secrets"], "verbs": ["create"] },
         ]
     })
 }
 
 /// What the provisioner may write: cells' namespaces with their labels, the two bindings each holds (to exactly the
-/// manager and the provisioner), the cell's two Secrets, and new Cells.
+/// manager and the provisioner), the cell's three Secrets, and new Cells.
 pub fn provisioner_policy(config: &Config) -> Value {
     let manager = format!(
         "object.roleRef.name == '{CELL_ROLE}' && object.subjects.size() == 1 \
@@ -325,7 +361,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
               && (({manager}) || ({provisioner}))) \
          : request.resource.resource == 'secrets' \
            ? (request.namespace.startsWith('{NAMESPACE_PREFIX}') \
-              && object.metadata.name in ['{s1}', '{s2}'] \
+              && object.metadata.name in ['{s1}', '{s2}', '{s3}'] \
               && (!has(object.type) || object.type == 'Opaque') \
               && (!has(object.immutable) || !object.immutable)) \
          : request.resource.resource == 'cells' \
@@ -338,6 +374,7 @@ pub fn provisioner_policy(config: &Config) -> Value {
         len = NAMESPACE_PREFIX.len(),
         s1 = crate::render::SECRETS,
         s2 = crate::render::REPLICA_SECRET,
+        s3 = crate::render::SIGNER,
     );
     json!({
         "apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingAdmissionPolicy",

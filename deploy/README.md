@@ -160,3 +160,10 @@ port 7701 (the Service `provisioner`, `/healthz` and `/livez`), the key cells' s
 Secret `fleetlayer-cells-provisioner` (`access-key-id`, `secret-access-key`) mounted at `/secrets/provisioner`, and its
 log on the PersistentVolumeClaim `provisioner-log` at `/data`. The image also carries `fleetlayer-cells` as
 `/usr/local/bin/sh`, which runs only the AWS SDK's credential process.
+
+`deploy/Dockerfile.node`: `fleetlayer-node` and `fleetlayer-plane-signer` on distroless `nonroot` (uid and gid
+65532), no entrypoint: a cell's plane signer (`fleetlayer-node --config /tmp/node.yaml run`, `HOME=/state/home`), its
+settings written by the pod's `signer-init` step (the cells image), its join token from the Secret `signer` mounted at
+`/etc/signer`, its keys and node token on the
+PersistentVolumeClaim `signer-state` at `/state`. No ports: it connects out to the control plane's port 7600 only.
+A release names it as `node:` in the cells settings.

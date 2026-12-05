@@ -316,6 +316,7 @@ The control plane publishes, on `access`:
   address it came from);
 - `node.token_rotated` when a node's token is rotated;
 - `node.join_token` when the operator makes a join token.
+- `node.added` when the control plane adds a node from `join_at_start` in `control.yaml`, waiting to join.
 
 None of them names a token. [Machines you delete and recreate](guides/recreated-machines.md) has the details.
 

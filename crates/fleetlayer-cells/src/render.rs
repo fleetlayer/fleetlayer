@@ -11,7 +11,11 @@
 //!   number and the generation it restores from, nothing else), named per generation so a pod can never start with
 //!   an older one;
 //! - the Service `control` (7600 API and links, 7601 webhooks) and network policies that deny everything else;
-//! - the ServiceAccount `cell`, with no rights and no token mounted.
+//! - the ServiceAccount `cell`, with no rights and no token mounted;
+//! - when the release has a node image, the plane's signer: the Deployment `signer` (a node whose only plugin is
+//!   `fleetlayer-plane-signer`, which holds the plane's key), its own volume `signer-state` and ServiceAccount
+//!   `signer`. It reaches only control's API, joins with a one-time token the provisioner made (the Secret `signer`,
+//!   with its node.yaml), and control never sees its key.
 //!
 //! Its namespace, the RoleBinding that lets the manager into it, and its secrets (`cell-secrets`: the admin token and
 //! audit key; `cell-replica`: where its database streams to, the bucket's keys and the replica's encryption key) are
@@ -46,6 +50,24 @@ pub const API_PORT: u16 = 7600;
 pub const HOOKS_PORT: u16 = 7601;
 /// The manager's field owner for server-side apply.
 pub const FIELD_MANAGER: &str = "fleetlayer-cells";
+/// The plane signer's node name, ServiceAccount, Deployment and Secret (its join token).
+pub const SIGNER: &str = "signer";
+pub const SIGNER_VOLUME: &str = "signer-state";
+pub const SIGNER_SECRET_DIR: &str = "/etc/signer";
+/// The signer's volume, and its home in it: its node's token and state, and the signer's keys. The home is a directory
+/// `signer-init` makes, private to the pod's user: a volume's root may belong to root (k3s's local-path).
+pub const SIGNER_STATE: &str = "/state";
+pub const SIGNER_HOME: &str = "/state/home";
+/// Control's settings in a cell with a signer: written by the restore step from [`control_config`] at every start,
+/// so neither the manager nor the provisioner can change them.
+pub const CONTROL_CONFIG_PATH: &str = "/data/control.yaml";
+/// The signer node's settings: written by `signer-init` from [`signer_node_config`] at every start, into its scratch
+/// volume.
+pub const SIGNER_NODE_CONFIG_PATH: &str = "/tmp/node.yaml";
+/// In `cell-secrets`: the SHA-256 of the signer's join token (control adds the node with it).
+pub const SIGNER_JOIN_HASH_KEY: &str = "signer-join-hash";
+/// In the Secret `signer`.
+pub const SIGNER_JOIN_KEY: &str = "join-token";
 
 /// Everything the manager applies for a cell. Its namespace and secrets aren't here: `fleetlayer-cells create` makes
 /// those.
@@ -56,6 +78,15 @@ pub struct Rendered {
     pub deployment: Deployment,
     pub service: Service,
     pub network_policies: Vec<NetworkPolicy>,
+    /// The plane signer's objects, when the release has a node image.
+    pub signer: Option<SignerObjects>,
+}
+
+#[derive(Clone)]
+pub struct SignerObjects {
+    pub service_account: ServiceAccount,
+    pub volume: PersistentVolumeClaim,
+    pub deployment: Deployment,
 }
 
 pub fn config_map_name(generation: u64) -> String {
@@ -158,14 +189,136 @@ pub fn render(
         }
     }))?;
 
+    let signer = match &release.node {
+        Some(node_image) => Some(signer_objects(cell, &ns, release, node_image, replicas, config)?),
+        None => None,
+    };
     Ok(Rendered {
         service_account,
         config_map,
         volume,
         deployment,
         service,
-        network_policies: network_policies(&ns, &labels, config)?,
+        network_policies: network_policies(&ns, &labels, config, signer.is_some())?,
+        signer,
     })
+}
+
+/// The plane signer: one pod, stopped and started with the cell (`replicas`), on a volume of its own that nothing else
+/// may mount. Its node.yaml and join token come from the Secret `signer`, which only the provisioner (or `create`)
+/// writes, so the manager can't choose what the node runs.
+fn signer_objects(
+    cell: &str,
+    ns: &str,
+    release: &Release,
+    node_image: &str,
+    replicas: i32,
+    config: &Config,
+) -> anyhow::Result<SignerObjects> {
+    let labels = json!({ CELL_LABEL: cell, "app.kubernetes.io/name": "fleetlayer-plane-signer",
+        "app.kubernetes.io/managed-by": FIELD_MANAGER });
+    let service_account: ServiceAccount = from(json!({
+        "apiVersion": "v1", "kind": "ServiceAccount",
+        "metadata": { "name": SIGNER, "namespace": ns, "labels": labels },
+        "automountServiceAccountToken": false
+    }))?;
+    let volume: PersistentVolumeClaim = from(json!({
+        "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+        "metadata": { "name": SIGNER_VOLUME, "namespace": ns, "labels": labels },
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "storageClassName": config.storage.class,
+            "resources": { "requests": { "storage": "64Mi" } }
+        }
+    }))?;
+    let mut pod_labels = labels.clone();
+    pod_labels[TEMPLATE_LABEL] = json!(SIGNER);
+    let deployment: Deployment = from(json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": SIGNER, "namespace": ns, "labels": labels },
+        "spec": {
+            "replicas": replicas,
+            "strategy": { "type": "Recreate" },
+            "revisionHistoryLimit": 2,
+            "selector": { "matchLabels": { CELL_LABEL: cell, TEMPLATE_LABEL: SIGNER } },
+            "template": {
+                "metadata": { "labels": pod_labels },
+                "spec": signer_pod_spec(release, node_image),
+            }
+        }
+    }))?;
+    Ok(SignerObjects { service_account, volume, deployment })
+}
+
+/// The signer's pod: `signer-init` (the tools image) puts the join token where the node can replace it with its own
+/// token, once; then the node, whose only plugin is the plane signer. Every value is the same for every cell on a
+/// release, so the admission policy pins it exactly.
+fn signer_pod_spec(release: &Release, node_image: &str) -> Value {
+    let restricted = json!({
+        "allowPrivilegeEscalation": false,
+        "readOnlyRootFilesystem": true,
+        "capabilities": { "drop": ["ALL"] }
+    });
+    let mounts = json!([
+        { "name": "state", "mountPath": SIGNER_STATE },
+        { "name": "signer", "mountPath": SIGNER_SECRET_DIR, "readOnly": true },
+        { "name": "tmp", "mountPath": "/tmp" },
+    ]);
+    json!({
+        "serviceAccountName": SIGNER,
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "terminationGracePeriodSeconds": 30,
+        "securityContext": {
+            "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
+            "seccompProfile": { "type": "RuntimeDefault" }
+        },
+        "initContainers": [{
+            "name": "signer-init",
+            "image": release.tools,
+            "command": ["fleetlayer-cells", "signer-init", "--node-config", SIGNER_NODE_CONFIG_PATH],
+            "volumeMounts": mounts,
+            "securityContext": restricted,
+            "resources": { "requests": { "cpu": "10m", "memory": "16Mi" }, "limits": { "memory": "64Mi" } }
+        }],
+        "containers": [{
+            "name": "node",
+            "image": node_image,
+            "command": ["fleetlayer-node", "--config", SIGNER_NODE_CONFIG_PATH, "run"],
+            "env": [{ "name": "HOME", "value": SIGNER_HOME }],
+            "volumeMounts": mounts,
+            "securityContext": restricted,
+            "resources": { "requests": { "cpu": "10m", "memory": "32Mi" }, "limits": { "memory": "256Mi" } }
+        }],
+        "volumes": [
+            { "name": "state", "persistentVolumeClaim": { "claimName": SIGNER_VOLUME } },
+            { "name": "signer", "secret": { "secretName": SIGNER, "defaultMode": 0o440 } },
+            { "name": "tmp", "emptyDir": { "sizeLimit": "16Mi" } },
+        ]
+    })
+}
+
+/// The signer's node.yaml, built into the tools image so the release pins it: a node named `signer` whose only plugin
+/// is the plane signer, linking to the cell's control plane by its Service.
+pub fn signer_node_config() -> String {
+    format!(
+        "name: {SIGNER}\n\
+         socket: /tmp/node/node.sock\n\
+         control:\n  url: ws://control:{API_PORT}/v1/link\n  token_file: {SIGNER_HOME}/node-token\n\
+         mcp_server: false\n\
+         typing_fallback: false\n\
+         plugins:\n  - name: plane-signer\n    command: fleetlayer-plane-signer\n    grants: [plane.sign]\n"
+    )
+}
+
+/// The cell's control.yaml, built into the tools image so the release pins it: the plane signer, pinned from its
+/// first card, added at start with the join token whose hash is in `cell-secrets`; summaries sealed.
+pub fn control_config() -> String {
+    format!(
+        "plane_signer: {{ node: {SIGNER}, plugin: plane-signer, id: first }}\n\
+         join_at_start:\n  - {{ node: {SIGNER}, token_hash_file: {CELL_SECRETS_DIR}/{SIGNER_JOIN_HASH_KEY} }}\n\
+         sealed_summaries: true\n"
+    )
 }
 
 fn from<T: serde::de::DeserializeOwned>(v: Value) -> anyhow::Result<T> {
@@ -258,13 +411,22 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
             { "name": "tmp", "emptyDir": { "sizeLimit": "64Mi" } },
         ]
     });
+    if release.node.is_some() {
+        // With a signer, control gets settings of its own: written by the restore step from the tools image.
+        spec["initContainers"][0]["command"] =
+            json!(["fleetlayer-cells", "cell-init", "--control-config", CONTROL_CONFIG_PATH]);
+        spec["containers"][0]["env"]
+            .as_array_mut()
+            .expect("env is a list")
+            .push(json!({ "name": "FLEETLAYER_CONTROL_CONFIG", "value": CONTROL_CONFIG_PATH }));
+    }
     if !node_selector.is_null() {
         spec["nodeSelector"] = node_selector;
     }
     spec
 }
 
-fn network_policies(ns: &str, labels: &Value, config: &Config) -> anyhow::Result<Vec<NetworkPolicy>> {
+fn network_policies(ns: &str, labels: &Value, config: &Config, signer: bool) -> anyhow::Result<Vec<NetworkPolicy>> {
     let deny: NetworkPolicy = from(json!({
         "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
         "metadata": { "name": "default-deny", "namespace": ns, "labels": labels },
@@ -276,17 +438,24 @@ fn network_policies(ns: &str, labels: &Value, config: &Config) -> anyhow::Result
         "from": [from_ns(&config.manager_namespace)],
         "ports": [{ "protocol": "TCP", "port": API_PORT }]
     })];
+    if signer {
+        ingress.push(json!({
+            "from": [{ "podSelector": { "matchLabels": { TEMPLATE_LABEL: SIGNER } } }],
+            "ports": [{ "protocol": "TCP", "port": API_PORT }]
+        }));
+    }
     if !config.network.ingress_namespaces.is_empty() {
         ingress.push(json!({
             "from": config.network.ingress_namespaces.iter().map(|n| from_ns(n)).collect::<Vec<_>>(),
             "ports": [{ "protocol": "TCP", "port": API_PORT }, { "protocol": "TCP", "port": HOOKS_PORT }]
         }));
     }
-    let mut egress = vec![json!({
+    let dns = json!({
         "to": [{ "namespaceSelector": { "matchLabels": { "kubernetes.io/metadata.name": "kube-system" } },
                  "podSelector": { "matchLabels": { "k8s-app": "kube-dns" } } }],
         "ports": [{ "protocol": "UDP", "port": 53 }, { "protocol": "TCP", "port": 53 }]
-    })];
+    });
+    let mut egress = vec![dns.clone()];
     for e in &config.network.egress {
         let mut block = json!({ "cidr": e.cidr });
         if !e.except.is_empty() {
@@ -307,7 +476,24 @@ fn network_policies(ns: &str, labels: &Value, config: &Config) -> anyhow::Result
             "egress": egress
         }
     }))?;
-    Ok(vec![deny, allow])
+    let mut policies = vec![deny, allow];
+    if signer {
+        // The signer talks to control's API and nothing else, and nothing talks to it.
+        policies.push(from(json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": { "name": SIGNER, "namespace": ns, "labels": labels },
+            "spec": {
+                "podSelector": { "matchLabels": { TEMPLATE_LABEL: SIGNER } },
+                "policyTypes": ["Ingress", "Egress"],
+                "ingress": [],
+                "egress": [dns, {
+                    "to": [{ "podSelector": { "matchLabels": { TEMPLATE_LABEL: "control" } } }],
+                    "ports": [{ "protocol": "TCP", "port": API_PORT }]
+                }]
+            }
+        }))?);
+    }
+    Ok(policies)
 }
 
 /// A container as the admission policy sees it: one line with everything that decides what it does. The policy's
@@ -362,12 +548,14 @@ pub fn release_signatures(release: &Release, config: &Config) -> Vec<(String, St
     let status = CellStatus { release: release.name.clone(), generation: 1, volume: 1, ..Default::default() };
     let r = render("x", &status, None, 1, &Config { releases: vec![release.clone()], ..config.clone() })
         .expect("a listed release renders");
-    let spec = r.deployment.spec.and_then(|s| s.template.spec).expect("the template has a pod");
-    spec.init_containers
-        .unwrap_or_default()
-        .iter()
-        .chain(spec.containers.iter())
-        .map(|c| (c.name.clone(), signature(c)))
+    let mut pods = vec![r.deployment];
+    pods.extend(r.signer.map(|s| s.deployment));
+    pods.into_iter()
+        .flat_map(|d| {
+            let spec = d.spec.and_then(|s| s.template.spec).expect("the template has a pod");
+            spec.init_containers.unwrap_or_default().into_iter().chain(spec.containers)
+        })
+        .map(|c| (c.name.clone(), signature(&c)))
         .collect()
 }
 
@@ -457,6 +645,46 @@ mod tests {
         let st = CellStatus { release: "0.1.0".into(), generation: 1, volume: 1, ..Default::default() };
         let e = render("acme", &st, None, 1, &sample()).err().unwrap().to_string();
         assert!(e.contains("isn't an approved release"), "{e}");
+    }
+
+    /// A release with a node image runs the plane signer beside control: its own account and volume, its node.yaml from
+    /// the Secret signer, and a network policy that lets it reach only control's API. Its two lines join the release's.
+    #[test]
+    fn a_release_with_a_node_image_runs_the_signer() {
+        let mut c = sample();
+        let plain = render("acme", &status(1, None), None, 1, &c).unwrap();
+        assert!(plain.signer.is_none());
+        let control = |r: &Rendered| {
+            serde_json::to_value(r.deployment.spec.as_ref().unwrap().template.spec.as_ref().unwrap()).unwrap()
+        };
+        assert!(!control(&plain).to_string().contains("FLEETLAYER_CONTROL_CONFIG"), "no settings without a signer");
+        c.releases[0].node = Some(format!("registry.example/fleetlayer/node@sha256:{}", "5".repeat(64)));
+        let r = render("acme", &status(1, None), None, 1, &c).unwrap();
+        let s = r.signer.clone().expect("a signer");
+        assert_eq!(s.volume.metadata.name.as_deref(), Some(SIGNER_VOLUME));
+        let pod = s.deployment.spec.unwrap().template.spec.unwrap();
+        assert_eq!(pod.service_account_name.as_deref(), Some(SIGNER));
+        let node = &pod.containers[0];
+        assert_eq!(node.command.as_ref().unwrap()[..3], ["fleetlayer-node", "--config", SIGNER_NODE_CONFIG_PATH]);
+        // Control's settings come from the restore step (the tools image), never from a Secret.
+        let spec = control(&r);
+        assert_eq!(
+            spec["initContainers"][0]["command"],
+            json!(["fleetlayer-cells", "cell-init", "--control-config", CONTROL_CONFIG_PATH])
+        );
+        assert!(spec["containers"][0]["env"].to_string().contains(CONTROL_CONFIG_PATH));
+        let names: Vec<_> = pod.volumes.unwrap().iter().map(|v| v.name.clone()).collect();
+        assert_eq!(names, ["state", "signer", "tmp"]);
+        let policies: Vec<Value> = r.network_policies.iter().map(|p| serde_json::to_value(p).unwrap()).collect();
+        assert_eq!(policies.len(), 3);
+        assert_eq!(policies[2]["spec"]["egress"][1]["ports"][0]["port"], API_PORT);
+        assert!(policies[1]["spec"]["ingress"].to_string().contains(SIGNER), "control lets the signer in");
+        let lines: Vec<String> = release_signatures(&c.releases[0], &c).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(lines, ["restore", "litestream", "control", "signer-init", "node"]);
+        // The settings it's given: a node with one plugin, the signer, linking to its own cell's control plane.
+        let node_yaml = signer_node_config();
+        assert!(node_yaml.contains("ws://control:7600/v1/link") && node_yaml.contains("grants: [plane.sign]"));
+        assert!(control_config().contains("id: first") && control_config().contains("join_at_start"));
     }
 
     #[test]

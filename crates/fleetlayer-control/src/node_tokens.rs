@@ -122,6 +122,102 @@ pub async fn join_token_for(
     Ok(token)
 }
 
+/// How long a join token from `join_at_start` lasts once it's added.
+pub const JOIN_AT_START_MS: i64 = JOIN_MAX_MS;
+
+/// `join_at_start` in control.yaml: each node that doesn't exist yet is added, with no owner and none of its agents
+/// admitted, and with a one-time join token whose SHA-256 (hex) is in the file, lasting a day. A node that exists and
+/// has joined is left alone, so a restart never undoes a node's own token or a rotation; one that exists and has never
+/// joined gets its unused token renewed for another day (it may have been stopped past the first). A token adds its
+/// node once: a node removed after that isn't added again with it. A missing file adds nothing (a warning): the node
+/// waits, and the control plane runs. Returns the nodes added.
+pub async fn join_at_start(
+    app: &App,
+    tenant: &str,
+    nodes: &[(String, std::path::PathBuf)],
+) -> anyhow::Result<Vec<String>> {
+    let mut added = vec![];
+    for (node, file) in nodes {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(node = %node, file = %file.display(), "join_at_start: no token hash, so the node isn't added");
+                continue;
+            }
+            Err(e) => anyhow::bail!("join_at_start: reading {node}'s token hash {}: {e}", file.display()),
+        };
+        let token_hash = text.trim().to_ascii_lowercase();
+        anyhow::ensure!(
+            token_hash.len() == 64 && token_hash.bytes().all(|b| b.is_ascii_hexdigit()),
+            "join_at_start: {} holds no SHA-256 (64 hex digits) for {node}",
+            file.display()
+        );
+        let now = now_ms();
+        let joined: Option<bool> =
+            sqlx::query_scalar("SELECT public_key IS NOT NULL FROM nodes WHERE tenant = ? AND name = ?")
+                .bind(tenant)
+                .bind(node)
+                .fetch_optional(&app.db)
+                .await?;
+        match joined {
+            Some(true) => continue,
+            Some(false) => {
+                let renewed = sqlx::query(
+                    "UPDATE join_tokens SET expires_at = ? WHERE tenant = ? AND node = ? AND token_hash = ? AND used_at IS NULL",
+                )
+                .bind(now + JOIN_AT_START_MS)
+                .bind(tenant)
+                .bind(node)
+                .bind(&token_hash)
+                .execute(&app.db)
+                .await?
+                .rows_affected();
+                if renewed > 0 {
+                    tracing::info!(node = %node, "join_at_start: the node hasn't joined yet, its join token renewed for a day");
+                }
+                continue;
+            }
+            None => {}
+        }
+        let mut tx = app.db.begin().await?;
+        let fresh = sqlx::query(
+            "INSERT INTO start_joins (tenant, token_hash, node, added_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING",
+        )
+        .bind(tenant)
+        .bind(&token_hash)
+        .bind(node)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if !fresh {
+            tracing::warn!(node = %node, "join_at_start: this token added the node once already and the node was removed since, so it isn't added again; give it a new token to add it");
+            continue;
+        }
+        tx.commit().await?;
+        // The node's own token is a random one nobody knows: it gets its real one by trading the join token.
+        db::enrol(&app.db, tenant, node).await?;
+        crate::people::node_enrolled(&app.db, tenant, node, "control.yaml").await?;
+        sqlx::query(
+            "INSERT INTO join_tokens (tenant, node, token_hash, created_at, expires_at, created_by, public_key)
+             VALUES (?, ?, ?, ?, ?, ?, NULL)",
+        )
+        .bind(tenant)
+        .bind(node)
+        .bind(&token_hash)
+        .bind(now)
+        .bind(now + JOIN_AT_START_MS)
+        .bind("control.yaml")
+        .execute(&app.db)
+        .await?;
+        announce(app, tenant, "node.added", node, format!("{node} was added from join_at_start, waiting to join"))
+            .await;
+        added.push(node.clone());
+    }
+    Ok(added)
+}
+
 /// A join that worked: whose node, its new token (shown once), and who made the join token.
 pub struct Joined {
     pub tenant: String,
@@ -873,6 +969,40 @@ mod tests {
 
     async fn key_of(db: &Db, node: &str) -> Option<String> {
         sqlx::query("SELECT public_key FROM nodes WHERE name = ?").bind(node).fetch_one(db).await.unwrap().get(0)
+    }
+
+    /// `join_at_start` adds a node that isn't there with the join token whose hash the file holds, once: a restart
+    /// leaves the node, joined or not, alone.
+    #[tokio::test]
+    async fn join_at_start_adds_a_missing_node_once() {
+        let app = app().await;
+        let db = &app.db;
+        let dir = tempfile::tempdir().unwrap();
+        let join = format!("{JOIN_PREFIX}{}", new_secret());
+        let file = dir.path().join("signer-join");
+        std::fs::write(&file, format!("{}\n", hash(&join))).unwrap();
+        let nodes = vec![("signer".to_string(), file.clone())];
+        assert_eq!(join_at_start(&app, "default", &nodes).await.unwrap(), vec!["signer".to_string()]);
+        // Not joined within the day (the signer was stopped): a restart renews the unused token.
+        sqlx::query("UPDATE join_tokens SET expires_at = 1").execute(db).await.unwrap();
+        assert!(join_at_start(&app, "default", &nodes).await.unwrap().is_empty());
+        let j = redeem(db, &join, KEY, "10.0.0.9").await.unwrap().expect("joined with the renewed token");
+        assert_eq!((j.node.as_str(), j.made_by.as_str()), ("signer", "control.yaml"));
+        // Again (a restart): nothing added, and the node keeps the token it got.
+        std::fs::write(&file, hash(&format!("{JOIN_PREFIX}{}", new_secret()))).unwrap();
+        assert!(join_at_start(&app, "default", &nodes).await.unwrap().is_empty());
+        assert_eq!(node_for_token(db, &j.token).await.unwrap(), Some(("default".into(), "signer".into())));
+        // Removed, then a restart with the same token: it isn't added again for whoever else read that token.
+        std::fs::write(&file, hash(&join)).unwrap();
+        assert!(db::remove_node(db, "default", "signer").await.unwrap());
+        assert!(join_at_start(&app, "default", &nodes).await.unwrap().is_empty());
+        assert!(redeem(db, &join, KEY, "10.0.0.9").await.unwrap().is_none());
+        // A missing file adds nothing and doesn't stop the control plane; one that holds no hash is refused.
+        let missing = vec![("dashboard".to_string(), dir.path().join("absent"))];
+        assert!(join_at_start(&app, "default", &missing).await.unwrap().is_empty());
+        std::fs::write(&file, "not a hash").unwrap();
+        let other = vec![("dashboard".to_string(), file)];
+        assert!(join_at_start(&app, "default", &other).await.unwrap_err().to_string().contains("64 hex digits"));
     }
 
     #[tokio::test]

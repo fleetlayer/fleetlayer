@@ -1,0 +1,12 @@
+# A node's image: fleetlayer-node and the plugins a node in a container runs, on distroless, as uid 65532. A hosted
+# cell runs its plane signer on it (`fleetlayer-node --config <node.yaml> run`, with fleetlayer-plane-signer as its
+# only plugin). Build from a folder holding the Linux binaries (scripts/build-images builds them beside the control
+# plane's, in the same Debian 12 container, so glibc matches):
+#   docker build -f deploy/Dockerfile.node -t fleetlayer-node <folder with fleetlayer-node and fleetlayer-plane-signer>
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+COPY fleetlayer-node fleetlayer-plane-signer /usr/local/bin/
+USER 65532:65532
+# As the control plane's image: two malloc arenas, not one per core.
+ENV MALLOC_ARENA_MAX=2
+ENTRYPOINT []
+CMD ["fleetlayer-node", "--help"]

@@ -364,10 +364,31 @@ pub async fn create_cell(
     create_or_keep(&bindings, &serde_json::from_value(policy::provisioner_role_binding(config, &new.name))?).await?;
 
     let secrets: Api<Secret> = Api::namespaced(client.clone(), &ns);
+    // The signer's join token first, then read back: a retry after a crash between the two Secrets puts the hash of
+    // the token that's really there into cell-secrets, never a new one's.
+    if secrets.get_opt(render::SIGNER).await?.is_none() {
+        let signer: Secret = serde_json::from_value(json!({
+            "metadata": { "name": render::SIGNER },
+            "stringData": { render::SIGNER_JOIN_KEY: format!("flj_{}", hex::encode(random_bytes(32))) }
+        }))?;
+        create_or_keep(&secrets, &signer).await?;
+    }
+    let signer = secrets.get(render::SIGNER).await?;
+    let join = signer
+        .data
+        .as_ref()
+        .and_then(|d| d.get(render::SIGNER_JOIN_KEY))
+        .map(|b| String::from_utf8_lossy(&b.0).trim().to_string())
+        .filter(|t| t.starts_with("flj_"))
+        .ok_or_else(|| CreateError::Other(anyhow!("the cell's Secret {} holds no join token", render::SIGNER)))?;
     if secrets.get_opt(render::SECRETS).await?.is_none() {
         let cell_secrets: Secret = serde_json::from_value(json!({
             "metadata": { "name": render::SECRETS },
-            "stringData": { "admin-token": random(48), "audit-key": random(48) }
+            "stringData": {
+                "admin-token": random(48),
+                "audit-key": random(48),
+                render::SIGNER_JOIN_HASH_KEY: hex::encode(Sha256::digest(join.as_bytes())),
+            }
         }))?;
         create_or_keep(&secrets, &cell_secrets).await?;
     }

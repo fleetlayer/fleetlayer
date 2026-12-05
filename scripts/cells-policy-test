@@ -37,9 +37,11 @@ releases:
   - name: "1.0.0"
     control: registry.example/fleetlayer/control@sha256:1111111111111111111111111111111111111111111111111111111111111111
     tools: registry.example/fleetlayer/cells@sha256:2222222222222222222222222222222222222222222222222222222222222222
+    node: registry.example/fleetlayer/node@sha256:5555555555555555555555555555555555555555555555555555555555555555
   - name: "1.0.1"
     control: registry.example/fleetlayer/control@sha256:3333333333333333333333333333333333333333333333333333333333333333
     tools: registry.example/fleetlayer/cells@sha256:4444444444444444444444444444444444444444444444444444444444444444
+    node: registry.example/fleetlayer/node@sha256:6666666666666666666666666666666666666666666666666666666666666666
 replica:
   endpoint: https://s3.example
   bucket: "cells-{cell}"
@@ -51,6 +53,7 @@ k apply -f - <"$work/install.yaml" >/dev/null
 k create namespace cell-acme >/dev/null
 k label namespace cell-acme fleetlayer.dev/cell=acme pod-security.kubernetes.io/enforce=restricted >/dev/null
 k create serviceaccount cell -n cell-acme >/dev/null
+k create serviceaccount signer -n cell-acme >/dev/null
 # What `fleetlayer-cells create` makes: the manager's access to this namespace alone.
 k create rolebinding fleetlayer-cells-manager -n cell-acme --clusterrole=fleetlayer-cells-cell \
   --serviceaccount=fleetlayer-cells:manager >/dev/null
@@ -62,6 +65,7 @@ for _ in $(seq 1 60); do
 done
 
 "$bin" render-pod --config "$work/config.yaml" --cell acme --release 1.0.0 >"$work/pod.yaml"
+"$bin" render-pod --config "$work/config.yaml" --cell acme --release 1.0.0 --template signer >"$work/signer.yaml"
 
 fails=0
 pass() { echo "ok:   $1"; }
@@ -81,8 +85,9 @@ refused() {
   fi
 }
 # variant <name> <python>: the rendered pod with one change, made by a line of Python on `pod` and `spec` (PyYAML).
+# FROM=signer starts from the signer's pod instead of control's.
 variant() {
-  python3 - "$work/pod.yaml" "$work/$1.yaml" "$2" <<'PY'
+  python3 - "$work/${FROM:-pod}.yaml" "$work/$1.yaml" "$2" <<'PY'
 import sys
 import yaml
 src, dst, edit = sys.argv[1:4]
@@ -147,6 +152,27 @@ refused "a variable folded into another's value" "$work/fold.yaml" "approved rel
 variant split 'spec["initContainers"][1]["command"] = [" ".join(spec["initContainers"][1]["command"][:2])] + spec["initContainers"][1]["command"][2:]'
 refused "two arguments joined into one" "$work/split.yaml" "approved release"
 
+# The signer's pod: admitted as rendered, and kept apart from control's (its own containers, volumes and account).
+admitted "the rendered signer pod" "$work/signer.yaml"
+FROM=signer variant signercmd 'spec["containers"][0]["command"] = ["sh", "-c", "cat /state/keys.json"]'
+refused "another command in the signer" "$work/signercmd.yaml" "approved release"
+FROM=signer variant signersecrets 'spec["volumes"][1] = {"name": "signer", "secret": {"secretName": "cell-secrets"}}'
+refused "the cell's secrets behind the signer's volume name" "$work/signersecrets.yaml" "signer-state"
+FROM=signer variant signerdata 'spec["volumes"][0]["persistentVolumeClaim"]["claimName"] = "data-1"'
+refused "the cell's database volume in the signer" "$work/signerdata.yaml" "signer-state"
+FROM=signer variant signersa 'spec["serviceAccountName"] = "cell"'
+refused "the signer as the service account cell" "$work/signersa.yaml" "signer pod: signer"
+FROM=signer variant signerunlabelled 'del pod["metadata"]["labels"]["fleetlayer.dev/template"]'
+refused "the signer's containers without the signer label" "$work/signerunlabelled.yaml" "approved release"
+variant controllabelled 'pod["metadata"]["labels"]["fleetlayer.dev/template"] = "signer"'
+refused "control's containers labelled signer" "$work/controllabelled.yaml" "approved release"
+variant controlstate 'spec["volumes"][0]["persistentVolumeClaim"]["claimName"] = "signer-state"'
+refused "the signer's volume in control's pod" "$work/controlstate.yaml" "signer-state"
+variant controlsigner 'spec["volumes"][3]["secret"]["secretName"] = "signer"'
+refused "the signer's Secret in control's pod" "$work/controlsigner.yaml" "signer-state"
+FROM=signer variant signermixed 'spec["containers"][0]["image"] = "registry.example/fleetlayer/node@sha256:" + "6"*64'
+refused "signer containers from two releases" "$work/signermixed.yaml" "exactly one approved release"
+
 # The manager's service account: inside cell-* namespaces only, never Secrets.
 as=(--as=system:serviceaccount:fleetlayer-cells:manager)
 who=manager
@@ -165,6 +191,21 @@ try denied "a namespace outside cell-*" create namespace kube-evil
 try denied "a ConfigMap in another cell's namespace (no RoleBinding there)" create configmap x -n cell-labelled-other
 try denied "a NodePort Service in cell-acme" create service nodeport x --tcp=80 -n cell-acme
 try allowed "a ClusterIP Service in cell-acme" create service clusterip x --tcp=80 -n cell-acme
+claim() { # claim <name> [<extra spec yaml line>]
+  printf 'apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {name: %s, namespace: cell-acme}\nspec:\n  accessModes: [ReadWriteOnce]\n  resources: {requests: {storage: 1Gi}}\n%s\n' "$1" "${2:-}"
+}
+claim data-1 >"$work/claim.yaml"
+claim data-99 '  dataSource: {kind: PersistentVolumeClaim, name: signer-state}' >"$work/claim-clone.yaml"
+claim data-98 '  dataSourceRef: {kind: PersistentVolumeClaim, name: data-1}' >"$work/claim-ref.yaml"
+claim data-97 '  volumeName: someone-elses-volume' >"$work/claim-volume.yaml"
+try allowed "an empty volume claim in cell-acme" create -f - <"$work/claim.yaml"
+try denied "a claim cloned from the signer's" create -f - <"$work/claim-clone.yaml"
+try denied "a claim filled from another (dataSourceRef)" create -f - <"$work/claim-ref.yaml"
+try denied "a claim bound to a volume it names" create -f - <"$work/claim-volume.yaml"
+claim signer-state | k create -f - >/dev/null
+claim data-5 | k create -f - >/dev/null
+try denied "deleting the signer's volume claim" delete pvc signer-state -n cell-acme
+try allowed "deleting an old data claim" delete pvc data-5 -n cell-acme
 cat >"$work/ns-unlabelled.yaml" <<'EOF'
 apiVersion: v1
 kind: Namespace
@@ -198,7 +239,7 @@ else
   pass "manager: can't bind roles"
 fi
 
-# The provisioner's service account: cells' namespaces, their two bindings and two Secrets, new Cells; nothing else.
+# The provisioner's service account: cells' namespaces, their two bindings and three Secrets, new Cells; nothing else.
 as=(--as=system:serviceaccount:fleetlayer-cells:provisioner)
 who=provisioner
 cat >"$work/ns-new.yaml" <<'EOF'
@@ -222,6 +263,7 @@ try denied "the manager's role bound to someone else" create rolebinding m3 -n c
 try denied "cluster-admin bound in cell-acme" create rolebinding m4 -n cell-acme \
   --clusterrole=cluster-admin --serviceaccount=fleetlayer-cells:provisioner
 try allowed "cell-replica in cell-acme" create secret generic cell-replica -n cell-acme --from-literal=a=b
+try allowed "the Secret signer in cell-acme" create secret generic signer -n cell-acme --from-literal=a=b
 try denied "another Secret in cell-acme" create secret generic other -n cell-acme --from-literal=a=b
 try denied "a Secret in default" create secret generic cell-replica -n default --from-literal=a=b
 try denied "a ConfigMap in cell-acme" create configmap x -n cell-acme
@@ -247,6 +289,12 @@ EOF
 sed 's|  release: "1.0.0"|  release: "1.0.0"\n  node: some-node|' "$work/cell.yaml" >"$work/cell-node.yaml"
 try allowed "a Cell with a release" create -f - <"$work/cell.yaml"
 try denied "a Cell pinned to a node" create -f - <"$work/cell-node.yaml"
+k create secret generic signer -n cell-acme --from-literal=join-token=flj_x >/dev/null
+k create secret generic cell-secrets -n cell-acme --from-literal=admin-token=x >/dev/null
+k create secret generic cell-replica -n cell-acme --from-literal=a=b >/dev/null
+try denied "changing the signer's Secret" patch secret signer -n cell-acme -p '{"stringData":{"join-token":"flj_mine"}}'
+try denied "changing cell-secrets" patch secret cell-secrets -n cell-acme -p '{"stringData":{"admin-token":"mine"}}'
+try allowed "renewing cell-replica" patch secret cell-replica -n cell-acme -p '{"stringData":{"a":"c"}}'
 if k "${as[@]}" get secrets -n kube-system >/dev/null 2>&1; then fail "provisioner: can read other Secrets"; else pass "provisioner: can't read other Secrets"; fi
 if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "provisioner: can list a cell's Secrets"; else pass "provisioner: can't list a cell's Secrets"; fi
 if k "${as[@]}" delete namespace cell-acme --dry-run=server >/dev/null 2>&1; then

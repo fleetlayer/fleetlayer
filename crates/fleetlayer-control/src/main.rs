@@ -1138,6 +1138,10 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(room::run(app.clone()));
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(devices::run(app.clone()));
+            plane::load_pinned(&app.db).await?;
+            for node in node_tokens::join_at_start(&app, db::DEFAULT_TENANT, &settings.join_at_start).await? {
+                tracing::info!(node, "added from join_at_start: it joins with its one-time token");
+            }
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(peers::run(app.clone()));
             tokio::spawn(peer_link::run_dialler(app.clone()));

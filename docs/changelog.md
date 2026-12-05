@@ -96,6 +96,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The phone app hides the keyboard on a tap anywhere blank**, on every screen and sheet, the share sheet's too. Long
   menus (a machine's harnesses, the usage tiers) scroll instead of running off the screen, and New Session asks the
   fleet again by itself when it can't reach it at first, instead of saying "That machine is offline".
+- **A hosted cell runs its own plane signer.** When a release in the cells settings names a node image (`node:`, the new
+  `deploy/Dockerfile.node`, built by `scripts/build-images`), each cell runs a second pod holding the plane's key, on
+  its own volume and service account, admitted only as that release's signer pod. The cell's control plane gets
+  settings of its own (`control.yaml`, from the release), adds the signer's node at start from a one-time join token
+  (`join_at_start`), and pins the plane ID from the signer's first card (`plane_signer.id: first`, audited as
+  `plane.pin`). The plane's keys are made at the owner's first sign-in from the apps (still to come). See [Many
+  control planes on one cluster](cells.md).
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
   five-kind limit now applies only to a caller's own `--or`.

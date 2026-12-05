@@ -72,6 +72,26 @@ plane_signer: { node: plane, plugin: plane-signer, id: fp_… }
 The control plane takes only a card for that ID, and only one whose history extends the history it accepted before
 (kept in its database), so a card rolled back to older keys is refused, even after a restart.
 
+Where the plane is set up without a person at the signer's machine (a [hosted cell](cells.md)), two more settings
+let the control plane and its signer find each other on their own:
+
+```yaml
+plane_signer: { node: signer, plugin: plane-signer, id: first }
+join_at_start:
+  - { node: signer, token_hash_file: /secrets/cell/signer-join-hash }
+```
+
+- **`id: first`** takes the ID from the first valid card the signer node sends, keeps it in the database, and from
+  then on works as if that ID were written in the settings: a card for any other ID is refused. The pin is logged and
+  recorded in the audit log (`plane.pin`). Until a card arrives, `/healthz` reports no plane problem, so a plane that
+  is still waiting for setup isn't taken for a broken one.
+- **`join_at_start`** adds each listed node at start if it doesn't exist yet, with no owner and a one-time join
+  token whose SHA-256 (64 hex digits) is in the file, valid for 24 hours. The node trades the token, kept in its token
+  file, for its own (as with `fleetlayer-control node join-token`). A node that has joined is left as it is; one that
+  hasn't yet gets its unused token renewed for another day at each start. A token adds its node once: if the node is
+  removed later, the same token doesn't bring it back. A missing file adds nothing (the control plane logs a warning
+  and runs).
+
 A proxy that routes by path must send `/.well-known/fleetlayer-plane` (and, for [connected
 fleets](connected-fleets.md), `/v1/peer`) to the control plane, not only `/.well-known/fleetlayer`: otherwise the card
 gets whatever the proxy serves there, such as a sign-in redirect.

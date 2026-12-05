@@ -168,6 +168,56 @@ pub struct Paths<'a> {
     pub data_dir: &'a Path,
     /// Where Litestream's settings go: the pod's scratch volume, which the sidecar reads.
     pub scratch_dir: &'a Path,
+    /// Where control's settings go, in a cell with a signer.
+    pub control_config: Option<&'a Path>,
+}
+
+/// The signer pod's first step. The node trades a join token (`flj_`) in its token file for its own token and writes
+/// that over it, so the file must be on the signer's volume, not the read-only Secret. The join token goes there only
+/// while there's no token file yet: after that it holds the node's own token, which a restart must keep.
+/// Its node's settings are written every start from the ones built in, so the release, which the admission policy
+/// pins, decides what the signer runs: nothing the manager or the provisioner writes does.
+pub fn signer_init(secret_dir: &Path, home: &Path, node_config: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(home).with_context(|| format!("making {}", home.display()))?;
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))
+        .with_context(|| format!("making {} private", home.display()))?;
+    write_replacing(node_config, crate::render::signer_node_config().as_bytes(), 0o600)?;
+    let token = home.join("node-token");
+    // An error reading it (not "absent") stops here rather than overwriting the node's own token.
+    if std::fs::symlink_metadata(&token)
+        .map(|_| true)
+        .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(false) } else { Err(e) })
+        .with_context(|| format!("checking {}", token.display()))?
+    {
+        println!("the node has its token already");
+        return Ok(());
+    }
+    let join = std::fs::read_to_string(secret_dir.join(crate::render::SIGNER_JOIN_KEY))
+        .context("reading the signer's join token from its Secret")?;
+    let join = join.trim();
+    anyhow::ensure!(join.starts_with("flj_"), "the signer's Secret holds no join token");
+    write_replacing(&token, join.as_bytes(), 0o600)?;
+    println!("the join token is in place: the node trades it for its own token at its first link");
+    Ok(())
+}
+
+/// Write `path` whole, through a new file beside it renamed over it (a link at `path` is replaced, never followed).
+fn write_replacing(path: &Path, bytes: &[u8], mode: u32) -> anyhow::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = path.file_name().context("a file path")?.to_string_lossy();
+    let tmp = path.with_file_name(format!(".{name}.tmp"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)
+        .with_context(|| format!("writing {}", tmp.display()))?;
+    std::io::Write::write_all(&mut f, bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
 }
 
 pub fn run(paths: &Paths) -> anyhow::Result<()> {
@@ -182,6 +232,9 @@ pub fn run(paths: &Paths) -> anyhow::Result<()> {
         .with_context(|| format!("writing {}", litestream_yml.display()))?;
     let aws_config = paths.scratch_dir.join("aws-config");
     std::fs::write(&aws_config, AWS_CONFIG).with_context(|| format!("writing {}", aws_config.display()))?;
+    if let Some(path) = paths.control_config {
+        write_replacing(path, crate::render::control_config().as_bytes(), 0o600)?;
+    }
 
     let db = paths.data_dir.join("control.db");
     let marker_path = paths.data_dir.join(MARKER);
@@ -274,6 +327,28 @@ mod tests {
         CellInit { cell: "acme".into(), generation, restore_from }
     }
 
+    /// The join token goes where the node can replace it, once: a restart keeps the node's own token.
+    #[test]
+    fn signer_init_places_the_join_token_once() {
+        let secret = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(secret.path().join(crate::render::SIGNER_JOIN_KEY), "flj_abc\n").unwrap();
+        let node_yaml = home.path().join("node.yaml");
+        std::fs::write(&node_yaml, "plugins: [something else]").unwrap();
+        signer_init(secret.path(), home.path(), &node_yaml).unwrap();
+        assert_eq!(std::fs::read_to_string(&node_yaml).unwrap(), crate::render::signer_node_config());
+        let token = home.path().join("node-token");
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "flj_abc");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&token).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::write(&token, "fln_own").unwrap();
+        signer_init(secret.path(), home.path(), &node_yaml).unwrap();
+        assert_eq!(std::fs::read_to_string(&token).unwrap(), "fln_own");
+        std::fs::remove_file(&token).unwrap();
+        std::fs::write(secret.path().join(crate::render::SIGNER_JOIN_KEY), "not a token").unwrap();
+        assert!(signer_init(secret.path(), home.path(), &node_yaml).is_err());
+    }
+
     #[test]
     fn a_restart_within_a_generation_does_nothing() {
         assert_eq!(plan(&init(3, Some(2)), Some(3), true).unwrap(), Action::Nothing);
@@ -322,7 +397,13 @@ mod tests {
         ] {
             std::fs::write(replica.join(k), v).unwrap();
         }
-        let paths = Paths { cell_dir: &cell, replica_dir: &replica, data_dir: &data, scratch_dir: &scratch };
+        let paths = Paths {
+            cell_dir: &cell,
+            replica_dir: &replica,
+            data_dir: &data,
+            scratch_dir: &scratch,
+            control_config: None,
+        };
         std::fs::write(cell.join("cell.json"), serde_json::to_string(&init(1, None)).unwrap()).unwrap();
         run(&paths).unwrap();
         assert_eq!(std::fs::read_to_string(data.join(MARKER)).unwrap().trim(), "1");

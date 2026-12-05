@@ -18,6 +18,28 @@ Each cell is a namespace `cell-<name>` holding one pod with three containers, al
 - **litestream**: streams every write to the cell's bucket (a sidecar that starts before the server and stops after it).
 - **control**: `fleetlayer-control`, with its admin token and audit key from the cell's own Secret.
 
+When the release has a node image, the cell also runs its **plane signer**: a second pod (the Deployment `signer`)
+running `fleetlayer-node` with the [plane signer](plane-identity.md) as its only plugin, under its own service account,
+on its own volume (`signer-state`), reaching nothing but the control plane's port. It holds the plane's key, so the
+control plane never does. The two meet without anyone enrolling a node by hand:
+
+- `create` writes a one-time join token into the Secret `signer`, and the token's hash into the cell's Secret.
+- The settings of both (the signer node's `node.yaml`, naming its one plugin, and the control plane's `control.yaml`)
+  are built into the release's tools image and written by each pod's first step at every start, so the release decides
+  them: nothing the manager or the provisioner can write does.
+- At start, the control plane adds the node `signer` with that join token (`join_at_start` in its settings), valid
+  for a day.
+- The signer pod's first step (`fleetlayer-cells signer-init`) puts the join token on its volume, where its node
+  trades it for a token of its own.
+- The control plane takes the plane ID from the first card the signer sends and pins it (`plane_signer.id: first`).
+  Until then the cell counts as healthy and waiting for setup.
+
+The signer starts with no keys: the plane's keys are made when the cell's owner first signs in from the phone or Mac
+app, which keeps the recovery key, so nobody hosting the cell ever holds it. (That step isn't built yet: until it is, a
+cell's signer waits.) The signer's volume isn't replicated: a cell that loses it loses the plane's keys, and its owner
+replaces them with the recovery key ([Plane identity](plane-identity.md#what-a-plane-has)). The signer pod therefore stays on the node it
+first ran on, like any pod on a local volume; a move or failover moves only the control plane's pod.
+
 The manager (`fleetlayer-cells serve`, one replica in `fleetlayer-cells`) watches the `Cell` resources
 (`fleetlayer.dev/v1alpha1`, cluster-wide), renders each cell's objects, checks each cell's health every
 `health.interval_secs` and records what it did in the Cell's status (`fleetlayer-cells show <name>`).
@@ -40,7 +62,9 @@ The manager runs unattended, so the cluster limits it to running approved releas
 (ValidatingAdmissionPolicy, Kubernetes 1.30 or later) and its RBAC rules enforce that:
 
 - **Approved releases only.** A pod in a `cell-*` namespace must match one approved release's containers exactly:
-  image digests, commands, arguments, environment, mounts, in that order. The policy also refuses whatever could change
+  image digests, commands, arguments, environment, mounts, in that order. A pod labelled as the signer's must match
+  the signer's containers instead, run as the service account `signer`, and mount only the signer's volume and
+  Secret; the control plane's pod can't mount either. The policy also refuses whatever could change
   what such a pod does or reads: host namespaces, exec probes, `envFrom`, lifecycle hooks, termination messages read
   from files or logs, `subPath`, secret volumes that pick items, its own DNS settings, ephemeral containers, other
   service accounts or a mounted token. The list of releases is the policy's parameters, which only the cluster's
@@ -51,9 +75,14 @@ The manager runs unattended, so the cluster limits it to running approved releas
 - **No say over where a cell's data goes.** The bucket, its credentials and the encryption key are in the cell's
   Secret, written by `create` with your credentials. The restore step builds Litestream's settings from that Secret's
   files and a fixed template, so a manager can't point a cell's replica at a bucket of its own.
+- **No say over what the signer holds or runs.** The signer's settings come from the approved release, its volume
+  claim only from the manager's template: the manager can't delete it, and no claim it makes can be cloned from
+  another or a snapshot, so the plane's keys can't be copied into another pod.
 
 What a manager could still do, if someone took it over: stop cells, move them, roll one back to an older generation of
-its own replica (losing the writes since), and change cells' NetworkPolicies. It can't run other code in a cell, read
+its own replica (losing the writes since), and change cells' NetworkPolicies. Inside the cluster the signer links to
+the control plane over plain WebSocket, so a cluster network that isn't encrypted (or one the manager's NetworkPolicies
+open up) carries its token in the clear: use a CNI that encrypts traffic between nodes. It can't run other code in a cell, read
 a cell's secrets or send its data elsewhere.
 
 ## Set it up
@@ -71,6 +100,7 @@ releases:                       # every release a cell may run, images by digest
   - name: "0.5.0"
     control: ghcr.io/fleetlayer/fleetlayer-control@sha256:…
     tools: ghcr.io/fleetlayer/fleetlayer-cells@sha256:…
+    node: ghcr.io/fleetlayer/fleetlayer-node@sha256:…   # optional: the plane signer's image
 replica:
   endpoint: https://s3.example.com
   region: us-east-1
@@ -116,7 +146,8 @@ fleetlayer-cells show acme
 ```
 
 `create` makes the namespace, the manager's and the provisioner's access to it, the cell's Secrets (a new admin token
-and audit key, and the replica's settings and credentials) and the Cell. With `encryption: sse-c` the replica is
+and audit key, the control plane's settings, the replica's settings and credentials, and the signer's settings and
+join token) and the Cell. With `encryption: sse-c` the replica is
 encrypted with a key of the cell's own: `--sse-key-file` reads it, or makes one and writes it there. Keep that file
 outside the cluster: deleting the cell deletes the cluster's copy, and without it the replica can't be read. S3 servers
 accept SSE-C only over HTTPS.
@@ -178,8 +209,8 @@ To retire a release, move every cell off it, then remove it from `releases:` and
 The manager can't make cells: creating a namespace and writing Secrets are rights it doesn't have. The provisioner
 (`fleetlayer-cells provision`) does that on requests signed by an account service, so the account service never holds
 the cluster's credentials. It can make a cell's namespace, the cell's two role bindings (to exactly the manager and
-itself), its two Secrets and its Cell, and nothing else. It can't delete anything, and it can't read any Secret but
-those two in a cell's namespace. A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
+itself), its three Secrets and its Cell, and nothing else. It can't delete anything, can't read any Secret but those
+three in a cell's namespace, and once a cell is made can change only its storage credentials (when it renews them). A policy of its own (`fleetlayer-cells-provisioner`) enforces that.
 
 ```yaml
 provisioner:

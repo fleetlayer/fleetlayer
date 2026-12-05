@@ -18,6 +18,13 @@ use crate::App;
 static SIGNER: OnceLock<Option<(String, String, String)>> = OnceLock::new();
 static CARD: Mutex<Option<(fleetlayer_plane::Signed, fleetlayer_plane::Card)>> = Mutex::new(None);
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+/// With `plane_signer.id: first`, the ID pinned from the first card, once there is one (from the database at start).
+static PINNED: Mutex<Option<String>> = Mutex::new(None);
+
+/// `plane_signer.id: first`: take the ID of the first card the signer's node gives, and from then on only that one. For
+/// a plane whose signer makes its keys where nobody configuring the control plane sees them (a hosted cell), and whose
+/// node joined with a one-time token only its own workload held.
+pub const FIRST: &str = "first";
 
 /// How often a fresh card is asked for.
 const REFRESH: Duration = Duration::from_secs(3600);
@@ -32,9 +39,25 @@ fn signer() -> Option<&'static (String, String, String)> {
     SIGNER.get().and_then(|s| s.as_ref())
 }
 
-/// This plane's ID, from `plane_signer` in control.yaml, when it has one.
-pub fn own_id() -> Option<&'static str> {
-    signer().map(|(_, _, id)| id.as_str())
+/// This plane's ID, from `plane_signer` in control.yaml, or the one pinned with `id: first`, when it has one.
+pub fn own_id() -> Option<String> {
+    let (_, _, id) = signer()?;
+    if id != FIRST {
+        return Some(id.clone());
+    }
+    PINNED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// With `id: first`, the ID pinned before (kept in the database), so it's known before the first card of this run.
+pub async fn load_pinned(db: &crate::db::Db) -> anyhow::Result<()> {
+    if signer().is_some_and(|(_, _, id)| id == FIRST) {
+        let id: Option<String> = sqlx::query_scalar("SELECT plane_id FROM plane_identity WHERE tenant = ?")
+            .bind(crate::db::DEFAULT_TENANT)
+            .fetch_optional(db)
+            .await?;
+        *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = id;
+    }
+    Ok(())
 }
 
 /// The node the plane signer runs on (`plane_signer` in control.yaml), when there is one.
@@ -55,16 +78,32 @@ pub async fn refresh(app: &App) -> Result<(), String> {
         .request_within(l::method::PLANE_CARD, &l::PlaneCard { plugin: plugin.clone() }, Duration::from_secs(15))
         .await
         .map_err(|e| format!("the plane signer on {node}: {}", e.message))?;
-    take(&app.db, id, &v["card"], jiff::Timestamp::now().as_second()).await
+    let pinned = take(&app.db, id, &v["card"], jiff::Timestamp::now().as_second()).await?;
+    if let Some(plane) = pinned {
+        tracing::info!(plane, node, "pinned the plane's ID from its signer's first card (plane_signer.id: first)");
+        let entry = crate::audit::Entry {
+            decision: "approved".into(),
+            subject: format!("plugin:{plugin}@{node}"),
+            verb: "plane.pin".into(),
+            target: format!("plane:{plane}"),
+            reason: "the plane's ID, from its signer's first card (plane_signer.id: first)".into(),
+        };
+        if let Err(e) = app.audit.record(&app.db, crate::db::DEFAULT_TENANT, entry).await {
+            tracing::error!("the plane pin's audit entry couldn't be written: {e}");
+        }
+        *PINNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(plane);
+    }
+    Ok(())
 }
 
-/// Check a signed card against the plane's ID and the history last accepted, keep it, and record its history.
-pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Result<(), String> {
+/// Check a signed card against the plane's ID and the history last accepted, keep it, and record its history. With
+/// `id` [`FIRST`], the first card's ID is pinned: the answer names it the time that happens.
+pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Result<Option<String>, String> {
     use sqlx::Row;
     let signed: fleetlayer_plane::Signed =
         serde_json::from_value(card.clone()).map_err(|e| format!("the signer's answer isn't a card: {e}"))?;
     let checked = fleetlayer_plane::check_card(&signed, now)?;
-    if checked.id != id {
+    if id != FIRST && checked.id != id {
         return Err(format!("the signer gave a card for plane {}, and control.yaml names {id}", checked.id));
     }
     let tenant = crate::db::DEFAULT_TENANT;
@@ -73,6 +112,7 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
         .fetch_optional(db)
         .await
         .map_err(|e| e.to_string())?;
+    let pinned = (id == FIRST && stored.is_none()).then(|| checked.id.clone());
     if let Some(row) = stored {
         let (old_id, history): (String, String) = (row.get(0), row.get(1));
         if old_id != checked.id {
@@ -99,7 +139,7 @@ pub async fn take(db: &crate::db::Db, id: &str, card: &Value, now: i64) -> Resul
     .await
     .map_err(|e| e.to_string())?;
     *CARD.lock().unwrap_or_else(|e| e.into_inner()) = Some((signed, checked));
-    Ok(())
+    Ok(pinned)
 }
 
 /// The plane's own card, if it has a current one.
@@ -333,9 +373,12 @@ pub async fn run(app: Arc<App>) {
 }
 
 /// What `/healthz` says about the card: nothing without a signer, a warning when it expires within 12 hours, a
-/// failure when there's none or it has expired.
+/// failure when there's none or it has expired. With `id: first` and no ID pinned yet, nothing either: the plane is
+/// waiting to be set up (its signer makes keys only once its owner's first device sends the key their recovery key is
+/// sealed to), which isn't a fault, and a cell's health checks mustn't count it as one.
 pub fn problem(now: i64) -> Option<String> {
     signer()?;
+    own_id()?;
     let last = LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let why = last.map(|e| format!(" (last try: {e})")).unwrap_or_default();
     match CARD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -421,5 +464,24 @@ mod tests {
         sqlx::query("UPDATE plane_identity SET history = 'not json'").execute(&db).await.unwrap();
         let fresh = card(&g, &r, vec![plane::rotation(&id, &g, &k2.public(), 1, now - 100, false)], &k2, now);
         assert!(take(&db, &id, &fresh, now).await.unwrap_err().contains("can't be read"));
+    }
+
+    /// `id: first` pins the first card's ID, says so once, and then refuses another plane's card and a rollback exactly
+    /// as a configured ID does.
+    #[tokio::test]
+    async fn the_first_card_pins_the_id() {
+        let db = crate::db::open_memory().await.unwrap();
+        let (g, r) = (plane::Key::generate().unwrap(), plane::Key::generate().unwrap());
+        let id = plane::plane_id(&g.public(), &r.public());
+        let now = 1_800_000_000;
+        assert_eq!(take(&db, FIRST, &card(&g, &r, vec![], &g, now), now).await.unwrap(), Some(id.clone()));
+        assert_eq!(take(&db, FIRST, &card(&g, &r, vec![], &g, now), now).await.unwrap(), None);
+        let other = (plane::Key::generate().unwrap(), plane::Key::generate().unwrap());
+        let theirs = card(&other.0, &other.1, vec![], &other.0, now);
+        assert!(take(&db, FIRST, &theirs, now).await.unwrap_err().contains(&format!("this plane was {id}")));
+        let k2 = plane::Key::generate().unwrap();
+        let rot = plane::rotation(&id, &g, &k2.public(), 1, now - 100, false);
+        take(&db, FIRST, &card(&g, &r, vec![rot], &k2, now), now).await.unwrap();
+        assert!(take(&db, FIRST, &card(&g, &r, vec![], &g, now), now).await.unwrap_err().contains("rolled back"));
     }
 }

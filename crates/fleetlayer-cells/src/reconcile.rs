@@ -26,7 +26,7 @@ use serde::de::DeserializeOwned;
 use crate::config::{Config, namespace};
 use crate::crd::{Cell, CellStatus};
 use crate::plan::{self, Observed};
-use crate::render::{self, CELL_LABEL, FIELD_MANAGER, GENERATION_LABEL};
+use crate::render::{self, CELL_LABEL, FIELD_MANAGER, GENERATION_LABEL, TEMPLATE_LABEL};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -125,11 +125,16 @@ async fn apply(cell: &Cell, api: &Api<Cell>, ctx: &Ctx) -> Result<Action, Error>
         apply_in::<PersistentVolumeClaim>(&ctx.client, &ns, &rendered.volume, &owner).await?;
         apply_in::<Service>(&ctx.client, &ns, &rendered.service, &owner).await?;
         apply_in::<Deployment>(&ctx.client, &ns, &rendered.deployment, &owner).await?;
+        if let Some(signer) = &rendered.signer {
+            apply_in::<ServiceAccount>(&ctx.client, &ns, &signer.service_account, &owner).await?;
+            apply_in::<PersistentVolumeClaim>(&ctx.client, &ns, &signer.volume, &owner).await?;
+            apply_in::<Deployment>(&ctx.client, &ns, &signer.deployment, &owner).await?;
+        }
     }
 
     if decision.force_delete_old_pods {
         let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &ns);
-        for pod in pods.list(&ListParams::default().labels(CELL_LABEL)).await? {
+        for pod in pods.list(&ListParams::default().labels(&format!("{TEMPLATE_LABEL}=control"))).await? {
             if pod_generation(&pod) != Some(status.generation) {
                 tracing::info!(cell = %name, pod = %pod.name_any(), "failover: deleting a pod of an older generation now");
                 let dp = DeleteParams { grace_period_seconds: Some(0), ..DeleteParams::default() };
@@ -211,7 +216,7 @@ fn pod_generation(pod: &Pod) -> Option<u64> {
 /// What the cell's pods show, and its health check when a pod of this generation is ready.
 pub async fn observe(client: &Client, http: &reqwest::Client, ns: &str, generation: u64) -> Result<Observed, Error> {
     let pods: Api<Pod> = Api::namespaced(client.clone(), ns);
-    let list = match pods.list(&ListParams::default().labels(CELL_LABEL)).await {
+    let list = match pods.list(&ListParams::default().labels(&format!("{TEMPLATE_LABEL}=control"))).await {
         Ok(l) => l.items,
         Err(e) if is_not_found(&e) => Vec::new(),
         Err(e) => return Err(e.into()),

@@ -3302,3 +3302,24 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   packages"). `scripts/on-dev lock --workspace` adds it without touching other versions, but also rewrites
   `plugins/matrix/Cargo.lock` (its own workspace): check that diff and leave it out if it's unrelated.
 - **Where it lives now:** here, until `scripts/on-dev lock` learns new crates.
+
+## A key-holding sidecar service that enrols itself, without the main service holding its key
+
+- **What it is:** a hosted tenant's control plane must not hold the tenant's signing key, so the key lives in a second
+  pod (a signer) that links to it as a node. Nobody is there to enrol that node by hand, a restarted control plane must
+  not mint a new token each time, and the control plane can't know the plane ID before the key exists. Kubernetes gives
+  more footguns: a Secret volume is read-only, so a token the node rewrites can't live there; the manager's failover,
+  which deletes "the cell's pods", deleted the signer's too until pods were told apart by a template label; a volume's
+  root and an emptyDir belong to root, so a process that makes its state or socket directory private (chmod 0700)
+  fails with "Operation not permitted" unless that directory is one it made itself, inside; a
+  health check that fails while the plane waits for setup gets a new cell rolled back.
+- **How it was solved:** the provisioner writes a one-time join token to the signer's Secret and the token's hash into
+  the control plane's Secret, and can't change either afterwards. Both pods' settings are built into the release's
+  image and written by their first step, so the admission policy's pin on the release decides them, and the manager's
+  volume claims can't be clones (a clone of the signer's claim would carry its keys into another pod). The control plane adds the node at start with that hash
+  (once per token; a node that never joined gets its token renewed at the next start), the signer's init step copies the token onto its own volume (only if absent),
+  and the node trades it for its own token there. `plane_signer.id: first` pins the first card's ID and audits the
+  pin; until then health reports no problem. The admission policy pins each kind of pod (labelled control or signer)
+  to its own containers, service account and volumes.
+- **Where it lives now:** `docs/cells.md` (What it runs), `docs/plane-identity.md` (Set it up),
+  `crates/fleetlayer-cells/src/render.rs`, `crates/fleetlayer-control/src/node_tokens.rs`.

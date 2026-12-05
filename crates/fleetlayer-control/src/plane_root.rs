@@ -198,7 +198,7 @@ pub async fn post_version(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "))
         .filter(|c| c.starts_with("frs_"));
-    let s = accept(&app.db, crate::plane::own_id(), code, &v, now()).await?;
+    let s = accept(&app.db, crate::plane::own_id().as_deref(), code, &v, now()).await?;
     let by = match &v.draft.by {
         root::By::Admin { kid } => format!("device:{kid}"),
         root::By::Recovery { .. } => "recovery-key".to_string(),

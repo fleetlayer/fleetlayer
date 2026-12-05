@@ -197,6 +197,9 @@ enum Cmd {
         cell: String,
         #[arg(long)]
         release: String,
+        /// Which pod: `control` or `signer` (the signer needs a node image in the release).
+        #[arg(long, default_value = "control")]
+        template: String,
     },
     /// The restore step in a cell's pod (its init container). Not for people.
     #[command(hide = true)]
@@ -209,6 +212,20 @@ enum Cmd {
         data_dir: PathBuf,
         #[arg(long, default_value = "/tmp")]
         scratch_dir: PathBuf,
+        /// Write control's settings here (a cell with a signer).
+        #[arg(long)]
+        control_config: Option<PathBuf>,
+    },
+    /// The plane signer pod's first step: put its join token where its node trades it for its own token. Not for
+    /// people.
+    #[command(hide = true)]
+    SignerInit {
+        #[arg(long, default_value = render::SIGNER_SECRET_DIR)]
+        secret_dir: PathBuf,
+        #[arg(long, default_value = render::SIGNER_HOME)]
+        home: PathBuf,
+        #[arg(long, default_value = render::SIGNER_NODE_CONFIG_PATH)]
+        node_config: PathBuf,
     },
 }
 
@@ -232,23 +249,30 @@ async fn main() -> anyhow::Result<()> {
             print_docs(&policy::install(&c, &text, &image)?)
         }
         Cmd::Policy { config } => print_docs(&[policy::params(&Config::load(&config)?)]),
-        Cmd::RenderPod { config, cell, release } => {
+        Cmd::RenderPod { config, cell, release, template } => {
             let c = Config::load(&config)?;
             config::check_cell_name(&cell)?;
             let status = crd::CellStatus { release, generation: 1, volume: 1, ..Default::default() };
             let r = render::render(&cell, &status, None, 1, &c)?;
-            let tpl = r.deployment.spec.context("deployment has a spec")?.template;
+            let deployment = match template.as_str() {
+                "control" => r.deployment,
+                "signer" => r.signer.context("the release has no node image, so no signer")?.deployment,
+                other => anyhow::bail!("no pod template {other:?}: control or signer"),
+            };
+            let tpl = deployment.spec.context("deployment has a spec")?.template;
             let mut meta = tpl.metadata.unwrap_or_default();
-            meta.name = Some("control-check".into());
+            meta.name = Some(format!("{template}-check"));
             meta.namespace = Some(namespace(&cell));
             print_docs(&[json!({ "apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": tpl.spec })])
         }
-        Cmd::CellInit { cell_dir, replica_dir, data_dir, scratch_dir } => init::run(&init::Paths {
+        Cmd::CellInit { cell_dir, replica_dir, data_dir, scratch_dir, control_config } => init::run(&init::Paths {
             cell_dir: &cell_dir,
             replica_dir: &replica_dir,
             data_dir: &data_dir,
             scratch_dir: &scratch_dir,
+            control_config: control_config.as_deref(),
         }),
+        Cmd::SignerInit { secret_dir, home, node_config } => init::signer_init(&secret_dir, &home, &node_config),
         Cmd::Provision { config } => provision::serve(Config::load(&config)?).await,
         Cmd::Request { method, url, key_id, key_file, body } => {
             provision::request(&url, &method.to_ascii_uppercase(), &key_id, &key_file, body).await
@@ -503,6 +527,7 @@ async fn admin(cmd: Cmd) -> anyhow::Result<()> {
         | Cmd::Policy { .. }
         | Cmd::RenderPod { .. }
         | Cmd::CellInit { .. }
+        | Cmd::SignerInit { .. }
         | Cmd::Provision { .. }
         | Cmd::Request { .. }
         | Cmd::NewRequestKey { .. }

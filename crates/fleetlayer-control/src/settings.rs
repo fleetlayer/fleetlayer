@@ -15,7 +15,10 @@
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
 //! signin: https://signin.example.com     # optional: the sign-in service's address, told to apps that ask
-//! plane_signer: { node: plane, plugin: plane-signer, id: fp_… }   # optional: the plane's key (docs/plane-identity.md)
+//! plane_signer: { node: plane, plugin: plane-signer, id: fp_… }   # optional: the plane's key (docs/plane-identity.md);
+//!                                        # id: first pins the ID of the first card that node gives (a new hosted cell)
+//! join_at_start:                         # optional: nodes added at start, if they don't exist yet, each with a
+//!   - { node: plane, token_hash_file: /secrets/plane-join }   # one-time join token (the file: its SHA-256, hex)
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
@@ -72,13 +75,23 @@ struct File {
     sealed_names: bool,
     push_relays: Option<Vec<String>>,
     trouble_fallback: Option<String>,
+    #[serde(default)]
+    join_at_start: Vec<JoinAtStartFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JoinAtStartFile {
+    node: String,
+    token_hash_file: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlaneSignerFile {
     node: String,
-    /// The plane's ID (`fleetlayer-plane-signer show`): a card for any other ID is refused.
+    /// The plane's ID (`fleetlayer-plane-signer show`): a card for any other ID is refused. `first`: the ID of the
+    /// first card the signer gives, pinned from then on (`crate::plane::FIRST`).
     id: String,
     #[serde(default = "default_signer_plugin")]
     plugin: String,
@@ -168,6 +181,10 @@ pub struct Settings {
     /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
     /// fallback of their own (`crate::unheard`). It wins over `fleetlayer-control fallback --trouble`.
     pub trouble_fallback: Option<String>,
+    /// `join_at_start`: `(node, file holding the SHA-256 of its join token)`. At start, each node that doesn't exist
+    /// yet is added with that one-time join token (`crate::node_tokens::join_at_start`), so a node started beside a
+    /// new control plane (a hosted cell's signer) can join with no command run here.
+    pub join_at_start: Vec<(String, PathBuf)>,
 }
 
 fn home() -> PathBuf {
@@ -269,8 +286,8 @@ impl Settings {
                 .plane_signer
                 .map(|p| {
                     anyhow::ensure!(
-                        p.id.starts_with("fp_") && p.id.len() == 29,
-                        "plane_signer.id: {:?} isn't a plane ID (fleetlayer-plane-signer show prints it)",
+                        (p.id.starts_with("fp_") && p.id.len() == 29) || p.id == crate::plane::FIRST,
+                        "plane_signer.id: {:?} isn't a plane ID (fleetlayer-plane-signer show prints it) or `first`",
                         p.id
                     );
                     Ok((p.node, p.plugin, p.id))
@@ -321,6 +338,19 @@ impl Settings {
                     Ok(t)
                 })
                 .transpose()?,
+            join_at_start: f
+                .join_at_start
+                .iter()
+                .map(|j| {
+                    anyhow::ensure!(
+                        crate::db::valid_name(&j.node),
+                        "join_at_start: {:?} isn't a node name (letters, digits, - and _)",
+                        j.node
+                    );
+                    anyhow::ensure!(!j.token_hash_file.is_empty(), "join_at_start: {} has no token_hash_file", j.node);
+                    Ok((j.node.clone(), expand(&j.token_hash_file)))
+                })
+                .collect::<anyhow::Result<_>>()?,
         })
     }
 }

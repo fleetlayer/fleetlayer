@@ -3,6 +3,9 @@
 #   <registry>/fleetlayer/control:<sha>   (deploy/Dockerfile.prebuilt around the fleetlayer-control binary; the build
 #                                          container and that image are both Debian 12, so its glibc matches, and the
 #                                          image's --version is run before it's pushed)
+#   <registry>/fleetlayer/node:<sha>      (deploy/Dockerfile.node around fleetlayer-node and fleetlayer-plane-signer:
+#                                          what a hosted cell's plane signer runs; its --version is run before it's
+#                                          pushed)
 #   <registry>/fleetlayer/node-bin:<sha>  (the Linux fleetlayer, fleetlayer-node and plugin binaries, and the release's
 #                                          skills in /skills: put that folder beside the binaries, FROM scratch; exactly
 #                                          two layers, binaries then skills, as the deployer checks)
@@ -58,7 +61,11 @@ mkdir -p dist/control && cp dist/fleetlayer-control dist/control/ &&
 DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.prebuilt -t $R/control:$SHA dist/control >> $ROOT/$SHA.log 2>&1 &&
 docker run --rm $R/control:$SHA --version >> $ROOT/$SHA.log 2>&1 &&
 $PUSH docker push $R/control:$SHA >> $ROOT/$SHA.log 2>&1 &&
-rm dist/fleetlayer-control && rm -rf dist/control &&
+mkdir -p dist/node && cp dist/fleetlayer-node dist/fleetlayer-plane-signer dist/node/ &&
+DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.node -t $R/node:$SHA dist/node >> $ROOT/$SHA.log 2>&1 &&
+docker run --rm $R/node:$SHA fleetlayer-node --version >> $ROOT/$SHA.log 2>&1 &&
+$PUSH docker push $R/node:$SHA >> $ROOT/$SHA.log 2>&1 &&
+rm dist/fleetlayer-control && rm -rf dist/control dist/node &&
 cd dist && printf 'FROM scratch\nCOPY fleetlayer-matrix $BINS /\nCOPY skills /skills\n' | sed 's/fleetlayer-control //' > Dockerfile.node-bin &&
 DOCKER_BUILDKIT=1 docker build --platform linux/amd64 -f Dockerfile.node-bin -t $R/node-bin:$SHA . >> $ROOT/$SHA.log 2>&1 &&
 test \"\$(docker image inspect -f '{{len .RootFS.Layers}}' $R/node-bin:$SHA)\" = 2 &&
@@ -73,7 +80,7 @@ if [ \$rc -ne 0 ]; then
 fi
 echo done \$rc > $ROOT/$SHA.status; cd $ROOT && rm -rf $SRC" < /dev/null > /dev/null 2>&1 &
 REMOTE
-  echo "Building $sha on $host: $root/$sha.status says done 0 when control and node-bin are pushed."
+  echo "Building $sha on $host: $root/$sha.status says done 0 when control, node and node-bin are pushed."
   # Two hours at most; every check has its own timeouts, so a dead connection can't hold the slot.
   for _ in $(seq 1 360); do
     status=$(ssh_q "$host" "cat $root/$sha.status 2>/dev/null" 2>/dev/null | grep -v setlocale || true)

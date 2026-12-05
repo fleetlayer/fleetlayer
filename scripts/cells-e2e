@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # The cell manager end to end, on a real two-node cluster: k3s in Docker (a server and an agent), an S3 server over
 # TLS (SeaweedFS, Apache-2.0) as each cell's bucket, the real fleetlayer-control and cells images, and the manager
-# running in the cluster under its admission policies. One cell is started, written to, then moved to the other node,
+# running in the cluster under its admission policies, with each cell's plane signer on the node image. One cell is
+# started (its signer's node joins its control plane), written to, then moved to the other node,
 # upgraded in a rollout, sent a broken release (rolled back by the manager), failed over from a stopped node and
 # deleted; after each step the rows written before it must still be there.
 #
-#   scripts/cells-e2e <fleetlayer-cells binary> <fleetlayer-control binary>
+#   scripts/cells-e2e <fleetlayer-cells> <fleetlayer-control> <fleetlayer-node> <fleetlayer-plane-signer> (binaries)
 #
 # Needs Docker, Python 3 and OpenSSL. K3S_IMAGE and S3_IMAGE override the pinned versions. KEEP=1 leaves everything
 # running for a look (docker ps; the kubeconfig's path is printed).
 set -euo pipefail
 cells=$(realpath "${1:?the fleetlayer-cells binary}")
 control=$(realpath "${2:?the fleetlayer-control binary}")
+node_bin=$(realpath "${3:?the fleetlayer-node binary}")
+signer_bin=$(realpath "${4:?the fleetlayer-plane-signer binary}")
 k3s_image=${K3S_IMAGE:-rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
 s3_image=${S3_IMAGE:-chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d}
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,6 +45,10 @@ cleanup() {
     for c in restore litestream control; do
       echo "--- $c"
       docker exec "$srv" kubectl logs -n cell-acme deploy/control -c "$c" --tail=30 2>/dev/null || true
+    done
+    for c in signer-init node; do
+      echo "--- signer: $c"
+      docker exec "$srv" kubectl logs -n cell-acme deploy/signer -c "$c" --tail=30 2>/dev/null || true
     done
   fi
   if [ -n "${KEEP:-}" ]; then
@@ -79,15 +86,19 @@ docker run -d --name "$agt" --hostname agt --network "$net" "${k3s_args[@]}" -e 
   "$k3s_image" agent --node-name agt >/dev/null
 
 step "images"
-mkdir -p "$work/cells-ctx" "$work/control-ctx" "$work/broken-ctx"
+mkdir -p "$work/cells-ctx" "$work/control-ctx" "$work/broken-ctx" "$work/node-ctx"
 cp "$cells" "$work/cells-ctx/fleetlayer-cells"
 cp "$control" "$work/control-ctx/fleetlayer-control"
+cp "$node_bin" "$work/node-ctx/fleetlayer-node"
+cp "$signer_bin" "$work/node-ctx/fleetlayer-plane-signer"
 # The release images, on the base that matches the build server's glibc: binaries built there (Debian 13) don't run
 # on Debian 12's, which the release builds target.
 sed 's#gcr.io/distroless/cc-debian12:nonroot\(@sha256:[0-9a-f]*\)\?#gcr.io/distroless/cc-debian13:nonroot#' "$repo/deploy/Dockerfile.cells" >"$work/cells-ctx/Dockerfile"
 sed 's#gcr.io/distroless/cc-debian12:nonroot\(@sha256:[0-9a-f]*\)\?#gcr.io/distroless/cc-debian13:nonroot#' "$repo/deploy/Dockerfile.prebuilt" >"$work/control-ctx/Dockerfile"
+sed 's#gcr.io/distroless/cc-debian12:nonroot\(@sha256:[0-9a-f]*\)\?#gcr.io/distroless/cc-debian13:nonroot#' "$repo/deploy/Dockerfile.node" >"$work/node-ctx/Dockerfile"
 docker build -q -t docker.io/fleetlayer-test/cells:e2e "$work/cells-ctx" >/dev/null
 docker build -q -t docker.io/fleetlayer-test/control:e2e "$work/control-ctx" >/dev/null
+docker build -q -t docker.io/fleetlayer-test/node:e2e "$work/node-ctx" >/dev/null
 # A release that never gets healthy: the same server, started with an argument it refuses.
 printf 'FROM docker.io/fleetlayer-test/control:e2e\nCMD ["serve", "--no-such-flag"]\n' >"$work/broken-ctx/Dockerfile"
 docker build -q -t docker.io/fleetlayer-test/control-broken:e2e "$work/broken-ctx" >/dev/null
@@ -97,7 +108,7 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 [ "$(k get nodes --no-headers | grep -c ' Ready')" = 2 ] || { k get nodes; echo "the cluster didn't come up"; exit 1; }
-for img in cells control control-broken; do
+for img in cells control control-broken node; do
   docker save "docker.io/fleetlayer-test/$img:e2e" >"$work/$img.tar"
   for node in "$srv" "$agt"; do docker exec -i "$node" ctr -n k8s.io images import - <"$work/$img.tar" >/dev/null; done
 done
@@ -107,7 +118,7 @@ digest() {
 }
 # An imported image has no repo digest in the CRI until it's also named by its digest: without that, a pod naming
 # it by digest (as every cell's does) tries to pull it from Docker Hub.
-for img in cells control control-broken; do
+for img in cells control control-broken node; do
   d=$(digest "$img")
   for node in "$srv" "$agt"; do
     docker exec "$node" ctr -n k8s.io images tag "docker.io/fleetlayer-test/$img:e2e" "docker.io/fleetlayer-test/$img@$d" >/dev/null
@@ -116,6 +127,7 @@ done
 tools_ref=docker.io/fleetlayer-test/cells@$(digest cells)
 control_ref=docker.io/fleetlayer-test/control@$(digest control)
 broken_ref=docker.io/fleetlayer-test/control-broken@$(digest control-broken)
+node_ref=docker.io/fleetlayer-test/node@$(digest node)
 echo "tools $tools_ref"
 
 srv_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$srv")
@@ -124,9 +136,9 @@ docker exec "$srv" cat /etc/rancher/k3s/k3s.yaml | sed "s#https://127.0.0.1:6443
 request_public=$("$cells" new-request-key "$work/request-key")
 cat >"$work/config.yaml" <<EOF
 releases:
-  - { name: "1.0.0", control: "$control_ref", tools: "$tools_ref" }
-  - { name: "1.0.1", control: "$control_ref", tools: "$tools_ref" }
-  - { name: "1.0.2", control: "$broken_ref", tools: "$tools_ref" }
+  - { name: "1.0.0", control: "$control_ref", tools: "$tools_ref", node: "$node_ref" }
+  - { name: "1.0.1", control: "$control_ref", tools: "$tools_ref", node: "$node_ref" }
+  - { name: "1.0.2", control: "$broken_ref", tools: "$tools_ref", node: "$node_ref" }
 replica:
   endpoint: https://$s3_ip:8333
   region: us-east-1
@@ -209,6 +221,19 @@ settle() { sleep 6; }
 wait_for "running and healthy on 1.0.0" 180 phase=Running healthy=true release=1.0.0 node=srv generation=1
 [ "$(k get secret -n cell-acme cell-replica -o jsonpath='{.data.prefix}' | base64 -d)" = acme/ ] ||
   { echo "acme's replica isn't under acme/"; exit 1; }
+# The plane signer: a pod of its own, whose node joins the cell's control plane with the one-time token made at create.
+# It has no keys yet (its owner's first device asks for them), and the cell is healthy meanwhile.
+k rollout status -n cell-acme deploy/signer --timeout=120s >/dev/null
+signer_linked() {
+  k exec -n cell-acme deploy/control -c control -- fleetlayer-control node list | grep -E '^signer ' | grep -q 'last seen'
+}
+for _ in $(seq 1 30); do signer_linked && break; sleep 2; done
+signer_linked || {
+  k exec -n cell-acme deploy/control -c control -- fleetlayer-control node list
+  k logs -n cell-acme deploy/signer --all-containers --tail 20
+  echo "the signer's node never linked"; exit 1
+}
+echo "   the signer's node joined and linked"
 
 step "provisioner: cell globex from a signed request"
 req() { "$cells" request "$1" "$prov$2" --key-id e2e --key-file "$work/request-key" ${3:+--body "$3"}; }
@@ -241,8 +266,11 @@ step "move to agt"
 wait_for "running on agt, restored from generation 1" 180 phase=Running healthy=true node=agt generation=2
 has_nodes e2e-1
 # keep_old_volumes_hours is 0 here: the first placement's volume goes once the cell is healthy on agt.
-for _ in $(seq 1 30); do [ "$(k get pvc -n cell-acme --no-headers | wc -l)" = 1 ] && break; sleep 2; done
-[ "$(k get pvc -n cell-acme --no-headers | wc -l)" = 1 ] || { k get pvc -n cell-acme; echo "the old volume wasn't deleted"; exit 1; }
+# Only the database's claims count: the signer's (signer-state) stays wherever it is.
+data_claims() { k get pvc -n cell-acme --no-headers -o custom-columns=N:.metadata.name | grep -c '^data-'; }
+for _ in $(seq 1 30); do [ "$(data_claims)" = 1 ] && break; sleep 2; done
+[ "$(data_claims)" = 1 ] || { k get pvc -n cell-acme; echo "the old volume wasn't deleted"; exit 1; }
+k get pvc -n cell-acme signer-state >/dev/null || { echo "the move took the signer's volume"; exit 1; }
 add_node e2e-2
 settle
 

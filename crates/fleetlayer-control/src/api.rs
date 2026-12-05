@@ -1772,8 +1772,8 @@ pub async fn get_guests(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiR
     guests_admin(&app, &headers, "guests").await?;
     let own = crate::plane::own_id();
     Ok(Json(json!({
-        "guests": crate::interviews::candidates(&app.db, DEFAULT_TENANT, true, own).await,
-        "joined": crate::interviews::joined_planes(&app.db, DEFAULT_TENANT, own).await,
+        "guests": crate::interviews::candidates(&app.db, DEFAULT_TENANT, true, own.as_deref()).await,
+        "joined": crate::interviews::joined_planes(&app.db, DEFAULT_TENANT, own.as_deref()).await,
     })))
 }
 
