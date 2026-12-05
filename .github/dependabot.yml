@@ -7,9 +7,39 @@ updates:
     directories: ["/", "/plugins/matrix"]
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 5
+    # Minor and patch updates come as one pull request; each major comes on its own (Dependabot counts 0.9 to 0.10
+    # as minor, so CI is what catches a breaking 0.x release in the group).
     groups:
-      cargo: { patterns: ["*"] }
+      cargo: { patterns: ["*"], update-types: ["minor", "patch"] }
+    # The crates under the peer link, the sealed secrets, the audit chain, passkeys and the sync wire format get
+    # patch updates only. A new minor or major one is a change of its own, by hand: the full suite, an independent
+    # security review, and a check that nothing stored or sent changes bytes (sc-9724).
+    ignore:
+      - { dependency-name: "aes", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "aes-gcm", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "age", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "base64", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "bincode", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "cbc", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "chacha20poly1305", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "crypto-common", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "ed25519-dalek", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "getrandom", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "hkdf", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "hmac", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "libsecp256k1", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "pbkdf2", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "rand", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "rand_core", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "ring", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "rsa", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "sha1", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "sha2", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "subtle", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "webauthn-*", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "x25519-dalek", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      - { dependency-name: "zeroize", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
