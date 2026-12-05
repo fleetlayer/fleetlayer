@@ -31,9 +31,9 @@ while read -r _ file; do
 done < SHA256SUMS
 
 [ -f IMAGES ] || { echo "verify: $tag has no IMAGES yet (the Images workflow adds it after the release)" >&2; exit 1; }
-# Exactly the two images, each named with this release's tag.
-[ "$(grep -c "^ghcr\.io/[a-z0-9-]*/fleetlayer-[a-z-]*:$tag@sha256:[0-9a-f]\{64\}\$" IMAGES)" = 2 ] && [ "$(wc -l < IMAGES)" -eq 2 ] ||
-  { echo "verify: IMAGES isn't two images tagged $tag:" >&2; cat IMAGES >&2; exit 1; }
+# Exactly the three images, each named with this release's tag.
+[ "$(grep -c "^ghcr\.io/[a-z0-9-]*/fleetlayer-[a-z-]*:$tag@sha256:[0-9a-f]\{64\}\$" IMAGES)" = 3 ] && [ "$(wc -l < IMAGES)" -eq 3 ] ||
+  { echo "verify: IMAGES isn't three images tagged $tag:" >&2; cat IMAGES >&2; exit 1; }
 # The Images workflow runs from the tag (called by the release) or from main (run by hand for an earlier release).
 id="^https://github\\.com/${repo//./\\.}/\\.github/workflows/images\\.yml@refs/(tags/${tag//./\\.}|heads/main)\$"
 cosign verify-blob --bundle IMAGES.sigstore.json IMAGES --certificate-oidc-issuer "$iss" \

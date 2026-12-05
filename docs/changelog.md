@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The cell manager's image ships with each release.** `ghcr.io/fleetlayer/fleetlayer-cells:<tag>` (x86-64 and ARM,
+  each with its own platform's Litestream, checked against its SHA-256) is built, signed and attested with the other
+  images and listed in `IMAGES`; `fleetlayer-cells` is in the release tarballs. `scripts/release/verify` expects the
+  three images.
 - **Every prompt answered from the phone app.** A form of several questions gets a card per question, answered
   together once each has an answer; a multiple choice has checkboxes and Done; "Type something" is a field on any
   single-choice question; options show their previews; a plan's "Tell Claude what to change" and a permission

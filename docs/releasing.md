@@ -13,12 +13,13 @@ skip it.
 
 ## Container images
 
-Each release also publishes two images for Linux (x86-64 and ARM), built from that release's own Linux tarballs:
+Each release also publishes three images for Linux (x86-64 and ARM), built from that release's own Linux tarballs:
 
 | Image | What's in it |
 | --- | --- |
 | `ghcr.io/fleetlayer/fleetlayer-control:<tag>` | The control plane on distroless `nonroot` ([Deploying Fleetlayer](https://github.com/fleetlayer/fleetlayer/blob/main/deploy/README.md)) |
 | `ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>` | The node's Linux binaries at `/` and the release's skills in `/skills`, `FROM scratch`, to copy out |
+| `ghcr.io/fleetlayer/fleetlayer-cells:<tag>` | The cell manager and Litestream on distroless `nonroot`, with no entrypoint: the manager, a cell's restore step and its Litestream sidecar each name their command ([Cells](cells.md)) |
 
 Each is signed with cosign (the signature carries the release's tag as `release=<tag>`) and has a build attestation,
 and the release's `IMAGES` file lists them by digest (`ghcr.io/fleetlayer/fleetlayer-control:v0.4.28@sha256:…`). Deploy by digest, never by tag: a tag can be moved, a digest can't,

@@ -1,6 +1,7 @@
 # A release's container images, built from the release's own Linux tarballs, signed and published:
 #   ghcr.io/fleetlayer/fleetlayer-control:<tag>   the control plane (deploy/Dockerfile.prebuilt), linux/amd64 and arm64
 #   ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>  the node's Linux binaries and the release's skills, FROM scratch
+#   ghcr.io/fleetlayer/fleetlayer-cells:<tag>     the cell manager with Litestream (deploy/Dockerfile.cells), no entrypoint
 # Each image is signed with cosign (keyless: the certificate names this workflow and the ref it ran from) and carries a
 # build provenance attestation. The release gets an IMAGES file (one `<image>:<tag>@<digest>` per line) and its signature
 # bundle, IMAGES.sigstore.json, so a deployer pins digests it can verify. docs/releasing.md says how to check them;
@@ -68,15 +69,17 @@ jobs:
             gh attestation verify "fleetlayer-$TAG-$t-unknown-linux-gnu.tar.gz" --repo "$REPO" \
               --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG"
           done
-      # One folder per platform, as Docker names them: ctx/control/<arch>/fleetlayer-control and ctx/node-bin/<arch>/.
+      # One folder per platform, as Docker names them: ctx/control/<arch>/fleetlayer-control, ctx/cells/<arch>/
+      # fleetlayer-cells and ctx/node-bin/<arch>/ (the rest).
       - name: Unpack
         run: |
           set -euo pipefail
           for pair in x86_64:amd64 aarch64:arm64; do
             t=${pair%%:*} arch=${pair##*:}
-            mkdir -p "x/$arch" "ctx/control/$arch" "ctx/node-bin/$arch"
+            mkdir -p "x/$arch" "ctx/control/$arch" "ctx/cells/$arch" "ctx/node-bin/$arch"
             tar -C "x/$arch" -xzf "dl/fleetlayer-$TAG-$t-unknown-linux-gnu.tar.gz" --strip-components 1
             mv "x/$arch/fleetlayer-control" "ctx/control/$arch/"
+            mv "x/$arch/fleetlayer-cells" "ctx/cells/$arch/"
             mv "x/$arch/skills" "ctx/node-bin/$arch/skills"
             rm "x/${arch:?}/LICENSE" "x/${arch:?}/NOTICE" "x/${arch:?}/README.md"
             mkdir "ctx/node-bin/$arch/bin" && mv "x/$arch"/* "ctx/node-bin/$arch/bin/"
@@ -87,6 +90,9 @@ jobs:
           # Dockerfile.prebuilt copies the binary from the context's top: point it at the platform's folder.
           sed -i 's|^COPY fleetlayer-control |ARG TARGETARCH\nCOPY $TARGETARCH/fleetlayer-control |' ctx/control/Dockerfile
           grep -q 'COPY $TARGETARCH/fleetlayer-control' ctx/control/Dockerfile
+          cp deploy/Dockerfile.cells ctx/cells/Dockerfile
+          sed -i 's|^COPY fleetlayer-cells |ARG TARGETARCH\nCOPY $TARGETARCH/fleetlayer-cells |' ctx/cells/Dockerfile
+          grep -q 'COPY $TARGETARCH/fleetlayer-cells' ctx/cells/Dockerfile
       - id: control
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
@@ -103,13 +109,30 @@ jobs:
           push: true
           provenance: false
           tags: ghcr.io/fleetlayer/fleetlayer-node-bin:${{ inputs.tag }}
+      - id: cells
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: ctx/cells
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ghcr.io/fleetlayer/fleetlayer-cells:${{ inputs.tag }}
       - name: Check the images
         env:
           CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
           NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
+          CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ steps.cells.outputs.digest }}
         run: |
           set -euo pipefail
           docker run --rm --platform linux/amd64 "$CONTROL" --version
+          # Its manager and Litestream both run (no entrypoint: each use names its command).
+          docker run --rm --platform linux/amd64 "$CELLS" fleetlayer-cells --version
+          docker run --rm --platform linux/amd64 "$CELLS" litestream version
+          # Each platform's Litestream is that platform's.
+          for p in amd64 arm64; do
+            m=$(docker buildx imagetools inspect --raw "$CELLS" | jq -r --arg p "$p" '.manifests[] | select(.platform.architecture == $p) | .digest')
+            [ -n "$m" ] || { echo "the cells image has no $p platform" >&2; exit 1; }
+          done
           # Each platform's manifest, read from the registry: exactly two layers, binaries then skills.
           for p in amd64 arm64; do
             m=$(docker buildx imagetools inspect --raw "$NODEBIN" | jq -r --arg p "$p" '.manifests[] | select(.platform.architecture == $p) | .digest')
@@ -120,13 +143,15 @@ jobs:
         env:
           CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
           NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
+          CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ steps.cells.outputs.digest }}
         run: |
           set -euo pipefail
           # The annotation binds each signature to this release, so an earlier release's images can't pass for it.
           cosign sign --yes --recursive -a "release=$TAG" "$CONTROL"
           cosign sign --yes --recursive -a "release=$TAG" "$NODEBIN"
+          cosign sign --yes --recursive -a "release=$TAG" "$CELLS"
           # <image>:<tag>@<digest>: the tag inside the signed file, the digest what a deployer pins.
-          printf '%s\n%s\n' "${CONTROL%@*}:$TAG@${CONTROL#*@}" "${NODEBIN%@*}:$TAG@${NODEBIN#*@}" > IMAGES
+          for i in "$CONTROL" "$NODEBIN" "$CELLS"; do printf '%s\n' "${i%@*}:$TAG@${i#*@}"; done > IMAGES
           cosign sign-blob --yes --bundle IMAGES.sigstore.json IMAGES
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
@@ -138,13 +163,18 @@ jobs:
           subject-name: ghcr.io/fleetlayer/fleetlayer-node-bin
           subject-digest: ${{ steps.nodebin.outputs.digest }}
           push-to-registry: true
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-cells
+          subject-digest: ${{ steps.cells.outputs.digest }}
+          push-to-registry: true
       # What a deployer runs, here, before anyone relies on it.
       - name: Verify
         run: |
           set -euo pipefail
           id="^https://github\.com/${REPO//./\\.}/\.github/workflows/images\.yml@refs/(tags/${TAG//./\\.}|heads/main)\$"
           iss=https://token.actions.githubusercontent.com
-          grep -c "^ghcr.io/fleetlayer/fleetlayer-[a-z-]*:$TAG@sha256:[0-9a-f]\{64\}$" IMAGES | grep -qx 2
+          grep -c "^ghcr.io/fleetlayer/fleetlayer-[a-z-]*:$TAG@sha256:[0-9a-f]\{64\}$" IMAGES | grep -qx 3
           while read -r image; do
             cosign verify --certificate-identity-regexp "$id" --certificate-oidc-issuer "$iss" -a "release=$TAG" "$image" > /dev/null
             gh attestation verify "oci://${image%%:*}@${image#*@}" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/images.yml" > /dev/null

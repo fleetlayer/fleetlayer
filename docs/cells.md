@@ -59,7 +59,9 @@ a cell's secrets or send its data elsewhere.
 
 You need a Kubernetes cluster of 1.30 or later with a storage class for local volumes (k3s's `local-path` is the
 default), an S3-compatible store with one bucket per cell, and the cells image (`deploy/Dockerfile.cells`: the
-`fleetlayer-cells` binary and an unmodified Litestream release).
+`fleetlayer-cells` binary and an unmodified Litestream release). Each release publishes it, signed, as
+`ghcr.io/fleetlayer/fleetlayer-cells` for x86-64 and ARM, listed by digest in the release's `IMAGES`
+([Releases](releasing.md#container-images)).
 
 Write the settings (`cells.yaml`):
 
