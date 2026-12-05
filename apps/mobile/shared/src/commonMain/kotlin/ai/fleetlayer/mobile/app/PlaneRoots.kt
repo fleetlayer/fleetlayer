@@ -18,6 +18,8 @@ import ai.fleetlayer.mobile.core.jsonObjectOf
 import ai.fleetlayer.mobile.core.lenient
 import ai.fleetlayer.mobile.core.readJson
 import ai.fleetlayer.mobile.core.requestBody
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -27,12 +29,19 @@ import kotlinx.serialization.json.JsonPrimitive
  * (its hash, and the key it makes this phone's: adopted once the plane serves that version, removed if it doesn't).
  * Kept in the app's preferences, not a fleet's store: signing out of a fleet doesn't forget what its plane showed.
  */
-data class KeptRoot(val pin: PlaneRootPin?, val keyName: String?, val sentHash: String? = null, val sentKey: String? = null) {
+data class KeptRoot(
+    val pin: PlaneRootPin?,
+    val keyName: String?,
+    val sentHash: String? = null,
+    val sentKey: String? = null,
+    val sentVersion: Long? = null,
+) {
     fun toJson(): JsonElement = jsonObjectOf(
         "pin" to pin?.toJson(),
         "keyName" to keyName?.let { JsonPrimitive(it) },
         "sentHash" to sentHash?.let { JsonPrimitive(it) },
         "sentKey" to sentKey?.let { JsonPrimitive(it) },
+        "sentVersion" to sentVersion?.let { JsonPrimitive(it) },
     )
 
     companion object {
@@ -43,6 +52,7 @@ data class KeptRoot(val pin: PlaneRootPin?, val keyName: String?, val sentHash: 
                 keyName = (o["keyName"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
                 sentHash = (o["sentHash"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
                 sentKey = (o["sentKey"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+                sentVersion = (o["sentVersion"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull(),
             )
         }
     }
@@ -56,16 +66,20 @@ sealed class RootStanding {
     /** No root yet: one is made here with the operator's setup code. */
     data class None(override val plane: String) : RootStanding()
 
-    /** A root that checks out from version 1 and is the one this phone pinned. `admin`: this phone is one of its admins. */
-    data class Made(override val plane: String, val state: PlaneRootState, val admin: Boolean) : RootStanding()
+    /**
+     * A root that checks out from version 1 and is the one this phone pinned. `admin`: this phone holds a key the root
+     * lists. `keyGone`: the root lists this phone's key, and the key isn't in this phone's secure hardware any more (a
+     * phone restored from a backup): it can't sign for the root.
+     */
+    data class Made(override val plane: String, val state: PlaneRootState, val admin: Boolean, val keyGone: Boolean = false) : RootStanding()
 }
 
 /**
  * A recovery kit to show once: the code and the page to print or save. The app never keeps the recovery key. With
- * `uncertain`, the plane's answer was lost, so the root (or the recovery) may or may not have been taken: the kit
- * works if it was.
+ * `uncertain`, the plane didn't say it took the version (its answer was lost, or it refused, which a plane can do and
+ * still keep it), so the kit works if it was taken; `why` is the plane's refusal, when it gave one.
  */
-class RecoveryKit(val code: String, val text: String, val uncertain: Boolean)
+class RecoveryKit(val code: String, val text: String, val uncertain: Boolean, val why: String? = null)
 
 /**
  * A fleet's plane root (sc-9574, docs/plane-root.md), as the command line's `fleetlayer plane root` handles it: checks
@@ -84,7 +98,10 @@ class PlaneRoots(
     /** Today's date as the kit shows it (`2026-12-05`). */
     private val today: () -> String,
 ) {
-    /** The plane's ID from its card, its root's chain checked from version 1 and against the pin; the pin moves on. */
+    /**
+     * The plane's ID from its card (the same one this fleet's address showed before), its root's chain checked from
+     * version 1 and against the pin; the pin moves on, and a version sent whose answer wasn't certain is settled.
+     */
     suspend fun standing(): RootStanding {
         val plane = planeId()
         val kept = kept(plane)
@@ -95,27 +112,42 @@ class PlaneRoots(
                         "another. Check with your plane's other admins.",
                 )
             }
-            // A root sent whose answer was lost wasn't taken: its key goes.
-            if (kept != null) forget(kept, plane)
+            // A version 1 sent and not served (yet): its key stays until another root or another try replaces it.
             return RootStanding.None(plane)
         }
         val state = PlaneRoot.replay(versions, kept?.pin?.root, now(), crypto)
         if (state.plane != plane) throw PlaneRootProblem("This address serves plane $plane, and its root names plane ${state.plane}.")
         PlaneRoot.checkPin(kept?.pin, versions, state)
-        // A version sent whose answer was lost: taken if the plane serves it, and then its key is this phone's.
-        val taken = kept?.sentHash != null && versions.any { PlaneRoot.hash(it.draft.bytes) == kept.sentHash }
-        val (name, device) = when {
-            taken -> kept.sentKey.also { if (kept.keyName != it) kept.keyName?.let(hardware::delete) }
-                .let { it to it?.let(hardware::find)?.let { held -> PlaneRoot.kid(held.publicKey) } }
-            else -> {
-                kept?.sentKey?.let(hardware::delete)
-                kept?.keyName to kept?.pin?.device
+        // A version sent without a certain answer: taken once the plane serves it, given up only once another version
+        // holds its number (never because it isn't served yet: a plane can hold one back and publish it later).
+        var name = kept?.keyName
+        var pending = kept?.takeIf { it.sentHash != null && it.sentVersion != null }
+        pending?.let { p ->
+            val there = versions.getOrNull((p.sentVersion!! - 1).toInt()) ?: return@let
+            if (PlaneRoot.hash(there.draft.bytes) == p.sentHash) {
+                if (name != p.sentKey) name?.let(hardware::delete)
+                name = p.sentKey
+            } else {
+                p.sentKey?.takeIf { it != name }?.let(hardware::delete)
             }
+            pending = null
         }
+        // Whether this phone is an admin comes from the key the hardware holds, never from what was kept.
+        val held = name?.let(hardware::find)?.takeIf { it.inHardware && it.presenceEveryUse }
+        val device = held?.let { PlaneRoot.kid(it.publicKey) }
         val admin = device != null && state.admins.any { it.kid == device }
-        if (!admin) name?.let(hardware::delete)
-        keep(plane, KeptRoot(PlaneRootPin.of(state, device.takeIf { admin }), name.takeIf { admin }))
-        return RootStanding.Made(plane, state, admin)
+        val keyGone = !admin && kept?.pin?.device?.let { d -> state.admins.any { it.kid == d } } == true
+        // A key the root no longer lists (another device recovered the plane) goes.
+        if (held != null && !admin) hardware.delete(held.name)
+        keep(
+            plane,
+            KeptRoot(
+                PlaneRootPin.of(state, if (admin) device else kept?.pin?.device.takeIf { keyGone }),
+                name.takeIf { admin },
+                sentHash = pending?.sentHash, sentKey = pending?.sentKey, sentVersion = pending?.sentVersion,
+            ),
+        )
+        return RootStanding.Made(plane, state, admin, keyGone)
     }
 
     /** Why this phone can't hold an admin key (no secure hardware, no face or fingerprint set up); null when it can. */
@@ -138,16 +170,16 @@ class PlaneRoots(
         val draft = PlaneRoot.first(plane, PlaneRootAdmin.of(PlaneRootAlg.ES256, held.publicKey), crypto.ed25519Public(seed), now)
         val v = draft.signed(signature(held, draft.bytes, "Make your plane's root"))
         val state = PlaneRoot.check(null, v, now, crypto)
-        val kit = { uncertain: Boolean -> RecoveryKit(PlaneRoot.recoveryCode(seed), PlaneRoot.kitText(plane, state.root, address, seed, today()), uncertain) }
-        return when (send(v, code, held.name)) {
+        val kit = { why: String?, uncertain: Boolean ->
+            RecoveryKit(PlaneRoot.recoveryCode(seed), PlaneRoot.kitText(plane, state.root, address, seed, today()), uncertain, why)
+        }
+        val pending = KeptRoot(null, null, sentHash = state.hash, sentKey = name, sentVersion = 1)
+        return when (val sent = send(plane, pending, v, code)) {
             Sent.Taken -> {
                 keep(plane, KeptRoot(PlaneRootPin.of(state, PlaneRoot.kid(held.publicKey)), name))
-                kit(false)
+                kit(null, false)
             }
-            Sent.Lost -> {
-                keep(plane, KeptRoot(null, null, sentHash = state.hash, sentKey = name))
-                kit(true)
-            }
+            is Sent.Uncertain -> kit(sent.why, true)
         }
     }
 
@@ -172,47 +204,53 @@ class PlaneRoots(
         val draft = PlaneRoot.nextByRecovery(state, public, listOf(PlaneRootAdmin.of(PlaneRootAlg.ES256, held.publicKey)), crypto.ed25519Public(nextSeed), at)
         val v = draft.signed(crypto.ed25519Sign(seed, draft.bytes))
         val next = PlaneRoot.check(state, v, at, crypto)
-        val kit = { uncertain: Boolean ->
-            RecoveryKit(PlaneRoot.recoveryCode(nextSeed), PlaneRoot.kitText(plane, next.root, address, nextSeed, today()), uncertain)
+        val kit = { why: String?, uncertain: Boolean ->
+            RecoveryKit(PlaneRoot.recoveryCode(nextSeed), PlaneRoot.kitText(plane, next.root, address, nextSeed, today()), uncertain, why)
         }
-        return when (send(v, null, held.name)) {
+        // The old key and pin stay until the plane is seen to serve the recovery.
+        val pending = KeptRoot(before?.pin, before?.keyName, sentHash = next.hash, sentKey = name, sentVersion = next.version)
+        return when (val sent = send(plane, pending, v, null)) {
             Sent.Taken -> {
                 before?.keyName?.takeIf { it != name }?.let { hardware.delete(it) }
                 keep(plane, KeptRoot(PlaneRootPin.of(next, PlaneRoot.kid(held.publicKey)), name))
-                kit(false)
+                kit(null, false)
             }
-            // The old key and pin stay: if the recovery wasn't taken, the phone is as it was.
-            Sent.Lost -> {
-                keep(plane, KeptRoot(before?.pin, before?.keyName, sentHash = next.hash, sentKey = name))
-                kit(true)
-            }
+            is Sent.Uncertain -> kit(sent.why, true)
         }
     }
 
-    private enum class Sent { Taken, Lost }
+    private sealed class Sent {
+        data object Taken : Sent()
+
+        /** No answer that it was taken: lost, or refused with `why` (a plane can refuse and still keep it). */
+        data class Uncertain(val why: String?) : Sent()
+    }
 
     /**
-     * Sends one version; a refusal removes the key `made` for it and throws with the plane's reason, a lost answer is
-     * `Lost`.
+     * Sends one signed version. `pending` is written down before it leaves the phone, and the send isn't cancelled
+     * with the screen: once signed bytes have gone, the outcome is settled by what the plane serves ([standing]),
+     * never by its answer alone, and the new key is never removed on a refusal.
      */
-    private suspend fun send(v: PlaneRootVersion, setupCode: String?, made: String): Sent {
-        val headers = setupCode?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap()
-        return try {
-            client.raw(APIRequest(method = "POST", path = "v1/plane/root", body = requestBody(v.toJson()), headers = headers))
-            Sent.Taken
-        } catch (e: APIError) {
-            if (e == APIError.Unreachable || e is APIError.Server) return Sent.Lost
-            hardware.delete(made)
-            throw PlaneRootProblem(
-                when (e) {
-                    is APIError.Refused -> "The plane refused it: ${e.reason}"
-                    is APIError.Conflict -> "The plane refused it: ${e.reason}"
-                    APIError.SignedOut -> "The plane refused it: sign in again"
-                    else -> "The plane refused it (${e.message})"
-                },
-            )
+    private suspend fun send(plane: String, pending: KeptRoot, v: PlaneRootVersion, setupCode: String?): Sent =
+        withContext(NonCancellable) {
+            keep(plane, pending)
+            val headers = setupCode?.let { mapOf("Authorization" to "Bearer $it") } ?: emptyMap()
+            try {
+                client.raw(APIRequest(method = "POST", path = "v1/plane/root", body = requestBody(v.toJson()), headers = headers))
+                Sent.Taken
+            } catch (e: APIError) {
+                Sent.Uncertain(
+                    when (e) {
+                        is APIError.Refused -> e.reason
+                        is APIError.Conflict -> e.reason
+                        APIError.Unreachable -> null
+                        else -> e.message
+                    },
+                )
+            } catch (e: Exception) {
+                Sent.Uncertain(null)
+            }
         }
-    }
 
     private suspend fun planeId(): String {
         val body = try {
@@ -220,9 +258,22 @@ class PlaneRoots(
         } catch (_: APIError.NotFound) {
             throw PlaneRootProblem("This fleet's plane has no identity yet: its operator sets that up first.")
         }
-        return lenient { readJson(body.decodeToString()) { PlaneRoot.planeIdFromCard(it) } }
+        val id = lenient { readJson(body.decodeToString()) { PlaneRoot.planeIdFromCard(it) } }
             ?: throw PlaneRootProblem("This plane's card couldn't be read.")
+        // The plane this fleet's address showed first: a card with another ID is another plane put in its place, and
+        // its root would be checked against no pin at all.
+        val seen = preferences.string(fleetKey)
+        if (seen != null && seen != id) {
+            throw PlaneRootProblem(
+                "This fleet's address now shows plane $id, and this phone has seen plane $seen there: the control plane " +
+                    "may have been taken over. Don't act on it; check with your plane's other admins.",
+            )
+        }
+        if (seen == null) preferences.set(fleetKey, id)
+        return id
     }
+
+    private val fleetKey get() = "planeRoot.fleet.$address"
 
     /** The served versions; null before a root is made. */
     private suspend fun chain(): List<PlaneRootVersion>? {
@@ -275,12 +326,6 @@ class PlaneRoots(
                 throw PlaneRootProblem(signed.why)
             }
         }
-
-    private fun forget(kept: KeptRoot, plane: String) {
-        kept.keyName?.let { hardware.delete(it) }
-        kept.sentKey?.let { hardware.delete(it) }
-        preferences.set(prefKey(plane), null)
-    }
 
     private fun kept(plane: String): KeptRoot? =
         preferences.string(prefKey(plane))?.let { text -> lenient { readJson(text) { KeptRoot.fromJson(it) } } }

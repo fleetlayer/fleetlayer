@@ -79,20 +79,34 @@ class PlaneRootsTests {
         /** Answers no root at all, as if it lost or hid it. */
         var hideRoot = false
 
+        /** Serves only this many versions, holding the rest back. */
+        var serve: Int? = null
+
+        /** After taking a version, answers this status instead of 200 (a proxy's 503, a lying plane's 400). */
+        var answerAfter: Int? = null
+
+        /** Refuses with this status without taking it. */
+        var refuse: Int? = null
+
+        /** The card's keys (fixed bytes): another genesis is another plane's card. */
+        var genesis: Byte = 1
+
         override suspend fun send(request: APIRequest): TransportResponse = when (request.path) {
             ".well-known/fleetlayer-plane" -> ok(
-                """{"card":{"payload":{"v":1,"id":"$plane","genesis":"${PlaneRoot.base64url(ByteArray(32) { 1 })}",""" +
+                """{"card":{"payload":{"v":1,"id":"${PlaneRoot.planeId(ByteArray(32) { genesis }, ByteArray(32) { 2 })}",""" +
+                    """"genesis":"${PlaneRoot.base64url(ByteArray(32) { genesis })}",""" +
                     """"recovery_hash":"${PlaneRoot.base64url(ByteArray(32) { 2 })}","history":[],"keys":[],"issued":0,"expires":0},"kid":"k","sig":"s"}}""",
             )
             ".well-known/fleetlayer-plane-root" ->
                 if (versions.isEmpty() || hideRoot) TransportResponse(404, ByteArray(0))
-                else ok(JsonObject(mapOf("versions" to JsonArray(versions.map { it.toJson() }))).toString())
+                else ok(JsonObject(mapOf("versions" to JsonArray(versions.take(serve ?: versions.size).map { it.toJson() }))).toString())
             "v1/plane/root" -> take(request)
             else -> TransportResponse(404, ByteArray(0))
         }
 
         private fun take(request: APIRequest): TransportResponse {
             val v = readJson(request.body!!.decodeToString()) { PlaneRootVersion.fromJson(it) }
+            refuse?.let { return TransportResponse(it, """{"error":"not today"}""".encodeToByteArray()) }
             if (v.draft.version == 1L && request.headers["Authorization"] != "Bearer frs_good") {
                 return TransportResponse(403, """{"error":"that setup code is wrong, used or expired"}""".encodeToByteArray())
             }
@@ -104,6 +118,7 @@ class PlaneRootsTests {
             versions += v
             state = next
             if (loseAnswer) throw Exception("the connection dropped")
+            answerAfter?.let { return TransportResponse(it, """{"error":"upstream reset"}""".encodeToByteArray()) }
             return ok("{}")
         }
 
@@ -142,9 +157,11 @@ class PlaneRootsTests {
         val roots = roots(server, hardware, prefs)
         assertEquals(RootStanding.None(plane), roots.standing())
 
-        // A wrong code: refused, and the key made for it goes.
-        assertTrue("setup code is wrong" in problem { roots.make(plane, "frs_bad") })
-        assertTrue(hardware.keys.isEmpty())
+        // A wrong code: refused. The kit still shows, marked uncertain with the plane's reason (a plane can refuse
+        // and keep it), and nothing is served, so the page still offers to make one.
+        val refused = roots.make(plane, "frs_bad")
+        assertTrue(refused.uncertain && refused.why!!.contains("setup code is wrong"))
+        assertEquals(RootStanding.None(plane), roots.standing())
         // Another plane's ID than the one the person checked: nothing is made.
         assertTrue("not fp_bbbb" in problem { roots.make("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb", "frs_good") })
 
@@ -183,9 +200,63 @@ class PlaneRootsTests {
         val hw2 = SoftHardware()
         val prefs2 = MemoryPreferences()
         assertTrue(roots(lost, hw2, prefs2).make(plane, "frs_good").uncertain)
+        // Not served (yet): the key stays, since a plane can hold a version back and publish it later.
         assertEquals(RootStanding.None(plane), roots(lost, hw2, prefs2).standing())
-        assertTrue(hw2.keys.isEmpty())
-        assertNull(prefs2.string("planeRoot.$plane"))
+        assertEquals(1, hw2.keys.size)
+        // Trying again replaces it.
+        assertFalse(roots(lost.inner, hw2, prefs2).make(plane, "frs_good").uncertain)
+        assertTrue(assertIs<RootStanding.Made>(roots(lost.inner, hw2, prefs2).standing()).admin)
+        assertEquals(1, hw2.keys.size)
+
+        // A proxy's 503 after the plane stored it: uncertain, and settled as taken.
+        val reset = FakePlane().apply { answerAfter = 503 }
+        val hw3 = SoftHardware()
+        val prefs3 = MemoryPreferences()
+        assertTrue(roots(reset, hw3, prefs3).make(plane, "frs_good").uncertain)
+        assertTrue(assertIs<RootStanding.Made>(roots(reset, hw3, prefs3).standing()).admin)
+    }
+
+    @Test
+    fun aRecoveryThePlaneRefusesButKeepsIsStillThisPhones() = runTest {
+        val server = FakePlane()
+        val kit = roots(server, SoftHardware()).make(plane, "frs_good")
+        val phone = SoftHardware()
+        val prefs = MemoryPreferences()
+        // It stores the recovery, answers 400 and holds it back: the new key and the new kit must survive.
+        server.answerAfter = 400
+        server.serve = 1
+        val next = roots(server, phone, prefs).recover(kit.code)
+        assertTrue(next.uncertain && next.why == "upstream reset")
+        assertFalse(assertIs<RootStanding.Made>(roots(server, phone, prefs).standing()).admin)
+        assertEquals(1, phone.keys.size)
+        // Published later: adopted.
+        server.serve = null
+        val made = assertIs<RootStanding.Made>(roots(server, phone, prefs).standing())
+        assertTrue(made.admin && made.state.version == 2L)
+        assertEquals(PlaneRoot.recoveryHash(crypto.ed25519Public(PlaneRoot.parseRecoveryCode(next.code))), made.state.recovery)
+
+        // Refused and not kept: once another version holds its number, the key made for it goes.
+        val other = FakePlane()
+        val first = roots(other, SoftHardware()).make(plane, "frs_good")
+        val hw = SoftHardware()
+        val p2 = MemoryPreferences()
+        other.refuse = 400
+        assertTrue(roots(other, hw, p2).recover(first.code).uncertain)
+        other.refuse = null
+        roots(other, SoftHardware()).recover(first.code)
+        assertFalse(assertIs<RootStanding.Made>(roots(other, hw, p2).standing()).admin)
+        assertTrue(hw.keys.isEmpty())
+    }
+
+    @Test
+    fun aPhoneRestoredWithoutItsKeyIsNoAdmin() = runTest {
+        val server = FakePlane()
+        val prefs = MemoryPreferences()
+        roots(server, SoftHardware(), prefs).make(plane, "frs_good")
+        // The settings come back from a backup on a new phone; the key, made for this device only, doesn't.
+        val made = assertIs<RootStanding.Made>(roots(server, SoftHardware(), prefs).standing())
+        assertFalse(made.admin)
+        assertTrue(made.keyGone)
     }
 
     @Test
@@ -230,5 +301,13 @@ class PlaneRootsTests {
 
         server.hideRoot = true
         assertTrue("no longer serves its root" in problem { roots(server, hardware, prefs).standing() })
+
+        // A card for another plane at this fleet's address: refused, whether or not it serves a root.
+        val swapped = FakePlane()
+        val prefs2 = MemoryPreferences()
+        roots(swapped, SoftHardware(), prefs2).make(plane, "frs_good")
+        swapped.genesis = 5
+        swapped.versions.clear()
+        assertTrue("may have been taken over" in problem { roots(swapped, SoftHardware(), prefs2).standing() })
     }
 }

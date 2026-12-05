@@ -350,6 +350,15 @@ class AppModel(
         sections = emptyList()
     }
 
+    /**
+     * A recovery kit the plane root page made, until the person closes it: held here, in memory only, so a screen that
+     * goes (rotated, left) doesn't take the only copy with it.
+     */
+    var rootKit: RecoveryKit? by mutableStateOf(null)
+
+    /** Plane root work, in the app's scope: leaving the page doesn't cancel a version on its way or lose its kit. */
+    fun rootWork(work: suspend () -> Unit) = scope.launch { work() }
+
     /** The shown fleet's plane root ([PlaneRoots]); null when none is shown or this phone can't hold its key. */
     fun planeRoots(): PlaneRoots? {
         val client = client ?: return null

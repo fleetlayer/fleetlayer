@@ -394,7 +394,7 @@ object PlaneRoot {
         val card = (answer.asObject()["card"] ?: problem("no card")).asObject()
         val payload = (card["payload"] ?: problem("a card without its payload")).asObject()
         fun field(name: String) = (payload[name] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: problem("a card without $name")
-        if ((payload["v"] as? JsonPrimitive)?.content != "1") problem("a card of another version")
+        if ((payload["v"] as? JsonPrimitive)?.takeIf { !it.isString }?.content != "1") problem("a card of another version")
         val id = field("id")
         val genesis = unbase64url(field("genesis"))?.takeIf { it.size == 32 } ?: problem("a card's genesis key is 32 bytes")
         val recoveryHash = unbase64url(field("recovery_hash"))?.takeIf { it.size == 32 } ?: problem("a card's recovery hash is 32 bytes")

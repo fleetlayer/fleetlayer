@@ -105,15 +105,25 @@ On the phone app (iPhone and Android), **Settings, then Plane root**, for the fl
   with your plane's page, and takes the setup code. Make the root makes this phone's admin key in its secure hardware
   (the Secure Enclave, or the Android Keystore's StrongBox or TEE), which signs only with your face or fingerprint,
   signs version 1 with it and sends it. The recovery kit is shown once, to copy into your password manager or print:
-  the app never keeps the recovery key, and asks before the kit is closed.
-- **A root:** its ID, version, how many admins it has and whether this phone is one. Each look checks the chain from
-  version 1 against what this phone pinned (kept in the app's settings, so signing out of the fleet doesn't forget it)
-  and refuses a swapped, rolled-back or forked chain, or a root the plane stopped serving.
+  the app never keeps the recovery key, and asks before the kit is closed. It's held by the app, not the page, so
+  leaving the page or turning the phone doesn't lose it. Copying it puts it on this phone's clipboard only (never
+  Universal Clipboard to a Mac where agents run), marked sensitive on Android, and clears it after two minutes;
+  Android also keeps the kit out of screenshots and the recent apps.
+- **A root:** its ID, version, how many admins it has and whether this phone is one, which comes from the key in its
+  secure hardware, not from what it kept. A phone restored from a backup gets the settings but not the key, which
+  never leaves the device it was made on: it shows "Key missing", and can't sign for the root. Each look checks the
+  chain from version 1 against what this phone pinned (kept in the app's settings, so signing out of the fleet
+  doesn't forget it) and refuses a swapped, rolled-back or forked chain, or a root the plane stopped serving. It also
+  pins the plane ID the fleet's address showed first, and refuses a card with another ID there: a plane put in its
+  place would otherwise come with a root no pin covers.
 - **Recover:** type or paste the kit's code. This phone becomes the only admin, with a new key, and a new kit is shown.
   Any other phone that was an admin sees it's no longer one, and its key is removed.
 
-If the plane's answer is lost, the kit is still shown, marked as maybe not taken: the next look at the page settles
-it, keeping this phone's new key if the plane took the version and removing it if not. The app doesn't yet pin a root
+Once a signed version has left the phone, its kit is shown whatever the plane answers: a lost answer, a proxy's 503
+or a refusal (a plane can refuse a version and still keep it) shows it marked as maybe not taken, with the reason.
+The version and its new key are written down before it's sent, and the send isn't cancelled when the page goes.
+Later looks settle it by what the plane serves: the new key becomes this phone's once the plane serves that version,
+and is removed only once another version holds its number, never just because the version isn't served yet. The app doesn't yet pin a root
 ID you give it (`--root`) or make a sealing key for [envelopes](envelopes.md): do those from the command line.
 
 ## How it stays safe
