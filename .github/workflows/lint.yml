@@ -3,8 +3,8 @@ name: Lint
 # scripts/lint on every push and pull request, docs included: workflow lint and security (actionlint, zizmor),
 # spelling (typos), secrets in the whole history (Betterleaks), shell scripts (ShellCheck), Dockerfiles (hadolint),
 # JavaScript and TypeScript (oxlint), dependencies' vulnerabilities, licences and sources (cargo-deny, both
-# workspaces), dependencies no code uses (cargo-shear), and files that
-# grow past their length cap (scripts/check-file-length). Tools at mise.toml's versions.
+# workspaces), dependencies no code uses (cargo-shear), files that grow past their length cap
+# (scripts/check-file-length), and newly copied code (jscpd). Tools at mise.toml's versions.
 # Daily too, so a new RustSec advisory turns main red without waiting for a push.
 on:
   push:

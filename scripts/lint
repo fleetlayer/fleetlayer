@@ -2,7 +2,8 @@
 # Every lint CI's Lint workflow runs, in one command: the same tools at the same versions (mise.toml).
 #
 #   scripts/lint          all of them
-#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear, length
+#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear, length, dup
+#   scripts/lint dup --update   add the copies there are now to .jscpd-baseline.json
 #
 # Formatting is not a lint: the git hook formats staged files (lefthook.yml), and nothing fails on it.
 # cargo-deny and cargo-shear need cargo; where there's none (the small agents VM) it's skipped with a note, and CI runs it.
@@ -56,9 +57,36 @@ run_shear() {
 # No source file past 2,000 lines, except the ones .file-lengths lists, each under its own cap.
 run_length() { scripts/check-file-length; }
 
-all=(actions zizmor typos secrets shell docker js deny shear length)
+# Copied code (jscpd, settings in .jscpd.json): a block of 100 tokens and 15 lines or more that's also somewhere else, and isn't one
+# of the copies already on main listed in .jscpd-baseline.json. Fix it by sharing the code; where the copy is meant,
+# `scripts/lint dup --update` adds it to the baseline, in the same commit, where it shows. Removing a copy needs nothing.
+run_dup() {
+  local out
+  out=$(mktemp -d)
+  if [ "${LINT_DUP_UPDATE:-}" = 1 ]; then
+    jscpd --config .jscpd.json --baseline .jscpd-baseline.json --update-baseline .
+  elif ! jscpd --config .jscpd.json --baseline .jscpd-baseline.json --fail-on-new-clones --reporters json --output "$out" . > /dev/null; then
+    python3 -I - "$out/jscpd-report.json" <<'PY' >&2
+import json, sys
+for d in json.load(open(sys.argv[1]))["duplicates"]:
+    if d.get("isNew"):
+        a, b = d["firstFile"], d["secondFile"]
+        print(f"lint: copied code ({d['lines']} lines): {a['name']}:{a['start']}-{a['end']} is also at {b['name']}:{b['start']}-{b['end']}")
+PY
+    echo "lint: share the code instead; if the copy is meant, run scripts/lint dup --update and commit .jscpd-baseline.json" >&2
+    rm -rf "${out:?}"
+    return 1
+  fi
+  rm -rf "${out:?}"
+}
+
+all=(actions zizmor typos secrets shell docker js deny shear length dup)
 [ $# -gt 0 ] || set -- "${all[@]}"
 failed=()
+if [ "${1:-}" = dup ] && [ "${2:-}" = --update ]; then
+  LINT_DUP_UPDATE=1
+  set -- dup
+fi
 for name in "$@"; do
   case " ${all[*]} " in *" $name "*) ;; *) echo "lint: no check named $name (${all[*]})" >&2; exit 2 ;; esac
   echo "── $name" >&2

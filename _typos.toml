@@ -7,6 +7,7 @@ extend-exclude = [
   "plugins/pages/web/editor.js",  # bundled and minified CodeMirror (plugins/pages/editor/build.mjs)
   "**/PhosphorFill.json",    # the Phosphor icon set's own metadata, copied unchanged
   "**/phosphor_fill.json",
+  ".jscpd-baseline.json",    # jscpd's hex fingerprints of the copies already on main
   "Cargo.lock",
   "**/Cargo.lock",
   "**/package-lock.json",

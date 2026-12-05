@@ -1,0 +1,7 @@
+{
+  "format": ["rust", "javascript", "typescript", "swift", "kotlin", "bash", "python", "css"],
+  "ignore": ["**/vendor/**", "**/*.min.*", "**/target/**", "**/node_modules/**", "**/dist/**"],
+  "minTokens": 100,
+  "minLines": 15,
+  "reporters": ["silent"]
+}
