@@ -108,7 +108,8 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   records it in `sealed-names` in its state folder. Deleting that file is how a person turns it back off there.
 - **A policy that names agents' sessions one by one can't be sealed.** With names sealed the plane never reads a tab,
   so it couldn't hold a rule that names some sessions of a node and not others, on either side (`review@home`,
-  `who: worker-*@build`, a group or `untrusted` entry holding one, `children`). The control plane doesn't start with
+  `who: worker-*@build`, a group or `untrusted` entry holding one). `children` is fine: the plane decides it by
+  session ID, so with names sealed a session's children rights stay its own. The control plane doesn't start with
   `sealed_names: true` while a tenant's policy has such a rule, `acl apply` and policy files refuse one while names
   are sealed, and a policy stored some other way decides nothing. The refusal lists the rules and how to write them
   instead: by node (`*@home`, `*@build-*`), giving agents that need rules of their own a node (their own Unix user)
@@ -129,8 +130,8 @@ handoff's new session, by its ID, and the node's audit statement for it says `ta
 another node names that session by sealed address, checked as `read`, as actions are; a session handing off its own
 work is still known by its session ID.
 
-- **Rules that name some sessions of a node and not others** (`review@home`, `worker-*@home`, a group holding one,
-  `children`) can't be checked against a tab the plane can't read, so a sealed start onto that node is refused while
+- **Rules that name some sessions of a node and not others** (`review@home`, `worker-*@home`, a group holding one)
+  can't be checked against a tab the plane can't read, so a sealed start onto that node is refused while
   the policy has one (a policy can't have one at all once names are sealed: see above). Rules on `*@<node>` treat its sessions alike and keep working.
 - **An approval of a sealed start** shows "its tab sealed to that node" and is bound to that one sealed tab.
 - **The node checks the tab** as the plane does a clear one (at most 128 characters, no `@`, `:`, control or hidden

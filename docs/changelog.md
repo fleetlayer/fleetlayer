@@ -133,6 +133,8 @@ Most releases need only the installer or a node's own update. These need more, o
   null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
+- **`children` rules work with sealed names** (sc-9581). The control plane decides them by session ID, so a policy
+  with a `children` rule no longer stops `sealed_names` from being turned on, nor a sealed start.
 - **With sealed names, the sender is sealed too** (sc-9581). A session sends to another node as its session ID, with its
   tab and label sealed to the target node beside the address, and the receiving node shows the message as from them.
   Every other request a session makes of the control plane names it by its session ID as well, so with `sealed_names`

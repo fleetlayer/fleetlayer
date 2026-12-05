@@ -2058,6 +2058,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_children_rule_holds_with_names_sealed_and_a_session_sharing_the_tab_gets_nothing() {
+        let app = app().await;
+        crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
+        crate::people::agent_admit(&app.db, "default", "*@laptop", "admin").await.unwrap();
+        record_sealing(&app.db, true).await.unwrap();
+        let policy = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*\", can: read, to: children }\n";
+        store(&app.db, "default", policy).await.expect("a children rule can be kept while names are sealed");
+        // p1 and p2 share the tab "lead"; p1 started k1. Names sealed, so each is named to the plane by its ID.
+        let lead = |id: &str| serde_json::json!({"sessionId": id, "meta": {"tab": "lead", "running": true}});
+        let kid = serde_json::json!({"sessionId": "k1", "meta": {"tab": "kid", "running": true}});
+        crate::db::replace_sessions(&app.db, "default", "laptop", &[lead("p1"), lead("p2"), kid]).await.unwrap();
+        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "p1@laptop", Some("p1"), "start", None, false)
+            .await
+            .unwrap();
+        let read = |id: &'static str| {
+            let app = &app;
+            async move {
+                let who = format!("{id}@laptop");
+                as_caller(id, "laptop", Some(id), check_why(app, "default", &who, "read", "k1@laptop", None)).await
+            }
+        };
+        let r = read("p1").await;
+        assert!(r.is_ok(), "its parent, by session ID: {r:?}");
+        assert!(read("p2").await.is_err(), "the other session in the parent's tab");
+    }
+
+    #[tokio::test]
     async fn a_parent_is_kept_by_the_session_id_its_node_vouched_for_and_a_tabless_session_runs() {
         let app = app().await;
         // The starter has no tab the plane can read (names sealed): its tab can't be looked up, its ID is used.

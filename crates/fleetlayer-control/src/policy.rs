@@ -500,10 +500,8 @@ fn collect_names(v: &serde_json::Value, keys: &[&str], out: &mut Vec<String>) {
 /// with a name other than `*` (a tab, or a glob on tabs). `*@<node>`, `*`, people, plugins and a node's shell (`-`)
 /// don't; as a target (`side` [`Side::To`]), neither do tools, shared commands, endpoints, sync bundles, pages, apps,
 /// channels, services and hosts. As a subject those prefixes aren't reserved, so a tab could be one: it counts.
+/// `children` isn't one: the control plane decides it by session ID, which it reads whether names are sealed or not.
 fn names_some_sessions(pattern: &str, node: Option<&str>, side: Side) -> bool {
-    if pattern == "children" {
-        return true;
-    }
     match pattern.rsplit_once('@') {
         Some((name, n)) => {
             name != "*"
@@ -773,7 +771,7 @@ enum Side {
 
 impl Compiled {
     /// A target pattern in the policy that names some sessions of `node` and not others (`review@home`, `worker-*@*`, a
-    /// group holding one, `children`), if any: a request that names its session by a sealed tab the plane can't read
+    /// group holding one), if any: a request that names its session by a sealed tab the plane can't read
     /// (a start, sc-9581) can't be checked against it, so it's refused. `*@<node>` and `*` name every session alike.
     pub fn names_sessions_on(&self, node: &str) -> Option<String> {
         self.naming(&["to"], vec![]).into_iter().map(|(p, _)| p).find(|p| names_some_sessions(p, Some(node), Side::To))
@@ -802,8 +800,8 @@ impl Compiled {
     }
 
     /// Why session names can't be sealed (`sealed_names`, sc-9581) under this policy, if they can't: it names some
-    /// agents' sessions and not others, on either side of a rule (`review@home`, `worker-*@*`, a group holding one,
-    /// `children`, an untrusted tab). With names sealed the control plane never reads a tab, so it couldn't hold
+    /// agents' sessions and not others, on either side of a rule (`review@home`, `worker-*@*`, a group holding one, an
+    /// untrusted tab). `children` is fine: it's decided by session ID. With names sealed the control plane never reads a tab, so it couldn't hold
     /// those rules: it says which they are and how to write them instead.
     pub fn blocks_sealing(&self) -> Option<String> {
         let mut found: Vec<String> = vec![];
@@ -831,7 +829,7 @@ impl Compiled {
              because the control plane never reads a sealed tab and couldn't hold these rules: {}. Write each by node \
              instead: `*@home` for every session on home, `*@build-*` for every session on those nodes; agents that need \
              rules of their own get a node of their own (their own Unix user and node) and are named by it. `children` \
-             can't be kept either: name the nodes the sessions start on.",
+             can stay: it goes by session ID.",
             found.join(", ")
         ))
     }
@@ -1927,7 +1925,8 @@ mod tests {
         let m = c(group).blocks_sealing().unwrap();
         assert!(m.contains("review@home (in group reviewers)") && !m.contains("person:sam"), "{m}");
         let kids = "allow:\n  - { who: \"*\", can: message, to: children }\n";
-        assert!(c(kids).blocks_sealing().unwrap().contains("children"));
+        assert_eq!(c(kids).blocks_sealing(), None, "children go by session ID");
+        assert_eq!(c(kids).names_sessions_on("home"), None, "nor does it stop a sealed start");
         let untrusted = "untrusted: [\"web@home\"]\n";
         assert!(c(untrusted).blocks_sealing().unwrap().contains("web@home (in untrusted)"));
         let untrusted_group = "groups:\n  web: [web@home]\nuntrusted: [group:web]\n";
