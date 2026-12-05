@@ -288,7 +288,8 @@ pub fn verify(body: &str, signature: &str, public: &[u8; 32], now: i64) -> Resul
 /// A random nonce for a request.
 pub fn nonce() -> String {
     let mut b = [0u8; 18];
-    let _ = getrandom::fill(&mut b);
+    // A nonce of zeros would be the same every time: no randomness is a panic, as OsRng's was
+    getrandom::fill(&mut b).expect("the OS has no randomness");
     B64.encode(b)
 }
 

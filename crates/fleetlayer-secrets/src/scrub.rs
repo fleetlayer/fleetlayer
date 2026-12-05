@@ -204,7 +204,8 @@ impl Scrubber {
     /// Sixteen random bytes: a salt for [`Scrubber::fingerprint`].
     pub fn new_salt() -> [u8; 16] {
         let mut s = [0u8; 16];
-        let _ = getrandom::fill(&mut s);
+        // A salt of zeros would let a fingerprint be checked against guessed values: no randomness is a panic
+        getrandom::fill(&mut s).expect("the OS has no randomness");
         s
     }
 
