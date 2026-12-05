@@ -203,6 +203,8 @@ async function main() {
       `description: ${JSON.stringify(d.description)}`,
       `editUrl: ${JSON.stringify(`${REPO}/edit/main/plugins-directory/${d.child ? `${d.slug.slice(10)}.yaml` : "README.md"}`)}`,
       page?.label ? `sidebar:\n  label: ${JSON.stringify(page.label)}` : null,
+      // An entry's tab title says it's the directory's: a plugin's docs page has the same name as its heading.
+      d.child ? `head:\n  - tag: title\n    content: ${JSON.stringify(`${d.title} in the plugin directory | Fleetlayer`)}` : null,
       "---",
       "",
     ]

@@ -8,7 +8,7 @@
     "dev": "export ASTRO_TELEMETRY_DISABLED=1 FLEETLAYER_BLOG_DRAFTS=${FLEETLAYER_BLOG_DRAFTS:-1}; node scripts/sync-docs.mjs && astro dev",
     "build": "ASTRO_TELEMETRY_DISABLED=1 node scripts/sync-docs.mjs && astro build",
     "preview": "astro preview",
-    "check": "node scripts/check-links.mjs",
+    "check": "node scripts/check-links.mjs && node scripts/check-seo.mjs",
     "check-directory": "node scripts/check-directory.mjs",
     "test": "node --test scripts/*.test.mjs"
   },

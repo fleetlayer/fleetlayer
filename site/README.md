@@ -8,7 +8,8 @@ cd site
 npm ci
 npm run dev      # http://localhost:4321
 npm run build    # dist/
-npm run check    # fails on broken internal links
+npm run check    # fails on broken internal links, and on a page missing its title, description, canonical link,
+                 # preview tags or sitemap entry, or sharing a title (scripts/check-seo.mjs)
 npm test         # the blog's rules
 ```
 
