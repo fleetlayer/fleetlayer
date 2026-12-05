@@ -3469,3 +3469,21 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
 - **Where it lives now:** `crates/fleetlayer-node/src/deliver.rs`, `docs/protocol.md` section 5,
   [Internals](internals.md#a-message-to-a-session-it-arrives-once-and-the-sender-is-told-the-truth), and the
   fleetlayer skill's Messages section.
+
+## Scanning a QR code in a Compose Multiplatform app, without Google Play Services
+
+- **What it is:** reading a QR code with the camera on both iPhone and Android from shared Compose UI (here, a
+  browser's pairing code), with a permissive licence and nothing from Google Play Services, and testing the screens
+  around it in a simulator that has no camera.
+- **How it was solved:** a small `expect` composable with one actual per platform. On iOS, AVFoundation from Kotlin:
+  an `AVCaptureSession` with an `AVCaptureMetadataOutput` for `AVMetadataObjectTypeQRCode`, its delegate an `NSObject`
+  kept in `remember` (AVFoundation holds it weakly), the session started and stopped off the main thread, and the
+  preview layer in a `UIView` subclass whose `layoutSubviews` sets its frame (a `UIKitView` doesn't size sublayers).
+  The camera prompt's text is `NSCameraUsageDescription`. On Android, CameraX's `PreviewView` in an `AndroidView`, an
+  `ImageAnalysis` that keeps only the latest frame, and ZXing core's `QRCodeReader` over the frame's luminance plane
+  (`PlanarYUVLuminanceSource` with the plane's row stride as its width); the permission through
+  `rememberLauncherForActivityResult(RequestPermission())`, and `uses-feature android.hardware.camera.any` set to not
+  required. The simulator has no camera, so the screen also takes the code pasted, and the UI test pastes it. In
+  XCUITest, Compose's text fields show up as text views, single-line ones included.
+- **Where it lives now:** `apps/mobile/shared/src/*/kotlin/ai/fleetlayer/mobile/ui/Scanner.*.kt`,
+  `ui/BrowsersScreen.kt`, `apps/mobile/iosApp/UITests/PairingTests.swift`.

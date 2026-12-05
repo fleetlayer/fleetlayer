@@ -94,6 +94,7 @@ sealed interface Route {
     data object Groups : Route
     data object Approver : Route
     data object PlaneRoot : Route
+    data object Browsers : Route
 
     /** A request waiting for the person's say-so, by its ID only: the screen fetches the rest. */
     data class Approval(val id: String) : Route
@@ -109,7 +110,7 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
         get() = when (page) {
             null -> null
             "icon", "view", "view.custom", "groups", "new" -> Tab.SESSIONS.number
-            "marks", "mark.working", "icons", "rule", "approver", "addfleet" -> Tab.SETTINGS.number
+            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "browsers", "pair" -> Tab.SETTINGS.number
             else -> if (page.startsWith("ap_")) Tab.APPROVALS.number else null
         }
 
@@ -120,6 +121,8 @@ data class Start(val tab: Int? = null, val search: String? = null, val session: 
             "mark.working" -> listOf(Route.Marks, Route.MarkColour(StatusMark.WORKING))
             "icons", "rule" -> listOf(Route.Icons)
             "approver" -> listOf(Route.Approver)
+            "planeroot" -> listOf(Route.PlaneRoot)
+            "browsers", "pair" -> listOf(Route.PlaneRoot, Route.Browsers)
             else -> emptyList()
         }
 }
@@ -297,7 +300,8 @@ private fun SettingsPage(route: Route, back: () -> Unit, push: (Route) -> Unit) 
         Route.Icons -> IconSettings(back)
         Route.Groups -> GroupsEditor(back)
         Route.Approver -> ApproverSettings(back)
-        Route.PlaneRoot -> PlaneRootSettings(back)
+        Route.PlaneRoot -> PlaneRootSettings(back, push)
+        Route.Browsers -> BrowsersPage(back)
         else -> Blank()
     }
 }

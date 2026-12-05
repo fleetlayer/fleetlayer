@@ -145,6 +145,14 @@ On the phone app (iPhone and Android), **Settings, then Plane root**, for the fl
   place would otherwise come with a root no pin covers.
 - **Recover:** type or paste the kit's code. This phone becomes the only admin, with a new key, and a new kit is shown.
   Any other phone that was an admin sees it's no longer one, and its key is removed.
+- **Browsers** (on an admin phone): the browsers paired with the plane's view-only dashboard, each with whose it is and
+  when it was last used, and Pair a browser ([Browser keys](browser-keys.md)). Scan the code the dashboard's pairing
+  page shows, or paste it from its Copy code. The app checks the code names this plane and the dashboard address the
+  plane publishes (`dashboard` in `/.well-known/fleetlayer`), and refuses any other: anyone can make a code that names
+  any address. It shows the browser's name, its address and its key's fingerprint, to compare with the page, then asks
+  who it signs in as (a new person, with a handle and a name, or one the plane has) and signs the pairing with this
+  phone's admin key and your face or fingerprint. Tap a browser to unpair it. Seeing the list is signed too, so it asks
+  for your face as well. A cancelled face check signs nothing and leaves the admin key as it was.
 
 Once a signed version has left the phone, its kit is shown whatever the plane answers: a lost answer, a proxy's 503
 or a refusal (a plane can refuse a version and still keep it) shows it marked as maybe not taken, with the reason.

@@ -53,6 +53,9 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "prompt-permission" to Screen(listOf("-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"), "No, and tell Claude what to do differently"),
             "approval" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes"),
             "proposal" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates"),
+            // The plane's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
+            "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
+            "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
         )
 
         @JvmStatic

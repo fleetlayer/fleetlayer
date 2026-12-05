@@ -40,6 +40,7 @@ import ai.fleetlayer.mobile.core.platformPlaneRootCrypto
 import ai.fleetlayer.mobile.core.Grouping
 import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.demo.DemoOptions
+import ai.fleetlayer.mobile.demo.DemoPlane
 import ai.fleetlayer.mobile.demo.DemoServer
 import ai.fleetlayer.mobile.demo.DemoTransport
 import ai.fleetlayer.mobile.ui.ImageShelf
@@ -227,7 +228,13 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
     val model = AppModel(
         scope = scope,
         // Only the made-up fleets answer: nothing leaves the phone.
-        transport = { endpoint -> if (endpoint.address in DEMO_ADDRESSES) DemoTransport(server, endpoint.address) else NoNetwork },
+        transport = { endpoint ->
+            when {
+                endpoint.address == DemoOptions.ADDRESS && options.root -> DemoPlane(DemoTransport(server, endpoint.address), options.launched.epochSeconds)
+                endpoint.address in DEMO_ADDRESSES -> DemoTransport(server, endpoint.address)
+                else -> NoNetwork
+            }
+        },
         accounts = accounts,
         settings = settings,
         frozen = options.frozen,
@@ -238,6 +245,9 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
         deviceName = deviceName(),
         sharedSent = handoff?.folder(SHARED_SENT),
         keepHandoff = { change -> handoff?.let { Handoff.keep(it, Handoff.read(it).change()) } },
+        planeRootsFor = { client, account ->
+            if (options.root && account.address == DemoOptions.ADDRESS) DemoPlane.roots(client, account.address) { options.launched.epochSeconds } else null
+        },
     )
     if (options.approver) scope.launch { model.approvals?.setUp() }
     // The pictures of the Custom grouping and its Groups page, with one group in it.

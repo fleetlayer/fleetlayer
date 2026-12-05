@@ -75,6 +75,11 @@ kotlin {
             implementation(libs.browser)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.bouncycastle)
+            // Scanning a browser's pairing code (Scanner.android.kt).
+            implementation(libs.camera.camera2)
+            implementation(libs.camera.lifecycle)
+            implementation(libs.camera.view)
+            implementation(libs.zxing.core)
             // Crash reports: sentry-android without session replay (never wanted) or the NDK's native handler, whose
             // reports would skip the filter that takes out anything naming the person (CrashReports.android.kt).
             implementation("io.sentry:sentry-kotlin-multiplatform:${libs.versions.sentry.kmp.get()}") {

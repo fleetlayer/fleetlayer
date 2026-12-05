@@ -29,7 +29,7 @@ private val monoValue = Type.body.mono().copy(letterSpacing = 0.sp, lineHeight =
  * (a hosted cell, docs/plane-identity.md) is set up here first, with the same code.
  */
 @Composable
-fun PlaneRootSettings(back: () -> Unit) {
+fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     val model = LocalModel.current
     val roots = remember(model.client) { model.planeRoots() }
     var standing by remember { mutableStateOf<RootStanding?>(null) }
@@ -103,6 +103,7 @@ fun PlaneRootSettings(back: () -> Unit) {
                         row { ValueRow(it, "Admins", "${s.state.admins.size}") }
                         row { ValueRow(it, "This phone", if (s.admin) "Admin" else if (s.keyGone) "Key missing" else "Not an admin") }
                     }
+                    if (s.admin) FormSection { row { PushRow(it, "Browsers") { push(Route.Browsers) } } }
                     if (s.keyGone) {
                         FormSection {
                             row {

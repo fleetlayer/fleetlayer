@@ -184,7 +184,10 @@ Android sentry-java's sentry and sentry-android-core (https://github.com/getsent
 License, Copyright (c) 2026 Above Vacant), all as libraries, unmodified.
 
 On Android it opens push notifications and checks plane roots with the Bouncy Castle Crypto APIs (https://www.bouncycastle.org, bcprov-jdk18on,
-MIT License, Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc.), as a library, unmodified.
+MIT License, Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc.), as a library, unmodified. It scans a
+browser's pairing code with AndroidX CameraX (https://android.googlesource.com/platform/frameworks/support, Apache
+License 2.0) and ZXing's core library (https://github.com/zxing/zxing, Apache License 2.0, Copyright (C) ZXing
+authors), both as libraries, unmodified.
 
 The iPhone build links Compose Multiplatform's graphics library Skiko (https://github.com/JetBrains/skiko, Apache
 License 2.0) statically, and with it these libraries, unmodified: Skia (https://skia.org, BSD 3-Clause, Copyright (c)

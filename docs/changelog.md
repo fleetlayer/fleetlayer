@@ -47,6 +47,12 @@ Most releases need only the installer or a node's own update. These need more, o
   The control plane takes it only from a current root admin, for its own plane, root and dashboard, signed within five
   minutes, and only once per key. It revokes keys on request, when their person is signed out everywhere, and after 90
   days unused. The dashboard's sign-in with them comes next. [Browser keys](browser-keys.md).
+- **Pair a browser with your plane from the phone app** (sc-9994). On an admin phone, Settings, then Plane root, then
+  Browsers lists the browsers that open the plane's view-only dashboard, unpairs them, and pairs a new one: scan the QR
+  code its pairing page shows (or paste its code), compare the browser's name, address and key fingerprint, choose the
+  person it signs in as, and sign with your face or fingerprint. The app refuses a code for another plane or from any
+  address but the dashboard the plane publishes. Android scans with CameraX and ZXing; the camera permission is asked
+  for the first time it's used ([Plane root](plane-root.md#in-the-fleetlayer-app), [Browser keys](browser-keys.md)).
 - **Taking over a session's browser tab from your phone, first part: the control plane** (sc-9817). A signed-in
   device asks `POST /v1/sessions/browser/view` for a session's open browser. It's decided as your own use of that
   browser and your attach on the session, never through a share, and always asked, for that one view. The control

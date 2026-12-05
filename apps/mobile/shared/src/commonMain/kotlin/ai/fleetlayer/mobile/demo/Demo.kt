@@ -99,6 +99,11 @@ data class DemoOptions(
      * as all of `-demo` is.
      */
     val share: Boolean = false,
+    /**
+     * The made-up fleet's plane has a root, and this phone is its admin (`-demoRoot`), for the pictures and the simulator's
+     * checks of pairing a browser ([DemoPlane]). The `planeroot`, `browsers` and `pair` pages turn it on too.
+     */
+    val root: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -126,6 +131,7 @@ data class DemoOptions(
                 page = after("-demoPage"),
                 prompt = after("-demoPrompt"),
                 share = "-demoShare" in arguments,
+                root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "browsers", "pair"),
             )
         }
     }

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# The simulator's checks of pairing a browser with the plane (UITests/PairingTests.swift), on the made-up fleet.
+# Usage: scripts/pairing-tests <simulator ID> [screenshots folder]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+sim=${1:?usage: scripts/pairing-tests <simulator ID> [screenshots folder]}
+shots=${2:-}
+xcrun simctl boot "$sim" 2>/dev/null || true
+xcrun simctl bootstatus "$sim" -b >/dev/null
+xcodegen generate --quiet
+if [ -n "$shots" ]; then mkdir -p "$shots"; export TEST_RUNNER_SHOTS="$shots"; fi
+xcodebuild test -project FleetlayerNext.xcodeproj -scheme Fleetlayer -destination "id=$sim" \
+  -only-testing:FleetlayerUITests/PairingTests

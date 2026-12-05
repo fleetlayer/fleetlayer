@@ -166,8 +166,39 @@ class PlaneRoots(
         return RootStanding.Made(plane, state, admin, keyGone)
     }
 
+    /** The browsers paired with the plane, which this phone pairs and unpairs as one of the root's admins. */
+    fun browsers(): BrowserPairing = BrowserPairing(client, this, crypto, now)
+
     /** Why this phone can't hold an admin key (no secure hardware, no face or fingerprint set up); null when it can. */
     fun unavailable(): String? = hardware.unavailable()
+
+    /**
+     * Signs a statement for the root with this phone's admin key (a browser to pair, to list or to unpair): `statement`
+     * makes the bytes from the root as it checks out now and the key's kid. Unlike making a key, a cancelled or failed
+     * signature never removes the key: it's the plane's admin key.
+     */
+    internal suspend fun signAsAdmin(prompt: String, statement: (PlaneRootState, String) -> ByteArray): AdminSigned {
+        val made = standing() as? RootStanding.Made ?: throw PlaneRootProblem("This plane has no root yet.")
+        if (!made.admin) {
+            throw PlaneRootProblem(
+                if (made.keyGone) "This phone's admin key isn't on it any more: recover the plane with its kit." else "This phone isn't one of the plane's admins.",
+            )
+        }
+        val held = kept(made.plane)?.keyName?.let(hardware::find)?.takeIf { it.inHardware && it.presenceEveryUse }
+            ?: throw PlaneRootProblem("This phone isn't one of the plane's admins.")
+        val kid = PlaneRoot.kid(held.publicKey)
+        val bytes = statement(made.state, kid)
+        val signature = when (val signed = hardware.sign(held, bytes, prompt)) {
+            is HardwareSigned.Signature -> signed.bytes
+            HardwareSigned.Cancelled -> throw PlaneRootProblem("Cancelled: nothing was signed.")
+            HardwareSigned.Gone -> throw PlaneRootProblem("This phone's admin key can't sign any more: your face or fingerprints changed. Recover the plane with its kit.")
+            is HardwareSigned.Failed -> throw PlaneRootProblem(signed.why)
+        }
+        return AdminSigned(made.state, kid, signature)
+    }
+
+    /** A statement signed by this phone's admin key: the root it was made for, the key's kid and the signature. */
+    internal class AdminSigned(val state: PlaneRootState, val kid: String, val signature: ByteArray)
 
     /**
      * Sets up a plane that waits for its owner (a hosted cell, docs/plane-identity.md): a new kit seed, kept on this
@@ -417,7 +448,7 @@ class PlaneRoots(
     private fun keep(plane: String, kept: KeptRoot) = preferences.set(prefKey(plane), kept.toJson().toString())
 
     companion object {
-        private fun prefKey(plane: String) = "planeRoot.$plane"
+        internal fun prefKey(plane: String) = "planeRoot.$plane"
 
         /** This phone's admin key for a plane, made for `version` (each recovery makes a new one). */
         fun keyName(plane: String, version: Long) = "ai.fleetlayer.planeadmin.$plane.v$version"

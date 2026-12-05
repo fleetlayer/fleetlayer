@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.BouncyCastlePlaneRootCrypto
+import ai.fleetlayer.mobile.core.BrowserKeys
+import ai.fleetlayer.mobile.core.BrowserPerson
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.PlaneRootProblem
@@ -9,6 +11,8 @@ import ai.fleetlayer.mobile.core.PlaneRootState
 import ai.fleetlayer.mobile.core.PlaneRootVersion
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.TransportResponse
+import ai.fleetlayer.mobile.core.asObject
+import ai.fleetlayer.mobile.core.asString
 import ai.fleetlayer.mobile.core.readJson
 import ai.fleetlayer.mobile.core.sha256
 import java.security.KeyPair
@@ -17,6 +21,7 @@ import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -170,6 +175,106 @@ class PlaneRootsTests {
             return e.message ?: ""
         }
         fail("expected a PlaneRootProblem")
+    }
+
+    /** A plane with a dashboard that pairs browsers as docs/browser-keys.md says: the statement signed by a current admin. */
+    private inner class BrowserPlane(val inner: FakePlane, var dashboard: String? = "https://dash.example.com") : Transport {
+        val paired = mutableListOf<Map<String, String>>()
+        val revoked = mutableListOf<String>()
+
+        override suspend fun send(request: APIRequest): TransportResponse = when {
+            request.path == ".well-known/fleetlayer" ->
+                TransportResponse(200, (if (dashboard == null) "{}" else """{"dashboard":"$dashboard"}""").encodeToByteArray())
+            request.path.startsWith("v1/browser_keys") -> statement(request)
+            else -> inner.send(request)
+        }
+
+        private fun statement(request: APIRequest): TransportResponse {
+            val body = readJson(request.body!!.decodeToString()) { it.asObject() }
+            val st = body["statement"]!!.asObject()
+            val fields = st.keys.associateWith { k -> st[k]!!.toString().trim('"') }
+            val (header, order) = when {
+                request.method == "DELETE" -> BrowserKeys.REVOKE to listOf("plane", "root", "kid", "at", "by")
+                request.path.endsWith("/list") -> BrowserKeys.LIST to listOf("plane", "root", "at", "by")
+                else -> BrowserKeys.ENROL to listOf("plane", "root", "key", "origin", "label", "handle", "person", "name", "scope", "at", "by")
+            }
+            val bytes = BrowserKeys.statement(header, order.map { it to fields.getValue(it) })
+            val state = inner.state!!
+            val admin = state.admins.firstOrNull { it.kid == fields["by"] } ?: return TransportResponse(403, "not an admin".encodeToByteArray())
+            if (!crypto.p256Verify(PlaneRoot.unbase64url(admin.key)!!, bytes, PlaneRoot.unbase64url(body["sig"]!!.asString())!!)) {
+                return TransportResponse(403, "bad signature".encodeToByteArray())
+            }
+            if (fields["root"] != state.root || fields["plane"] != state.plane) return TransportResponse(403, "wrong root".encodeToByteArray())
+            return when {
+                request.method == "DELETE" -> { revoked += fields.getValue("kid"); TransportResponse(200, """{"revoked":true}""".encodeToByteArray()) }
+                request.path.endsWith("/list") -> TransportResponse(
+                    200,
+                    ("""{"keys":[""" + paired.joinToString(",") {
+                        """{"kid":"k1","handle":"${it["handle"]}","label":"${it["label"]}","origin":"${it["origin"]}","status":"active",""" +
+                            """"createdAt":1765000000000,"lastUsedAt":null,"fingerprint":"ae24"}"""
+                    } + "]}").encodeToByteArray(),
+                )
+                fields["origin"] != dashboard -> TransportResponse(403, "origin isn't this plane's dashboard".encodeToByteArray())
+                else -> {
+                    paired += fields
+                    TransportResponse(200, """{"kid":"k1","person":"p1","handle":"${fields["handle"]}","label":"${fields["label"]}","fingerprint":"ae24"}""".encodeToByteArray())
+                }
+            }
+        }
+    }
+
+    private fun browserCode(planeId: String, origin: String = "https%3A%2F%2Fdash.example.com"): String {
+        val w = (KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair().public as ECPublicKey).w
+        fun fixed(b: java.math.BigInteger) = b.toByteArray().let { if (it.size > 32) it.copyOfRange(it.size - 32, it.size) else ByteArray(32 - it.size) + it }
+        val key = PlaneRoot.base64url(byteArrayOf(4) + fixed(w.affineX) + fixed(w.affineY))
+        return "fleetlayer-browser:1?plane=$planeId&key=$key&origin=$origin&label=Chrome+on+Mac"
+    }
+
+    @Test
+    fun aBrowserIsPairedForThePlanesOwnDashboardWithTheRootsAdminKey() = runTest {
+        val server = BrowserPlane(FakePlane())
+        val hardware = SoftHardware()
+        val roots = roots(server, hardware)
+        roots.make(plane, "frs_good")
+        val pairing = BrowserPairing(Client(server), roots, crypto) { now }
+        val code = pairing.check(browserCode(plane))
+        assertEquals("Chrome on Mac", code.label)
+        val key = pairing.pair(code, BrowserPerson.New("lee", "Lee Park"))
+        assertEquals("lee", key.handle)
+        assertEquals("new", server.paired.single()["person"])
+        assertEquals("Pair Chrome on Mac with your plane", hardware.prompts.last())
+        assertEquals(listOf("lee"), pairing.list().map { it.handle })
+        pairing.unpair("k1")
+        assertEquals(listOf("k1"), server.revoked)
+    }
+
+    @Test
+    fun aCodeForAnotherPlaneOrAnotherAddressIsRefusedBeforeAnythingIsSigned() = runTest {
+        val server = BrowserPlane(FakePlane())
+        val hardware = SoftHardware()
+        val roots = roots(server, hardware)
+        roots.make(plane, "frs_good")
+        val signed = hardware.prompts.size
+        val pairing = BrowserPairing(Client(server), roots, crypto) { now }
+        assertContains(problem { pairing.check(browserCode(plane, "https%3A%2F%2Fdash.example.com.evil.test")) }, "isn't this plane's dashboard")
+        assertContains(problem { pairing.check(browserCode("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb")) }, "not this one")
+        server.dashboard = null
+        assertContains(problem { pairing.check(browserCode(plane)) }, "no dashboard address")
+        assertEquals(signed, hardware.prompts.size)
+    }
+
+    @Test
+    fun aCancelledFaceCheckKeepsThePlanesAdminKey() = runTest {
+        val server = BrowserPlane(FakePlane())
+        val hardware = SoftHardware()
+        val roots = roots(server, hardware)
+        roots.make(plane, "frs_good")
+        val pairing = BrowserPairing(Client(server), roots, crypto) { now }
+        val code = pairing.check(browserCode(plane))
+        hardware.answer = HardwareSigned.Cancelled
+        assertContains(problem { pairing.pair(code, BrowserPerson.New("lee", "Lee Park")) }, "Cancelled")
+        hardware.answer = null
+        assertTrue((roots.standing() as RootStanding.Made).admin, "the admin key is still there")
     }
 
     @Test

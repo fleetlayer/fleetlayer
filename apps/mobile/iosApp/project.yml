@@ -80,7 +80,7 @@ targets:
         # shows it matte), with the flat set in iosApp/Assets.xcassets for older iOS.
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
-        INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session.
+        INFOPLIST_KEY_NSCameraUsageDescription: Take a picture to send to a session, or scan a browser's pairing code.
         # The iPhone app's words: the lock and the approving key both use Face ID.
         INFOPLIST_KEY_NSFaceIDUsageDescription: Unlock Fleetlayer, and approve what your agents ask for.
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight

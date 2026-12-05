@@ -23,8 +23,15 @@ roborazzi = "1.81.0"
 junit = "4.13.2"
 # Opening push notifications on Android (ML-KEM-768, X25519, SHA-3, ChaCha20-Poly1305): MIT.
 bouncycastle = "1.87"
+# Scanning a browser's pairing code on Android: CameraX's preview and frames, read by ZXing's QR decoder. Apache-2.0.
+camerax = "1.7.0"
+zxing = "3.5.4"
 
 [libraries]
+camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose-multiplatform" }
 compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose-multiplatform" }
 compose-ui = { module = "org.jetbrains.compose.ui:ui", version.ref = "compose-multiplatform" }
