@@ -2944,3 +2944,18 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **How it was solved:** an entry in `.trivyignore.yaml` naming the package's purl, with a statement (none of the
   images' programs link OpenSSL) and an `expired_at` a month out, so the scan fails again if the base isn't bumped.
 - **Where it lives now:** `.trivyignore.yaml`, `scripts/scan-image`, AGENTS.md ("Formatting, lints and the git hook").
+
+## Telling a VM, a container and a physical machine apart, and drawing an honest network diagram
+
+- **What it is:** a network diagram for a security review needs each machine's kind, its networks and what it
+  listens on. A machine can tell some of it itself and not the rest. A container sees its host's firmware (`QEMU` in an
+  LXC container on a Proxmox host), so the container's own marks (`/run/systemd/container`, `container=` in PID 1's
+  environment, `/.dockerenv`, `kubepods` in its cgroup) must be checked before the firmware's vendor. A VM can't see
+  which machine it runs on. Docker, LXC and libvirt bridges hold private addresses no other machine reaches, and a
+  global IPv6 address may or may not take connections, depending on the router.
+- **How it was solved:** each node reports `placement` in its `node.status` reading. It checks container marks first,
+  then the firmware's vendor and product for the hypervisor or cloud (Azure's VMs by their chassis asset tag). It
+  leaves out the bridges inside the machine (a Proxmox host's `vmbr*` stays: it holds the host's LAN address) and
+  reports only IPv4. Listening ports come from `/proc/net/tcp` and `tcp6` (and `netstat` on macOS). node.yaml's
+  `placement: { host: … }` names a VM's host.
+- **Where it lives now:** `crates/fleetlayer-node/src/placement.rs`, `docs/dashboard.md` (`node.status`).

@@ -43,6 +43,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Nodes say where they run.** The `node.status` reading carries `placement`: whether the node is a physical machine,
+  a VM or a container (and the hypervisor, container engine or cloud, when it can tell), the IPv4 networks it's on
+  (tailnet, VPN, LAN with its prefix, or public) and the TCP ports it listens on beyond loopback. node.yaml's
+  `placement:` names a VM's host, corrects a guess, or leaves the ports out (`ports: false`). For Architecture's
+  network and hosting views (sc-9416).
 - **A build queue's alert no longer flaps at its threshold.** Once `lease.queue` has tripped, it clears only when the
   oldest wait is under half of `alert_wait_after` and five minutes have passed, so a pool running right at its
   threshold no longer wakes its subscriber every minute.

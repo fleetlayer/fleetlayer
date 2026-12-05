@@ -92,6 +92,11 @@ pub struct NodeConfig {
     pub capacity: CapacityConfig,
     /// Report the node's health to a monitor (a Gatus external endpoint, say).
     pub heartbeat: Option<HeartbeatConfig>,
+    /// Where it runs (`crate::placement`), for the dashboard's Architecture page: corrects what the node finds itself
+    /// (`kind`, `provider`), names the machine a VM or container runs on (`host`), or leaves the ports out (`ports:
+    /// false`).
+    #[serde(default)]
+    pub placement: crate::placement::PlacementConfig,
     /// Tools this node shares with sessions on other nodes (`crate::tools`).
     #[serde(default)]
     pub tools: Vec<crate::tools::ToolConfig>,

@@ -36,6 +36,7 @@ mod openbao;
 mod own_files;
 mod pages;
 mod parsers;
+mod placement;
 mod plane;
 mod plugins;
 mod pq;
@@ -136,6 +137,8 @@ pub struct Node {
     pub has_control: bool,
     /// The gateway's address, checked as part of the node's health.
     pub gateway: Option<String>,
+    /// node.yaml's `placement:` (`crate::placement`).
+    pub placement: placement::PlacementConfig,
     /// The control plane link's settings (token path expanded), for tool streams.
     pub control: Option<config::ControlConfig>,
     pub tools: Vec<tools::ToolConfig>,
@@ -221,6 +224,7 @@ impl Node {
             role: None,
             has_control: false,
             gateway: None,
+            placement: Default::default(),
             control: None,
             tools,
             commands: vec![],
@@ -409,6 +413,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         role: cfg.role,
         has_control: cfg.control.is_some(),
         gateway: cfg.gateway.clone(),
+        placement: cfg.placement.clone(),
         control: cfg.control.clone().map(|mut c| {
             if let Ok(rest) = c.token_file.strip_prefix("~") {
                 c.token_file = config::home().join(rest);

@@ -120,6 +120,8 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "version": env!("CARGO_PKG_VERSION"),
             "commit": fleetlayer_protocol::build::commit(),
             "os": std::env::consts::OS,
+            // Where it runs: the kind of machine, its networks and the ports it listens on (`crate::placement`).
+            "placement": crate::placement::detect(&node.placement).await,
             "plugins": plugins,
             "transcriptIndex": node.transcript_index.detail(),
             // The projects its sessions are grouped under, in order, so lists show their headings in that order.

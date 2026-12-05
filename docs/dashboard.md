@@ -83,8 +83,8 @@ admin (People, Teams, Rules, Access, Guests).
   the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
   1Password, Matrix, Slack). Each webhook's line says how it's protected: green with a lock when the control plane
   checks the sender's signature (GitHub, Sentry, CircleCI), amber when only the secret in the endpoint's address
-  protects it. Four layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
-  travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail) and
+  protects it. Six layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
+  travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail),
   **Access** (who may use what: a row for each node, a column for each kind of reach and each shared tool, command and
   pages space, every cell allowed, asks first, allowed to some of the other nodes, or denied, as the access policy
   decides now; for the dashboard's admins, from `GET /v1/access`) and **Secrets** (where each secret is kept, the node
@@ -342,7 +342,28 @@ And for the People, Teams and Rules pages, as the signed-in person (`Fleetlayer-
 
 Each node publishes a **`node.status`** reading every minute while it's linked: its health (the same judgement as its
 heartbeat) and each plugin's name, state, version, roles, restarts and problem, never a plugin's output, command line or
-settings.
+settings. It also says where the node runs (`placement`), for Architecture:
+
+- **kind**: `machine`, `vm` or `container`, with the hypervisor or container engine (`kvm`, `lxc`, `docker`) or the
+  cloud (`hetzner`, `aws`, `azure`) when the node can tell, from its firmware's vendor and product and the marks a
+  container leaves;
+- **networks**: each IPv4 network it's on, as `tailnet` (Tailscale's 100.64.0.0/10), `vpn` (WireGuard, ZeroTier and
+  other tunnels), `lan` (a private range, with its prefix) or `public` (with its address). Containers' and VMs' bridges
+  inside the machine are left out. IPv6 isn't reported: whether a global IPv6 address takes connections from outside
+  depends on a router the node can't see;
+- **listening**: each TCP port it listens on beyond its own loopback, on every address (`all`) or on one network's
+  (`lan`, `tailnet`), at most 64. Only ports, never the program behind them.
+
+A node can't see what it runs on, so a VM or container names its host in node.yaml, and the same section corrects a
+wrong guess or leaves the ports out:
+
+```yaml
+placement:
+  host: rack-1        # the machine it runs on, as the fleet names it
+  kind: vm            # machine, vm or container
+  provider: hetzner   # the cloud or hosting company
+  ports: false        # don't report listening ports (default true)
+```
 
 ## Monitoring
 
