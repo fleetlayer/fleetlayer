@@ -63,11 +63,14 @@ Most releases need only the installer or a node's own update. These need more, o
   the control plane refuses it every change, whoever it names. Until now a view-only dashboard's token was a delegate
   token, which could approve. A token scope this release doesn't know (a newer one's, after a rollback) now reads
   nothing, where it used to read like `read`. See [Access control](access-control.md).
-- **The sync server can't be kept busy by an unsigned upload.** It reads a request before checking its signature, and a
-  request packed with public keys in their compressed form, each costing 50 times a full key to read, could hold one of
-  its threads for tens of seconds. Keys are now read only in the full form Fleetlayer has always written, and requests
-  are read off the threads that answer the others, so `/health` keeps answering while a large upload is read.
-
+- **The sync server checks who sent a request before reading it.** A sync client now sends the bytes it signed as
+  they were signed. The server checks the signature over them, the route and time, and for an upload that the signer
+  has an account, all before decoding anything. An upload at the size limit from someone without an account used to
+  cost it the request's decoding (over 30 seconds of a thread when packed with compressed public keys) and about
+  900 MiB of memory; now it costs one pass over the body and the body's own memory. Requests
+  and answers are also read and written off the threads that answer the others, so `/health` keeps answering while a
+  large one is handled, and public keys are read only in the full form Fleetlayer has always written. Clients and
+  servers from before this change can't talk to each other.
 - **A message to a session arrives once, and its sender is told the truth.** A model of local delivery (sc-9944)
   found six ways a message could go in twice or its sender be misled. Now:
   - a session's resend of the same text keeps its delivery ID, for up to ten minutes, while the last answer said it

@@ -16,6 +16,7 @@
 //! `/get-document-history` and read by their hash with `/get-document-version`, a deleted document's too. `/health` fails when pruning them stops
 //! working.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,12 +31,15 @@ use axum::routing::{MethodFilter, get, on};
 use db_rs::View;
 use fleetlayer_sync::model::api::*;
 use fleetlayer_sync::model::clock::get_time;
+use fleetlayer_sync::model::crypto::Timestamped;
 use fleetlayer_sync::model::errors::{LbErrKind, SignError};
+use fleetlayer_sync::model::file_metadata::Owner;
 use fleetlayer_sync::model::pubkey;
-use fleetlayer_sync::model::wire::{WIRE_FORMAT_HEADER, WireFormat};
+use fleetlayer_sync::model::wire::{self, WIRE_FORMAT_HEADER, WireFormat};
+use libsecp256k1::PublicKey;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 use tower::limit::GlobalConcurrencyLimitLayer;
 use tower_http::timeout::{RequestBodyTimeoutLayer, TimeoutLayer};
 
@@ -153,18 +157,21 @@ where
                       let decodes = decodes.clone();
                       async move {
                         let format = format_of(&headers);
-                        let permit = match decodes {
-                            Some(decodes) => Some(decodes.acquire_owned().await.expect("never closed")),
+                        let upload = match decodes {
+                            Some(decodes) => Some((
+                                decodes.acquire_owned().await.expect("never closed"),
+                                state.index_db.clone(),
+                            )),
                             None => None,
                         };
                         let answer: Result<
                             <$request as Request>::Response,
                             ErrorWrapper<<$request as Request>::Error>,
-                        > = match decode_off_runtime::<$request>(format, body, ip, permit).await {
+                        > = match decode_off_runtime::<$request>(format, body, ip, upload).await {
                             Ok(context) => state.$handler(context).await.map_err(wrap),
                             Err(err) => Err(err),
                         };
-                        encode(format, &answer)
+                        encode_off_runtime(format, answer).await
                       }
                     },
                 )
@@ -229,18 +236,19 @@ fn format_of(headers: &HeaderMap) -> WireFormat {
 /// [decode] on tokio's blocking pool. Decoding and checking a request up to the size cap takes a fraction of a second
 /// of CPU and never yields, so on the runtime it would hold up every other request on its worker, `/health` included,
 /// and the request timeout couldn't interrupt it (sc-9986). The work is bounded because keys are read only in their
-/// full form (`fleetlayer_sync::model::wire_key`), and an upload's decode holds `permit`, one of [MAX_UPLOADS], until it
-/// ends, even when its client has gone.
+/// full form (`fleetlayer_sync::model::wire_key`), and an upload's decode holds a permit, one of [MAX_UPLOADS], until
+/// it ends, even when its client has gone. An upload is decoded only for an account in the index it comes with.
 async fn decode_off_runtime<T>(
-    format: WireFormat, body: Bytes, ip: SocketAddr, permit: Option<OwnedSemaphorePermit>,
+    format: WireFormat, body: Bytes, ip: SocketAddr,
+    upload: Option<(OwnedSemaphorePermit, Arc<Mutex<ServerDb>>)>,
 ) -> Result<RequestContext<T>, ErrorWrapper<T::Error>>
 where
     T: Request + DeserializeOwned + Send + 'static,
     T::Error: Send + 'static,
 {
     tokio::task::spawn_blocking(move || {
-        let decoded = decode::<T>(format, &body, ip);
-        drop(permit);
+        let decoded = decode::<T>(format, &body, ip, upload.as_ref().map(|(_, index)| &**index));
+        drop(upload);
         decoded
     })
     .await
@@ -250,22 +258,41 @@ where
     })
 }
 
-/// The request in `body`, once its signature and time check out.
+/// A request's envelope as the server reads it ([fleetlayer_sync::model::api::RequestWrapper]'s fields, by name for
+/// JSON): the signed bytes borrowed from the body where the format allows, so checking an upload's signature copies
+/// nothing.
+#[derive(serde::Deserialize)]
+struct Envelope<'a> {
+    #[serde(borrow, with = "serde_bytes")]
+    signed: Cow<'a, [u8]>,
+    #[serde(borrow, with = "serde_bytes")]
+    signature: Cow<'a, [u8]>,
+    #[serde(deserialize_with = "fleetlayer_sync::model::wire_key::deserialize")]
+    public_key: PublicKey,
+    #[serde(borrow, rename = "client_version")]
+    _client_version: Cow<'a, str>,
+}
+
+/// The request in `body`, once its signature, route and time check out, and, with `accounts`, once its signer is one
+/// of them. Everything is checked before the request is decoded (sc-10017): the signature over the bytes as they came,
+/// then the route and time read from their fixed places in them. A request that isn't signed costs a hash of a body the
+/// route's size cap bounds; with `accounts` (the uploads), so does one signed by a key nobody registered.
 fn decode<T: Request + DeserializeOwned>(
-    format: WireFormat, body: &[u8], ip: SocketAddr,
+    format: WireFormat, body: &[u8], ip: SocketAddr, accounts: Option<&Mutex<ServerDb>>,
 ) -> Result<RequestContext<T>, ErrorWrapper<T::Error>> {
-    let wrapper: RequestWrapper<T> = format
-        .deserialize(body)
+    let envelope: Envelope = format
+        .deserialize_borrowed(body)
         .map_err(|_| ErrorWrapper::BadRequest)?;
-    let signed = wrapper.signed_request;
-    let public_key = signed.public_key;
+    let public_key = envelope.public_key;
+    pubkey::verify_bytes(&public_key, &envelope.signed, &envelope.signature)
+        .map_err(|_| ErrorWrapper::InvalidAuth)?;
+    let (route, time) = route_and_time(&envelope.signed).ok_or(ErrorWrapper::BadRequest)?;
     // The route is signed with the request: one sent to another route than its signer meant is refused.
-    if signed.timestamped_value.value.route != T::ROUTE {
+    if route != T::ROUTE {
         return Err(ErrorWrapper::InvalidAuth);
     }
-    pubkey::verify(
-        &public_key,
-        &signed,
+    pubkey::check_time(
+        time,
         MAX_DELAY.as_millis() as u64,
         MAX_SKEW.as_millis() as u64,
         get_time().0,
@@ -276,7 +303,39 @@ fn decode<T: Request + DeserializeOwned>(
         }
         _ => ErrorWrapper::InvalidAuth,
     })?;
-    Ok(RequestContext { request: signed.timestamped_value.value.request, public_key, ip: Some(ip) })
+    if let Some(accounts) = accounts {
+        if !accounts
+            .blocking_lock()
+            .schema
+            .accounts
+            .get(&Owner(public_key))
+            .is_some()
+        {
+            return Err(ErrorWrapper::InvalidAuth);
+        }
+    }
+    let signed: Timestamped<RoutedRequest<T>> =
+        wire::decode_signed(&envelope.signed).map_err(|_| ErrorWrapper::BadRequest)?;
+    // what was read before decoding is what's there
+    if signed.value.route != T::ROUTE || signed.timestamp != time {
+        return Err(ErrorWrapper::BadRequest);
+    }
+    Ok(RequestContext { request: signed.value.request, public_key, ip: Some(ip) })
+}
+
+/// The route and time in a request's signed bytes, read without decoding the request between them: in their bincode
+/// (fixed-width integers), a [RoutedRequest]'s route comes first, as a u64 length and its bytes, and a [Timestamped]'s
+/// time last, as an i64.
+fn route_and_time(signed: &[u8]) -> Option<(&str, i64)> {
+    let len = usize::try_from(u64::from_le_bytes(signed.get(..8)?.try_into().ok()?)).ok()?;
+    let route = std::str::from_utf8(signed.get(8..len.checked_add(8)?)?).ok()?;
+    let time = i64::from_le_bytes(
+        signed
+            .get(signed.len().checked_sub(8)?..)?
+            .try_into()
+            .ok()?,
+    );
+    Some((route, time))
 }
 
 fn wrap<E: std::fmt::Debug>(err: ServerError<E>) -> ErrorWrapper<E> {
@@ -287,6 +346,19 @@ fn wrap<E: std::fmt::Debug>(err: ServerError<E>) -> ErrorWrapper<E> {
             ErrorWrapper::InternalError
         }
     }
+}
+
+/// [encode] on tokio's blocking pool: an answer can carry a whole document (256 MiB), which in JSON is an array of
+/// numbers, and writing it out would hold a worker as long as decoding a request would (sc-10017).
+async fn encode_off_runtime<T: Serialize + Send + 'static>(
+    format: WireFormat, answer: T,
+) -> Response {
+    tokio::task::spawn_blocking(move || encode(format, &answer))
+        .await
+        .unwrap_or_else(|err| {
+            tracing::error!("encoding an answer: {err}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        })
 }
 
 fn encode<T: Serialize>(format: WireFormat, answer: &T) -> Response {

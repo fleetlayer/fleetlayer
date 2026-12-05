@@ -44,15 +44,20 @@ pub fn sign<T: Serialize>(
 ) -> LbResult<ECSigned<T>> {
     let timestamped = timestamp(to_sign, time_getter);
     let serialized = bincode::serialize(&timestamped).map_unexpected()?;
-    let digest = Sha256::digest(&serialized);
+    Ok(ECSigned {
+        timestamped_value: timestamped,
+        signature: sign_bytes(sk, &serialized)?,
+        public_key: *pk,
+    })
+}
+
+/// Fleetlayer: the signature of `bytes` as they are, as [sign] signs a value's bincode (sc-10017).
+pub fn sign_bytes(sk: &SecretKey, bytes: &[u8]) -> LbResult<Vec<u8>> {
+    let digest = Sha256::digest(bytes);
     let message = &Message::parse_slice(&digest)
         .map_err(|err| LbErrKind::Sign(SignError::SignatureParseError(err)))?;
     let (signature, _) = libsecp256k1::sign(message, sk);
-    Ok(ECSigned {
-        timestamped_value: timestamped,
-        signature: signature.serialize().to_vec(),
-        public_key: *pk,
-    })
+    Ok(signature.serialize().to_vec())
 }
 
 pub fn verify<T: Serialize>(
@@ -61,8 +66,16 @@ pub fn verify<T: Serialize>(
     if &signed.public_key != pk {
         Err(LbErrKind::Sign(SignError::WrongPublicKey))?;
     }
+    check_time(signed.timestamped_value.timestamp, max_delay_ms, max_skew_ms, current_time)?;
+    let serialized = bincode::serialize(&signed.timestamped_value)?;
+    verify_bytes(&signed.public_key, &serialized, &signed.signature)
+}
 
-    let auth_time = signed.timestamped_value.timestamp;
+/// Fleetlayer: whether something signed at `auth_time` is still fresh at `current_time`: no older than
+/// `max_delay_ms` and no further ahead than `max_skew_ms` (sc-10017, from [verify]).
+pub fn check_time(
+    auth_time: i64, max_delay_ms: u64, max_skew_ms: u64, current_time: i64,
+) -> LbResult<()> {
     let max_skew_ms = max_skew_ms as i64;
     let max_delay_ms = max_delay_ms as i64;
 
@@ -80,22 +93,22 @@ pub fn verify<T: Serialize>(
                 .saturating_sub(current_time) as u64,
         )))?;
     }
+    Ok(())
+}
 
-    // todo: evaluate potential waste here: didn't we just have this in it's
-    // serialized form?
-    let serialized = bincode::serialize(&signed.timestamped_value)?;
-
-    let digest = Sha256::digest(&serialized).to_vec();
+/// Fleetlayer: whether `signature` is `pk`'s over `bytes` as they are (sc-10017, from [verify]).
+pub fn verify_bytes(pk: &PublicKey, bytes: &[u8], signature: &[u8]) -> LbResult<()> {
+    let digest = Sha256::digest(bytes).to_vec();
     let message = &Message::parse_slice(&digest).map_err(|err| {
         LbErrKind::Unexpected(format!(
             "unexpected failure to produce a message after hashing: {err:?}"
         ))
     })?;
 
-    let signature = Signature::parse_standard_slice(&signed.signature)
+    let signature = Signature::parse_standard_slice(signature)
         .map_err(|err| LbErrKind::Sign(SignError::SignatureParseError(err)))?;
 
-    if libsecp256k1::verify(message, &signature, &signed.public_key) {
+    if libsecp256k1::verify(message, &signature, pk) {
         Ok(())
     } else {
         Err(LbErrKind::Sign(SignError::SignatureInvalid))?

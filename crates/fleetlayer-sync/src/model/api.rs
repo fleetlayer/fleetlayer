@@ -9,7 +9,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt::Debug;
+use std::marker::PhantomData;
 use uuid::Uuid;
+
+use crate::model::clock::{TimeGetter, timestamp};
+use crate::model::errors::{LbResult, Unexpected};
+use crate::model::{pubkey, wire};
+use libsecp256k1::SecretKey;
 
 use super::signed_meta::SignedMeta;
 
@@ -23,10 +29,39 @@ pub trait Request: Serialize + 'static {
     const ROUTE: &'static str;
 }
 
+/// Fleetlayer: a request as it goes over the network: the bytes its signer signed, and the signature (sc-10017). The
+/// bytes are the bincode of a [Timestamped] [RoutedRequest] (the same bytes and digest Lockbook signed), sent as they
+/// were signed, so a server checks the signature over them before decoding anything, and an unsigned request costs it
+/// one hash of a body its size cap bounds. Lockbook sent the decoded value and checked the signature over a
+/// re-encoding of it, after decoding a request up to the size cap whoever sent it.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RequestWrapper<T: Request> {
-    pub signed_request: ECSigned<RoutedRequest<T>>,
+    #[serde(with = "serde_bytes")]
+    pub signed: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub signature: Vec<u8>,
+    #[serde(deserialize_with = "crate::model::wire_key::deserialize")]
+    pub public_key: PublicKey,
     pub client_version: String,
+    #[serde(skip)]
+    pub request: PhantomData<T>,
+}
+
+impl<T: Request> RequestWrapper<T> {
+    /// `request` for `route`'s server, signed by `sk` at the time `at` gives.
+    pub fn sign(
+        sk: &SecretKey, request: T, at: TimeGetter, client_version: String,
+    ) -> LbResult<Self> {
+        let routed = RoutedRequest { route: T::ROUTE.to_string(), request };
+        let signed = wire::encode_signed(&timestamp(routed, at)).map_unexpected()?;
+        Ok(RequestWrapper {
+            signature: pubkey::sign_bytes(sk, &signed)?,
+            signed,
+            public_key: PublicKey::from_secret_key(sk),
+            client_version,
+            request: PhantomData,
+        })
+    }
 }
 
 /// Fleetlayer: a request with the route it's for, signed together, so a server refuses a signed request sent to any

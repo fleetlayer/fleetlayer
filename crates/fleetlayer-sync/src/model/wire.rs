@@ -58,6 +58,39 @@ impl WireFormat {
     }
 }
 
+/// Fleetlayer: the bytes a request's signer signs: its bincode, as Lockbook's signatures always hashed (sc-10017).
+pub fn encode_signed<T: Serialize>(value: &T) -> Result<Vec<u8>, WireError> {
+    bincode::serialize(value).map_err(|e| WireError::Serialize(e.to_string()))
+}
+
+/// Fleetlayer: what [encode_signed] wrote, read back only once their signature checks out. Strict: bytes left over
+/// after the value are refused, so the signed bytes have one reading.
+pub fn decode_signed<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WireError> {
+    use bincode::Options;
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .deserialize(bytes)
+        .map_err(|e| WireError::Deserialize(e.to_string()))
+}
+
+impl WireFormat {
+    /// A value that borrows from `bytes` where the format can (bincode's byte strings, not JSON's arrays).
+    pub fn deserialize_borrowed<'a, T: serde::Deserialize<'a>>(
+        self, bytes: &'a [u8],
+    ) -> Result<T, WireError> {
+        match self {
+            WireFormat::Json => {
+                serde_json::from_slice(bytes).map_err(|e| WireError::Deserialize(e.to_string()))
+            }
+            // as deserialize: from a slice, a hostile length prefix costs no more than its body
+            WireFormat::Bincode => {
+                bincode::deserialize(bytes).map_err(|e| WireError::Deserialize(e.to_string()))
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum WireError {
     Serialize(String),
@@ -84,11 +117,21 @@ mod tests {
         let value = (7u8, "fleetlayer".to_string(), vec![1u64, 2, 3], Some(-4i64));
         let bytes = bincode::serialize(&value).unwrap();
         assert_eq!(WireFormat::Bincode.serialize(&value).unwrap(), bytes);
-        assert_eq!(WireFormat::Bincode.deserialize::<(u8, String, Vec<u64>, Option<i64>)>(&bytes).unwrap(), value);
+        assert_eq!(
+            WireFormat::Bincode
+                .deserialize::<(u8, String, Vec<u64>, Option<i64>)>(&bytes)
+                .unwrap(),
+            value
+        );
         // trailing bytes are allowed, as bincode::deserialize allows them
         let mut longer = bytes.clone();
         longer.extend([9, 9]);
-        assert_eq!(WireFormat::Bincode.deserialize::<(u8, String, Vec<u64>, Option<i64>)>(&longer).unwrap(), value);
+        assert_eq!(
+            WireFormat::Bincode
+                .deserialize::<(u8, String, Vec<u64>, Option<i64>)>(&longer)
+                .unwrap(),
+            value
+        );
     }
 
     /// A length prefix that claims far more than the message holds is refused at once, for a string, bytes, a list
@@ -102,8 +145,18 @@ mod tests {
             assert!(WireFormat::Bincode.deserialize::<String>(&bytes).is_err(), "{claim}");
             assert!(WireFormat::Bincode.deserialize::<Vec<u8>>(&bytes).is_err(), "{claim}");
             assert!(WireFormat::Bincode.deserialize::<Vec<u64>>(&bytes).is_err(), "{claim}");
-            assert!(WireFormat::Bincode.deserialize::<Vec<Vec<u8>>>(&bytes).is_err(), "{claim}");
-            assert!(WireFormat::Bincode.deserialize::<std::collections::HashMap<u64, u64>>(&bytes).is_err(), "{claim}");
+            assert!(
+                WireFormat::Bincode
+                    .deserialize::<Vec<Vec<u8>>>(&bytes)
+                    .is_err(),
+                "{claim}"
+            );
+            assert!(
+                WireFormat::Bincode
+                    .deserialize::<std::collections::HashMap<u64, u64>>(&bytes)
+                    .is_err(),
+                "{claim}"
+            );
         }
         assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
     }

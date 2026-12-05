@@ -11,9 +11,9 @@ use fleetlayer_sync::model::account::Account;
 use fleetlayer_sync::model::api::{
     DeleteAccountRequest, ErrorWrapper, GetDocHistoryError, GetDocHistoryRequest, GetDocRequest,
     GetDocVersionRequest, GetDocumentError, GetFileIdsRequest, GetUsernameRequest, NewAccountError,
-    NewAccountRequestV2, Request, RequestWrapper, RoutedRequest,
+    NewAccountRequestV2, Request, RequestWrapper,
 };
-use fleetlayer_sync::model::clock::{TimeGetter, Timestamp, get_time};
+use fleetlayer_sync::model::clock::{Timestamp, get_time};
 use fleetlayer_sync::model::core_config::Config as CoreConfig;
 use fleetlayer_sync::model::entropy::Entropy;
 use fleetlayer_sync::model::meta::Meta;
@@ -25,6 +25,9 @@ use fleetlayer_sync_server::document_service::OnDiskDocuments;
 use fleetlayer_sync_server::history::Pruned;
 use fleetlayer_sync_server::network::{DEFAULT_MAX_REQUEST, MAX_SMALL_REQUEST, router};
 use serde::de::DeserializeOwned;
+
+mod common;
+use common::{Signer, packed_upload, signed};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -224,17 +227,6 @@ where
     post::<T>(addr, T::ROUTE, WireFormat::Bincode.serialize(wrapper).unwrap()).await
 }
 
-fn signed<T: Request>(
-    key: &libsecp256k1::SecretKey, request: T, at: TimeGetter,
-) -> RequestWrapper<T> {
-    let public = libsecp256k1::PublicKey::from_secret_key(key);
-    let routed = RoutedRequest { route: T::ROUTE.to_string(), request };
-    RequestWrapper {
-        signed_request: pubkey::sign(key, &public, routed, at).unwrap(),
-        client_version: "test".into(),
-    }
-}
-
 const HOUR: i64 = 60 * 60 * 1000;
 
 #[tokio::test]
@@ -251,12 +243,12 @@ async fn requests_must_be_what_their_signature_says() {
 
     // changed after signing
     let mut changed = good.clone();
-    changed.signed_request.timestamped_value.value.request.key = public;
+    changed.signed = signed(&key, GetUsernameRequest { key: public }, get_time).signed;
     assert_eq!(send(addr, &changed).await, Err(ErrorWrapper::InvalidAuth));
 
     // signed by someone else's key
     let mut stolen = good.clone();
-    stolen.signed_request.public_key = other;
+    stolen.public_key = other;
     assert_eq!(send(addr, &stolen).await, Err(ErrorWrapper::InvalidAuth));
 
     // too old (a replay), or from too far ahead
@@ -276,6 +268,13 @@ async fn requests_must_be_what_their_signature_says() {
     )
     .await;
     assert_eq!(replayed, Err(ErrorWrapper::InvalidAuth));
+
+    // signed, but with bytes after the request, ending in a fresh time where the server first reads it: the signed
+    // bytes have one reading
+    let mut trailing = good.clone();
+    trailing.signed.extend(get_time().0.to_le_bytes());
+    trailing.signature = pubkey::sign_bytes(&key, &trailing.signed).unwrap();
+    assert_eq!(send(addr, &trailing).await, Err(ErrorWrapper::BadRequest));
 
     // not a request at all
     let garbage = post::<GetUsernameRequest>(addr, GetUsernameRequest::ROUTE, vec![1, 2, 3]).await;
@@ -426,62 +425,6 @@ async fn every_version_is_kept_for_the_retention_a_deleted_files_too() {
     server.stop().await;
 }
 
-/// An upload near the size cap packed with access entries, signed by nobody: `entries` copies of one access entry in
-/// one file's metadata, with its two keys in their compressed form when `compressed`. Signed before the copies go in,
-/// so its signature doesn't match.
-fn packed_upload(compressed: bool) -> Vec<u8> {
-    use fleetlayer_sync::model::api::ChangeDocRequestV2;
-    use fleetlayer_sync::model::crypto::AESEncrypted;
-    use fleetlayer_sync::model::file_like::FileLike;
-    use fleetlayer_sync::model::file_metadata::FileDiff;
-
-    let account = Account::new("mallory".into(), "http://localhost".into());
-    let meta = Meta::create_root(&account, &Entropy::default())
-        .unwrap()
-        .sign_with(&account)
-        .unwrap();
-    let entry = bincode::serialize(&meta.user_access_keys()[0]).unwrap();
-    let request = ChangeDocRequestV2 {
-        diff: FileDiff { old: None, new: meta },
-        new_content: AESEncrypted {
-            value: vec![0; 16],
-            nonce: vec![0; 12],
-            _t: Default::default(),
-        },
-    };
-    let body = WireFormat::Bincode
-        .serialize(&signed(&account.private_key, request, get_time))
-        .unwrap();
-
-    // the entry, after its list's length (1)
-    let at = body
-        .windows(entry.len())
-        .position(|w| w == entry.as_slice())
-        .unwrap();
-    assert_eq!(body[at - 8..at], 1u64.to_le_bytes());
-    let mut copy = entry.clone();
-    if compressed {
-        let public = account.public_key();
-        let mut full = 65u64.to_le_bytes().to_vec();
-        full.extend(public.serialize());
-        let mut short = 33u64.to_le_bytes().to_vec();
-        short.extend(public.serialize_compressed());
-        while let Some(i) = copy.windows(full.len()).position(|w| w == full.as_slice()) {
-            copy.splice(i..i + full.len(), short.iter().copied());
-        }
-        assert_eq!(copy.len(), entry.len() - 2 * 32);
-    }
-    let entries = (DEFAULT_MAX_REQUEST - body.len() - 4096) / copy.len();
-    let mut packed = Vec::with_capacity(DEFAULT_MAX_REQUEST);
-    packed.extend(&body[..at - 8]);
-    packed.extend((entries as u64).to_le_bytes());
-    for _ in 0..entries {
-        packed.extend(&copy);
-    }
-    packed.extend(&body[at + entry.len()..]);
-    packed
-}
-
 /// Posts a packed upload and checks the server keeps answering `/health` while it's in flight; returns its answer and
 /// how long it took.
 async fn post_packed(
@@ -530,21 +473,98 @@ fn serve_on_one_worker(dir: &Path) -> SocketAddr {
     rx.recv().unwrap()
 }
 
-/// An unsigned upload near the size cap, packed with access entries, is refused fast and doesn't stop the server
-/// answering while it's read (sc-9986): compressed keys, each costing 5µs to read where a full one costs 0.1µs, are
-/// refused at the first; full ones are read in well under the request timeout, off the runtime.
+/// An upload near the size cap, packed with access entries, is refused fast and doesn't stop the server answering
+/// while it's handled (sc-9986, sc-10017). Unsigned, or signed by a key no account has, none of it is decoded. From an
+/// account, compressed keys (5µs each to read, where a full one takes 0.1µs) are refused at the first; full ones are
+/// read, off the runtime, and the request is then refused for what it says.
 #[tokio::test]
-async fn a_packed_unsigned_upload_is_refused_fast() {
+async fn a_packed_upload_is_refused_fast() {
+    use fleetlayer_sync::model::api::ChangeDocError;
     let dir = tempfile::tempdir().unwrap();
     let addr = serve_on_one_worker(dir.path());
+    let one = device().await;
+    one.create_account("alice", &url(addr)).await.unwrap();
+    let alice = one.get_account().unwrap().clone();
 
-    let (answer, took) = post_packed(addr, packed_upload(true)).await;
-    eprintln!("compressed keys: {answer:?} in {took:?}");
-    assert_eq!(answer, Err(ErrorWrapper::BadRequest));
-    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    type Expected = fn(&Result<(), ErrorWrapper<ChangeDocError>>) -> bool;
+    let cases: [(&str, Signer, bool, Expected); 5] = [
+        ("unsigned", Signer::Nobody, false, |a| *a == Err(ErrorWrapper::InvalidAuth)),
+        ("unsigned, compressed keys", Signer::Nobody, true, |a| {
+            *a == Err(ErrorWrapper::InvalidAuth)
+        }),
+        ("signed by a stranger", Signer::Stranger, false, |a| *a == Err(ErrorWrapper::InvalidAuth)),
+        ("an account's, compressed keys", Signer::Account(&alice), true, |a| {
+            *a == Err(ErrorWrapper::BadRequest)
+        }),
+        ("an account's, full keys", Signer::Account(&alice), false, |a| {
+            matches!(a, Err(ErrorWrapper::Endpoint(_)))
+        }),
+    ];
+    for (what, signer, compressed, expected) in cases {
+        let (answer, took) = post_packed(addr, packed_upload(signer, compressed)).await;
+        eprintln!("{what}: {answer:?} in {took:?}");
+        assert!(expected(&answer), "{what}: {answer:?}");
+        assert!(took < std::time::Duration::from_secs(10), "{what}: {took:?}");
+    }
+}
 
-    let (answer, took) = post_packed(addr, packed_upload(false)).await;
-    eprintln!("full keys: {answer:?} in {took:?}");
-    assert_eq!(answer, Err(ErrorWrapper::InvalidAuth));
-    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+/// A large document read as JSON, which writes it as an array of numbers, doesn't stop the server answering while it's
+/// written out (sc-10017).
+#[tokio::test]
+async fn a_large_answer_doesnt_hold_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let addr = serve_on_one_worker(dir.path());
+    let one = device().await;
+    one.create_account("alice", &url(addr)).await.unwrap();
+    // bytes that don't compress, so the stored document is as large as this
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let content: Vec<u8> = (0..48 * 1024 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    let id = one
+        .write_files(&[("/big.bin".into(), content)])
+        .await
+        .unwrap()[0];
+    one.sync().await.unwrap();
+    let alice = one.get_account().unwrap().clone();
+    let hmac = Network::default()
+        .request(&alice, GetDocHistoryRequest { id })
+        .await
+        .unwrap()
+        .versions[0]
+        .hmac;
+
+    let request = signed(&alice.private_key, GetDocRequest { id, hmac }, get_time);
+    let body = WireFormat::Json.serialize(&request).unwrap();
+    let started = std::time::Instant::now();
+    let read = tokio::spawn(async move {
+        let answer = reqwest::Client::new()
+            .request(GetDocRequest::METHOD, format!("http://{addr}{}", GetDocRequest::ROUTE))
+            .header(WIRE_FORMAT_HEADER, "json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+        answer.bytes().await.unwrap().len()
+    });
+    let client = reqwest::Client::new();
+    while !read.is_finished() {
+        let health = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.get(format!("http://{addr}/health")).send(),
+        )
+        .await
+        .expect("/health didn't answer within 2s while a large answer was written out")
+        .unwrap();
+        assert!(health.status().is_success());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let written = read.await.unwrap();
+    eprintln!("a {} MiB JSON answer in {:?}", written >> 20, started.elapsed());
 }

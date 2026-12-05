@@ -13,7 +13,6 @@ use crate::model::api::*;
 use crate::model::clock::{Timestamp, get_time};
 use crate::model::core_config::ClientType;
 use crate::model::errors::LbErr;
-use crate::model::pubkey;
 use crate::model::wire::{CLIENT_HEADER, OS_HEADER, WIRE_FORMAT_HEADER, WireFormat};
 
 const STREAM_CHUNK_BYTES: usize = 4 * 1024 * 1024;
@@ -74,16 +73,19 @@ impl Network {
     pub async fn request<T: Request>(
         &self, account: &Account, request: T,
     ) -> Result<T::Response, ApiError<T::Error>> {
-        let routed = RoutedRequest { route: T::ROUTE.to_string(), request };
-        let signed_request =
-            pubkey::sign(&account.private_key, &account.public_key(), routed, self.get_time)
-                .map_err(ApiError::Sign)?;
-
         let client_version = String::from((self.get_code_version)());
+        // the bytes signed go out as they were signed
+        let wrapper = RequestWrapper::sign(
+            &account.private_key,
+            request,
+            self.get_time,
+            client_version.clone(),
+        )
+        .map_err(ApiError::Sign)?;
 
         let wire_format = WireFormat::CLIENT_DEFAULT;
         let serialized_request = wire_format
-            .serialize(&RequestWrapper { signed_request, client_version: client_version.clone() })
+            .serialize(&wrapper)
             .map_err(|err| ApiError::Serialize(err.to_string()))?;
 
         if serialized_request.len() > 10 * 1024 * 1024 {
