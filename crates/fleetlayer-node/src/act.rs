@@ -210,8 +210,8 @@ pub(crate) async fn here(
             if taken { "sent_now" } else { "pressed" }
         }
         // Only from the control plane, for a signed-in person (`act` refuses it from anything on this node).
-        SessionAction::Say { text, id, images } => {
-            let text = l::sayable_with(&text, images.len()).map_err(RpcError::invalid_params)?;
+        SessionAction::Say { text, id, images, files } => {
+            let text = l::sayable_with(&text, images.len() + files.len()).map_err(RpcError::invalid_params)?;
             let harness = session.meta.harness.as_deref().unwrap_or("unknown");
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
@@ -225,6 +225,10 @@ pub(crate) async fn here(
             if !images.is_empty() && can.pictures.is_none() {
                 return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take pictures here")));
             }
+            if !files.is_empty() && can.files.is_none() {
+                return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take files here")));
+            }
+            let text = with_file_lines(text, &kept_files(node, &session, id.as_deref(), files).await?)?;
             // Each picture made fit to keep and written once for this message; their paths are pasted after the text.
             let (home, sid, mid) = (node.home.clone(), session.session_id.clone(), id.clone());
             let paths = if images.is_empty() {
@@ -404,8 +408,8 @@ async fn through_harness(
     let harness = session.meta.harness.as_deref().unwrap_or("unknown");
     let address = session.meta.address.clone();
     match action {
-        SessionAction::Say { text, id, images } => {
-            let text = l::sayable_with(text, images.len()).map_err(RpcError::invalid_params)?;
+        SessionAction::Say { text, id, images, files } => {
+            let text = l::sayable_with(text, images.len() + files.len()).map_err(RpcError::invalid_params)?;
             let Some(can) = session.capabilities().say else {
                 return Err(RpcError::refused(format!(
                     "{name} runs {harness}, which can't take a person's message now: use its terminal (fleetlayer attach)"
@@ -414,9 +418,13 @@ async fn through_harness(
             if !images.is_empty() && can.pictures.is_none() {
                 return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take pictures here")));
             }
+            if !files.is_empty() && can.files.is_none() {
+                return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take files here")));
+            }
             if session.meta.status == Some(ext::Status::Blocked) || session.meta.blocked_prompt().is_some() {
                 return Err(why("prompt", busy(format!("{name} is waiting on a prompt: answer it first"))));
             }
+            let text = with_file_lines(text, &kept_files(node, session, id.as_deref(), files.clone()).await?)?;
             let (home, sid, mid, images) = (node.home.clone(), session.session_id.clone(), id.clone(), images.clone());
             let paths = tokio::task::spawn_blocking(move || crate::inbox::write(&home, &sid, mid.as_deref(), &images))
                 .await
@@ -663,6 +671,39 @@ fn why(reason: &str, mut e: RpcError) -> RpcError {
 /// The text a say with pictures types: the person's words, then a `Picture:` line, then the pictures' paths, pasted
 /// (`[Image #N]` in the box). How long they're kept is in the fleetlayer skill, not repeated in every message. The same
 /// for every try of a message.
+/// A say's files, written once for this message into the session's inbox: their paths.
+async fn kept_files(
+    node: &Node,
+    session: &Session,
+    id: Option<&str>,
+    files: Vec<l::SayFile>,
+) -> Result<Vec<std::path::PathBuf>, RpcError> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    let (home, sid, mid) = (node.home.clone(), session.session_id.clone(), id.map(str::to_string));
+    tokio::task::spawn_blocking(move || crate::inbox::write_files(&home, &sid, mid.as_deref(), &files))
+        .await
+        .map_err(|e| RpcError::internal(e.to_string()))?
+        .map_err(RpcError::invalid_params)
+}
+
+/// `text` with a `File: <path>` line for each kept file after it, for the agent to open, checked again as anything
+/// typed is (its length and lines with them).
+fn with_file_lines(text: String, paths: &[std::path::PathBuf]) -> Result<String, RpcError> {
+    if paths.is_empty() {
+        return Ok(text);
+    }
+    let mut out = text;
+    for p in paths {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("File: {}", p.display()));
+    }
+    l::sayable(&out).map_err(|e| RpcError::invalid_params(format!("{e} (with a line for each file)")))
+}
+
 fn with_kept_line(text: String, paths: &[std::path::PathBuf]) -> String {
     let line = match paths.len() {
         0 => return text,
@@ -4039,6 +4080,7 @@ pub(crate) mod live_tests {
                     while_working: ext::WhileWorking::Queue,
                     multiline: true,
                     pictures: Some(ext::PictureLimits::say()),
+                    files: None,
                 }),
                 queue: Some(ext::QueueCapabilities { edit: true, send_now: true }),
                 interrupt: true,
@@ -5273,6 +5315,7 @@ pub(crate) mod live_tests {
             while_working: ext::WhileWorking::Steer,
             multiline: true,
             pictures: Some(ext::PictureLimits::say()),
+            files: None,
         });
         c.prompts = Some(ext::PromptCapabilities {
             kinds: vec![ext::PromptKind::Question, ext::PromptKind::Permission],
@@ -5337,6 +5380,7 @@ pub(crate) mod live_tests {
             text: "look at this\nand this".into(),
             id: Some("person:nathan/m-1".into()),
             images: vec![l::SayImage { media_type: "image/png".into(), data: red_png() }],
+            files: vec![l::SayFile { name: "../plan.md".into(), data: "ItBQbGFu".into() }],
         };
         let done = here(&node, "s1", say, "person:nathan").await.unwrap();
         assert_eq!(done.done, "steered");
@@ -5344,8 +5388,14 @@ pub(crate) mod live_tests {
         assert_eq!(asked.len(), 1);
         let (method, p) = &asked[0];
         assert_eq!(method, ext::method::HARNESS_SAY);
-        // The person's words exactly, with no line about pictures: they go as pictures.
-        assert_eq!(p["text"], "look at this\nand this");
+        // The person's words exactly, with no line about pictures (they go as pictures), and a line for the file.
+        let kept = node.home.join(".local/state/fleetlayer/inbox/s1");
+        let text = p["text"].as_str().unwrap();
+        let (words, file) = text.split_once("\nFile: ").unwrap();
+        assert_eq!(words, "look at this\nand this");
+        let file = std::path::PathBuf::from(file);
+        assert!(file.starts_with(&kept) && file.to_str().unwrap().ends_with("-f1-plan.md"), "{file:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"# Plan");
         assert_eq!(p["messageId"], "person:nathan/m-1");
         assert_eq!(p["images"][0]["mediaType"], "image/png");
         let path = std::path::PathBuf::from(p["images"][0]["path"].as_str().unwrap());
@@ -5368,7 +5418,7 @@ pub(crate) mod live_tests {
             )),
         };
         node.registry.update("pi", "s1", &u).await;
-        let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![] };
+        let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![], files: vec![] };
         assert_eq!(here(&node, "s1", say, "person:nathan").await.unwrap_err().code, code::BUSY);
         assert!(fake.asked.lock().unwrap().is_empty());
     }

@@ -1377,7 +1377,7 @@ const SAY_MAX: usize = crate::prompt::WORDS_MAX;
 enum Act {
     /// Words, the pictures with them (sc-9814, stage 4), and the page's own ID for the message, so a retry after a
     /// send that seemed to fail is never typed twice.
-    Say(String, Vec<crate::pictures::Sent>, Option<String>),
+    Say(String, Vec<crate::pictures::Sent>, Vec<crate::pictures::SentFile>, Option<String>),
     Interrupt,
     SendNow,
     /// The prompt card's fields (sc-9814, stage 3), checked against the prompt the session shows now.
@@ -1444,9 +1444,9 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
                 Err(why) => return done(false, why),
             }
         }
-        Act::Say(text, pictures, message_id) => {
+        Act::Say(text, pictures, files, message_id) => {
             let text = text.replace("\r\n", "\n");
-            if text.trim().is_empty() && pictures.is_empty() {
+            if text.trim().is_empty() && pictures.is_empty() && files.is_empty() {
                 return done(false, "Write something first.".into());
             }
             if text.chars().count() > SAY_MAX {
@@ -1457,9 +1457,16 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
                 Ok(i) => i,
                 Err(why) => return done(false, why),
             };
+            let files = match crate::pictures::check_files(x, files, &images) {
+                Ok(f) => f,
+                Err(why) => return done(false, why),
+            };
             let mut b = serde_json::json!({"text": text, "from": "dashboard"});
             if !images.is_empty() {
                 b["images"] = Value::Array(images);
+            }
+            if !files.is_empty() {
+                b["files"] = Value::Array(files);
             }
             // As the control plane takes one: 8 to 64 letters, digits, - or _; anything else is left out.
             if let Some(m) = message_id.as_deref().filter(|m| {
@@ -1540,6 +1547,8 @@ struct SayJson {
     text: String,
     #[serde(default)]
     images: Vec<crate::pictures::Sent>,
+    #[serde(default)]
+    files: Vec<crate::pictures::SentFile>,
     #[serde(default, rename = "messageId")]
     message_id: Option<String>,
 }
@@ -1580,9 +1589,9 @@ async fn session_say(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|t| t.starts_with("application/json"));
-    let (csrf, text, images, message_id) = if json {
+    let (csrf, text, images, files, message_id) = if json {
         match serde_json::from_slice::<SayJson>(&body) {
-            Ok(f) => (f.csrf, f.text, f.images, f.message_id),
+            Ok(f) => (f.csrf, f.text, f.images, f.files, f.message_id),
             Err(_) => {
                 return (StatusCode::BAD_REQUEST, "That message didn't arrive whole: send it again.").into_response();
             }
@@ -1592,9 +1601,9 @@ async fn session_say(
             form_urlencoded::parse(&body).find(|(f, _)| f == k).map(|(_, v)| v.into_owned()).unwrap_or_default()
         };
         let m = field("messageId");
-        (field("csrf"), field("text"), vec![], (!m.is_empty()).then_some(m))
+        (field("csrf"), field("text"), vec![], vec![], (!m.is_empty()).then_some(m))
     };
-    session_act(app, headers, node, id, &csrf, Act::Say(text, images, message_id)).await
+    session_act(app, headers, node, id, &csrf, Act::Say(text, images, files, message_id)).await
 }
 
 /// `POST /_/sessions/<node>/<id>/answer`: the prompt card's form (sc-9814, stage 3), as the person, through the control
@@ -3031,6 +3040,10 @@ mod tests {
         let (app, sam, csrf, seen) = signed_in_person("delegate").await;
         let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
         assert!(page.contains(r#"data-pics-max="4""#) && page.contains("composer-attach"), "{page}");
+        assert!(
+            page.contains(r#"data-files-max="4""#) && page.contains(r#"aria-label="Add pictures or files""#),
+            "{page}"
+        );
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         let say = |body: Value| {
             let req = Request::post("/_/sessions/laptop/s1/say")
@@ -3052,6 +3065,18 @@ mod tests {
             "{:?}",
             seen.lock().unwrap()
         );
+        // A file of any kind goes with them, by the name the browser gave it (the control plane makes it safe).
+        let r = say(
+            serde_json::json!({"csrf": csrf, "text": "read", "files": [{"name": "plan.md", "data": b64(b"# Plan")}]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(
+            seen.lock().unwrap().contains(&("say s1@laptop read +file:plan.md".into(), Some("p_sam".into()))),
+            "{:?}",
+            seen.lock().unwrap()
+        );
         // A big one fits under the route's own limit (the dashboard's usual 2 MB would refuse it).
         let mut big = b"\xff\xd8\xff".to_vec();
         big.resize(3 << 20, 0);
@@ -3062,6 +3087,7 @@ mod tests {
             serde_json::json!({"csrf": csrf, "text": "x", "images": [{"mediaType": "image/png", "data": b64(b"<svg onload=x>")}]}),
             serde_json::json!({"csrf": csrf, "text": "x", "images": (0..5).map(|_| serde_json::json!({"data": png})).collect::<Vec<_>>()}),
             serde_json::json!({"csrf": "forged", "text": "x", "images": [{"data": png}]}),
+            serde_json::json!({"csrf": csrf, "text": "x", "files": (0..5).map(|n| serde_json::json!({"name": format!("{n}"), "data": png})).collect::<Vec<_>>()}),
         ] {
             let r = say(bad).await.unwrap();
             assert_ne!(r.status(), StatusCode::OK);
@@ -3591,7 +3617,7 @@ mod tests {
                     // (Sam: api; Kim: invoices); the token alone, or another scope, every one.
                     let h = if scope == "delegate" { h } else { HeaderMap::new() };
                     let api = serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"tab": "api-tab", "status": "idle",
-                        "capabilities": {"say": {"pictures": {}}, "prompts": {"answer": {}}},
+                        "capabilities": {"say": {"pictures": {}, "files": {}}, "prompts": {"answer": {}}},
                         "prompt": {"id": "p1", "kind": "permission", "tool": {"name": "Bash", "kind": "shell", "command": "make deploy"},
                             "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No, and tell Claude what to do differently"}]}}});
                     let inv = serde_json::json!({"sessionId": "s2", "node": "billing", "meta": {"tab": "invoices-tab", "status": "idle"}});
@@ -3662,7 +3688,8 @@ mod tests {
                     move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
                         // As the real one: a person's `attach`; Sam may say things in s1 only, and nothing past 409.
                         let to = b["to"].as_str().unwrap_or_default().to_string();
-                        let pics = b["images"].as_array().map(|i| i.iter().map(|p| format!(" +{}", p["mediaType"].as_str().unwrap_or_default())).collect::<String>()).unwrap_or_default();
+                        let mut pics = b["images"].as_array().map(|i| i.iter().map(|p| format!(" +{}", p["mediaType"].as_str().unwrap_or_default())).collect::<String>()).unwrap_or_default();
+                        pics += &b["files"].as_array().map(|i| i.iter().map(|f| format!(" +file:{}", f["name"].as_str().unwrap_or_default())).collect::<String>()).unwrap_or_default();
                         s5.lock().unwrap().push((format!("say {to} {}{pics}", b["text"].as_str().unwrap_or_default()), person(&h)));
                         match (person(&h).as_deref(), to.as_str()) {
                             (Some("p_sam"), "s1@laptop") if b["text"] == "busy" => (StatusCode::CONFLICT, axum::Json(serde_json::json!({"message": "api-tab@laptop is waiting on a prompt: answer it first"}))).into_response(),

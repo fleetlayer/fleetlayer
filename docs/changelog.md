@@ -304,6 +304,12 @@ Most releases need only the installer or a node's own update. These need more, o
   waits in the browser), shows your message at once until the session has it, and says what happened (sent, queued,
   or why not, in the control plane's words). Stop ends a turn, and what waits in the session's queue shows above the
   box with Send now.
+- **Send files with a message.** Files of any kind (a PDF, a log, a spreadsheet) go with what a person says, from the
+  dashboard's message box (pick, paste or drop them) or any client of `POST /v1/sessions/say` (`files: [{name,
+  data}]`): at most 4, 5 MB each, 8 MB together with the pictures. The control plane gives each a safe name and sends
+  them only to a session whose node says it takes files (`capabilities.say.files`, every agent that takes several
+  lines); the node keeps each as it came in the session's inbox for 30 days, mode 0600, and adds a `File: <path>` line
+  for each after the words.
 - **Send pictures from the dashboard.** The message box takes pictures as well as words: pick, paste or drop them,
   see them before they go and take any back. Each is shrunk in the browser to at most 2048 pixels a side, which leaves
   its metadata behind, as the phone does. The control plane's `POST /v1/sessions/say` now takes pictures from the

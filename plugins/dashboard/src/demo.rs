@@ -14,11 +14,12 @@ fn now_ms() -> i64 {
     crate::views::now_ms()
 }
 
-/// What every made-up session can do from elsewhere, as a Claude Code session's node says: pictures with a message,
-/// and its prompts answered.
+/// What every made-up session can do from elsewhere, as a Claude Code session's node says: pictures and files with a
+/// message, and its prompts answered.
 fn capabilities() -> Value {
     json!({"say": {"multiline": true, "whileWorking": "queue",
-            "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]}},
+            "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]},
+            "files": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608}},
         "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}}})
 }
 

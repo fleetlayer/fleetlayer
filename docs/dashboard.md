@@ -65,8 +65,8 @@ admin (People, Teams, Rules, Access, Guests).
   calls and reasoning folded into one line ("Ran 3 shell commands · 12s") that opens into each call and its result,
   and Done where a turn ended. It stays where you scrolled, with a Latest button back to the bottom, and older
   messages load as you scroll up. Under it, a message box writes to the session as you (Enter sends, Shift+Enter
-  starts a new line, and your draft stays in the browser until you send it or sign out), with pictures if you like:
-  pick, paste or drop them, see them before they go and take any back. Stop ends its turn while it
+  starts a new line, and your draft stays in the browser until you send it or sign out), with pictures and files if you
+  like: pick, paste or drop them, see them before they go and take any back. Stop ends its turn while it
   works, and what waits in its queue shows above the box with Send now. When the agent waits on you, its prompt
   shows above the box, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
@@ -314,7 +314,10 @@ figures from an earlier month, and marks a figure not read for twice its interva
   comes back with what happened. Pictures need script: the page shrinks each one to a JPEG at most 2048 pixels a side
   (which leaves its metadata, such as where it was taken, behind), and the dashboard sends them only to a session that
   takes them (its node's `capabilities.say.pictures`), as PNG or JPEG by their first bytes, at most 4, 5 MB each and
-  8 MB together, or the session's own lower limits.
+  8 MB together, or the session's own lower limits. Any other file goes as it is, to a session that takes files
+  (`capabilities.say.files`): at most 4, 5 MB each, 8 MB together with the pictures. A picture to a session that takes
+  files but not pictures is still shrunk the same way and goes as a JPEG file. The agent finds each as a
+  `File: <path>` line after your words, in its session's inbox on its machine, kept 30 days.
 - The **prompt card** above the box answers the session's blocked prompt as the signed-in person: the control
   plane's `POST /v1/sessions/answer` with the delegate token and their `Fleetlayer-Person`, checked as their `answer`
   on that session and audited as them. The dashboard sends an answer only for the prompt the session shows now, and
@@ -357,7 +360,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |
-| `POST /v1/sessions/say`, `/interrupt`, `/send-now` | A session's message box (words and pictures), Stop and Send now, as the person named in `Fleetlayer-Person`. |
+| `POST /v1/sessions/say`, `/interrupt`, `/send-now` | A session's message box (words, pictures and files), Stop and Send now, as the person named in `Fleetlayer-Person`. |
 | `POST /v1/sessions/answer` | A session's prompt card: its blocked prompt answered as the person named in `Fleetlayer-Person`. |
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |

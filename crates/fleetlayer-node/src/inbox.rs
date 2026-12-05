@@ -8,6 +8,9 @@
 //! picture is decoded at a time on a node. A message's pictures are written once, under a name made from its ID, so a
 //! retry of the same message pastes the same files.
 //!
+//! Files of any kind (`SessionAction::Say { files }`, sc-9814) are kept as they came, never opened, run or made
+//! executable, under the message's key, their place and a name made safe ([`l::file_name`]): `<key>-f<n>-<name>`.
+//!
 //! Folders are mode 0700 and files 0600, never through a symbolic link; files older than [`KEEP_DAYS`] days are removed
 //! when the node starts and every six hours after (only real folders and regular files, never what a link points to),
 //! and a removal that fails shows on the node's health.
@@ -18,7 +21,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use base64::Engine;
-use fleetlayer_protocol::link::SayImage;
+use fleetlayer_protocol::link::{self as l, SayFile, SayImage};
 use sha2::{Digest, Sha256};
 
 /// How long a picture is kept.
@@ -131,11 +134,7 @@ pub fn write(home: &Path, session_id: &str, id: Option<&str>, images: &[SayImage
     }
     let dir = root(home).join(session_id);
     make_private_dir(&dir).map_err(|e| format!("making the session's inbox: {e}"))?;
-    // A name from the message's ID (one person's IDs never meet another's: the node gets <person>/<id>).
-    let key = match id {
-        Some(id) => hex::encode(&Sha256::digest(id.as_bytes())[..8]),
-        None => format!("{}-{}", jiff::Timestamp::now().as_second(), hex::encode(rand_bytes())),
-    };
+    let key = message_key(id);
     let mut paths = vec![];
     for (n, image) in images.iter().enumerate() {
         let raw = base64::engine::general_purpose::STANDARD
@@ -152,6 +151,52 @@ pub fn write(home: &Path, session_id: &str, id: Option<&str>, images: &[SayImage
         paths.push(path);
     }
     Ok(paths)
+}
+
+/// Write message `id`'s files for session `session_id` into the inbox under `home`, as they came, once (as
+/// [`write`]). Answers their paths, in order. Each is at most [`l::SAY_FILE_MAX`] bytes, and named safely or refused.
+pub fn write_files(home: &Path, session_id: &str, id: Option<&str>, files: &[SayFile]) -> Result<Vec<PathBuf>, String> {
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    if files.len() > l::SAY_FILES_MAX {
+        return Err(format!("at most {} files with one message", l::SAY_FILES_MAX));
+    }
+    if !valid_session_id(session_id) {
+        return Err("this session's ID can't name a folder".into());
+    }
+    let dir = root(home).join(session_id);
+    make_private_dir(&dir).map_err(|e| format!("making the session's inbox: {e}"))?;
+    let key = message_key(id);
+    let mut paths = vec![];
+    for (n, file) in files.iter().enumerate() {
+        let name = l::file_name(&file.name).ok_or_else(|| format!("file {} has no name that can be kept", n + 1))?;
+        if file.data.len() > l::SAY_FILE_MAX.div_ceil(3) * 4 + 4 {
+            return Err(format!("file {} is over {} MB", n + 1, l::SAY_FILE_MAX >> 20));
+        }
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(file.data.as_bytes())
+            .map_err(|_| format!("file {} isn't base64", n + 1))?;
+        if raw.len() > l::SAY_FILE_MAX {
+            return Err(format!("file {} is over {} MB", n + 1, l::SAY_FILE_MAX >> 20));
+        }
+        let path = dir.join(format!("{key}-f{}-{name}", n + 1));
+        let written = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
+        if !written {
+            write_private(&path, &raw).map_err(|e| format!("keeping file {}: {e}", n + 1))?;
+        }
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
+/// The start of every name a message's pictures and files are kept under: from its ID, so a retry finds them, or new.
+fn message_key(id: Option<&str>) -> String {
+    // A name from the message's ID (one person's IDs never meet another's: the node gets <person>/<id>).
+    match id {
+        Some(id) => hex::encode(&Sha256::digest(id.as_bytes())[..8]),
+        None => format!("{}-{}", jiff::Timestamp::now().as_second(), hex::encode(rand_bytes())),
+    }
 }
 
 fn rand_bytes() -> [u8; 4] {
@@ -257,12 +302,15 @@ pub async fn keep_clean(home: PathBuf) {
         match r {
             Ok(n) => {
                 if n > 0 {
-                    tracing::info!(removed = n, "removed pictures older than {KEEP_DAYS} days from the inbox");
+                    tracing::info!(
+                        removed = n,
+                        "removed pictures and files older than {KEEP_DAYS} days from the inbox"
+                    );
                 }
                 *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             Err(e) => {
-                tracing::warn!("cleaning the pictures inbox: {e}");
+                tracing::warn!("cleaning the inbox of sent pictures and files: {e}");
                 *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
             }
         }
@@ -276,7 +324,7 @@ pub fn problems() -> Vec<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
-        .map(|e| vec![format!("the pictures inbox can't be cleaned ({e})")])
+        .map(|e| vec![format!("the inbox of sent pictures and files can't be cleaned ({e})")])
         .unwrap_or_default()
 }
 
@@ -293,6 +341,38 @@ mod tests {
 
     fn say(bytes: &[u8]) -> SayImage {
         SayImage { media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) }
+    }
+
+    /// A file is kept as it came, under a safe name, mode 0600 and never executable; a retry of the same message finds
+    /// it; a name with nothing left, too many files or one too big are refused.
+    #[test]
+    fn files_are_kept_as_they_came_under_a_safe_name() {
+        let home = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| SayFile {
+            name: name.into(),
+            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+        };
+        let sent = [file("../../.ssh/authorized_keys", b"ssh-ed25519 AAAA"), file("notes.md", b"#!/bin/sh\nrm -rf ~")];
+        let paths = write_files(home.path(), "s1", Some("m1"), &sent).unwrap();
+        assert_eq!(paths.len(), 2);
+        for p in &paths {
+            assert_eq!(p.parent().unwrap(), root(home.path()).join("s1"), "only in the session's inbox");
+        }
+        let name = paths[0].file_name().unwrap().to_str().unwrap();
+        assert!(name.ends_with("-f1-authorized_keys") && !name.starts_with('.'), "{name}");
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), b"#!/bin/sh\nrm -rf ~", "as it came");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&paths[1]).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(write_files(home.path(), "s1", Some("m1"), &sent).unwrap(), paths, "a retry finds them");
+        assert!(write_files(home.path(), "s1", None, &[file("..", b"x")]).unwrap_err().contains("no name"));
+        let five: Vec<SayFile> = (0..5).map(|n| file(&format!("{n}.txt"), b"x")).collect();
+        assert!(write_files(home.path(), "s1", None, &five).unwrap_err().contains("at most 4"));
+        let big = vec![0u8; l::SAY_FILE_MAX + 1];
+        assert!(write_files(home.path(), "s1", None, &[file("big.bin", &big)]).unwrap_err().contains("over 5 MB"));
+        assert!(write_files(home.path(), "../x", None, &sent).is_err());
     }
 
     #[test]

@@ -2347,6 +2347,10 @@ pub struct PostSay {
     /// most 5 MB, 8 MB together.
     #[serde(default)]
     images: Vec<fleetlayer_protocol::link::SayImage>,
+    /// Files of any kind sent with it: `[{name, data}]`, `data` base64. At most 4, each at most 5 MB, 8 MB together
+    /// with the pictures; only from where pictures may come, and only to a session that takes files.
+    #[serde(default)]
+    files: Vec<fleetlayer_protocol::link::SayFile>,
     /// Which app the person wrote it in. Accepted and ignored: where it came from is known from the credential.
     #[serde(default)]
     #[allow(dead_code)]
@@ -2417,8 +2421,11 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, body: axu
     let s: PostSay = serde_json::from_slice(&bytes).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     drop(bytes);
     // Pictures only from the person's own device or the dashboard acting for them: a page's chat sends words.
-    if !pictured && !s.images.is_empty() {
-        return Err((StatusCode::FORBIDDEN, "pictures are sent from a person's own device or the dashboard".into()));
+    if !pictured && !(s.images.is_empty() && s.files.is_empty()) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "pictures and files are sent from a person's own device or the dashboard".into(),
+        ));
     }
     say_posted(app, headers, s).await
 }
@@ -2487,7 +2494,7 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
         Some(_) => s.page.clone().filter(|p| crate::shares::is_page(p)),
         None => None,
     };
-    let (app2, to, text, images) = (app.clone(), s.to.clone(), s.text.clone(), s.images);
+    let (app2, to, text, images, files) = (app.clone(), s.to.clone(), s.text.clone(), s.images, s.files);
     let task = tokio::spawn(async move {
         // The node keeps a message's ID with what a say left in the box: one person's IDs never meet another's.
         let node_id = id.as_ref().map(|id| format!("{person}/{id}"));
@@ -2499,6 +2506,7 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
             &text,
             node_id.as_deref(),
             images,
+            files,
             via.as_deref(),
             page.as_deref(),
         )
@@ -3169,6 +3177,7 @@ mod tests {
         // or send-now (sc-9038 review).
         let say = |page: Option<&str>| PostSay {
             images: vec![],
+            files: vec![],
             to: "review@laptop".into(),
             text: "hi".into(),
             from: Some("a page".into()),

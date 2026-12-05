@@ -461,6 +461,31 @@ pub struct SayCapabilities {
     /// Pictures can go with a say, within these limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pictures: Option<PictureLimits>,
+    /// Files of any kind can go with a say, within these limits (sc-9814).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FileLimits>,
+}
+
+/// What files a say can carry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLimits {
+    /// The most files with one say.
+    pub max: u32,
+    /// The most bytes of one file, and of all of a say's pictures and files together.
+    pub max_bytes: u64,
+    pub total_bytes: u64,
+}
+
+impl FileLimits {
+    /// What the link carries with one say: every node's limits.
+    pub fn say() -> FileLimits {
+        FileLimits {
+            max: crate::link::SAY_FILES_MAX as u32,
+            max_bytes: crate::link::SAY_FILE_MAX as u64,
+            total_bytes: crate::link::SAY_IMAGES_TOTAL_MAX as u64,
+        }
+    }
 }
 
 /// What becomes of a say while the agent works.

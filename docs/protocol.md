@@ -322,7 +322,8 @@ when `session_commands: []`, `mcp` when `mcp_server: false`). A session with no 
 doesn't declare any, gets what the node knows of its agent by name: Claude Code takes what's typed (several lines,
 pictures, queued while it works) and slash commands; every agent stops on its interrupt key. The node's own acts check
 the same value, so what's shown and what's done can't drift apart, and the control plane sends pictures only to a
-session whose `say.pictures` is there.
+session whose `say.pictures` is there, and files only to one whose `say.files` is there (the node gives `files` to any
+agent that takes several lines).
 
 Capabilities say what Fleetlayer can do with the session, never what a given caller may do: the access policy still
 decides that for each caller, and an app shows its refusal as it does for anything else.
@@ -596,6 +597,18 @@ as a paste of its own, which Claude Code shows as `[Image #N]` and attaches; Ent
 as the text and exactly one pill per picture. The node keeps the numbers of the pills it read back with what a say
 left, and finishes, takes back or withdraws only a box with exactly those (a picture the person dropped in is never
 sent or deleted). Only Claude Code takes pictures so far (`capabilities.say.pictures`).
+
+**Files with what's said.** `POST /v1/sessions/say` takes `files: [{name, data}]` too (`data` is the file's bytes as
+base64), from wherever pictures may come: at most 4 files of any kind, each at most 5 MB, and 8 MB together with the
+pictures. The control plane replaces each `name` with a safe one (only its last part; letters, digits, `. _ - ( ) + ,`
+and spaces, every other character `_`; no dot at either end; at most 100 bytes), refuses one with nothing left, records
+each file's name and size in the audit log, and sends nothing to a session whose `capabilities.say.files` is missing,
+or that its node hasn't reported (a node from before files would drop them unread).
+On the link they ride in `SessionAction::Say.files`. The node writes each file as it came, never opened, run or made
+executable, to the session's inbox as `<message key>-f<n>-<name>` (mode 0600, never through a link, once per message,
+removed after 30 days with the pictures), and adds a line `File: <path>` for each after the person's words, checked
+again with them as anything typed is (8,000 bytes, 200 lines). The node
+offers files to every agent that takes several lines (`say.multiline`), through its terminal or its own API.
 
 **Who said it.** In a session on a node the person doesn't own (a team's or a tenant's node, or someone else's
 machine), the control plane puts a first line in front of what they say: `From <display name, else handle> (<where>):

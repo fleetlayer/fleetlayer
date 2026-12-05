@@ -1629,6 +1629,7 @@ pub fn composer(
     note: Option<Result<&str, &str>>,
 ) -> String {
     let pics = crate::pictures::limits(x);
+    let files = crate::pictures::file_limits(x);
     if let Some(w) = can_say.err() {
         return format!(r#"<p class="hint composer-off" role="note">{}</p>"#, esc(w));
     }
@@ -1638,7 +1639,7 @@ pub fn composer(
         None => String::new(),
     };
     format!(
-        r#"<form class="composer" method="post" action="{base}/say" data-draft="{draft}"{pic_data}><input type="hidden" name="csrf" value="{csrf}"><ul class="composer-pics" aria-label="Pictures to send" hidden></ul><div class="composer-box">{attach}<label class="sr-only" for="say-text">Message to {tab}</label><textarea id="say-text" class="composer-text" name="text" rows="1" maxlength="100000" placeholder="Message {tab}" required></textarea><div class="composer-actions"><button type="submit" class="btn btn-sm composer-stop" formaction="{base}/interrupt" formnovalidate{stop_hidden}>{stop_icon}Stop</button><button type="submit" class="btn btn-sm btn-primary composer-send">Send</button></div></div><p class="composer-note" role="status" aria-live="polite">{note_html}</p></form>"#,
+        r#"<form class="composer" method="post" action="{base}/say" data-draft="{draft}"{pic_data}{file_data}><input type="hidden" name="csrf" value="{csrf}"><ul class="composer-pics" aria-label="{to_send}" hidden></ul><div class="composer-box">{attach}<label class="sr-only" for="say-text">Message to {tab}</label><textarea id="say-text" class="composer-text" name="text" rows="1" maxlength="100000" placeholder="Message {tab}" required></textarea><div class="composer-actions"><button type="submit" class="btn btn-sm composer-stop" formaction="{base}/interrupt" formnovalidate{stop_hidden}>{stop_icon}Stop</button><button type="submit" class="btn btn-sm btn-primary composer-send">Send</button></div></div><p class="composer-note" role="status" aria-live="polite">{note_html}</p></form>"#,
         base = esc(base),
         draft = esc(&format!("{}/{}/{}", draft_owner, x.node, x.session_id)),
         csrf = esc(csrf),
@@ -1652,13 +1653,24 @@ pub fn composer(
                 l.max_bytes.min(l.total_bytes / l.max)
             ))
             .unwrap_or_default(),
-        attach = if pics.is_some() {
-            format!(
+        file_data = files
+            .map(|l| format!(
+                r#" data-files-max="{}" data-file-bytes="{}" data-all-bytes="{}""#,
+                l.max, l.max_bytes, l.total_bytes
+            ))
+            .unwrap_or_default(),
+        to_send = if files.is_some() { "Pictures and files to send" } else { "Pictures to send" },
+        attach = match (pics.is_some(), files.is_some()) {
+            // Any file: pictures among them are still shrunk and sent as pictures.
+            (_, true) => format!(
+                r#"<button type="button" class="composer-attach" aria-label="Add pictures or files" title="Add pictures or files (or paste or drop them)" hidden>{}</button><input type="file" class="composer-file" multiple hidden tabindex="-1">"#,
+                icon("paperclip")
+            ),
+            (true, false) => format!(
                 r#"<button type="button" class="composer-attach" aria-label="Add pictures" title="Add pictures (or paste or drop them)" hidden>{}</button><input type="file" class="composer-file" accept="image/png,image/jpeg,image/gif,image/webp,image/heic" multiple hidden tabindex="-1">"#,
                 icon("photo-plus")
-            )
-        } else {
-            String::new()
+            ),
+            (false, false) => String::new(),
         },
     )
 }

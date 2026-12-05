@@ -284,7 +284,12 @@ pub fn blocked(p: &wire::Permission) -> BlockedPrompt {
 
 fn capabilities() -> ext::SessionCapabilities {
     ext::SessionCapabilities {
-        say: Some(ext::SayCapabilities { while_working: ext::WhileWorking::Queue, multiline: true, pictures: None }),
+        say: Some(ext::SayCapabilities {
+            while_working: ext::WhileWorking::Queue,
+            multiline: true,
+            pictures: None,
+            files: None,
+        }),
         queue: Some(ext::QueueCapabilities { edit: true, send_now: true }),
         interrupt: true,
         prompts: Some(ext::PromptCapabilities {

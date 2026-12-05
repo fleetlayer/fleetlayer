@@ -290,45 +290,70 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     let retryId = null;
     box.addEventListener("input", () => { grow(); save(); retryId = null; });
 
-    // Pictures (sc-9814, stage 4): picked, pasted or dropped, each shrunk here to a JPEG at most 2048 pixels a side
-    // (which leaves its metadata behind, as the phone does) and small enough for what the session takes.
+    // Pictures (sc-9814, stage 4) and files (stage 5): picked, pasted or dropped. Each picture is shrunk here to a
+    // JPEG at most 2048 pixels a side (which leaves its metadata behind, as the phone does) and small enough for what
+    // the session takes; any other file goes as it is, within the session's limits. `pics` holds both.
     const attach = form.querySelector(".composer-attach");
     const picker = form.querySelector(".composer-file");
     const picList = form.querySelector(".composer-pics");
     const most = Number(form.dataset.picsMax || 0);
     const picBytes = Number(form.dataset.picBytes || 0);
+    const mostFiles = Number(form.dataset.filesMax || 0);
+    const fileBytes = Number(form.dataset.fileBytes || 0);
+    const allBytes = Number(form.dataset.allBytes || 0);
     let pics = [];
+    const count = (kind) => pics.filter((p) => p.kind === kind).length;
+    const size = (n) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
     const drawPics = () => {
       picList.replaceChildren(...pics.map((p, i) => {
         const li = document.createElement("li");
-        li.className = "composer-pic";
-        const img = document.createElement("img");
-        img.src = p.url;
-        img.alt = `Picture ${i + 1} to send`;
+        const what = p.kind === "file" ? `file ${p.name}` : `picture ${i + 1}`;
+        if (p.kind === "file") {
+          li.className = "composer-pic composer-doc";
+          const name = document.createElement("span");
+          name.className = "composer-doc-name";
+          name.textContent = p.name;
+          const bytes = document.createElement("span");
+          bytes.className = "composer-doc-size";
+          bytes.textContent = size(p.bytes);
+          li.append(name, bytes);
+        } else {
+          li.className = "composer-pic";
+          const img = document.createElement("img");
+          img.src = p.url;
+          img.alt = `Picture ${i + 1} to send`;
+          li.append(img);
+        }
         const x = document.createElement("button");
         x.type = "button";
         x.className = "composer-pic-remove";
-        x.setAttribute("aria-label", `Remove picture ${i + 1}`);
+        x.setAttribute("aria-label", `Remove ${what}`);
         x.textContent = "×";
         x.addEventListener("click", () => {
-          URL.revokeObjectURL(p.url);
+          if (p.url) URL.revokeObjectURL(p.url);
           pics = pics.filter((q) => q !== p);
           drawPics();
           box.focus();
         });
-        li.append(img, x);
+        li.append(x);
         return li;
       }));
       picList.hidden = pics.length === 0;
       box.required = pics.length === 0;
-      if (attach) attach.disabled = pics.length >= most;
+      if (attach) attach.disabled = count("picture") >= most && count("file") >= mostFiles;
     };
     const asJpeg = (canvas, q) => new Promise((done) => canvas.toBlob(done, "image/jpeg", q));
-    const shrink = async (file) => {
+    const base64 = (blob) => new Promise((done, fail) => {
+      const r = new FileReader();
+      r.onload = () => done(String(r.result).split(",")[1] || "");
+      r.onerror = fail;
+      r.readAsDataURL(blob);
+    });
+    const shrink = async (file, limit = picBytes) => {
       const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
       let side = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
       let blob = null;
-      for (let round = 0; round < 4 && !(blob && blob.size <= picBytes); round++) {
+      for (let round = 0; round < 4 && !(blob && blob.size <= limit); round++) {
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.round(bitmap.width * side));
         canvas.height = Math.max(1, Math.round(bitmap.height * side));
@@ -338,41 +363,55 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
         g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         for (const q of [0.85, 0.7, 0.55]) {
           blob = await asJpeg(canvas, q);
-          if (blob && blob.size <= picBytes) break;
+          if (blob && blob.size <= limit) break;
         }
         side *= 0.7;
       }
       bitmap.close();
-      if (!blob || blob.size > picBytes) throw new Error("too big");
-      const data = await new Promise((done, fail) => {
-        const r = new FileReader();
-        r.onload = () => done(String(r.result).split(",")[1]);
-        r.onerror = fail;
-        r.readAsDataURL(blob);
-      });
-      return { data, url: URL.createObjectURL(blob) };
+      if (!blob || blob.size > limit) throw new Error("too big");
+      return { kind: "picture", data: await base64(blob), bytes: blob.size, url: URL.createObjectURL(blob) };
     };
+    const isPicture = (f) => /^image\/(png|jpeg|gif|webp|heic|heif|avif|bmp)$/.test(f.type);
     const addPics = async (files) => {
       for (const f of files) {
-        if (pics.length >= most) {
-          tell(false, `At most ${most} ${most === 1 ? "picture" : "pictures"} with one message.`);
-          break;
-        }
+        const asPicture = most > 0 && isPicture(f);
         try {
-          pics.push(await shrink(f));
-        } catch {
-          tell(false, "That picture couldn't be read here: try a PNG or JPEG.");
+          if (asPicture) {
+            if (count("picture") >= most) { tell(false, `At most ${most} ${most === 1 ? "picture" : "pictures"} with one message.`); continue; }
+            const p = await shrink(f).catch(() => { throw new Error("That picture couldn't be read here: try a PNG or JPEG."); });
+            pics.push(p);
+          } else {
+            if (mostFiles === 0) { tell(false, "This session takes pictures, not other files."); continue; }
+            if (count("file") >= mostFiles) { tell(false, `At most ${mostFiles} ${mostFiles === 1 ? "file" : "files"} with one message.`); continue; }
+            if (f.size > fileBytes && !isPicture(f)) { tell(false, `${f.name} is too big: at most ${size(fileBytes)} a file.`); continue; }
+            if (isPicture(f)) {
+              // A picture to a session that takes files only: shrunk all the same, so its metadata stays behind.
+              const p = await shrink(f, fileBytes).catch(() => { throw new Error("That picture couldn't be read here."); });
+              pics.push({ kind: "file", name: `${(f.name || "picture").replace(/\.[^.]*$/, "")}.jpg`, data: p.data, bytes: p.bytes, url: p.url });
+            } else {
+              pics.push({ kind: "file", name: f.name || "file", data: await base64(f), bytes: f.size });
+            }
+          }
+          const total = pics.reduce((n, p) => n + p.bytes, 0);
+          if (allBytes && total > allBytes) {
+            const p = pics.pop();
+            if (p.url) URL.revokeObjectURL(p.url);
+            tell(false, `Those come to over ${size(allBytes)} together: send some in another message.`);
+          }
+        } catch (e) {
+          tell(false, e.message || "That file couldn't be read here.");
         }
         drawPics();
       }
     };
-    const imagesIn = (list) => [...(list || [])].filter((f) => f.type.startsWith("image/"));
-    if (attach && most > 0) {
+    const takes = (f) => (most > 0 && isPicture(f)) || mostFiles > 0;
+    const filesIn = (list) => [...(list || [])].filter(takes);
+    if (attach && (most > 0 || mostFiles > 0)) {
       attach.hidden = false;
       attach.addEventListener("click", () => picker.click());
       picker.addEventListener("change", () => { addPics([...picker.files]); picker.value = ""; });
       box.addEventListener("paste", (e) => {
-        const files = imagesIn(e.clipboardData && e.clipboardData.files);
+        const files = filesIn(e.clipboardData && e.clipboardData.files);
         if (files.length) { e.preventDefault(); addPics(files); }
       });
       const zone = form.querySelector(".composer-box");
@@ -384,7 +423,7 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       form.addEventListener("dragleave", (e) => { if (!form.contains(e.relatedTarget)) zone.classList.remove("is-dropping"); });
       form.addEventListener("drop", (e) => {
         zone.classList.remove("is-dropping");
-        const files = imagesIn(e.dataTransfer.files);
+        const files = filesIn(e.dataTransfer.files);
         if (files.length) { e.preventDefault(); addPics(files); }
       });
     }
@@ -407,7 +446,9 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       const headers = { Accept: "application/json" };
       if (saying) { body.set("text", text); body.set("messageId", messageId); }
       if (sending.length) {
-        body = JSON.stringify({ csrf: form.elements.csrf.value, text, messageId, images: sending.map((p) => ({ mediaType: "image/jpeg", data: p.data })) });
+        const images = sending.filter((p) => p.kind === "picture").map((p) => ({ mediaType: "image/jpeg", data: p.data }));
+        const files = sending.filter((p) => p.kind === "file").map((p) => ({ name: p.name, data: p.data }));
+        body = JSON.stringify({ csrf: form.elements.csrf.value, text, messageId, images, files });
         headers["Content-Type"] = "application/json";
         pics = [];
         drawPics();
@@ -428,6 +469,13 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
           const strip = document.createElement("div");
           strip.className = "msg-pics";
           for (const p of sending) {
+            if (p.kind === "file") {
+              const doc = document.createElement("span");
+              doc.className = "msg-doc";
+              doc.textContent = p.name;
+              strip.append(doc);
+              continue;
+            }
             const img = document.createElement("img");
             img.src = p.url;
             img.alt = "";

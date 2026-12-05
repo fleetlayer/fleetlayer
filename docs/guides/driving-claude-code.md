@@ -90,6 +90,8 @@ editor's name.
 - **Pasted text** arrives wrapped in `<pasted_content>` markers.
 - **Pictures:** Fleetlayer types a person's words, then a `Picture:` line with the pictures, which show in the box as
   `[Image #N]`. A client that matches what it sent with the transcript by its text should leave that last line out.
+- **Files:** each file a person sends adds a `File: <path>` line after their words (before any `Picture:` line), so
+  leave those out too when matching by text.
 
 ## Testing it
 

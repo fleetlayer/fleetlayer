@@ -813,7 +813,7 @@ pub async fn say_as_person(
     id: Option<&str>,
     images: Vec<l::SayImage>,
 ) -> Result<l::SessionActed, RpcError> {
-    say_as_person_via(app, tenant, person, to, text, id, images, None, None).await
+    say_as_person_via(app, tenant, person, to, text, id, images, vec![], None, None).await
 }
 
 /// [`say_as_person`], saying where the person wrote it (`via`: `the Fleetlayer app`, `a page's chat: <space>/<folder>`,
@@ -829,10 +829,12 @@ pub async fn say_as_person_via(
     text: &str,
     id: Option<&str>,
     images: Vec<l::SayImage>,
+    files: Vec<l::SayFile>,
     via: Option<&str>,
     page: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
-    let text = l::sayable_with(text, images.len()).map_err(RpcError::invalid_params)?;
+    let attached = images.len() + files.len();
+    let text = l::sayable_with(text, attached).map_err(RpcError::invalid_params)?;
     // Through a page's chat (the pages service names the page): someone the page was shared with for asking may say
     // this when their own access wouldn't let them (`shares::chat_opens`).
     let mut grant = None;
@@ -854,7 +856,7 @@ pub async fn say_as_person_via(
         None => text,
     };
     // Checked again with the line in front, as the node will: a message right at the limit has no room for it.
-    let text = l::sayable_with(&text, images.len())
+    let text = l::sayable_with(&text, attached)
         .map_err(|e| RpcError::invalid_params(format!("{e} (with the line naming you in front)")))?;
     if let Some((node, s)) = &named {
         record_named(app, tenant, node, person, s, &text).await?;
@@ -864,9 +866,12 @@ pub async fn say_as_person_via(
     if images.len() > l::SAY_IMAGES_MAX {
         return Err(RpcError::invalid_params(format!("at most {} pictures with one message", l::SAY_IMAGES_MAX)));
     }
+    if files.len() > l::SAY_FILES_MAX {
+        return Err(RpcError::invalid_params(format!("at most {} files with one message", l::SAY_FILES_MAX)));
+    }
     let (session, node) =
         split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
-    let action = l::SessionAction::Say { text, id: id.map(str::to_string), images };
+    let action = l::SessionAction::Say { text, id: id.map(str::to_string), images, files };
     act_as_with(app, tenant, person, session, node, action, None, true, grant).await
 }
 
@@ -996,6 +1001,46 @@ fn no_pictures(sessions: &[serde_json::Value], name: &str) -> Option<String> {
     }
     let harness = s["meta"]["harness"].as_str().unwrap_or("an agent");
     Some(format!("runs {harness}, which doesn't take pictures"))
+}
+
+/// Why the session `name` among a node's `sessions` can't take files with a say, if it can't (as [`no_pictures`]),
+/// and unlike pictures a session the node hasn't reported too: a node from before files would drop them unread.
+fn no_files(sessions: &[serde_json::Value], name: &str) -> Option<String> {
+    let by_id = sessions.iter().find(|s| s["sessionId"].as_str() == Some(name));
+    let Some(s) =
+        by_id.or_else(|| sessions.iter().find(|s| s["ended"].is_null() && s["meta"]["tab"].as_str() == Some(name)))
+    else {
+        return Some("is a session its node hasn't reported yet, so it can't be sent files".into());
+    };
+    if s["meta"]["capabilities"]["say"]["files"].is_object() {
+        return None;
+    }
+    let harness = s["meta"]["harness"].as_str().unwrap_or("an agent");
+    Some(format!("runs {harness}, which doesn't take files"))
+}
+
+/// Each file of a say as `(safe name, bytes)`, or why they can't be sent: at most [`l::SAY_FILES_MAX`], each within
+/// [`l::SAY_FILE_MAX`], named safely ([`l::file_name`], which replaces what the sender called it). Any kind of file.
+pub(crate) fn say_files(files: &mut [l::SayFile]) -> Result<Vec<(String, usize)>, String> {
+    use base64::Engine;
+    if files.len() > l::SAY_FILES_MAX {
+        return Err(format!("at most {} files with one message", l::SAY_FILES_MAX));
+    }
+    let mut out = Vec::new();
+    for (n, file) in files.iter_mut().enumerate() {
+        if file.data.len() > l::SAY_FILE_MAX.div_ceil(3) * 4 + 4 {
+            return Err(format!("file {} is over {} MB", n + 1, l::SAY_FILE_MAX >> 20));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&file.data)
+            .map_err(|_| format!("file {} isn't base64", n + 1))?;
+        if bytes.len() > l::SAY_FILE_MAX {
+            return Err(format!("file {} is over {} MB", n + 1, l::SAY_FILE_MAX >> 20));
+        }
+        file.name = l::file_name(&file.name).ok_or_else(|| format!("file {} needs a name", n + 1))?;
+        out.push((file.name.clone(), bytes.len()));
+    }
+    Ok(out)
 }
 
 /// Each picture of a say as `(type, bytes)`, or why they can't be sent: at most [`l::SAY_IMAGES_MAX`], each a PNG or
@@ -1164,12 +1209,21 @@ async fn act_as_with(
         }
         _ => crate::authz::check_why(app, tenant, caller, verb, &target, why).await?,
     }
-    // A say's pictures, looked at only now: the person may say this here and is within their rate.
+    // A say's pictures and files, looked at only now: the person may say this here and is within their rate.
     let mut pictures = Vec::new();
-    if let l::SessionAction::Say { images, .. } = &mut action
-        && !images.is_empty()
+    let mut sent_files = Vec::new();
+    if let l::SessionAction::Say { images, files, .. } = &mut action
+        && !(images.is_empty() && files.is_empty())
     {
         pictures = say_images(images).map_err(RpcError::invalid_params)?;
+        sent_files = say_files(files).map_err(RpcError::invalid_params)?;
+        let total = pictures.iter().map(|(_, n)| n).sum::<usize>() + sent_files.iter().map(|(_, n)| n).sum::<usize>();
+        if total > l::SAY_IMAGES_TOTAL_MAX {
+            return Err(RpcError::invalid_params(format!(
+                "the pictures and files of one message come to over {} MB",
+                l::SAY_IMAGES_TOTAL_MAX >> 20
+            )));
+        }
         // Only to a session that takes them, as its node says (`meta.capabilities.say.pictures`): one that doesn't
         // would get the text with the pictures dropped. A failed lookup is a refusal too (nothing was typed, so the
         // message can go again); a session the node hasn't reported is left to the node, which checks the same.
@@ -1177,7 +1231,9 @@ async fn act_as_with(
             tracing::error!("reading node {node}'s sessions before sending it pictures: {e}");
             RpcError::refused("the control plane can't check that session now: nothing was sent, try again")
         })?;
-        if let Some(why) = no_pictures(&sessions, session) {
+        let why = if pictures.is_empty() { None } else { no_pictures(&sessions, session) };
+        let why = why.or_else(|| if sent_files.is_empty() { None } else { no_files(&sessions, session) });
+        if let Some(why) = why {
             return Err(RpcError::refused(format!("{session}@{node} {why}, so nothing was sent")));
         }
     }
@@ -1190,7 +1246,12 @@ async fn act_as_with(
         l::SessionAction::Say { text, .. } => {
             let said = format!("say {}", serde_json::to_string(text).unwrap_or_default());
             // Which pictures went with it, never their bytes.
-            let with: Vec<String> = pictures.iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
+            let mut with: Vec<String> = pictures.iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
+            with.extend(
+                sent_files
+                    .iter()
+                    .map(|(name, n)| format!("file {} {n} bytes", serde_json::to_string(name).unwrap_or_default())),
+            );
             Some(if with.is_empty() { said } else { format!("{said} with {}", with.join(", ")) })
         }
         l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
@@ -3504,6 +3565,7 @@ mod tests {
                 "mine",
                 None,
                 vec![],
+                vec![],
                 Some("the Fleetlayer app"),
                 None,
             )
@@ -3516,6 +3578,7 @@ mod tests {
                 "review@home",
                 "From Nathan B: ship it",
                 None,
+                vec![],
                 vec![],
                 Some("dash\nboard"),
                 None,
@@ -3540,9 +3603,20 @@ mod tests {
             )
             .await
             .unwrap();
-            say_as_person_via(&app, "default", "person:nathan", "review@home", "now named", None, vec![], None, None)
-                .await
-                .unwrap();
+            say_as_person_via(
+                &app,
+                "default",
+                "person:nathan",
+                "review@home",
+                "now named",
+                None,
+                vec![],
+                vec![],
+                None,
+                None,
+            )
+            .await
+            .unwrap();
             let served = home.served.lock().await.clone();
             assert_eq!(served[2]["text"], "From Nathan B: now named");
         }
@@ -3574,6 +3648,7 @@ mod tests {
                         "review@home",
                         "fix the header",
                         None,
+                        vec![],
                         vec![],
                         Some("a page's chat"),
                         page,
@@ -3636,7 +3711,7 @@ mod tests {
         #[tokio::test]
         async fn only_a_person_says_something_checked_as_their_attach() {
             let (app, home) = fleet().await;
-            let say = l::SessionAction::Say { text: "yes".into(), id: None, images: vec![] };
+            let say = l::SessionAction::Say { text: "yes".into(), id: None, images: vec![], files: vec![] };
             let e = act_as_service(&app, "default", "quietdeck", "review@home", say, None).await.unwrap_err();
             assert!(e.message.contains("only a signed-in person"), "{}", e.message);
 
@@ -3736,6 +3811,44 @@ mod tests {
             let log: Vec<String> =
                 sqlx::query_scalar("SELECT reason FROM audit_log ORDER BY seq").fetch_all(&app.db).await.unwrap();
             assert!(log.iter().any(|r| r == "carried out: say \"\" with png 100 bytes"), "{log:?}");
+            // Files (sc-9814): named safely, refused where the node doesn't take them, carried where it does, audited
+            // by name and size, and counted with the pictures against the total.
+            let file = |name: &str, bytes: &[u8]| l::SayFile { name: name.into(), data: b64(bytes) };
+            let mut named = [file("../../.ssh/id_rsa", b"key"), file("notes.md", b"# hi")];
+            assert_eq!(say_files(&mut named).unwrap(), vec![("id_rsa".to_string(), 3), ("notes.md".to_string(), 4)]);
+            assert!(say_files(&mut [file("..", b"x")]).unwrap_err().contains("needs a name"));
+            assert!(say_files(&mut vec![file("a", b"x"); 5]).unwrap_err().contains("at most 4"));
+            assert!(say_files(&mut [file("big", &vec![0; l::SAY_FILE_MAX + 1])]).unwrap_err().contains("over 5 MB"));
+            let with_file = |text: &'static str| {
+                say_as_person_via(
+                    &app,
+                    "default",
+                    "person:nathan",
+                    "review@home",
+                    text,
+                    None,
+                    vec![],
+                    vec![file("plan.md", b"# Plan")],
+                    None,
+                    None,
+                )
+            };
+            let e = with_file("read this").await.unwrap_err();
+            assert!(e.message.contains("runs codex, which doesn't take files"), "{}", e.message);
+            // A session its node hasn't reported: refused, as a node from before files would drop them.
+            crate::db::replace_sessions(&app.db, "default", "home", &[]).await.unwrap();
+            let e = with_file("read this").await.unwrap_err();
+            assert!(e.message.contains("hasn't reported yet"), "{}", e.message);
+            let takes_files =
+                json!({"say": {"whileWorking": "queue", "files": {"max": 4, "maxBytes": 1, "totalBytes": 1}}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[review(takes_files)]).await.unwrap();
+            let before = home.served.lock().await.len();
+            with_file("").await.unwrap();
+            let served = home.served.lock().await.clone();
+            assert_eq!(served[before]["files"][0]["name"], "plan.md");
+            let log: Vec<String> =
+                sqlx::query_scalar("SELECT reason FROM audit_log ORDER BY seq").fetch_all(&app.db).await.unwrap();
+            assert!(log.iter().any(|r| r == "carried out: say \"\" with file \"plan.md\" 6 bytes"), "{log:?}");
             // Dana still isn't told anything about the node: her refusal is the access one, pictures or not.
             let e = say_as_person(&app, "default", "person:dana", "review@home", "look", None, vec![png(100)])
                 .await
@@ -3748,7 +3861,7 @@ mod tests {
                     .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{text:?}");
             }
-            assert_eq!(home.served.lock().await.len(), 2);
+            assert_eq!(home.served.lock().await.len(), 3, "the picture and the file, and nothing refused");
         }
 
         /// What a session share opens reaches exactly the shared session: the node is asked by its ID, so it refuses
@@ -4635,9 +4748,10 @@ mod tests {
             let deny = "deny:\n  - { who: \"planning@laptop\", can: [read], to: [\"review@home\"] }\n";
             crate::authz::store(&app.db, "default", &policy(deny)).await.unwrap();
             for (i, name) in ["nobody", "review"].into_iter().enumerate() {
-                let e = crate::handoffs::start(&app, "default", "laptop", handoff(name, &format!("h00000000000000c{i}")))
-                    .await
-                    .unwrap_err();
+                let e =
+                    crate::handoffs::start(&app, "default", "laptop", handoff(name, &format!("h00000000000000c{i}")))
+                        .await
+                        .unwrap_err();
                 assert_eq!(e.message, "planning@laptop may reach no session by that name on home", "{name}");
             }
         }

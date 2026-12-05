@@ -108,6 +108,7 @@ impl Kind {
                 while_working: ext::WhileWorking::Steer,
                 multiline: true,
                 pictures: Some(ext::PictureLimits::say()),
+                files: None,
             }),
             // Codex's daemon queue: reported, and sent now by steering it in. Never edited: a say steers, so none of
             // the person's messages from Fleetlayer waits there to take back.

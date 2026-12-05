@@ -472,6 +472,8 @@ fn capabilities(hooks: bool) -> SessionCapabilities {
             while_working: WhileWorking::Queue,
             multiline: true,
             pictures: Some(PictureLimits::say()),
+            // The node adds files itself, to any agent that takes several lines.
+            files: None,
         }),
         queue: Some(QueueCapabilities { edit: true, send_now: true }),
         interrupt: true,

@@ -694,4 +694,8 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .composer-attach .i { width: 1.25rem; height: 1.25rem; }
 .bubble .msg-pics { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-2xs); }
 .bubble .msg-pics:first-child { margin-top: 0; }
+.composer-doc { width: auto; max-width: 14rem; padding: var(--space-2xs) var(--space-xl) var(--space-2xs) var(--space-xs); display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+.composer-doc-name { font-size: var(--text-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-doc-size { font-size: var(--text-xs); color: var(--color-ink-3); }
+.bubble .msg-doc { display: inline-flex; align-items: center; max-width: 100%; padding: var(--space-3xs) var(--space-xs); border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bubble .msg-pics img { width: 4rem; height: 4rem; object-fit: cover; border-radius: var(--radius-sm); }

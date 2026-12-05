@@ -3,7 +3,7 @@
 //! carried out, and the node's own acts check the same value, so the two can't drift apart.
 
 use fleetlayer_protocol::ext::{
-    HarnessRole, PictureLimits, SayCapabilities, SessionCapabilities, SessionManagerRole, WhileWorking,
+    FileLimits, HarnessRole, PictureLimits, SayCapabilities, SessionCapabilities, SessionManagerRole, WhileWorking,
 };
 
 /// What the node can do with a session of `harness`, given its harness plugin's role (`None`: no plugin speaks for
@@ -34,11 +34,12 @@ pub fn compute(
     let hosted = plugin.is_some_and(|p| p.hosts);
     SessionCapabilities {
         // Typed in through the session manager or said through the agent's API, the pictures within the link's limits.
-        say: agent
-            .say
-            .clone()
-            .filter(|_| keys || api_say)
-            .map(|s| SayCapabilities { pictures: s.pictures.map(|_| PictureLimits::say()), ..s }),
+        // Files go to any agent that takes several lines: the node keeps them and adds a `File: <path>` line for each.
+        say: agent.say.clone().filter(|_| keys || api_say).map(|s| SayCapabilities {
+            pictures: s.pictures.map(|_| PictureLimits::say()),
+            files: s.multiline.then(FileLimits::say),
+            ..s
+        }),
         queue: agent.queue.clone().map(|mut q| {
             q.edit &= keys || api_withdraw;
             q.send_now &= keys || api_send_now;
@@ -66,6 +67,7 @@ fn known(harness: Option<&str>) -> SessionCapabilities {
                 while_working: WhileWorking::Queue,
                 multiline: true,
                 pictures: Some(PictureLimits::say()),
+                files: None,
             }),
             interrupt: true,
             commands: true,
@@ -92,7 +94,12 @@ mod tests {
 
     fn claude_code() -> SessionCapabilities {
         SessionCapabilities {
-            say: Some(SayCapabilities { while_working: WhileWorking::Queue, multiline: true, pictures: None }),
+            say: Some(SayCapabilities {
+                while_working: WhileWorking::Queue,
+                multiline: true,
+                pictures: None,
+                files: None,
+            }),
             queue: Some(QueueCapabilities { edit: true, send_now: true }),
             interrupt: true,
             prompts: Some(PromptCapabilities {
@@ -123,6 +130,8 @@ mod tests {
         let c = compute(Some("claude"), Some(&role(d)), Some(&herdr()), true, true);
         // The node's own picture limits, never a plugin's.
         assert_eq!(c.say.as_ref().unwrap().pictures, Some(PictureLimits::say()));
+        // Files to any agent that takes several lines: the node writes them and adds a line for each.
+        assert_eq!(c.say.as_ref().unwrap().files, Some(FileLimits::say()));
         assert!(c.queue.as_ref().is_some_and(|q| q.edit && q.send_now));
         assert!(c.interrupt && c.commands && c.subagents && c.transcript && c.mcp);
         assert!(c.prompts.unwrap().answer.is_some());
@@ -175,7 +184,12 @@ mod tests {
             say: true,
             answer: true,
             capabilities: Some(SessionCapabilities {
-                say: Some(SayCapabilities { while_working: WhileWorking::Steer, multiline: true, pictures: None }),
+                say: Some(SayCapabilities {
+                    while_working: WhileWorking::Steer,
+                    multiline: true,
+                    pictures: None,
+                    files: None,
+                }),
                 prompts: Some(PromptCapabilities {
                     kinds: vec![PromptKind::Question],
                     answer: Some(AnswerCapabilities { other: true, ..Default::default() }),

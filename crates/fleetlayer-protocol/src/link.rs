@@ -1977,6 +1977,11 @@ pub enum SessionAction {
         /// its path after the text, so the session's program attaches it. `text` may be empty when there are some.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<SayImage>,
+        /// Files sent with it (at most [`SAY_FILES_MAX`]), any kind: the node writes each, as it came, to the
+        /// session's inbox under a name made safe ([`file_name`]) and adds a `File: <path>` line for each after the
+        /// text, for the agent to open. Only to a session whose node says it takes them (`capabilities.say.files`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<SayFile>,
     },
     /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
     /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's
@@ -2004,8 +2009,73 @@ pub const SAY_MAX: usize = 8000;
 pub const SAY_IMAGES_MAX: usize = 4;
 /// The most bytes in one of them.
 pub const SAY_IMAGE_MAX: usize = 5 << 20;
-/// The most bytes in all of one say's pictures: as base64 they fit one frame of the link (16 MiB) with room to spare.
+/// The most bytes in all of one say's pictures and files together: as base64 they fit one frame of the link (16 MiB)
+/// with room to spare.
 pub const SAY_IMAGES_TOTAL_MAX: usize = 8 << 20;
+/// The most files sent with one say.
+pub const SAY_FILES_MAX: usize = 4;
+/// The most bytes in one of them.
+pub const SAY_FILE_MAX: usize = 5 << 20;
+
+/// A file sent with what a person says: any kind, kept as it came, never run or opened by Fleetlayer.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SayFile {
+    /// What the person's device called it. Only a name made safe from it is ever used ([`file_name`]).
+    pub name: String,
+    /// The file's bytes, base64.
+    pub data: String,
+}
+
+impl std::fmt::Debug for SayFile {
+    /// Never the bytes.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SayFile({:?}, {} base64 bytes)", self.name, self.data.len())
+    }
+}
+
+/// The longest name a sent file keeps, in bytes.
+pub const FILE_NAME_MAX: usize = 100;
+
+/// A file's name made safe to keep and to show in a line of text, or None when nothing of it is left: only its last
+/// part (after any `/` or `\`), letters and digits of any script and `. _ - ( ) + , ` and spaces kept, every other
+/// character `_`, spaces collapsed, no dot or space at either end (no hidden files, no `..`), at most
+/// [`FILE_NAME_MAX`] bytes with its extension kept.
+pub fn file_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let mut out = String::new();
+    for c in last.chars() {
+        let c = if (c.is_alphanumeric() && !crate::plain::is_hidden(c))
+            || matches!(c, '.' | '_' | '-' | '(' | ')' | '+' | ',')
+        {
+            c
+        } else if c == ' ' {
+            ' '
+        } else {
+            '_'
+        };
+        if c == ' ' && out.ends_with(' ') {
+            continue;
+        }
+        out.push(c);
+    }
+    let out = out.trim_matches(['.', ' ']);
+    if out.is_empty() || out.chars().all(|c| c == '_') {
+        return None;
+    }
+    if out.len() <= FILE_NAME_MAX {
+        return Some(out.to_string());
+    }
+    // Too long: cut the stem, keep an extension of up to 10 bytes.
+    let ext = out.rfind('.').map(|i| &out[i..]).filter(|e| e.len() <= 10).unwrap_or("");
+    let mut stem = &out[..out.len() - ext.len()];
+    let mut cut = FILE_NAME_MAX - ext.len();
+    while !stem.is_char_boundary(cut.min(stem.len())) {
+        cut -= 1;
+    }
+    stem = stem[..cut.min(stem.len())].trim_end_matches(['.', ' ']);
+    Some(format!("{stem}{ext}"))
+}
 
 /// A picture sent with what a person says. Only PNG and JPEG, told by the first bytes ([`image_type`]). The control
 /// plane sets `media_type` to what it found (`image/png`, `image/jpeg`); the node still decides by the bytes alone.
@@ -2342,4 +2412,26 @@ pub struct TranscriptChunk {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+#[cfg(test)]
+mod file_name_tests {
+    use super::file_name;
+
+    /// Only a sent file's last part, nothing that names a path, a hidden file or reorders text, kept under the limit.
+    #[test]
+    fn a_sent_files_name_is_made_safe() {
+        assert_eq!(file_name("report.pdf").as_deref(), Some("report.pdf"));
+        assert_eq!(file_name("../../etc/passwd").as_deref(), Some("passwd"));
+        assert_eq!(file_name("C:\\Users\\sam\\notes v2.txt").as_deref(), Some("notes v2.txt"));
+        assert_eq!(file_name(".bashrc").as_deref(), Some("bashrc"));
+        assert_eq!(file_name("a\nb\u{202E}c$(rm).sh").as_deref(), Some("a_b_c_(rm).sh"));
+        assert_eq!(file_name("Grüße  über.md").as_deref(), Some("Grüße über.md"));
+        assert_eq!(file_name(".."), None);
+        assert_eq!(file_name("dir/"), None);
+        assert_eq!(file_name("$$$"), None);
+        let long = format!("{}.tar.gz", "é".repeat(80));
+        let kept = file_name(&long).unwrap();
+        assert!(kept.len() <= super::FILE_NAME_MAX && kept.ends_with(".gz"), "{kept}");
+    }
 }
