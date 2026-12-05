@@ -8,6 +8,9 @@
 //!   token_file: ~/.config/fleetlayer/node-token
 //! harnesses:             # what sessions started here run with (`fleetlayer session start`)
 //!   claude: { args: [--permission-mode, acceptEdits] }
+//!   codex: { models: [gpt-6, gpt-6-mini] }   # the models offered for it (Claude Code's has a default list)
+//! presets:               # named ways to start a session (`--preset`, the phone's New Session)
+//!   - { name: Opus high, harness: claude, model: opus, effort: high }
 //! session_commands: [/compact, /clear]   # what `fleetlayer session command` may type (the default)
 //! blocked_messages: refuse               # a message to a session waiting on its person: refuse (default) or queue
 //! capacity:              # refuse a start, resume or handoff onto this node when it's full (all off unless set)
@@ -73,6 +76,10 @@ pub struct NodeConfig {
     /// started or resumed on this node gets, such as its permission mode. Only this file sets them; a caller can't.
     #[serde(default)]
     pub harnesses: std::collections::BTreeMap<String, HarnessConfig>,
+    /// Named ways to start a session (`fleetlayer session start --preset <name>`, the phone's New Session): a harness,
+    /// and the model, effort and arguments it runs with, such as Codex on an API-key provider.
+    #[serde(default)]
+    pub presets: Vec<PresetConfig>,
     /// Give every session started or resumed here Fleetlayer's own MCP tools (`fleetlayer mcp serve`, `docs/mcp.md`),
     /// for the harnesses that take an MCP server per session. Default true.
     #[serde(default = "yes")]
@@ -244,6 +251,26 @@ pub struct OpenBaoConfig {
 pub struct HarnessConfig {
     /// Put before Fleetlayer's own arguments (`--name <tab>`, `--resume <id>`).
     #[serde(default)]
+    pub args: Vec<String>,
+    /// The models offered for it where a session is started (the phone's New Session), as the harness names them.
+    /// Default: Fleetlayer's list for the harness (Claude Code's `opus`, `sonnet`, `haiku`); none for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
+}
+
+/// A named way to start a session (`presets:`): its harness, and the model, effort and extra arguments it runs with.
+/// Offered by name where a session is started; its arguments stay on this machine.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetConfig {
+    pub name: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// After the harness's own arguments (`harnesses:`) and before Fleetlayer's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
 }
 

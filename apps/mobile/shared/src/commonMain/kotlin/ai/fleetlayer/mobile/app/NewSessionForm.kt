@@ -37,8 +37,15 @@ class NewSessionForm(
     var node: String? by mutableStateOf(null)
         private set
     var harness: String? by mutableStateOf(null)
+        private set
     var manager: String? by mutableStateOf(null)
+    /** Blank: the harness's own default. */
     var model by mutableStateOf("")
+    /** The model is typed rather than picked from the harness's list. */
+    var typesModel by mutableStateOf(false)
+    /** One of the node's presets, which brings its own harness and model. */
+    var preset: String? by mutableStateOf(null)
+        private set
     var folder by mutableStateOf("")
     var prompt by mutableStateOf("")
     var tier: Int? by mutableStateOf(null)
@@ -89,17 +96,36 @@ class NewSessionForm(
         if (got.node(node) == null) choose(got.suggested ?: got.nodes.firstOrNull { it.full == null }?.node ?: got.nodes.firstOrNull()?.node)
     }
 
+    /** The models the chosen harness may pick from; empty when the node doesn't know them, so one is typed. */
+    val models: List<String> get() = harness?.let { chosen?.models?.get(it) }.orEmpty()
+
+    /** Picks a harness; the model goes back to the harness's default. */
+    fun chooseHarness(next: String?) {
+        if (next == harness) return
+        harness = next
+        model = ""
+        typesModel = false
+    }
+
+    /** Picks one of the node's presets, or none (null). */
+    fun choosePreset(next: String?) {
+        preset = next?.takeIf { name -> chosen?.presets?.any { it.name == name } == true }
+    }
+
     /** Picks a node, and its defaults for what depends on it. */
     fun choose(next: String?) {
         node = next
         val n = options?.node(next)
-        harness = n?.harnesses?.let { h -> if ("claude" in h) "claude" else h.firstOrNull() }
+        preset = null
+        chooseHarness(n?.harnesses?.let { h -> if ("claude" in h) "claude" else h.firstOrNull() })
         manager = n?.managers?.firstOrNull()
         if (folder.isBlank() || n?.folders?.contains(folder) != true) folder = n?.folders?.firstOrNull() ?: ""
     }
 
     fun request(): NewSession = NewSession(
-        tab = name, cwd = folder, node = node, harness = harness, model = model,
+        tab = name, cwd = folder, node = node,
+        // A preset brings its own harness and model.
+        harness = harness.takeIf { preset == null }, model = model.takeIf { preset == null }, preset = preset,
         // The node's own default when the first is chosen: nothing to name.
         manager = manager?.takeIf { it != chosen?.managers?.firstOrNull() },
         prompt = prompt, tier = tier,

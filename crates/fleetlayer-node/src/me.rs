@@ -88,11 +88,37 @@ pub async fn announce_to(node: &Node, peer: &Peer) {
         &l::Tools {
             tools: infos(node).await,
             commands,
-            harnesses: node.registry.harnesses(),
+            harnesses: offered_harnesses(node),
+            presets: node
+                .presets
+                .iter()
+                .map(|p| l::PresetInfo { name: p.name.clone(), harness: p.harness.clone(), model: p.model.clone(), effort: p.effort.clone() })
+                .collect(),
             host_user: host_user(),
             role: node.role.map(|_| "interviewer".to_string()),
         },
     );
+}
+
+/// The harnesses a start here may name, each with the models it may choose: node.yaml's `models:` for it, else
+/// Fleetlayer's own list (Claude Code's aliases, which always mean its newest model of each kind).
+fn offered_harnesses(node: &Node) -> Vec<l::HarnessInfo> {
+    let mut list = node.registry.harnesses();
+    for h in &mut list {
+        h.models = match node.harnesses.get(&h.name).and_then(|c| c.models.clone()) {
+            Some(models) => models,
+            None => default_models(&h.name).iter().map(|m| m.to_string()).collect(),
+        };
+    }
+    list
+}
+
+/// Fleetlayer's own model list for a harness: names its CLI takes whatever its version.
+pub fn default_models(harness: &str) -> &'static [&'static str] {
+    match harness {
+        "claude" => &["opus", "sonnet", "haiku"],
+        _ => &[],
+    }
 }
 
 /// A Mac's hardware UUID (`IOPlatformUUID`), which a Mac has in place of `/etc/machine-id`.

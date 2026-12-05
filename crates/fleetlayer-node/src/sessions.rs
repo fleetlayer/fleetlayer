@@ -141,11 +141,13 @@ struct CapsContext {
     commands: bool,
     /// The node gives the sessions it starts Fleetlayer's MCP tools (`mcp_server:`).
     mcp: bool,
+    /// The harnesses named in node.yaml (`harnesses:`): offered whether or not their program is found.
+    configured: Vec<String>,
 }
 
 impl Default for CapsContext {
     fn default() -> Self {
-        CapsContext { roles: Default::default(), commands: true, mcp: false }
+        CapsContext { roles: Default::default(), commands: true, mcp: false, configured: Vec::new() }
     }
 }
 
@@ -344,13 +346,23 @@ impl Registry {
         (c.commands, c.mcp) = (commands, mcp);
     }
 
+    /// The harnesses node.yaml names (`harnesses:`), which are offered even when their program isn't found.
+    pub fn configure_harnesses(&self, names: Vec<String>) {
+        self.caps.lock().expect("caps").configured = names;
+    }
+
     /// A plugin's roles as it last declared them, for the capabilities of the sessions it runs or speaks for. Roles
     /// that changed (a plugin upgraded) change those sessions' capabilities though nothing else about them did, so
     /// watchers read the whole list again.
     /// The harnesses a start here may name: those this node's plugins speak for (and whether each runs its sessions
-    /// with no terminal), and those a session manager starts by name itself (herdr's agent kinds). A harness plugin's
-    /// entry wins over a manager's of the same name.
+    /// with no terminal), and those a session manager starts by name itself (herdr's agent kinds), each marked when
+    /// its program isn't installed here and node.yaml doesn't name it (New Session doesn't offer those). A harness
+    /// plugin's entry wins over a manager's of the same name.
     pub fn harnesses(&self) -> Vec<fleetlayer_protocol::link::HarnessInfo> {
+        self.harnesses_found(&installed)
+    }
+
+    fn harnesses_found(&self, found: &dyn Fn(&str) -> bool) -> Vec<fleetlayer_protocol::link::HarnessInfo> {
         let c = self.caps.lock().expect("caps");
         let mut out: Vec<fleetlayer_protocol::link::HarnessInfo> = c
             .roles
@@ -359,13 +371,15 @@ impl Registry {
             .flat_map(|h| {
                 h.harnesses
                     .iter()
-                    .map(|n| fleetlayer_protocol::link::HarnessInfo { name: n.clone(), no_terminal: h.hosts })
+                    .map(|n| fleetlayer_protocol::link::HarnessInfo { name: n.clone(), no_terminal: h.hosts, ..Default::default() })
             })
             .collect();
         let launched = c.roles.values().filter_map(|r| r.session_manager.as_ref()).flat_map(|m| m.harnesses.iter());
         for name in launched {
+            // A manager lists every kind it knows, installed here or not.
+            let here = c.configured.iter().any(|n| n == name) || found(name);
             if !out.iter().any(|h| &h.name == name) {
-                out.push(fleetlayer_protocol::link::HarnessInfo { name: name.clone(), no_terminal: false });
+                out.push(fleetlayer_protocol::link::HarnessInfo { name: name.clone(), not_installed: !here, ..Default::default() });
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1299,8 +1313,58 @@ fn same_tool(screen: &BlockedPrompt, hook: &BlockedPrompt) -> bool {
         || (s.name.starts_with("mcp__") && h.name.starts_with(&format!("{}__", s.name)))
 }
 
+
+/// The program a harness runs as, where it isn't the harness's own name.
+fn program(harness: &str) -> &str {
+    match harness {
+        "cursor" => "cursor-agent",
+        "claude-code" => "claude",
+        other => other,
+    }
+}
+
+/// Whether a harness's program is installed for this user: on the node's `PATH`, or in the places installers put
+/// them that a service's `PATH` often leaves out (a session manager starts agents from the person's own shell).
+fn installed(harness: &str) -> bool {
+    let name = program(harness);
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let mut dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(home) = &home {
+        for d in [".local/bin", ".bun/bin", ".npm-global/bin", ".cargo/bin", ".volta/bin", ".local/share/mise/shims", ".claude/local"] {
+            dirs.push(home.join(d));
+        }
+        // nvm keeps each Node version's global packages apart.
+        if let Ok(versions) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+            dirs.extend(versions.flatten().map(|v| v.path().join("bin")));
+        }
+    }
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map(std::path::PathBuf::from));
+    dirs.iter().any(|d| executable(&d.join(name)))
+}
+
+fn executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_managers_harnesses_not_installed_here_or_named_in_node_yaml_are_marked() {
+        let r = Registry::default();
+        let kinds = vec!["claude".into(), "codex".into(), "gemini".into(), "amp".into()];
+        let herdr = ext::SessionManagerRole { open: true, harnesses: kinds, ..Default::default() };
+        r.set_roles("herdr", ext::Roles { session_manager: Some(herdr), ..Default::default() });
+        r.configure_harnesses(vec!["gemini".into()]);
+        // claude is installed, gemini only configured; codex and amp neither, so they're marked (a start may still
+        // name them).
+        let list: Vec<(String, bool)> =
+            r.harnesses_found(&|n| n == "claude").into_iter().map(|h| (h.name, h.not_installed)).collect();
+        let want = [("amp", true), ("claude", false), ("codex", true), ("gemini", false)];
+        assert_eq!(list, want.map(|(n, m)| (n.to_string(), m)));
+        assert_eq!(super::program("cursor"), "cursor-agent");
+    }
 
     #[tokio::test]
     async fn a_plugins_new_roles_reach_its_sessions_capabilities_and_every_watcher() {

@@ -16,7 +16,8 @@ import kotlinx.coroutines.test.runTest
 class NewSessionFormTests {
     private val options = """{"suggested":"server","nodes":[
         {"node":"studio","harnesses":["codex"],"managers":["herdr"],"folders":["/Users/sam/app"],"full":"6 of its 6 sessions are open","sessions":6,"maxSessions":6},
-        {"node":"server","harnesses":["codex","claude"],"managers":["herdr","tmux"],"folders":["/home/sam/app","/home/sam/docs"],"full":null,"sessions":4}
+        {"node":"server","harnesses":["codex","claude"],"managers":["herdr","tmux"],"folders":["/home/sam/app","/home/sam/docs"],"full":null,"sessions":4,
+         "models":{"claude":["opus","sonnet","haiku"]},"presets":[{"name":"Long review","harness":"claude","model":"opus","effort":"high"}]}
     ]}"""
 
     private fun form(asked: MutableList<APIRequest> = mutableListOf(), start: Pair<Int, String> = 200 to """{"node":"server","tab":"api","sessionId":"s9"}""") =
@@ -59,6 +60,29 @@ class NewSessionFormTests {
         assertFalse("manager" in sent || "model" in sent, "the node's default manager and model aren't named: $sent")
         f.manager = "tmux"
         assertEquals("tmux", f.request().manager)
+    }
+
+    @Test
+    fun aHarnessOffersItsModelsAndAPresetBringsItsOwnHarnessAndModel() = runTest {
+        val asked = mutableListOf<APIRequest>()
+        val f = form(asked)
+        f.load()
+        f.name = "review"
+        assertEquals(listOf("opus", "sonnet", "haiku"), f.models)
+        f.model = "sonnet"
+        f.chooseHarness("codex")
+        assertEquals(listOf<Any>("", false), listOf<Any>(f.model, f.typesModel), "a new harness starts at its own default model")
+        assertTrue(f.models.isEmpty(), "codex's models aren't known here, so one is typed")
+        f.choosePreset("Long review")
+        assertEquals("Long review", f.preset)
+        f.start()
+        val sent = body(asked.single { it.method == "POST" })
+        assertTrue("\"preset\":\"Long review\"" in sent, sent)
+        assertFalse("harness" in sent || "model" in sent, "a preset brings its own: $sent")
+        f.choose("studio")
+        assertNull(f.preset, "another machine has its own presets")
+        f.choosePreset("Long review")
+        assertNull(f.preset, "studio has no such preset")
     }
 
     @Test

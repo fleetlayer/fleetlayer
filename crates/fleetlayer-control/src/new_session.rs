@@ -41,8 +41,9 @@ async fn starter(app: &App, headers: &HeaderMap) -> Result<(String, String, Stri
     ))
 }
 
-/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, managers, folders, full, room,
-/// sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with a harness that the person isn't
+/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, models, presets, managers, folders, full, room,
+/// sessions, maxSessions, memAvailable, memTotal, ask}]}`: the harnesses installed there, each one's models where
+/// they're known (`{harness: [model…]}`), and its presets (`[{name, harness, model?, effort?}]`). Only online nodes with a harness that the person isn't
 /// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of those with
 /// room, as a refusal's suggestions are ordered; null when none has room.
 pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
@@ -53,6 +54,7 @@ pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
 pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value> {
     let table = crate::room::table(app, tenant).await?;
     let harnesses = app.links.harnesses.lock().await.clone();
+    let presets = app.links.presets.lock().await.clone();
     let statuses = crate::readings::latest(&app.db, tenant, &["node.status".to_string()]).await?;
     let suggested = crate::room::with_room(app, tenant, who, &table, "").await.first().map(|r| r.node.clone());
     let mut nodes = vec![];
@@ -63,15 +65,24 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
             Dry::Allowed { .. } => false,
             _ => true,
         };
-        let names: Vec<&str> = harnesses
-            .get(&(tenant.to_string(), r.node.clone()))
-            .map(|h| h.iter().map(|h| h.name.as_str()).collect())
+        let key = (tenant.to_string(), r.node.clone());
+        // Only the harnesses installed there (a start may still name another, as `fleetlayer session start`).
+        let offered: Vec<&l::HarnessInfo> =
+            harnesses.get(&key).map(|h| h.iter().filter(|h| !h.not_installed).collect()).unwrap_or_default();
+        let names: Vec<&str> = offered.iter().map(|h| h.name.as_str()).collect();
+        let models: serde_json::Map<String, Value> =
+            offered.iter().filter(|h| !h.models.is_empty()).map(|h| (h.name.clone(), json!(h.models))).collect();
+        let node_presets: Vec<&l::PresetInfo> = presets
+            .get(&key)
+            .map(|p| p.iter().filter(|p| names.contains(&p.harness.as_str())).collect())
             .unwrap_or_default();
         let words = fleetlayer_protocol::room::room_words(&r.node, &r.limits, r.sessions, r.host.as_ref());
         let room = words.strip_prefix(&format!("{} (", r.node)).and_then(|w| w.strip_suffix(')')).unwrap_or(&words);
         nodes.push(json!({
             "node": r.node,
             "harnesses": names,
+            "models": models,
+            "presets": node_presets,
             "managers": managers(&statuses, &r.node),
             "folders": folders(app, tenant, who, &r.node).await?,
             "full": r.full(),
@@ -135,6 +146,9 @@ pub struct PostStart {
     cwd: String,
     harness: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
+    /// One of the node's presets, by name: its harness, model and effort.
+    preset: Option<String>,
     manager: Option<String>,
     /// Typed in once it's open, as the person's own message. None or empty: it starts idle.
     prompt: Option<String>,
@@ -142,7 +156,7 @@ pub struct PostStart {
     tier: Option<u8>,
 }
 
-/// `POST /v1/sessions/start` (a device token, or a delegate token acting for a person) `{node?, tab, cwd, harness?, model?, manager?, prompt?, tier?}`: starts
+/// `POST /v1/sessions/start` (a device token, or a delegate token acting for a person) `{node?, tab, cwd, harness?, model?, effort?, preset?, manager?, prompt?, tier?}`: starts
 /// a session as the person, through the same checks as `fleetlayer session start`. Answers what the node started
 /// (`{node, tab, address, sessionId, …}`); a refusal says why (a full node names those with room).
 pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PostStart>) -> ApiResult {
@@ -171,6 +185,8 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
         cwd: Some(r.cwd.trim().to_string()),
         harness: some(r.harness),
         model: some(r.model),
+        effort: some(r.effort),
+        preset: some(r.preset),
         manager: some(r.manager),
         prompt: r.prompt.filter(|p| !p.trim().is_empty()),
         notify: Some(l::Notify::Off),

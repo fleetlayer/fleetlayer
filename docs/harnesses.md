@@ -151,6 +151,39 @@ The node adds the arguments you give each harness in `harnesses:` in `node.yaml`
 session's name and the session to resume. With herdr, the agent must be one herdr can start (`herdr tab create --agent
 <harness>`).
 
+The apps' New Session offers only the harnesses installed on the machine. A herdr agent kind is offered when its
+program is on the node's `PATH`, in the places installers usually put one (`~/.local/bin`, `~/.bun/bin`, npm's and nvm's
+global folders, `~/.cargo/bin`, mise's shims, Homebrew), or named under `harnesses:` in `node.yaml`. A start can still
+name a kind that isn't found (`fleetlayer session start --harness`), since a program can live somewhere else. Name it
+under `harnesses:` (even with nothing set, `gemini: {}`) to offer it in the apps too.
+
+### Models and presets
+
+New Session's Model menu lists the models a harness may choose: Claude Code's `opus`, `sonnet` and `haiku`, which
+always mean its newest of each kind, or the list you give a harness in `node.yaml`. Other… types any other name. A
+harness with no list gets a text field.
+
+A preset is a named way to start a session, with its harness, model, effort and extra arguments. The apps offer each
+machine's presets, and its harness and model come with it:
+
+```yaml
+harnesses:
+  claude:
+    args: [--permission-mode, auto]
+  codex:
+    models: [gpt-6, gpt-6-mini]
+presets:
+  - name: Long review
+    harness: claude
+    model: opus
+    effort: high
+    args: [--append-system-prompt, "Review only: don't change files."]
+```
+
+A preset's `args` come after the harness's own and before Fleetlayer's, and stay on the machine: the apps see its name,
+harness, model and effort. A harness whose sessions its plugin makes (Codex, through its daemon) takes a preset's model
+and effort but not its `args`, which only reach a command line.
+
 ## How each is reached
 
 **pi.** The plugin installs a small extension (`~/.pi/agent/extensions/fleetlayer.ts`). Inside each pi process it

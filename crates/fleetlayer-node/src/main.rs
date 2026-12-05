@@ -124,6 +124,8 @@ pub struct Node {
     pub typing_fallback: bool,
     /// Each harness's arguments for sessions started here (`harnesses:` in node.yaml).
     pub harnesses: std::collections::BTreeMap<String, config::HarnessConfig>,
+    /// Named ways to start a session here (`presets:` in node.yaml).
+    pub presets: Vec<config::PresetConfig>,
     /// The slash commands `fleetlayer session command` may type here (`session_commands:` in node.yaml).
     pub session_commands: Vec<String>,
     /// `blocked_messages:` in node.yaml: refuse (default) or queue a message to a session waiting on its person.
@@ -218,6 +220,7 @@ impl Node {
             link: Default::default(),
             typing_fallback: false,
             harnesses: Default::default(),
+            presets: Default::default(),
             session_commands: config::default_session_commands(),
             blocked_messages: Default::default(),
             capacity: Default::default(),
@@ -395,6 +398,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         registry: {
             let r = sessions::Registry::default();
             r.configure(!cfg.session_commands.is_empty(), cfg.mcp_server);
+            r.configure_harnesses(cfg.harnesses.keys().cloned().collect());
             r.set_projects(projects::Projects::new(
                 &cfg.projects,
                 &config::home(),
@@ -406,6 +410,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         link: link::Link::default(),
         typing_fallback: cfg.typing_fallback,
         harnesses: cfg.harnesses.clone(),
+        presets: cfg.presets.clone(),
         session_commands: cfg.session_commands.clone(),
         blocked_messages: cfg.blocked_messages,
         // Checked when node.yaml was read.

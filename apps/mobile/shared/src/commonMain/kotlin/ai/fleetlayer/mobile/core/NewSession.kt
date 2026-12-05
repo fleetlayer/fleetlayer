@@ -37,6 +37,10 @@ data class StartNode(
     val memTotal: Long? = null,
     /** The policy asks the person to approve a start here first. */
     val ask: Boolean = false,
+    /** The models each harness may choose, where the node knows them. */
+    val models: Map<String, List<String>> = emptyMap(),
+    /** Its named ways to start a session (`presets:` in its node.yaml). */
+    val presets: List<StartPreset> = emptyList(),
 ) {
     companion object {
         fun fromJson(json: JsonElement): StartNode {
@@ -54,6 +58,25 @@ data class StartNode(
                 memAvailable = lenient { o.optional("memAvailable") { it.asLong() } },
                 memTotal = lenient { o.optional("memTotal") { it.asLong() } },
                 ask = lenient { o.optional("ask") { it.asBoolean() } } ?: false,
+                models = lenient {
+                    o.optional("models") { m -> m.asObject().mapValues { (_, list) -> list.asList { it.asString() } } }
+                } ?: emptyMap(),
+                presets = lenient { o.optional("presets") { list -> list.asList { StartPreset.fromJson(it) } } } ?: emptyList(),
+            )
+        }
+    }
+}
+
+/** A node's named way to start a session: its harness, and the model and effort it runs with. */
+data class StartPreset(val name: String, val harness: String, val model: String? = null, val effort: String? = null) {
+    companion object {
+        fun fromJson(json: JsonElement): StartPreset {
+            val o = json.asObject()
+            return StartPreset(
+                name = o.required("name") { it.asString() },
+                harness = o.required("harness") { it.asString() },
+                model = lenient { o.optional("model") { it.asString() } },
+                effort = lenient { o.optional("effort") { it.asString() } },
             )
         }
     }
@@ -69,6 +92,8 @@ data class NewSession(
     val manager: String? = null,
     val prompt: String? = null,
     val tier: Int? = null,
+    /** One of the node's presets, by name, in place of a harness and model. */
+    val preset: String? = null,
 ) {
     fun toJson(): JsonElement {
         val blank = { s: String? -> s?.trim()?.ifEmpty { null } }
@@ -81,6 +106,7 @@ data class NewSession(
             "manager" to blank(manager).json,
             "prompt" to prompt?.takeIf { it.isNotBlank() }.json,
             "tier" to tier.json,
+            "preset" to blank(preset).json,
         )
     }
 }

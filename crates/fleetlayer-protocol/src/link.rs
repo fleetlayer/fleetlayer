@@ -1245,6 +1245,10 @@ pub struct StartSpec {
     /// Default: the node's first session manager that can open sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manager: Option<String>,
+    /// One of the node's presets (`presets:` in its node.yaml), by name: its harness, model, effort and arguments.
+    /// A harness, model or effort given beside it must be the preset's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 /// When a started session's parent is told about it: once when it's done (finished a turn after working, with no
@@ -1601,6 +1605,9 @@ pub struct Tools {
     /// The harnesses its plugins can start sessions with (`session start --harness <name>`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<HarnessInfo>,
+    /// Its presets (`presets:` in node.yaml): named ways to start a session (`session start --preset <name>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub presets: Vec<PresetInfo>,
     /// A hash of its machine and Unix user (`fleetlayer-host-user/1`), so the control plane can tell two nodes running
     /// as the same user on one machine (a plane signer beside agents) without learning either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1619,6 +1626,27 @@ pub struct HarnessInfo {
     /// Its sessions run with no terminal (an ACP plugin's agents): reached through Fleetlayer only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_terminal: bool,
+    /// A session manager's kind whose program the node didn't find (and node.yaml doesn't name): a start may still
+    /// name it, but New Session doesn't offer it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_installed: bool,
+    /// The models a start may choose for it, as the harness names them (`models:` for it in node.yaml, else
+    /// Fleetlayer's list for the harness). Empty: none known, so a model is typed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+}
+
+/// A node's named way to start a session (`presets:` in its node.yaml), as it's offered: its arguments stay on the
+/// node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetInfo {
+    pub name: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 /// One tool a node shares.

@@ -143,6 +143,7 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
                 notify: None,
                 profile: None,
                 manager,
+                preset: None,
             };
             if let Err(e2) = crate::start::open(&node, spec, None, ask.why.clone(), None, None).await {
                 tracing::error!(session = %who, "the switch failed and the old session couldn't be resumed: {}", e2.message);

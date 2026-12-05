@@ -3196,3 +3196,16 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   query and the body's hash. The receiver keeps only public keys, refuses more than 300 seconds of skew, and remembers
   (key, nonce) for the window. Only a request whose signature is valid takes a place in that list.
 - **Where it lives now:** `docs/cells.md` (Requests), `crates/fleetlayer-cells/src/provision.rs`.
+
+## Offering only the agents a machine can run
+
+- **What it is:** herdr lists every agent kind it knows how to start (`herdr agent start --help`), installed or not, so
+  a "start a session" menu built from it offered Gemini, Amp and the rest on machines that had only Claude Code and
+  Codex. A node running as a service often has a shorter `PATH` than the person's shell, so checking `PATH` alone hides
+  agents that are installed.
+- **How it was solved:** the node marks a kind `notInstalled` when its program isn't on its `PATH` or in the places
+  installers use (`~/.local/bin`, Bun, npm and nvm globals, Cargo, mise shims, Homebrew) and `node.yaml` doesn't name
+  it. New Session hides those. Starts still accept them, so one in an unusual place still starts from the CLI. Model
+  menus and presets come from `node.yaml` (`harnesses.<h>.models`, `presets:`).
+- **Where it lives now:** `docs/harnesses.md` (Models and presets), `crates/fleetlayer-node/src/sessions.rs`
+  (`installed`).

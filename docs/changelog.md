@@ -42,6 +42,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **New Session offers what each machine has.** The Harness menu lists only the harnesses installed on the chosen
+  machine (or named in its `node.yaml`), and the Model row is a menu of the harness's models (Claude Code's `opus`,
+  `sonnet`, `haiku`, or a `models:` list you give a harness in `node.yaml`), with Other… to type one. A start can still
+  name any harness the machine's session manager knows.
+- **Presets.** A `presets:` list in `node.yaml` names ways to start a session: a harness, model, effort and extra
+  arguments. The apps' New Session offers each machine's presets, and `POST /v1/sessions/start` takes `preset` (and
+  `effort`). See [Harnesses](harnesses.md#models-and-presets).
 - **Tap the status bar to go back to the top** of the list on screen, in every tab and on every pushed screen of the
   iPhone app, as in the system's own apps (the title bar already did it).
 - **Text fields in the iPhone app use the system's own editing:** selecting, the magnifier and double-tap-and-drag work

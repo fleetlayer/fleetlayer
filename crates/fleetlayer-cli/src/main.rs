@@ -469,6 +469,10 @@ enum SessionCommand {
         /// How hard it thinks: low, medium, high, xhigh or max, as the agent accepts. Default: its own.
         #[arg(long)]
         effort: Option<String>,
+        /// One of that node's presets (`presets:` in its node.yaml), by name: its harness, model, effort and
+        /// arguments.
+        #[arg(long)]
+        preset: Option<String>,
         /// The session manager that opens its tab: herdr, rex, tmux or another session manager plugin on that node,
         /// by its name in node.yaml. Default: the node's first that can open sessions.
         #[arg(long)]
@@ -3413,6 +3417,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     prompt,
                     model,
                     effort,
+                    preset,
                     manager,
                     notify,
                     tier,
@@ -3421,7 +3426,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 } => {
                     json!({
                         "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
-                        "model": model, "effort": effort, "manager": manager, "notify": notify.value(), "tier": tier,
+                        "model": model, "effort": effort, "preset": preset, "manager": manager, "notify": notify.value(), "tier": tier,
                         "wait": wait, "why": why,
                         "caller": caller(),
                     })

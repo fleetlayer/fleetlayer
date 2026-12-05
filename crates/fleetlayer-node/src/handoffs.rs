@@ -95,6 +95,7 @@ pub async fn send(
         notify: ask.notify,
         profile: None,
         manager: ask.manager,
+        preset: None,
     };
     let req = SessionHandoff {
         id,

@@ -55,6 +55,8 @@ pub struct Links {
     pub commands: Mutex<HashMap<(String, String), Vec<l::CommandInfo>>>,
     /// Each node's harnesses (from its tools announcement), for `me`'s list of where a session may start.
     pub harnesses: Mutex<HashMap<(String, String), Vec<l::HarnessInfo>>>,
+    /// Each node's presets (`presets:` in its node.yaml, from the same announcement), for New Session.
+    pub presets: Mutex<HashMap<(String, String), Vec<l::PresetInfo>>>,
     /// Each node's `capacity:` limits, by (tenant, node), from its `link/hello` (`room.rs`).
     pub capacity: Mutex<HashMap<(String, String), fleetlayer_protocol::room::Limits>>,
     /// Sessions refused for room, as (tenant, `<tab>@<node>`, when), told once a node has room (`room.rs`).
@@ -1447,6 +1449,7 @@ impl Handler for FromNode {
                         t.role.as_deref(),
                     )
                     .await;
+                    self.app.links.presets.lock().await.insert(key.clone(), t.presets);
                     self.app.links.harnesses.lock().await.insert(key, t.harnesses);
                     Ok(())
                 }

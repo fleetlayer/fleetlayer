@@ -91,9 +91,33 @@ private fun Form(form: NewSessionForm) {
                     },
                 )
             }
-            if (chosen != null && chosen.harnesses.isNotEmpty()) {
+            if (chosen != null && chosen.presets.isNotEmpty()) {
                 row {
-                    MenuRow(it, "Harness", form.harness ?: "", chosen.harnesses.map { h -> MenuItem(h, chosen = h == form.harness) { form.harness = h } })
+                    MenuRow(
+                        it, "Preset", form.preset ?: "None",
+                        listOf(MenuItem("None", chosen = form.preset == null) { form.choosePreset(null) }) +
+                            chosen.presets.map { p -> MenuItem(p.name, chosen = p.name == form.preset) { form.choosePreset(p.name) } },
+                    )
+                }
+            }
+            if (form.preset == null) {
+                if (chosen != null && chosen.harnesses.isNotEmpty()) {
+                    row {
+                        MenuRow(it, "Harness", form.harness ?: "", chosen.harnesses.map { h -> MenuItem(h, chosen = h == form.harness) { form.chooseHarness(h) } })
+                    }
+                }
+                val models = form.models
+                if (models.isEmpty() || form.typesModel) {
+                    row { FieldRow(it, "Model", form.model, { form.model = it }) }
+                } else {
+                    row {
+                        MenuRow(
+                            it, "Model", form.model.ifEmpty { "Default" },
+                            listOf(MenuItem("Default", chosen = form.model.isEmpty()) { form.model = "" }) +
+                                models.map { m -> MenuItem(m, chosen = m == form.model) { form.model = m } } +
+                                MenuItem("Other…") { form.model = ""; form.typesModel = true },
+                        )
+                    }
                 }
             }
             if (chosen != null && chosen.managers.size > 1) {
@@ -101,7 +125,6 @@ private fun Form(form: NewSessionForm) {
                     MenuRow(it, "Session manager", form.manager ?: "", chosen.managers.map { m -> MenuItem(m, chosen = m == form.manager) { form.manager = m } })
                 }
             }
-            row { FieldRow(it, "Model", form.model, { form.model = it }) }
         }
         val folders = chosen?.folders.orEmpty()
         FormSection(header = "Folder") {

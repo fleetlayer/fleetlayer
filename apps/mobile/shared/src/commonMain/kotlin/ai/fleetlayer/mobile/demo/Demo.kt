@@ -946,6 +946,8 @@ private val START_OPTIONS = obj(
                 "folders" to JsonArray(listOf("/home/sam/app", "/home/sam/docs", "/home/sam/site").map(::JsonPrimitive)),
                 "full" to null, "room" to "4 of 12 sessions", "sessions" to 4, "maxSessions" to 12,
                 "memAvailable" to 44_023_414_784L, "memTotal" to 68_719_476_736L, "ask" to false,
+                "models" to obj("claude" to JsonArray(listOf("opus", "sonnet", "haiku").map(::JsonPrimitive))),
+                "presets" to JsonArray(listOf(obj("name" to "Long review", "harness" to "claude", "model" to "opus", "effort" to "high"))),
             ),
             obj(
                 "node" to "studio", "harnesses" to JsonArray(listOf("claude", "codex").map(::JsonPrimitive)),

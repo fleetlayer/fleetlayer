@@ -860,16 +860,20 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
 so does the dashboard for the person signed in to it (its delegate token, naming them in `Fleetlayer-Person`). Any
 other token is refused (401), and a delegate token naming nobody too:
 
-- `GET /v1/sessions/start` → where they may start one and with what: `{suggested, nodes: [{node, harnesses, managers,
-  folders, full, room, sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with a harness that
-  the policy doesn't refuse them `start` on; `ask` when it wants their approval first. `managers` are the node's
+- `GET /v1/sessions/start` → where they may start one and with what: `{suggested, nodes: [{node, harnesses, models,
+  presets, managers, folders, full, room, sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with
+  a harness that the policy doesn't refuse them `start` on; `ask` when it wants their approval first. `harnesses` are
+  those installed there (the node's announcement marks a herdr kind it didn't find `notInstalled`), `models` each
+  one's models where they're known (`{harness: [model…]}`), `presets` the node's presets whose harness it offers
+  (`[{name, harness, model?, effort?}]`). `managers` are the node's
   running session managers in its order (the first opens a session when none is named), `folders` the folders its
   sessions they may read worked in, newest first, `full` why it has no room (null when it has), `room` its room in words. `suggested`
   is the emptiest node with room, as a full node's refusal orders them; null when none has.
-- `POST /v1/sessions/start` `{node?, tab, cwd, harness?, model?, manager?, prompt?, tier?}` starts it, checked as
+- `POST /v1/sessions/start` `{node?, tab, cwd, harness?, model?, effort?, preset?, manager?, prompt?, tier?}` starts it, checked as
   their `start` on `<tab>@<node>` with the start bound to any approval, like `fleetlayer session start`: start limits,
   room, then the policy. No `node`: the suggested one. `cwd` is a full path on that node; `harness` one the node offers
-  (`harnesses` above); `prompt` is typed in as their own message, checked as a say is (no control characters, no line
+  (`harnesses` above); `preset` one of its presets, which brings its harness, model and effort (a harness, model or
+  effort given beside it must be the preset's own); `prompt` is typed in as their own message, checked as a say is (no control characters, no line
   that starts with `/` or `!`) and, on a node they don't own, with the line naming them (and the app, or the delegate
   token's name such as `dashboard`) in front (none: it starts
   idle); `tier` 1 to 9 sets its usage tier, and is part of what an approval of the start says yes to (shown in it;

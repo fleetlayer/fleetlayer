@@ -324,7 +324,18 @@ pub async fn start_as_person(
 /// manager (tmux, Rex) runs the harness's name as a program, and node.yaml's arguments for it (its permission mode
 /// among them) are found by that name, so any other name would run any program, without the mode the person set.
 async fn harness_offered(app: &App, tenant: &str, node: &str, spec: &l::StartSpec) -> Result<(), RpcError> {
-    let Some(h) = &spec.harness else { return Ok(()) };
+    // A preset's harness is checked as a named one is.
+    let from_preset = match &spec.preset {
+        Some(name) => app
+            .links
+            .presets
+            .lock()
+            .await
+            .get(&(tenant.to_string(), node.to_string()))
+            .and_then(|p| p.iter().find(|p| &p.name == name).map(|p| p.harness.clone())),
+        None => None,
+    };
+    let Some(h) = spec.harness.as_ref().or(from_preset.as_ref()) else { return Ok(()) };
     let offered =
         app.links.harnesses.lock().await.get(&(tenant.to_string(), node.to_string())).cloned().unwrap_or_default();
     if offered.iter().any(|o| &o.name == h) {
@@ -2210,7 +2221,7 @@ mod tests {
             );
             app.links.harnesses.lock().await.insert(
                 ("default".into(), "home".into()),
-                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+                vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
             );
             for h in ["/bin/sh", "bash", "claude --dangerously-skip-permissions", "Claude"] {
                 let e = start_session(&app, "default", "laptop", with(h)).await.unwrap_err();
@@ -2737,7 +2748,7 @@ mod tests {
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
             app.links.harnesses.lock().await.insert(
                 ("default".into(), "home".into()),
-                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+                vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
             );
             let spec = |tab: &str, cwd: &str| l::StartSpec {
                 tab: Some(tab.into()),
@@ -2855,7 +2866,7 @@ mod tests {
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             app.links.harnesses.lock().await.insert(
                 ("default".into(), "home".into()),
-                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+                vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
             );
             let spec = || l::StartSpec {
                 tab: Some("review".into()),
@@ -2895,7 +2906,7 @@ mod tests {
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             app.links.harnesses.lock().await.insert(
                 ("default".into(), "home".into()),
-                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+                vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
             );
             let start = |tier: Option<u8>| {
                 let t = l::SessionStart {

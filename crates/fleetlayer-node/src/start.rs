@@ -570,6 +570,8 @@ fn empty_folder(cwd: &str) -> Result<(), RpcError> {
 }
 
 async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
+    let preset_spec = with_preset(node, spec)?;
+    let spec = &preset_spec;
     let interview = interviewer(node, spec)?;
     let running = node.registry.all().await.into_iter().filter(Session::running).collect::<Vec<_>>();
     let (tab, cwd, harness) = match &spec.resume {
@@ -655,6 +657,41 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     Ok(Plan { tab, cwd, harness, args, interview })
 }
 
+/// The start with its preset (`presets:` in node.yaml) filled in: the preset's harness, model and effort, which a
+/// harness, model or effort given beside it must match. Only a new session takes a preset.
+fn with_preset(node: &Node, spec: &StartSpec) -> Result<StartSpec, RpcError> {
+    let Some(name) = &spec.preset else { return Ok(spec.clone()) };
+    let p = preset(node, name)?;
+    if spec.resume.is_some() {
+        return Err(RpcError::invalid_params("a preset is for a new session, not a resume"));
+    }
+    fn agree(what: &str, given: &Option<String>, preset: &Option<String>, name: &str) -> Result<(), RpcError> {
+        match (given, preset) {
+            (Some(g), Some(p)) if g != p => {
+                Err(RpcError::invalid_params(format!("the preset {name} runs {what} {p}, not {g}: leave --{what} out")))
+            }
+            _ => Ok(()),
+        }
+    }
+    agree("harness", &spec.harness, &Some(p.harness.clone()), name)?;
+    agree("model", &spec.model, &p.model, name)?;
+    agree("effort", &spec.effort, &p.effort, name)?;
+    let mut out = spec.clone();
+    out.harness = Some(p.harness.clone());
+    out.model = spec.model.clone().or(p.model.clone());
+    out.effort = spec.effort.clone().or(p.effort.clone());
+    Ok(out)
+}
+
+/// One of the node's presets by name.
+fn preset<'a>(node: &'a Node, name: &str) -> Result<&'a crate::config::PresetConfig, RpcError> {
+    node.presets.iter().find(|p| p.name == name).ok_or_else(|| {
+        let names: Vec<&str> = node.presets.iter().map(|p| p.name.as_str()).collect();
+        let offers = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        RpcError::invalid_params(format!("{} has no preset {name:?} (it has: {offers})", node.name))
+    })
+}
+
 /// The agent's arguments: the node's own for the harness, then the model, the session's ID when it's resumed, and
 /// Fleetlayer's MCP server where `with_mcp`.
 fn build_args(
@@ -665,7 +702,20 @@ fn build_args(
     spec: &StartSpec,
     with_mcp: bool,
 ) -> Result<Vec<String>, RpcError> {
-    let own = node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default();
+    let mut own = node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default();
+    // A preset's own arguments come after the harness's.
+    if let Some(name) = &spec.preset {
+        let p = preset(node, name)?;
+        if !p.args.is_empty() && !with_mcp {
+            // with_mcp is off when a harness plugin creates the session (Codex, through its daemon): its command line
+            // only attaches to what the daemon made, so arguments there would change nothing.
+            return Err(RpcError::invalid_params(format!(
+                "the preset {name} has args, and {harness}'s sessions are made by its plugin, which doesn't take them: \
+                 give it a model and effort only"
+            )));
+        }
+        own.extend(p.args.iter().cloned());
+    }
     let mut args = agent_args(harness, &own, tab, resume)?;
     let mut ours = model_args(harness, spec.model.as_deref(), spec.effort.as_deref())?;
     if node.mcp_server && with_mcp {
@@ -1336,6 +1386,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_preset_fills_in_its_harness_model_effort_and_arguments() {
+        use fleetlayer_protocol::link::StartSpec;
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("app")).unwrap();
+        let mut node = crate::Node::for_test(d.path());
+        std::sync::Arc::get_mut(&mut node).expect("only this test holds it").presets = vec![crate::config::PresetConfig {
+            name: "Deep review".into(),
+            harness: "claude".into(),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            args: vec!["--append-system-prompt".into(), "Review only".into()],
+        }];
+        let herdr = fleetlayer_protocol::ext::SessionManagerRole { open: true, harnesses: vec!["claude".into()], ..Default::default() };
+        node.registry.set_roles("herdr", fleetlayer_protocol::ext::Roles { session_manager: Some(herdr), ..Default::default() });
+        let spec = |preset: &str| StartSpec {
+            tab: Some("review".into()),
+            cwd: Some(d.path().join("app").to_string_lossy().into_owned()),
+            preset: Some(preset.into()),
+            ..Default::default()
+        };
+        let plan = super::plan(&node, &spec("Deep review")).await.unwrap();
+        assert_eq!(plan.harness, "claude");
+        let joined = plan.args.join(" ");
+        assert!(joined.contains("--append-system-prompt Review only"), "{joined}");
+        assert!(joined.contains("--model opus"), "{joined}");
+        let e = super::plan(&node, &spec("Nope")).await.err().unwrap();
+        assert!(e.message.contains("has no preset \"Nope\" (it has: Deep review)"), "{e:?}");
+        let clash = StartSpec { model: Some("haiku".into()), ..spec("Deep review") };
+        let e = super::plan(&node, &clash).await.err().unwrap();
+        assert!(e.message.contains("runs model opus, not haiku"), "{e:?}");
+    }
+
+    #[tokio::test]
     async fn a_start_here_names_only_a_harness_this_node_offers() {
         use fleetlayer_protocol::{ext, link::StartSpec};
         crate::test_watchdog::watch();
@@ -1404,7 +1488,7 @@ mod tests {
         std::fs::write(d.path().join(".config/fleetlayer/interviewer-api-key"), "sk-ant-test").unwrap();
         {
             let n = Arc::get_mut(&mut node).unwrap();
-            let bypass = crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()] };
+            let bypass = crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()], models: None };
             n.harnesses.insert("claude".into(), bypass);
         }
         let e = super::plan(&node, &spec(None)).await.err().unwrap();
