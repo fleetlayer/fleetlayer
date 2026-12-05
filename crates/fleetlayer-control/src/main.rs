@@ -16,6 +16,7 @@ mod authz;
 mod browser_view;
 mod db;
 mod browser_keys;
+mod browser_login;
 mod devices;
 mod directory;
 mod endpoint_config;
@@ -2835,6 +2836,17 @@ async fn serve(
             axum::routing::post(browser_keys::list_signed)
                 .layer(axum::extract::DefaultBodyLimit::max(browser_keys::MAX_BODY)),
         )
+        .route(
+            "/v1/browser_keys/challenge",
+            axum::routing::post(browser_login::challenge)
+                .layer(axum::extract::DefaultBodyLimit::max(browser_keys::MAX_BODY)),
+        )
+        .route(
+            "/v1/browser_keys/verify",
+            axum::routing::post(browser_login::verify)
+                .layer(axum::extract::DefaultBodyLimit::max(browser_keys::MAX_BODY)),
+        )
+        .route("/v1/browser_keys/{kid}/status", get(browser_login::status))
         .route(
             "/v1/browser_keys/{kid}",
             axum::routing::delete(browser_keys::delete)

@@ -43,21 +43,26 @@ const SKEW_SECS: i64 = fleetlayer_plane::SKEW_SECS;
 /// A key unused for this long is revoked, as a device is signed out.
 pub const IDLE_EXPIRY_MS: i64 = crate::devices::IDLE_EXPIRY_MS;
 
-type Refusal = (StatusCode, String);
+pub(crate) type Refusal = (StatusCode, String);
 
 fn line(out: &mut String, name: &str, value: &str) {
     out.push_str(&format!("{name} {}:{value}\n", value.len()));
 }
 
-fn refuse(status: StatusCode, why: impl Into<String>) -> Refusal {
+pub(crate) fn refuse(status: StatusCode, why: impl Into<String>) -> Refusal {
     (status, why.into())
 }
 
-fn internal(e: impl std::fmt::Display) -> Refusal {
+pub(crate) fn internal(e: impl std::fmt::Display) -> Refusal {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-fn unb64(s: &str) -> Result<Vec<u8>, Refusal> {
+/// base64url without padding.
+pub(crate) fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+pub(crate) fn unb64(s: &str) -> Result<Vec<u8>, Refusal> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(s)
         .map_err(|_| refuse(StatusCode::BAD_REQUEST, "keys and signatures are base64url without padding"))
@@ -540,4 +545,4 @@ pub async fn expire_idle(db: &Db) -> anyhow::Result<usize> {
 
 #[cfg(test)]
 #[path = "browser_keys_tests.rs"]
-mod tests;
+pub(crate) mod tests;

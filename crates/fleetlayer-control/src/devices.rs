@@ -270,12 +270,25 @@ pub async fn problems(db: &Db) -> Vec<String> {
         .fetch_one(db)
         .await
         .unwrap_or(0);
-    if stuck == 0 {
-        return vec![];
+    let keys: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM browser_keys WHERE status = 'active' AND COALESCE(last_used_at, created_at) < ?",
+    )
+    .bind(now_ms() - crate::browser_keys::IDLE_EXPIRY_MS - 3_600_000)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+    let mut out = vec![];
+    if stuck > 0 {
+        out.push(format!(
+            "{stuck} device(s) unused for more than 90 days haven't been signed out: is the device sweep running?"
+        ));
     }
-    vec![format!(
-        "{stuck} device(s) unused for more than 90 days haven't been signed out: is the device sweep running?"
-    )]
+    if keys > 0 {
+        out.push(format!(
+            "{keys} browser key(s) unused for more than 90 days haven't been revoked: is the device sweep running?"
+        ));
+    }
+    out
 }
 
 /// The person a request acts as, with their own device's token.

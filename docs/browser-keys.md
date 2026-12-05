@@ -92,8 +92,40 @@ is signed out everywhere or removed, and after 90 days unused, as a device is.
 
 ## Signing in
 
-The dashboard's sign-in with a browser key (a single-use challenge the browser signs, bound to the dashboard's origin)
-comes in a later release.
+The browser never calls the control plane: the dashboard does, with its `view` token. Any other token is refused, so
+a browser key signs someone in only to a view-only dashboard.
+
+1. `POST /v1/browser_keys/challenge` `{kid}` answers `{challenge, plane, expiresAt}`: 32 random bytes in base64url,
+   for that key only, usable once within a minute. The control plane keeps only its hash. At most five wait for one
+   key (429 past that).
+2. The browser signs, with its key, header `fleetlayer browser login v1` and the lines `plane`, `origin`, `kid` and
+   `challenge`, in the statements' format. The signature is WebCrypto's: r‖s, 64 bytes, sent in base64url.
+
+   ```
+   fleetlayer browser login v1
+   plane 29:fp_abcdefghijklmnopqrstuvwxyz
+   origin 24:https://dash.example.com
+   kid 16:<the key's ID>
+   challenge 43:<the challenge>
+   ```
+
+3. `POST /v1/browser_keys/verify` `{kid, challenge, origin, sig}` answers `{person, handle}`. The challenge is used up
+   whatever the answer, and a wrong one, an expired one or one for another key gets 403.
+4. `GET /v1/browser_keys/<kid>/status` answers `{person, handle}` while the key can still sign in. The dashboard asks
+   at least every minute, and signs the browser out when it gets 403.
+
+Each of these answers 403, the same whatever the reason, unless the key is active, its person is still a member, it has
+signed something in the last 90 days, and the origin it was paired on is the plane's dashboard as `control.yaml` names
+it now. `verify` also needs the request's origin to be that one. So revoking a key, removing its person, or moving the
+dashboard signs the browser out within a minute.
+
+Only a signature counts as using a key (recorded at most once an hour), not the dashboard's rechecks. A dashboard asks
+the browser to sign a new challenge at least once a day, so a browser left open still signs, and a key nobody uses
+expires after 90 days.
+
+The sign-in tells the dashboard who is at the browser. It doesn't narrow what the dashboard's view token may read at the
+control plane: a view token reads as whichever person the dashboard names, and a compromised dashboard learns nothing
+from these routes beyond the person behind a key ID it already holds. It still can't change anything.
 
 ## Test vector
 

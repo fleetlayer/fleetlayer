@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Browser keys, second part: signing in with them** (sc-9994). A view-only dashboard, with its `view` token only,
+  asks the control plane for a single-use challenge for a browser's key, the browser signs it, and the control plane
+  answers who it is. It also answers the dashboard's rechecks, at least every minute. Only an active key whose person is
+  still a member, used in the last 90 days and paired on the plane's current dashboard, signs anyone in. [Browser keys](browser-keys.md#signing-in).
 - **Browser keys, first part: adding and revoking them** (sc-9994). The plane's owner adds a browser's own key from the
   Fleetlayer app with a statement their plane-root admin key signs, for viewing as one person (made on first use).
   The control plane takes it only from a current root admin, for its own plane, root and dashboard, signed within five

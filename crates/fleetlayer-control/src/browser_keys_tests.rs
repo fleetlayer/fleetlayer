@@ -9,28 +9,28 @@ use fleetlayer_plane::root::{self, Admin, Alg};
 
 use super::*;
 
-const PLANE: &str = "fp_abcdefghijklmnopqrstuvwxyz";
+pub(crate) const PLANE: &str = "fp_abcdefghijklmnopqrstuvwxyz";
 /// A change to a statement, and the refusal it gets.
 type Case = (fn(&mut Enrol), StatusCode);
 
-const DASH: &str = "https://dash.example.com";
+pub(crate) const DASH: &str = "https://dash.example.com";
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     now_ms() / 1000
 }
 
-fn ed(n: u8) -> (Key, Admin) {
+pub(crate) fn ed(n: u8) -> (Key, Admin) {
     let k = Key::from_seed(&[n; 32]);
     let a = Admin::new(Alg::EdDSA, &k.public()).unwrap();
     (k, a)
 }
 
-fn b64(b: &[u8]) -> String {
+pub(crate) fn b64(b: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
 /// A control plane whose root's one admin is `ed(1)`. Its root ID.
-async fn planted() -> (Arc<App>, String) {
+pub(crate) async fn planted() -> (Arc<App>, String) {
     let app = Arc::new(App {
         db: crate::db::open_memory().await.unwrap(),
         links: Default::default(),
@@ -61,7 +61,7 @@ fn browser_key() -> Vec<u8> {
     ring::signature::KeyPair::public_key(&pair).as_ref().to_vec()
 }
 
-fn statement(root: &str, key: &[u8], handle: &str, person: &str, name: &str) -> Enrol {
+pub(crate) fn statement(root: &str, key: &[u8], handle: &str, person: &str, name: &str) -> Enrol {
     Enrol {
         plane: PLANE.into(),
         root: root.into(),
@@ -77,18 +77,18 @@ fn statement(root: &str, key: &[u8], handle: &str, person: &str, name: &str) -> 
     }
 }
 
-fn signed_by(n: u8, e: Enrol) -> Signed<Enrol> {
+pub(crate) fn signed_by(n: u8, e: Enrol) -> Signed<Enrol> {
     let sig = b64(&ed(n).0.sign_raw(&e.bytes()));
     Signed { statement: e, sig }
 }
 
-fn admin() -> HeaderMap {
+pub(crate) fn admin() -> HeaderMap {
     let mut h = HeaderMap::new();
     h.insert("authorization", "Bearer admin-token".parse().unwrap());
     h
 }
 
-async fn status_of(app: &App, kid: &str) -> String {
+pub(crate) async fn status_of(app: &App, kid: &str) -> String {
     sqlx::query_scalar("SELECT status FROM browser_keys WHERE kid = ?").bind(kid).fetch_one(&app.db).await.unwrap()
 }
 
