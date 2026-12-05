@@ -6,6 +6,9 @@
 #   scripts/on-dev check [args] | clippy [args] | test [args] | build [args]
 #       cargo check; clippy --all-targets -D warnings; cargo test (after building every binary, which the CLI's
 #       end-to-end tests start); cargo build.
+#   scripts/on-dev coverage [test args]   the same tests with coverage (cargo-llvm-cov, the binaries the CLI's tests start
+#       instrumented too), then the line coverage of every crate and in all; the report is left in the host's checkout
+#       at target/llvm-cov/coverage.json
 #   scripts/on-dev format   (or fmt) run cargo fmt there and copy the formatted sources back. Rarely needed: the git
 #       hook formats each commit's Rust files (lefthook.yml), and nothing checks formatting.
 #   scripts/on-dev lock -p <crate>   after changing that crate's dependencies: only its lock entries change, copied back
@@ -273,6 +276,20 @@ case $cmd in
   test) sync
     case " $* " in *" --manifest-path "*) ;; *) run cargo build -q --locked -j 8 --workspace --bins ;; esac
     run cargo test -q --locked -j 8 --workspace "$@" ;;
+  # Instrumented builds go to their own target folder (target/llvm-cov-target), so the plain build's cache stays.
+  # A test that fails still leaves its coverage: the report comes either way, and the command fails after it.
+  coverage) sync
+    run bash -c 'set -o pipefail
+      rustup component add llvm-tools >/dev/null 2>&1
+      # Installed with cargo on a host without this version yet: not every build host has mise.
+      cargo llvm-cov --version 2>/dev/null | grep -qx "cargo-llvm-cov 0.9.2" ||
+        cargo install -q --locked cargo-llvm-cov@0.9.2 || exit
+      cov() { cargo llvm-cov "$@"; }
+      eval "$(cov show-env --export-prefix)" && cov clean --workspace &&
+        cargo build -q --locked -j 8 --workspace --bins || exit
+      cargo test -q --locked -j 8 --workspace --no-fail-fast "$@"; s=$?
+      mkdir -p target/llvm-cov && cov report --json --output-path target/llvm-cov/coverage.json && cov report --summary-only | tail -n 60
+      exit $s' coverage "$@" ;;
   # Never .git: a worktree's .git is a file, and a .git folder on the host (empty or not) would be copied over it.
   format | fmt) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --exclude=.git --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"

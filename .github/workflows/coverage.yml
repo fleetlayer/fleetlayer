@@ -1,0 +1,56 @@
+name: Coverage
+
+# The tests' line coverage, every day, with a floor (sc-9703): below it, the run fails and main's CI subscribers hear
+# it. Main measured 81.34% of lines on 6 Dec 2026 (the whole workspace's tests, the binaries the CLI's tests start
+# instrumented too); the floor sits just under, so a change that adds code without tests shows, and the day-to-day
+# wobble doesn't. Raise it as coverage rises; never lower it to make a red run pass. Daily, not per push: an
+# instrumented build and run of the whole workspace takes most of an hour. The same measurement on a build server:
+# `scripts/on-dev coverage`.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage
+  cancel-in-progress: false
+
+env:
+  FLOOR_LINES: "80"
+
+jobs:
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+          components: llvm-tools
+      # No build cache: instrumented builds share nothing with CI's, and a cache of their own would crowd the repo's
+      # 10 GB (ci.yml).
+      - run: cargo install --locked cargo-llvm-cov@0.9.2
+      - run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
+      - name: Test with coverage
+        env:
+          FLEETLAYER_REQUIRE_TMUX: "1"
+        run: |
+          set -euo pipefail
+          eval "$(cargo llvm-cov show-env --export-prefix)"
+          cargo llvm-cov clean --workspace
+          # Every program first, instrumented: the CLI's end-to-end tests start them (ci.yml).
+          cargo build --locked --workspace --bins
+          cargo test --locked --workspace
+      - name: Check the floor
+        run: |
+          set -euo pipefail
+          eval "$(cargo llvm-cov show-env --export-prefix)"
+          cargo llvm-cov report --summary-only | tail -n 80 | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo llvm-cov report --fail-under-lines "$FLOOR_LINES" > /dev/null ||
+            { echo "::error::Line coverage is under the floor of ${FLOOR_LINES}%: add tests for the new code"; exit 1; }
