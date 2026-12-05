@@ -146,7 +146,7 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
     ) {
         LaunchedEffect(Unit) { IconSet.load() }
         val enabled = model.current != null
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().hidesKeyboard()) {
             if (model.current == null) ConnectScreen() else Tabs(model, start)
             LockCover(lock, enabled)
         }

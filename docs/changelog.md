@@ -44,6 +44,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **Opening a picture no longer crashes the phone app.** The picture grows from the chat with a spring that ends a
   hair past full size, and on the way it asked for slightly negative rounded corners, which stopped the app on iPhone.
+- **The phone app hides the keyboard on a tap anywhere blank**, on every screen and sheet, the share sheet's too. Long
+  menus (a machine's harnesses, the usage tiers) scroll instead of running off the screen, and New Session asks the
+  fleet again by itself when it can't reach it at first, instead of saying "That machine is offline".
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
   five-kind limit now applies only to a caller's own `--or`.

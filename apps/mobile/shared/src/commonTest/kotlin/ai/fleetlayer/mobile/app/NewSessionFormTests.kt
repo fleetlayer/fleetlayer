@@ -71,6 +71,34 @@ class NewSessionFormTests {
         assertFalse(f.starting)
     }
 
+    /** Seen on 6 Dec 2026: a blip while opening it read "That machine is offline." It asks again before saying anything. */
+    @Test
+    fun aFailedLoadIsAskedAgainBeforeAnythingIsSaid() = runTest {
+        var asks = 0
+        val waits = mutableListOf<kotlin.time.Duration>()
+        val f = NewSessionForm(Client(Scripted { asks += 1; if (asks <= 2) 503 to """{"error":"offline"}""" else 200 to options }), wait = { waits += it })
+        f.load()
+        assertEquals(3, asks)
+        assertNull(f.loadFailed)
+        assertEquals("server", f.node)
+        assertEquals(NewSessionForm.LOAD_RETRIES.take(2), waits)
+        assertFalse(f.loading)
+
+        // Still failing after every try: about the fleet, never "that machine".
+        asks = 0
+        val down = NewSessionForm(Client(Scripted { asks += 1; 503 to """{"error":"offline"}""" }), wait = {})
+        down.load()
+        assertEquals(NewSessionForm.LOAD_RETRIES.size + 1, asks)
+        assertEquals("Couldn't reach the fleet.", down.loadFailed)
+
+        // A fleet that can't do it at all isn't asked again.
+        asks = 0
+        val old = NewSessionForm(Client(Scripted { asks += 1; 404 to "" }), wait = {})
+        old.load()
+        assertEquals(1, asks)
+        assertEquals("This fleet can't start sessions from the app yet.", old.loadFailed)
+    }
+
     @Test
     fun theNewSessionIsFoundByItsIdOrItsTab() {
         val sessions = listOf(Session("server", "s1", tab = "api"), Session("server", "s9", tab = "api"))

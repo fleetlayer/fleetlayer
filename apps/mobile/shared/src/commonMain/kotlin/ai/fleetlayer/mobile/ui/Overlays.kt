@@ -20,6 +20,10 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -73,8 +77,8 @@ enum class MenuPlace {
     ABOVE_END,
 }
 
-/** Places a menu against its anchor, kept inside the window. */
-private class MenuPosition(private val place: MenuPlace, private val gap: Int) : PopupPositionProvider {
+/** Places a menu against its anchor, kept inside the window and clear of its status bar and home indicator. */
+private class MenuPosition(private val place: MenuPlace, private val gap: Int, private val top: Int, private val bottom: Int) : PopupPositionProvider {
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
         val end = place == MenuPlace.BELOW_END || place == MenuPlace.ABOVE_END
         val above = place == MenuPlace.ABOVE || place == MenuPlace.ABOVE_END
@@ -82,7 +86,7 @@ private class MenuPosition(private val place: MenuPlace, private val gap: Int) :
         val y = if (above) anchorBounds.top - popupContentSize.height - gap else anchorBounds.bottom + gap
         return IntOffset(
             x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
-            y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
+            y.coerceIn(top, maxOf(top, windowSize.height - bottom - popupContentSize.height)),
         )
     }
 }
@@ -90,15 +94,27 @@ private class MenuPosition(private val place: MenuPlace, private val gap: Int) :
 /** A menu that opens over the screen from a press: rows of choices on a rounded card. */
 @Composable
 fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
-    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
-    val position = remember(place, gap) { place?.let { MenuPosition(it, gap) } }
+    val density = LocalDensity.current
+    val gap = with(density) { 8.dp.roundToPx() }
+    // A long menu scrolls inside the window, clear of the status bar and the home indicator, rather than running off it.
+    val insetTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp
+    val insetBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
+    val window = LocalWindowInfo.current.containerSize
+    val tallest = with(density) { window.height.toDp() } - insetTop - insetBottom
+    val top = with(density) { insetTop.roundToPx() }
+    val bottom = with(density) { insetBottom.roundToPx() }
+    val position = remember(place, gap, top, bottom) { place?.let { MenuPosition(it, gap, top, bottom) } }
+    val shape = RoundedCornerShape(22.dp)
     val card: @Composable () -> Unit = {
         Column(
             Modifier
                 .padding(top = if (place == null) 8.dp else 0.dp)
                 .widthIn(min = 220.dp, max = 280.dp)
-                .shadow(24.dp, RoundedCornerShape(22.dp), ambientColor = colours.shadow, spotColor = colours.shadow)
-                .background(if (colours.dark) Color(0xFF2C2C2E) else Color(0xFFFBFBFD), RoundedCornerShape(22.dp))
+                .heightIn(max = tallest.coerceAtLeast(120.dp))
+                .shadow(24.dp, shape, ambientColor = colours.shadow, spotColor = colours.shadow)
+                .background(if (colours.dark) Color(0xFF2C2C2E) else Color(0xFFFBFBFD), shape)
+                .clip(shape)
+                .verticalScroll(rememberScrollState())
                 .padding(vertical = 6.dp),
         ) {
             items.forEach { item ->
@@ -214,7 +230,7 @@ fun Sheet(
                     .clickable(remember { MutableInteractionSource() }, indication = null) {},
             ) {
                 CompositionLocalProvider(LocalInSheet provides true, LocalBottomClearance provides if (full) bottom else 0.dp, LocalPalette provides palette) {
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxWidth().hidesKeyboard()) {
                         // The medium sheet's bar sits a little lower, under its grabber.
                         Column(Modifier.fillMaxSize().padding(top = if (full) 0.dp else 2.dp)) {
                             if (bar) SheetBar(title, leading, trailing)

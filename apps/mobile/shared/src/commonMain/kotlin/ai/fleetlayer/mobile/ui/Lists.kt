@@ -240,9 +240,15 @@ fun Spinner(modifier: Modifier = Modifier, size: Dp = 20.dp, colour: Color = col
     }
 }
 
-/** What the screen shows when it has nothing to list: a symbol and a few words, in the middle. */
+/** What the screen shows when it has nothing to list: a symbol and a few words, in the middle, and maybe a button. */
 @Composable
-fun BoxScope.Unavailable(title: String, symbol: androidx.compose.ui.graphics.vector.ImageVector, detail: String? = null) {
+fun BoxScope.Unavailable(
+    title: String,
+    symbol: androidx.compose.ui.graphics.vector.ImageVector,
+    detail: String? = null,
+    action: String? = null,
+    go: () -> Unit = {},
+) {
     Column(
         Modifier.align(Alignment.Center).padding(horizontal = 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -252,6 +258,10 @@ fun BoxScope.Unavailable(title: String, symbol: androidx.compose.ui.graphics.vec
         Spacer(Modifier.size(4.dp))
         Txt(title, Type.headline.size(Type.largeTitle.fontSize * (22f / 34f)), align = TextAlign.Center)
         if (detail != null) Txt(detail, Type.subheadline, colours.secondary, align = TextAlign.Center)
+        if (action != null) {
+            Spacer(Modifier.size(4.dp))
+            MiniButton(action, action = go)
+        }
     }
 }
 

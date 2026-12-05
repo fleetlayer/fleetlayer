@@ -57,7 +57,8 @@ fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
         } else {
             Box(Modifier.fillMaxSize()) {
                 when {
-                    options == null && form.loadFailed != null -> Unavailable(form.loadFailed ?: "", Symbols.wifiSlash)
+                    options == null && form.loadFailed != null && !form.loading ->
+                        Unavailable(form.loadFailed ?: "", Symbols.wifiSlash, action = "Try Again") { scope.launch { form.load() } }
                     options == null -> Spinner(Modifier.align(Alignment.Center))
                     else -> Unavailable("No machine you may start on", Symbols.machines)
                 }

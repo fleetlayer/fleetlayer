@@ -65,7 +65,7 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
         }
         // Clear of the status bar and the keyboard on Android, where the activity is edge to edge; iOS's share sheet
         // is already a sheet below them.
-        Column(Modifier.fillMaxSize().background(colours.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().background(colours.background).windowInsetsPadding(WindowInsets.safeDrawing).hidesKeyboard()) {
             SheetBar(
                 when (state) {
                     ShareState.Sending -> "Sending…"
