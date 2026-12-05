@@ -54,6 +54,23 @@ Most releases need only the installer or a node's own update. These need more, o
   engine and their tests move to the current rand and getrandom. The sync engine makes account keys itself (32 random
   bytes until they're a valid key, as libsecp256k1 does) instead of through rand 0.8, and its seeded test generator
   stays out of every normal build.
+- **A view-only dashboard.** `view_only: true` in the dashboard's settings shows everything and changes nothing: the
+  routes that would change something aren't served (they answer 404), their forms and the New session button aren't
+  shown, and every page says the dashboard is view-only. For a hosted cell's dashboard, and anywhere people should
+  watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
+- **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
+  the ingress to route a cell's webhook hostname to it.
+- **A session's parent is kept by the session ID its node vouches for** (sc-9581), not found from its tab, so a
+  session that takes the parent's tab right after never inherits its `children` rights, and nodes send the caller's
+  ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can
+  read counts as running (subscriptions held by it stay its own through a handoff, and events reach it by ID), and a
+  guest's interviewer is the session its start answered with, never one that took the guest's tab name first.
+- **The sync server comes with the releases.** `fleetlayer-sync-server` is in every release's tarballs and the
+  installer, and a node's self-update installs it with the rest, so self-hosting it no longer means building from
+  source (sc-9970).
+
+## v0.4.29 (6 December 2026)
+
 - **RustCrypto's current generation everywhere.** The sync engine (aes-gcm 0.11, hmac 0.13, sha2 0.11), the plane
   link and the browser fill (chacha20poly1305 0.11), and the cookies plugin (aes 0.9, cbc 0.2, pbkdf2 0.13, sha1 0.11)
   move up, checked byte for byte against golden values made with the old crates: stored sync data, file name and
@@ -124,12 +141,6 @@ Most releases need only the installer or a node's own update. These need more, o
   answers 503 `{"state": "waiting"}`. New control.yaml setting `setup_code_hash_file` (a setup code that lasts until the
   root is made) and plane-signer setting `await_init`. See [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app).
   On the phone app (iPhone and Android) it's Settings, then Plane root.
-- **A view-only dashboard.** `view_only: true` in the dashboard's settings shows everything and changes nothing: the
-  routes that would change something aren't served (they answer 404), their forms and the New session button aren't
-  shown, and every page says the dashboard is view-only. For a hosted cell's dashboard, and anywhere people should
-  watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
-- **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
-  the ingress to route a cell's webhook hostname to it.
 - **A control plane that restarts or moves keeps serving its plane's card.** It kept the card only in memory, so until
   its plane signer answered again (a signer on a node that's down) `/healthz?strict` said the plane had no card, and a
   hosted cell that failed over away from its signer's node counted as broken. The newest card is now kept in the
@@ -163,11 +174,6 @@ Most releases need only the installer or a node's own update. These need more, o
   (`person:`, `team:`, `role:`, `group:`, `service:`, `owned-by:`) or with `plugin:` now acts under its session ID.
   The control plane lists such a tab as `tab-<name>`, refuses a message sent under it, and, for nodes not yet
   updated, refuses anything done as `plugin:<name>` while a session on that node has a tab of that name.
-- **A session's parent is kept by the session ID its node vouches for** (sc-9581), not found from its tab, so a
-  session that takes the parent's tab right after never inherits its `children` rights, and nodes send the caller's
-  ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can
-  read counts as running (subscriptions held by it stay its own through a handoff, and events reach it by ID), and a
-  guest's interviewer is the session its start answered with, never one that took the guest's tab name first.
 - **A policy that names agents' sessions one by one can't be sealed** (sc-9581). With `sealed_names: true` the control
   plane won't start, and `acl apply` and policy files are refused, while the access policy names some sessions of a
   node and not others (`review@home`, `worker-*@build`, `children`, on either side of a rule or in a group): the
@@ -270,9 +276,6 @@ Most releases need only the installer or a node's own update. These need more, o
   pool's request, not only the first.
 
 - **An agent's start is approved with its usage tier, and a session can't raise its own.** `fleetlayer session start --on <node> --tier N` sends the tier with the start: the approval shows and binds it (another tier is asked again), and the control plane sets it, where before the tier was set afterwards, outside what was approved. A session may still lower its own tier, but raising it, taking it away or unpausing itself is now checked as `close` on it, like a change to another session's tier (sc-9655).
-- **The sync server comes with the releases.** `fleetlayer-sync-server` is in every release's tarballs and the
-  installer, and a node's self-update installs it with the rest, so self-hosting it no longer means building from
-  source (sc-9970).
 - **A node finds a control plane starting beside it within seconds.** For two minutes after it starts, a node tries
   to link at least every 3 seconds, as it already did after a link closed; its backoff used to double from the
   start, so a control plane that took 16 seconds to listen was found only at the node's try 31 seconds in. The leases
