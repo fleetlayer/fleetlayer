@@ -32,6 +32,11 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Every node, the control plane and the sign-in service upgrade together to the release after v0.4.27**, which
   removes the code that kept older versions working (below). A node still on an older version gets no secrets until
   it's upgraded.
+- **Usage holds, the release after v0.4.29:** only a delivery the control plane marks as its own usage notice now
+  passes a node's hold. Upgrade the control plane first, as usual. Until a node is upgraded too, it still lets anything
+  whose subkind starts with `usage.` past its holds, usage channel events included, though the new control plane
+  refuses messages sent with one. A node upgraded before its control plane holds the control plane's notices too, so a
+  paused session hears it was paused only when it carries on.
 - **From v0.3.8 or earlier:** sync approvals held for 30 days whether used or not, and a refused version waited for
   the folder to change. Upgrade the source, the targets and the control plane together. Targets older than v0.3.9 write
   synced files without their executable bit, so scripts in a synced skill won't run there until the target is upgraded.
