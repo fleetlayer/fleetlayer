@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A node's leak alert reaches its watchers again.** When a node redacted a secret delivered to it from something
+  leaving the machine, its `secrets.redacted` event was refused, since only the control plane publishes on
+  `secrets`, so only the node's health and its reading said to rotate it. A node may now publish that one kind there,
+  about itself and under a dedupe key of its own, once a day per secret, so the same secret leaking again (after it
+  was rotated too) alerts again (sc-9884). `browser.secret_redacted` is deduplicated per ten minutes the same way, not
+  once per page for good.
 - **Transcript search skips encoded data.** A pasted picture's base64, a hex dump or a token in a transcript no longer
   answers short searches with junk or fills excerpts with it: such runs are left out of the index and of every
   excerpt (shown as `…`), and the index cleans them out of rows it stored before, once. IDs, paths and words stay,

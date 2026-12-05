@@ -334,7 +334,12 @@ When a node's newest pin for a bundle names a key its source doesn't sign with, 
 `secrets.pin_mismatch` on `secrets`, once, with the node, the bundle, the source, the key the node trusts and the one
 the source uses; when they agree again, `secrets.pin_ok`, once. The subject is `<bundle>@<node>`. A key the source is
 rotating away from counts as right for its 30-day overlap; a pin to a node (an unsigned source) is never compared.
-Only the control plane publishes on `secrets`. Subscribe the session that looks after your machines to it, or route
+Besides those, only nodes publish on `secrets`, and only `secrets.redacted` about themselves (subject
+`-@<node>`): the node redacted a secret delivered to it from data leaving the machine, after a session had already
+seen it, so rotate it ([Credentials](credentials.md)), at most once a day per secret. A node can't publish anything
+else there, nor for another node (its dedupe key must start with `secrets.redacted:<node>:`), and neither can its
+plugins. With an access policy, a rule must let `-@<node>` `publish` to `channel:secrets`.
+Subscribe the session that looks after your machines to it, or route
 it to your alerts room.
 
 ## Tokens kept from agents: `browser`

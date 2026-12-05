@@ -285,7 +285,9 @@ async fn alert(node: &Node, hits: &[Hit], context: &str) {
         kind: "secrets.redacted".into(),
         subject: Some(format!("-@{}", node.name)),
         at: now,
-        dedupe_key: Some(format!("secrets.redacted:{}:{}", node.name, refs.join(","))),
+        // Once a day per secret: a key the control plane keeps forever would drop the alert for the same secret's
+        // next leak, after it was rotated too (sc-9884).
+        dedupe_key: Some(format!("secrets.redacted:{}:{}:{}", node.name, now.strftime("%Y-%m-%d"), refs.join(","))),
         summary: format!(
             "{} redacted {} from {context}. It reached a session and the model's API first: rotate it.",
             node.name,

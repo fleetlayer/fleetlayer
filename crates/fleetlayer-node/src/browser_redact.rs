@@ -150,7 +150,13 @@ pub fn report(node: &Arc<Node>, tool: &str, caller: &str, r: &Redacted) {
         kind: "browser.secret_redacted".into(),
         subject: Some(format!("tool:{tool}@{}", node.name)),
         at: Timestamp::now(),
-        dedupe_key: Some(format!("browser.secret_redacted:{}:{tool}:{caller}:{page}", node.name)),
+        // Per quiet window: the control plane keeps a key forever, so one without the time would allow one event per
+        // page ever.
+        dedupe_key: Some(format!(
+            "browser.secret_redacted:{}:{}:{tool}:{caller}:{page}",
+            node.name,
+            Timestamp::now().as_second() / QUIET.as_secs() as i64
+        )),
         summary: format!(
             "{} redacted credential-shaped text ({kinds}) from what {tool} showed {caller} on {page}. It didn't reach the agent.",
             node.name

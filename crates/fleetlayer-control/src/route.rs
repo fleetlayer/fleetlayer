@@ -1688,7 +1688,7 @@ pub fn render_event(e: &Event, source: &str, token: &str) -> String {
 }
 
 /// Channels only the control plane publishes on: what a session's status is (`session.status`) and what access control
-/// decided (`access`), usage, mentions (`people`) and nodes trusting the wrong bundle key (`secrets`). A node, a plugin
+/// decided (`access`), usage, mentions (`people`) and nodes trusting the wrong bundle key (`secrets`, where a node may report only its own leaks: [`node_publish_allowed`]). A node, a plugin
 /// or a webhook that publishes there could forge them, or forge an all-clear.
 pub const OWN_CHANNELS: &[&str] = &[
     crate::status::CHANNEL,
@@ -1698,6 +1698,25 @@ pub const OWN_CHANNELS: &[&str] = &[
     crate::pin_check::CHANNEL,
     crate::security::CHANNEL,
 ];
+
+/// The one kind a node publishes on `secrets`, about itself: a secret delivered to it that it redacted from data leaving
+/// the machine (`fleetlayer-node`'s `secrets.rs`), so the session watching for leaks hears to rotate it (sc-9884).
+pub const NODE_LEAK_KIND: &str = "secrets.redacted";
+
+/// Refuse an event a node publishes, as `who` (`-@<node>` or `plugin:<name>@<node>`), on one of the control plane's own
+/// channels, except the node's own `secrets.redacted`: subject `-@<that node>`, from the node itself, never a plugin.
+/// It can't stand for anything the control plane says there (a pin's mismatch or its all-clear), nor for another node:
+/// its `dedupe_key`, if any, starts with `secrets.redacted:<that node>:`, so it can't take the place of another
+/// node's alert and have that one dropped as a duplicate.
+pub fn node_publish_allowed(who: &str, e: &Event) -> Result<(), RpcError> {
+    let own_leak = who.strip_prefix("-@").is_some_and(|node| {
+        e.channel == crate::pin_check::CHANNEL
+            && e.kind == NODE_LEAK_KIND
+            && e.subject.as_deref() == Some(who)
+            && e.dedupe_key.as_deref().is_none_or(|k| k.starts_with(&format!("{NODE_LEAK_KIND}:{node}:")))
+    });
+    if own_leak { Ok(()) } else { outside_publish_allowed(&e.channel) }
+}
 
 /// Refuse an event from outside the control plane on one of its own channels.
 pub fn outside_publish_allowed(channel: &str) -> Result<(), RpcError> {
@@ -4679,5 +4698,40 @@ mod tests {
     #[test]
     fn nodes_may_publish_on_browser() {
         assert!(super::outside_publish_allowed("browser").is_ok());
+    }
+
+    /// A node reports its own leaks on `secrets`, and nothing else there (sc-9884).
+    #[test]
+    fn a_node_publishes_only_its_own_leak_on_secrets() {
+        let event = |kind: &str, subject: &str| Event {
+            channel: "secrets".into(),
+            kind: kind.into(),
+            subject: Some(subject.into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: String::new(),
+            body: json!({}),
+        };
+        assert!(super::node_publish_allowed("-@server", &event("secrets.redacted", "-@server")).is_ok());
+        let keyed = |key: &str| Event { dedupe_key: Some(key.into()), ..event("secrets.redacted", "-@server") };
+        assert!(
+            super::node_publish_allowed("-@server", &keyed("secrets.redacted:server:2026-12-06:op://a/b/c")).is_ok()
+        );
+        // Another node's key: it would have that node's alert dropped as a duplicate.
+        for key in ["secrets.redacted:laptop:2026-12-06:op://a/b/c", "secrets.redacted:server-2:x", "other"] {
+            assert!(super::node_publish_allowed("-@server", &keyed(key)).is_err(), "{key}");
+        }
+        for (who, kind, subject) in [
+            ("-@server", "secrets.redacted", "-@laptop"),
+            ("-@server", "secrets.pin_ok", "-@server"),
+            ("-@server", "secrets.pin_mismatch", "ai-auth/tokens@server"),
+            ("plugin:ai-auth@server", "secrets.redacted", "plugin:ai-auth@server"),
+            ("plugin:ai-auth@server", "secrets.redacted", "-@server"),
+        ] {
+            assert!(super::node_publish_allowed(who, &event(kind, subject)).is_err(), "{who} {kind} {subject}");
+        }
+        let mut access = event("secrets.redacted", "-@server");
+        access.channel = "access".into();
+        assert!(super::node_publish_allowed("-@server", &access).is_err());
     }
 }
