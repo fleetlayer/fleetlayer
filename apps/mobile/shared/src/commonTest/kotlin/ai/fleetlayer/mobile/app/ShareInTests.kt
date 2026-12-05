@@ -10,6 +10,7 @@ import ai.fleetlayer.mobile.core.WorkingStyle
 import ai.fleetlayer.mobile.core.body
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -141,5 +142,43 @@ class ShareInTests {
         assertNull(changed.fleets.first { it.account == home }.last)
         assertEquals(listOf(work), changed.keeping(listOf(work)).fleets.map { it.account })
         assertEquals(changed, Handoff.fromJson(changed.toJson()))
+    }
+}
+
+/** A folder held in memory. */
+internal class MemoryFolder(override val path: String = "/memory") : Folder {
+    val files = LinkedHashMap<String, ByteArray>()
+    override fun read(name: String) = files[name]
+    override fun write(name: String, bytes: ByteArray): Boolean {
+        files[name] = bytes
+        return true
+    }
+    override fun remove(name: String) {
+        files.remove(name)
+    }
+    override fun names() = files.keys.toList()
+    override fun modified(name: String): kotlin.time.Instant? = null
+    override fun folder(name: String): Folder = MemoryFolder("$path/$name")
+    override fun delete() = files.clear()
+}
+
+class SharedMessageTests {
+    private val home = Account(id = "", address = "https://fleet.example.com", handle = "sam")
+    private val work = Account(id = "w1", address = "https://work.example.com", handle = "sam")
+    private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0)
+
+    @Test
+    fun whatTheShareSheetSentIsLeftForTheAppAndTakenOncePerFleet() = runTest {
+        val folder = MemoryFolder()
+        val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+        val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
+        val share = ShareIn(handoff, tokens, { Scripted { 200 to """{"delivered":true}""" } }, { b, _ -> b }, sentFolder = folder)
+        assertTrue(share.send("Look at this", listOf(png)))
+        assertEquals(2, folder.files.size, "${folder.files.keys}")
+        assertEquals(emptyList(), SharedMessage.take(folder, work), "another fleet's isn't taken")
+        val (message, pictures) = SharedMessage.take(folder, home).single()
+        assertEquals(listOf("api@mac", "Look at this"), listOf(message.to, message.text))
+        assertContentEquals(png, pictures.single())
+        assertTrue(folder.files.isEmpty(), "taken once")
     }
 }

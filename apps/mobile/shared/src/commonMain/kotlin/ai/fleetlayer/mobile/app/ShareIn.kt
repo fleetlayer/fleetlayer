@@ -153,6 +153,8 @@ class ShareIn(
     private val transport: (Endpoint) -> Transport,
     private val shrink: suspend (ByteArray, Int) -> ByteArray?,
     suggested: String? = null,
+    /** Where a message sent from here is left for the app to show in its conversation ([SharedMessage]). */
+    private val sentFolder: Folder? = null,
 ) {
     /** The fleets the phone holds a token for. */
     val fleets: List<HandoffFleet> = handoff.fleets.filter { tokens.token(it.account.tokenName) != null }
@@ -235,6 +237,7 @@ class ShareIn(
         )
         return when (val outcome = client.say(message, images)) {
             SendOutcome.Sent -> {
+                sentFolder?.let { SharedMessage(shown.account, message.id, to, message.text, message.createdAt).leave(it, images) }
                 state = ShareState.Sent
                 true
             }
@@ -283,4 +286,57 @@ sealed interface ShareState {
     data object Sending : ShareState
     data object Sent : ShareState
     data class Failed(val why: String) : ShareState
+}
+
+/**
+ * A message the share sheet sent, left in the App Group's folder until the app takes it ([take]): the app keeps it
+ * as one of its own sent messages, so the conversation shows its pictures over the session's copy, as it does for a
+ * message sent from the app. Its pictures are files beside it, `<id>-<n>`.
+ */
+data class SharedMessage(val account: Account, val id: String, val to: String, val text: String, val at: Instant) {
+    fun toJson(): JsonElement = jsonObjectOf(
+        "fleet" to account.id.json,
+        "address" to account.address.json,
+        "handle" to account.handle.json,
+        "id" to id.json,
+        "to" to to.json,
+        "text" to text.json,
+        "at" to at.toString().json,
+    )
+
+    /** Leaves this message and its pictures in `folder`. Nothing is lost but the pictures over its copy if it fails. */
+    fun leave(folder: Folder, images: List<SayImage>) {
+        if (!fileName(id)) return
+        images.forEachIndexed { n, image ->
+            val bytes = runCatching { kotlin.io.encoding.Base64.Default.decode(image.data) }.getOrNull() ?: return
+            if (!folder.write("$id-$n", bytes)) return
+        }
+        folder.write("$id.json", toJson().toString().encodeToByteArray())
+    }
+
+    companion object {
+        /** Every message the share sheet left for `account`, with its pictures, taken out of `folder`. */
+        fun take(folder: Folder, account: Account): List<Pair<SharedMessage, List<ByteArray>>> {
+            val names = folder.names()
+            val out = mutableListOf<Pair<SharedMessage, List<ByteArray>>>()
+            for (name in names.filter { it.endsWith(".json") }) {
+                val message = lenient {
+                    val o = Json.parseToJsonElement(folder.read(name)?.decodeToString() ?: return@lenient null).asObject()
+                    SharedMessage(
+                        Account(o.required("fleet") { it.asString() }, o.required("address") { it.asString() }, o.required("handle") { it.asString() }),
+                        o.required("id") { it.asString() },
+                        o.required("to") { it.asString() },
+                        o.required("text") { it.asString() },
+                        Instant.parse(o.required("at") { it.asString() }),
+                    )
+                }
+                if (message != null && (message.account.id != account.id || message.account.address != account.address)) continue
+                val pictures = names.filter { it.startsWith("${name.removeSuffix(".json")}-") }.sorted()
+                if (message != null) out += message to pictures.mapNotNull { folder.read(it) }
+                for (picture in pictures) folder.remove(picture)
+                folder.remove(name)
+            }
+            return out
+        }
+    }
 }

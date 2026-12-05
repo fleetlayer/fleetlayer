@@ -122,6 +122,8 @@ class AppModel(
     private val suggestions: ShareSuggestions? = null,
     /** Push notifications on this platform: null where the app doesn't get them (the demo, the screenshots). */
     private val push: PushPlatform? = null,
+    /** Where the share sheet leaves the messages it sent ([SharedMessage]), for the conversations to show. */
+    private val sharedSent: Folder? = null,
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -348,6 +350,23 @@ class AppModel(
         following = scope.launch { follow(client) }
         watchOthers()
         refreshPush()
+        takeShared()
+    }
+
+    /** The app came to the front: what the share sheet sent meanwhile, and push, are brought up to date. */
+    fun resumed() {
+        takeShared()
+        refreshPush()
+    }
+
+    private fun takeShared() {
+        val folder = sharedSent ?: return
+        val account = current ?: return
+        val chats = chats ?: return
+        scope.launch {
+            val taken = withContext(Dispatchers.IO) { SharedMessage.take(folder, account) }
+            for ((message, pictures) in taken) chats.adopt(message, pictures)
+        }
     }
 
     private var pushing: Job? = null

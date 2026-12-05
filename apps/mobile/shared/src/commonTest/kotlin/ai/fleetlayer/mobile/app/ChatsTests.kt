@@ -28,6 +28,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
@@ -127,6 +128,31 @@ class ChatsTests {
         chats.refresh(planning)
         val last = chats.entries(planning).mapNotNull { ((it.kind as? ChatEntry.Kind.Row)?.row as? TimelineRow.Item)?.item }.last()
         assertEquals("Done. You said: Check the release notes", last.text)
+    }
+
+    @Test
+    fun aMessageWithAPictureKeepsItsPictureOnceTheSessionHasIt() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.refresh(planning)
+        for (words in listOf("Look at this", "")) {
+            val picture = assertNotNull(chats.pictures.keep(ai.fleetlayer.mobile.demo.DemoPicture.png, 1 shl 22))
+            chats.say(words, planning, listOf(picture))
+            val id = chats.sent.last().id
+            runCurrent()
+            chats.refresh(planning)
+            val shown = chats.entries(planning).single { it.id == "sent-$id" }
+            assertTrue(shown.kind is ChatEntry.Kind.Row, "the session's copy, paired: $shown")
+            assertEquals(listOf(picture), chats.sent.single { it.id == id }.images)
+            // Long after: still paired, the picture still kept.
+            advanceTimeBy(30.minutes)
+            runCurrent()
+            chats.tidySent()
+            chats.refresh(planning)
+            assertTrue(chats.entries(planning).single { it.id == "sent-$id" }.kind is ChatEntry.Kind.Row)
+            assertNotNull(chats.pictures.read(picture))
+        }
     }
 
     @Test

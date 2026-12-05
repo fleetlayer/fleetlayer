@@ -38,6 +38,7 @@ fun iosPhone(): Phone {
         lock = PhoneLock(),
         handoff = groupFolder(),
         suggestions = IntentSuggestions(),
+        push = IosPush(appGroup()),
     )
 }
 

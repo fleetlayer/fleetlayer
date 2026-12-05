@@ -181,6 +181,16 @@ class Chats(
 
     private fun session(id: String): Session? = fleet().sessions.firstOrNull { it.id == id }
 
+    /**
+     * A message the share sheet sent to one of this fleet's sessions, kept as if it were sent from here: the
+     * conversation shows its pictures over the session's copy. Its place is found by its words.
+     */
+    suspend fun adopt(message: SharedMessage, pictures: List<ByteArray>) {
+        if (sent.any { it.id == message.id }) return
+        val names = pictures.mapNotNull { this.pictures.keep(it, ai.fleetlayer.mobile.core.SayImage.MAX_BYTES) }
+        keepSent(sent + SentMessage(message.id, message.to, message.text, after = null, at = message.at, images = names.ifEmpty { null }))
+    }
+
     private fun keepSent(value: List<SentMessage>) {
         if (value == sent) return
         sent = value

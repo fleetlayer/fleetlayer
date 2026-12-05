@@ -153,6 +153,17 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
     }
 }
 
+/** Each time the app comes back to the front: what the share sheet sent meanwhile, and push. */
+@Composable
+private fun BringsUpToDateOnReturn(model: AppModel) {
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, model) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_START) model.resumed() }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+}
+
 /** Locks the app as it goes to the background, and asks to unlock as it comes back. */
 @Composable
 private fun LocksInBackground(lock: Lock, enabled: Boolean) {
@@ -174,6 +185,7 @@ private fun LocksInBackground(lock: Lock, enabled: Boolean) {
 
 @Composable
 private fun Tabs(model: AppModel, start: Start) {
+    BringsUpToDateOnReturn(model)
     // Only once this phone answers for the fleet: nobody needs an empty tab.
     val tabs = Tab.entries.filter { it != Tab.APPROVALS || model.approvalsShown }
     val first = start.pageTab ?: start.tab

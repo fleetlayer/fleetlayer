@@ -144,4 +144,6 @@ class Phone(
     val handoff: Folder? = null,
     /** Where the system hears which sessions the person opens, to suggest them in its share sheet; null where it can't. */
     val suggestions: ShareSuggestions? = null,
+    /** Push notifications: Apple's on an iPhone with iOS 26 or later, Google's on Android; null where there are none. */
+    val push: ai.fleetlayer.mobile.core.PushPlatform? = null,
 )

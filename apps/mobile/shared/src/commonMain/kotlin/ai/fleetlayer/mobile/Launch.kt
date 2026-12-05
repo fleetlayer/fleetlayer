@@ -105,6 +105,8 @@ fun launch(
             preferences.set(Preferences.FLEET, null)
         },
         crashReports = crashReports,
+        push = phone.push,
+        sharedSent = phone.handoff?.folder(SHARED_SENT),
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -134,7 +136,10 @@ fun launchShareIn(
     tokens: TokenStore,
     suggested: String? = null,
     http: () -> HttpClient = { Network.client },
-): ShareIn = ShareIn(handoff?.let(Handoff::read) ?: Handoff(), tokens, { endpoint -> HttpTransport(http(), endpoint) }, ::shrinkPicture, suggested)
+): ShareIn = ShareIn(handoff?.let(Handoff::read) ?: Handoff(), tokens, { endpoint -> HttpTransport(http(), endpoint) }, ::shrinkPicture, suggested, sentFolder = handoff?.folder(SHARED_SENT))
+
+/** The handoff folder's folder of messages the share sheet sent ([SharedMessage]), for the app to take. */
+internal const val SHARED_SENT = "sent"
 
 /** Whether a token's or an account's name is one of the made-up fleets'. */
 private fun madeUp(name: String): Boolean = DEMO_ADDRESSES.any { name == it || name.startsWith("$it#") }
