@@ -29,7 +29,8 @@ use crate::db::{DEFAULT_TENANT, Db, now_ms};
 pub const LOGIN_HEADER: &str = "fleetlayer browser login v1\n";
 /// How long a challenge may be used for.
 pub const CHALLENGE_MS: i64 = 60_000;
-/// The most challenges waiting for one key.
+/// The most challenges waiting for one key: asking for another drops the oldest, so whoever knows a key's public half
+/// can't stop its browser signing in by asking for challenges it never answers.
 pub const MAX_WAITING: i64 = 5;
 /// `last_used_at` is written at most this often per key.
 const TOUCH_EVERY_MS: i64 = 3_600_000;
@@ -88,7 +89,7 @@ pub struct ChallengeRequest {
 }
 
 /// `POST /v1/browser_keys/challenge` `{kid}` (a dashboard's token): `{challenge, plane, expiresAt}`, a single-use
-/// challenge for that key, good for a minute.
+/// challenge for that key, good for a minute. At most [`MAX_WAITING`] wait for one key: the oldest goes first.
 pub async fn challenge(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -110,15 +111,21 @@ pub async fn challenge_for(pool: &Db, kid: &str, dashboard: Option<&str>) -> Res
     let db = |e: sqlx::Error| internal(anyhow::Error::from(e));
     let now = now_ms();
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
-    sqlx::query("DELETE FROM browser_challenges WHERE expires_at <= ?").bind(now).execute(&mut *tx).await.map_err(db)?;
-    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM browser_challenges WHERE kid = ?")
-        .bind(kid)
-        .fetch_one(&mut *tx)
+    sqlx::query("DELETE FROM browser_challenges WHERE expires_at <= ?")
+        .bind(now)
+        .execute(&mut *tx)
         .await
         .map_err(db)?;
-    if waiting >= MAX_WAITING {
-        return Err(refuse(StatusCode::TOO_MANY_REQUESTS, "too many sign-ins waiting for that key: try in a minute"));
-    }
+    sqlx::query(
+        "DELETE FROM browser_challenges WHERE kid = ? AND hash NOT IN
+           (SELECT hash FROM browser_challenges WHERE kid = ? ORDER BY rowid DESC LIMIT ?)",
+    )
+    .bind(kid)
+    .bind(kid)
+    .bind(MAX_WAITING - 1)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     let mut bytes = [0u8; 32];
     ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
         .map_err(|_| internal("the OS has no randomness"))?;
@@ -210,15 +217,13 @@ pub async fn status_of(db: &Db, kid: &str, dashboard: Option<&str>) -> Result<Js
 /// Mark the key used, at most once an hour.
 async fn touch(db: &Db, kid: &str) -> Result<(), Refusal> {
     let now = now_ms();
-    sqlx::query(
-        "UPDATE browser_keys SET last_used_at = ? WHERE kid = ? AND COALESCE(last_used_at, 0) < ?",
-    )
-    .bind(now)
-    .bind(kid)
-    .bind(now - TOUCH_EVERY_MS)
-    .execute(db)
-    .await
-    .map_err(|e| internal(anyhow::Error::from(e)))?;
+    sqlx::query("UPDATE browser_keys SET last_used_at = ? WHERE kid = ? AND COALESCE(last_used_at, 0) < ?")
+        .bind(now)
+        .bind(kid)
+        .bind(now - TOUCH_EVERY_MS)
+        .execute(db)
+        .await
+        .map_err(|e| internal(anyhow::Error::from(e)))?;
     Ok(())
 }
 

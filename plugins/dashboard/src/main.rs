@@ -25,6 +25,7 @@
 mod admin;
 mod arch;
 mod auth;
+mod browser_keys;
 mod capacity;
 mod chat;
 mod control;
@@ -82,6 +83,11 @@ struct Config {
     /// shown, and session pages say the dashboard is view-only where the message box would be.
     #[serde(default)]
     view_only: bool,
+    /// Sign browsers in with their own keys, paired by the plane's owner from the Fleetlayer app
+    /// (`docs/browser-keys.md`): for a view-only dashboard with no sign-in service (a hosted cell's), with a `view`
+    /// token and `base_url`, the address browsers are paired on.
+    #[serde(default)]
+    browser_keys: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -168,14 +174,22 @@ fn build(
     };
     let checker = peer.map(|p| auth::Checker::Node(p.clone()));
     let client = cfg.signin.as_ref().map(|s| s.client.clone()).unwrap_or_else(dashboard_client);
+    let browser = if cfg.browser_keys {
+        anyhow::ensure!(cfg.view_only, "browser_keys is for a view_only dashboard only");
+        let base = cfg.base_url.as_deref().ok_or_else(|| anyhow::anyhow!("browser_keys needs base_url"))?;
+        Some(browser_keys::Browser::new(base)?)
+    } else {
+        None
+    };
     let mut app = web::App::new(
         source,
-        auth::Auth::new(key, oidc, checker, client)?,
+        auth::Auth::new(key, oidc, checker, client, browser.is_some())?,
         cfg.base_url.map(|b| b.trim_end_matches('/').to_string()),
         cfg.trusted_proxies,
     );
     app.issuer = cfg.signin.as_ref().map(|s| s.issuer.trim_end_matches('/').to_string());
     app.view_only = cfg.view_only;
+    app.browser = browser;
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok((Arc::new(app), cfg.listen, heartbeat))
 }
@@ -336,8 +350,7 @@ const WAITING_HEADING: &str = "Sign-in isn't set up yet";
 /// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
 const FROZEN_AT: i64 = 1_796_126_400_000;
 
-const USAGE: &str =
-    "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public] [--view-only]]";
+const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public] [--view-only] [--browser-keys]]";
 
 /// `serve` with no file takes its settings (JSON) from this variable.
 const CONFIG_ENV: &str = "FLEETLAYER_DASHBOARD_CONFIG";
@@ -355,31 +368,31 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let result = match args.first().map(String::as_str) {
-        Some("serve") => match args.get(1).map(std::fs::read).or_else(|| {
-            // A hosted cell's dashboard: its settings in the pod spec, which the admission policy pins.
-            std::env::var(CONFIG_ENV).ok().map(|c| Ok(c.into_bytes()))
-        }) {
-            Some(config) => {
-                async {
+        Some("serve") => {
+            match args.get(1).map(std::fs::read).or_else(|| {
+                // A hosted cell's dashboard: its settings in the pod spec, which the admission policy pins.
+                std::env::var(CONFIG_ENV).ok().map(|c| Ok(c.into_bytes()))
+            }) {
+                Some(config) => async {
                     let cfg: Config = serde_json::from_slice(&config?)?;
-                    if cfg.signin.is_none() && cfg.login_file.is_none() {
+                    if cfg.signin.is_none() && cfg.login_file.is_none() && !cfg.browser_keys {
                         anyhow::ensure!(
                             cfg.view_only,
-                            "set signin, login_file, or both (only a view_only dashboard may have neither: it says \
-                             sign-in isn't set up yet)"
+                            "set signin, login_file, browser_keys, or more than one (only a view_only dashboard may \
+                             have none: it says sign-in isn't set up yet)"
                         );
                         return run_waiting(cfg.listen).await;
                     }
                     let (app, listen, heartbeat) = build(cfg, &home, None)?;
                     run(app, listen, heartbeat, None).await
                 }
-                .await
+                .await,
+                None => {
+                    eprintln!("{USAGE}");
+                    std::process::exit(2);
+                }
             }
-            None => {
-                eprintln!("{USAGE}");
-                std::process::exit(2);
-            }
-        },
+        }
         Some("demo") => {
             let listen = match args.iter().position(|a| a == "--listen") {
                 Some(i) => match args.get(i + 1).map(|a| a.parse::<SocketAddr>()) {
@@ -406,8 +419,11 @@ async fn main() {
             }
             // The public demo's cookies are Secure (it's served over HTTPS); the local one's aren't.
             let base_url = (!public).then(|| format!("http://{listen}"));
-            let mut app = web::App::new(model::Source::Demo(demo::Demo::new()), auth::Auth::open(), base_url, vec![]);
-            app.view_only = args.iter().any(|a| a == "--view-only");
+            // A hosted plane's dashboard as its owner sees it: view-only, signed in with a browser key.
+            let browser = args.iter().any(|a| a == "--browser-keys");
+            let auth = if browser { auth::Auth::open_as_browser() } else { auth::Auth::open() };
+            let mut app = web::App::new(model::Source::Demo(demo::Demo::new()), auth, base_url, vec![]);
+            app.view_only = browser || args.iter().any(|a| a == "--view-only");
             if public {
                 app.public = Some(web::Public::default());
             }

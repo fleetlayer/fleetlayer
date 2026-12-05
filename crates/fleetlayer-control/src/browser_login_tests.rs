@@ -82,11 +82,23 @@ async fn a_challenge_is_for_one_key_one_origin_and_a_minute() {
     let c = ask(&app, &kid).await;
     sqlx::query("UPDATE browser_challenges SET expires_at = ?").bind(now_ms() - 1).execute(&app.db).await.unwrap();
     assert_eq!(refused(verify_with(&app.db, &signed(&pair, &kid, &c, DASH), Some(DASH)).await), StatusCode::FORBIDDEN);
-    // At most five waiting for one key
+    // At most five waiting for one key: asking for more drops the oldest, so the newest still signs in
+    let oldest = ask(&app, &kid).await;
     for _ in 0..MAX_WAITING {
         ask(&app, &kid).await;
     }
-    assert_eq!(refused(challenge_for(&app.db, &kid, Some(DASH)).await), StatusCode::TOO_MANY_REQUESTS);
+    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM browser_challenges WHERE kid = ?")
+        .bind(&kid)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(waiting, MAX_WAITING);
+    assert_eq!(
+        refused(verify_with(&app.db, &signed(&pair, &kid, &oldest, DASH), Some(DASH)).await),
+        StatusCode::FORBIDDEN
+    );
+    let newest = ask(&app, &kid).await;
+    assert!(verify_with(&app.db, &signed(&pair, &kid, &newest, DASH), Some(DASH)).await.is_ok());
     assert!(challenge_for(&app.db, &other_kid, Some(DASH)).await.is_ok());
 }
 
@@ -102,9 +114,8 @@ async fn a_revoked_key_a_removed_person_or_a_moved_dashboard_signs_nobody_in() {
     assert_eq!(refused(status_of(&app.db, &kid, None).await), StatusCode::FORBIDDEN);
     // Revoked between the challenge and the answer
     let c = ask(&app, &kid).await;
-    let Json(_) = crate::browser_keys::delete(State(app.clone()), admin(), Path(kid.clone()), Default::default())
-        .await
-        .unwrap();
+    let Json(_) =
+        crate::browser_keys::delete(State(app.clone()), admin(), Path(kid.clone()), Default::default()).await.unwrap();
     assert_eq!(key_status(&app, &kid).await, "revoked");
     assert_eq!(refused(verify_with(&app.db, &signed(&pair, &kid, &c, DASH), Some(DASH)).await), StatusCode::FORBIDDEN);
     assert_eq!(refused(status_of(&app.db, &kid, Some(DASH)).await), StatusCode::FORBIDDEN);
@@ -115,7 +126,8 @@ async fn a_revoked_key_a_removed_person_or_a_moved_dashboard_signs_nobody_in() {
 }
 
 async fn token(app: &App, scope: &str) -> HeaderMap {
-    let token = crate::db::add_token(&app.db, crate::db::DEFAULT_TENANT, &format!("dash-{scope}"), scope).await.unwrap();
+    let token =
+        crate::db::add_token(&app.db, crate::db::DEFAULT_TENANT, &format!("dash-{scope}"), scope).await.unwrap();
     let mut h = HeaderMap::new();
     h.insert("authorization", format!("Bearer {token}").parse().unwrap());
     h
@@ -126,9 +138,8 @@ async fn only_a_view_only_dashboards_token_asks() {
     let (app, root) = planted().await;
     let (_, kid) = browser(&app, &root, "lee", "new").await;
     let challenge_req = || Json(ChallengeRequest { kid: kid.clone() });
-    let verify_req = || {
-        Json(VerifyRequest { kid: kid.clone(), challenge: "c".into(), origin: DASH.into(), sig: "s".into() })
-    };
+    let verify_req =
+        || Json(VerifyRequest { kid: kid.clone(), challenge: "c".into(), origin: DASH.into(), sig: "s".into() });
     let view = token(&app, "view").await;
     for (headers, want) in [
         (HeaderMap::new(), StatusCode::UNAUTHORIZED),

@@ -8,7 +8,11 @@
 //!   failures in 15 minutes lock that address out for 15 minutes. Whoever has it may do everything the dashboard's own
 //!   token allows.
 //!
-//! Either way the session is a cookie (HttpOnly, Secure, SameSite=Strict) lasting 12 hours, kept in memory, with a
+//! - **A browser key** (`browser_keys`, a view-only dashboard only, `crate::browser_keys`): the person the control plane
+//!   says the browser's key is for. Each page asks the control plane whether the key can still sign in, remembered
+//!   for a minute, and a "no" ends the browser's sessions; they never act.
+//!
+//! Each way the session is a cookie (HttpOnly, Secure, SameSite=Strict) lasting 12 hours, kept in memory, with a
 //! CSRF token for its forms.
 
 use std::collections::{HashMap, VecDeque};
@@ -39,6 +43,8 @@ pub struct Viewer {
     /// When the person last used their passkey (the ID token's `auth_time`, seconds), for changes that are hard to
     /// undo; None for the login key.
     pub auth_time: Option<i64>,
+    /// The browser key they signed in with (its ID), for a browser key's session.
+    pub browser_key: Option<String>,
 }
 
 impl Viewer {
@@ -139,8 +145,14 @@ pub struct Auth {
     service: String,
     /// The demo: everyone is let in, as the login key's holder.
     open: bool,
+    /// The demo's made-up person, signed in with a browser key (`demo --browser-keys`).
+    demo_viewer: Option<Viewer>,
+    /// Browsers sign in with their keys (`browser_keys` in the config).
+    pub browser: bool,
     sessions: Mutex<HashMap<String, (Viewer, Instant)>>,
     decisions: Mutex<HashMap<(String, String), (bool, Instant)>>,
+    /// Whether each browser key can still sign in, as the control plane last said.
+    browser_checks: Mutex<HashMap<String, (bool, Instant)>>,
 }
 
 impl Auth {
@@ -149,8 +161,9 @@ impl Auth {
         oidc: Option<Oidc>,
         checker: Option<Checker>,
         client: String,
+        browser: bool,
     ) -> anyhow::Result<Auth> {
-        anyhow::ensure!(key.is_some() || oidc.is_some(), "set signin, login_file, or both");
+        anyhow::ensure!(key.is_some() || oidc.is_some() || browser, "set signin, login_file, or both");
         anyhow::ensure!(
             oidc.is_none() || checker.is_some(),
             "signin needs a Fleetlayer node to ask about access: run the dashboard under a node, or use login_file"
@@ -161,9 +174,21 @@ impl Auth {
             checker,
             service: format!("service:{client}"),
             open: false,
+            demo_viewer: None,
+            browser,
             sessions: Mutex::default(),
             decisions: Mutex::default(),
+            browser_checks: Mutex::default(),
         })
+    }
+
+    /// The demo's, with a made-up person signed in with a browser key: what a hosted plane's owner sees.
+    pub fn open_as_browser() -> Auth {
+        let person =
+            Person { sub: "p_demo".into(), tenant: "home".into(), handle: Some("sam".into()), name: None, sid: None };
+        let viewer =
+            Viewer { person: Some(person), csrf: "demo".into(), auth_time: None, browser_key: Some("demo".into()) };
+        Auth { demo_viewer: Some(viewer), browser: true, ..Auth::open() }
     }
 
     /// The demo's: no sign-in at all.
@@ -174,8 +199,11 @@ impl Auth {
             checker: None,
             service: "service:dashboard".into(),
             open: true,
+            demo_viewer: None,
+            browser: false,
             sessions: Mutex::default(),
             decisions: Mutex::default(),
+            browser_checks: Mutex::default(),
         }
     }
 
@@ -190,11 +218,51 @@ impl Auth {
     /// A session for someone who used their passkey at `auth_time` (seconds).
     pub async fn start_at(&self, person: Option<Person>, auth_time: Option<i64>) -> String {
         let sid = new_id();
-        let v = Viewer { person, csrf: new_id(), auth_time };
+        let v = Viewer { person, csrf: new_id(), auth_time, browser_key: None };
         let mut s = self.sessions.lock().await;
         s.retain(|_, (_, t)| t.elapsed() < SESSION);
         s.insert(sid.clone(), (v, Instant::now()));
         sid
+    }
+
+    /// A session for `person`, signed in with browser key `kid`.
+    pub async fn start_browser(&self, person: Person, kid: String) -> String {
+        let sid = new_id();
+        let v = Viewer { person: Some(person), csrf: new_id(), auth_time: None, browser_key: Some(kid) };
+        let mut s = self.sessions.lock().await;
+        s.retain(|_, (_, t)| t.elapsed() < SESSION);
+        s.insert(sid.clone(), (v, Instant::now()));
+        sid
+    }
+
+    /// May a browser signed in with key `kid` still look? `ask` asks the control plane, at most once a minute per key;
+    /// a "no" ends every session of that key, and a failure to ask is "can't tell", never yes.
+    pub async fn browser_may_view<F>(&self, kid: &str, ask: F) -> Access
+    where
+        F: std::future::Future<Output = Result<bool, String>>,
+    {
+        if let Some((ok, at)) = self.browser_checks.lock().await.get(kid)
+            && at.elapsed() < DECISION
+        {
+            return if *ok { Access::Yes } else { Access::No };
+        }
+        match ask.await {
+            Ok(ok) => {
+                let mut c = self.browser_checks.lock().await;
+                c.retain(|_, (_, at)| at.elapsed() < DECISION);
+                c.insert(kid.to_string(), (ok, Instant::now()));
+                drop(c);
+                if !ok {
+                    self.sessions.lock().await.retain(|_, (v, _)| v.browser_key.as_deref() != Some(kid));
+                    return Access::No;
+                }
+                Access::Yes
+            }
+            Err(e) => {
+                tracing::warn!(kid, "asking whether a browser key can still sign in: {e}");
+                Access::CantTell(e)
+            }
+        }
     }
 
     pub async fn end(&self, headers: &HeaderMap) -> Option<Viewer> {
@@ -211,7 +279,12 @@ impl Auth {
 
     pub async fn viewer(&self, headers: &HeaderMap) -> Option<Viewer> {
         if self.open {
-            return Some(Viewer { person: None, csrf: "demo".into(), auth_time: None });
+            return Some(self.demo_viewer.clone().unwrap_or_else(|| Viewer {
+                person: None,
+                csrf: "demo".into(),
+                auth_time: None,
+                browser_key: None,
+            }));
         }
         let sid = session_id(headers)?;
         let mut s = self.sessions.lock().await;
@@ -229,6 +302,10 @@ impl Auth {
     /// Remembered for a minute, like every decision here.
     pub async fn may_on(&self, viewer: &Viewer, can: &str, target: &str) -> Access {
         let Some(person) = &viewer.person else { return Access::Yes };
+        // A browser key's person only looks: whether they may is the control plane's answer (`browser_may_view`)
+        if viewer.browser_key.is_some() {
+            return Access::No;
+        }
         let Some(checker) = &self.checker else { return Access::No };
         let k = (person.sub.clone(), format!("{can} {target}"));
         if let Some((ok, at)) = self.decisions.lock().await.get(&k)
@@ -309,6 +386,7 @@ mod tests {
             }),
             csrf: "c".into(),
             auth_time: None,
+            browser_key: None,
         }
     }
 
@@ -323,13 +401,13 @@ mod tests {
                 _ => Ok(false),
             }
         }));
-        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
         assert_eq!(auth.may_view(&alice()).await, Access::Yes);
         assert_eq!(auth.may_act(&alice()).await, Access::No);
 
         let oidc = Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
         let down = Checker::Fixed(Box::new(|_: &str, _: &str| Err("no answer".into())));
-        let auth = Auth::new(None, Some(oidc), Some(down), "dashboard".into()).unwrap();
+        let auth = Auth::new(None, Some(oidc), Some(down), "dashboard".into(), false).unwrap();
         assert!(matches!(auth.may_view(&alice()).await, Access::CantTell(_)));
         assert!(matches!(auth.may_act(&alice()).await, Access::CantTell(_)));
     }
@@ -338,10 +416,11 @@ mod tests {
     async fn a_login_key_session_ends_when_the_key_is_gone_and_signin_needs_a_node() {
         let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
         let oidc = Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
-        assert!(Auth::new(None, Some(oidc), None, "dashboard".into()).is_err());
-        assert!(Auth::new(None, None, None, "dashboard".into()).is_err());
+        assert!(Auth::new(None, Some(oidc), None, "dashboard".into(), false).is_err());
+        assert!(Auth::new(None, None, None, "dashboard".into(), false).is_err());
 
-        let auth = Auth::new(Some(LoginKey::new("k".repeat(40)).unwrap()), None, None, "dashboard".into()).unwrap();
+        let auth =
+            Auth::new(Some(LoginKey::new("k".repeat(40)).unwrap()), None, None, "dashboard".into(), false).unwrap();
         let sid = auth.start(None).await;
         let mut h = HeaderMap::new();
         assert!(auth.viewer(&h).await.is_none());

@@ -39,6 +39,8 @@ pub struct App {
     pub public: Option<Public>,
     /// `view_only` in the config: no route that changes anything is served, and no form for one is shown.
     pub view_only: bool,
+    /// `browser_keys` in the config: browsers sign in with their own keys (`crate::browser_keys`).
+    pub browser: Option<crate::browser_keys::Browser>,
 }
 
 /// The dashboard's control plane token: its scope, and the tenant it shows (people signed in to another are turned
@@ -137,7 +139,16 @@ impl App {
             trends: Default::default(),
             public: None,
             view_only: false,
+            browser: None,
         }
+    }
+
+    /// The tenant the dashboard's token shows (its ID).
+    pub async fn token_tenant(&self) -> Option<String> {
+        if self.token.read().unwrap_or_else(|e| e.into_inner()).is_none() {
+            self.refresh_scope().await;
+        }
+        self.token.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|t| t.tenant.clone())
     }
 
     /// Ask the control plane what the dashboard's token is (at start, then every minute).
@@ -369,7 +380,7 @@ impl App {
     }
 
     /// Cookies are Secure unless the site is plain HTTP on loopback.
-    fn secure_cookies(&self) -> bool {
+    pub(crate) fn secure_cookies(&self) -> bool {
         !self.base_url.as_deref().is_some_and(|b| b.starts_with("http://"))
     }
 
@@ -397,6 +408,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/version", get(version))
         .route("/_/login", get(login_page).post(login))
         .route("/_/login/start", get(login_start))
+        .route("/_/browser", get(crate::browser_keys::page))
+        .route("/_/browser/code", post(crate::browser_keys::code_for))
+        .route("/_/browser/challenge", post(crate::browser_keys::challenge))
+        .route("/_/browser/verify", post(crate::browser_keys::verify))
         .route("/_/auth/callback", get(auth_callback))
         .route("/_/signed-out", get(signed_out))
         .route("/_/auth/backchannel-logout", post(backchannel_logout))
@@ -508,6 +523,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
         ),
     ),
     ("dashboard.js", "text/javascript; charset=utf-8", include_str!("../web/dashboard.js")),
+    ("browser-key.js", "text/javascript; charset=utf-8", include_str!("../web/browser-key.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
     ("mark.svg", "image/svg+xml", include_str!("../web/mark.svg")),
 ];
@@ -670,7 +686,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
         }
         nav.push_str("</ul>");
     }
-    let who = if app.auth.is_open() {
+    let who = if app.auth.is_open() && viewer.browser_key.is_none() {
         String::new()
     } else {
         format!(
@@ -751,7 +767,15 @@ async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Re
             "<p>You're signed in to another place than the one this dashboard shows. Sign out and sign in to this one.</p>",
         ));
     }
-    match app.auth.may_view(&v).await {
+    let access = match &v.browser_key {
+        Some(kid) => app.auth.browser_may_view(kid, crate::browser_keys::status(app, kid)).await,
+        None => app.auth.may_view(&v).await,
+    };
+    if access == Access::No && v.browser_key.is_some() {
+        let next: String = form_urlencoded::byte_serialize(here.as_bytes()).collect();
+        return Err(Redirect::to(&format!("/_/browser?next={next}")).into_response());
+    }
+    match access {
         Access::Yes => Ok(v),
         Access::No => Err(simple(
             StatusCode::FORBIDDEN,
@@ -2575,8 +2599,11 @@ fn is_confirm_path(p: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
 }
 
-fn safe_next(next: Option<&str>) -> String {
+pub(crate) fn safe_next(next: Option<&str>) -> String {
     match next {
+        // No whitespace or control characters: a browser drops a tab or newline before parsing, so `/\t/evil.example`
+        // would become `//evil.example`, another site
+        Some(n) if n.chars().any(|c| c.is_whitespace() || c.is_control()) => "/".into(),
         Some(n) if n.starts_with('/') && !n.starts_with("//") && !n.starts_with("/\\") && !n.starts_with("/_/") => {
             n.to_string()
         }
@@ -2592,6 +2619,12 @@ fn login_html(app: &App, msg: &str, next: &str) -> String {
     if app.auth.oidc.is_some() {
         body.push_str(&format!(
             r#"<a class="btn btn-primary btn-block" href="/_/login/start?next={}">Sign in with Fleetlayer</a>"#,
+            esc(&enc_next)
+        ));
+    }
+    if app.auth.browser {
+        body.push_str(&format!(
+            r#"<a class="btn btn-primary btn-block" href="/_/browser?next={}">Sign in with this browser</a>"#,
             esc(&enc_next)
         ));
     }
@@ -2629,18 +2662,27 @@ async fn login_page(State(app): St, Query(q): Query<NextQuery>) -> Response {
     if app.auth.is_open() {
         return Redirect::to(&next).into_response();
     }
-    if app.auth.oidc.is_some() && app.auth.key.is_none() {
-        let enc: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
+    let enc: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
+    if app.auth.oidc.is_some() && app.auth.key.is_none() && !app.auth.browser {
         return Redirect::to(&format!("/_/login/start?next={enc}")).into_response();
+    }
+    if app.auth.browser && app.auth.oidc.is_none() && app.auth.key.is_none() {
+        return Redirect::to(&format!("/_/browser?next={enc}")).into_response();
     }
     simple(StatusCode::OK, "Fleetlayer", &login_html(&app, "", &next))
 }
 
 async fn signed_out(State(app): St) -> Response {
+    // A browser with a key stays signed out until someone asks to sign in with it (`web/browser-key.js`)
+    let stay = if app.auth.browser {
+        r#"<div id="signed-out" hidden></div><script src="/_/assets/browser-key.js" defer></script>"#
+    } else {
+        ""
+    };
     simple(
         StatusCode::OK,
         "Signed out",
-        &format!(r#"<p class="hint">You're signed out.</p>{}"#, login_html(&app, "", "/")),
+        &format!(r#"<p class="hint">You're signed out.</p>{}{stay}"#, login_html(&app, "", "/")),
     )
 }
 
@@ -2830,7 +2872,7 @@ mod tests {
 
     fn keyed() -> Arc<App> {
         let key = auth::LoginKey::new("k".repeat(40)).unwrap();
-        let auth = Auth::new(Some(key), None, None, "dashboard".into()).unwrap();
+        let auth = Auth::new(Some(key), None, None, "dashboard".into(), false).unwrap();
         Arc::new(App::new(Source::Demo(crate::demo::Demo::new()), auth, Some("https://d.example".into()), vec![]))
     }
 
@@ -3966,7 +4008,7 @@ mod tests {
         let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
         let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
         let checker = auth::Checker::Fixed(Box::new(|_: &str, _: &str| Ok(true)));
-        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
         let control = crate::control::Control::new(&url, "t").unwrap();
         let mut app = App::new(Source::Control(control), auth, Some("https://d.example".into()), vec![]);
         app.issuer = Some("https://signin.example".into());
@@ -4098,7 +4140,7 @@ mod tests {
         let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
         let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
         let checker = auth::Checker::Fixed(Box::new(|can: &str, _: &str| Ok(can != "admin")));
-        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
         let control = crate::control::Control::new(&url, "t").unwrap();
         let member_app = Arc::new(App::new(Source::Control(control), auth, Some("https://d.example".into()), vec![]));
         let kim = fleetlayer_oidc::Person {
@@ -4122,7 +4164,7 @@ mod tests {
         let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
         // Kim may sign in but isn't an admin of the dashboard.
         let checker = auth::Checker::Fixed(Box::new(|can: &str, _: &str| Ok(can != "admin")));
-        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
         let control = crate::control::Control::new(&url, "t").unwrap();
         let app = Arc::new(App::new(Source::Control(control), auth, Some("https://d.example".into()), vec![]));
         let kim = fleetlayer_oidc::Person {
@@ -4258,7 +4300,7 @@ mod tests {
     async fn keyed_control(scope: &'static str, url: Option<String>) -> (Arc<App>, String, String, Seen) {
         let (fake, seen) = fake_control(scope).await;
         let key = auth::LoginKey::new("k".repeat(40)).unwrap();
-        let auth = Auth::new(Some(key), None, None, "dashboard".into()).unwrap();
+        let auth = Auth::new(Some(key), None, None, "dashboard".into(), false).unwrap();
         let control = crate::control::Control::new(&url.unwrap_or(fake), "t").unwrap();
         let app = Arc::new(App::new(Source::Control(control), auth, Some("https://d.example".into()), vec![]));
         let sid = app.auth.start(None).await;
@@ -4380,7 +4422,7 @@ mod tests {
         let checker = auth::Checker::Fixed(Box::new(|can: &str, to: &str| {
             Ok(matches!((can, to), ("sign_in", "service:dashboard" | "service:pages") | ("use", "service:handbook")))
         }));
-        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into()).unwrap();
+        let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
         let app =
             Arc::new(App::new(Source::Demo(crate::demo::Demo::new()), auth, Some("https://d.example".into()), vec![]));
         let person =

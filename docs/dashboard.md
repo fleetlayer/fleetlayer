@@ -246,6 +246,7 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
 | `login_file` | A login key, for a dashboard without the sign-in service. |
 | `trusted_proxies` | Addresses whose `X-Forwarded-For` is believed, for the login key's lockout. |
 | `heartbeat` | `url` and `token_file`: pushed every minute (below). |
+| `browser_keys` | `true` to sign browsers in with their own keys, paired by the plane's owner from the Fleetlayer app ([browser keys](browser-keys.md)). Needs `view_only`, `base_url` and a `view` token. Without `signin` or `login_file` it's the only way in. |
 | `view_only` | `true` to show everything and change nothing. With neither `signin` nor `login_file`, a view-only dashboard needs no token and says on every page that sign-in isn't set up yet (a [hosted cell's](cells.md), until its plane's devices can sign in). The dashboard doesn't serve any route that changes something (approvals, message boxes, sharing, people, links, notifications, starting sessions), shows no form for one, and says it's view-only on every page. The control plane still decides what each person sees. |
 
 ### Spend readings, for provider plugins

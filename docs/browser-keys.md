@@ -97,7 +97,7 @@ a browser key signs someone in only to a view-only dashboard.
 
 1. `POST /v1/browser_keys/challenge` `{kid}` answers `{challenge, plane, expiresAt}`: 32 random bytes in base64url,
    for that key only, usable once within a minute. The control plane keeps only its hash. At most five wait for one
-   key (429 past that).
+   key: asking for a sixth drops the oldest, so asking for challenges nobody answers can't stop a browser signing in.
 2. The browser signs, with its key, header `fleetlayer browser login v1` and the lines `plane`, `origin`, `kid` and
    `challenge`, in the statements' format. The signature is WebCrypto's: r‖s, 64 bytes, sent in base64url.
 
@@ -126,6 +126,32 @@ expires after 90 days.
 The sign-in tells the dashboard who is at the browser. It doesn't narrow what the dashboard's view token may read at the
 control plane: a view token reads as whichever person the dashboard names, and a compromised dashboard learns nothing
 from these routes beyond the person behind a key ID it already holds. It still can't change anything.
+
+## The dashboard's side
+
+`browser_keys: true` in a [dashboard's settings](dashboard.md#set-it-up) turns this on. It needs `view_only`,
+`base_url` (the address browsers are paired on, which must be the dashboard the plane names) and a `view` token, and
+can be set with or without `signin` and `login_file`.
+
+- **`/_/browser`** pairs and signs in. Its script (`/_/assets/browser-key.js`, no inline script) makes the key the
+  first time and keeps it in IndexedDB for the dashboard's origin. It asks for a challenge; while the key isn't paired
+  yet the page shows the code, its QR code (drawn by the dashboard as an SVG), **Copy code** and the fingerprint, and
+  tries again every 3 seconds for 15 minutes. **Make a new key for this browser** replaces the key it keeps. The sign-in
+  page sends a browser here when browser keys are the only way in, and links here otherwise.
+  After **Sign out**, the page waits for **Sign in with this browser** instead of signing straight back in (for the
+  rest of that tab's life), so a shared computer stays signed out; only unpairing the browser in the app takes its key
+  away.
+- **`POST /_/browser/code`**, **`/_/browser/challenge`** and **`/_/browser/verify`** are the page's own: each needs a
+  JSON body and an `Origin` of the dashboard's. The dashboard works out the key's ID from the public key and sends the
+  control plane its own origin, from `base_url`, never one the browser names. Each address may make 60 of these requests a minute.
+- A signed-in browser gets the dashboard's usual session cookie (HttpOnly, SameSite=Strict, 12 hours), after which the
+  page signs a new challenge. Every page asks the control plane whether the key can still sign in, at most once a minute
+  per key. A "no" ends every session of that key and sends the browser back to `/_/browser`; no answer shows nothing
+  until the control plane answers again. A browser-key session only looks: it never acts, even on a dashboard that isn't
+  view-only (which can't offer browser keys anyway).
+
+`fleetlayer-dashboard demo --browser-keys` shows a hosted plane's dashboard as its owner sees it: view-only, a made-up
+person signed in with a browser key, and `/_/browser` with a made-up code.
 
 ## Test vector
 

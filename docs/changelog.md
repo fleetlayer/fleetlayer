@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sign in to a view-only dashboard with a paired browser** (sc-9994). `browser_keys: true` in a view-only
+  dashboard's settings adds `/_/browser`: the browser makes a key it can't export and shows it as a QR code to scan in
+  the Fleetlayer app (Settings, Plane root, Browsers, Pair a browser), with a Copy code button and its fingerprint.
+  Once paired, the page signs in by itself as the person the owner chose. Each page rechecks the key with the control
+  plane at least every minute, so unpairing a browser or removing its person signs it out within a minute.
+  `fleetlayer-dashboard demo --browser-keys` shows it with a made-up fleet. [Browser keys](browser-keys.md#the-dashboards-side).
 - **Browser keys, second part: signing in with them** (sc-9994). A view-only dashboard, with its `view` token only,
   asks the control plane for a single-use challenge for a browser's key, the browser signs it, and the control plane
   answers who it is. It also answers the dashboard's rechecks, at least every minute. Only an active key whose person is

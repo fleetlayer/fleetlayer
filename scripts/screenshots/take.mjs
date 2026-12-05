@@ -1,7 +1,10 @@
 // Screenshots of the dashboard's main pages for VisualCI: `fleetlayer-dashboard demo --frozen` serves a made-up fleet
 // on a fixed clock, so two runs of the same commit are identical and a changed pixel means changed code.
 //
-//   node scripts/screenshots/take.mjs [base URL] [out dir]
+//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys]
+//
+// With `browser-keys`, against `demo --frozen --browser-keys`: a hosted plane's dashboard as its owner sees it, the page
+// that pairs a browser and the view-only pages signed in with a browser key (sc-9994).
 //
 // Writes <out>/<page>-<theme>-<width>.png. Chromium only. PLAYWRIGHT_MODULE and CHROMIUM_PATH point it at another
 // Playwright build or browser (a laptop's), for trying it outside CI.
@@ -10,8 +13,9 @@ import { mkdirSync } from "node:fs";
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
 const out = process.argv[3] ?? "screenshots";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
+const browserKeys = process.argv[4] === "browser-keys";
 
-const pages = [
+const fleetPages = [
   ["overview", "/"],
   ["sessions", "/sessions"],
   // New session (sc-9591): the machine with the most room chosen, and a full one with its warning.
@@ -36,6 +40,13 @@ const pages = [
   ["guests-notes", "/guests?notes=guest-harbor"],
   ["architecture", "/architecture"],
 ];
+const pages = browserKeys
+  ? [
+      ["browser-keys-pair", "/_/browser"],
+      ["browser-keys-overview", "/"],
+      ["browser-keys-session", "/sessions/workers/d1f0"],
+    ]
+  : fleetPages;
 // Each Architecture layout on its own, as its export draws it (architecture/<layout>-<theme>-1440): the gallery's
 // Architecture tab.
 const layouts = ["cloud", "columns", "zones", "radial", "access", "secrets", "network"];
@@ -72,6 +83,7 @@ try {
       }
       await context.close();
     }
+    if (browserKeys) continue;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();
     mkdirSync(`${out}/architecture`, { recursive: true });
