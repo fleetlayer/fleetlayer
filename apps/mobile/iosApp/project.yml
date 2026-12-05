@@ -27,6 +27,8 @@ targets:
     # The opener of push notifications (AgePq.swift) is the notification service's, shared: the app makes the key's
     # recipient with it.
     sources: [iosApp, NotificationService/AgePq.swift]
+    scheme:
+      testTargets: [FleetlayerUITests]
     dependencies:
       - package: Sentry
         product: Sentry
@@ -100,6 +102,21 @@ targets:
   # The share sheet's "Fleetlayer": pictures from another app (a screenshot, Photos) sent to a session, the one opened
   # last in the app picked first. Its screen is the shared Compose one (ShareViewController.kt); it reads only what the
   # app left in the App Group.
+  # The checks that cross apps (sharing from Files and Photos into the share extension, the file picker), on the
+  # made-up fleet in the simulator: `xcodebuild test -scheme Fleetlayer -destination 'platform=iOS Simulator,…'`.
+  FleetlayerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Fleetlayer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Fleetlayer
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
   Share:
     type: app-extension
     platform: iOS

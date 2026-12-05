@@ -3414,3 +3414,22 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   files sent from any client show the same.
 - **Where it lives now:** `docs/guides/phone-app.md` (the share sheet), `apps/mobile/shared/.../core/Files.kt`,
   `ui/Pictures.*.kt`, `apps/mobile/iosApp/iosShare/ShareViewController.swift`.
+
+## Testing an iOS share extension across apps in the simulator, unattended
+
+- **What it is:** checking that sharing from Files or Photos into your app's share extension works end to end (the
+  extension loads the file, refuses one too big, sends), and that your app's file picker does, without a person
+  tapping through it on a phone. The extension runs in the sharing app's process, reads the main app's sign-in from an
+  App Group and the Keychain, and needs files already in Files and Photos.
+- **How it was solved:** XCUITest drives the other apps by bundle ID (`com.apple.DocumentsApp`,
+  `com.apple.mobileslideshow`): long-press a file, Share, then the extension's cell (`shareCell`, labelled with the
+  app's name). The extension's own screen shows up in the host app's element tree, so it's tapped and read like any
+  other. Files' "On My iPhone" is the `File Provider Storage` folder in the App Group container whose metadata
+  identifier is `group.com.apple.FileProvider.LocalStorage`: copy files there before the test. `xcrun simctl addmedia`
+  puts a photo in Photos, whose grid cells are images that aren't "hittable" (tap their centre by coordinate). For a
+  fleet to send to, a debug-only launch argument (`-demoShare`) has the app leave its made-up demo fleet in the
+  extension's handoff, and the extension answers made-up addresses itself, so nothing needs a real sign-in. The tests
+  run with the Mac's screen locked. Compose Multiplatform's iOS views expose their text to XCUITest; icon-only buttons
+  without a content description don't, so they're tapped by position.
+- **Where it lives now:** `apps/mobile/iosApp/UITests/FileTests.swift`, `apps/mobile/iosApp/scripts/file-tests`,
+  `apps/mobile/shared/.../Launch.kt` (`launchShareIn`, `demo`).

@@ -93,6 +93,12 @@ data class DemoOptions(
      * with "No, and tell Claude what to do differently". Without it, one question.
      */
     val prompt: String? = null,
+    /**
+     * The share sheet sends to the made-up fleet too (`-demoShare`), for the simulator's checks of sharing from other
+     * apps: the app leaves the made-up fleet in the share sheet's handoff, which it otherwise never does. Debug builds only,
+     * as all of `-demo` is.
+     */
+    val share: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -119,6 +125,7 @@ data class DemoOptions(
                 approver = "-demoApprover" in arguments,
                 page = after("-demoPage"),
                 prompt = after("-demoPrompt"),
+                share = "-demoShare" in arguments,
             )
         }
     }
@@ -767,6 +774,18 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                                     "multiSelect" to true, "multiQuestion" to true, "other" to true, "multiSelectOther" to true,
                                 ),
                             ),
+                        ),
+                    ),
+                )
+            }
+        }
+        // With `-demoExtras`, one whose machine takes files but not pictures: a picture shared to it goes as a .jpg file.
+        if (options.extras) {
+            sessions.firstOrNull { (it["title"] as? JsonPrimitive)?.content == "api" }?.let {
+                it["meta"] = JsonObject(
+                    it.getValue("meta").jsonObject + mapOf(
+                        "capabilities" to obj(
+                            "say" to obj("multiline" to true, "files" to obj("max" to 4, "maxBytes" to (5 shl 20), "totalBytes" to (8 shl 20))),
                         ),
                     ),
                 )

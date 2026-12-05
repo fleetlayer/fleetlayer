@@ -76,7 +76,7 @@ fun launch(
     http: () -> HttpClient = { Network.client },
 ): Launched {
     val options = DemoOptions.from(arguments)
-    if (phone == null || (options.on && phone.debug)) return demo(options, scope)
+    if (phone == null || (options.on && phone.debug)) return demo(options, scope, phone?.handoff?.takeIf { options.share })
     val crashReports = CrashReports(phone.preferences, phone.sentryDsn, phone.release, phone.debug)
     crashReports.start()
     crashReports.crashIfAsked(arguments)
@@ -140,7 +140,18 @@ fun launchShareIn(
     tokens: TokenStore,
     suggested: String? = null,
     http: () -> HttpClient = { Network.client },
-): ShareIn = ShareIn(handoff?.let(Handoff::read) ?: Handoff(), tokens, { endpoint -> HttpTransport(http(), endpoint) }, ::shrinkPicture, suggested, sentFolder = handoff?.folder(SHARED_SENT))
+): ShareIn {
+    // The made-up fleet is in the handoff only when a debug build's `-demoShare` left it there, and answers itself.
+    val server by lazy { DemoServer(DemoOptions(numbered = false, extras = true)) }
+    return ShareIn(
+        handoff?.let(Handoff::read) ?: Handoff(),
+        LaunchTokens(tokens),
+        { endpoint -> if (endpoint.address in DEMO_ADDRESSES) DemoTransport(server, endpoint.address) else HttpTransport(http(), endpoint) },
+        ::shrinkPicture,
+        suggested,
+        sentFolder = handoff?.folder(SHARED_SENT),
+    )
+}
 
 /** The handoff folder's folder of messages the share sheet sent ([SharedMessage]), for the app to take. */
 internal const val SHARED_SENT = "sent"
@@ -197,8 +208,11 @@ internal fun planeRoots(hardware: ApproverHardware?, preferences: Preferences, s
     }
 }
 
-/** The made-up fleet, with nothing read from or kept on the phone: the simulator's and the pictures' launch. */
-private fun demo(options: DemoOptions, scope: CoroutineScope): Launched {
+/**
+ * The made-up fleet, with nothing read from or kept on the phone: the simulator's and the pictures' launch. With
+ * `handoff` (`-demoShare`), the share sheet is offered the made-up fleet, and what it sends shows in the conversation.
+ */
+private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? = null): Launched {
     if (options.frozen) DisplayClock.fixed = options.launched
     val server = DemoServer(options)
     val accounts = if (options.fresh) {
@@ -222,6 +236,8 @@ private fun demo(options: DemoOptions, scope: CoroutineScope): Launched {
         tokens = MemoryTokens.demo(accounts),
         iconPictures = MemoryIconPictures(::shrinkIcon),
         deviceName = deviceName(),
+        sharedSent = handoff?.folder(SHARED_SENT),
+        keepHandoff = { change -> handoff?.let { Handoff.keep(it, Handoff.read(it).change()) } },
     )
     if (options.approver) scope.launch { model.approvals?.setUp() }
     // The pictures of the Custom grouping and its Groups page, with one group in it.

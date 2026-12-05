@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# The checks of sending files from the phone across apps (UITests/FileTests.swift): sharing from Files and Photos into
+# the share extension, and the file picker, on the made-up fleet in a simulator. Puts the files they share in the
+# simulator first, then runs them. Usage: scripts/file-tests <simulator UDID> [folder for screenshots]
+set -euo pipefail
+sim=${1:?usage: scripts/file-tests <simulator UDID> [screenshots folder]}
+shots=${2:-}
+cd "$(dirname "$0")/.."
+xcrun simctl boot "$sim" 2>/dev/null || true
+xcrun simctl bootstatus "$sim" -b >/dev/null
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+echo "Quarterly report: error rates fell after the release." | /usr/sbin/cupsfilter -i text/plain - > "$work/quarterly-report.pdf" 2>/dev/null
+head -c 6500000 /dev/urandom > "$work/launch-video.mov"
+printf 'Build notes\n' > "$work/build-notes.txt"
+sips -s format jpeg -Z 1200 "$(ls /System/Library/Desktop\ Pictures/*.heic | head -1)" --out "$work/photo.jpg" >/dev/null
+
+# Files' On My iPhone is the File Provider Storage folder of this App Group's container.
+groups="$HOME/Library/Developer/CoreSimulator/Devices/$sim/data/Containers/Shared/AppGroup"
+local=""
+for g in "$groups"/*; do
+  if [ "$(plutil -extract MCMMetadataIdentifier raw "$g/.com.apple.mobile_container_manager.metadata.plist" 2>/dev/null)" = group.com.apple.FileProvider.LocalStorage ]; then
+    local="$g/File Provider Storage"
+  fi
+done
+[ -n "$local" ] || { echo "No On My iPhone folder in $sim: open Files in it once" >&2; exit 1; }
+mkdir -p "$local"
+cp "$work/quarterly-report.pdf" "$work/launch-video.mov" "$work/build-notes.txt" "$local/"
+xcrun simctl addmedia "$sim" "$work/photo.jpg"
+
+xcodegen generate --quiet
+if [ -n "$shots" ]; then mkdir -p "$shots"; export TEST_RUNNER_SHOTS="$shots"; fi
+xcodebuild test -project FleetlayerNext.xcodeproj -scheme Fleetlayer -destination "id=$sim" \
+  -only-testing:FleetlayerUITests/FileTests
