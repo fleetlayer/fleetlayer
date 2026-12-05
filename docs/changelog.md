@@ -115,7 +115,8 @@ Most releases need only the installer or a node's own update. These need more, o
   cargo-audit and also enforces the licence rules). `scripts/on-dev fmt` now formats, as `format` does.
 
 - **A start from the apps is approved with its usage tier.** When a person's start needs an approval, the tier the
-  new session will get is shown in it and bound to it: the same start with another tier needs its own approval.
+  new session will get is shown in it and bound to it: the same start with another tier, or none, needs its own
+  approval. A tier that couldn't be set once it started is in the answer (`tierError`), not only the log.
 - **Every prompt answered from the phone app.** A form of several questions gets a card per question, answered
   together once each has an answer; a multiple choice has checkboxes and Done; "Type something" is a field on any
   question that has it, a multiple choice's beside its picks; options show their previews; a plan's "Tell Claude what to change" and a permission

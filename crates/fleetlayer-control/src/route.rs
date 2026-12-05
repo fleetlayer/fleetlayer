@@ -270,6 +270,9 @@ pub async fn start_as_person(
     if spec.resume.is_some() || spec.profile.is_some() {
         return Err(RpcError::invalid_params("a new session doesn't resume one or take a profile"));
     }
+    if tier.is_some_and(|t| !(1..=9).contains(&t)) {
+        return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
+    }
     harness_offered(app, tenant, node, &spec).await?;
     // The first prompt is what the person says, checked as a say is (no control characters, no line that's a command
     // or a shell line, within its length), with the line naming them in front on a node they don't own.

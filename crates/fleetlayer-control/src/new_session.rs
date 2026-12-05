@@ -180,12 +180,21 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
     let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec, &words, r.tier)
         .await
         .map_err(crate::api::rpc_status)?;
-    if let (Some(tier), Some(id)) = (r.tier, started.session_id.as_deref())
-        && let Err(e) = crate::pausing::tier_new_session(&app, DEFAULT_TENANT, &node, id, tier, &who).await
-    {
-        tracing::warn!(node = %node, session = %id, "setting a new session's tier: {e}");
+    let mut answer = serde_json::to_value(&started).unwrap_or_default();
+    // An approval may have said which tier: one that couldn't be set is said, not only logged.
+    if let Some(tier) = r.tier {
+        let set = match started.session_id.as_deref() {
+            Some(id) => crate::pausing::tier_new_session(&app, DEFAULT_TENANT, &node, id, tier, &who)
+                .await
+                .map_err(|e| e.to_string()),
+            None => Err("the node didn't say which session it started".to_string()),
+        };
+        if let Err(e) = set {
+            tracing::warn!(node = %node, "setting a new session's tier: {e}");
+            answer["tierError"] = serde_json::json!(format!("it started without its tier {tier}: {e}"));
+        }
     }
-    Ok(Json(serde_json::to_value(started).unwrap_or_default()))
+    Ok(Json(answer))
 }
 
 #[cfg(test)]
