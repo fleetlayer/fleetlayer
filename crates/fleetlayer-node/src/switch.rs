@@ -3,7 +3,14 @@
 //! the handoff, which the control plane links to the old one, giving the new session its usage tier and parent. If
 //! the new one doesn't start, the old one is resumed by its ID with a line saying why, so the work is never left with
 //! no session. A turn is never cut: the switch waits for the old session to be idle.
+//!
+//! A switch is kept in `switches.json` from just before it closes the old session until it's done, so a node that
+//! restarts finishes it; and an answer that doesn't say whether the new session started is settled by looking in the
+//! tab once this node's start of it has ended, never by resuming the old one blindly
+//! (`crates/fleetlayer-models/src/handoff_switch.rs`, sc-9944).
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +26,112 @@ use crate::sessions::Session;
 const IDLE_WITHIN: Duration = Duration::from_secs(30 * 60);
 /// How long it waits for the closed session's tab to go.
 const CLOSED_WITHIN: Duration = Duration::from_secs(60);
+/// How long, once no start of the tab runs on this node, it looks for the new session there.
+const LISTED_WITHIN: Duration = Duration::from_secs(60);
+/// How long after the handoff was sent the control plane can still ask this node to start its session: its own wait
+/// for the start (160 s) and a margin.
+const START_WAIT: Duration = Duration::from_secs(180);
+/// How many times an unsure switch looks in the tab and tries to resume the old session before leaving it to the
+/// next restart.
+const SETTLE_TRIES: usize = 3;
+/// After a restart, how long it waits for the tab's session manager to list its sessions before finishing a switch.
+const LISTING_WAIT: Duration = Duration::from_secs(10 * 60);
+/// The longest one look in the tab waits for starts of it to end.
+const LOOK_CAP: Duration = Duration::from_secs(10 * 60);
+/// How often a switch that couldn't settle tries again (and is reported as the node's problem meanwhile).
+const RETRY_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// A switch that has closed, or is about to close, its old session: what resuming it takes.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub old: String,
+    pub tab: String,
+    pub cwd: String,
+    /// The old session's harness.
+    pub from: String,
+    /// The harness it switches to.
+    pub to: String,
+    pub manager: Option<String>,
+    pub why: Option<String>,
+}
+
+/// The switches under way on this node, kept in `switches.json` in its state directory.
+#[derive(Default)]
+pub struct Switches {
+    path: Option<PathBuf>,
+    pending: std::sync::Mutex<BTreeMap<String, Pending>>,
+    /// Sessions a switch is running for now, in this process: a second switch of one is refused, and a restart's
+    /// leftovers leave it alone.
+    running: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// Tabs whose switch couldn't settle yet (no session found there, and the old one not resumed), by old session.
+    stuck: std::sync::Mutex<BTreeMap<String, String>>,
+}
+
+/// One running switch's hold on its session, let go when the switch ends.
+struct Running(Arc<Node>, String);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.switches.running.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.1);
+    }
+}
+
+impl Switches {
+    pub fn new(dir: PathBuf) -> Switches {
+        let path = dir.join("switches.json");
+        let pending = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Switches {
+            path: Some(path),
+            pending: std::sync::Mutex::new(pending),
+            running: Default::default(),
+            stuck: Default::default(),
+        }
+    }
+
+    fn hold(node: &Arc<Node>, old: &str) -> Option<Running> {
+        let mut running = node.switches.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.insert(old.to_string()).then(|| Running(node.clone(), old.to_string()))
+    }
+
+    fn save(&self, pending: &BTreeMap<String, Pending>) {
+        let Some(path) = &self.path else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = path.with_extension("json.tmp");
+        let saved = serde_json::to_vec(pending).ok().is_some_and(|b| std::fs::write(&tmp, b).is_ok());
+        if !saved || std::fs::rename(&tmp, path).is_err() {
+            tracing::warn!("couldn't save {}", path.display());
+        }
+    }
+
+    fn add(&self, p: Pending) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending.insert(p.old.clone(), p);
+        self.save(&pending);
+    }
+
+    fn done(&self, old: &str) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.remove(old).is_some() {
+            self.save(&pending);
+        }
+    }
+
+    /// The node's problems: each tab a switch left with no session it could find, while it tries again.
+    pub fn problems(&self) -> Vec<String> {
+        let stuck = self.stuck.lock().unwrap_or_else(|e| e.into_inner());
+        stuck
+            .values()
+            .map(|tab| format!("the switch of tab {tab} left it with no session it could find; it tries again every few minutes"))
+            .collect()
+    }
+
+    fn all(&self) -> Vec<Pending> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()
+    }
+}
 
 /// What `node/session_switch` asks for.
 #[derive(Debug, Default, serde::Deserialize)]
@@ -66,7 +179,9 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
     let caller_name = Session::caller_on(node, caller).await?;
     let answer = json!({"switching": format!("{tab}@{}", node.name), "to": ask.harness,
         "when": "once it's idle: if it's you, end your turn now"});
-    tokio::spawn(run(node.clone(), old, tab, cwd, from_harness, ask, caller_name));
+    let hold = Switches::hold(node, &old.session_id)
+        .ok_or_else(|| RpcError::refused(format!("{tab}@{} is being switched already", node.name)))?;
+    tokio::spawn(run(node.clone(), old, tab, cwd, from_harness, ask, caller_name, hold));
     Ok(answer)
 }
 
@@ -74,7 +189,17 @@ fn idle(s: &Session) -> bool {
     matches!(s.status(), Status::Idle | Status::Done) && s.meta.blocked_prompt().is_none()
 }
 
-async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: String, ask: Ask, caller: String) {
+#[allow(clippy::too_many_arguments, reason = "one switch's parts, passed once from start to its task")]
+async fn run(
+    node: Arc<Node>,
+    old: Session,
+    tab: String,
+    cwd: String,
+    from: String,
+    ask: Ask,
+    caller: String,
+    _hold: Running,
+) {
     let id = old.session_id.clone();
     let who = format!("{tab}@{}", node.name);
     // Idle first: a turn is never cut mid-change.
@@ -99,24 +224,50 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
             }
         }
     }
-    if let Err(e) =
-        crate::act::act(&node, &id, SessionAction::Close { discard_draft: false }, ask.why.clone(), caller.clone(), None)
-            .await
+    // Kept before the close, so a restart from here on finishes the switch.
+    let pending = Pending {
+        old: id.clone(),
+        tab: tab.clone(),
+        cwd: cwd.clone(),
+        from,
+        to: ask.harness.clone(),
+        manager: old.manager.clone(),
+        why: ask.why.clone(),
+    };
+    node.switches.add(pending.clone());
+    if let Err(e) = crate::act::act(
+        &node,
+        &id,
+        SessionAction::Close { discard_draft: false },
+        ask.why.clone(),
+        caller.clone(),
+        None,
+    )
+    .await
     {
-        tell(
-            &node,
-            &id,
-            &format!("The switch to {} didn't happen: this session couldn't be closed ({}).", ask.harness, e.message),
-        )
-        .await;
+        // An answer that didn't come may have closed it all the same: then the switch goes on.
+        let closed = !crate::deliver::not_delivered(&e) && closed_within(&node, &id).await;
+        if !closed {
+            node.switches.done(&id);
+            tell(
+                &node,
+                &id,
+                &format!(
+                    "The switch to {} didn't happen: this session couldn't be closed ({}).",
+                    ask.harness, e.message
+                ),
+            )
+            .await;
+            return;
+        }
+    }
+    if !closed_within(&node, &id).await {
+        node.switches.done(&id);
+        tell(&node, &id, &format!("The switch to {} didn't happen: this session didn't close within a minute.", ask.harness))
+            .await;
         return;
     }
-    let deadline = tokio::time::Instant::now() + CLOSED_WITHIN;
-    while node.registry.get(&id).await.is_some_and(|s| s.running()) && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
     // In the session manager it ran in: the new agent takes over its tab, not a tab in another manager.
-    let manager = old.manager.clone();
     let handoff = crate::handoffs::Ask {
         to: node.name.clone(),
         note: ask.note.clone(),
@@ -124,31 +275,185 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
         model: ask.model.clone(),
         effort: ask.effort.clone(),
         why: ask.why.clone(),
-        manager: manager.clone(),
+        manager: old.manager.clone(),
         ..Default::default()
     };
-    match crate::handoffs::send(&node, who.clone(), Some(&old), tab.clone(), cwd.clone(), handoff, None, true).await {
-        Ok(h) => tracing::info!(session = %who, handoff = %h.handoff, to = %ask.harness, "switched"),
-        Err(e) => {
-            tracing::warn!(session = %who, to = %ask.harness, "the switch's new session didn't start: {}", e.message);
-            // Carry on where it was: the same session, resumed by its ID, told why.
-            let spec = StartSpec {
-                tab: Some(tab),
-                cwd: Some(cwd),
-                harness: Some(from.clone()),
-                prompt: Some(format!("{} didn't start: {}; carrying on here.", ask.harness, e.message)),
-                resume: Some(id.clone()),
-                model: None,
-                effort: None,
-                notify: None,
-                profile: None,
-                manager,
-                preset: None,
-            };
-            if let Err(e2) = crate::start::open(&node, spec, None, ask.why.clone(), None, None).await {
-                tracing::error!(session = %who, "the switch failed and the old session couldn't be resumed: {}", e2.message);
-            }
+    let sent = tokio::time::Instant::now();
+    let settled = match crate::handoffs::send(
+        &node,
+        who.clone(),
+        Some(&old),
+        tab.clone(),
+        cwd.clone(),
+        handoff,
+        None,
+        true,
+    )
+    .await
+    {
+        Ok(h) => {
+            tracing::info!(session = %who, handoff = %h.handoff, to = %ask.harness, "switched");
+            true
         }
+        // nothing started: carry on where it was
+        Err(e) if e.certainly_not_started() => {
+            tracing::warn!(session = %who, to = %ask.harness, "the switch's new session didn't start: {}", e.message);
+            settle_in_time(&node, &pending, &format!("{} didn't start: {}", ask.harness, e.message), None).await
+        }
+        // it may have started, or may yet: look in the tab once no start of it can still come
+        Err(e) => {
+            tracing::warn!(session = %who, to = %ask.harness, "the switch's answer didn't say: {}", e.message);
+            settle_in_time(&node, &pending, &format!("{} didn't start ({})", ask.harness, e.message), Some(sent)).await
+        }
+    };
+    if settled {
+        node.switches.done(&id);
+    }
+}
+
+/// `settle`, tried again every `RETRY_EVERY` while it can't settle, with the tab reported as the node's problem
+/// meanwhile. Answers once it's settled.
+async fn settle_in_time(node: &Arc<Node>, p: &Pending, why: &str, mut sent: Option<tokio::time::Instant>) -> bool {
+    loop {
+        if settle(node, p, why, sent).await {
+            node.switches.stuck.lock().unwrap_or_else(|e| e.into_inner()).remove(&p.old);
+            return true;
+        }
+        node.switches.stuck.lock().unwrap_or_else(|e| e.into_inner()).insert(p.old.clone(), p.tab.clone());
+        tokio::time::sleep(RETRY_EVERY).await;
+        sent = None;
+    }
+}
+
+/// Whether the old session runs again (resumed, or never closed after all).
+async fn old_running(node: &Node, p: &Pending) -> bool {
+    node.registry.get(&p.old).await.is_some_and(|s| s.running())
+}
+
+/// Whether the session `id` stops running within `CLOSED_WITHIN`.
+async fn closed_within(node: &Node, id: &str) -> bool {
+    let deadline = tokio::time::Instant::now() + CLOSED_WITHIN;
+    loop {
+        if !node.registry.get(id).await.is_some_and(|s| s.running()) {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// A session other than the old one running in the switch's tab, in its session manager.
+async fn new_in_tab(node: &Node, p: &Pending) -> bool {
+    node.registry.all().await.iter().any(|s| {
+        s.session_id != p.old
+            && s.running()
+            && s.tab() == Some(p.tab.as_str())
+            && (p.manager.is_none() || s.manager == p.manager)
+    })
+}
+
+/// Whether a new session shows in the tab before `quiet` and, after it, `LISTED_WITHIN` with no start of the tab
+/// running on this node: a start holds its tab from its checks until its session is listed, so the look waits it out.
+async fn look(node: &Node, p: &Pending, quiet: tokio::time::Instant) -> bool {
+    let mut until = quiet.max(tokio::time::Instant::now());
+    let cap = until + LOOK_CAP;
+    loop {
+        if new_in_tab(node, p).await {
+            return true;
+        }
+        let now = tokio::time::Instant::now();
+        if crate::start::starting_tab(&p.tab) && now < cap {
+            until = until.max(now + LISTED_WITHIN);
+        } else if now >= until {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// A switch whose new session didn't start, or may not have: switched if one runs in the tab, otherwise the old one
+/// resumed. With `sent`, the answer didn't say, and the look first waits out any start the control plane may still
+/// ask for. Answers whether it's settled; one that isn't stays in `switches.json` for the next restart.
+async fn settle(node: &Arc<Node>, p: &Pending, why: &str, sent: Option<tokio::time::Instant>) -> bool {
+    let mut quiet = match sent {
+        Some(at) => (at + START_WAIT).max(tokio::time::Instant::now() + LISTED_WITHIN),
+        None => tokio::time::Instant::now(),
+    };
+    for _ in 0..SETTLE_TRIES {
+        if look(node, p, quiet).await {
+            tracing::info!(tab = %p.tab, to = %p.to, "switched (the new session showed in its tab)");
+            return true;
+        }
+        if old_running(node, p).await {
+            return true;
+        }
+        match resume(node, p, why).await {
+            Ok(()) => return true,
+            // the resume may have gone through all the same (it waits at its startup screen, or showed late)
+            Err(_) if old_running(node, p).await => return true,
+            // refused, often because something now runs in the tab or is starting there: look again
+            Err(e) => tracing::warn!(tab = %p.tab, "resuming the session a switch closed: {}", e.message),
+        }
+        quiet = tokio::time::Instant::now() + LISTED_WITHIN;
+    }
+    tracing::error!(tab = %p.tab, "a switch left its tab with no session it could find; it tries again");
+    false
+}
+
+/// The old session, resumed by its ID in its own tab, told why.
+async fn resume(node: &Arc<Node>, p: &Pending, why: &str) -> Result<(), RpcError> {
+    let spec = StartSpec {
+        tab: Some(p.tab.clone()),
+        cwd: Some(p.cwd.clone()),
+        harness: Some(p.from.clone()),
+        prompt: Some(format!("{why}; carrying on here.")),
+        resume: Some(p.old.clone()),
+        model: None,
+        effort: None,
+        notify: None,
+        profile: None,
+        manager: p.manager.clone(),
+        preset: None,
+    };
+    crate::start::open(node, spec, None, p.why.clone(), None, None).await.map(|_| ())
+}
+
+/// Finish the switches a restart cut short, each once its tab's session manager has listed its sessions: switched if a
+/// new session runs in the tab, untouched if the old one still runs (it was never closed), and otherwise settled as
+/// for an answer that didn't say. A switch running in this process is left to it.
+pub async fn finish_pending(node: Arc<Node>) {
+    let since = tokio::time::Instant::now();
+    for p in node.switches.all() {
+        tokio::spawn(finish_one(node.clone(), p, since));
+    }
+}
+
+async fn finish_one(node: Arc<Node>, p: Pending, since: tokio::time::Instant) {
+    let Some(_hold) = Switches::hold(&node, &p.old) else { return };
+    let until = since + LISTING_WAIT;
+    while !node.registry.has_listed(p.manager.as_deref()) {
+        if tokio::time::Instant::now() >= until {
+            tracing::warn!(tab = %p.tab, "a switch a restart cut short waits for its session manager to list its sessions");
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let settled = if new_in_tab(&node, &p).await {
+        tracing::info!(tab = %p.tab, to = %p.to, "a switch a restart cut short had switched");
+        true
+    } else if old_running(&node, &p).await && !closed_within(&node, &p.old).await {
+        // still running a minute on: the restart came before the close (one under way would have ended by now)
+        tracing::info!(tab = %p.tab, "a switch a restart cut short hadn't closed its session");
+        true
+    } else {
+        let why = format!("The switch to {} didn't finish: this node restarted during it", p.to);
+        // the control plane may still be starting the new session, over the link this node has made since
+        settle_in_time(&node, &p, &why, Some(since)).await
+    };
+    if settled {
+        node.switches.done(&p.old);
     }
 }
 
@@ -182,6 +487,103 @@ mod tests {
         };
         node.registry.replace("herdr", Role::Manager, vec![info]).await;
         node
+    }
+
+    fn pending(old: &str) -> Pending {
+        Pending {
+            old: old.into(),
+            tab: "worker".into(),
+            cwd: "/home/me/app".into(),
+            from: "claude".into(),
+            to: "codex".into(),
+            manager: Some("herdr".into()),
+            why: None,
+        }
+    }
+
+    /// A switch is kept on disk until it's done, so a node that restarts finds it (sc-9944).
+    #[test]
+    fn a_switch_under_way_survives_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let switches = Switches::new(d.path().into());
+        switches.add(pending("s1"));
+        switches.add(pending("s2"));
+        switches.done("s2");
+        assert_eq!(Switches::new(d.path().into()).all(), vec![pending("s1")]);
+        switches.done("s1");
+        assert!(Switches::new(d.path().into()).all().is_empty());
+    }
+
+    /// A switch that a restart cut short is done once a new session runs in its tab: the old one isn't resumed
+    /// beside it.
+    #[tokio::test]
+    async fn a_new_session_in_the_tab_finishes_a_switch_cut_short() {
+        crate::test_watchdog::watch();
+        let node = node_with_worker().await;
+        let meta = ext::SessionMeta { harness: Some("codex".into()), tab: Some("worker".into()), ..Default::default() };
+        let new = SessionInfo {
+            session_id: "s2".into(),
+            cwd: Some("/home/me/app".into()),
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![new]).await;
+        node.switches.add(pending("s1"));
+        assert!(new_in_tab(&node, &pending("s1")).await);
+        finish_one(node.clone(), pending("s1"), tokio::time::Instant::now()).await;
+        assert!(node.switches.all().is_empty());
+        assert!(node.registry.get("s1").await.is_none(), "the old session wasn't resumed");
+    }
+
+    /// The old session, still running in its tab, isn't a switched one.
+    #[tokio::test]
+    async fn the_old_session_alone_in_its_tab_is_not_switched() {
+        crate::test_watchdog::watch();
+        let node = node_with_worker().await;
+        assert!(!new_in_tab(&node, &pending("s1")).await);
+        // nor is a session of that tab name in another session manager
+        let mut other = pending("s0");
+        other.manager = Some("tmux".into());
+        assert!(!new_in_tab(&node, &other).await);
+    }
+
+    /// The old session running again (resumed, or never closed after all) settles a switch: nothing is resumed beside
+    /// it, and a stuck one stops being the node's problem.
+    #[tokio::test]
+    async fn the_old_session_running_settles_a_switch() {
+        crate::test_watchdog::watch();
+        let node = node_with_worker().await;
+        node.switches.stuck.lock().unwrap().insert("s1".into(), "worker".into());
+        assert_eq!(node.switches.problems().len(), 1);
+        assert!(node.switches.problems()[0].contains("tab worker"), "{:?}", node.switches.problems());
+        assert!(settle_in_time(&node, &pending("s1"), "codex didn't start", None).await);
+        assert!(node.switches.problems().is_empty());
+    }
+
+    /// A switch still running holds its session: a second one is refused, and a restart's leftover leaves it alone.
+    #[tokio::test]
+    async fn a_running_switch_holds_its_session() {
+        crate::test_watchdog::watch();
+        let node = node_with_worker().await;
+        let hold = Switches::hold(&node, "s1").expect("first");
+        assert!(Switches::hold(&node, "s1").is_none());
+        node.switches.add(pending("s1"));
+        finish_one(node.clone(), pending("s1"), tokio::time::Instant::now()).await;
+        assert_eq!(node.switches.all(), vec![pending("s1")], "left to the running switch");
+        drop(hold);
+        assert!(Switches::hold(&node, "s1").is_some());
+    }
+
+    /// A switch whose old session never closed (the restart came first) is done, and the session left alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_cut_short_before_its_close_leaves_the_session_alone() {
+        crate::test_watchdog::watch();
+        let node = node_with_worker().await;
+        node.switches.add(pending("s1"));
+        finish_one(node.clone(), pending("s1"), tokio::time::Instant::now()).await;
+        assert!(node.switches.all().is_empty());
+        assert!(node.registry.get("s1").await.is_some_and(|s| s.running()));
     }
 
     fn ask(to: &str, harness: &str, note: Option<&str>) -> Ask {

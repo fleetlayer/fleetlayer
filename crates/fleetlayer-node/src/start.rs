@@ -196,7 +196,8 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, Rpc
         .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))?;
     let mut started = match (started, &sealed) {
         (Err(e), Some((_, _, tab))) => {
-            return Err(RpcError::new(e.code, crate::sealed_names::without_tab(&e.message, tab)));
+            // its data kept: whether the session may have started (sc-9944)
+            return Err(RpcError { message: crate::sealed_names::without_tab(&e.message, tab), ..e });
         }
         (r, _) => r?,
     };
@@ -280,6 +281,11 @@ impl Drop for Starting {
     }
 }
 
+/// Whether a start on this node is opening `tab` now.
+pub fn starting_tab(tab: &str) -> bool {
+    STARTING.lock().expect("starting").contains(tab)
+}
+
 fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
     if !STARTING.lock().expect("starting").insert(tab.to_string()) {
         return Err(RpcError::refused(format!("a session is already starting in a tab named {tab}")));
@@ -353,7 +359,10 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         node.registry.alias(name, id, &format!("start:{}", manager.name()));
     }
     if let Some(why) = at_startup_screen(node, &peer, &plan.harness, session_id.as_deref()).await {
-        return Err(RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab)));
+        // The session has opened, so this isn't a start that didn't happen (sc-9944).
+        let mut refused = RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab));
+        refused.data = Some(serde_json::json!({"mayHaveArrived": true}));
+        return Err(refused);
     }
     let mut prompt_error = opened.prompt_error.clone();
     let mut prompt_delivered = None;

@@ -200,14 +200,19 @@ async fn start_checked(
     match crate::route::start_session_via(app, tenant, from_node, h.start, "handoff").await {
         Ok(started) => {
             let to = format!("{}@{}", crate::route::started_name(&started), started.node);
-            sqlx::query("UPDATE handoffs SET to_address = ?, to_session_id = ? WHERE tenant = ? AND id = ?")
-                .bind(&to)
-                .bind(&started.session_id)
-                .bind(tenant)
-                .bind(&h.id)
-                .execute(&app.db)
-                .await
-                .map_err(RpcError::internal)?;
+            // The session has started: a record that can't be updated is logged, never answered as a failure (a switch
+            // would take that for a start that may not have happened).
+            let updated =
+                sqlx::query("UPDATE handoffs SET to_address = ?, to_session_id = ? WHERE tenant = ? AND id = ?")
+                    .bind(&to)
+                    .bind(&started.session_id)
+                    .bind(tenant)
+                    .bind(&h.id)
+                    .execute(&app.db)
+                    .await;
+            if let Err(e) = updated {
+                tracing::warn!(handoff = %h.id, "recording where a handoff went: {e}");
+            }
             // The new session takes over what the old one listened for: its --branch, --pr and --commit
             // subscriptions and its watches, kept by the old <tab>@<node> (or its session ID) and otherwise dead once
             // it closes.
@@ -247,7 +252,9 @@ async fn start_checked(
             }
             Ok(l::HandoffStarted { handoff: h.id, started, moved })
         }
-        Err(e) => {
+        // Only a start that certainly didn't happen takes the handoff back: one whose answer didn't come may have
+        // started its session, which reads its note by the handoff's ID (`crates/fleetlayer-models/src/handoff_switch.rs`).
+        Err(e) if start_failed(&e) => {
             let _ = sqlx::query("DELETE FROM handoffs WHERE tenant = ? AND id = ?")
                 .bind(tenant)
                 .bind(&h.id)
@@ -255,7 +262,16 @@ async fn start_checked(
                 .await;
             Err(e)
         }
+        Err(e) => {
+            tracing::warn!(handoff = %h.id, "a handoff's start didn't say whether it started, so it's kept: {}", e.message);
+            Err(e)
+        }
     }
+}
+
+/// Whether `e` says for certain that no session started (`RpcError::certainly_not_started`).
+fn start_failed(e: &RpcError) -> bool {
+    e.certainly_not_started()
 }
 
 /// Move the subscriptions and live watches of the targets `olds` (one session's names) to `to`, each that `to` may
@@ -500,6 +516,18 @@ pub fn link_sessions(sessions: &mut [Value], handoffs: &[l::Handoff]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A handoff is taken back only when its start certainly didn't happen (sc-9944).
+    #[test]
+    fn only_a_certain_failure_takes_a_handoff_back() {
+        use fleetlayer_protocol::rpc::code;
+        assert!(start_failed(&RpcError::refused("a session is already starting in a tab named api")));
+        assert!(start_failed(&RpcError::not_here("laptop isn't connected")));
+        assert!(!start_failed(&RpcError::new(code::INTERNAL_ERROR, "node/session_start didn't answer within 160s")));
+        assert!(!start_failed(&RpcError::new(code::CLOSED, "the connection closed")));
+        let unsure = RpcError { data: Some(serde_json::json!({"mayHaveArrived": true})), ..RpcError::refused("x") };
+        assert!(!start_failed(&unsure));
+    }
 
     /// Secrets the node never knew (pasted from a vendor's page) are redacted from a note before it's kept.
     #[test]

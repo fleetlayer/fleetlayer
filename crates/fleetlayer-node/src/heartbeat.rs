@@ -38,6 +38,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.secrets.problems());
     // A role window that didn't close cleanly here (a hook failed, a session wouldn't close).
     problems.extend(node.windows.problems().await);
+    // A switch that left its tab with no session it could find, while it tries again (`switch.rs`).
+    problems.extend(node.switches.problems());
     // A remote MCP server this node shares that fails its check (down, or refusing the node's credentials).
     problems.extend(node.gate.problems().await);
     // A shared command whose program isn't there (uninstalled, moved, not on the node's PATH).

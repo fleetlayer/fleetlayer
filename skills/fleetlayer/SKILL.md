@@ -417,6 +417,9 @@ fleetlayer session handoff api@laptop --to server --cwd ~/src/api --note-file ha
 fleetlayer session handoff-note h0123456789abcdef   # the note again (the new session's first prompt names it)
 ```
 
+A handoff that says the new session "may have started all the same" may well have: find it with `fleetlayer sessions`
+before you hand off again, or there may be two.
+
 To watch a session's terminal: `fleetlayer attach review@server --observe` (Ctrl-] leaves). Without `--observe` you
 type into it, which also asks first; prefer a message. A session with no terminal (an ACP agent) opens as a chat instead: its
 conversation, a line for messages, `/pick <n>` for its prompt, `/stop`, `/now`, `/quit`.

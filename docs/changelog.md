@@ -46,6 +46,17 @@ Most releases need only the installer or a node's own update. These need more, o
   asks the control plane for a single-use challenge for a browser's key, the browser signs it, and the control plane
   answers who it is. It also answers the dashboard's rechecks, at least every minute. Only an active key whose person is
   still a member, used in the last 90 days and paired on the plane's current dashboard, signs anyone in. [Browser keys](browser-keys.md#signing-in).
+
+- **A switch never leaves two sessions in a tab or none, and the new one can always read its note** (sc-9944). A
+  stateright model of `session switch` (fleetlayer-models handoff_switch) found three ways, each a counterexample with
+  its fix off. The control plane deleted the handoff when the start didn't answer in time, though the session could
+  start after that and then not read its note. The switch resumed the old session on any error, a timeout included,
+  next to a new one that had started. A node restart after the close forgot the switch and left the tab empty. Now a
+  handoff is taken back only when its start certainly failed (a session waiting at its startup screen may have
+  started, so its handoff is kept). An unsure switch waits until no start of the tab can still come, then looks in the tab. Switches are kept
+  in `switches.json` and settled after a restart, once the session manager has listed its sessions, and only one switch
+  per session runs at a time; one that can't settle tries again every five minutes and shows as a node problem. A handoff that timed out says the new session may have started. Docs: internals (three generated diagrams), usage, the skill, guides-to-write.
+
 - **Browser keys, first part: adding and revoking them** (sc-9994). The plane's owner adds a browser's own key from the
   Fleetlayer app with a statement their plane-root admin key signs, for viewing as one person (made on first use).
   The control plane takes it only from a current root admin, for its own plane, root and dashboard, signed within five

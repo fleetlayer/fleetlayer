@@ -180,6 +180,8 @@ pub struct Node {
     pub says: says::Says,
     /// Sessions paused for usage and the messages held for them (`hold.rs`).
     pub holds: hold::Holds,
+    /// Switches under way, kept through a restart (`switch.rs`).
+    pub switches: switch::Switches,
     /// The full-text index of this node's transcripts (`index.rs`).
     pub transcript_index: Arc<index::TranscriptIndex>,
     /// `instructions:` in node.yaml: write the fleet's instructions here (`instructions.rs`).
@@ -259,6 +261,7 @@ impl Node {
             windows: window::Windows::new(vec![]),
             says: says::Says::new(home.join(".local/state/fleetlayer")),
             holds: hold::Holds::new(home.join(".local/state/fleetlayer")),
+            switches: switch::Switches::new(home.join(".local/state/fleetlayer")),
             transcript_index: Arc::new(index::TranscriptIndex::open(
                 &home.join(".local/state/fleetlayer"),
                 index::IndexConfig { enabled: false, ..Default::default() },
@@ -456,6 +459,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         windows: window::Windows::new(cfg.windows.clone()),
         says: says::Says::new(config::home().join(".local/state/fleetlayer")),
         holds: hold::Holds::new(config::home().join(".local/state/fleetlayer")),
+        switches: switch::Switches::new(config::home().join(".local/state/fleetlayer")),
         transcript_index: Arc::new(index::TranscriptIndex::open(
             &config::home().join(".local/state/fleetlayer"),
             cfg.transcript_index.clone(),
@@ -496,6 +500,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         tokio::spawn(heartbeat::run(node.clone(), h, cfg.control.is_some()));
     }
     tokio::spawn(sync::retry(node.clone()));
+    tokio::spawn(switch::finish_pending(node.clone()));
     tokio::spawn(projects::push(node.clone()));
     tokio::spawn(openbao::keep_binding(node.clone()));
     tokio::spawn(tools::report(node.clone()));

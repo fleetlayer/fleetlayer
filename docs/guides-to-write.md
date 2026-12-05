@@ -3500,3 +3500,18 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   reported as an event.
 - **Where it lives now:** `crates/fleetlayer-node/src/hold.rs`, `release` in `deliver.rs`, `docs/usage.md`
   ("Pausing"), [Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order).
+
+## "Didn't start" and "didn't answer in time" need different recoveries
+
+- **What it is:** replacing one agent session with another in the same terminal tab (switching harness, say from
+  Claude to Codex) through a coordinator that starts the new one. If the old session is resumed whenever the start
+  reports an error, a start that merely took too long leaves two agents in one tab. If the coordinator deletes its
+  record on any error, the new agent can't find its handoff note. A switch held only in memory, cut short by a
+  restart after closing the old session, leaves the tab with no agent at all.
+- **How it was solved:** a stateright model (`crates/fleetlayer-models/src/handoff_switch.rs`) with one switch per fix.
+  Only an error that says for certain nothing started counts as a failure. An unsure one waits for the local start of
+  the tab to end, then looks in the tab. The switch is kept on disk from just before the close, and finished after a
+  restart.
+- **Where it lives now:** `crates/fleetlayer-node/src/switch.rs`, `start_checked` in the control plane's
+  `handoffs.rs`, `docs/usage.md` ("Switching a session to another agent"),
+  [Internals](internals.md#switching-a-sessions-agent-one-session-in-the-tab-and-it-can-read-its-note).

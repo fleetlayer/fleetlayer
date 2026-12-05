@@ -7,8 +7,8 @@ use fleetlayer_protocol::acp::{SessionInfo, SessionInfoUpdate};
 use fleetlayer_protocol::ext::{
     self, BlockedPrompt, How, PromptKind, SessionEnded, SessionMeta, Status, Turn, TurnCause, meta_key,
 };
-use jiff::{SignedDuration, Timestamp};
 use fleetlayer_protocol::rpc::RpcError;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 use tokio::sync::{RwLock, broadcast};
 
@@ -148,6 +148,8 @@ pub enum Role {
 
 pub struct Registry {
     sessions: RwLock<BTreeMap<String, Session>>,
+    /// The session managers that have listed their sessions since the node started (`has_listed`).
+    listed_by: std::sync::Mutex<std::collections::HashSet<String>>,
     changes: broadcast::Sender<Change>,
     /// Sessions a session manager can't name (`@<address>`) that a harness plugin named by their address: the unnamed
     /// ID, then the harness's ID and the plugin that said so. A harness whose agent the manager doesn't recognise (Gemini
@@ -207,6 +209,7 @@ impl Default for Registry {
     fn default() -> Self {
         Registry {
             sessions: RwLock::default(),
+            listed_by: Default::default(),
             changes: broadcast::channel(1024).0,
             aliases: Default::default(),
             said: Default::default(),
@@ -568,9 +571,16 @@ impl Registry {
     /// A plugin's full list: sessions it no longer lists are dropped from its role (and dropped entirely when no
     /// plugin reports them), except ended ones, which stay listed for a while. Answers, for a harness's list, the
     /// sessions the node listed already without this harness's channel that the list gave it back.
+    /// Whether the session manager `plugin` (any one, for none) has listed its sessions since the node started.
+    pub fn has_listed(&self, plugin: Option<&str>) -> bool {
+        let listed = self.listed_by.lock().unwrap_or_else(|e| e.into_inner());
+        plugin.map_or(!listed.is_empty(), |p| listed.contains(p))
+    }
+
     pub async fn replace(&self, plugin: &str, role: Role, mut list: Vec<SessionInfo>) -> Vec<String> {
         if role == Role::Manager {
             self.note_duplicates(plugin, &list);
+            self.listed_by.lock().unwrap_or_else(|e| e.into_inner()).insert(plugin.to_string());
         }
         let mut repaired = vec![];
         let now = Timestamp::now();

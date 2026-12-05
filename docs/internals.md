@@ -449,3 +449,95 @@ Four more things the code does that the model leaves out:
 The model also leaves out the repeat keys that replace older held messages, and the control plane's usage notices,
 which get past a hold on purpose. Reports of dropped messages wait in the node's memory until the link takes them, so
 a crash can lose a report, though never the messages it describes.
+
+## Switching a session's agent: one session in the tab, and it can read its note
+
+`crates/fleetlayer-models/src/handoff_switch.rs` models `fleetlayer session switch` (`switch.rs` on the node, the
+handoff in the control plane's `handoffs.rs`). The node closes the old session and asks the control plane to hand its
+work to a new session in the same tab. The control plane keeps the handoff, whose note the new session reads by the
+handoff's ID, and asks the node to open the new session. That start can succeed, fail for certain, or take longer than
+the control plane waits and succeed after it has given up. If the switch hears the start failed, the node resumes the
+old session. The node may restart at any point, and sessions keep running in their tabs through a restart.
+
+The rules: **never two sessions in the tab**, **a new session can always read its handoff's note**, and **once
+everything settles, the work carries on in one session**. Three ways it broke them:
+
+- **The note deleted on a timeout.** The control plane took the handoff back on any error, so a session that started
+  after it stopped waiting was told to read a note that was gone:
+
+<!-- generated: handoff-switch-note-deleted -->
+```mermaid
+sequenceDiagram
+    participant N as Node
+    participant C as Control plane
+    participant T as The tab
+    N ->> T: closes the old session
+    N ->> C: hand its work to a new session (the note kept)
+    C ->> T: open the new session
+    Note over T: the new session opens
+    C -->> N: no answer in time (the note deleted)
+    Note over C,T: the new session can't read its handoff note
+```
+<!-- end generated -->
+
+- **The old session resumed beside the new one.** The switch resumed the old session on any error, a timeout
+  included:
+
+<!-- generated: handoff-switch-two-in-tab -->
+```mermaid
+sequenceDiagram
+    participant N as Node
+    participant C as Control plane
+    participant T as The tab
+    N ->> T: closes the old session
+    N ->> C: hand its work to a new session (the note kept)
+    C ->> T: open the new session
+    Note over T: the new session opens
+    C -->> N: no answer in time
+    N ->> T: resumes the old session
+    Note over N,T: two sessions in the tab
+```
+<!-- end generated -->
+
+- **A switch forgotten in a restart.** The switch lived only in the node's memory, so a restart after the close left
+  the tab empty:
+
+<!-- generated: handoff-switch-forgotten -->
+```mermaid
+sequenceDiagram
+    participant N as Node
+    participant C as Control plane
+    participant T as The tab
+    N ->> T: closes the old session
+    Note over N: restarts
+    Note over N,T: no session carries on the work
+```
+<!-- end generated -->
+
+Now the control plane takes a handoff back only when its start certainly didn't happen (refused, not there, not
+allowed; a session that opened and waits at its startup screen isn't one). A switch whose answer doesn't say first
+waits out any start that may still come: three minutes from sending the handoff (the control plane waits 160 seconds
+for a start), and for as long as a start of the tab runs on the node, since a start holds its tab from its checks until
+its session is listed. It has switched if a new session then runs in the tab, in the same session manager, and it's settled too if the old
+session runs again; otherwise it resumes the old one, and if that's refused (something has just started there) it
+looks again, three times in all. The
+switch is kept in `switches.json` from just before the close until it's settled. A node that restarts waits for the
+tab's session manager to list its sessions, leaves the old session alone if it was never closed, and otherwise settles
+the switch the same way, since the control plane may still ask for the start over the new link. With all three, the
+checker finds no break.
+
+What the code does that the model leaves out, or can't promise (the model's close is instant and its resume always
+works):
+- **A close that didn't answer** may have closed the session all the same: the switch goes on if the session stops
+  running within a minute. A session still running a minute after its close stops the switch, and the session is told.
+  After a restart, a session still running a minute on is taken for one the switch never closed.
+- **One switch per session at a time.** A second is refused while the first runs, and a restart's leftover entry
+  leaves a switch running in the new process alone.
+- **Time is what bounds a start in flight.** The model's "the ask never arrives" stands for the control plane's own
+  wait running out. A session manager that opens the tab more than a minute after the node's start of it gave up can
+  still put a second session beside a resumed one.
+- **A switch that can't settle** (the resume keeps failing) tries again every five minutes, and meanwhile the node
+  reports the tab as a problem in its heartbeat, so the fleet's monitoring hears of it. It stays in `switches.json`
+  across restarts.
+- **Which answers are certain** is one list (`RpcError::certainly_not_started`) that the node and the control plane
+  both use, and a refusal keeps its mark through a node that seals tab names.

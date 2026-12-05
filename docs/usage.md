@@ -124,7 +124,12 @@ follows. Then its node closes it and starts the new agent in the same tab and fo
 the old transcript. The fleet links the two as a handoff, and the new session keeps the old one's usage tier and the
 session that started it (which still hears when the work is done). Watches and subscriptions name the tab, so they
 carry on. If the new agent doesn't start, the old session is resumed by its ID with a line saying why ("codex didn't
-start: …; carrying on here"), so the work is never left with no session. `--harness claude` switches back.
+start: …; carrying on here"), so the work is never left with no session. When the answer doesn't say (the start took
+longer than the fleet waits, or the link dropped), the node waits until no start of the tab can still come (about three
+minutes, longer while a start there runs), and resumes the old session only if no new one runs in the tab, so the tab
+doesn't end up with both. A switch survives its node restarting: the node finishes it once its session manager has
+listed the sessions again. One that can't find or resume any session keeps trying every five minutes and shows as a
+problem of its node meanwhile. `--harness claude` switches back.
 
 **Instead of pausing.** With `usage.pause.switch: {to: codex, tiers: [1]}` in `control.yaml`, a tier-1 session whose
 threshold is crossed is asked to switch rather than pause, when Codex's own accounts (`codex.usage`) have at least that

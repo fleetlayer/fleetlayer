@@ -116,6 +116,23 @@ impl RpcError {
     pub fn new(code: i64, message: impl Into<String>) -> RpcError {
         RpcError { code, message: message.into(), data: None }
     }
+    /// Whether this answer to a session start says for certain that no session started: refused, not there, not
+    /// allowed, or limited. A timeout, a closed link, an unexpected error or one marked `data.mayHaveArrived` (a session
+    /// that opened and waits at its startup screen) may have started one.
+    pub fn certainly_not_started(&self) -> bool {
+        let certain = [
+            code::INVALID_PARAMS,
+            code::METHOD_NOT_FOUND,
+            code::UNKNOWN_SESSION,
+            code::NOT_HERE,
+            code::REFUSED,
+            code::BUSY,
+            code::NO_SUCH,
+            code::RATE_LIMITED,
+            code::BLOCKED,
+        ];
+        certain.contains(&self.code) && !self.data.as_ref().is_some_and(|d| d["mayHaveArrived"] == true)
+    }
     pub fn method_not_found(method: &str) -> RpcError {
         RpcError::new(code::METHOD_NOT_FOUND, format!("unknown method {method}"))
     }
@@ -149,6 +166,18 @@ impl RpcError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A start refused or not allowed certainly didn't start; a timeout, a closed link or a session waiting at its
+    /// startup screen may have.
+    #[test]
+    fn which_start_answers_are_certain() {
+        assert!(RpcError::refused("no").certainly_not_started());
+        assert!(RpcError::new(code::RATE_LIMITED, "slow down").certainly_not_started());
+        assert!(!RpcError::internal("didn't start within two and a half minutes").certainly_not_started());
+        assert!(!RpcError::new(code::CLOSED, "link lost").certainly_not_started());
+        let opened = RpcError { data: Some(json!({"mayHaveArrived": true})), ..RpcError::refused("sign in") };
+        assert!(!opened.certainly_not_started());
+    }
 
     #[test]
     fn messages_say_what_they_are() {

@@ -143,8 +143,10 @@ pub async fn send(
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!("{} isn't linked to a control plane now, and handoffs go through it", node.name))
     })?;
-    let mut started: HandoffStarted =
-        peer.request_within(l::method::SESSION_HANDOFF, &req, crate::start::REMOTE_TIMEOUT).await?;
+    let mut started: HandoffStarted = peer
+        .request_within(l::method::SESSION_HANDOFF, &req, crate::start::REMOTE_TIMEOUT)
+        .await
+        .map_err(|e| maybe_started(e, &req.id))?;
     crate::sealed_names::open_started(node, &req.start.node, sealed_tab.as_deref(), &mut started.started).await;
     Ok(started)
 }
@@ -163,6 +165,27 @@ pub async fn get(node: &Node, id: &str, caller: Option<&Session>, why: Option<St
         justification: why,
     };
     peer.request(l::method::HANDOFF_GET, &req).await
+}
+
+/// `e` as it is when it says for certain that nothing started; otherwise marked `mayHaveArrived` and told so: the new
+/// session may have started, with the handoff kept for it (sc-9944).
+fn maybe_started(e: RpcError, id: &str) -> RpcError {
+    if e.certainly_not_started() {
+        return e;
+    }
+    let mut data = e.data.unwrap_or_else(|| serde_json::json!({}));
+    if let Some(d) = data.as_object_mut() {
+        d.insert("mayHaveArrived".into(), true.into());
+    }
+    RpcError {
+        code: e.code,
+        message: format!(
+            "{}: the new session may have started all the same (handoff {id}). Look for it with fleetlayer sessions \
+             before handing off again",
+            e.message
+        ),
+        data: Some(data),
+    }
 }
 
 fn address(node: &Node, s: &Session) -> String {
@@ -217,6 +240,19 @@ mod tests {
         let p = prompt("h0123456789abcdef", "api@laptop", Some(&"x".repeat(5000)), None);
         assert!(p.contains("Read its handoff note (5 KB) first: `fleetlayer session handoff-note h0123456789abcdef`"));
         assert!(!p.contains("xxxx"));
+    }
+
+    /// A refusal is passed on as it is; an answer that didn't come says the new session may have started.
+    #[test]
+    fn a_handoff_that_timed_out_may_have_started() {
+        let refused = maybe_started(RpcError::refused("not allowed"), "h0123456789abcdef");
+        assert_eq!(refused.message, "not allowed");
+        assert!(refused.certainly_not_started());
+        let late =
+            RpcError::new(fleetlayer_protocol::rpc::code::INTERNAL_ERROR, "session/handoff didn't answer within 170s");
+        let late = maybe_started(late, "h0123456789abcdef");
+        assert!(late.message.contains("may have started all the same (handoff h0123456789abcdef)"), "{}", late.message);
+        assert!(crate::deliver::may_have_arrived(&late));
     }
 
     #[test]

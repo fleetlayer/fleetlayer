@@ -65,6 +65,16 @@ fn the_internals_page_shows_the_models() {
     let overtaken = UsageHolds { new_wait_behind_release: false, ..holds };
     let overtaken = fleetlayer_models::shortest(&overtaken, usage_holds::IN_ORDER).expect("overtaken");
 
+    use fleetlayer_models::handoff_switch::{self, HandoffSwitch};
+    let switch =
+        HandoffSwitch { keep_unsure_handoff: true, resume_only_when_sure: true, switch_survives_restart: true };
+    let note_deleted = HandoffSwitch { keep_unsure_handoff: false, ..switch };
+    let note_deleted = fleetlayer_models::shortest(&note_deleted, handoff_switch::NOTE_READABLE).expect("note");
+    let two_in_tab = HandoffSwitch { resume_only_when_sure: false, ..switch };
+    let two_in_tab = fleetlayer_models::shortest(&two_in_tab, handoff_switch::ONE_IN_THE_TAB).expect("two");
+    let forgotten = HandoffSwitch { switch_survives_restart: false, ..switch };
+    let forgotten = fleetlayer_models::shortest(&forgotten, handoff_switch::WORK_CARRIES_ON).expect("forgotten");
+
     let diagrams = [
         ("sync-folder-steps", step_diagram()),
         ("sync-folder-lost-merge", sequence_diagram(run)),
@@ -77,6 +87,9 @@ fn the_internals_page_shows_the_models() {
         ("local-send-outlived", local_send::sequence_diagram(outlived)),
         ("usage-holds-in-memory", usage_holds::sequence_diagram(in_memory)),
         ("usage-holds-overtaken", usage_holds::sequence_diagram(overtaken)),
+        ("handoff-switch-note-deleted", handoff_switch::sequence_diagram(note_deleted)),
+        ("handoff-switch-two-in-tab", handoff_switch::sequence_diagram(two_in_tab)),
+        ("handoff-switch-forgotten", handoff_switch::sequence_diagram(forgotten)),
     ];
     for (name, diagram) in diagrams {
         assert_eq!(

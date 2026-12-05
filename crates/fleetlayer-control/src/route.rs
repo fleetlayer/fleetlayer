@@ -583,16 +583,19 @@ pub fn started_name(s: &l::SessionStarted) -> &str {
 /// the caller's limits. A timeout or a lost link may have started it, so those still count.
 fn definitely_not_started(e: &RpcError) -> bool {
     use fleetlayer_protocol::rpc::code;
-    matches!(
-        e.code,
-        code::REFUSED
-            | code::INVALID_PARAMS
-            | code::NO_SUCH
-            | code::UNKNOWN_SESSION
-            | code::NOT_HERE
-            | code::METHOD_NOT_FOUND
-            | code::BUSY
-    )
+    // a session that opened and waits at its startup screen is marked so (sc-9944)
+    let opened = e.data.as_ref().is_some_and(|d| d["mayHaveArrived"] == true);
+    !opened
+        && matches!(
+            e.code,
+            code::REFUSED
+                | code::INVALID_PARAMS
+                | code::NO_SUCH
+                | code::UNKNOWN_SESSION
+                | code::NOT_HERE
+                | code::METHOD_NOT_FOUND
+                | code::BUSY
+        )
 }
 
 /// What a start's approval is bound to and shows: its whole spec, the first prompt by its length and hash. Answers
