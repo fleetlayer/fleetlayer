@@ -726,6 +726,10 @@ pub struct SessionTier {
     pub unpause: bool,
     /// The calling session's name (its tab), `plugin:<name>` for a plugin, or `-` for a shell, on `caller_node`.
     pub caller: String,
+    /// The calling session's ID, when the caller is a session its node knows: how the control plane tells a session
+    /// acting on itself from another that shares its tab name (sc-9859).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
 }
@@ -1328,6 +1332,10 @@ pub struct SessionStart {
     pub spec: StartSpec,
     /// The calling session's name (its tab), `-` for a shell, or `plugin:<name>` for one of the node's plugins.
     pub caller: String,
+    /// The calling session's ID, when the caller is a session its node knows: how the control plane tells a session
+    /// acting on itself from another that shares its tab name (sc-9859).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
     /// The usage tier (1 to 9) to give it once it's running: part of what an approval of the start says yes to, and set
@@ -1589,6 +1597,10 @@ pub struct HandoffGet {
     pub id: String,
     /// The calling session's name (its tab), or `-` for a shell.
     pub caller: String,
+    /// The calling session's ID, when the caller is a session its node knows: how the control plane tells a session
+    /// acting on itself from another that shares its tab name (sc-9859).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
 }

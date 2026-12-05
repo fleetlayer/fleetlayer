@@ -116,12 +116,16 @@ pub async fn start(
     }
     let to_tab = h.start.spec.tab.clone().ok_or_else(|| RpcError::invalid_params("name the new session's tab"))?;
     // The old session's own work is its to hand off; anyone else needs to be able to read it.
-    let from_session_id = session_id(&app.db, tenant, from_node_name, from_name).await.map_err(RpcError::internal)?;
+    // A name two sessions share means the caller's own session when it's one of them.
+    let own = crate::authz::caller_session(&h.start.caller, h.start.caller_session_id.as_deref())
+        .filter(|_| from_node == from_node_name);
+    let from_session_id =
+        session_id(&app.db, tenant, from_node_name, from_name, own).await.map_err(RpcError::internal)?;
     let from_tab = tab_of(&app.db, tenant, from_node_name, from_name).await.unwrap_or_else(|| from_name.to_string());
     let from = format!("{from_tab}@{from_node_name}");
-    // Only a session on the old session's own node can be it: a tab elsewhere named like its ID isn't.
-    let by_itself = from_node == from_node_name
-        && (caller == from || from_session_id.as_deref().is_some_and(|id| caller == format!("{id}@{from_node}")));
+    // Only a session on the old session's own node can be it, known by its session ID: a tab elsewhere named like its
+    // ID isn't, and nor is another session sharing its tab name (sc-9859).
+    let by_itself = from_node == from_node_name && own.is_some() && own == from_session_id.as_deref();
     if !by_itself {
         crate::authz::check_why(app, tenant, &caller, "read", &from, h.start.justification.as_deref()).await?;
     }
@@ -312,8 +316,14 @@ pub async fn get(app: &App, tenant: &str, from_node: &str, g: l::HandoffGet) -> 
         .map_err(RpcError::internal)?
         .ok_or_else(|| RpcError::refused(format!("there's no handoff {}", g.id)))?;
     let to_node = h.to.rsplit_once('@').map(|(_, n)| n).unwrap_or_default();
-    let is_new_session =
-        caller == h.to || h.to_session_id.as_deref().is_some_and(|id| caller == format!("{id}@{to_node}"));
+    // By session ID once the start has answered with one; before that (the new session can ask before its start
+    // returns, and a harness that never reports an ID leaves it unset) by its tab, on its own node only, which can
+    // claim any of its sessions anyway.
+    let is_new_session = from_node == to_node
+        && match h.to_session_id.as_deref() {
+            Some(id) => crate::authz::caller_session(&g.caller, g.caller_session_id.as_deref()) == Some(id),
+            None => caller == h.to,
+        };
     if !is_new_session {
         crate::authz::check_why(app, tenant, &caller, "read", &h.from, g.justification.as_deref()).await?;
     }
@@ -390,11 +400,24 @@ pub async fn feed(db: &Db, tenant: &str, cursor: &str, limit: i64) -> anyhow::Re
 }
 
 /// The session ID of `name` (a tab or a session ID) on `node`, as the node last pushed its sessions.
-async fn session_id(db: &Db, tenant: &str, node: &str, name: &str) -> anyhow::Result<Option<String>> {
-    Ok(db::sessions(db, tenant).await?.into_iter().find_map(|(n, s)| {
-        let id = s["sessionId"].as_str()?;
-        (n == node && (id == name || s["meta"]["tab"].as_str() == Some(name))).then(|| id.to_string())
-    }))
+/// The session ID of `name` (a tab or a session ID) on `node`: `own` if it's one of the sessions so named, otherwise the
+/// first.
+async fn session_id(
+    db: &Db,
+    tenant: &str,
+    node: &str,
+    name: &str,
+    own: Option<&str>,
+) -> anyhow::Result<Option<String>> {
+    let ids: Vec<String> = db::sessions(db, tenant)
+        .await?
+        .into_iter()
+        .filter_map(|(n, s)| {
+            let id = s["sessionId"].as_str()?;
+            (n == node && (id == name || s["meta"]["tab"].as_str() == Some(name))).then(|| id.to_string())
+        })
+        .collect();
+    Ok(own.and_then(|own| ids.iter().find(|id| *id == own)).or(ids.first()).cloned())
 }
 
 /// The tab of `name` (a tab or a session ID) on `node`.

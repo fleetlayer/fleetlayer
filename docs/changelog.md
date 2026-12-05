@@ -110,6 +110,13 @@ Most releases need only the installer or a node's own update. These need more, o
   pool's request, not only the first.
 
 - **An agent's start is approved with its usage tier, and a session can't raise its own.** `fleetlayer session start --on <node> --tier N` sends the tier with the start: the approval shows and binds it (another tier is asked again), and the control plane sets it, where before the tier was set afterwards, outside what was approved. A session may still lower its own tier, but raising it, taking it away or unpausing itself is now checked as `close` on it, like a change to another session's tier (sc-9655).
+- **A session acting on itself is known by its session ID, not its tab.** Two sessions on one node can share a tab
+  name, and the control plane took either for the other: one could lower the other's usage tier as if it were its own,
+  or read the other's handoff note. Nodes now send the calling session's ID with `link/session_tier`,
+  `link/session_start`, `link/session_handoff` and `link/handoff_get`, and the control plane compares IDs. Update nodes
+  with the control plane: until a node sends the ID, a session on it changing its own tier is checked as `close` on
+  itself, handing off its own work as `read` on itself, and reading the note of a handoff that started it as `read` on
+  the session it came from (sc-9859).
 - **An account at its usage limit isn't an expired token.** ai-auth's token check that Claude answers with "You've hit
   your weekly limit · resets …" now publishes `claude.token_health` as `ok: true` with `limited: true` and the limit,
   instead of `ok: false`, and `fleetlayer-claude-accounts` shows such an account as `ok` with its usage and reset times

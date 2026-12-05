@@ -106,6 +106,7 @@ pub async fn send(
             node: ask.to,
             spec,
             caller: Session::caller(caller).to_string(),
+            caller_session_id: caller.map(|c| c.session_id.clone()),
             justification: ask.why,
             tier: None,
         },
@@ -139,7 +140,12 @@ pub async fn get(node: &Node, id: &str, caller: Option<&Session>, why: Option<St
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    let req = l::HandoffGet { id: id.to_string(), caller: Session::caller(caller).to_string(), justification: why };
+    let req = l::HandoffGet {
+        id: id.to_string(),
+        caller: Session::caller(caller).to_string(),
+        caller_session_id: caller.map(|c| c.session_id.clone()),
+        justification: why,
+    };
     peer.request(l::method::HANDOFF_GET, &req).await
 }
 

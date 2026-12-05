@@ -25,6 +25,13 @@ pub fn reserved_caller(caller: &str) -> bool {
     fleetlayer_protocol::ext::reserved_name(caller)
 }
 
+/// The calling session's ID a node sent, for telling a session acting on itself from another sharing its tab
+/// (sc-9859): none for a shell (`-`), a plugin or a person, whatever ID came with it.
+pub fn caller_session<'a>(caller: &str, session_id: Option<&'a str>) -> Option<&'a str> {
+    let session = !caller.is_empty() && caller != "-" && !caller.starts_with("plugin:") && !reserved_caller(caller);
+    session_id.filter(|id| session && !id.is_empty())
+}
+
 /// Every link method a node can call, and the verb it needs (None: needs none, it only concerns the node itself).
 /// A test checks every method is listed, so a new one can't skip authorization by being forgotten.
 pub const LINK_METHODS: &[(&str, Option<&str>)] = &[

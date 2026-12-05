@@ -609,7 +609,10 @@ pub async fn set_tier(
     let id = s["sessionId"].as_str().unwrap_or_default().to_string();
     let tab = s["meta"]["tab"].as_str().map(str::to_string);
     let caller = format!("{}@{from_node}", r.caller);
-    let itself = node == from_node && (tab.as_deref() == Some(r.caller.as_str()) || id == r.caller);
+    // By session ID, never by tab name: two sessions on a node can share a tab, and one naming the other isn't acting on
+    // itself (sc-9859).
+    let itself = node == from_node
+        && crate::authz::caller_session(&r.caller, r.caller_session_id.as_deref()) == Some(id.as_str());
     let target = format!("{}@{node}", tab.as_deref().unwrap_or(&id));
     // A session may make itself pause sooner, never later: raising its own tier (or taking it away, which means it never
     // pauses) or unpausing itself is checked like anyone else's change, as `close` on it (sc-9655). Otherwise an agent in

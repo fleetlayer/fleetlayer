@@ -83,6 +83,7 @@ pub async fn open(
         node: target.clone(),
         spec,
         caller: Session::caller(caller).to_string(),
+        caller_session_id: caller.map(|c| c.session_id.clone()),
         justification: why,
         // Bound to the start's approval and set by the control plane (sc-9655).
         tier,

@@ -337,6 +337,7 @@ pub async fn resume_as_person(
         node: node.to_string(),
         spec: l::StartSpec { resume: Some(session_id.to_string()), notify: Some(l::Notify::Off), ..Default::default() },
         caller: String::new(),
+        caller_session_id: None,
         justification: None,
         tier: None,
     };
@@ -396,7 +397,14 @@ pub async fn start_as_person(
         };
         spec.prompt = Some(p);
     }
-    let t = l::SessionStart { node: node.to_string(), spec, caller: String::new(), justification: None, tier: None };
+    let t = l::SessionStart {
+        node: node.to_string(),
+        spec,
+        caller: String::new(),
+        caller_session_id: None,
+        justification: None,
+        tier: None,
+    };
     // The tier it's given once running is part of what an approval of it says yes to.
     let bound = tier.map(|_| start_spec_tiered(&t, tier));
     start_checked(app, tenant, person, t, "start", bound).await
@@ -642,8 +650,14 @@ pub async fn serve_interview(
     spec: l::StartSpec,
 ) -> Result<l::SessionStarted, RpcError> {
     let caller = format!("plugin:guests@{node}");
-    let t =
-        l::SessionStart { node: node.into(), spec, caller: "plugin:guests".into(), justification: None, tier: None };
+    let t = l::SessionStart {
+        node: node.into(),
+        spec,
+        caller: "plugin:guests".into(),
+        caller_session_id: None,
+        justification: None,
+        tier: None,
+    };
     serve_start(app, tenant, &caller, t).await
 }
 
@@ -1875,6 +1889,7 @@ mod tests {
                 ..Default::default()
             },
             caller: "planning".into(),
+            caller_session_id: None,
             justification: None,
             tier: None,
         };
@@ -2102,6 +2117,7 @@ mod tests {
                     ..Default::default()
                 },
                 caller: caller.into(),
+                caller_session_id: None,
                 justification: None,
                 tier: None,
             }
@@ -3038,6 +3054,7 @@ mod tests {
                         ..Default::default()
                     },
                     caller: "planning".into(),
+                    caller_session_id: None,
                     justification: None,
                     tier,
                 };
@@ -3592,12 +3609,17 @@ mod tests {
         }
 
         fn handoff(caller: &str, from: &str, id: &str) -> l::SessionHandoff {
+            // The planning session is p1 (the tests' fleet); any other caller isn't a session the node knows.
+            let start = l::SessionStart {
+                caller_session_id: (caller == "planning").then(|| "p1".into()),
+                ..req(caller, "review")
+            };
             l::SessionHandoff {
                 id: id.into(),
                 from: from.into(),
                 note: Some("Tests pass; the deploy is next.".into()),
                 switch: false,
-                start: req(caller, "review"),
+                start,
             }
         }
 
@@ -3606,7 +3628,8 @@ mod tests {
         #[tokio::test]
         async fn a_handoff_starts_the_new_session_keeps_the_note_and_links_both_in_the_fleet() {
             let (app, home) = fleet().await;
-            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: read }\n";
+            // review sessions may read planning only as the session its handoff started.
+            let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: read }\n  - { who: \"review@*\", can: read, to: \"planning@laptop\" }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             crate::db::replace_sessions(
                 &app.db,
@@ -3643,16 +3666,24 @@ mod tests {
                 .unwrap_err();
             assert!(e.message.contains("already a handoff"), "{}", e.message);
 
-            let get = |caller: &str| l::HandoffGet { id: id.into(), caller: caller.into(), justification: None };
-            let h = crate::handoffs::get(&app, "default", "home", get("review")).await.unwrap();
+            let get = |caller: &str, session: Option<&str>| l::HandoffGet {
+                id: id.into(),
+                caller: caller.into(),
+                caller_session_id: session.map(str::to_string),
+                justification: None,
+            };
+            let h = crate::handoffs::get(&app, "default", "home", get("review", Some("s1"))).await.unwrap();
             assert_eq!((h.from.as_str(), h.from_session_id.as_deref()), ("planning@laptop", Some("p1")));
             assert_eq!((h.to.as_str(), h.to_session_id.as_deref()), ("review@home", Some("s1")));
             assert_eq!(
                 (h.note.as_deref(), h.by.as_str()),
                 (Some("Tests pass; the deploy is next."), "planning@laptop")
             );
-            let e = crate::handoffs::get(&app, "default", "laptop", get("triage")).await.unwrap_err();
+            let e = crate::handoffs::get(&app, "default", "laptop", get("triage", None)).await.unwrap_err();
             assert!(e.message.contains("deny[0]"), "{}", e.message);
+            // Another session sharing the new session's tab isn't it (sc-9859).
+            let e = crate::handoffs::get(&app, "default", "home", get("review", Some("s9"))).await.unwrap_err();
+            assert!(e.message.contains("deny[1]"), "{}", e.message);
 
             crate::db::replace_sessions(
                 &app.db,
@@ -3685,6 +3716,57 @@ mod tests {
             .unwrap_err();
             assert!(e.message.contains("offline"), "{}", e.message);
             assert!(crate::handoffs::by_id(&app.db, "default", "h00000000000000bb").await.unwrap().is_none());
+        }
+
+        /// Two sessions on one node share a tab: handing off "its own" work by that tab is the caller's own only when its
+        /// session ID is one of them, and then it's that session's work; otherwise it's checked as `read`, here refused.
+        /// A shell or a plugin is never a session, whatever ID comes with it (sc-9859).
+        #[tokio::test]
+        async fn a_handoff_by_a_session_sharing_a_tab_is_its_own_only_by_session_id() {
+            let (app, _home) = fleet().await;
+            let policy =
+                "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"*\", can: read, to: \"planning@laptop\" }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            crate::db::replace_sessions(
+                &app.db,
+                "default",
+                "laptop",
+                &[
+                    json!({"sessionId": "p1", "meta": {"tab": "planning"}}),
+                    json!({"sessionId": "p2", "meta": {"tab": "planning"}}),
+                ],
+            )
+            .await
+            .unwrap();
+            let by = |caller: &str, session: Option<&str>, id: &str| l::SessionHandoff {
+                start: l::SessionStart { caller_session_id: session.map(str::to_string), ..req(caller, "review") },
+                ..handoff(caller, "planning@laptop", id)
+            };
+            for (caller, session, who) in [
+                ("planning", None, "a session the node didn't name"),
+                ("planning", Some("p9"), "a session not named planning"),
+                ("-", Some("p1"), "the shell"),
+                ("plugin:x", Some("p1"), "a plugin"),
+            ] {
+                let e = crate::handoffs::start(&app, "default", "laptop", by(caller, session, "h00000000000000c1"))
+                    .await
+                    .err()
+                    .unwrap_or_else(|| panic!("{who}"));
+                assert!(e.message.contains("deny[0]"), "{who}: {}", e.message);
+            }
+            // From another node, even naming p2, it isn't p2.
+            let e = crate::handoffs::start(&app, "default", "home", by("planning", Some("p2"), "h00000000000000c2"))
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("deny[0]"), "{}", e.message);
+            let id = "h00000000000000c3";
+            crate::handoffs::start(&app, "default", "laptop", by("planning", Some("p2"), id)).await.unwrap();
+            let h = crate::handoffs::by_id(&app.db, "default", id).await.unwrap().unwrap();
+            assert_eq!(
+                h.from_session_id.as_deref(),
+                Some("p2"),
+                "the caller's own session's work, not the first named so"
+            );
         }
 
         /// A search on another node passes on only the hits in sessions the caller may read, checked under every name

@@ -374,6 +374,7 @@ async fn start(
         node: node.to_string(),
         spec,
         caller: "-".into(),
+        caller_session_id: None,
         justification: Some(why.clone()),
         tier: None,
     };

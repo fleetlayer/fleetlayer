@@ -264,6 +264,7 @@ async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
         tier,
         unpause,
         caller: "review".into(),
+        caller_session_id: Some("s1".into()),
         justification: None,
     };
     let tiered = set_tier(&app, "default", "server", own(Some(1), false)).await.unwrap();
@@ -285,9 +286,40 @@ async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
         tier: Some(3),
         unpause: false,
         caller: "other".into(),
+        caller_session_id: Some("s2".into()),
         justification: None,
     };
     assert_eq!(set_tier(&app, "default", "server", mine).await.unwrap().tier, Some(3));
+}
+
+/// Two sessions on a node can share a tab name: one naming the other by its session ID isn't acting on itself, so even
+/// lowering the other's tier is checked as `close` on it (sc-9859).
+#[tokio::test]
+async fn a_session_sharing_a_tab_name_isnt_the_other_session() {
+    let app = app().await;
+    crate::authz::store(
+        &app.db,
+        "default",
+        "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: close, to: \"*\" }\n",
+    )
+    .await
+    .unwrap();
+    session(&app, "s1", "review", "working").await;
+    session(&app, "s3", "review", "working").await;
+    tier(&app, "s1", 5).await;
+    let from = |caller_session_id: Option<&str>| l::SessionTier {
+        to: "s1".into(),
+        tier: Some(1),
+        unpause: false,
+        caller: "review".into(),
+        caller_session_id: caller_session_id.map(str::to_string),
+        justification: None,
+    };
+    for (who, caller) in [("the other session", Some("s3")), ("a caller with no session", None)] {
+        let e = set_tier(&app, "default", "server", from(caller)).await.err().unwrap_or_else(|| panic!("{who}"));
+        assert!(e.message.contains("may not close"), "{who}: {e:?}");
+    }
+    assert_eq!(set_tier(&app, "default", "server", from(Some("s1"))).await.unwrap().tier, Some(1), "itself");
 }
 
 /// A tier an approved start sets (a resume with `--tier` included) takes the place of an earlier unpause: the approval

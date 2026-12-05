@@ -55,8 +55,9 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   (`fleetlayer session switch`) replaces a closed session in its own tab: the control plane gives the new session its
   usage tier and its parent. A node that drops held messages (the session ended while
   paused, or past the cap of 50) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
-  control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, why?}` sets
-  a session's tier: checked as `close` on it, except a session lowering its own (or giving itself one).
+  control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, callerSessionId?, why?}` sets
+  a session's tier: checked as `close` on it, except a session lowering its own (or giving itself one). "Its own" is
+  decided by `callerSessionId`, never by the tab name, which two sessions can share.
 
 ## 2. Naming rules for extensions
 

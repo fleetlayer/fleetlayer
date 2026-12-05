@@ -1799,6 +1799,7 @@ pub(crate) mod tests {
             node: "home".into(),
             spec: Default::default(),
             caller: "front".into(),
+            caller_session_id: None,
             justification: None,
             tier: None,
         };
