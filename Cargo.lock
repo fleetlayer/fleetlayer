@@ -1761,12 +1761,14 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "crossterm",
+ "fleetlayer-plane",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "fleetlayer-secrets",
  "hex",
  "jiff 1.0.3",
  "nix 0.32.0",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -1774,6 +1776,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "yaml_serde",
+ "zeroize",
 ]
 
 [[package]]
@@ -2168,6 +2171,7 @@ dependencies = [
  "hkdf",
  "jiff 1.0.3",
  "ml-kem",
+ "ring",
  "serde",
  "serde_json",
  "sha2 0.11.2",

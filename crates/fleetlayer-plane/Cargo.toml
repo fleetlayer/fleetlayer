@@ -25,5 +25,8 @@ zeroize = "1"
 # The link's post-quantum half: ML-KEM-768 (FIPS 203), MIT or Apache-2.0, already in the tree through age.
 ml-kem = { version = "0.3.4", features = ["zeroize"] }
 
+# A root document's P-256 admin keys (ES256), as the apps' Secure Enclave keys sign. Already in the tree.
+ring = "0.17"
+
 [lints]
 workspace = true

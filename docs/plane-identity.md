@@ -3,7 +3,7 @@
 A control plane has an identity of its own, for joining other planes later (connected fleets) and for the phone to
 check it's talking to the right one: a key, an ID that comes from it, and a signed card. The control plane never holds
 the key. A small signer plugin does, on a node of its own Unix user, and signs the plane's card when the control plane
-asks.
+asks. Who administers the plane is a separate thing, made on people's own devices: the [plane root](plane-root.md).
 
 ## What a plane has
 

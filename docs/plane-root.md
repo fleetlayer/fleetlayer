@@ -1,0 +1,124 @@
+# Plane root and recovery kit
+
+A plane's root says who administers it: a short list of device keys, and the recovery key that can replace them. You
+make it on your own device, the Fleetlayer app or the `fleetlayer` command line, and every change to it is signed
+there too. The control plane stores the versions and serves them, but it can't add an admin or change the recovery
+key, so this holds even on a plane someone else runs for you.
+
+The [plane identity](plane-identity.md) is the plane's own key, held by its signer, and proves which plane you're
+talking to. The root is a different thing: it says which people's devices have the last word on that plane. Whoever
+runs the machines a plane lives on can reach its signer, so the root doesn't depend on it.
+
+## What a root holds
+
+- **Admins:** up to 16 device keys. A phone or Mac app's key lives in its Secure Enclave and never leaves it (P-256).
+  The command line's key is a file sealed with a passphrase you choose (Ed25519).
+- **The recovery key's hash.** The recovery key itself is given to you once, as a recovery kit, and kept nowhere on the
+  plane.
+- **Versions.** Version 1 lists your first device and is signed by it. Each later version names the one before it by
+  hash and is signed by an admin of the version before. A version signed by the recovery key replaces every admin and
+  must also replace the recovery key: a kit that has been used stops working.
+- **An ID**, such as `fr_kxcq…`: a hash of version 1. A device pins it the first time it sees the root, and from then
+  on takes only a chain that starts from it, with no fewer versions than it has seen.
+
+No names: the root holds public keys and hashes only, and is served to anyone at
+`https://<control plane>/.well-known/fleetlayer-plane-root`.
+
+## Make the root
+
+The plane needs its [identity](plane-identity.md) first: the root names the plane's ID. Then whoever operates the
+control plane makes a setup code with its admin token (`admin_token_file` in control.yaml; after `fleetlayer up` it's
+`~/.local/state/fleetlayer/control/admin-token`). The code works once and lasts 30 minutes:
+
+```sh
+fleetlayer plane root setup-code --url https://fleet.example.com \
+  --admin-token-file ~/.local/state/fleetlayer/control/admin-token
+```
+
+You run `init` yourself, on your own device, in a terminal. Never ask an agent to run it: the device key and the
+recovery kit are what an agent mustn't hold.
+
+```sh
+fleetlayer plane root init --url https://fleet.example.com --kit-out ~/recovery-kit.txt
+```
+
+It shows the plane's ID and asks you to check it's the one your plane's page or operator gave you (`--plane fp_…`
+checks it for you). Then it asks for the setup code (typed, so it stays out of your shell's history and the process
+list) and a passphrase of at least 10 characters to seal this device's key with, writes the recovery kit, and sends
+version 1. If the plane refuses it, nothing is kept. If its answer is lost, the kit and the key are kept and `init`
+says how to check whether the root was made.
+For a script setting up a test fleet, `FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` answer the two
+questions.
+
+**Note the root's ID** that `init` prints (`fr_…`). Your other devices and nodes should pin that ID, not whatever the
+plane serves them the first time: `fleetlayer plane root show --url … --root fr_…` on each.
+
+**The recovery kit** is a short text file: the plane, its address, the root's ID and a recovery code like
+`FLR1-FIVCU-KRKFI-…`. Print it, or put it in your own password manager, then delete the file:
+
+```sh
+op document create ~/recovery-kit.txt --title "Fleetlayer recovery kit" --vault Private && shred -u ~/recovery-kit.txt
+```
+
+Don't put it anywhere an agent can read: not in a vault whose token agents hold, and not in your agents' secrets.
+Nobody can recover the plane without the kit or one of its admin devices, not even whoever runs the plane.
+
+**If `init` says the plane has a root already** and you didn't make it, someone made it before you: whoever runs the
+plane, or someone who saw the setup code. Don't use that plane until you know which. (This catches an honest plane
+whose code leaked. A dishonest operator could instead take your root and serve another one to others: pinning the
+root's ID on every device, as above, is what catches that.)
+
+## Check it
+
+```sh
+fleetlayer plane root show --url https://fleet.example.com
+```
+
+It checks every version from version 1, checks the root names the plane whose card that address serves, compares the
+chain with what this device pinned (`~/.config/fleetlayer/plane-roots.json`: the root's ID, the latest version seen
+and its hash) and prints the admins, marking this device. It refuses a chain that starts from another root, one
+shorter than this device has seen, or one where the version this device saw has been swapped for another (a fork),
+since each means the control plane is showing you something other than what your devices signed. `--root fr_…` pins
+the ID you noted instead of the one served.
+
+## Recover
+
+Every admin device lost, or one of them stolen:
+
+```sh
+fleetlayer plane root recover --url https://fleet.example.com --kit ~/recovery-kit.txt --kit-out ~/new-kit.txt
+```
+
+Without `--kit` it asks you to type the code. This device becomes the plane's only admin, a new kit is written to
+`--kit-out`, and the old kit stops working. A key this device had for the plane before is kept beside the new one,
+renamed. Store the new kit as you did the first.
+
+## How it stays safe
+
+- **The control plane can't sign.** It takes a version only when it extends the chain it has and is signed as the
+  rules require; it can refuse a version or hold the chain back, but not make one.
+- **An admin can't touch the recovery key,** so a stolen device can remove the other admins but never lock out the
+  kit. Recover with it, and the stolen device is no longer an admin for every device that has seen the recovery.
+  A device still pinned at an older version could be shown a fork the stolen key signed from there, by a control plane
+  that's against you; run `show` on your devices after a recovery.
+- **Version 1 needs the setup code,** made with the control plane's admin token, used once, and gone once a root
+  exists. On an honest plane, a root someone else made first fails your `init`.
+- **What a device pins** (the root's ID, the latest version it has seen and that version's hash) catches a control
+  plane that swaps the root, rolls it back or forks it from before what the device saw. Showing different chains to
+  different people at once, or to a device that has never seen the root, is what a transparency log with outside
+  witnesses catches; that comes later.
+- **What's signed** is a few lines of `name length:value` under the header `fleetlayer plane root v1`, the same format
+  as an approver's decision, so the apps and the command line build identical bytes (a shared test vector checks
+  them).
+
+## The API
+
+- `GET /.well-known/fleetlayer-plane-root`: every version and where they leave the root (`root`, `plane`, `version`,
+  `admins`, `recovered`, `versions`). 404 before a root is made. A proxy that routes by path must send it to the
+  control plane, as it does `/.well-known/fleetlayer-plane`.
+- `POST /v1/plane/root/setup` (admin token): `{code, expiresAt}`. 409 once a root exists.
+- `POST /v1/plane/root`: one signed version as JSON; answers where the root stands (`root`, `plane`, `version`,
+  `admins`, `recovered`). Version 1 takes the setup code as its bearer token; later
+  versions need none. 400 for a version that doesn't extend the chain, 403 for a wrong, used or expired code.
+
+Every version taken and every setup code made is written to the audit log.

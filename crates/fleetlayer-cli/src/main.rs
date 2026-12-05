@@ -19,6 +19,7 @@ mod mcp_bridge;
 #[cfg(test)]
 mod mcp_tools;
 mod pages;
+mod plane_root;
 mod presence;
 mod relocate;
 mod run;
@@ -89,6 +90,12 @@ enum Command {
     Secrets {
         #[command(subcommand)]
         command: secrets::SecretsCommand,
+    },
+    /// The plane's root document: who administers the plane, made and signed on a person's own device, and the
+    /// recovery kit that replaces them (docs/plane-root.md).
+    Plane {
+        #[command(subcommand)]
+        command: PlaneCommand,
     },
     /// This node's workload identity: the key it proves who it is with to the sign-in service, for short-lived tokens
     /// that OpenBao trusts (`bao://` references in `fleetlayer secrets run`).
@@ -345,6 +352,15 @@ enum Command {
     Instructions {
         #[command(subcommand)]
         command: InstructionsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum PlaneCommand {
+    /// Make, show or recover the plane's root: its admins' device keys and its recovery key.
+    Root {
+        #[command(subcommand)]
+        command: plane_root::RootCommand,
     },
 }
 
@@ -2134,6 +2150,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             return up::up(a).await;
         }
         Command::Down => return up::down(),
+        Command::Plane { .. } => {
+            let Command::Plane { command: PlaneCommand::Root { command } } = cli.command else { unreachable!() };
+            return plane_root::run(command, cli.json).await;
+        }
         Command::Services { rest } => return up::services(rest),
         Command::MoveReceive { step, args } => return relocate::receive(step, args).await,
         Command::Move(_) => {
@@ -2233,6 +2253,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Services { .. }
         | Command::Move(_)
         | Command::MoveReceive { .. }
+        | Command::Plane { .. }
         | Command::Provider => {
             unreachable!("handled before connecting")
         }

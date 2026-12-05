@@ -57,6 +57,12 @@ Most releases need only the installer or a node's own update. These need more, o
   have a page of their own, **Approvals**, beside Sessions; Access (admin windows and notifications) moves to the
   admin group. A new **Sync** page shows each folder the file-sync plugin keeps the same on other nodes, with every
   target's state and what to do when one is refused or failing.
+- **[A plane's root and recovery kit](plane-root.md):** who administers a plane is now a list of device keys, made
+  and signed on your own device with `fleetlayer plane root init`, never by the control plane, which only stores the
+  versions and serves them at `/.well-known/fleetlayer-plane-root`. The recovery kit replaces every admin when
+  they're lost (`fleetlayer plane root recover`), and a used kit stops working. `show` checks the chain against the
+  root this device pinned and refuses one that was swapped, rolled back or forked. The phone and Mac apps' core builds the
+  same signed bytes, checked against a shared test vector.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

@@ -12,10 +12,11 @@ name = "fleetlayer"
 path = "src/main.rs"
 
 [dependencies]
-nix = { version = "0.32.0", default-features = false, features = ["user", "signal", "process"] }
+nix = { version = "0.32.0", default-features = false, features = ["user", "signal", "process", "term"] }
 fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 fleetlayer-secrets.workspace = true
+fleetlayer-plane = { path = "../fleetlayer-plane" }
 serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
@@ -30,6 +31,9 @@ toml = "1.2.2"
 sha2 = "0.11"
 hex = "0.4"
 age = { version = "=0.13.0", default-features = false, features = ["legacy"] }
+# `fleetlayer plane root`: fetching and sending a plane's root document (already in the tree, through the node).
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+zeroize = "1"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

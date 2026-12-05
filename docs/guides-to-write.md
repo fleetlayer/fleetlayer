@@ -2741,3 +2741,19 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
     doesn't notice an expired key.
 - **Where it lives now:** `crates/fleetlayer-push`, `crates/fleetlayer-control/src/push.rs`; `docs/push.md` once the
   phone apps use it.
+
+## Keeping the last word on a plane someone else runs
+
+- **What it is:** when someone else runs your control plane (a host, a company's ops team), they can reach everything
+  on its machines, its signer included. You still want only your own devices to decide who administers it, and a way
+  back in when every device is lost, without trusting them with it.
+- **How it was solved (sc-9491):** the plane's root, a chain of versions listing admin device keys and the recovery
+  key's hash, each signed on a person's device (the apps' Secure Enclave key, or the CLI's passphrase-sealed key) and
+  only stored by the control plane, which checks each version extends the chain. Version 1 takes a one-time setup code
+  from the admin token; the recovery kit (`FLR1-…`, with a check so typos are caught) replaces every admin and itself.
+  Footguns: make the root yourself in a terminal, never through an agent; check the plane ID `init` shows against the
+  one your operator gave you; a root that already exists when you run `init` means someone used the code first; keep
+  the kit out of any vault an agent's token reads; a proxy that routes by path must pass
+  `/.well-known/fleetlayer-plane-root`.
+- **Where the knowledge lives:** `docs/plane-root.md`, `crates/fleetlayer-plane/src/root.rs`,
+  `apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift`.

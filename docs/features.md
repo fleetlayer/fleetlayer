@@ -82,6 +82,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [OpenBao with no token on the machine: nodes prove who they are for a token that lasts minutes](guides/openbao.md)
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)
 - [An admin role that's off until you start a timed window](guides/admin-window.md)
+- [A plane's admins made and changed only on your own devices, with a recovery kit](plane-root.md)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)
 - [Emails when an account changes: a new approving device, a sign-in from somewhere new, a passkey added](guides/security-email.md)
 

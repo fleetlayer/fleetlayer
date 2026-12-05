@@ -1,0 +1,868 @@
+//! `fleetlayer plane root`: make a plane's root document on this device, show it, and recover it with the recovery
+//! kit (`docs/plane-root.md`). The control plane only stores what's signed here.
+//!
+//! This device's admin key is an Ed25519 key in `~/.config/fleetlayer/devices/<plane>.age`, sealed with a passphrase
+//! (age's scrypt), so a copy of the file alone signs nothing. The Fleetlayer app keeps its key in the Secure Enclave
+//! instead; the CLI is for people without it and for servers they administer by hand. Each plane's root ID is pinned
+//! in `~/.config/fleetlayer/plane-roots.json` the first time this device sees it, with the highest version seen, so a
+//! control plane that later serves another root, or rolls the chain back, is caught.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, anyhow, bail};
+use clap::Subcommand;
+use fleetlayer_plane::Key;
+use fleetlayer_plane::root::{self, Admin, Alg, Version};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Subcommand)]
+pub enum RootCommand {
+    /// For the plane's operator: a one-time setup code for making the root (30 minutes, used once), asked for with
+    /// the control plane's admin token. Give it to the person who makes the root.
+    SetupCode {
+        /// The control plane's address (https://…).
+        #[arg(long)]
+        url: String,
+        /// The control plane's admin token file.
+        #[arg(long)]
+        admin_token_file: PathBuf,
+    },
+    /// Make the plane's root on this device: this device becomes its first admin, and a recovery kit is written to
+    /// `--kit-out`. Asks for the setup code from the plane's operator (or reads `FLEETLAYER_SETUP_CODE`), and for a
+    /// passphrase to seal this device's key with.
+    Init {
+        /// The control plane's address (https://…).
+        #[arg(long)]
+        url: String,
+        /// The plane's ID (`fp_…`) as its operator gave it. Without it you're asked to check the ID shown.
+        #[arg(long)]
+        plane: Option<String>,
+        /// Where to write the recovery kit. Must not exist yet. Print it or move it into your own password manager,
+        /// then delete the file.
+        #[arg(long)]
+        kit_out: PathBuf,
+    },
+    /// Show the plane's root: its ID, version and admins, checked from version 1 against the root pinned here.
+    Show {
+        #[arg(long)]
+        url: String,
+        /// The root's ID (`fr_…`) as you noted it when you made the root, to pin on this device instead of trusting
+        /// what the plane serves the first time.
+        #[arg(long)]
+        root: Option<String>,
+    },
+    /// Every admin device lost, or one stolen: use the recovery kit to make this device the only admin. Writes a new
+    /// kit to `--kit-out`; the old one stops working.
+    Recover {
+        #[arg(long)]
+        url: String,
+        /// The recovery kit file. Without it you're asked to type the recovery code.
+        #[arg(long)]
+        kit: Option<PathBuf>,
+        /// Where to write the new recovery kit. Must not exist yet.
+        #[arg(long)]
+        kit_out: PathBuf,
+    },
+}
+
+/// One plane's pin on this device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pin {
+    pub root: String,
+    pub version: u64,
+    /// The hash of that version, so a chain that forks before it (signed by a key removed since) is caught.
+    pub hash: String,
+    pub url: String,
+    /// This device's admin key ID for the plane, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+fn config_dir() -> PathBuf {
+    crate::up::config_dir()
+}
+
+fn pins_path(dir: &Path) -> PathBuf {
+    dir.join("plane-roots.json")
+}
+
+pub fn read_pins(dir: &Path) -> anyhow::Result<std::collections::BTreeMap<String, Pin>> {
+    match std::fs::read_to_string(pins_path(dir)) {
+        Ok(s) => serde_json::from_str(&s).with_context(|| format!("{}", pins_path(dir).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn write_pin(dir: &Path, plane: &str, pin: Pin) -> anyhow::Result<()> {
+    let mut pins = read_pins(dir)?;
+    pins.insert(plane.to_string(), pin);
+    let tmp = dir.join(format!(".plane-roots.json.{}.{}", std::process::id(), now()));
+    create_private(&tmp, serde_json::to_string_pretty(&pins)?.as_bytes())?;
+    std::fs::rename(&tmp, pins_path(dir))?;
+    Ok(())
+}
+
+/// Check a chain against this device's pin for the plane: the same root, no fewer versions than seen before, and the
+/// version seen before still in it with the same hash, so the pinned chain is where the served one starts.
+pub fn check_pin(pin: Option<&Pin>, versions: &[Version], s: &root::State) -> anyhow::Result<()> {
+    let Some(p) = pin else { return Ok(()) };
+    if p.root != s.root {
+        bail!(
+            "this plane now serves root {}, and this device pinned {}: the control plane may have been taken over. \
+             Don't act on it; check with your plane's other admins",
+            s.root,
+            p.root
+        );
+    }
+    if s.version < p.version {
+        bail!(
+            "this plane serves version {} of its root, and this device has seen version {}: a rolled-back chain",
+            s.version,
+            p.version
+        );
+    }
+    let seen = usize::try_from(p.version).ok().and_then(|n| n.checked_sub(1)).and_then(|i| versions.get(i));
+    if seen.map(|v| root::hash(&v.draft.bytes())) != Some(p.hash.clone()) {
+        bail!(
+            "this plane's version {} of its root isn't the one this device saw: a forked chain, which a removed admin \
+             key could sign. Don't act on it; check with your plane's other admins",
+            p.version
+        );
+    }
+    Ok(())
+}
+
+/// A pin for where a chain stands now.
+fn pin_for(s: &root::State, url: &str, device: Option<String>) -> Pin {
+    Pin { root: s.root.clone(), version: s.version, hash: s.hash.clone(), url: url.to_string(), device }
+}
+
+pub fn device_path(dir: &Path, plane: &str) -> PathBuf {
+    dir.join("devices").join(format!("{plane}.age"))
+}
+
+/// A folder only its owner can open.
+fn private_dir(p: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(p)?;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// A name beside `path` that isn't taken: `path` with `ext`, or with the time added when that exists.
+fn free_name(path: &Path, ext: &str) -> PathBuf {
+    let first = path.with_extension(ext);
+    if !first.exists() { first } else { path.with_extension(format!("{ext}-{}", now())) }
+}
+
+/// Create a file only if it doesn't exist (never through a link), readable by its owner alone.
+fn create_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("{} (it must not exist yet)", path.display()))?;
+    f.write_all(contents)?;
+    f.sync_all()?;
+    Ok(())
+}
+
+/// Seal a device key with a passphrase.
+pub fn seal_device_key(key: &Key, passphrase: &str) -> anyhow::Result<Vec<u8>> {
+    let r = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    let seed = zeroize::Zeroizing::new(key.seed());
+    age::encrypt(&r, seed.as_slice()).map_err(|e| anyhow!("sealing the device key: {e}"))
+}
+
+/// Open a sealed device key. Signing later versions from the CLI (adding a device, sc-9493) opens it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<Key> {
+    let i = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    let seed = zeroize::Zeroizing::new(
+        age::decrypt(&i, sealed).map_err(|_| anyhow!("that passphrase doesn't open this device's key"))?,
+    );
+    let seed: [u8; 32] = seed.as_slice().try_into().map_err(|_| anyhow!("the device key file is damaged"))?;
+    Ok(Key::from_seed(&seed))
+}
+
+/// Read a line from the terminal, without echo when `hidden`. Never from stdin, so a pipe can't answer for the person.
+fn ask(prompt: &str, hidden: bool) -> anyhow::Result<String> {
+    use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .context("this needs a terminal: run it yourself, not from a script or an agent")?;
+    let mut out = &tty;
+    write!(out, "{prompt}")?;
+    out.flush()?;
+    let saved = if hidden {
+        let t = tcgetattr(&tty)?;
+        let mut quiet = t.clone();
+        quiet.local_flags.remove(LocalFlags::ECHO);
+        tcsetattr(&tty, SetArg::TCSANOW, &quiet)?;
+        Some(t)
+    } else {
+        None
+    };
+    let mut line = String::new();
+    let read = std::io::BufReader::new(&tty).read_line(&mut line);
+    if let Some(t) = saved {
+        tcsetattr(&tty, SetArg::TCSANOW, &t)?;
+        writeln!(out)?;
+    }
+    read?;
+    Ok(line.trim_end_matches(['\n', '\r']).to_string())
+}
+
+type Secret = zeroize::Zeroizing<String>;
+
+/// The passphrase for a new device key: `FLEETLAYER_DEVICE_PASSPHRASE` for scripts and tests, else asked twice.
+fn new_passphrase(given: Option<&str>) -> anyhow::Result<Secret> {
+    if let Some(p) = given {
+        return check_passphrase(Secret::new(p.to_string()));
+    }
+    let p = Secret::new(ask("A passphrase for this device's admin key: ", true)?);
+    if *Secret::new(ask("The same again: ", true)?) != *p {
+        bail!("the two passphrases differ");
+    }
+    check_passphrase(p)
+}
+
+fn check_passphrase(p: Secret) -> anyhow::Result<Secret> {
+    if p.chars().count() < 10 {
+        bail!("a device passphrase is at least 10 characters");
+    }
+    Ok(p)
+}
+
+/// What a command reads from the environment or the terminal, passed in so tests can give it.
+#[derive(Default)]
+struct Inputs {
+    passphrase: Option<String>,
+    setup_code: Option<String>,
+}
+
+/// A control plane's address: https, or http only on this machine.
+pub fn base_url(url: &str) -> anyhow::Result<String> {
+    let u = url.trim_end_matches('/');
+    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
+        .iter()
+        .any(|p| u == *p || u.starts_with(&format!("{p}:")) || u.starts_with(&format!("{p}/")));
+    if !u.starts_with("https://") && !local {
+        bail!("the control plane's address must be https:// (http only on this machine)");
+    }
+    Ok(u.to_string())
+}
+
+async fn get(client: &reqwest::Client, url: &str) -> anyhow::Result<(u16, Value)> {
+    let r = client.get(url).send().await.with_context(|| url.to_string())?;
+    let status = r.status().as_u16();
+    let text = r.text().await?;
+    Ok((status, serde_json::from_str(&text).unwrap_or(Value::String(text))))
+}
+
+/// How a POST went: taken, refused (a 4xx: the plane read it and said no), or unknown (no answer, a 5xx, a broken
+/// reply), when the version may have been stored all the same.
+enum Sent {
+    Taken(Value),
+    Refused(anyhow::Error),
+    Unknown(anyhow::Error),
+}
+
+async fn post(client: &reqwest::Client, url: &str, bearer: Option<&str>, body: String) -> Sent {
+    let mut req = client.post(url).header("content-type", "application/json").body(body);
+    if let Some(b) = bearer {
+        req = req.bearer_auth(b);
+    }
+    let r = match req.send().await {
+        Ok(r) => r,
+        Err(e) => return Sent::Unknown(anyhow!("{url}: {e}")),
+    };
+    let status = r.status();
+    let text = match r.text().await {
+        Ok(t) => t,
+        Err(e) => return Sent::Unknown(anyhow!("{url}: {e}")),
+    };
+    if status.is_client_error() {
+        return Sent::Refused(anyhow!("{url}: {} {}", status.as_u16(), text.trim()));
+    }
+    if !status.is_success() {
+        return Sent::Unknown(anyhow!("{url}: {} {}", status.as_u16(), text.trim()));
+    }
+    Sent::Taken(serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// Send a version; when the answer is unknown, look whether the plane stored it after all. `Ok(true)` taken,
+/// `Ok(false)` refused, `Err` still unknown.
+async fn send_version(client: &reqwest::Client, base: &str, bearer: Option<&str>, v: &Version) -> anyhow::Result<bool> {
+    let lost = match post(client, &format!("{base}/v1/plane/root"), bearer, serde_json::to_string(v)?).await {
+        Sent::Taken(_) => return Ok(true),
+        Sent::Refused(e) => {
+            eprintln!("fleetlayer: {e}");
+            return Ok(false);
+        }
+        Sent::Unknown(e) => e,
+    };
+    let wanted = root::hash(&v.draft.bytes());
+    if let Ok(Some((versions, _))) = fetch_chain(client, base).await
+        && versions.iter().any(|x| x.draft.version == v.draft.version && root::hash(&x.draft.bytes()) == wanted)
+    {
+        return Ok(true);
+    }
+    Err(lost)
+}
+
+fn client() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()?)
+}
+
+fn now() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+/// The plane's ID, from its signed card.
+async fn plane_id(client: &reqwest::Client, base: &str) -> anyhow::Result<String> {
+    let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane")).await?;
+    if status != 200 {
+        bail!("{base} has no plane card ({status}): its plane signer isn't set up yet");
+    }
+    let signed: fleetlayer_plane::Signed = serde_json::from_value(v["card"].clone()).context("the plane's card")?;
+    let card = fleetlayer_plane::check_card(&signed, now()).map_err(|e| anyhow!("the plane's card: {e}"))?;
+    Ok(card.id)
+}
+
+/// The served chain, checked from version 1; none before a root is made.
+async fn fetch_chain(client: &reqwest::Client, base: &str) -> anyhow::Result<Option<(Vec<Version>, root::State)>> {
+    let (status, v) = get(client, &format!("{base}/.well-known/fleetlayer-plane-root")).await?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if status != 200 {
+        bail!("{base}: {status} {v}");
+    }
+    let versions: Vec<Version> = serde_json::from_value(v["versions"].clone()).context("the plane's root")?;
+    let state = root::replay(&versions, None, now()).map_err(|e| anyhow!("the plane's root doesn't check out: {e}"))?;
+    Ok(Some((versions, state)))
+}
+
+/// The served chain, checked from version 1 and against the plane's card: the root must name the plane whose card this
+/// address serves, so a root naming another plane can't dodge that plane's pin.
+async fn fetch_for(client: &reqwest::Client, base: &str) -> anyhow::Result<(String, Vec<Version>, root::State)> {
+    let id = plane_id(client, base).await?;
+    let (versions, s) = fetch_chain(client, base).await?.ok_or_else(|| anyhow!("{base} has no root yet"))?;
+    if s.plane != id {
+        bail!("{base} serves a root for plane {}, and its card says {id}", s.plane);
+    }
+    Ok((id, versions, s))
+}
+
+fn print_state(s: &root::State, pin: Option<&Pin>, json_out: bool) {
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({"root": s.root, "plane": s.plane, "version": s.version,
+            "admins": s.admins, "recovered": s.recovered, "thisDevice": pin.and_then(|p| p.device.clone())}))
+            .unwrap_or_default()
+        );
+        return;
+    }
+    println!("Plane:   {}\nRoot:    {}\nVersion: {}", s.plane, s.root, s.version);
+    if s.recovered {
+        println!("         (made with the recovery kit)");
+    }
+    println!("Admins:");
+    for a in &s.admins {
+        let me = pin.and_then(|p| p.device.as_deref()) == Some(a.kid.as_str());
+        println!("  {} {}{}", a.kid, a.alg.name(), if me { "  (this device)" } else { "" });
+    }
+}
+
+fn today() -> String {
+    jiff::Timestamp::now().strftime("%Y-%m-%d").to_string()
+}
+
+pub async fn run(command: RootCommand, json_out: bool) -> anyhow::Result<()> {
+    let inputs = Inputs {
+        passphrase: std::env::var("FLEETLAYER_DEVICE_PASSPHRASE").ok(),
+        setup_code: std::env::var("FLEETLAYER_SETUP_CODE").ok(),
+    };
+    run_in(&config_dir(), command, json_out, inputs).await
+}
+
+/// `run` with this device's config folder and the inputs given, for tests.
+async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs) -> anyhow::Result<()> {
+    let dir = dir.to_path_buf();
+    let client = client()?;
+    match command {
+        RootCommand::SetupCode { url, admin_token_file } => {
+            let base = base_url(&url)?;
+            let token =
+                std::fs::read_to_string(&admin_token_file).with_context(|| admin_token_file.display().to_string())?;
+            let v = match post(&client, &format!("{base}/v1/plane/root/setup"), Some(token.trim()), "{}".into()).await {
+                Sent::Taken(v) => v,
+                Sent::Refused(e) | Sent::Unknown(e) => return Err(e),
+            };
+            if json_out {
+                println!("{v}");
+            } else {
+                let until = jiff::Timestamp::from_second(v["expiresAt"].as_i64().unwrap_or(0))?;
+                println!("{}\nWorks once, until {until}.", v["code"].as_str().unwrap_or(""));
+            }
+        }
+        RootCommand::Init { url, plane, kit_out } => {
+            let base = base_url(&url)?;
+            let id = plane_id(&client, &base).await?;
+            match plane {
+                Some(p) if p != id => bail!("{base} is plane {id}, not {p}: don't make a root there"),
+                Some(_) => {}
+                None => {
+                    let answer =
+                        ask(&format!("{base} is plane {id}. Is that the ID your plane's page shows? [y/N] "), false)?;
+                    if !answer.eq_ignore_ascii_case("y") && !answer.eq_ignore_ascii_case("yes") {
+                        bail!("stopped: nothing was made");
+                    }
+                }
+            }
+            if let Some((_, s)) = fetch_chain(&client, &base).await? {
+                bail!("plane {id} has a root already ({}), made by someone else's device or an earlier run", s.root);
+            }
+            if device_path(&dir, &id).exists() {
+                bail!("{} exists: this device has a key for plane {id} already", device_path(&dir, &id).display());
+            }
+            let code = match &inputs.setup_code {
+                Some(c) => Secret::new(c.clone()),
+                None => Secret::new(ask("The setup code from your plane's operator (frs_…): ", true)?),
+            };
+            let passphrase = new_passphrase(inputs.passphrase.as_deref())?;
+            let device = Key::generate().map_err(|e| anyhow!(e))?;
+            let recovery = Key::generate().map_err(|e| anyhow!(e))?;
+            let admin = Admin::new(Alg::EdDSA, &device.public()).map_err(|e| anyhow!(e))?;
+            let v1 = root::first(&id, &admin, &recovery.public(), now()).sign(&device);
+            let root_id = root::root_id(&v1.draft.bytes());
+            // The kit and the sealed key are written before the root is sent, so a root never exists without them.
+            let kit = Secret::new(root::kit_text(&id, &root_id, &base, &recovery, &today()));
+            create_private(&kit_out, kit.as_bytes())?;
+            private_dir(&dir.join("devices"))?;
+            if let Err(e) = create_private(&device_path(&dir, &id), &seal_device_key(&device, &passphrase)?) {
+                let _ = std::fs::remove_file(&kit_out);
+                return Err(e);
+            }
+            match send_version(&client, &base, Some(code.as_str()), &v1).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = std::fs::remove_file(&kit_out);
+                    let _ = std::fs::remove_file(device_path(&dir, &id));
+                    bail!("the plane didn't take the root; nothing was kept");
+                }
+                Err(e) => {
+                    return Err(e.context(format!(
+                        "the plane's answer was lost, so the root may or may not have been made. The kit ({}) and this \
+                         device's key are kept: run `fleetlayer plane root show --url {base}` and look for root {root_id}",
+                        kit_out.display()
+                    )));
+                }
+            }
+            let s = root::check(None, &v1, now()).map_err(|e| anyhow!(e))?;
+            let pin = pin_for(&s, &base, Some(admin.kid.clone()));
+            write_pin(&dir, &id, pin.clone())?;
+            print_state(&s, Some(&pin), json_out);
+            if !json_out {
+                println!(
+                    "\nNote the root's ID, {}: give it to your other devices and nodes (`show --root`) rather than \
+                     letting them trust what the plane serves the first time.\nThe recovery kit is in {}. Print it or \
+                     move it into your own password manager, then delete the file. Nobody can recover this plane without \
+                     it or one of its admin devices.",
+                    s.root,
+                    kit_out.display()
+                );
+            }
+        }
+        RootCommand::Show { url, root: given } => {
+            let base = base_url(&url)?;
+            let (id, versions, s) = fetch_for(&client, &base).await?;
+            let pins = read_pins(&dir)?;
+            let pin = pins.get(&id);
+            if let Some(g) = &given
+                && *g != s.root
+            {
+                bail!("this plane serves root {}, not the {g} you gave: don't act on it", s.root);
+            }
+            check_pin(pin, &versions, &s)?;
+            let pin = pin_for(&s, &base, pin.and_then(|p| p.device.clone()));
+            write_pin(&dir, &id, pin.clone())?;
+            print_state(&s, Some(&pin), json_out);
+        }
+        RootCommand::Recover { url, kit, kit_out } => {
+            let base = base_url(&url)?;
+            let (id, versions, s) = fetch_for(&client, &base).await?;
+            let pins = read_pins(&dir)?;
+            check_pin(pins.get(&id), &versions, &s)?;
+            let code = match &kit {
+                Some(path) => {
+                    let text = Secret::new(std::fs::read_to_string(path).with_context(|| path.display().to_string())?);
+                    Secret::new(
+                        text.lines()
+                            .find_map(|l| l.trim().strip_prefix("Recovery code:").map(|c| c.trim().to_string()))
+                            .unwrap_or_else(|| text.trim().to_string()),
+                    )
+                }
+                None => Secret::new(ask("The recovery code (FLR1-…): ", true)?),
+            };
+            let recovery = root::parse_recovery_code(&code).map_err(|e| anyhow!(e))?;
+            if root::recovery_hash(&recovery.public()) != s.recovery {
+                bail!("that recovery code isn't this plane's current one (it may have been used already)");
+            }
+            let passphrase = new_passphrase(inputs.passphrase.as_deref())?;
+            let device = Key::generate().map_err(|e| anyhow!(e))?;
+            let next_recovery = Key::generate().map_err(|e| anyhow!(e))?;
+            let admin = Admin::new(Alg::EdDSA, &device.public()).map_err(|e| anyhow!(e))?;
+            let v =
+                root::next_by_recovery(&s, &recovery, vec![admin.clone()], &next_recovery.public(), now().max(s.at))
+                    .sign(&recovery);
+            let path = device_path(&dir, &id);
+            private_dir(&dir.join("devices"))?;
+            let staged = free_name(&path, &format!("age.v{}", v.draft.version));
+            let kit = Secret::new(root::kit_text(&id, &s.root, &base, &next_recovery, &today()));
+            create_private(&kit_out, kit.as_bytes())?;
+            if let Err(e) = create_private(&staged, &seal_device_key(&device, &passphrase)?) {
+                let _ = std::fs::remove_file(&kit_out);
+                return Err(e);
+            }
+            match send_version(&client, &base, None, &v).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    let _ = std::fs::remove_file(&kit_out);
+                    let _ = std::fs::remove_file(&staged);
+                    bail!("the plane didn't take the recovery; your old kit still works");
+                }
+                Err(e) => {
+                    return Err(e.context(format!(
+                        "the plane's answer was lost, so the recovery may or may not have been taken. Keep both kits: \
+                         the new one ({}) works if it was, and this device's new key is in {}. Run `fleetlayer plane \
+                         root show --url {base}`: version {} means it was taken",
+                        kit_out.display(),
+                        staged.display(),
+                        v.draft.version
+                    )));
+                }
+            }
+            // An earlier key for this plane on this device is kept beside the new one, renamed, never deleted.
+            if path.exists() {
+                std::fs::rename(&path, free_name(&path, &format!("age.before-v{}", v.draft.version)))?;
+            }
+            std::fs::rename(&staged, &path)?;
+            let s2 = root::check(Some(&s), &v, now().max(s.at)).map_err(|e| anyhow!(e))?;
+            let pin = pin_for(&s2, &base, Some(admin.kid.clone()));
+            write_pin(&dir, &id, pin.clone())?;
+            print_state(&s2, Some(&pin), json_out);
+            if !json_out {
+                println!(
+                    "\nThis device is now the plane's only admin, and the old kit no longer works. The new kit is in \
+                     {}: print it or move it into your password manager, then delete the file.",
+                    kit_out.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pin_catches_another_root_a_rollback_and_a_fork() {
+        let (k1, k2) = (Key::from_seed(&[1; 32]), Key::from_seed(&[2; 32]));
+        let (a1, a2) = (Admin::new(Alg::EdDSA, &k1.public()).unwrap(), Admin::new(Alg::EdDSA, &k2.public()).unwrap());
+        let plane = "fp_abcdefghijklmnopqrstuvwxyz";
+        let v1 = root::first(plane, &a1, &Key::from_seed(&[9; 32]).public(), 100).sign(&k1);
+        let s1 = root::check(None, &v1, 100).unwrap();
+        let v2 = root::next_by_admin(&s1, &a1.kid, vec![a1.clone(), a2.clone()], 101).sign(&k1);
+        let s2 = root::check(Some(&s1), &v2, 101).unwrap();
+        let chain = vec![v1.clone(), v2];
+        let pin = pin_for(&s2, "https://x", None);
+        assert!(check_pin(Some(&pin), &chain, &s2).is_ok());
+        assert!(check_pin(None, &chain, &s2).is_ok());
+        // Rolled back to version 1.
+        let err = check_pin(Some(&pin), &chain[..1], &s1).unwrap_err().to_string();
+        assert!(err.contains("rolled-back"), "{err}");
+        // Another root altogether.
+        let other = Pin { root: "fr_other".into(), ..pin.clone() };
+        assert!(check_pin(Some(&other), &chain, &s2).unwrap_err().to_string().contains("taken over"));
+        // A fork from version 1, as long or longer, signed by a key that was an admin there.
+        let f2 = root::next_by_admin(&s1, &a1.kid, vec![a1.clone()], 102).sign(&k1);
+        let fs2 = root::check(Some(&s1), &f2, 102).unwrap();
+        let f3 = root::next_by_admin(&fs2, &a1.kid, vec![a1.clone()], 103).sign(&k1);
+        let fs3 = root::check(Some(&fs2), &f3, 103).unwrap();
+        let fork = vec![v1, f2, f3];
+        let err = check_pin(Some(&pin), &fork, &fs3).unwrap_err().to_string();
+        assert!(err.contains("forked"), "{err}");
+    }
+
+    #[test]
+    fn pins_are_kept_per_plane() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_pins(dir.path()).unwrap().is_empty());
+        let pin = Pin {
+            root: "fr_a".into(),
+            version: 1,
+            hash: "h".into(),
+            url: "https://x".into(),
+            device: Some("k".into()),
+        };
+        write_pin(dir.path(), "fp_one", pin.clone()).unwrap();
+        write_pin(dir.path(), "fp_two", Pin { root: "fr_b".into(), ..pin.clone() }).unwrap();
+        let pins = read_pins(dir.path()).unwrap();
+        assert_eq!(pins["fp_one"], pin);
+        assert_eq!(pins["fp_two"].root, "fr_b");
+    }
+
+    #[test]
+    fn a_device_key_opens_only_with_its_passphrase() {
+        let k = Key::generate().unwrap();
+        let sealed = seal_device_key(&k, "correct horse battery").unwrap();
+        assert_eq!(open_device_key(&sealed, "correct horse battery").unwrap().public(), k.public());
+        assert!(open_device_key(&sealed, "wrong passphrase").is_err());
+    }
+
+    #[test]
+    fn private_files_are_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("kit.txt");
+        create_private(&p, b"one").unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(create_private(&p, b"two").is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), b"one");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), &link).unwrap();
+        assert!(create_private(&link, b"x").is_err());
+        assert!(!dir.path().join("elsewhere").exists());
+    }
+
+    #[test]
+    fn addresses_are_https_except_on_this_machine() {
+        assert_eq!(base_url("https://plane.example/").unwrap(), "https://plane.example");
+        assert!(base_url("http://127.0.0.1:7600").is_ok());
+        assert!(base_url("http://localhost").is_ok());
+        assert!(base_url("http://plane.example").is_err());
+        assert!(base_url("http://localhost.evil.example").is_err());
+    }
+
+    #[test]
+    fn short_passphrases_are_refused() {
+        assert!(check_passphrase(Secret::new("short".into())).is_err());
+        assert!(check_passphrase(Secret::new("long enough now".into())).is_ok());
+    }
+
+    #[test]
+    fn a_kit_holds_a_code_that_parses_back() {
+        let k = Key::generate().unwrap();
+        let text = root::kit_text("fp_abcdefghijklmnopqrstuvwxyz", "fr_x", "https://p", &k, "2026-12-05");
+        let code = text.lines().find_map(|l| l.trim().strip_prefix("Recovery code:")).unwrap().trim();
+        assert_eq!(root::parse_recovery_code(code).map(|k| k.public()).unwrap(), k.public());
+    }
+
+    /// A stand-in control plane: the card, the root's chain and the one setup code, with the same paths, shapes and
+    /// rules as `fleetlayer-control`'s `plane_root.rs` (whose own tests cover its storage).
+    struct Fake {
+        card: Value,
+        versions: Vec<Version>,
+        code: Option<String>,
+        /// Store the next version, then answer 500 as if the reply were lost.
+        fail_after_store: bool,
+    }
+
+    async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let fake = fake.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let (head, body) = loop {
+                        let n = sock.read(&mut chunk).await.unwrap();
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..at]).to_string();
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().to_string())
+                                })
+                                .and_then(|v| v.parse::<usize>().ok())
+                                .unwrap_or(0);
+                            while buf.len() < at + 4 + len {
+                                let n = sock.read(&mut chunk).await.unwrap();
+                                buf.extend_from_slice(&chunk[..n]);
+                            }
+                            break (head, buf[at + 4..at + 4 + len].to_vec());
+                        }
+                    };
+                    let first = head.lines().next().unwrap_or("").to_string();
+                    let bearer = head.lines().find_map(|l| {
+                        l.strip_prefix("authorization: Bearer ").or_else(|| l.strip_prefix("Authorization: Bearer "))
+                    });
+                    let (status, answer) = {
+                        let mut f = fake.lock().unwrap();
+                        handle(&mut f, &first, bearer, &body)
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                    let _ = sock.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        url
+    }
+
+    fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16, String) {
+        let at = jiff::Timestamp::now().as_second();
+        match first.split(' ').take(2).collect::<Vec<_>>()[..] {
+            ["GET", "/.well-known/fleetlayer-plane"] => (200, json!({"card": f.card}).to_string()),
+            ["GET", "/.well-known/fleetlayer-plane-root"] if f.versions.is_empty() => (404, "\"no root\"".into()),
+            ["GET", "/.well-known/fleetlayer-plane-root"] => {
+                let s = root::replay(&f.versions, None, at).unwrap();
+                (200, json!({"root": s.root, "version": s.version, "versions": f.versions}).to_string())
+            }
+            ["POST", "/v1/plane/root"] => {
+                let v: Version = serde_json::from_slice(body).unwrap();
+                let before = if f.versions.is_empty() {
+                    if bearer.is_none() || bearer != f.code.as_deref() {
+                        return (403, "\"wrong setup code\"".into());
+                    }
+                    None
+                } else {
+                    Some(root::replay(&f.versions, None, at).unwrap())
+                };
+                match root::check(before.as_ref(), &v, at) {
+                    Ok(_) => {
+                        f.code = None;
+                        f.versions.push(v);
+                        if std::mem::take(&mut f.fail_after_store) {
+                            return (500, "\"lost\"".into());
+                        }
+                        (200, "{}".into())
+                    }
+                    Err(e) => (400, json!(e).to_string()),
+                }
+            }
+            _ => (404, "\"no\"".into()),
+        }
+    }
+
+    fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
+        let (g, r) = (Key::from_seed(&[1; 32]), Key::from_seed(&[2; 32]));
+        let id = fleetlayer_plane::plane_id(&g.public(), &r.public());
+        let now = jiff::Timestamp::now().as_second();
+        let card = fleetlayer_plane::Card {
+            v: 1,
+            id: id.clone(),
+            genesis: fleetlayer_plane::public_b64(&g.public()),
+            recovery_hash: fleetlayer_plane::recovery_hash_b64(&r.public()),
+            history: vec![],
+            keys: vec![fleetlayer_plane::KeyState {
+                kid: g.kid(),
+                ed25519: fleetlayer_plane::public_b64(&g.public()),
+                since: 0,
+                until: None,
+            }],
+            issued: now,
+            expires: now + 3600,
+        };
+        let signed = g.sign(fleetlayer_plane::DOMAIN_CARD, &serde_json::to_value(card).unwrap());
+        let fake = Fake {
+            card: serde_json::to_value(signed).unwrap(),
+            versions: vec![],
+            code: Some("frs_good".into()),
+            fail_after_store: false,
+        };
+        (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
+    }
+
+    const PASS: &str = "a passphrase long enough";
+
+    #[tokio::test]
+    async fn init_then_recover_against_a_plane() {
+        let (id, fake) = fake_plane();
+        let url = serve(fake.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, kit, kit2) = (dir.path().join("cfg"), dir.path().join("kit.txt"), dir.path().join("kit2.txt"));
+        let inputs = |code: &str| Inputs { passphrase: Some(PASS.into()), setup_code: Some(code.into()) };
+
+        // A wrong setup code: refused, and nothing is left behind.
+        let init = || RootCommand::Init { url: url.clone(), plane: Some(id.clone()), kit_out: kit.clone() };
+        assert!(run_in(&cfg, init(), false, inputs("frs_bad")).await.is_err());
+        assert!(!kit.exists() && !device_path(&cfg, &id).exists());
+        // Another plane's ID: refused before anything is made.
+        let wrong = RootCommand::Init {
+            url: url.clone(),
+            plane: Some("fp_bbbbbbbbbbbbbbbbbbbbbbbbbb".into()),
+            kit_out: kit.clone(),
+        };
+        assert!(run_in(&cfg, wrong, false, inputs("frs_good")).await.unwrap_err().to_string().contains("not fp_b"));
+
+        run_in(&cfg, init(), false, inputs("frs_good")).await.unwrap();
+        let pin = read_pins(&cfg).unwrap()[&id].clone();
+        assert_eq!(pin.version, 1);
+        let sealed = std::fs::read(device_path(&cfg, &id)).unwrap();
+        let device = open_device_key(&sealed, PASS).unwrap();
+        assert_eq!(pin.device.as_deref(), Some(device.kid().as_str()));
+        // A second init finds the root already made.
+        assert!(run_in(&cfg, init(), false, inputs("frs_good")).await.is_err());
+
+        // Recover with the kit: a new device key, a new kit, version 2, the same root.
+        let recover = |from: &Path, to: &Path| RootCommand::Recover {
+            url: url.clone(),
+            kit: Some(from.to_path_buf()),
+            kit_out: to.to_path_buf(),
+        };
+        run_in(&cfg, recover(&kit, &kit2), false, inputs("")).await.unwrap();
+        let pin2 = read_pins(&cfg).unwrap()[&id].clone();
+        assert_eq!((pin2.root.as_str(), pin2.version), (pin.root.as_str(), 2));
+        assert_ne!(pin2.device, pin.device);
+        assert!(device_path(&cfg, &id).with_extension("age.before-v2").exists());
+        // The used kit is spent.
+        let kit3 = dir.path().join("kit3.txt");
+        let err = run_in(&cfg, recover(&kit, &kit3), false, inputs("")).await.unwrap_err().to_string();
+        assert!(err.contains("isn't this plane's current one"), "{err}");
+        assert!(!kit3.exists());
+
+        // `show` checks the chain against the pin, and catches a rollback.
+        let show = |root: Option<&str>| RootCommand::Show { url: url.clone(), root: root.map(str::to_string) };
+        run_in(&cfg, show(None), true, Inputs::default()).await.unwrap();
+        run_in(&cfg, show(Some(&pin.root)), true, Inputs::default()).await.unwrap();
+        let err = run_in(&cfg, show(Some("fr_other")), true, Inputs::default()).await.unwrap_err().to_string();
+        assert!(err.contains("not the fr_other"), "{err}");
+        let popped = fake.lock().unwrap().versions.pop().unwrap();
+        let err = run_in(&cfg, show(None), true, Inputs::default()).await.unwrap_err().to_string();
+        assert!(err.contains("rolled-back"), "{err}");
+        fake.lock().unwrap().versions.push(popped);
+
+        // The plane stores a version and its answer is lost: the files stay, and the next look finds it was taken.
+        fake.lock().unwrap().fail_after_store = true;
+        let kit4 = dir.path().join("kit4.txt");
+        run_in(&cfg, recover(&kit2, &kit4), false, inputs("")).await.unwrap();
+        assert!(kit4.exists());
+        assert_eq!(read_pins(&cfg).unwrap()[&id].version, 3);
+    }
+}

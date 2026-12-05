@@ -38,6 +38,7 @@ mod peers;
 mod people;
 mod pin_check;
 mod plane;
+mod plane_root;
 mod policy;
 mod policy_files;
 mod promotions;
@@ -2664,6 +2665,9 @@ async fn serve(
         .route("/version", get(version))
         .route("/.well-known/fleetlayer", get(api::well_known))
         .route("/.well-known/fleetlayer-plane", get(plane::well_known))
+        .route("/.well-known/fleetlayer-plane-root", get(plane_root::well_known))
+        .route("/v1/plane/root", axum::routing::post(plane_root::post_version))
+        .route("/v1/plane/root/setup", axum::routing::post(plane_root::post_setup))
         .route("/v1/peer", get(peers::upgrade))
         .route("/v1/peers/join", axum::routing::post(peers::post_join))
         .route("/v1/peer/guest", get(guests::upgrade))

@@ -15,6 +15,7 @@
 pub mod guest;
 pub mod join;
 pub mod link;
+pub mod root;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -44,7 +45,7 @@ fn unb64(s: &str) -> Result<Vec<u8>, String> {
 }
 
 /// RFC 4648 base32, lower case, no padding.
-fn base32(bytes: &[u8]) -> String {
+pub fn base32(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut out = String::new();
     let (mut buf, mut bits) = (0u32, 0u32);
@@ -64,6 +65,11 @@ fn base32(bytes: &[u8]) -> String {
 
 /// A key's ID: the first 16 base32 characters of its SHA-256.
 pub fn kid(public: &[u8; 32]) -> String {
+    kid_of(public)
+}
+
+/// A key's ID for a key of any length (a P-256 point as well as an Ed25519 key): the same rule as [`kid`].
+pub fn kid_of(public: &[u8]) -> String {
     base32(&Sha256::digest(public))[..16].to_string()
 }
 
@@ -134,6 +140,11 @@ impl Key {
 
     pub fn kid(&self) -> String {
         kid(&self.public())
+    }
+
+    /// A signature over raw bytes, for formats that carry their own domain (a root document's version).
+    pub fn sign_raw(&self, msg: &[u8]) -> [u8; 64] {
+        self.0.sign(msg).to_bytes()
     }
 
     pub fn sign(&self, domain: &str, payload: &Value) -> Signed {
