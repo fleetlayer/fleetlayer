@@ -106,7 +106,11 @@ pub struct StoredBinding {
     pub at: i64,
 }
 
-struct Enrolling {
+/// An enrolment waiting for a person, kept in `enrolling.json` by the SHA-256 of its code (the link holds the code,
+/// the file never does), so a restart (an update, a crash) doesn't drop a link someone is about to open (sc-9402).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Enrolling {
     node: String,
     public_key: String,
     kid: String,
@@ -124,7 +128,8 @@ pub struct Workload {
     pub admins: Vec<(String, String)>,
     pins_file: PathBuf,
     pins: Mutex<Pins>,
-    enrolling: Mutex<HashMap<String, Enrolling>>,
+    enrolling: Mutex<BTreeMap<String, Enrolling>>,
+    enrolling_file: PathBuf,
     /// Nonces seen, per key, with when they can be forgotten.
     nonces: Mutex<HashMap<String, HashMap<String, i64>>>,
     /// When the last signed enrolments came: overall, per source address, per node name (the rate limits).
@@ -225,6 +230,24 @@ impl Workload {
             Some(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", stepups_file.display()))?,
             None => BTreeMap::new(),
         };
+        let enrolling_file = wdir.join("enrolling.json");
+        // Only links that lapse within 15 minutes: one that can't be read (an older format) is set aside and the
+        // service starts without them, never stopping it from starting the way a bad pins file does.
+        let mut enrolling: BTreeMap<String, Enrolling> = match read(&enrolling_file)? {
+            Some(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                let aside = enrolling_file.with_extension("json.unreadable");
+                tracing::warn!(
+                    "{}: {e}; moved to {} and starting with no waiting enrolments",
+                    enrolling_file.display(),
+                    aside.display()
+                );
+                let _ = std::fs::rename(&enrolling_file, &aside);
+                BTreeMap::new()
+            }),
+            None => BTreeMap::new(),
+        };
+        let now = now_ms();
+        enrolling.retain(|_, x| x.expires > now);
         let used = match read(&used_file)? {
             Some(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", used_file.display()))?,
             None => BTreeMap::new(),
@@ -242,7 +265,8 @@ impl Workload {
             admins: vec![],
             pins_file,
             pins: Mutex::new(pins),
-            enrolling: Mutex::new(HashMap::new()),
+            enrolling: Mutex::new(enrolling),
+            enrolling_file,
             nonces: Mutex::new(HashMap::new()),
             enrolments: Mutex::new(Default::default()),
             bindings_posted: Mutex::new(Default::default()),
@@ -343,6 +367,52 @@ impl Workload {
     #[cfg(test)]
     pub async fn take_for_test(&self, id: &str) -> bool {
         self.take(id).await.unwrap_or(false)
+    }
+
+    fn save_enrolling(&self, e: &BTreeMap<String, Enrolling>) -> anyhow::Result<()> {
+        crate::store::write_private(&self.enrolling_file, &serde_json::to_vec(e)?)
+    }
+
+    /// Keep a new enrolment and give its code; an error says why it can't wait (too many waiting, or not saved).
+    pub(crate) async fn start_enrolment(
+        &self,
+        node: &str,
+        public_key: String,
+        kid: &str,
+        now: i64,
+    ) -> Result<String, (StatusCode, &'static str)> {
+        let mut e = self.enrolling.lock().await;
+        e.retain(|_, x| x.expires > now);
+        if e.len() >= PENDING_MAX || e.values().filter(|x| x.node == node).count() >= PENDING_PER_NODE {
+            return Err((StatusCode::TOO_MANY_REQUESTS, "too many enrolments are waiting: try again later"));
+        }
+        let code = random(24);
+        let hash = crate::store::sha256_hex(&code);
+        let x = Enrolling { node: node.into(), public_key, kid: kid.into(), created: now, expires: now + ENROL_MS };
+        e.insert(hash.clone(), x);
+        if let Err(err) = self.save_enrolling(&e) {
+            e.remove(&hash);
+            tracing::error!("saving the waiting enrolments: {err:#}");
+            return Err((StatusCode::INTERNAL_SERVER_ERROR, "the enrolment couldn't be saved: try again"));
+        }
+        Ok(code)
+    }
+
+    /// The enrolment a code names, while it waits.
+    pub(crate) async fn enrolment(&self, code: &str, now: i64) -> Option<Enrolling> {
+        self.enrolling.lock().await.get(&crate::store::sha256_hex(code)).filter(|x| x.expires > now).cloned()
+    }
+
+    /// Take the enrolment a code names, once.
+    pub(crate) async fn take_enrolment(&self, code: &str, now: i64) -> Option<Enrolling> {
+        let mut e = self.enrolling.lock().await;
+        let x = e.remove(&crate::store::sha256_hex(code))?;
+        if let Err(err) = self.save_enrolling(&e) {
+            // Not confirmed: the file would bring it back after a restart (a key since revoked, confirmed again).
+            tracing::error!("saving the waiting enrolments: {err:#}");
+            return None;
+        }
+        (x.expires > now).then_some(x)
     }
 
     fn save(&self, pins: &Pins) -> anyhow::Result<()> {
@@ -637,24 +707,10 @@ pub async fn enrol(State(app): State<Arc<App>>, peer: Peer, headers: HeaderMap, 
     {
         return Json(json!({"pinned": true, "tenant": p.tenant, "fingerprint": req.kid})).into_response();
     }
-    let code = random(24);
-    {
-        let mut e = w.enrolling.lock().await;
-        e.retain(|_, x| x.expires > now);
-        if e.len() >= PENDING_MAX || e.values().filter(|x| x.node == req.node).count() >= PENDING_PER_NODE {
-            return bad(StatusCode::TOO_MANY_REQUESTS, "too many enrolments are waiting: try again later");
-        }
-        e.insert(
-            code.clone(),
-            Enrolling {
-                node: req.node.clone(),
-                public_key: public,
-                kid: req.kid.clone(),
-                created: now,
-                expires: now + ENROL_MS,
-            },
-        );
-    }
+    let code = match w.start_enrolment(&req.node, public, &req.kid, now).await {
+        Ok(code) => code,
+        Err((status, why)) => return bad(status, why),
+    };
     let url = format!("{}/workload/confirm?code={}", app.settings.issuer, code);
     Json(json!({"confirmUrl": url, "fingerprint": req.kid, "expiresIn": ENROL_MS / 1000})).into_response()
 }
@@ -670,9 +726,8 @@ pub async fn confirm_page(State(app): State<Arc<App>>, headers: HeaderMap, Query
     let Some(w) = &app.workload else { return off() };
     let Some(code) = q.code else { return page(StatusCode::BAD_REQUEST, "No node", "<p>This link names no node.</p>") };
     let (node, kid, created) = {
-        let e = w.enrolling.lock().await;
-        match e.get(&code).filter(|x| x.expires > now_ms()) {
-            Some(x) => (x.node.clone(), x.kid.clone(), x.created),
+        match w.enrolment(&code, now_ms()).await {
+            Some(x) => (x.node, x.kid, x.created),
             None => {
                 return page(
                     StatusCode::NOT_FOUND,
@@ -790,7 +845,7 @@ pub struct ConfirmBody {
 pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<ConfirmBody>) -> Response {
     let Some(w) = &app.workload else { return off() };
     let now = now_ms();
-    let Some(created) = w.enrolling.lock().await.get(&b.code).filter(|e| e.expires > now).map(|e| e.created) else {
+    let Some(created) = w.enrolment(&b.code, now).await.map(|e| e.created) else {
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
     let Some((session, _)) = vouching(&app, &headers, created).await else {
@@ -809,7 +864,7 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
     let Some(m) = person.tenants.iter().find(|m| m.tenant == b.tenant) else {
         return bad(StatusCode::FORBIDDEN, "you're not in that fleet");
     };
-    let Some(e) = w.enrolling.lock().await.remove(&b.code).filter(|e| e.expires > now) else {
+    let Some(e) = w.take_enrolment(&b.code, now).await else {
         return bad(StatusCode::NOT_FOUND, "nothing is waiting: run fleetlayer identity enrol on the node again");
     };
     // The node must be one of the tenant's: the control plane can only say no here.

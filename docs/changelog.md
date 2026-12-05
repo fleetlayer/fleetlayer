@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A node's confirm link survives a sign-in restart.** The link `fleetlayer identity enrol` prints lived only in the
+  sign-in service's memory, so a restart (an update) inside its 15 minutes left the admin with "Nothing to confirm: the
+  link is older than 15 minutes, or was used", which was wrong on both counts. Waiting enrolments are now kept in
+  `workload/enrolling.json`, by their code's hash (sc-9402).
 - **A fleet page refused in an agent's tab says why.** Opening the control plane, sign-in or the dashboard in a tab
   of an agent's tab group (a link pasted there, a redirect) showed Chrome's bare "This page has been blocked by
   Chrome" (`ERR_BLOCKED_BY_CLIENT`). The shared browser now shows a Fleetlayer page in its place: the tab is an

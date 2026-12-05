@@ -3551,3 +3551,35 @@ async fn every_page_a_browser_lands_on_is_styled() {
     let r = call(&a, "GET", "/token", None, None, "").await;
     assert_eq!((r.status, r.text.as_str()), (StatusCode::METHOD_NOT_ALLOWED, ""));
 }
+
+/// A node's enrolment waits through a restart of the service (sc-9402: an auto-deploy dropped a link minutes before
+/// the person opened it), kept by its code's hash, and is still confirmed once and dropped when it expires.
+#[tokio::test]
+async fn a_waiting_enrolment_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    let now = crate::store::now_ms();
+    let w = crate::workload::Workload::open(dir.path(), vec![aud.clone()]).unwrap();
+    let code = w.start_enrolment("agents", "pk".into(), "kid1", now).await.ok().unwrap();
+    let gone = w.start_enrolment("old", "pk2".into(), "kid2", now - 16 * 60_000).await.ok().unwrap();
+    let file = std::fs::read_to_string(dir.path().join("workload/enrolling.json")).unwrap();
+    assert!(!file.contains(&code), "the file keeps only the code's hash");
+    drop(w);
+    let w = crate::workload::Workload::open(dir.path(), vec![aud.clone()]).unwrap();
+    let e = w.enrolment(&code, now + 60_000).await.expect("still waiting after the restart");
+    assert_eq!(e, w.enrolment(&code, now).await.unwrap());
+    assert!(w.enrolment(&gone, now).await.is_none(), "an expired one isn't brought back");
+    assert!(w.enrolment("not-a-code", now).await.is_none());
+    assert!(w.take_enrolment(&code, now + 60_000).await.is_some());
+    drop(w);
+    let w = crate::workload::Workload::open(dir.path(), vec![aud]).unwrap();
+    assert!(w.take_enrolment(&code, now + 60_000).await.is_none(), "taken once, and that's kept too");
+    // A file it can't read (an older format) is set aside: the service still starts, with nothing waiting.
+    drop(w);
+    std::fs::write(dir.path().join("workload/enrolling.json"), b"{\"x\": 1}").unwrap();
+    let aud = crate::workload::Audience { name: "openbao-workload".into(), lifetime_secs: 300 };
+    let w = crate::workload::Workload::open(dir.path(), vec![aud]).unwrap();
+    assert!(w.enrolment(&code, now).await.is_none());
+    assert!(dir.path().join("workload/enrolling.json.unreadable").exists());
+    assert!(w.start_enrolment("agents", "pk".into(), "kid1", now).await.is_ok());
+}
