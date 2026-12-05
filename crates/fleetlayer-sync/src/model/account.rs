@@ -151,7 +151,7 @@ impl Account {
         });
 
         let checksum: String =
-            sha2::Sha256::digest(&key)
+            sha2::Sha256::digest(key)
                 .into_iter()
                 .fold(String::new(), |mut out, byte| {
                     let _ = write!(out, "{byte:08b}");

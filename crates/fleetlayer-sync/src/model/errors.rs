@@ -6,7 +6,7 @@ use std::sync::PoisonError;
 
 use aes_gcm::aead;
 use db_rs::errors::Error as DbError;
-use hmac::crypto_mac::MacError;
+use hmac::digest::MacError;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use tracing::error;

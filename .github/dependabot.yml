@@ -35,6 +35,7 @@ updates:
       - { dependency-name: "ring", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
       - { dependency-name: "rsa", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
       - { dependency-name: "sha1", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
+      # sha2 also: fleetlayer-sync keeps 0.9 (as sha2-09) for libsecp256k1's SharedSecret, which a bump would break.
       - { dependency-name: "sha2", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
       - { dependency-name: "subtle", update-types: ["version-update:semver-minor", "version-update:semver-major"] }
       - { dependency-name: "webauthn-*", update-types: ["version-update:semver-minor", "version-update:semver-major"] }

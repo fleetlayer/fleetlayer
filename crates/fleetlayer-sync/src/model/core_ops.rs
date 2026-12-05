@@ -13,7 +13,7 @@ use crate::model::tree_like::{TreeLike, TreeLikeMut};
 use crate::model::{compression_service, symkey, validate};
 use crate::service::keychain::Keychain;
 use db_rs::views::hashmap::DbHashMap;
-use hmac::{Mac, NewMac};
+use hmac::{KeyInit, Mac};
 use libsecp256k1::PublicKey;
 use std::collections::HashSet;
 use tracing::debug;

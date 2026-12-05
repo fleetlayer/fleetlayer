@@ -2,8 +2,7 @@ use crate::model::crypto::{AESEncrypted, AESKey};
 use crate::model::symkey::{convert_key, generate_nonce};
 use aes_gcm::aead::Aead;
 use aes_gcm::aead::Payload;
-use aes_gcm::aead::generic_array::GenericArray;
-use hmac::{Hmac, Mac, NewMac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::hash::Hash;
@@ -34,7 +33,7 @@ impl SecretFileName {
         let encrypted_value = {
             let nonce = &generate_nonce();
             let encrypted = convert_key(key)
-                .encrypt(GenericArray::from_slice(nonce), Payload { msg: &serialized, aad: &[] })
+                .encrypt(&(*nonce).into(), Payload { msg: &serialized, aad: &[] })
                 .map_unexpected()?;
             AESEncrypted::new(encrypted, nonce.to_vec())
         };
@@ -43,19 +42,22 @@ impl SecretFileName {
     }
 
     pub fn to_string(&self, key: &AESKey) -> LbResult<String> {
-        let nonce = GenericArray::from_slice(&self.encrypted_value.nonce);
+        let nonce = crate::model::symkey::nonce_of(&self.encrypted_value.nonce)?;
         let decrypted = convert_key(key)
-            .decrypt(nonce, Payload { msg: &self.encrypted_value.value, aad: &[] })
+            .decrypt(&nonce, Payload { msg: &self.encrypted_value.value, aad: &[] })
             .map_err(|err| LbErrKind::Crypto(CryptoError::Decryption(err)))?;
         let deserialized = bincode::deserialize(&decrypted).map_unexpected()?;
         Ok(deserialized)
     }
 
+    /// Fleetlayer: MACs the same bytes [`Self::from_str`] does (the name, bincode-encoded); upstream MACed the bare
+    /// string here, so no name ever verified (sc-9724).
     pub fn verify_hmac(&self, key: &AESKey, parent_key: &AESKey) -> LbResult<()> {
         let decrypted = self.to_string(key)?;
+        let serialized = bincode::serialize(&decrypted).map_unexpected()?;
         let mut mac = HmacSha256::new_from_slice(parent_key).map_unexpected()?;
-        mac.update(decrypted.as_ref());
-        mac.verify(&self.hmac)
+        mac.update(&serialized);
+        mac.verify_slice(&self.hmac)
             .map_err(|err| LbErrKind::Crypto(CryptoError::HmacVerification(err)))?;
         Ok(())
     }
@@ -99,6 +101,8 @@ mod unit_tests {
         let parent_key = generate_key();
         let test_value = Uuid::new_v4().to_string();
         let mut secret = SecretFileName::from_str(&test_value, &key, &parent_key).unwrap();
+        secret.verify_hmac(&key, &parent_key).unwrap();
+        secret.verify_hmac(&key, &generate_key()).unwrap_err();
         secret.hmac[10] = !secret.hmac[10];
         secret.hmac[11] = !secret.hmac[11];
         secret.hmac[12] = !secret.hmac[12];

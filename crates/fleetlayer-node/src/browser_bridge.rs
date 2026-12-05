@@ -284,7 +284,8 @@ const FILL_PUT_WAIT: Duration = Duration::from_secs(30);
 fn fill_cipher(key: &str) -> chacha20poly1305::ChaCha20Poly1305 {
     use chacha20poly1305::KeyInit as _;
     let k = Sha256::digest(format!("fleetlayer-fill-key:{key}"));
-    chacha20poly1305::ChaCha20Poly1305::new(&chacha20poly1305::Key::clone_from_slice(k.as_slice()))
+    let k: [u8; 32] = k.into();
+    chacha20poly1305::ChaCha20Poly1305::new(&k.into())
 }
 
 /// What goes in a put op for marker `n`: the JSON body (`{value, origin, submit}`), sealed with a random nonce (which
@@ -308,7 +309,8 @@ fn open_fill(key: &str, n: u64, sealed: &str) -> Option<zeroize::Zeroizing<Vec<u
         return None;
     }
     let (nonce, msg) = bytes.split_at(12);
-    let nonce = chacha20poly1305::Nonce::clone_from_slice(nonce);
+    let nonce: [u8; 12] = nonce.try_into().ok()?;
+    let nonce = chacha20poly1305::Nonce::from(nonce);
     let aad = n.to_be_bytes();
     fill_cipher(key).decrypt(&nonce, Payload { msg, aad: &aad }).ok().map(zeroize::Zeroizing::new)
 }

@@ -491,7 +491,8 @@ mod tests {
     fn the_set_ignores_order_and_repeats() {
         let x = reference_set(&["op://b/i/f".into(), "op://a/i/f".into()]);
         assert_eq!(x, reference_set(&["op://a/i/f".into(), "op://b/i/f".into(), "op://b/i/f".into()]));
-        assert_eq!(x, hex::encode(Sha256::digest(b"op://a/i/f\nop://b/i/f")));
+        // Fixed, as the CLI computes it (`fleetlayer secrets run`): SHA-256 of the sorted lines.
+        assert_eq!(x, "29db5536cc690c13b8163205d00a3937932087afa5ae269ef60e3cdff1b1f7ff");
     }
 
     #[tokio::test]

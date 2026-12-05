@@ -1,6 +1,5 @@
 use crate::model::crypto::*;
 use aes_gcm::Aes256Gcm;
-use aes_gcm::aead::generic_array::GenericArray;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use rand::RngCore;
 use rand::rngs::OsRng;
@@ -21,22 +20,29 @@ pub fn encrypt<T: Serialize + DeserializeOwned>(
     let serialized = bincode::serialize(to_encrypt).map_unexpected()?;
     let nonce = &generate_nonce();
     let encrypted = convert_key(key)
-        .encrypt(GenericArray::from_slice(nonce), Payload { msg: &serialized, aad: &[] })
+        .encrypt(&(*nonce).into(), Payload { msg: &serialized, aad: &[] })
         .map_unexpected()?;
     Ok(AESEncrypted::new(encrypted, nonce.to_vec()))
 }
 
 pub fn decrypt<T: DeserializeOwned>(key: &AESKey, to_decrypt: &AESEncrypted<T>) -> LbResult<T> {
-    let nonce = GenericArray::from_slice(&to_decrypt.nonce);
+    let nonce = nonce_of(&to_decrypt.nonce)?;
     let decrypted = convert_key(key)
-        .decrypt(nonce, Payload { msg: &to_decrypt.value, aad: &[] })
+        .decrypt(&nonce, Payload { msg: &to_decrypt.value, aad: &[] })
         .map_err(|err| LbErrKind::Crypto(CryptoError::Decryption(err)))?;
     let deserialized = bincode::deserialize(&decrypted).map_unexpected()?;
     Ok(deserialized)
 }
 
 pub fn convert_key(to_convert: &AESKey) -> Aes256Gcm {
-    Aes256Gcm::new(&GenericArray::clone_from_slice(to_convert))
+    Aes256Gcm::new(&(*to_convert).into())
+}
+
+/// A stored nonce, refused (not a panic) when it isn't 12 bytes.
+pub fn nonce_of(bytes: &[u8]) -> LbResult<aes_gcm::Nonce<aes_gcm::aead::consts::U12>> {
+    let n: [u8; 12] =
+        bytes.try_into().map_err(|_| LbErrKind::Crypto(CryptoError::Decryption(aes_gcm::aead::Error)))?;
+    Ok(n.into())
 }
 
 pub fn generate_nonce() -> [u8; 12] {
@@ -81,7 +87,7 @@ mod golden {
         let stored: AESEncrypted<String> = AESEncrypted::new(unhex(SEALED), NONCE.to_vec());
         assert_eq!(decrypt(&KEY, &stored).unwrap(), "fleetlayer golden");
         let msg = bincode::serialize("fleetlayer golden").unwrap();
-        let again = convert_key(&KEY).encrypt(GenericArray::from_slice(&NONCE), Payload { msg: &msg, aad: &[] }).unwrap();
+        let again = convert_key(&KEY).encrypt(&NONCE.into(), Payload { msg: &msg, aad: &[] }).unwrap();
         assert_eq!(again, unhex(SEALED));
     }
 
@@ -94,5 +100,29 @@ mod golden {
         let sk = libsecp256k1::SecretKey::parse(&[5; 32]).unwrap();
         let derived = crate::model::pubkey::derive_key(&sk, 1).unwrap().serialize();
         assert_eq!(derived.to_vec(), unhex("3699fcda111b01c7fde7a190296bac61888bf4f39e90c623e11a02025ad26f40"));
+    }
+
+    /// The account key's backup phrase (its checksum is a SHA-256), a signature (RFC 6979, over a SHA-256) and a
+    /// shared key between two accounts read the same.
+    #[test]
+    fn phrases_signatures_and_shared_keys_are_the_same() {
+        let sk = libsecp256k1::SecretKey::parse(&[5; 32]).unwrap();
+        let pk = libsecp256k1::PublicKey::from_secret_key(&sk);
+        let account =
+            crate::model::account::Account { username: "golden".into(), api_url: "https://x".into(), private_key: sk };
+        let phrase = "agree choice donor anxiety expect little beef pass agree choice donor anxiety expect little beef \
+                      pass agree choice donor anxiety expect little beef armor";
+        assert_eq!(account.get_phrase().unwrap().join(" "), phrase);
+        let signed =
+            crate::model::pubkey::sign(&sk, &pk, "golden", || crate::model::clock::Timestamp(1_800_000_000_000)).unwrap();
+        assert_eq!(
+            signed.signature,
+            unhex(
+                "1f8ff2f3c900ba758f00a978b0402b28827be8dfa50a89eb339ebc773779eb21028ab48e5a88b97a70519ee3bee016943a150587ff212aa435a90c56ed074d0b"
+            )
+        );
+        let other = libsecp256k1::PublicKey::from_secret_key(&libsecp256k1::SecretKey::parse(&[6; 32]).unwrap());
+        let shared = crate::model::pubkey::get_aes_key(&sk, &other).unwrap();
+        assert_eq!(shared.to_vec(), unhex("fef8fd3c760c14435ee135773cbbb104b3ca6928098c90a562e23953bdae11c1"));
     }
 }

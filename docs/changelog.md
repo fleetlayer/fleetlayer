@@ -42,6 +42,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **RustCrypto's current generation everywhere.** The sync engine (aes-gcm 0.11, hmac 0.13, sha2 0.11), the plane
+  link and the browser fill (chacha20poly1305 0.11), and the cookies plugin (aes 0.9, cbc 0.2, pbkdf2 0.13, sha1 0.11)
+  move up, checked byte for byte against golden values made with the old crates: stored sync data, file name and
+  document MACs, derived account keys, link frames, sealed fills and browser cookies all read and write the same. A sync
+  nonce of the wrong length is now an error instead of a panic, and a file name's MAC verifies (it was checked over
+  other bytes than it was made from, though nothing relied on it yet). The account key's backup phrase, signatures and
+  keys shared between accounts are pinned by golden values too.
 - **A node's confirm link survives a sign-in restart.** The link `fleetlayer identity enrol` prints lived only in the
   sign-in service's memory, so a restart (an update) inside its 15 minutes left the admin with "Nothing to confirm: the
   link is older than 15 minutes, or was used", which was wrong on both counts. Waiting enrolments are now kept in

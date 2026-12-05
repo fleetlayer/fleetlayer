@@ -1,7 +1,7 @@
 use crate::model::clock::{TimeGetter, timestamp};
 use crate::model::crypto::*;
 use crate::model::secret_filename::HmacSha256;
-use hmac::{Mac, NewMac};
+use hmac::{KeyInit, Mac};
 use libsecp256k1::{Message, PublicKey, SecretKey, SharedSecret, Signature};
 use rand::rngs::OsRng;
 use serde::Serialize;
@@ -92,7 +92,7 @@ pub fn verify<T: Serialize>(
 }
 
 pub fn get_aes_key(sk: &SecretKey, pk: &PublicKey) -> LbResult<AESKey> {
-    SharedSecret::<Sha256>::new(pk, sk)
+    SharedSecret::<sha2_09::Sha256>::new(pk, sk)
         .map_unexpected()?
         .as_ref()
         .try_into()

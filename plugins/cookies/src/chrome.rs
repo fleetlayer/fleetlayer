@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
+use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -158,7 +158,7 @@ impl Keys {
 const IV: [u8; 16] = [b' '; 16];
 
 fn aes_cbc_decrypt(key: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
-    cbc::Decryptor::<aes::Aes128>::new(key.into(), &IV.into()).decrypt_padded_vec_mut::<Pkcs7>(data).ok()
+    cbc::Decryptor::<aes::Aes128>::new(key.into(), &IV.into()).decrypt_padded_vec::<Pkcs7>(data).ok()
 }
 
 /// One cookie's value: the plaintext `value` column when `encrypted` is empty, else `encrypted` opened with the first
@@ -336,7 +336,7 @@ fn libsecret_password(browser: Browser) -> Option<Vec<u8>> {
 pub mod fixture {
     //! Cookie databases made the way the browser makes them, for tests.
     use super::*;
-    use aes::cipher::BlockEncryptMut;
+    use aes::cipher::BlockModeEncrypt;
 
     pub fn encrypt(key: &[u8; 16], prefix: &[u8], host: &str, value: &str, hashed: bool) -> Vec<u8> {
         let mut plain = vec![];
@@ -345,7 +345,7 @@ pub mod fixture {
         }
         plain.extend_from_slice(value.as_bytes());
         let mut out = prefix.to_vec();
-        out.extend(cbc::Encryptor::<aes::Aes128>::new(key.into(), &IV.into()).encrypt_padded_vec_mut::<Pkcs7>(&plain));
+        out.extend(cbc::Encryptor::<aes::Aes128>::new(key.into(), &IV.into()).encrypt_padded_vec::<Pkcs7>(&plain));
         out
     }
 
