@@ -270,7 +270,6 @@ pub mod secret_key_serializer {
 #[cfg(test)]
 mod test_account_serialization {
     use libsecp256k1::SecretKey;
-    use rand::rngs::OsRng;
 
     use crate::model::account::Account;
 
@@ -279,7 +278,7 @@ mod test_account_serialization {
         let account1 = Account {
             username: "test".to_string(),
             api_url: "test.com".to_string(),
-            private_key: SecretKey::random(&mut OsRng),
+            private_key: crate::model::pubkey::generate_key(),
         };
 
         let encoded: Vec<u8> = bincode::serialize(&account1).unwrap();
@@ -364,8 +363,6 @@ mod test_account_serialization {
 
 #[cfg(test)]
 mod test_account_key_and_phrase {
-    use libsecp256k1::SecretKey;
-    use rand::rngs::OsRng;
 
     use crate::model::account::Account;
 
@@ -374,7 +371,7 @@ mod test_account_key_and_phrase {
         let account1 = Account {
             username: "test".to_string(),
             api_url: "test.com".to_string(),
-            private_key: SecretKey::random(&mut OsRng),
+            private_key: crate::model::pubkey::generate_key(),
         };
 
         let phrase = account1.get_phrase().unwrap();

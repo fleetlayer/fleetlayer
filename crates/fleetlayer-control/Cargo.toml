@@ -32,7 +32,7 @@ hmac = "0.13"
 base64 = "0.23.1"
 hex = "0.4"
 ring = "0.17"
-rand = "0.9"
+rand = "0.10"
 age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 subtle = "2.6"
 futures = "0.3"

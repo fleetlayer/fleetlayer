@@ -1,8 +1,6 @@
 use crate::model::crypto::*;
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use rand::RngCore;
-use rand::rngs::OsRng;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -10,7 +8,7 @@ use super::errors::{CryptoError, LbErrKind, LbResult, Unexpected};
 
 pub fn generate_key() -> AESKey {
     let mut random_bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut random_bytes);
+    getrandom::fill(&mut random_bytes).expect("the OS has no randomness");
     random_bytes
 }
 
@@ -47,7 +45,7 @@ pub fn nonce_of(bytes: &[u8]) -> LbResult<aes_gcm::Nonce<aes_gcm::aead::consts::
 
 pub fn generate_nonce() -> [u8; 12] {
     let mut result = [0u8; 12];
-    OsRng.fill_bytes(&mut result);
+    getrandom::fill(&mut result).expect("the OS has no randomness");
     result
 }
 

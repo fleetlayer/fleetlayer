@@ -67,7 +67,7 @@ pub fn diff(from: &str, to: &str) -> Vec<Replace> {
 #[cfg(test)]
 mod test {
     use rand::rngs::StdRng;
-    use rand::{Rng as _, SeedableRng as _};
+    use rand::{RngExt as _, SeedableRng as _};
 
     #[test]
     fn diff_full_replace() {
@@ -114,9 +114,9 @@ mod test {
     fn diff_fuzz() {
         let mut rng = StdRng::seed_from_u64(0);
         for _ in 0..1000 {
-            let len = rng.gen_range(0..10);
+            let len = rng.random_range(0..10);
             let from = rand_str(&mut rng, len);
-            let len = rng.gen_range(0..10);
+            let len = rng.random_range(0..10);
             let to = rand_str(&mut rng, len);
             assert_round_trip(&from, &to);
         }
@@ -124,9 +124,9 @@ mod test {
         let words = ["foo", "bar", " ", "  ", "\n", "👋", "Ж", "é", "🇸🇺"];
         for _ in 0..10000 {
             let words_str = |rng: &mut StdRng| -> String {
-                let len = rng.gen_range(0..12);
+                let len = rng.random_range(0..12);
                 (0..len)
-                    .map(|_| words[rng.gen_range(0..words.len())])
+                    .map(|_| words[rng.random_range(0..words.len())])
                     .collect()
             };
             let from = words_str(&mut rng);
@@ -149,7 +149,7 @@ mod test {
     fn rand_str(rng: &mut StdRng, length: usize) -> String {
         let unicode_string: String = (0..length)
             .map(|_| {
-                let code_point = rng.gen_range(0x0020..=0xD7FF);
+                let code_point = rng.random_range(0x0020..=0xD7FF);
                 std::char::from_u32(code_point).unwrap_or('?')
             })
             .collect();

@@ -13,7 +13,7 @@ serde_json.workspace = true
 ed25519-dalek = "3.0.0"
 sha2 = "0.11"
 base64 = "0.23.1"
-getrandom = "0.3.4"
+getrandom = "0.4"
 # The join codes' word list (BIP 39 English, 2048 words). CC0-1.0, as is its one dependency, bitcoin_hashes.
 bip39 = { version = "3.0.0", default-features = false }
 # The peer link's encryption: X25519 (BSD-3-Clause), HKDF and ChaCha20-Poly1305 (MIT or Apache-2.0).

@@ -2,10 +2,8 @@
 use std::sync::{Arc, Mutex};
 
 use libsecp256k1::SecretKey;
-use rand::RngCore;
-use rand::rngs::OsRng;
 #[cfg(feature = "test-seed")]
-use rand::{SeedableRng, rngs::StdRng};
+use rand::{Rng as _, SeedableRng, rngs::StdRng};
 use uuid::Uuid;
 
 use crate::model::core_config::Config;
@@ -45,11 +43,7 @@ impl Entropy {
     }
 
     pub fn secret_key(&self) -> SecretKey {
-        #[cfg(feature = "test-seed")]
-        if let Some(rng) = &self.seeded {
-            return SecretKey::random(&mut *rng.lock().unwrap());
-        }
-        SecretKey::random(&mut OsRng)
+        crate::model::pubkey::secret_key_from(|bytes| self.fill(bytes))
     }
 
     fn fill(&self, bytes: &mut [u8]) {
@@ -57,6 +51,6 @@ impl Entropy {
         if let Some(rng) = &self.seeded {
             return rng.lock().unwrap().fill_bytes(bytes);
         }
-        OsRng.fill_bytes(bytes)
+        getrandom::fill(bytes).expect("the OS has no randomness")
     }
 }

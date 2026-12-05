@@ -11,7 +11,7 @@ rust-version.workspace = true
 sha2 = "0.11"
 ed25519-dalek = "3.0.0"
 base64 = "0.23.1"
-getrandom = "0.3.4"
+getrandom = "0.4"
 serde.workspace = true
 
 [dev-dependencies]

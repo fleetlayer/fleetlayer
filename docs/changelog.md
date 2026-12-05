@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **rand 0.10 and getrandom 0.4 everywhere.** The control plane, cells, push relay, sign-in, Claude Code plugin, sync
+  engine and their tests move to the current rand and getrandom. The sync engine makes account keys itself (32 random
+  bytes until they're a valid key, as libsecp256k1 does) instead of through rand 0.8, and its seeded test generator
+  stays out of every normal build.
 - **RustCrypto's current generation everywhere.** The sync engine (aes-gcm 0.11, hmac 0.13, sha2 0.11), the plane
   link and the browser fill (chacha20poly1305 0.11), and the cookies plugin (aes 0.9, cbc 0.2, pbkdf2 0.13, sha1 0.11)
   move up, checked byte for byte against golden values made with the old crates: stored sync data, file name and

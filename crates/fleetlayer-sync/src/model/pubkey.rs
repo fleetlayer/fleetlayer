@@ -3,7 +3,6 @@ use crate::model::crypto::*;
 use crate::model::secret_filename::HmacSha256;
 use hmac::{KeyInit, Mac};
 use libsecp256k1::{Message, PublicKey, SecretKey, SharedSecret, Signature};
-use rand::rngs::OsRng;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::convert::TryInto;
@@ -11,7 +10,19 @@ use std::convert::TryInto;
 use super::errors::{LbErrKind, LbResult, SignError, Unexpected};
 
 pub fn generate_key() -> SecretKey {
-    SecretKey::random(&mut OsRng)
+    secret_key_from(|bytes| getrandom::fill(bytes).expect("the OS has no randomness"))
+}
+
+/// What libsecp256k1's `SecretKey::random` does (32 bytes until they're a valid key), over any source of bytes: its
+/// own takes a rand 0.8 generator (sc-9724).
+pub fn secret_key_from(mut fill: impl FnMut(&mut [u8])) -> SecretKey {
+    loop {
+        let mut bytes = [0u8; 32];
+        fill(&mut bytes);
+        if let Ok(key) = SecretKey::parse(&bytes) {
+            return key;
+        }
+    }
 }
 
 pub fn derive_key(parent: &SecretKey, counter: u32) -> LbResult<SecretKey> {

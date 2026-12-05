@@ -1307,24 +1307,24 @@ mod test {
 
         let mut g: Vec<String> = graphemes.iter().map(|s| s.to_string()).collect();
 
-        match rng.gen_range(0..4) {
+        match rng.random_range(0..4) {
             0 if len > 0 => {
-                let pos = rng.gen_range(0..len);
-                let del = rng.gen_range(1..=(len - pos).min(5));
+                let pos = rng.random_range(0..len);
+                let del = rng.random_range(1..=(len - pos).min(5));
                 g.drain(pos..pos + del);
             }
             1 => {
-                let pos = rng.gen_range(0..=len);
-                let n = rng.gen_range(1..=5);
+                let pos = rng.random_range(0..=len);
+                let n = rng.random_range(1..=5);
                 for j in 0..n {
-                    g.insert(pos + j, POOL[rng.gen_range(0..POOL.len())].into());
+                    g.insert(pos + j, POOL[rng.random_range(0..POOL.len())].into());
                 }
             }
             2 if len > 0 => {
-                let pos = rng.gen_range(0..len);
-                let del = rng.gen_range(1..=(len - pos).min(5));
-                let ins: Vec<String> = (0..rng.gen_range(1..=3))
-                    .map(|_| POOL[rng.gen_range(0..POOL.len())].into())
+                let pos = rng.random_range(0..len);
+                let del = rng.random_range(1..=(len - pos).min(5));
+                let ins: Vec<String> = (0..rng.random_range(1..=3))
+                    .map(|_| POOL[rng.random_range(0..POOL.len())].into())
                     .collect();
                 g.splice(pos..pos + del, ins);
             }
@@ -1332,9 +1332,9 @@ mod test {
                 g.clear();
             }
             _ => {
-                let n = rng.gen_range(1..=5);
+                let n = rng.random_range(1..=5);
                 for _ in 0..n {
-                    g.push(POOL[rng.gen_range(0..POOL.len())].into());
+                    g.push(POOL[rng.random_range(0..POOL.len())].into());
                 }
             }
         }
@@ -1346,7 +1346,7 @@ mod test {
         let mut rng = StdRng::seed_from_u64(42);
         let bases = ["hello world", "👨‍👩‍👧‍👦🇺🇸🔥", "café ñoño 日本語", ""];
         for _ in 0..10_000 {
-            let base = bases[rng.gen_range(0..bases.len())];
+            let base = bases[rng.random_range(0..bases.len())];
             let a = random_edit(&mut rng, base);
             let b = random_edit(&mut rng, base);
 
@@ -1398,7 +1398,7 @@ mod test {
     fn partial_sync(nodes: &mut [String], links: &mut [SyncLink], rng: &mut StdRng) {
         for _ in 0..3 {
             for i in 0..links.len() {
-                if rng.gen_bool(0.5) {
+                if rng.random_bool(0.5) {
                     let (left, right) = nodes.split_at_mut(i + 1);
                     links[i].sync(&mut left[i], &mut right[0]);
                 }
@@ -1420,16 +1420,16 @@ mod test {
     fn buffer_merge_fuzz_chain_2() {
         let mut rng = StdRng::seed_from_u64(42);
         for _ in 0..10_000 {
-            let init = if rng.gen_bool(0.5) { "hello 👋🏽" } else { "" };
+            let init = if rng.random_bool(0.5) { "hello 👋🏽" } else { "" };
             let mut nodes: Vec<String> = (0..2).map(|_| init.into()).collect();
             let mut links: Vec<SyncLink> = (0..1).map(|_| SyncLink::new(init)).collect();
 
-            for _ in 0..rng.gen_range(1..=4) {
-                for _ in 0..rng.gen_range(1..=3) {
-                    let i = rng.gen_range(0..2);
+            for _ in 0..rng.random_range(1..=4) {
+                for _ in 0..rng.random_range(1..=3) {
+                    let i = rng.random_range(0..2);
                     nodes[i] = random_edit(&mut rng, &nodes[i]);
                 }
-                if rng.gen_bool(0.5) {
+                if rng.random_bool(0.5) {
                     partial_sync(&mut nodes, &mut links, &mut rng);
                 }
             }
@@ -1443,16 +1443,16 @@ mod test {
     fn buffer_merge_fuzz_chain_5() {
         let mut rng = StdRng::seed_from_u64(77);
         for _ in 0..5_000 {
-            let init = if rng.gen_bool(0.5) { "café 日本語 🇯🇵" } else { "abc" };
+            let init = if rng.random_bool(0.5) { "café 日本語 🇯🇵" } else { "abc" };
             let mut nodes: Vec<String> = (0..5).map(|_| init.into()).collect();
             let mut links: Vec<SyncLink> = (0..4).map(|_| SyncLink::new(init)).collect();
 
-            for _ in 0..rng.gen_range(1..=3) {
-                for _ in 0..rng.gen_range(1..=5) {
-                    let i = rng.gen_range(0..5);
+            for _ in 0..rng.random_range(1..=3) {
+                for _ in 0..rng.random_range(1..=5) {
+                    let i = rng.random_range(0..5);
                     nodes[i] = random_edit(&mut rng, &nodes[i]);
                 }
-                if rng.gen_bool(0.5) {
+                if rng.random_bool(0.5) {
                     partial_sync(&mut nodes, &mut links, &mut rng);
                 }
             }
