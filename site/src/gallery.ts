@@ -96,4 +96,6 @@ export const gallery: LoadOptions = {
   order: Object.keys(KNOWN),
   groupOrder: GROUPS,
   groups: { "Mac approver": { size: "desktop", fit: "contain" } },
+  // The "Screenshots by VisualCI" line under the gallery (off by default since visualci-gallery 0.3.0).
+  credit: true,
 };
