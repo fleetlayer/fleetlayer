@@ -104,7 +104,7 @@ pub fn from_line(who: &str, person: &str, name: &str, path: &str, node: &str) ->
 /// in full. Built the same way by the control plane (from the node's read of the file) and by the node (from the file
 /// when it applies).
 pub fn change(name: &str, current: &str, text: &str) -> String {
-    let diff = similar::TextDiff::from_lines(&with_nl(current), &with_nl(text))
+    let diff = similar::TextDiff::from_lines(with_nl(current), with_nl(text))
         .unified_diff()
         .context_radius(3)
         .header(&format!("{name} (now, sha256 {})", sha256_hex(current)), &format!("{name} (proposed)"))

@@ -516,7 +516,7 @@ pub fn detail(who: &str, part: &str, base: i64, current: &str, text: &str, why: 
         fleetlayer_protocol::plain::one_line(who),
         fleetlayer_protocol::plain::one_line(why)
     ));
-    let diff = similar::TextDiff::from_lines(&ensure_nl(current), &ensure_nl(text))
+    let diff = similar::TextDiff::from_lines(ensure_nl(current), ensure_nl(text))
         .unified_diff()
         .context_radius(3)
         .header(&format!("{part} (version {base})"), &format!("{part} (proposed)"))

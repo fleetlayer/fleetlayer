@@ -4,7 +4,7 @@
 //! second copy can't go (a device that may write a shared document but not its folder), [with_markers] keeps both
 //! versions in the document, between conflict markers.
 
-use similar::{DiffOp, TextDiff};
+use similar::{DiffOp, DiffableStr, TextDiff};
 use std::ops::Range;
 
 /// One change an edit made, in lines of the base text: the base lines it replaced (empty for an insertion before
@@ -16,9 +16,10 @@ struct Change<'a> {
 }
 
 fn changes<'a>(base: &'a str, edited: &'a str) -> Vec<Change<'a>> {
-    let diff = TextDiff::from_lines(base, edited);
-    let new_lines: Vec<&str> = diff.new_slices().to_vec();
-    diff.ops()
+    // the same lines TextDiff splits into, borrowed from `edited` rather than from the diff
+    let new_lines: Vec<&str> = edited.tokenize_lines();
+    TextDiff::from_lines(base, edited)
+        .ops()
         .iter()
         .filter_map(|op| match *op {
             DiffOp::Equal { .. } => None,
@@ -73,7 +74,7 @@ pub fn conflicts(base: &str, local: &str, remote: &str) -> bool {
 /// >>>>>>> another device
 /// ```
 pub fn with_markers(base: &str, local: &str, remote: &str) -> String {
-    let base_lines: Vec<&str> = TextDiff::from_lines(base, base).old_slices().to_vec();
+    let base_lines: Vec<&str> = base.tokenize_lines();
     let mut all: Vec<(bool, Change)> = changes(base, local)
         .into_iter()
         .map(|change| (true, change))
