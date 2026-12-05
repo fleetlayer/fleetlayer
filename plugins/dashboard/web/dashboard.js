@@ -193,12 +193,18 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       const data = await fetchJson(`after=${from}&epoch=${encodeURIComponent(epoch)}`);
       busy = Boolean(data.busy);
       if (status && data.status && status.innerHTML !== data.status) status.innerHTML = data.status;
+      const queue = document.getElementById("chat-queue");
+      if (queue && typeof data.queue === "string" && queue.outerHTML !== data.queue) queue.outerHTML = data.queue;
+      const stop = chat.querySelector(".composer-stop");
+      if (stop) stop.hidden = !busy;
       if (data.html !== tail) {
         const pinned = atBottom();
         const open = new Set([...rows.querySelectorAll("details[open]")].map((d) => d.closest("li.msg").id + "|" + [...d.closest("li.msg").querySelectorAll("details")].indexOf(d)));
         const fullImages = new Set([...rows.querySelectorAll(".chat-image.is-full img")].map((i) => i.getAttribute("src")));
         [...rows.children].filter((r) => Number(r.dataset.at) >= from).forEach((r) => r.remove());
-        rows.append(nodes(data.html));
+        const fresh = nodes(data.html);
+        rows.append(fresh);
+        settlePending();
         rows.querySelectorAll("li.msg").forEach((li) => {
           li.querySelectorAll("details").forEach((d, i) => { if (open.has(li.id + "|" + i)) d.open = true; });
         });
@@ -229,6 +235,111 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   });
   window.addEventListener("scroll", () => { if (jump && !jump.hidden && atBottom()) jump.hidden = true; }, { passive: true });
   if (jump) jump.addEventListener("click", () => { jump.hidden = true; toBottom(); });
+
+  // What the person sent, shown at once until the transcript has it (a row of theirs written after they sent it).
+  const pendingList = () => {
+    let l = chat.querySelector(".chat-pending");
+    if (!l) {
+      l = document.createElement("ol");
+      l.className = "chat-pending";
+      rows.after(l);
+    }
+    return l;
+  };
+  const settlePending = () => {
+    const l = chat.querySelector(".chat-pending");
+    if (!l) return;
+    const theirs = [...rows.querySelectorAll("li.msg-user time[datetime]")].map((t) => Date.parse(t.getAttribute("datetime")));
+    l.querySelectorAll("li").forEach((li) => {
+      const sent = Number(li.dataset.sent) - 5000;
+      if (theirs.some((t) => t >= sent)) li.remove();
+    });
+  };
+
+  // The message box: Enter sends (Shift+Enter starts a new line), the draft is kept per session in this browser, and
+  // Stop and Send now go the same way. Without script the form still posts.
+  const form = chat.querySelector(".composer");
+  if (form) {
+    const box = form.querySelector(".composer-text");
+    const note = form.querySelector(".composer-note");
+    const send = form.querySelector(".composer-send");
+    const key = `fleetlayer-draft:${form.dataset.draft}`;
+    const save = () => { try { if (box.value) localStorage.setItem(key, box.value); else localStorage.removeItem(key); } catch { /* private mode */ } };
+    const grow = () => { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight, 240)}px`; };
+    try { const d = localStorage.getItem(key); if (d && !box.value) box.value = d; } catch { /* private mode */ }
+    grow();
+    const tell = (ok, words) => {
+      note.textContent = "";
+      const span = document.createElement("span");
+      span.className = ok ? "is-ok" : "is-bad";
+      span.textContent = words;
+      note.append(span);
+    };
+    box.addEventListener("input", () => { grow(); save(); });
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(send); }
+    });
+    // The form's own submit, delegated: the queue's Send now is a form of its own, replaced by the live updates.
+    document.addEventListener("submit", async (e) => {
+      const f = e.target;
+      if (f !== form && !f.closest("#chat-queue")) return;
+      e.preventDefault();
+      const btn = e.submitter || send;
+      const action = btn.getAttribute("formaction") || f.getAttribute("action");
+      const saying = btn === send;
+      const text = box.value;
+      if (saying && !text.trim()) return;
+      const body = new URLSearchParams({ csrf: form.elements.csrf.value });
+      if (saying) body.set("text", text);
+      btn.disabled = true;
+      let pending = null;
+      if (saying) {
+        pending = document.createElement("li");
+        pending.className = "msg msg-user is-pending";
+        pending.dataset.sent = String(Date.now());
+        const bubble = document.createElement("div");
+        bubble.className = "bubble";
+        const md = document.createElement("div");
+        md.className = "md md-plain";
+        md.textContent = text;
+        bubble.append(md);
+        const meta = document.createElement("p");
+        meta.className = "msg-meta";
+        const state = document.createElement("span");
+        state.className = "msg-pending-state";
+        state.textContent = "Sending…";
+        meta.append(state);
+        pending.append(bubble, meta);
+        pendingList().append(pending);
+        box.value = "";
+        grow();
+        save();
+        toBottom();
+      }
+      try {
+        const res = await fetch(action, { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
+        if (res.redirected || res.status === 401) { location.reload(); return; }
+        const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
+        // A message that went in says so beside itself; everything else (queued, Stop, a refusal) under the box.
+        const besideIt = pending && data.ok && !(data.words || "").startsWith("Queued");
+        if (besideIt) note.textContent = "";
+        else tell(Boolean(data.ok), data.words || "");
+        if (pending) {
+          if (!besideIt) pending.remove();
+          else pending.querySelector(".msg-pending-state").textContent = data.words;
+          if (!data.ok && !box.value) { box.value = text; grow(); save(); }
+        }
+        if (data.ok) { clearTimeout(timer); timer = null; tick(); }
+      } catch {
+        tell(false, "That didn't go through: check your connection and try again.");
+        if (pending) pending.remove();
+        if (saying && !box.value) { box.value = text; grow(); save(); }
+      } finally {
+        btn.disabled = false;
+        if (saying) box.focus();
+      }
+    });
+  }
 
   // An agent's picture opens to its full width, and back.
   chat.addEventListener("click", (e) => {
@@ -269,10 +380,19 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
 
   localTimes(chat);
   tail = null;
-  if (!location.hash) toBottom();
+  // Opens at the newest message, unless the page was opened at a part of it (#share) or with Details open.
+  if (!location.hash && !document.querySelector(".session-details[open]")) toBottom();
   if (earlier && "IntersectionObserver" in window) {
     // Only once the page has settled at the bottom, so opening it doesn't read the whole history.
     setTimeout(() => new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) loadOlder(); }, { rootMargin: "200px 0px 0px 0px" }).observe(earlier), 600);
   }
   schedule();
 })();
+
+// Signing out forgets the drafts this browser kept for unsent messages, so the next person here never sees them.
+document.addEventListener("submit", (e) => {
+  if (!e.target.matches('form[action="/_/logout"]')) return;
+  try {
+    Object.keys(localStorage).filter((k) => k.startsWith("fleetlayer-draft:")).forEach((k) => localStorage.removeItem(k));
+  } catch { /* private mode */ }
+});

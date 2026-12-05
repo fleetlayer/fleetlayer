@@ -51,6 +51,9 @@ try {
       for (const [name, path] of pages) {
         await page.goto(base + path, { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
+        // From the top: a page that scrolls itself (a session's chat opens at its newest message) would otherwise
+        // catch the sticky sidebar or top bar partway down the full-page shot.
+        await page.evaluate(() => window.scrollTo(0, 0));
         await page.screenshot({
           path: `${out}/${name}-${theme}-${width}.png`,
           fullPage: true,

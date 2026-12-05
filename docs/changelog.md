@@ -173,7 +173,11 @@ Most releases need only the installer or a node's own update. These need more, o
   each run of tool calls and reasoning as one line ("Ran 3 shell commands and 1 tool call · 12s") that opens into each
   call and its result. New messages come in while you watch, a turn's end says Done, the page stays where you
   scrolled (Latest takes you back), and older messages load as you scroll up. Details (folder, ID, handoffs) fold away
-  beside Share. Read as you, as before; sending from the page comes next.
+  beside Share. Read as you, as before.
+- **Write to a session from the dashboard.** A message box under the chat sends as you (Enter sends, your draft
+  waits in the browser), shows your message at once until the session has it, and says what happened (sent, queued,
+  or why not, in the control plane's words). Stop ends a turn, and what waits in the session's queue shows above the
+  box with Send now.
 - **New session on the dashboard says when a usage tier wasn't set.** The session still starts; its page says why the
   tier asked for couldn't be set.
 - **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").

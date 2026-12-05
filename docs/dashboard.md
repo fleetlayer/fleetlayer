@@ -64,7 +64,10 @@ admin (People, Teams, Rules, Access, Guests).
   words and other sessions' as bubbles, the agent's answers in Markdown with the pictures it shows, each run of tool
   calls and reasoning folded into one line ("Ran 3 shell commands · 12s") that opens into each call and its result,
   and Done where a turn ended. It stays where you scrolled, with a Latest button back to the bottom, and older
-  messages load as you scroll up. Its summary, folder, session ID and handoffs are under Details, beside Share.
+  messages load as you scroll up. Under it, a message box writes to the session as you (Enter sends, Shift+Enter
+  starts a new line, and your draft stays in the browser until you send it or sign out); Stop ends its turn while it
+  works, and what waits in its queue shows above the box with Send now. Its summary, folder, session ID, handoffs and Share are
+  under Details.
 - **Managers**: each session manager in use (herdr, Rex, tmux, any plugin with the session-manager
   role), the nodes that run it with its plugin's version and health on each (from the node's `node.status` reading),
   and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)
@@ -300,6 +303,11 @@ figures from an earlier month, and marks a figure not read for twice its interva
   no-store`. An agent's picture (an `![caption](path)` line) is fetched the same way, through the control plane's
   `GET /v1/sessions/image`, and passed on only as a PNG, JPEG, GIF or WebP, at most 20 MiB. Its handoffs are read the same way: only those with an end the person may read, the other end left
   blank, never a note.
+- The **message box** on a session's page writes as the signed-in person, the way the phone app does: the control
+  plane's `POST /v1/sessions/say`, `/interrupt` and `/send-now` with the delegate token and their `Fleetlayer-Person`,
+  checked as their `attach` on that session and audited as them with the exact words. A refusal (a prompt waiting, no
+  `attach`) shows in the control plane's words under the box. The page works without script too: the form posts and
+  comes back with what happened.
 - **Share** on a session's page shares it with a person or a team, to read or to chat, for an hour, a day, a week or
   until stopped, and lists its current shares, each with **Stop sharing** ([Share a
   session](guides/working-with-your-team.md#share-a-session)). It shows only when the control plane says the
@@ -337,6 +345,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |
+| `POST /v1/sessions/say`, `/interrupt`, `/send-now` | A session's message box, Stop and Send now, as the person named in `Fleetlayer-Person`. |
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |

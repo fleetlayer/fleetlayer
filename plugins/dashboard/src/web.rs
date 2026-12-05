@@ -413,6 +413,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
         .route("/_/sessions/{node}/{session}/image", get(session_image))
+        .route("/_/sessions/{node}/{session}/say", post(session_say))
+        .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
+        .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/_/search", post(search))
@@ -1125,6 +1128,9 @@ struct SessionQuery {
     fragment: Option<String>,
     /// Why the start's usage tier wasn't set (with `t`, as a notice).
     tier: Option<String>,
+    /// What a send from the message box did, or why it didn't go (with `t`), when the page went without script.
+    said: Option<String>,
+    unsaid: Option<String>,
 }
 
 fn enc(s: &str) -> String {
@@ -1204,14 +1210,26 @@ async fn page_session(
     let stepup = |_: &str| None;
     let c = Ctx { can_act: powers.act, csrf: &v.csrf, now, stepup: &stepup, here: &here };
     let details_open = q.share.is_some() || q.err.is_some() || q.msg.is_some();
+    let base = format!("/_/sessions/{}/{}", enc(&node), enc(&id));
+    let can = can_say(&app, &v);
+    let ok = |m: &String| notice_ok(&headers, m, q.t.as_deref());
+    let note = match (q.said.as_ref().filter(|m| ok(m)), q.unsaid.as_ref().filter(|m| ok(m))) {
+        (_, Some(e)) => Some(Err(e.as_str())),
+        (Some(m), None) => Some(Ok(m.as_str())),
+        _ => None,
+    };
+    let foot = format!(
+        "{}{}",
+        views::session_queue(x, &base, &v.csrf, can.is_ok()),
+        views::composer(x, &base, &v.csrf, person_id(&v).unwrap_or("you"), can, note)
+    );
     let mut main = views::session_page(
         x,
         &c,
         transcript.as_ref().map_err(String::as_str),
         &handoffs,
         q.before,
-        &sharing,
-        details_open,
+        views::SessionParts { sharing: &sharing, details_open, foot: &foot },
     );
     if let Some(t) = tier {
         // Under the page's head: what the person asked for that didn't happen.
@@ -1320,10 +1338,135 @@ async fn session_chat(
             "html": html,
             "offset": t["offset"],
             "status": views::session_status(x, views::now_ms()),
+            "queue": views::session_queue(x, &format!("/_/sessions/{}/{}", enc(&node), enc(&id)), &v.csrf, can_say(&app, &v).is_ok()),
             "busy": busy,
         }))
         .into_response(),
     )
+}
+
+/// Whether the viewer may use a session's message box, or why not: a person signed in, and a dashboard token that may
+/// act for them. Whether they may say something in that session is the control plane's to decide (`attach`).
+fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
+    match (&app.source, app.acting_as(v)) {
+        (Source::Demo(_), _) | (Source::Control(_), Some(_)) => Ok(()),
+        (Source::Control(_), None) if v.person.is_none() => Err("Writing to a session needs a person: sign in with your passkey rather than the login key."),
+        (Source::Control(_), None) => Err("Writing to a session needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate)."),
+    }
+}
+
+#[derive(Deserialize)]
+struct SayForm {
+    csrf: String,
+    #[serde(default)]
+    text: String,
+}
+
+/// The most a message from the message box may be, as the control plane takes from anyone but a device.
+const SAY_MAX: usize = 100_000;
+
+/// What the message box's three buttons ask the control plane to do, as the person.
+enum Act {
+    Say(String),
+    Interrupt,
+    SendNow,
+}
+
+/// `POST /_/sessions/<node>/<id>/say`, `/interrupt` and `/send-now`: the message box (sc-9814, stage 2). Sent as the
+/// person (the control plane's say, interrupt and send-now with Fleetlayer-Person, for anyone who may view the dashboard, checked as their `attach` and
+/// audited as them, as the phone's are), never with the dashboard's own rights. The page's script asks for JSON
+/// (`{ok, words}`); without script, the form posts and comes back to the page with what happened.
+async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String, csrf: &str, act: Act) -> Response {
+    let json = headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    let here = format!("/sessions/{}/{}", enc(&node), enc(&id));
+    let done = |ok: bool, words: String| -> Response {
+        if json {
+            let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+            return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
+        }
+        Redirect::to(&format!("{here}?{}", flash_qs(&headers, if ok { "said" } else { "unsaid" }, &words))).into_response()
+    };
+    // Anyone who may view the dashboard and has the page's form: whether they may write to this session is the
+    // control plane's to decide (their `attach`), not the dashboard's admin right.
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, csrf) {
+        if json {
+            return no_store((StatusCode::FORBIDDEN, axum::Json(serde_json::json!({"ok": false, "words": "That page had expired: reload it and send again."}))).into_response());
+        }
+        return simple(StatusCode::FORBIDDEN, "Try again", "<p>That form had expired. Go back, reload and try again.</p>");
+    }
+    let snap = app.snapshot(&v).await;
+    if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Err(why) = can_say(&app, &v) {
+        return done(false, why.to_string());
+    }
+    let (path, mut body) = match &act {
+        Act::Say(text) => {
+            let text = text.replace("\r\n", "\n");
+            if text.trim().is_empty() {
+                return done(false, "Write something first.".into());
+            }
+            if text.chars().count() > SAY_MAX {
+                return done(false, format!("That's too long to send: at most {} characters.", SAY_MAX));
+            }
+            ("/v1/sessions/say", serde_json::json!({"text": text, "from": "dashboard"}))
+        }
+        Act::Interrupt => ("/v1/sessions/interrupt", serde_json::json!({})),
+        Act::SendNow => ("/v1/sessions/send-now", serde_json::json!({})),
+    };
+    body["to"] = Value::String(format!("{id}@{node}"));
+    let answer = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(serde_json::json!({"done": match act { Act::Say(_) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now" }})),
+        (Source::Control(c), person) => c.post_for(path, &body, person).await,
+    };
+    match answer {
+        Ok(a) => {
+            tracing::info!(who = %v.label(), %node, session = %id, path, done = ?a["done"].as_str(), "acted in a session from the dashboard");
+            app.cache.forget().await;
+            done(true, act_words(a["done"].as_str().unwrap_or_default()).to_string())
+        }
+        Err(e) => done(false, act_refused(&e)),
+    }
+}
+
+/// What a send, Stop or Send now did, in words.
+fn act_words(done: &str) -> &'static str {
+    match done {
+        "said" => "Sent.",
+        "steered" => "Sent: it reads it in the turn it's taking.",
+        "queued" => "Queued: it reads it when this turn ends.",
+        "stopped" => "Stopped.",
+        "interrupted" => "Stop went in, but it still reads as working: it may be on a queued message.",
+        "sent_now" => "It's reading its queue now.",
+        "pressed" => "Asked it to read its queue now.",
+        _ => "Done.",
+    }
+}
+
+/// Why the control plane didn't do it, in its own words.
+fn act_refused(e: &Failed) -> String {
+    match e {
+        Failed::Refused(m) | Failed::Missing(m) => format!("Not sent: {}", m.trim_end_matches('.')) + ".",
+        Failed::Down(m) => format!("That didn't go through: {m}. Try again."),
+    }
+}
+
+async fn session_say(State(app): St, headers: HeaderMap, UrlPath((node, id)): UrlPath<(String, String)>, Form(f): Form<SayForm>) -> Response {
+    let csrf = f.csrf.clone();
+    session_act(app, headers, node, id, &csrf, Act::Say(f.text)).await
+}
+
+async fn session_interrupt(State(app): St, headers: HeaderMap, UrlPath((node, id)): UrlPath<(String, String)>, Form(f): Form<SayForm>) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::Interrupt).await
+}
+
+async fn session_send_now(State(app): St, headers: HeaderMap, UrlPath((node, id)): UrlPath<(String, String)>, Form(f): Form<SayForm>) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::SendNow).await
 }
 
 fn no_store(mut r: Response) -> Response {
@@ -2670,6 +2813,49 @@ mod tests {
         assert_eq!((status, b.as_str()), (StatusCode::METHOD_NOT_ALLOWED, ""));
     }
 
+    /// The message box (sc-9814, stage 2) says things as the person signed in, through the control plane's say and
+    /// interrupt, and puts its refusal in its own words; the script gets JSON, a form without script comes back to
+    /// the page with a notice. A forged form (another CSRF) and a session outside their view say nothing.
+    #[tokio::test]
+    async fn the_message_box_speaks_as_the_person() {
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
+        assert!(page.contains(r#"action="/_/sessions/laptop/s1/say""#) && page.contains(r#"formaction="/_/sessions/laptop/s1/interrupt""#), "{page}");
+        // Without script: back to the page, with what happened.
+        let r = post_form(&app, "/_/sessions/laptop/s1/say", &sam, format!("csrf={csrf}&text=ship+it%0D%0Anow")).await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.starts_with("/sessions/laptop/s1?said=Queued"), "{to}");
+        assert!(seen.lock().unwrap().contains(&("say s1@laptop ship it\nnow".into(), Some("p_sam".into()))), "as Sam, CRLF made LF");
+        let page = get_page(&app, &to, &sam).await;
+        assert!(page.contains("Queued: it reads it when this turn ends."), "{page}");
+        // With script: JSON, a refusal in the control plane's words.
+        let req = Request::post("/_/sessions/laptop/s1/say")
+            .header(header::COOKIE, &sam)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("csrf={csrf}&text=busy")))
+            .unwrap();
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 1 << 16).await.unwrap()).unwrap();
+        assert_eq!(v["ok"], false);
+        assert!(v["words"].as_str().unwrap().contains("waiting on a prompt"), "{v}");
+        // Stop.
+        let r = post_form(&app, "/_/sessions/laptop/s1/interrupt", &sam, format!("csrf={csrf}")).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("said=Stopped"));
+        assert!(seen.lock().unwrap().contains(&("interrupt s1@laptop".into(), Some("p_sam".into()))));
+        // Empty words, a forged form, a session outside the view: nothing reaches the control plane.
+        let before = seen.lock().unwrap().len();
+        let r = post_form(&app, "/_/sessions/laptop/s1/say", &sam, format!("csrf={csrf}&text=+")).await;
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().contains("unsaid=Write"));
+        let r = post_form(&app, "/_/sessions/laptop/s1/say", &sam, "csrf=forged&text=hi".into()).await;
+        assert_ne!(r.status(), StatusCode::SEE_OTHER);
+        let r = post_form(&app, "/_/sessions/billing/s2/say", &sam, format!("csrf={csrf}&text=hi")).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
+    }
+
     /// A session's page reads its conversation and handoffs as the person signed in, shows a refusal as the control
     /// plane words it, and has no page for a session outside their view (sc-8029).
     #[tokio::test]
@@ -3202,6 +3388,32 @@ mod tests {
                 }),
             )
             .route("/v1/windows", get(|| async { axum::Json(serde_json::json!({"roles": [], "windows": []})) }))
+            .route(
+                "/v1/sessions/say",
+                post({
+                    let s5 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        // As the real one: a person's `attach`; Sam may say things in s1 only, and nothing past 409.
+                        let to = b["to"].as_str().unwrap_or_default().to_string();
+                        s5.lock().unwrap().push((format!("say {to} {}", b["text"].as_str().unwrap_or_default()), person(&h)));
+                        match (person(&h).as_deref(), to.as_str()) {
+                            (Some("p_sam"), "s1@laptop") if b["text"] == "busy" => (StatusCode::CONFLICT, axum::Json(serde_json::json!({"message": "api-tab@laptop is waiting on a prompt: answer it first"}))).into_response(),
+                            (Some("p_sam"), "s1@laptop") => axum::Json(serde_json::json!({"node": "laptop", "sessionId": "s1", "tab": "api-tab", "done": "queued"})).into_response(),
+                            _ => (StatusCode::FORBIDDEN, "may not attach").into_response(),
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/sessions/interrupt",
+                post({
+                    let s6 = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        s6.lock().unwrap().push((format!("interrupt {}", b["to"].as_str().unwrap_or_default()), person(&h)));
+                        axum::Json(serde_json::json!({"done": "stopped"}))
+                    }
+                }),
+            )
             .route(
                 "/v1/sessions/timeline",
                 get({

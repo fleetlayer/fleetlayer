@@ -163,6 +163,8 @@ pub struct SessionMeta {
     pub prompt: Option<Value>,
     /// The project its node groups it under (sc-9141), when the node has `projects:`.
     pub project: Option<String>,
+    /// The messages waiting in its queue, oldest first (`[{text, at, from?, messageId?}]`), when the harness says.
+    pub queued: Option<Vec<Value>>,
 }
 
 impl Session {

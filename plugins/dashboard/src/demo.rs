@@ -286,6 +286,10 @@ impl Demo {
                 "Rolled the gateway update out to the VPS and checked every service answers.",
             ),
         ];
+        // While it works, a message of the person's waits in its queue (the message box's Send now).
+        if sessions[0]["meta"]["status"] == "working" {
+            sessions[0]["meta"]["queued"] = json!([{"text": "When the tests pass, open the pull request as a draft.", "at": iso(now - min), "from": "dashboard"}]);
+        }
         // Rex holds the laptop's design review and the studio's captions, tmux the VPS's deploy; the laptop's notes are in a
         // plain terminal.
         for x in sessions.iter_mut() {

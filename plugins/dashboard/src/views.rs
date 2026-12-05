@@ -1434,20 +1434,29 @@ pub fn session_busy(x: &Session) -> bool {
     !matches!(x.status(), "idle" | "done" | "blocked")
 }
 
+/// What a session's page shows besides its conversation: the Share pane (inside Details), whether Details opens, and
+/// what goes under the newest messages (the queue and the message box).
+pub struct SessionParts<'a> {
+    pub sharing: &'a str,
+    pub details_open: bool,
+    pub foot: &'a str,
+}
+
 /// A session's own page (sc-9814): its conversation as a chat, live, with what it is (folder, ID, handoffs) folded
 /// away above it. `transcript` is the control plane's timeline answer, read as the person signed in (or why it
 /// can't be shown); `handoffs` the ones this session is an end of, as that person may see them; `before`, the page
 /// being shown when it's an earlier one (the pager that works without script); `sharing`, the Share pane, inside
-/// Details, which `details_open` opens (the pane open, or what a share just did).
+/// Details, which `details_open` opens (the pane open, or what a share just did); `composer`, the queue and the
+/// message box under the newest messages.
 pub fn session_page(
     x: &Session,
     c: &Ctx,
     transcript: Result<&serde_json::Value, &str>,
     handoffs: &[serde_json::Value],
     before: Option<u64>,
-    sharing: &str,
-    details_open: bool,
+    parts: SessionParts,
 ) -> String {
+    let SessionParts { sharing, details_open, foot: composer } = parts;
     let mut o = String::new();
     let _ = write!(
         o,
@@ -1567,7 +1576,7 @@ pub fn session_page(
             if live {
                 let _ = write!(
                     o,
-                    r#"<button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button>"#,
+                    r#"<button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div>"#,
                     icon("arrow-down")
                 );
             }
@@ -1575,6 +1584,65 @@ pub fn session_page(
         }
     }
     o
+}
+
+/// What waits in a session's queue (the person's and others' messages it reads when its turn ends), with Send now when
+/// the person may act: the line above the message box, which the chat's live updates replace.
+pub fn session_queue(x: &Session, base: &str, csrf: &str, can_say: bool) -> String {
+    let queued = x.meta.queued.as_deref().unwrap_or_default();
+    let mut o = String::from(r#"<div class="chat-queue" id="chat-queue">"#);
+    if !queued.is_empty() {
+        let _ = write!(
+            o,
+            r#"<p class="chat-queue-head">{} waiting in its queue</p><ol class="chat-queue-list">"#,
+            if queued.len() == 1 { "1 message".to_string() } else { format!("{} messages", queued.len()) }
+        );
+        for q in queued {
+            let _ = write!(o, r#"<li class="chat-queued">{}</li>"#, esc(q["text"].as_str().unwrap_or_default()));
+        }
+        o.push_str("</ol>");
+        if can_say {
+            let _ = write!(
+                o,
+                r#"<form method="post" action="{}/send-now" class="chat-queue-act"><input type="hidden" name="csrf" value="{}"><button type="submit" class="btn btn-sm">Send now</button></form>"#,
+                esc(base),
+                esc(csrf)
+            );
+        }
+    }
+    o.push_str("</div>");
+    o
+}
+
+/// The message box under the chat (sc-9814, stage 2): words go in as the person's own, through the control plane's
+/// say, as the phone's do. `can_say` is why it can't be used, when it can't (no person, or no delegate token);
+/// `note`, what the last send did (`Ok`) or why it didn't go (`Err`), when the page shows it without script;
+/// `draft_owner`, whose unsent draft the browser keeps (one person's never shows to the next on a shared browser).
+pub fn composer(
+    x: &Session,
+    base: &str,
+    csrf: &str,
+    draft_owner: &str,
+    can_say: Result<(), &str>,
+    note: Option<Result<&str, &str>>,
+) -> String {
+    if let Some(w) = can_say.err() {
+        return format!(r#"<p class="hint composer-off" role="note">{}</p>"#, esc(w));
+    }
+    let note_html = match note {
+        Some(Ok(m)) => format!(r#"<span class="is-ok">{}</span>"#, esc(m)),
+        Some(Err(m)) => format!(r#"<span class="is-bad">{}</span>"#, esc(m)),
+        None => String::new(),
+    };
+    format!(
+        r#"<form class="composer" method="post" action="{base}/say" data-draft="{draft}"><input type="hidden" name="csrf" value="{csrf}"><div class="composer-box"><label class="sr-only" for="say-text">Message to {tab}</label><textarea id="say-text" class="composer-text" name="text" rows="1" maxlength="100000" placeholder="Message {tab}" required></textarea><div class="composer-actions"><button type="submit" class="btn btn-sm composer-stop" formaction="{base}/interrupt" formnovalidate{stop_hidden}>{stop_icon}Stop</button><button type="submit" class="btn btn-sm btn-primary composer-send">Send</button></div></div><p class="composer-note" role="status" aria-live="polite">{note_html}</p></form>"#,
+        base = esc(base),
+        draft = esc(&format!("{}/{}/{}", draft_owner, x.node, x.session_id)),
+        csrf = esc(csrf),
+        tab = esc(&x.name()),
+        stop_hidden = if session_busy(x) { "" } else { " hidden" },
+        stop_icon = icon("player-pause"),
+    )
 }
 
 fn w_base(w: &crate::chat::Where) -> String {
@@ -1598,6 +1666,29 @@ mod tests {
         assert!(h.contains("--- a\n+++ b\n"), "headers before the hunk aren't marked: {h}");
         assert!(h.contains("THE NEW TEXT:\n- a rule\n"), "a list item isn't a removal: {h}");
         assert_eq!(short_or_block("one line", esc), "one line");
+    }
+
+    /// The message box under a session's chat (sc-9814, stage 2): Stop only while it works, its queue with Send now,
+    /// everything escaped, and in its place why it can't be used.
+    #[test]
+    fn the_message_box_shows_stop_and_the_queue_while_it_works() {
+        let x: Session = serde_json::from_value(serde_json::json!({
+            "sessionId": "s1", "node": "laptop",
+            "meta": {"tab": "api", "status": "working", "queued": [{"text": "then <b>ship</b>", "at": "2026-12-05T10:00:00Z"}]}
+        }))
+        .unwrap();
+        let q = session_queue(&x, "/_/sessions/laptop/s1", "c", true);
+        assert!(q.contains("1 message waiting in its queue") && q.contains("then &lt;b&gt;ship&lt;/b&gt;"), "{q}");
+        assert!(q.contains(r#"action="/_/sessions/laptop/s1/send-now""#), "{q}");
+        assert!(!session_queue(&x, "/_/sessions/laptop/s1", "c", false).contains("send-now"), "no Send now without the right");
+        let c = composer(&x, "/_/sessions/laptop/s1", "c", "p", Ok(()), Some(Err("Not sent: <x>.")));
+        assert!(c.contains(r#"class="btn btn-sm composer-stop" formaction="/_/sessions/laptop/s1/interrupt" formnovalidate>"#), "{c}");
+        assert!(c.contains("Message api") && c.contains("Not sent: &lt;x&gt;."), "{c}");
+        let idle: Session = serde_json::from_value(serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"status": "idle"}})).unwrap();
+        assert!(composer(&idle, "/b", "c", "p", Ok(()), None).contains("formnovalidate hidden>"));
+        assert_eq!(session_queue(&idle, "/b", "c", true), r#"<div class="chat-queue" id="chat-queue"></div>"#);
+        let off = composer(&idle, "/b", "c", "p", Err("sign in <first>"), None);
+        assert!(off.contains("composer-off") && !off.contains("<form") && off.contains("&lt;first&gt;"), "{off}");
     }
 
     fn ctx() -> Ctx<'static> {
