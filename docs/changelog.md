@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Fleetlayer Approve's window comes up focused, ready for Touch ID.** The Mac plugin started the app as a plain
+  child of the node, and since macOS 14 such an app can't bring itself to the front, so a request needed a click before
+  a touch. The plugin now opens it through Launch Services (`open -n -W -a`); a request answered elsewhere still closes
+  its window within two seconds.
 - **A page's chat works for a session whose tab name has spaces.** The pages service cut
   `<meta name="fleetlayer-session" content="fleetlayer architecture@agents">` at the first space, so an HTML mock-up
   from such a session showed "isn't <tab>@<node>" and had no chat; the address now ends at the first space after its

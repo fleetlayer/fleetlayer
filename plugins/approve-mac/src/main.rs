@@ -5,8 +5,9 @@
 //! the Fleetlayer Approve app with nothing but the request's ID. The app fetches the request from the control plane
 //! itself, shows all of it, and signs the person's decision with a key in the Secure Enclave that only works after a
 //! fingerprint, so nothing this plugin (or anything else running as the person) passes it can change what's shown or
-//! signed. An `access.decided` for the same request closes the app's window: the first answer wins, here, on the
-//! phone or in the dashboard.
+//! signed. The app is opened through Launch Services, so its window comes up focused and takes a touch at once. When
+//! the request is answered anywhere else (the first answer wins, here, on the phone or in the dashboard), the app sees
+//! it within two seconds and closes its window.
 //!
 //! ```yaml
 //! - name: approve-mac
@@ -120,7 +121,7 @@ impl State {
         if open.contains_key(&id) || open.len() >= MAX_OPEN {
             return;
         }
-        match tokio::process::Command::new(&self.cfg.app).args(["--approval", &id]).kill_on_drop(true).spawn() {
+        match launch(&self.cfg.app, &id).kill_on_drop(true).spawn() {
             Ok(child) => {
                 tracing::info!(id, "showing a request");
                 open.insert(id, child);
@@ -139,6 +140,27 @@ impl State {
         if let Some(mut c) = self.open.lock().await.remove(id) {
             let _ = c.kill().await;
             tracing::info!(id, "closed: answered elsewhere");
+        }
+    }
+}
+
+/// How the app is started for one request. An app inside a bundle goes through Launch Services (`open`), which brings
+/// it to the front with its window focused, ready for a touch: since macOS 14 an app the node starts as a plain child
+/// can't make itself active, so the person had to click its window before Touch ID took a finger. `-n` gives each
+/// request its own copy and `-W` keeps `open` running until that copy quits, so the open windows can still be counted.
+/// Killing `open` doesn't quit the app; it closes its own window within two seconds of the request being answered
+/// elsewhere. A bare executable (a development build) is started directly.
+fn launch(app: &std::path::Path, id: &str) -> tokio::process::Command {
+    match app.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")) {
+        Some(bundle) => {
+            let mut c = tokio::process::Command::new("/usr/bin/open");
+            c.arg("-n").arg("-W").arg("-a").arg(bundle).args(["--args", "--approval", id]);
+            c
+        }
+        None => {
+            let mut c = tokio::process::Command::new(app);
+            c.args(["--approval", id]);
+            c
         }
     }
 }
@@ -266,6 +288,24 @@ mod tests {
         assert!(glob("a*b*c", "aXbYc") && !glob("a*b*c", "acb"));
         assert!(glob("exact", "exact") && !glob("exact", "exactly"));
         assert!(!glob("ab*ba", "aba"), "the ends can't overlap");
+    }
+
+    #[test]
+    fn a_bundled_app_opens_through_launch_services_so_it_comes_up_focused() {
+        let args = |c: &tokio::process::Command| {
+            let c = c.as_std();
+            let mut v = vec![c.get_program().to_string_lossy().into_owned()];
+            v.extend(c.get_args().map(|a| a.to_string_lossy().into_owned()));
+            v
+        };
+        assert_eq!(
+            args(&launch(&default_app(), "ap_1")),
+            ["/usr/bin/open", "-n", "-W", "-a", "/Applications/Fleetlayer Approve.app", "--args", "--approval", "ap_1"]
+        );
+        assert_eq!(
+            args(&launch(std::path::Path::new("/tmp/build/fleetlayer-approve"), "ap_2")),
+            ["/tmp/build/fleetlayer-approve", "--approval", "ap_2"]
+        );
     }
 
     #[test]
