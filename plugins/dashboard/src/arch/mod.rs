@@ -799,6 +799,9 @@ mod tests {
                         );
                     }
                 }
+                if *k == "cloud" {
+                    assert!(g.contains("VM (kvm) on build-server"), "cloud: a VM names its host");
+                }
                 assert!(g.contains("a-lock"), "{k}: signed lines carry a lock");
                 assert!(g.contains(&format!("t-{}", t.as_str())));
             }

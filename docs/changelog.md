@@ -52,6 +52,8 @@ Most releases need only the installer or a node's own update. These need more, o
   each machine with what it runs on (physical, a VM or a container, its host or cloud; VMs under their host), and on
   each network a machine is on, the ports it opens there: red to the internet, amber to a LAN, green to the tailnet or a
   VPN only. From the nodes' `placement` (sc-9416).
+- **Architecture's Cloud layout says what each machine is.** A physical machine, a VM or a container, with its
+  hypervisor or cloud, and a VM or container sits right under the machine it runs on (sc-9416).
 - **A build queue's alert no longer flaps at its threshold.** Once `lease.queue` has tripped, it clears only when the
   oldest wait is under half of `alert_wait_after` and five minutes have passed, so a pool running right at its
   threshold no longer wakes its subscriber every minute.

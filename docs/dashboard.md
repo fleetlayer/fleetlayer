@@ -83,7 +83,8 @@ admin (People, Teams, Rules, Access, Guests).
   the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
   1Password, Matrix, Slack). Each webhook's line says how it's protected: green with a lock when the control plane
   checks the sender's signature (GitHub, Sentry, CircleCI), amber when only the secret in the endpoint's address
-  protects it. Seven layouts: **Cloud** (nested boxes by where things run), **Columns** (in the order a delivery
+  protects it. Seven layouts: **Cloud** (nested boxes by where things run, each machine saying what it is, a VM or a
+  container right under the machine it runs on), **Columns** (in the order a delivery
   travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail),
   **Access** (who may use what: a row for each node, a column for each kind of reach and each shared tool, command and
   pages space, every cell allowed, asks first, allowed to some of the other nodes, or denied, as the access policy

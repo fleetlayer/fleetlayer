@@ -88,11 +88,37 @@ pub fn draw(f: &Fleet, title: &str) -> (String, f64, f64) {
     let col_x = [mx0, mx0 + mw + 24.0];
     let mut col_y = [TOP, TOP];
     let mut placed = vec![];
-    for m in &f.machines {
+    // A VM or container goes right under the machine it runs on, in the same column, and says so.
+    let host_of = |m: &super::AMachine| m.placement.as_ref().and_then(|p| p.host.clone());
+    let is_guest =
+        |m: &super::AMachine| host_of(m).is_some_and(|h| h != m.name && f.machines.iter().any(|o| o.name == h));
+    let mut order: Vec<usize> = vec![];
+    for (i, m) in f.machines.iter().enumerate().filter(|(_, m)| !is_guest(m)) {
+        order.push(i);
+        order.extend(
+            f.machines
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| is_guest(g) && host_of(g).as_deref() == Some(&m.name))
+                .map(|(j, _)| j),
+        );
+    }
+    let mut last_col = 0;
+    for i in order {
+        let m = &f.machines[i];
         let inner = mw - 24.0;
         let tiles: Vec<Tile> = m.nodes.iter().map(|n| Tile { h: node_h(&n.plugins, inner) }).collect();
-        let h = 44.0 + tiles.iter().map(|t| t.h + 8.0).sum::<f64>() + 4.0;
-        let c = if col_y[0] <= col_y[1] { 0 } else { 1 };
+        let kind = m.kind_label();
+        let head = if kind.is_some() { 54.0 } else { 44.0 };
+        let h = head + tiles.iter().map(|t| t.h + 8.0).sum::<f64>() + 4.0;
+        let c = if is_guest(m) {
+            last_col
+        } else if col_y[0] <= col_y[1] {
+            0
+        } else {
+            1
+        };
+        last_col = c;
         let (x, y) = (col_x[c], col_y[c]);
         col_y[c] += h + 16.0;
         group(
@@ -102,7 +128,10 @@ pub fn draw(f: &Fleet, title: &str) -> (String, f64, f64) {
             m.os,
             if m.online() { "a-machine" } else { "a-machine a-off" },
         );
-        let mut ty = y + 40.0;
+        if let Some(k) = &kind {
+            s.text(x + 38.0, y + 35.0, "a-meta", &clip(k, 38));
+        }
+        let mut ty = y + head - 4.0;
         for (n, t) in m.nodes.iter().zip(&tiles) {
             let class = match (n.online, n.role) {
                 (false, _) => "a-tile a-off",
@@ -120,7 +149,7 @@ pub fn draw(f: &Fleet, title: &str) -> (String, f64, f64) {
             chips(&mut s, &n.plugins, x + 22.0, ty + 42.0, inner - 20.0, "");
             ty += t.h + 8.0;
         }
-        placed.push((c, x, y, h));
+        placed.push((c, x, y, i));
     }
     // Node links: a spine down each column of machines, from the control plane.
     let spine = [mx0 - 18.0, col_x[1] - 12.0];
@@ -150,8 +179,8 @@ pub fn draw(f: &Fleet, title: &str) -> (String, f64, f64) {
             s.logo(o.brand.logo, ox + 22.0, y + 12.0, 22.0, false);
             s.text(ox + 52.0, y + 27.0, "a-name", &clip(&o.brand.name, 16));
             s.text(ox + 22.0, y + 50.0, "a-meta", &clip(&o.why, 26));
-            for (j, (c, x, my, _)) in placed.iter().enumerate() {
-                if f.machines[j].nodes.iter().any(|n| o.from.contains(&n.name)) {
+            for (c, x, my, j) in &placed {
+                if f.machines[*j].nodes.iter().any(|n| o.from.contains(&n.name)) {
                     let gx = ox - 14.0 + (i % 4) as f64 * 3.0;
                     let from_y = my + 30.0 + i as f64 * 6.0;
                     // A machine in the left column goes up the gap between the columns and over the top, never
