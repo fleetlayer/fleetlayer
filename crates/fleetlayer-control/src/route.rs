@@ -2689,14 +2689,24 @@ mod tests {
             for (tab, cwd) in
                 [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~/app")]
             {
-                let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd), "the Fleetlayer app", None)
-                    .await
-                    .unwrap_err();
+                let e = start_as_person(
+                    &app,
+                    "default",
+                    "person:nathan",
+                    "home",
+                    spec(tab, cwd),
+                    "the Fleetlayer app",
+                    None,
+                )
+                .await
+                .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{tab} {cwd}: {}", e.message);
             }
             let resume = l::StartSpec { resume: Some("s0".into()), ..spec("review", "/srv/app") };
             assert!(
-                start_as_person(&app, "default", "person:nathan", "home", resume, "the Fleetlayer app", None).await.is_err()
+                start_as_person(&app, "default", "person:nathan", "home", resume, "the Fleetlayer app", None)
+                    .await
+                    .is_err()
             );
             // Only a harness the node offers: a session manager would run any other name as a program.
             let bash = l::StartSpec { harness: Some("bash".into()), ..spec("review", "/srv/app") };
@@ -2737,9 +2747,17 @@ mod tests {
             let policy =
                 "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: person:dana, can: start, to: \"*@home\" }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
-            start_as_person(&app, "default", "person:dana", "home", spec("pairing", "/srv/app"), "the Fleetlayer app", None)
-                .await
-                .unwrap();
+            start_as_person(
+                &app,
+                "default",
+                "person:dana",
+                "home",
+                spec("pairing", "/srv/app"),
+                "the Fleetlayer app",
+                None,
+            )
+            .await
+            .unwrap();
             let served = home.served.lock().await.clone();
             let prompt = served[1]["prompt"].as_str().unwrap_or_default();
             assert!(prompt.contains("dana") && prompt.ends_with("fix the build"), "{prompt}");
@@ -2752,13 +2770,15 @@ mod tests {
             let (app, home) = fleet().await;
             let i = crate::people::NewInvite { handle: "dana", role: "member", teams: &[], person: None };
             let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
-            let dana = crate::people::invite_redeem(&app.db, &code, crate::people::Redeemer::New { display_name: "dana" })
-                .await
-                .unwrap()
-                .person;
+            let dana =
+                crate::people::invite_redeem(&app.db, &code, crate::people::Redeemer::New { display_name: "dana" })
+                    .await
+                    .unwrap()
+                    .person;
             let owner = crate::people::Owner::Person(dana);
             crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
-            let policy = "version: 2\ndefault: allow\nask:\n  - { who: person:dana, can: start, to: \"*@home\", for: once }\n";
+            let policy =
+                "version: 2\ndefault: allow\nask:\n  - { who: person:dana, can: start, to: \"*@home\", for: once }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
             app.links.harnesses.lock().await.insert(
                 ("default".into(), "home".into()),
@@ -2771,7 +2791,9 @@ mod tests {
                 notify: Some(l::Notify::Off),
                 ..Default::default()
             };
-            let start = |tier: Option<u8>| start_as_person(&app, "default", "person:dana", "home", spec(), "the Fleetlayer app", tier);
+            let start = |tier: Option<u8>| {
+                start_as_person(&app, "default", "person:dana", "home", spec(), "the Fleetlayer app", tier)
+            };
             let e = start(Some(2)).await.unwrap_err();
             assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
             let (id, detail): (String, Option<String>) =
