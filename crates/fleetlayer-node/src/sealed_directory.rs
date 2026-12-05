@@ -2,8 +2,9 @@
 //! names (its tab, title and folder) in its session reports as an envelope (kind `session.directory`, subject
 //! `<node> <session id>`) sealed to the same readers as summaries ([`crate::sealed`]): itself and the nodes it anchored.
 //! A reader's node opens them in the fleet it lists (`fleetlayer fleet`, the MCP `fleet` tool, the apps through it).
-//! The control plane passes them on unread. Until clear names stop (step 2b-ii) the clear fields are still sent too;
-//! an opened entry wins over them.
+//! The control plane passes them on unread. The clear fields aren't sent while names are sealed (step 2b-ii C3), nor
+//! the ones that can carry a name or a folder (`openUrl`, `resumeCommand`); a reader whose own node seals names shows
+//! no name for a session whose entry doesn't open, never one the plane put in the clear.
 //!
 //! - **Believed only from the node it names:** the sender must be that node (by the sign key its anchor names), and
 //!   the subject must be that node and that session.
@@ -36,6 +37,38 @@ pub struct Names {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// The session manager's workspace (herdr's), a name its person chose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// The project it's grouped under (`meta.project`): the person's name for it, matched from its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// What a session report carries that names a session, its folder or who last spoke to it: left out while names are
+/// sealed. A sender's label (`review (laptop)`) is a tab too.
+const CLEAR_META: [&str; 6] = ["tab", "workspace", "openUrl", "resumeCommand", "project", "chosenProject"];
+const CLEAR_TOP: [&str; 2] = ["title", "cwd"];
+
+/// Take the names out of a session as reported: what [`CLEAR_META`] and [`CLEAR_TOP`] list, and the senders its turn
+/// and its refused messages name.
+fn strip(s: &mut Value) {
+    if let Some(meta) = s.get_mut("meta").and_then(Value::as_object_mut) {
+        for k in CLEAR_META {
+            meta.remove(k);
+        }
+        if let Some(turn) = meta.get_mut("turn").and_then(Value::as_object_mut) {
+            turn.remove("from");
+        }
+        if let Some(r) = meta.get_mut("refusedWhileBlocked").and_then(Value::as_object_mut) {
+            r.insert("lastFrom".into(), json!(""));
+        }
+    }
+    if let Some(o) = s.as_object_mut() {
+        for k in CLEAR_TOP {
+            o.remove(k);
+        }
+    }
 }
 
 pub fn subject(node: &str, session_id: &str) -> String {
@@ -59,15 +92,28 @@ static SEEN: std::sync::Mutex<Option<HashMap<String, u64>>> = std::sync::Mutex::
 
 fn names_of(s: &Value) -> Names {
     let text = |v: &Value| v.as_str().filter(|t| !t.is_empty()).map(str::to_string);
-    Names { tab: text(&s["meta"]["tab"]), title: text(&s["title"]), cwd: text(&s["cwd"]) }
+    Names {
+        tab: text(&s["meta"]["tab"]),
+        title: text(&s["title"]),
+        cwd: text(&s["cwd"]),
+        workspace: text(&s["meta"]["workspace"]),
+        project: text(&s["meta"]["project"]),
+    }
 }
 
-/// Add each session's sealed entry to a session report (`link/sessions`), while this node seals names. One that can't be
-/// sealed (no sign key) is left out: readers fall back to what's in the clear.
+/// While this node seals names: add each session's sealed entry to a session report (`link/sessions`), and take its
+/// names out of what goes in the clear. One that can't be sealed (no sign key, no readers) goes with no name at all.
 pub async fn add_entries(node: &Node, sessions: &mut [Value]) {
     if !crate::sealed_names::on(node) {
         return;
     }
+    seal_entries(node, sessions).await;
+    for s in sessions.iter_mut() {
+        strip(s);
+    }
+}
+
+async fn seal_entries(node: &Node, sessions: &mut [Value]) {
     let Some(signer) = node.audit.envelope_signer() else { return };
     let mut keys = vec![node.pq_public_key.clone()];
     keys.extend(crate::sealed::anchored(node).await.into_iter().filter_map(|(_, pin)| pin.pq));
@@ -124,9 +170,15 @@ fn seal(
 }
 
 /// Open the directory entries in a fleet answer (`link/fleet`): each session whose entry opens, from the node it names,
-/// gets its tab, title and folder from it. An entry that doesn't open is dropped, and the session keeps what's in the
-/// clear.
+/// gets its tab, title, folder and workspace from it. An entry that doesn't open is dropped. While this node seals
+/// names, every session's clear names are dropped first, so one whose entry doesn't open shows none: the plane can't
+/// put a name of its own choosing beside a session.
 pub async fn open_in(node: &Node, answer: &mut Value) {
+    if crate::sealed_names::on(node) {
+        for s in answer.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() {
+            strip(s);
+        }
+    }
     let any = answer["sessions"].as_array().is_some_and(|l| l.iter().any(|s| s.get("directory").is_some()));
     if !any {
         return;
@@ -178,7 +230,14 @@ fn apply(s: &mut Value, n: &Names) {
     if !s["meta"].is_object() {
         s["meta"] = json!({});
     }
-    s["meta"]["tab"] = json!(n.tab);
+    // A tab that would read as a person or a plugin (`person:…`) isn't shown as one, whoever sealed it.
+    let tab = n.tab.as_deref().filter(|t| !fleetlayer_protocol::ext::reserved_tab(t));
+    s["meta"]["tab"] = json!(tab);
+    for (k, v) in [("workspace", &n.workspace), ("project", &n.project)] {
+        if let Some(v) = v {
+            s["meta"][k] = json!(v);
+        }
+    }
     s["title"] = json!(n.title);
     s["cwd"] = json!(n.cwd);
 }
@@ -189,6 +248,33 @@ mod tests {
     use fleetlayer_plane::envelope::{EdSigner, Signer};
 
     #[test]
+    fn a_report_sealed_names_carries_no_name_or_folder_in_the_clear() {
+        let mut s = json!({
+            "sessionId": "s1", "title": "Fix CI", "cwd": "/srv/app",
+            "meta": {"tab": "review", "workspace": "work", "openUrl": "herdr://review", "resumeCommand": "cd /srv/app && claude -r s1",
+                     "project": "api", "chosenProject": "api", "turn": {"cause": "message", "from": "ci (laptop)"},
+                     "refusedWhileBlocked": {"count": 1, "lastFrom": "ci (laptop)"},
+                     "address": "w1-p3", "status": "idle", "running": true},
+        });
+        let before = names_of(&s);
+        assert_eq!(before.workspace.as_deref(), Some("work"), "the workspace is sealed with the names");
+        strip(&mut s);
+        assert_eq!(
+            s,
+            json!({"sessionId": "s1", "meta": {"address": "w1-p3", "status": "idle", "running": true,
+                "turn": {"cause": "message"}, "refusedWhileBlocked": {"count": 1, "lastFrom": ""}}}),
+            "only what names nothing is left"
+        );
+        // An entry opened puts them back for the reader.
+        apply(&mut s, &before);
+        assert_eq!((s["meta"]["tab"].as_str(), s["meta"]["workspace"].as_str()), (Some("review"), Some("work")));
+        assert_eq!(s["meta"]["project"].as_str(), Some("api"));
+        // A sealed tab that reads as a person isn't shown as one.
+        apply(&mut s, &Names { tab: Some("person:nathan".into()), ..before });
+        assert!(s["meta"]["tab"].is_null());
+    }
+
+    #[test]
     fn an_entry_opens_only_from_the_node_it_names_and_never_rolls_back() {
         let home = EdSigner::new(fleetlayer_plane::Key::from_seed(&[1; 32]));
         let other = EdSigner::new(fleetlayer_plane::Key::from_seed(&[2; 32]));
@@ -197,7 +283,7 @@ mod tests {
         let mut senders = HashMap::new();
         senders.insert(home.admin().kid.clone(), ("home".to_string(), home.admin().clone()));
         senders.insert(other.admin().kid.clone(), ("other".to_string(), other.admin().clone()));
-        let names = Names { tab: Some("review".into()), title: Some("Fix CI".into()), cwd: Some("/srv/app".into()) };
+        let names = Names { tab: Some("review".into()), title: Some("Fix CI".into()), cwd: Some("/srv/app".into()), workspace: None, project: None };
         let env = seal(&home, "home", "s1", &names, &readers, 100).unwrap();
         let mut seen = HashMap::new();
         assert_eq!(open_one(&me, &senders, "home", "s1", &env, &mut seen).unwrap(), names);

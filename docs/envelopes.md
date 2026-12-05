@@ -141,16 +141,31 @@ work is still known by its session ID.
   sealed. Not sealed yet: a handoff onto the same node sends its new tab (by default the old session's name) in the
   clear, and handing off a session on another node names it in the prompt.
 
-Each node also puts its sessions' names (tab, title and folder) in its session reports as a **sealed directory
-entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored, as
-summaries are. The plane passes it on unread; a node opens it in the fleet it lists (`fleetlayer fleet`, the MCP
-`fleet` tool, and plugins such as the dashboard through it), believing an entry only from the node it names and never
-an older one after a newer (remembered until that node restarts). For now the clear fields are still sent beside it; with them gone, a session started by
-sealed tab is shown by its name again everywhere that goes through a node.
+Each node also puts its sessions' names (tab, title, folder and workspace) in its session reports as a **sealed
+directory entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored,
+as summaries are, and sends none of them in the clear, nor the fields that can carry a name or a folder (the session
+manager's open link and resume command). The plane passes the entry on unread; a node opens it in the fleet it lists
+(`fleetlayer fleet`, the MCP `fleet` tool, and plugins such as the dashboard through it), believing an entry only from
+the node it names and never an older one after a newer (remembered until that node restarts).
 
-**Until the clear fields stop, the plane itself, and the phone app that reads the plane directly, show a session
-started by sealed tab by its ID, not its tab.** Transcript searches and session lists still carry names the plane reads; they move to
-sealed addresses in later releases.
+- **A session whose entry doesn't open shows no name**, never one in the clear: a node whose fleet seals names drops
+  any clear name from the fleet it lists before opening the entries, so a plane can't put a name of its choosing
+  beside a session. One whose node couldn't seal its entry (no sign key yet) goes with no name at all.
+- **The plane itself, and the phone app that reads the plane directly, show sessions by their IDs.** The phone shows
+  names once it can open entries itself (sc-9683).
+- **Also left out:** the project a session is grouped under (sealed in its entry), and who last spoke to it (its
+  turn's and its refused messages' senders). A node learns that the plane seals names from its welcome, so even its
+  first report goes without them. Subscriptions, watches and event reads a session sets on itself, and the starts a
+  node records for its own sessions, name it by its session ID. A handoff or switch onto the same node seals its new
+  tab too, and a handoff from a session on another node names it in the new session's prompt only as "a session on
+  <node>", whose ID `fleetlayer session handoff-note` gives.
+- **What the plane can still see:** each session's ID, node, status and timing, and the terminal pane's address,
+  which names nothing. A start's folder and prompt go in the clear (sc-10058). Transcript searches still carry names the plane
+  reads; they move to sealed addresses in a later release.
+- **What doesn't work yet with names sealed:** a subscription that starts or resumes a session by its tab (the plane
+  can't match a session to a tab any more), interviews (the guest's tab isn't seen), the warning on a guest's share
+  about what the access policy lets it read, and suggested folders for a new session in the dashboard (sc-10056,
+  sc-10057); until then, keep `sealed_names` off where you rely on them.
 
 ## The API
 

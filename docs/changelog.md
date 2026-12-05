@@ -168,6 +168,15 @@ Most releases need only the installer or a node's own update. These need more, o
   null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
+- **With sealed names, session reports carry no names in the clear** (sc-9581). A node sends its sessions' tab, title,
+  folder and workspace only in their sealed directory entries, and leaves out the open link and resume command, which
+  can carry them. A node whose fleet seals names shows no name for a session whose entry doesn't open, never one the
+  plane put in the clear. The plane and the phone show sessions by ID until the phone can open entries. Projects
+  are sealed with the names; senders of a session's last turn are left out; a plane says it seals names in its
+  welcome (`sealedNames`), so a node's first report already goes without them. Self-subscriptions, watches and the
+  parent a node records name sessions by ID, handoffs and switches onto the same node seal their tab, and a handoff
+  from another node's session names it in the new prompt only by its node. Subscription starts by tab, interviews,
+  guest-share warnings and suggested folders don't work with names sealed yet.
 - **A resume needs the right to act on the session** (sc-9581). Resuming makes the caller the session's parent, with
   close and read of its whole history, so it's now checked as `close` and `read` of the session as well as `start`.
   A session that may only start sessions on a node can't resume someone else's ended session there; its parent or a

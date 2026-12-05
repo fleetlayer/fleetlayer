@@ -160,10 +160,16 @@ pub async fn after_missed(
     Some("it isn't running: its subscription is starting it, and the event is its first prompt".into())
 }
 
-/// Whether a session with tab `tab` runs on `node`, as the node last reported.
+/// Whether the session a target names runs on `node`, as the node last reported: `name` is its tab, or (with names
+/// sealed, sc-9581, when reports carry no tabs) its session ID.
+fn names(s: &serde_json::Value, name: &str) -> bool {
+    s["meta"]["tab"].as_str() == Some(name) || s["sessionId"].as_str() == Some(name)
+}
+
+/// Whether a session with tab or session ID `tab` runs on `node`, as the node last reported.
 async fn running_tab(app: &App, tenant: &str, node: &str, tab: &str) -> bool {
     db::node_sessions(&app.db, tenant, node).await.unwrap_or_default().iter().any(|s| {
-        s["meta"]["tab"].as_str() == Some(tab) && s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true)
+        names(s, tab) && s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true)
     })
 }
 
@@ -172,7 +178,7 @@ async fn running_tab(app: &App, tenant: &str, node: &str, tab: &str) -> bool {
 async fn running_address(app: &App, tenant: &str, node: &str, tab: &str) -> Option<String> {
     let sessions = db::node_sessions(&app.db, tenant, node).await.unwrap_or_default();
     let live = |s: &&serde_json::Value| s["ended"].is_null() && s["meta"]["running"].as_bool().unwrap_or(true);
-    if sessions.iter().filter(live).any(|s| s["meta"]["tab"].as_str() == Some(tab)) {
+    if sessions.iter().filter(live).any(|s| names(s, tab)) {
         return Some(format!("{tab}@{node}"));
     }
     let ids = db::sessions_named(&app.db, tenant, node, tab).await.unwrap_or_default();
@@ -668,6 +674,14 @@ mod tests {
         db::subscribe(&app.db, "default", &subscription(None)).await.unwrap();
         publish(&app, 1).await;
         assert_eq!(starts(&node, 1).await[0]["resume"], "anywhere");
+    }
+
+    #[test]
+    fn a_target_names_a_session_by_its_tab_or_with_names_sealed_its_id() {
+        let s = serde_json::json!({"sessionId": "u1", "meta": {"tab": "ci"}});
+        assert!(names(&s, "ci") && names(&s, "u1") && !names(&s, "other"));
+        // Sealed: no tab in the report, found by its ID alone.
+        assert!(names(&serde_json::json!({"sessionId": "u1", "meta": {}}), "u1"));
     }
 
     #[tokio::test]

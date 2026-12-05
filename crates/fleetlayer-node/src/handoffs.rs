@@ -89,7 +89,13 @@ pub async fn send(
         Some(s) => format!("{}@{}", Session::wire_name(node, Some(s)).await?, node.name),
         None => from,
     };
-    let text = prompt(&id, &from, ask.note.as_deref(), ask.prompt.as_deref());
+    // One on another node, named by its tab, goes sealed to its node, so the prompt (which the plane reads) can't name
+    // it: the new session finds its ID in the handoff (`fleetlayer session handoff-note`).
+    let unnamed = from_session.is_none() && crate::sealed_names::sealing(node).await?;
+    let text = match from.rsplit_once('@') {
+        Some((_, at)) if unnamed => prompt_unnamed(&id, at, ask.note.as_deref(), ask.prompt.as_deref()),
+        _ => prompt(&id, &from, ask.note.as_deref(), ask.prompt.as_deref()),
+    };
     let sender = crate::start::wire_sender(node, caller).await?;
     let spec = StartSpec {
         tab: Some(tab),
@@ -203,7 +209,20 @@ fn new_id() -> String {
 
 /// The new session's first prompt.
 pub fn prompt(id: &str, from: &str, note: Option<&str>, more: Option<&str>) -> String {
-    let mut out = format!("You're taking over the work of {from} (Fleetlayer handoff {id}).");
+    body(format!("You're taking over the work of {from} (Fleetlayer handoff {id})."), id, from, note, more)
+}
+
+/// The first prompt when the session handing off can't be named in it (a session on `at`, its name sealed): the
+/// handoff gives its ID.
+fn prompt_unnamed(id: &str, at: &str, note: Option<&str>, more: Option<&str>) -> String {
+    let head = format!(
+        "You're taking over the work of a session on {at} (Fleetlayer handoff {id}). `fleetlayer session handoff-note \
+         {id}` shows its session ID: use it where `<its ID>` stands below."
+    );
+    body(head, id, &format!("<its ID>@{at}"), note, more)
+}
+
+fn body(mut out: String, id: &str, from: &str, note: Option<&str>, more: Option<&str>) -> String {
     match note.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) if n.len() <= NOTE_INLINE_MAX => {
             out.push_str(&format!(
@@ -253,6 +272,14 @@ mod tests {
         let late = maybe_started(late, "h0123456789abcdef");
         assert!(late.message.contains("may have started all the same (handoff h0123456789abcdef)"), "{}", late.message);
         assert!(crate::deliver::may_have_arrived(&late));
+    }
+
+    #[test]
+    fn a_session_whose_name_is_sealed_is_found_through_the_handoff() {
+        let p = prompt_unnamed("h0123456789abcdef", "laptop", Some("Tests pass."), None);
+        assert!(p.starts_with("You're taking over the work of a session on laptop (Fleetlayer handoff h0123456789abcdef)."));
+        assert!(p.contains("`fleetlayer session handoff-note h0123456789abcdef` shows its session ID"), "{p}");
+        assert!(p.contains("fleetlayer transcript <its ID>@laptop --tail"), "{p}");
     }
 
     #[test]

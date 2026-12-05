@@ -101,7 +101,8 @@ pub fn on(node: &Node) -> bool {
     flag_file(node).exists()
 }
 
-fn start(node: &Node) {
+/// Seal names from now on: the control plane said it seals them (its welcome, or its fleet).
+pub fn start(node: &Node) {
     if on(node) {
         return;
     }
@@ -166,8 +167,10 @@ pub async fn address_of(node: &Node, to: &str) -> Result<(String, Option<Value>)
 
 /// `to` (a session's name on `target`) sealed to `target`'s anchored key, signed by this node.
 pub async fn seal(node: &Node, target: &str, a: &Address) -> Result<Value, RpcError> {
+    // To itself (a handoff onto this node): its own key, which needs no anchor.
     let pin = crate::sealed::anchored(node).await.into_iter().find(|(name, _)| name == target).map(|(_, p)| p);
-    let pq = pin.and_then(|p| p.pq).ok_or_else(|| {
+    let own = (target == node.name).then(|| node.pq_public_key.clone());
+    let pq = own.or_else(|| pin.and_then(|p| p.pq)).ok_or_else(|| {
         RpcError::refused(format!(
             "session names are sealed on this fleet, and {target}'s keys aren't anchored on {}: a session there can be \
              named only once a person has confirmed its keys at the sign-in service",
@@ -230,7 +233,8 @@ fn open_with(
     Ok((from, a))
 }
 
-/// Starts by sealed tab (sc-9581): a start on another node, with names sealed, carries its new tab sealed to that node
+/// Starts by sealed tab (sc-9581): a start through the plane (on another node, or a handoff onto this one), with names
+/// sealed, carries its new tab sealed to that node
 /// for this one start (the address's `delivery` is a fresh start ID), and the node answers with the tab sealed back
 /// to the caller's node under the same ID. The plane sees neither, only the session ID.
 ///
@@ -238,7 +242,8 @@ fn open_with(
 /// opens the answer ([`open_started`]); None when nothing was sealed.
 pub async fn seal_start(node: &Node, req: &mut l::SessionStart) -> Result<Option<String>, RpcError> {
     let Some(tab) = req.spec.tab.clone() else { return Ok(None) };
-    if req.node == node.name || !sealing(node).await? {
+    // A start on this node itself through the plane (a handoff or switch onto it) is sealed to this node too.
+    if !sealing(node).await? {
         return Ok(None);
     }
     let mut b = [0u8; 8];

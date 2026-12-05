@@ -496,8 +496,12 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     if let Some(m) = moving.filter(|m| m.url == cfg.url) {
         watch_confirmation(node.clone(), m);
     }
-    // A new link may be to a control plane started with other settings (`sealed_names`): ask it afresh.
+    // A new link may be to a control plane started with other settings (`sealed_names`): ask it afresh. One that seals
+    // names says so in its welcome, so the first session report already goes without them.
     crate::sealed::forget_fleet();
+    if welcome.sealed_names {
+        crate::sealed_names::start(node);
+    }
     *node.link.peer.lock().await = Some(peer.clone());
     *node.link.last_error.lock().await = None;
     node.link.linked.notify_waiters();

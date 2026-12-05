@@ -68,8 +68,15 @@ pub async fn open(
         let started = here(node, spec, from.as_deref()).await?;
         // Who started it, for the control plane to record (starts through it are recorded there).
         if let Some(peer) = node.link.peer().await {
+            // While names are sealed the child goes by its session ID, never its tab (sc-9581); one whose ID isn't known
+            // yet can't be found later by its tab either (reports carry none), so it goes as `-`.
+            let tab = if crate::sealed_names::on(node) {
+                started.session_id.clone().filter(|id| crate::sealed_names::wire_id(id).is_some()).unwrap_or("-".into())
+            } else {
+                started.tab.clone()
+            };
             let p = l::SessionParent {
-                tab: started.tab.clone(),
+                tab,
                 session_id: started.session_id.clone(),
                 caller_session_id: caller.filter(|_| wire_caller != "-").map(|c| c.session_id.clone()),
                 caller: wire_caller,

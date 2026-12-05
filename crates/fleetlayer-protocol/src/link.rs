@@ -595,6 +595,10 @@ impl std::fmt::Debug for JoinAnswer {
 pub struct Welcome {
     /// The name the control plane knows this node by (from its token).
     pub node: String,
+    /// The control plane seals session names (`sealed_names`, sc-9581): the node seals them from its first session
+    /// report on.
+    #[serde(default, rename = "sealedNames", skip_serializing_if = "std::ops::Not::not")]
+    pub sealed_names: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

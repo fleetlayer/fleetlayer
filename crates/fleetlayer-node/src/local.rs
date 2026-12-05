@@ -310,12 +310,13 @@ impl Local {
                     _ => {
                         let s: SubscribeArgs = params(p)?;
                         let target = match s.target {
-                            Some(t) => not_a_plugin(t)?,
+                            Some(t) => wire_target(node, not_a_plugin(t)?).await?,
                             None => {
                                 let c = self.caller(s.caller.as_ref()).await.ok_or_else(|| {
                                     RpcError::refused("run this from a session, or say which one with --target")
                                 })?;
-                                format!("{}@{}", c.name(), node.name)
+                                // By session ID while names are sealed (sc-9581).
+                                format!("{}@{}", crate::sessions::Session::wire_name(node, Some(&c)).await?, node.name)
                             }
                         };
                         let m = if method == "node/subscribe" { l::method::SUBSCRIBE } else { l::method::UNSUBSCRIBE };
@@ -398,7 +399,8 @@ impl Local {
                                 RpcError::refused("run this from a session: a watch tells the session that set it")
                             })?;
                         let mut w: l::WatchRequest = serde_json::from_value(p).map_err(RpcError::invalid_params)?;
-                        w.target = format!("{}@{}", c.name(), node.name);
+                        w.target =
+                            format!("{}@{}", crate::sessions::Session::wire_name(node, Some(&c)).await?, node.name);
                         // A session on another node, with names sealed: named by sealed address.
                         w.address = None;
                         if w.channel == "session.status"
@@ -418,7 +420,7 @@ impl Local {
             "node/events" => {
                 let peer = node.link.peer_or_wait(&node.name).await?;
                 let target = match p.get("target").and_then(Value::as_str) {
-                    Some(t) => not_a_plugin(t.to_string())?,
+                    Some(t) => wire_target(node, not_a_plugin(t.to_string())?).await?,
                     None => {
                         let c = self
                             .caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref())
@@ -426,7 +428,7 @@ impl Local {
                             .ok_or_else(|| {
                                 RpcError::refused("run this from a session, or say which one with --target")
                             })?;
-                        format!("{}@{}", c.name(), node.name)
+                        format!("{}@{}", crate::sessions::Session::wire_name(node, Some(&c)).await?, node.name)
                     }
                 };
                 let req = l::EventsRequest {
@@ -858,6 +860,17 @@ impl Local {
 
 /// A `--target` that isn't a plugin: a plugin subscribes and reads what it missed itself, through its own connection
 /// (`_fleetlayer.dev/event/*`), never through a session's command.
+/// A target a person names (`--target`): one on this node, while names are sealed, goes by its session ID (sc-9581).
+/// One on another node goes as written: subscriptions don't take sealed addresses yet (sc-10056).
+async fn wire_target(node: &Node, target: String) -> Result<String, RpcError> {
+    let (name, at) = crate::deliver::parse_address(&target);
+    if at.is_some_and(|n| n != node.name) || !crate::sealed_names::on(node) {
+        return Ok(target);
+    }
+    let s = crate::deliver::resolve(node, name).await?;
+    Ok(format!("{}@{}", crate::sessions::Session::wire_name(node, Some(&s)).await?, node.name))
+}
+
 fn not_a_plugin(target: String) -> Result<String, RpcError> {
     if target.starts_with("plugin:") {
         return Err(RpcError::refused(format!(

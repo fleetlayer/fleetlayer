@@ -877,7 +877,7 @@ impl Handler for FromNode {
                     // The fleet's instructions, again: it may have been opted out, or its files edited, meanwhile.
                     crate::instructions::push_to(&app2, &tenant2, &me).await;
                 });
-                answer(&Welcome { node: self.node.clone() })
+                answer(&Welcome { node: self.node.clone(), sealed_names: crate::route::names_sealed() })
             }
             l::method::INSTRUCTIONS_SHOW => {
                 crate::proposals::show(&app.db, tenant, &self.node).await.map_err(RpcError::internal)
