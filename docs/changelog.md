@@ -42,6 +42,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.29 (6 December 2026)
+
 - **RustCrypto's current generation everywhere.** The sync engine (aes-gcm 0.11, hmac 0.13, sha2 0.11), the plane
   link and the browser fill (chacha20poly1305 0.11), and the cookies plugin (aes 0.9, cbc 0.2, pbkdf2 0.13, sha1 0.11)
   move up, checked byte for byte against golden values made with the old crates: stored sync data, file name and
