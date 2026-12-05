@@ -46,6 +46,9 @@ pub mod method {
     pub const TOOL_OPEN: &str = "link/tool_open";
     /// Control plane → node: start a shared tool for a caller and connect it to stream `streamId`. `ToolServe` → `{}`.
     pub const TOOL_SERVE: &str = "link/tool_serve";
+    /// The control plane asks the node serving a session's browser to show that session's tab to a person's device
+    /// (sc-9817): [`BrowserViewServe`].
+    pub const BROWSER_VIEW_SERVE: &str = "link/browser_view_serve";
     /// Node → control plane: may the caller of one of this node's tool streams make this tool call (the MCP gate,
     /// `docs/access-control.md`)? Decided as verb `call` on each target, audited, and filed for approval when an `ask:`
     /// rule matches. `ToolCall` → `ToolCallDecision`.
@@ -816,6 +819,31 @@ pub struct ToolServe {
     /// `<tab>@<node>` of the caller.
     pub caller: String,
 }
+
+/// A person takes over a session's browser tab from their device (sc-9817): the node serving the browser connects to
+/// `/v1/stream/<streamId>?side=serve` and shows the tab the session's own browser connection (`toolStreamId`) works
+/// in, to the device at the other end. The control plane copies what passes unread; the node seals it to the device
+/// (a later stage of sc-9817: until then nodes refuse).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserViewServe {
+    pub stream_id: String,
+    /// The session's open connection to the browser tool, whose tab is shown: the stream ID its `link/tool_serve`
+    /// named. A node refuses one it isn't serving, or that isn't a browser.
+    pub tool_stream_id: String,
+    pub tool: String,
+    /// `<tab>@<node>` of the session, as its connection named it.
+    pub caller: String,
+    /// The person taking over, `person:<handle>`, as the control plane decided it from their device.
+    pub person: String,
+    /// When the view ends whatever happens (milliseconds since the epoch).
+    pub until: i64,
+}
+
+/// The most bytes in one frame of a browser view, either way.
+pub const BROWSER_VIEW_FRAME_MAX: usize = 1 << 20;
+/// The longest a browser view lasts.
+pub const BROWSER_VIEW_FOR_MS: i64 = 15 * 60_000;
 
 /// A session asks to run a command another node shares.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1747,6 +1775,10 @@ pub struct ToolInfo {
     /// approval or a policy rule with `confirm_sensitive: true` (sc-9039).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sensitive: bool,
+    /// It's a shared browser (Playwright MCP through the node's bridge): a person may take over a session's tab in it
+    /// from their phone (sc-9817).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
     /// node.yaml's own `warning:` for a sensitive tool; None for Fleetlayer's, which the control plane writes with
     /// the owner's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]

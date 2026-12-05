@@ -678,6 +678,7 @@ async fn check_start(
         detail: Some(&detail),
         audit: Some(&detail),
         always_ask: false,
+        once: false,
     };
     let mut to_spend = vec![];
     // A resume is decided as a start of the session it resumes, under that session's own names, as well as of the tab
@@ -1314,13 +1315,41 @@ async fn check_bound(
     detail: &str,
     why: Option<&str>,
 ) -> Result<(), RpcError> {
+    check_bound_with(app, tenant, caller, verb, target, bound, detail, why, false).await
+}
+
+/// [`check_bound`], always asked whatever the policy says: a strong approval of exactly this `bound` (a browser view,
+/// sc-9817), that the person gives on their own device.
+pub(crate) async fn check_bound_asking(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    verb: &str,
+    target: &str,
+    bound: &str,
+    detail: &str,
+) -> Result<(), RpcError> {
+    check_bound_with(app, tenant, caller, verb, target, bound, detail, None, true).await
+}
+
+async fn check_bound_with(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    verb: &str,
+    target: &str,
+    bound: &str,
+    detail: &str,
+    why: Option<&str>,
+    always_ask: bool,
+) -> Result<(), RpcError> {
     // A deny written for one of the session's other names (its ID, a tab it had) refuses it too; the rest is decided
     // under its canonical name.
     let names = crate::authz::session_names(app, tenant, target).await;
     crate::authz::check_other_names(app, tenant, caller, verb, &names).await?;
     let canonical = names.first().map(String::as_str).unwrap_or(target);
     let call =
-        crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail), always_ask: false };
+        crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail), always_ask, once: always_ask };
     let out = crate::authz::check_call(app, tenant, caller, verb, canonical, call, why).await?;
     if let Some(e) = out.refusal {
         return Err(e);
@@ -2244,6 +2273,9 @@ mod tests {
                 }
                 if method == l::method::DELIVER {
                     return Ok(json!({"via": "harness_channel"}));
+                }
+                if method == l::method::BROWSER_VIEW_SERVE {
+                    return Ok(json!({}));
                 }
                 // A fake sealed address: the node's answer to a name it has, has twice, or doesn't have.
                 if method == l::method::RESOLVE {
@@ -3705,6 +3737,99 @@ mod tests {
         fn a_speaker_line_is_one_plain_line() {
             assert_eq!(plain_line("  A\tB\u{200b}\nC  ", 60), "A B C");
             assert_eq!(plain_line(&"x".repeat(100), 60).len(), 60);
+        }
+
+        /// A person takes over a session's browser tab (sc-9817) only when the session has a browser open, as their own
+        /// attach (never through a share) and use of that browser, always with a strong approval of that one view;
+        /// one view a tab, and the view ends with the session's browser connection.
+        #[tokio::test]
+        async fn a_browser_tab_is_taken_over_with_an_approval_of_that_view() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let r = |session: &str| crate::browser_view::ViewRequest { session: session.into(), browser: None };
+            let open = |who: &'static str, req: crate::browser_view::ViewRequest| {
+                let app = app.clone();
+                async move { crate::browser_view::open(&app, "default", who, "dev1", &req).await }
+            };
+            let e = open("person:nathan", r("review@home")).await.unwrap_err();
+            assert!(e.message.contains("has no browser open"), "{}", e.message);
+            let e = open("person:nathan", r("tool:x@home")).await.unwrap_err();
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS);
+            // Only a tool its node reports as a browser, and never another kind of stream the session has open.
+            let tool = |name: &str, browser: bool| l::ToolInfo { name: name.into(), browser, ..Default::default() };
+            app.links
+                .tools
+                .lock()
+                .await
+                .insert(("default".into(), "home".into()), vec![tool("browser", true), tool("notes", false)]);
+            app.streams.running_tool("notes-stream", "default", "review@home", "notes", "home").await;
+            app.streams.running_tool("term-stream", "default", "review@home", "terminal:review", "home").await;
+            let e = open("person:nathan", r("review@home")).await.unwrap_err();
+            assert!(e.message.contains("has no browser open"), "{}", e.message);
+            app.streams.running_tool("tool-stream-1", "default", "review@home", "browser", "home").await;
+            // Dana can't take over Nathan's session: told so in the same words whatever it's doing.
+            let e = open("person:dana", r("review@home")).await.unwrap_err();
+            assert_eq!(e.message, "you can't take over review@home's browser tab");
+            let e = open("person:dana", r("nothing@home")).await.unwrap_err();
+            assert_eq!(e.message, "you can't take over nothing@home's browser tab");
+            // Nathan may, but a takeover always asks, for this one view, even with no ask rule.
+            let e = open("person:nathan", r("review@home")).await.unwrap_err();
+            assert!(e.message.contains("waiting for the person to approve request"), "{}", e.message);
+            let id = e.message.split("request ").nth(1).unwrap().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+            let (strong, detail): (i64, String) =
+                sqlx::query_as("SELECT strong, detail FROM approvals WHERE id = ?").bind(id).fetch_one(&app.db).await.unwrap();
+            assert_eq!(strong, 1, "a strong approval");
+            assert!(detail.contains("take over review@home's browser tab (browser on home)"), "{detail}");
+            crate::approvals::decide(&app.db, "default", id, true, None, "person:nathan").await.unwrap();
+            let opened = open("person:nathan", r("review@home")).await.unwrap();
+            assert_eq!(opened["browser"], "browser@home");
+            assert!(opened["until"].as_i64().unwrap() <= crate::db::now_ms() + l::BROWSER_VIEW_FOR_MS);
+            let served = home.served.lock().await.clone();
+            let serve = served.iter().find(|p| p["toolStreamId"] == "tool-stream-1").expect("the node was asked");
+            assert_eq!((serve["person"].as_str(), serve["caller"].as_str()), (Some("person:nathan"), Some("review@home")));
+            assert_eq!(serve["streamId"], opened["streamId"]);
+            // One tab has one view, refused before anyone is asked to approve another.
+            let e = open("person:nathan", r("review@home")).await.unwrap_err();
+            assert_eq!(e.message, "someone is already using that browser tab");
+            let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM approvals WHERE status = 'pending'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+            assert_eq!(waiting, 0, "nothing asked for a view that can't be made");
+            assert_eq!(app.streams.views("default").await.len(), 1);
+            let log: Vec<(String, String)> =
+                sqlx::query_as("SELECT verb, reason FROM audit_log WHERE subject = 'person:nathan'")
+                    .fetch_all(&app.db)
+                    .await
+                    .unwrap();
+            assert!(
+                log.iter().any(|(v, r)| v == "browser.view" && r == "taking over its browser tab (browser on home)"),
+                "{log:?}"
+            );
+            // The session's browser connection closes: its view goes with it.
+            app.streams.closed("tool-stream-1").await;
+            assert!(app.streams.views("default").await.is_empty());
+            // An ask rule that would hold an approval for an hour still asks for every view.
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask:\n  - { who: \"person:nathan\", can: attach, to: \"other@home\", for: 1h }\n").await.unwrap();
+            app.streams.running_tool("tool-stream-2", "default", "other@home", "browser", "home").await;
+            for _ in 0..2 {
+                let e = open("person:nathan", r("other@home")).await.unwrap_err();
+                assert!(e.message.contains("waiting for the person to approve request"), "{}", e.message);
+                let id = e.message.split("request ").nth(1).unwrap().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+                crate::approvals::decide(&app.db, "default", id, true, None, "person:nathan").await.unwrap();
+                open("person:nathan", r("other@home")).await.unwrap();
+                app.streams.closed("tool-stream-2").await;
+                app.streams.running_tool("tool-stream-2", "default", "other@home", "browser", "home").await;
+            }
         }
 
         #[tokio::test]

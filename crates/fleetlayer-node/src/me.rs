@@ -28,6 +28,7 @@ pub fn info(t: &ToolConfig, not_offered: Option<String>) -> ToolInfo {
         not_offered,
         folders: folders(t),
         sensitive: t.sensitive(),
+        browser: t.is_browser(),
         warning: t.warning.clone().filter(|_| t.sensitive()),
     }
 }

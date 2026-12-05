@@ -129,6 +129,11 @@ pub async fn list(db: &Db, tenant: &str, person: &str) -> anyhow::Result<Vec<Val
         .collect())
 }
 
+/// Whether device `id` is still signed in.
+pub async fn exists(db: &Db, id: &str) -> anyhow::Result<bool> {
+    Ok(sqlx::query("SELECT 1 FROM devices WHERE id = ?").bind(id).fetch_optional(db).await?.is_some())
+}
+
 /// Remove a device: its token stops working at once. `person`: only when it's theirs.
 pub async fn remove(db: &Db, tenant: &str, id: &str, person: Option<&str>) -> anyhow::Result<Option<String>> {
     let row = sqlx::query("SELECT person FROM devices WHERE tenant = ? AND id = ?")

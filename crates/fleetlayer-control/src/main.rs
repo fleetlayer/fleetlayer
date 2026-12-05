@@ -13,6 +13,7 @@ mod approvals;
 mod approvers;
 mod audit;
 mod authz;
+mod browser_view;
 mod db;
 mod devices;
 mod directory;
@@ -2776,6 +2777,7 @@ async fn serve(
         .route("/v1/search", axum::routing::post(api::post_search))
         .route("/v1/sessions/act", axum::routing::post(api::post_session_act))
         .route("/v1/sessions/say", axum::routing::post(api::post_say))
+        .route("/v1/sessions/browser/view", axum::routing::post(browser_view::post_view))
         .route("/v1/shares", axum::routing::get(shares::get).post(shares::post))
         .route("/v1/mentions", axum::routing::post(mentions::post))
         .route("/v1/shares/people", axum::routing::get(shares::get_people))

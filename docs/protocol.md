@@ -837,6 +837,8 @@ enrolled with its token) are removed with it, however it goes. With it:
   out as it is. 404 when nothing there shows that path or it isn't such an image; 429 past 512 MiB of images a minute for one person (a call that fails counts as 1 MiB). Only a person's
   device reads images: `image` in an agent's or a plugin's transcript read is refused. The path must be in the
   message as the agent wrote it and as redaction left it; the node logs each path it serves.
+- `POST /v1/sessions/browser/view {session, browser?}` → `{streamId, browser, node, until}`: take over a session's
+  browser tab (below, "Taking over a browser tab").
 - `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their
   devices and theirs alone (nobody else reads it; it changes nothing about what they may see). `icons` maps
   `<tab or session ID>@<node>` to an icon: `{text}` (one or two characters) or `{icon}` (a name from the set the
@@ -1165,6 +1167,38 @@ on the same node is connected straight to the command. A caller on another node 
 pairs (`link/terminal_open` → `link/terminal_serve`), the same way as shared tools; the control plane checks access
 and reads nothing in it. `fleetlayer attach <tab>@<node>` is the reference client (`--observe` to watch,
 `--raw` for the JSON lines).
+
+### Taking over a browser tab
+
+When an agent is stuck in a shared browser (a captcha, a sign-in it can't do), the person finishes it from their
+phone: they see the session's tab live and tap and type in it while the agent waits (sc-9817; being built in stages,
+so a node that can't show tabs yet refuses).
+
+- **Asking.** The person's own signed-in device sends `POST /v1/sessions/browser/view {session, browser?}`, `session`
+  being `<tab>@<node>` or `<session ID>@<node>`. Someone who couldn't take the session over is refused in the same
+  words whatever the session is doing, before anything else is looked up. The control plane then finds the session's
+  open connection to a browser tool (a stream its `link/tool_open` made, from the tab the session has now, to a tool
+  its node reports as a browser); with more than one, `browser` (`<tool>@<node>`) says which, and with none it
+  refuses.
+- **Who may.** Decided as the person's own `use_tool` on `tool:<tool>@<node>` (so a sensitive tool's rules apply when
+  the browser isn't theirs) and their `attach` on the session, with shares left out (a share opens a say, never a
+  takeover). The takeover is always asked, whatever the policy says, and approved once, even where an `ask:` rule
+  would hold an approval for a while: a strong approval of this one view (the person's passkey, Touch ID or Face ID);
+  the next view asks again. Both decisions are made again every 30 seconds while it runs, shares still left out, and
+  it ends when either no longer holds.
+- **Limits.** One view a tab, at most two a person and twenty a tenant; each at most 15 minutes, less when an
+  approval for a while ends sooner. Frames are at most 1 MiB either way. Requests count against the person's rate
+  for acting on that session.
+- **The stream.** The answer's `streamId` is a stream like a shared tool's: the device connects to
+  `/v1/stream/<streamId>?side=use` with its own token (the only stream a device joins, and only the view made for that
+  device), and the node serving the browser gets `link/browser_view_serve` and connects as `serve`. The control plane
+  copies frames unread. Sealing them between the device and the node, so the control plane can't read a frame or
+  what the person types, comes with the node's half.
+- **Ending.** The view ends when either side closes, when the session's browser connection closes, when the device is
+  signed out (removed, expired, signed out everywhere: within 30 seconds), when its time is up, or when access control
+  no longer allows it (close code 4003 with the reason).
+- **On record.** The audit log has `browser.view` on the session, `allowed` before the node is asked, and `failed`
+  with why when the node is offline or refuses, or the view can't be made.
 
 ## 5. Delivering messages: the harness role
 
@@ -1665,6 +1699,7 @@ Not part of the plugin protocol, summarised here for context; [link.md](link.md)
   object per line: the caller's `run` request (arguments, and file parameters with their bytes and SHA-256) and
   optional `cancel`; the serving node's `waiting`, `started`, `output` (`stream`, `text`), `note`, and a last
   `refused` or `exit` (`docs/guides/shared-commands.md`, `crates/fleetlayer-node/src/commands.rs`).
+- A **browser view** (sc-9817), the one stream with a person's device at one end: see "Taking over a browser tab".
 - **A fresh machine** may hold a one-time join token (`flj_`) in its token file. Before linking, the node sends it as
   the bearer of `POST /v1/nodes/join` (`JoinRequest`: its public key) to the link's own host (`https://` for
   `wss://`; `http://` only to a host that resolves to private addresses, never redirected). The answer

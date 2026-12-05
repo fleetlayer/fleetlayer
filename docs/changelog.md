@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Taking over a session's browser tab from your phone, first part: the control plane** (sc-9817). A signed-in
+  device asks `POST /v1/sessions/browser/view` for a session's open browser. It's decided as your own use of that
+  browser and your attach on the session, never through a share, and always asked, for that one view. The control
+  plane relays the view's stream (one a tab, two a person, 15 minutes at most) and ends it when the session's
+  browser connection closes, the device signs out or access control no longer allows it. Nodes still refuse to show a
+  tab until their part ships ([protocol](protocol.md#taking-over-a-browser-tab)).
 - **A smoke test for a control plane you've just deployed**: `scripts/smoke <api-url> [--hooks <url>] [--commit <sha>]`
   waits for `/healthz` to answer healthy, checks `/version` names the commit you deployed and the webhooks port answers,
   and fails with the reason. Each release's control image passes it before it's signed

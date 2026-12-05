@@ -1,6 +1,11 @@
 //! Streams to tools shared by nodes: the control plane joins two WebSockets, one from the caller's node (`use`) and
 //! one from the node that runs the tool (`serve`), and copies frames between them. It reads nothing in them. Each
 //! stream is opened once, by the two nodes it was made for, within 30 seconds, and logged in `tool_connections`.
+//!
+//! A browser view (sc-9817) is a stream whose caller side is a person's device, not a node: the device that asked for
+//! it connects with its own token, the node serving the session's browser with its node token. Its frames are at most
+//! [`l::BROWSER_VIEW_FRAME_MAX`], and it ends when the session's own browser stream does, when the device is signed
+//! out, and after [`l::BROWSER_VIEW_FOR_MS`] at the latest. One tab has one view at a time.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,6 +18,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
 use tokio::sync::{Mutex, oneshot};
+
+use fleetlayer_protocol::link as l;
 
 use crate::App;
 use crate::db::{self, now_ms};
@@ -28,10 +35,27 @@ struct Pending {
     until: Option<i64>,
     /// The tool it reaches (for [`Streams::end_tool`]).
     tool: String,
-    /// The decision it was opened under, decided again while it runs ([`recheck`], sc-9907).
-    grant: Option<Grant>,
+    /// The decisions it was opened under, each decided again while it runs ([`recheck`], sc-9907).
+    grants: Vec<Grant>,
+    /// What it's for: who's calling, and for a browser view the device and the stream it shows.
+    who: Who,
     /// The first side to arrive waits here for the other's socket.
     waiting: Option<(Side, oneshot::Sender<WebSocket>)>,
+}
+
+/// Who a stream is for: its caller (`<tab>@<node>`, or `person:<handle>` for a browser view), and for a view the
+/// device that connects in place of a node and the session's browser stream it shows.
+#[derive(Debug, Clone, Default)]
+struct Who {
+    caller: String,
+    view: Option<View>,
+}
+
+#[derive(Debug, Clone)]
+struct View {
+    device: String,
+    /// The session's browser stream whose tab it shows.
+    of: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
@@ -52,12 +76,70 @@ pub const TOOL_SENSITIVE: &str = "its tool became sensitive";
 /// Why a stream ends when the policy no longer allows it.
 pub const REVOKED: &str = "access control no longer allows it";
 
-/// A stream being copied: (tenant, the tool's node, tool), the decision it was opened under, and what ends it at once.
+/// A stream being copied: (tenant, the tool's node, tool), the decisions it was opened under, who it's for, and what
+/// ends it at once.
 struct Active {
     key: (String, String, String),
-    grant: Option<Grant>,
+    grants: Vec<Grant>,
+    who: Who,
     stop: tokio::sync::watch::Sender<Stop>,
 }
+
+/// A browser view to make: who, on which device, of which session's browser stream, under which decisions, until
+/// when (milliseconds), and within which limits.
+pub struct NewView<'a> {
+    pub person: &'a str,
+    pub device: &'a str,
+    pub of: &'a str,
+    pub grants: Vec<Grant>,
+    pub until: i64,
+    pub limits: ViewLimits,
+}
+
+/// Whether `person` may have a view of browser stream `of` now: it's still being copied, nobody watches it, and
+/// they and `tenant` are within `limits`.
+fn view_allowed(
+    pending: &HashMap<String, Pending>,
+    active: &HashMap<String, Active>,
+    tenant: &str,
+    person: &str,
+    of: &str,
+    limits: ViewLimits,
+) -> Result<(), &'static str> {
+    if !active.get(of).is_some_and(|a| a.who.view.is_none()) {
+        return Err("the session's browser connection closed just now: try again");
+    }
+    let views: Vec<(&str, &str)> = pending
+        .values()
+        .filter(|p| p.tenant == tenant)
+        .filter_map(|p| Some((p.who.caller.as_str(), p.who.view.as_ref()?.of.as_str())))
+        .chain(
+            active
+                .values()
+                .filter(|a| a.key.0 == tenant)
+                .filter_map(|a| Some((a.who.caller.as_str(), a.who.view.as_ref()?.of.as_str()))),
+        )
+        .collect();
+    if views.iter().any(|(_, o)| *o == of) {
+        return Err("someone is already using that browser tab");
+    }
+    if views.iter().filter(|(who, _)| *who == person).count() >= limits.a_person || views.len() >= limits.a_tenant {
+        return Err("too many browser tabs are being watched now: end one first");
+    }
+    Ok(())
+}
+
+/// How many browser views one person and one tenant may have at once.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewLimits {
+    pub a_person: usize,
+    pub a_tenant: usize,
+}
+
+/// Why a browser view ends when the session's browser stream does.
+pub const BROWSER_CLOSED: &str = "the session's browser connection closed";
+/// Why a browser view ends when its device is signed out.
+pub const DEVICE_GONE: &str = "the device was signed out";
 
 #[derive(Default)]
 pub struct Streams {
@@ -77,7 +159,74 @@ impl Streams {
         serve_node: &str,
         caller: &str,
     ) -> anyhow::Result<String> {
+        let who = Who { caller: caller.into(), view: None };
+        self.make(db, tenant, tool, use_node, serve_node, who).await
+    }
+
+    /// Make a browser view (sc-9817): `device` (of `person`, `person:<handle>`) sees the tab of the session's browser
+    /// stream `of`, served by `serve_node`, and log it. Refused, with why, unless `of` is still being copied, nobody
+    /// has a view of it, and `person` and `tenant` are within [`ViewLimits`]: all decided under the same locks as the
+    /// view is added, so two at once can't both pass.
+    pub async fn create_view(
+        &self,
+        db: &db::Db,
+        tenant: &str,
+        tool: &str,
+        serve_node: &str,
+        v: NewView<'_>,
+    ) -> anyhow::Result<Result<String, &'static str>> {
+        let (person, device) = (v.person, v.device);
         let id = db::new_secret();
+        {
+            let mut pending = self.pending.lock().await;
+            let active = self.active.lock().await;
+            if let Err(why) = view_allowed(&pending, &active, tenant, person, v.of, v.limits) {
+                return Ok(Err(why));
+            }
+            let who = Who { caller: person.into(), view: Some(View { device: device.into(), of: v.of.into() }) };
+            pending.insert(
+                id.clone(),
+                Pending {
+                    tenant: tenant.into(),
+                    use_node: String::new(),
+                    serve_node: serve_node.into(),
+                    until: Some(v.until),
+                    tool: tool.into(),
+                    grants: v.grants,
+                    who,
+                    waiting: None,
+                },
+            );
+        }
+        let logged = sqlx::query(
+            "INSERT INTO tool_connections (tenant, stream_id, tool, server_node, caller, opened_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(tenant)
+        .bind(&id)
+        .bind(tool)
+        .bind(serve_node)
+        .bind(format!("{person} (browser view)"))
+        .bind(now_ms())
+        .execute(db)
+        .await;
+        if let Err(e) = logged {
+            self.forget(&id).await;
+            return Err(e.into());
+        }
+        Ok(Ok(id))
+    }
+
+    async fn make(
+        &self,
+        db: &db::Db,
+        tenant: &str,
+        tool: &str,
+        use_node: &str,
+        serve_node: &str,
+        who: Who,
+    ) -> anyhow::Result<String> {
+        let id = db::new_secret();
+        let caller = who.caller.clone();
         sqlx::query(
             "INSERT INTO tool_connections (tenant, stream_id, tool, server_node, caller, opened_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
@@ -85,7 +234,7 @@ impl Streams {
         .bind(&id)
         .bind(tool)
         .bind(serve_node)
-        .bind(caller)
+        .bind(&caller)
         .bind(now_ms())
         .execute(db)
         .await?;
@@ -97,7 +246,8 @@ impl Streams {
                 serve_node: serve_node.into(),
                 until: None,
                 tool: tool.into(),
-                grant: None,
+                grants: vec![],
+                who,
                 waiting: None,
             },
         );
@@ -115,7 +265,7 @@ impl Streams {
     /// set before either node connects.
     pub async fn granted(&self, id: &str, who: &str, verb: &str, target: &str) {
         if let Some(p) = self.pending.lock().await.get_mut(id) {
-            p.grant = Some((who.into(), verb.into(), target.into()));
+            p.grants.push((who.into(), verb.into(), target.into()));
         }
     }
 
@@ -127,10 +277,90 @@ impl Streams {
         active.values().filter(|a| a.key == key).map(|a| a.stop.send(Some(TOOL_SENSITIVE))).filter(Result::is_ok).count()
     }
 
-    /// The streams being copied that were opened under a decision: (ID, tenant, grant).
-    async fn granted_streams(&self) -> Vec<(String, String, Grant)> {
+    /// The decisions the streams being copied were opened under: (ID, tenant, grant, whether it's a browser view),
+    /// one for each.
+    async fn granted_streams(&self) -> Vec<(String, String, Grant, bool)> {
         let active = self.active.lock().await;
-        active.iter().filter_map(|(id, a)| Some((id.clone(), a.key.0.clone(), a.grant.clone()?))).collect()
+        active
+            .iter()
+            .flat_map(|(id, a)| {
+                a.grants.iter().map(|g| (id.clone(), a.key.0.clone(), g.clone(), a.who.view.is_some()))
+            })
+            .collect()
+    }
+
+    /// The streams being copied whose caller is one of `callers` (a session's names, `<tab>@<node>`), browser views
+    /// left out: (stream ID, tool, the tool's node).
+    pub async fn of_callers(&self, tenant: &str, callers: &[String]) -> Vec<(String, String, String)> {
+        let active = self.active.lock().await;
+        let mut out: Vec<_> = active
+            .iter()
+            .filter(|(_, a)| a.key.0 == tenant && a.who.view.is_none() && callers.contains(&a.who.caller))
+            .map(|(id, a)| (id.clone(), a.key.2.clone(), a.key.1.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// The caller of stream `id` being copied, as it named itself.
+    pub async fn caller_of(&self, id: &str) -> Option<String> {
+        self.active.lock().await.get(id).map(|a| a.who.caller.clone())
+    }
+
+    /// [`view_allowed`] now, before anyone is asked; decided again as the view is made.
+    pub async fn may_view(&self, tenant: &str, person: &str, of: &str, limits: ViewLimits) -> Result<(), &'static str> {
+        let pending = self.pending.lock().await;
+        let active = self.active.lock().await;
+        view_allowed(&pending, &active, tenant, person, of, limits)
+    }
+
+    /// The browser views waiting or being copied in `tenant`: (who, the stream each shows).
+    pub async fn views(&self, tenant: &str) -> Vec<(String, String)> {
+        let mut out = vec![];
+        for p in self.pending.lock().await.values().filter(|p| p.tenant == tenant) {
+            if let Some(v) = &p.who.view {
+                out.push((p.who.caller.clone(), v.of.clone()));
+            }
+        }
+        for a in self.active.lock().await.values().filter(|a| a.key.0 == tenant) {
+            if let Some(v) = &a.who.view {
+                out.push((a.who.caller.clone(), v.of.clone()));
+            }
+        }
+        out
+    }
+
+    /// The devices with a browser view being copied.
+    async fn view_devices(&self) -> Vec<String> {
+        let mut out: Vec<String> =
+            self.active.lock().await.values().filter_map(|a| Some(a.who.view.as_ref()?.device.clone())).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// End every browser view `device` has open now (it was signed out). How many.
+    pub async fn end_device(&self, device: &str) -> usize {
+        self.pending.lock().await.retain(|_, p| p.who.view.as_ref().is_none_or(|v| v.device != device));
+        let active = self.active.lock().await;
+        active
+            .values()
+            .filter(|a| a.who.view.as_ref().is_some_and(|v| v.device == device))
+            .map(|a| a.stop.send(Some(DEVICE_GONE)))
+            .filter(Result::is_ok)
+            .count()
+    }
+
+    /// End the browser views of stream `of` (it closed). How many.
+    async fn end_views_of(&self, of: &str) -> usize {
+        self.pending.lock().await.retain(|_, p| p.who.view.as_ref().is_none_or(|v| v.of != of));
+        let active = self.active.lock().await;
+        active
+            .values()
+            .filter(|a| a.who.view.as_ref().is_some_and(|v| v.of == of))
+            .map(|a| a.stop.send(Some(BROWSER_CLOSED)))
+            .filter(Result::is_ok)
+            .count()
     }
 
     /// A stream being copied, as `join` records it, without its sockets: what its copy would see.
@@ -138,8 +368,25 @@ impl Streams {
     pub(crate) async fn running(&self, id: &str, tenant: &str, grant: Grant) -> tokio::sync::watch::Receiver<Stop> {
         let (stop, rx) = tokio::sync::watch::channel(None);
         let key = (tenant.to_string(), "laptop".to_string(), "x".to_string());
-        self.active.lock().await.insert(id.into(), Active { key, grant: Some(grant), stop });
+        self.active.lock().await.insert(id.into(), Active { key, grants: vec![grant], who: Who::default(), stop });
         rx
+    }
+
+    /// A session's tool stream being copied, without its sockets: `caller` (`<tab>@<node>`) using `tool` on
+    /// `serve_node`. Closing it with the answered sender ends its browser views, as `join` does.
+    #[cfg(test)]
+    pub(crate) async fn running_tool(&self, id: &str, tenant: &str, caller: &str, tool: &str, serve_node: &str) {
+        let (stop, _) = tokio::sync::watch::channel(None);
+        let key = (tenant.to_string(), serve_node.to_string(), tool.to_string());
+        let who = Who { caller: caller.into(), view: None };
+        self.active.lock().await.insert(id.into(), Active { key, grants: vec![], who, stop });
+    }
+
+    /// Stream `id` closed, as `join` ends it: its browser views end with it.
+    #[cfg(test)]
+    pub(crate) async fn closed(&self, id: &str) -> usize {
+        self.active.lock().await.remove(id);
+        self.end_views_of(id).await
     }
 
     /// End stream `id` now, for `why`. Whether it was running.
@@ -169,21 +416,56 @@ pub async fn upgrade(
     else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let Ok(Some((tenant, node))) = db::node_for_token(&app.db, token).await else {
-        return StatusCode::UNAUTHORIZED.into_response();
+    // A person's device, only ever as the viewing side of a browser view made for it; anything else is a node.
+    let caller = if token.starts_with(crate::devices::PREFIX) {
+        match crate::devices::of(&app, &headers).await {
+            Ok(Some(d)) => Caller::Device(d.id),
+            Ok(None) => return StatusCode::UNAUTHORIZED.into_response(),
+            Err(e) => return e.into_response(),
+        }
+    } else {
+        match db::node_for_token(&app.db, token).await {
+            Ok(Some((tenant, node))) => Caller::Node(tenant, node),
+            _ => return StatusCode::UNAUTHORIZED.into_response(),
+        }
     };
-    {
+    let view = {
         let pending = app.streams.pending.lock().await;
         let Some(p) = pending.get(&id) else { return (StatusCode::NOT_FOUND, "no such stream").into_response() };
-        let expected = match q.side {
-            Side::Use => &p.use_node,
-            Side::Serve => &p.serve_node,
-        };
-        if p.tenant != tenant || *expected != node {
-            return (StatusCode::FORBIDDEN, "this stream isn't for this node").into_response();
+        if !may_join(&caller, q.side, p) {
+            return (StatusCode::FORBIDDEN, "this stream isn't for this node or device").into_response();
+        }
+        p.who.view.is_some()
+    };
+    // A view's frames are a screen's pictures and a person's taps: none is bigger than a megabyte, either way.
+    let ws = if view {
+        ws.max_message_size(l::BROWSER_VIEW_FRAME_MAX).max_frame_size(l::BROWSER_VIEW_FRAME_MAX)
+    } else {
+        ws
+    };
+    ws.on_upgrade(move |socket| join(app, id, q.side, socket))
+}
+
+/// Who connected to a stream: a node (tenant, name) or a person's device (its ID).
+enum Caller {
+    Node(String, String),
+    Device(String),
+}
+
+/// Whether `caller` may connect to `side` of stream `p`: a node only to the side it was made for, never the viewing
+/// side of a browser view; a person's device only to the viewing side of a view made for that device.
+fn may_join(caller: &Caller, side: Side, p: &Pending) -> bool {
+    match (caller, side, &p.who.view) {
+        (Caller::Device(d), Side::Use, Some(v)) => p.tenant == db::DEFAULT_TENANT && v.device == *d,
+        (Caller::Node(..), Side::Use, Some(_)) | (Caller::Device(_), _, _) => false,
+        (Caller::Node(tenant, node), side, _) => {
+            let expected = match side {
+                Side::Use => &p.use_node,
+                Side::Serve => &p.serve_node,
+            };
+            p.tenant == *tenant && expected == node
         }
     }
-    ws.on_upgrade(move |socket| join(app, id, q.side, socket))
 }
 
 async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
@@ -207,7 +489,8 @@ async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
                 tokio::time::Instant::now() + Duration::from_millis(u64::try_from(at - now_ms()).unwrap_or(0))
             });
             let key = (p.tenant.clone(), p.serve_node.clone(), p.tool.clone());
-            let grant = p.grant.clone();
+            let grants = p.grants.clone();
+            let who = p.who.clone();
             drop(pending);
             let other = match tokio::time::timeout(PAIR_WITHIN, rx).await {
                 Ok(Ok(s)) => s,
@@ -222,9 +505,21 @@ async fn join(app: Arc<App>, id: String, side: Side, socket: WebSocket) {
                 Side::Serve => (other, socket),
             };
             let (stop_tx, stop) = tokio::sync::watch::channel(None);
-            app.streams.active.lock().await.insert(id.clone(), Active { key, grant, stop: stop_tx });
+            let is_view = who.view.is_some();
+            {
+                let mut active = app.streams.active.lock().await;
+                // A view whose session's browser stream closed while it was pairing ends at once.
+                if who.view.as_ref().is_some_and(|v| !active.contains_key(&v.of)) {
+                    let _ = stop_tx.send(Some(BROWSER_CLOSED));
+                }
+                active.insert(id.clone(), Active { key, grants, who, stop: stop_tx });
+            }
             let (to_tool, from_tool, why) = copy(use_ws, serve_ws, app.links.closing(), until, stop).await;
             app.streams.active.lock().await.remove(&id);
+            // A session's browser connection gone: nobody keeps watching its tab.
+            if !is_view {
+                app.streams.end_views_of(&id).await;
+            }
             finish(&app, &id, to_tool, from_tool, why).await;
         }
     }
@@ -282,11 +577,10 @@ pub const APPROVAL_ENDED: &str = "its approval ended";
 /// (both 4003, so the caller's node opens a new stream, decided afresh), or the policy no longer allows it (4003 too:
 /// the new stream is refused, with the reason).
 fn ended_frame(stop: &tokio::sync::watch::Receiver<Stop>) -> Message {
+    let closed = |reason: &str| Message::Close(Some(axum::extract::ws::CloseFrame { code: 4003, reason: reason.into() }));
     match *stop.borrow() {
-        Some(REVOKED) => Message::Close(Some(axum::extract::ws::CloseFrame {
-            code: 4003,
-            reason: "access control no longer allows this stream".into(),
-        })),
+        Some(REVOKED) => closed("access control no longer allows this stream"),
+        Some(why @ (BROWSER_CLOSED | DEVICE_GONE)) => closed(why),
         _ => approval_ended(),
     }
 }
@@ -412,13 +706,24 @@ pub async fn run_recheck(app: Arc<App>) {
 /// Close the open streams whose decision no longer holds (`authz::may_still`), telling both legs why. How many.
 pub async fn recheck(app: &App) -> usize {
     let mut ended = 0;
-    for (id, tenant, (who, verb, target)) in app.streams.granted_streams().await {
+    for (id, tenant, (who, verb, target), view) in app.streams.granted_streams().await {
+        // A browser view was opened with shares left out, and is decided again that way.
+        let still = crate::authz::may_still(app, &tenant, &who, &verb, &target);
+        let still = if view { crate::shares::without(still).await } else { still.await };
         // Closed only when it's decided no: one the database couldn't decide now is left for the next round.
-        if crate::authz::may_still(app, &tenant, &who, &verb, &target).await == Some(false)
-            && app.streams.end(&id, REVOKED).await
+        if still == Some(false) && app.streams.end(&id, REVOKED).await
         {
             tracing::info!(stream = %&id[..8], %who, %verb, %target, "closing a stream access control no longer allows");
             ended += 1;
+        }
+    }
+    // A browser view whose device was signed out (removed, expired, signed out everywhere) ends too, by whichever
+    // path it went.
+    for device in app.streams.view_devices().await {
+        match crate::devices::exists(&app.db, &device).await {
+            Ok(false) => ended += app.streams.end_device(&device).await,
+            Ok(true) => {}
+            Err(e) => tracing::warn!("checking a browser view's device: {e}"),
         }
     }
     ended
@@ -460,6 +765,51 @@ pub async fn recent(db: &db::Db, tenant: &str, limit: i64) -> anyhow::Result<Vec
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod join_tests {
+    use super::*;
+
+    fn pending(view: Option<&str>) -> Pending {
+        Pending {
+            tenant: db::DEFAULT_TENANT.into(),
+            use_node: if view.is_some() { String::new() } else { "laptop".into() },
+            serve_node: "mac".into(),
+            until: None,
+            tool: "browser".into(),
+            grants: vec![],
+            who: Who {
+                caller: "person:nathan".into(),
+                view: view.map(|d| View { device: d.into(), of: "tool-stream".into() }),
+            },
+            waiting: None,
+        }
+    }
+
+    /// A browser view (sc-9817) is joined by its own device as the viewer and by its node as the server, and by
+    /// nobody else: no other device, no node as the viewer, no device as the server or on a node-to-node stream.
+    #[test]
+    fn only_the_device_a_view_was_made_for_watches_it() {
+        let node = |n: &str| Caller::Node(db::DEFAULT_TENANT.into(), n.into());
+        let device = |d: &str| Caller::Device(d.into());
+        let view = pending(Some("dev1"));
+        assert!(may_join(&device("dev1"), Side::Use, &view));
+        assert!(may_join(&node("mac"), Side::Serve, &view));
+        assert!(!may_join(&device("dev2"), Side::Use, &view), "another device");
+        assert!(!may_join(&device("dev1"), Side::Serve, &view), "the device as the server");
+        assert!(!may_join(&node("mac"), Side::Use, &view), "a node as the viewer");
+        assert!(!may_join(&node(""), Side::Use, &view), "a node named like the empty use side");
+        assert!(!may_join(&node("laptop"), Side::Serve, &view));
+        let mut other_tenant = pending(Some("dev1"));
+        other_tenant.tenant = "acme".into();
+        assert!(!may_join(&device("dev1"), Side::Use, &other_tenant), "devices are the default tenant's");
+        let tool = pending(None);
+        assert!(may_join(&node("laptop"), Side::Use, &tool));
+        assert!(may_join(&node("mac"), Side::Serve, &tool));
+        assert!(!may_join(&device("dev1"), Side::Use, &tool), "a device never joins a node-to-node stream");
+        assert!(!may_join(&Caller::Node("acme".into(), "laptop".into()), Side::Use, &tool), "another tenant");
+    }
 }
 
 #[cfg(test)]
