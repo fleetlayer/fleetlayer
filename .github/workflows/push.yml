@@ -1,0 +1,94 @@
+name: Push relay
+
+# The push relay's image (crates/fleetlayer-push, deploy/Dockerfile.push): built on every push to main that touches
+# it, and pushed to ghcr.io/fleetlayer/fleetlayer-push as :<commit> and :main, so a fix ships without waiting for a
+# release. The digest is in the run's summary; a cluster pins it by digest. Signed with cosign (keyless: the
+# certificate names this workflow on main) and with a build provenance attestation, as the demo's image is.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/fleetlayer-push/**"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
+      - "deploy/Dockerfile.push"
+      - ".github/workflows/push.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: push-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/Dockerfile.push
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/fleetlayer/fleetlayer-push:${{ github.sha }}
+            ghcr.io/fleetlayer/fleetlayer-push:main
+          cache-from: type=gha,scope=push
+          cache-to: type=gha,scope=push,mode=max
+      # The image starts as a deployment runs it (read-only root, settings and a key mounted, state on a volume),
+      # with a throwaway key made here, and answers its health check.
+      - name: Smoke test
+        run: |
+          mkdir -p smoke/etc smoke/state
+          openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out smoke/etc/apns.p8
+          cat > smoke/etc/push.yaml <<'YAML'
+          listen: 0.0.0.0:8080
+          state_dir: /var/lib/fleetlayer-push
+          client_address_header: CF-Connecting-IP
+          apps:
+            ai.example.app:
+              fallback: {title: Example, body: Something needs you}
+              apns: {team_id: TEAMID0000, key_id: KEYID00000, key_file: /etc/fleetlayer-push/apns.p8}
+          YAML
+          chmod 644 smoke/etc/*
+          chmod 777 smoke/state
+          docker run -d --name push --read-only -p 127.0.0.1:8080:8080 \
+            -v "$PWD/smoke/etc:/etc/fleetlayer-push:ro" -v "$PWD/smoke/state:/var/lib/fleetlayer-push" \
+            ghcr.io/fleetlayer/fleetlayer-push@${{ steps.build.outputs.digest }}
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/healthz >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/healthz
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8080/v1/devices \
+            -H 'content-type: application/json' -d '{"app":"ai.unknown.app","platform":"fcm","token":"x"}')
+          test "$code" = 400 || test "$code" = 404 || { echo "an unknown app answered $code"; docker logs push; exit 1; }
+          docker stats --no-stream push
+          docker logs push
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1
+      - name: Sign
+        env:
+          IMAGE: ghcr.io/fleetlayer/fleetlayer-push@${{ steps.build.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign verify "$IMAGE" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/push.yml@${{ github.ref }}" > /dev/null
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-push
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Summary
+        run: echo "ghcr.io/fleetlayer/fleetlayer-push@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"

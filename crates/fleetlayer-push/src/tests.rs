@@ -33,7 +33,7 @@ async fn relay(limits: config::Limits) -> (Router, Arc<Fake>, Arc<Relay>) {
     let c = config::Config {
         listen: String::new(),
         state_dir: "/nonexistent".into(),
-        trust_forwarded: false,
+        client_address_header: None,
         apps: Default::default(),
         limits,
         check: None,
@@ -230,7 +230,7 @@ async fn the_check_sends_a_silent_push_to_each_test_phone() {
         deliver: Box::new(fake.clone()),
         pushes: limits::Buckets::new(10, 10, Duration::from_secs(60)),
         registrations: limits::Buckets::new(10, 10, Duration::from_secs(60)),
-        trust_forwarded: false,
+        client_address_header: None,
         check: Some((hash("check-token"), vec![handle])),
     });
     let app = router(relay);
@@ -243,4 +243,23 @@ async fn the_check_sends_a_silent_push_to_each_test_phone() {
     let (s, v) = call(&app, "POST", "/v1/check", Some("check-token"), Value::Null).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(v["results"][0]["error"], "Apple answered 403 InvalidProviderToken");
+}
+
+#[tokio::test]
+async fn behind_a_proxy_the_rate_limits_count_by_the_header_it_names() {
+    let (_, fake, relay) = relay(Default::default()).await;
+    let peer = SocketAddr::from(([10, 0, 0, 7], 9));
+    let mut headers = HeaderMap::new();
+    headers.insert("cf-connecting-ip", "203.0.113.5".parse().unwrap());
+    assert_eq!(client(&relay, &headers, peer), "10.0.0.7", "no header named: the connection's address");
+    let behind = Relay {
+        db: relay.db.clone(),
+        deliver: Box::new(fake.clone()),
+        pushes: limits::Buckets::new(10, 10, Duration::from_secs(60)),
+        registrations: limits::Buckets::new(10, 10, Duration::from_secs(60)),
+        client_address_header: Some("CF-Connecting-IP".into()),
+        check: None,
+    };
+    assert_eq!(client(&behind, &headers, peer), "203.0.113.5");
+    assert_eq!(client(&behind, &HeaderMap::new(), peer), "10.0.0.7", "the header missing: the connection's");
 }

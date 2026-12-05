@@ -14,9 +14,10 @@ pub struct Config {
     pub listen: String,
     /// The directory the registrations' database lives in: the relay's only state.
     pub state_dir: PathBuf,
-    /// Behind a proxy: take the client's address from the first `X-Forwarded-For` entry.
+    /// Behind a proxy: the header that carries the client's address, whose first entry the rate limits count by
+    /// (`X-Forwarded-For`, or `CF-Connecting-IP` when only Cloudflare reaches the relay). Unset: the connection's.
     #[serde(default)]
-    pub trust_forwarded: bool,
+    pub client_address_header: Option<String>,
     /// The apps whose phones may register, by bundle ID or Android application ID.
     pub apps: BTreeMap<String, App>,
     #[serde(default)]

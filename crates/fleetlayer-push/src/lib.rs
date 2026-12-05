@@ -121,7 +121,7 @@ pub struct Relay {
     pub deliver: Box<dyn Deliver>,
     pub pushes: limits::Buckets,
     pub registrations: limits::Buckets,
-    pub trust_forwarded: bool,
+    pub client_address_header: Option<String>,
     /// The health check: its token's hash and the test phones' handles.
     pub check: Option<(String, Vec<String>)>,
 }
@@ -150,7 +150,7 @@ impl Relay {
                 l.registrations_per_hour,
                 Duration::from_secs(3600),
             ),
-            trust_forwarded: c.trust_forwarded,
+            client_address_header: c.client_address_header.clone(),
             check,
         })
     }
@@ -225,9 +225,9 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn client(relay: &Relay, headers: &HeaderMap, peer: SocketAddr) -> String {
-    if relay.trust_forwarded
-        && let Some(first) =
-            headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next())
+    if let Some(name) = &relay.client_address_header
+        && let Some(first) = headers.get(name.as_str()).and_then(|v| v.to_str().ok()).and_then(|v| v.split(',').next())
+        && !first.trim().is_empty()
     {
         return first.trim().to_string();
     }

@@ -1,0 +1,25 @@
+# The push relay (crates/fleetlayer-push): holds an app's Apple and Google push keys and delivers pushes the phones'
+# control planes seal to them. Its only state is one small SQLite file of registrations in its state_dir (a volume);
+# its settings and keys are files mounted read-only. Built by the Push relay workflow (.github/workflows/push.yml) and
+# pushed to ghcr.io/fleetlayer/fleetlayer-push. Build from the repository root:
+#   docker build -f deploy/Dockerfile.push -t fleetlayer-push .
+
+FROM rust:1.99.1-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=fleetlayer-push-target,target=/src/target \
+    cargo build --release --locked -p fleetlayer-push \
+    && cp target/release/fleetlayer-push /fleetlayer-push \
+    && /fleetlayer-push --version
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+LABEL org.opencontainers.image.source="https://github.com/fleetlayer/fleetlayer" \
+      org.opencontainers.image.description="Fleetlayer's push relay: delivers sealed push notifications to phones" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /fleetlayer-push /usr/local/bin/fleetlayer-push
+USER 65532:65532
+# A read-only root filesystem is fine: it writes only to its state_dir.
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/fleetlayer-push"]
+CMD ["--config", "/etc/fleetlayer-push/push.yaml"]
