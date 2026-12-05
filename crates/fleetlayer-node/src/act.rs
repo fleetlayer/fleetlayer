@@ -5374,11 +5374,16 @@ pub(crate) mod live_tests {
         let (node, fake) = pi_setup().await;
         let s = node.registry.get("s1").await.unwrap();
         assert_eq!(s.capabilities().say.unwrap().while_working, ext::WhileWorking::Steer, "no keys needed");
+        use base64::Engine as _;
         let say = SessionAction::Say {
             text: "look at this\nand this".into(),
             id: Some("person:nathan/m-1".into()),
             images: vec![l::SayImage { media_type: "image/png".into(), data: red_png() }],
-            files: vec![l::SayFile { name: "../plan.md".into(), data: "ItBQbGFu".into() }],
+            // Encoded here: a base64 literal can look like a typo to the commit hook's spell checker, which "fixes" it.
+            files: vec![l::SayFile {
+                name: "../plan.md".into(),
+                data: base64::engine::general_purpose::STANDARD.encode(b"# Plan"),
+            }],
         };
         let done = here(&node, "s1", say, "person:nathan").await.unwrap();
         assert_eq!(done.done, "steered");
