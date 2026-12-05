@@ -281,6 +281,18 @@ async fn requests_must_be_what_their_signature_says() {
     let garbage = post::<GetUsernameRequest>(addr, GetUsernameRequest::ROUTE, vec![1, 2, 3]).await;
     assert_eq!(garbage, Err(ErrorWrapper::BadRequest));
 
+    // a length prefix claiming far more than the body holds (the route's string, first in the request), on a small
+    // route and on the documents' large one: refused at once
+    let mut huge = u64::MAX.to_le_bytes().to_vec();
+    huge.extend([b'a'; 256]);
+    let started = std::time::Instant::now();
+    let refused = post::<GetUsernameRequest>(addr, GetUsernameRequest::ROUTE, huge.clone()).await;
+    assert_eq!(refused, Err(ErrorWrapper::BadRequest));
+    use fleetlayer_sync::model::api::ChangeDocRequestV2;
+    let refused = post::<ChangeDocRequestV2>(addr, ChangeDocRequestV2::ROUTE, huge).await;
+    assert_eq!(refused, Err(ErrorWrapper::BadRequest));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+
     // and it says it's up
     let health = reqwest::get(format!("http://{addr}/health")).await.unwrap();
     assert_eq!(health.text().await.unwrap(), "ok");

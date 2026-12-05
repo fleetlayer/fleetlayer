@@ -48,6 +48,9 @@ impl WireFormat {
             WireFormat::Json => {
                 serde_json::from_slice(bytes).map_err(|e| WireError::Deserialize(e.to_string()))
             }
+            // From a slice, bincode refuses a length prefix that claims more than the slice holds before allocating
+            // for it, and serde caps a list's preallocation: a hostile prefix costs no more than its body, which the
+            // server's routes cap (tested below). Never decode the network's bincode from a reader without a limit.
             WireFormat::Bincode => {
                 bincode::deserialize(bytes).map_err(|e| WireError::Deserialize(e.to_string()))
             }
@@ -75,6 +78,35 @@ impl std::error::Error for WireError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_reads_what_bincode_wrote() {
+        let value = (7u8, "fleetlayer".to_string(), vec![1u64, 2, 3], Some(-4i64));
+        let bytes = bincode::serialize(&value).unwrap();
+        assert_eq!(WireFormat::Bincode.serialize(&value).unwrap(), bytes);
+        assert_eq!(WireFormat::Bincode.deserialize::<(u8, String, Vec<u64>, Option<i64>)>(&bytes).unwrap(), value);
+        // trailing bytes are allowed, as bincode::deserialize allows them
+        let mut longer = bytes.clone();
+        longer.extend([9, 9]);
+        assert_eq!(WireFormat::Bincode.deserialize::<(u8, String, Vec<u64>, Option<i64>)>(&longer).unwrap(), value);
+    }
+
+    /// A length prefix that claims far more than the message holds is refused at once, for a string, bytes, a list
+    /// and a nested list: nothing the size of the claim is allocated or looped over.
+    #[test]
+    fn a_huge_length_prefix_is_refused_without_allocating_it() {
+        let start = std::time::Instant::now();
+        for claim in [u64::MAX, 1 << 62, 1 << 40, 1 << 31] {
+            let mut bytes = claim.to_le_bytes().to_vec();
+            bytes.extend([0u8; 64]);
+            assert!(WireFormat::Bincode.deserialize::<String>(&bytes).is_err(), "{claim}");
+            assert!(WireFormat::Bincode.deserialize::<Vec<u8>>(&bytes).is_err(), "{claim}");
+            assert!(WireFormat::Bincode.deserialize::<Vec<u64>>(&bytes).is_err(), "{claim}");
+            assert!(WireFormat::Bincode.deserialize::<Vec<Vec<u8>>>(&bytes).is_err(), "{claim}");
+            assert!(WireFormat::Bincode.deserialize::<std::collections::HashMap<u64, u64>>(&bytes).is_err(), "{claim}");
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+    }
 
     #[test]
     fn from_header_handles_common_inputs() {
