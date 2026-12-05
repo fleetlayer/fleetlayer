@@ -12,8 +12,9 @@
 //! that stops arriving for [BODY_IDLE] is dropped, and a request ends after [REQUEST_TIMEOUT] whatever it's doing; at
 //! most [MAX_CONCURRENT] requests are served at once.
 //!
-//! Documents are stored by their encryption hash, and earlier versions are kept: the account that wrote a version can
-//! read it again by its hash, which is how the history is meant to work.
+//! Documents are stored by their content's hash, and earlier versions are kept for the retention (`history`): listed by
+//! `/get-document-history` and read by their hash with `/get-document-version`, a deleted document's too. `/health` fails when pruning them stops
+//! working.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -77,6 +78,8 @@ impl ServerState<OnDiskDocuments> {
             index_db: Arc::new(tokio::sync::Mutex::new(index_db)),
             document_service: OnDiskDocuments::new(documents),
             clock: Default::default(),
+            uploads: Default::default(),
+            pruning: Default::default(),
         })
     }
 }
@@ -145,7 +148,7 @@ where
         };
     }
 
-    let router = Router::new().route("/health", get(health));
+    let router = Router::new().route("/health", get(health::<D>));
     let router = route!(router, NewAccountRequestV2, new_account_v2);
     let router = route!(router, NewSubAccountRequest, new_sub_account);
     let router = route!(router, ListSubAccountsRequest, list_sub_accounts);
@@ -154,6 +157,8 @@ where
     let router = route!(router, UpsertRequestV2, upsert_file_metadata_v2);
     let router = route!(router, UpsertRequestV3, upsert_file_metadata_v3, upload);
     let router = route!(router, GetDocRequest, get_document);
+    let router = route!(router, GetDocHistoryRequest, get_document_history);
+    let router = route!(router, GetDocVersionRequest, get_document_version);
     let router = route!(router, GetPublicKeyRequest, get_public_key);
     let router = route!(router, GetUsernameRequest, get_username);
     let router = route!(router, GetUsageRequest, get_usage);
@@ -176,9 +181,12 @@ where
         .with_state(state)
 }
 
-/// Whether the server answers: for uptime checks.
-async fn health() -> &'static str {
-    "ok"
+/// Whether the server answers and its history is being pruned: for uptime checks.
+async fn health<D: DocumentService>(State(state): State<Arc<ServerState<D>>>) -> Response {
+    match state.pruning.healthy(get_time().0) {
+        Ok(()) => "ok".into_response(),
+        Err(problem) => (StatusCode::SERVICE_UNAVAILABLE, problem).into_response(),
+    }
 }
 
 fn filter(method: axum::http::Method) -> MethodFilter {

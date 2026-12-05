@@ -3158,7 +3158,22 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   the folder synced; a failed write removes its temporary file, and the server removes any left by a crash when it
   starts.
 - **Where it lives now:** `crates/fleetlayer-sync-server/src/network.rs`, `src/bin/fleetlayer-sync-server.rs`,
-  `src/document_service.rs`. To write into: the self-hosting guide for sync (sc-9525).
+  `src/document_service.rs`. Written into [Run your own sync server](guides/sync-server.md).
+
+## A file's history has to survive content that comes back
+
+- **What it is:** a sync server that keeps old versions for a while (so an agent overwriting or deleting files is a
+  restore) has to decide when a stored content may go. In a content-addressed store the obvious rule, "remove a
+  version's content when its retention passes", deletes the current file when its content returned to an earlier
+  version's: the engine names content by an HMAC of the plain text, so putting a file back as it was names the old
+  content again. And content an upload has stored but not yet committed is named by nothing, so a cleanup that runs at
+  that moment removes it and leaves the file pointing at nothing.
+- **How it was solved:** each change records the version it replaced, in the same transaction as the change. Pruning
+  forgets versions past the retention, then removes a content only after checking, under the index lock, that it isn't
+  the current version, a version still kept, a failed upload's (kept an hour for its retry) or an upload in flight
+  (tracked in memory from before its content is stored until its change commits). The health check fails when pruning
+  stops succeeding, so a full disk or unreachable storage shows.
+- **Where it lives now:** `crates/fleetlayer-sync-server/src/history.rs`, [Run your own sync server](guides/sync-server.md).
 
 ## "Sign out everywhere" has to reach the long-lived tokens too
 

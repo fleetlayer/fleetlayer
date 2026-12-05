@@ -171,6 +171,61 @@ impl Request for GetDocRequest {
     const ROUTE: &'static str = "/get-document";
 }
 
+/// Fleetlayer: the versions of a document the server keeps, oldest first, the current one last (with no `replaced_at`)
+/// unless the document was deleted. A version's content is read with [GetDocVersionRequest], a deleted document's too,
+/// until the server's retention passes.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetDocHistoryRequest {
+    pub id: Uuid,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetDocHistoryResponse {
+    pub versions: Vec<DocumentVersion>,
+    /// How long the server keeps a version after it's replaced or deleted, in milliseconds.
+    pub retention_ms: u64,
+}
+
+/// One version of a document: its content's `hmac` and encrypted size, when the server stored it and when a newer
+/// version (or the document's deletion) replaced it, in milliseconds since the epoch by the server's clock. Content that
+/// returns to an earlier version's has that version's `hmac`.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+pub struct DocumentVersion {
+    pub hmac: DocumentHmac,
+    pub size: u64,
+    pub stored_at: i64,
+    pub replaced_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetDocHistoryError {
+    DocumentNotFound,
+    NotPermissioned,
+}
+
+impl Request for GetDocHistoryRequest {
+    type Response = GetDocHistoryResponse;
+    type Error = GetDocHistoryError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-document-history";
+}
+
+/// Fleetlayer: one version of a document from its history ([GetDocHistoryRequest]), a deleted document's too. Unlike
+/// [GetDocRequest], which sync uses and which refuses a deleted document's content, so a merge never reads a base the
+/// other side deleted.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetDocVersionRequest {
+    pub id: Uuid,
+    pub hmac: DocumentHmac,
+}
+
+impl Request for GetDocVersionRequest {
+    type Response = GetDocumentResponse;
+    type Error = GetDocHistoryError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-document-version";
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
 pub struct GetPublicKeyRequest {
     pub username: String,

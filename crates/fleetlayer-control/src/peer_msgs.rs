@@ -455,8 +455,8 @@ async fn check_privileged(app: &App, tenant: &str, agent: &str, signer_node: Opt
     }
     // Other sessions it could read or steer.
     let sessions = sqlx::query(
-        "SELECT node, json_extract(data, '$.tab') FROM sessions WHERE tenant = ? AND node != ? AND
-           json_extract(data, '$.tab') IS NOT NULL LIMIT 100",
+        "SELECT node, json_extract(data, '$.meta.tab') FROM sessions WHERE tenant = ? AND node != ? AND
+           json_extract(data, '$.meta.tab') IS NOT NULL LIMIT 100",
     )
     .bind(tenant)
     .bind(node)
@@ -490,7 +490,7 @@ async fn sharing(db: &Db, tenant: &str, agent: &str) -> Vec<String> {
         .await
         .unwrap_or_default()
         .iter()
-        .map(|s| s["tab"].as_str().unwrap_or("(no tab)").to_string())
+        .map(|s| s["meta"]["tab"].as_str().unwrap_or("(no tab)").to_string())
         .filter(|t| t != tab)
         .collect()
 }
@@ -1488,6 +1488,24 @@ mod tests {
         assert_ne!(fx("a|c", "h1", 1_001).await, first);
         assert_eq!(fx("a|b", "h1", 1_599).await, first, "nine minutes and 59 seconds on");
         assert_ne!(fx("a|b", "h1", 1_600).await, first, "ten minutes on, a new message");
+    }
+
+    /// The other sessions on an agent's node are named by their tab, which nodes report under `meta`.
+    #[tokio::test]
+    async fn the_sessions_sharing_an_agents_node_are_named_by_their_tabs() {
+        let db = crate::db::open_memory().await.unwrap();
+        for (node, id, tab) in [("ci", "s1", "front desk"), ("ci", "s2", "builder"), ("laptop", "s3", "notes")] {
+            sqlx::query(
+                "INSERT INTO sessions (tenant, node, session_id, data, updated_at) VALUES ('default', ?, ?, ?, 0)",
+            )
+            .bind(node)
+            .bind(id)
+            .bind(serde_json::json!({"sessionId": id, "meta": {"tab": tab}}).to_string())
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        assert_eq!(sharing(&db, "default", "front desk@ci").await, vec!["builder".to_string()]);
     }
 
     async fn guest_db() -> Db {

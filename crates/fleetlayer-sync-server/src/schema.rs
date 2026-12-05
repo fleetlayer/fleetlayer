@@ -6,6 +6,7 @@ use db_rs::views::{
     hashmap_set::DbHashMapSet,
 };
 use fleetlayer_sync::io::InitResult;
+use fleetlayer_sync::model::api::DocumentVersion;
 use fleetlayer_sync::model::file_metadata::{DocumentHmac, Owner};
 use fleetlayer_sync::model::server_meta::ServerMeta;
 use serde::{Deserialize, Serialize};
@@ -35,15 +36,19 @@ pub struct ServerV1 {
     pub owned_files: DbHashMapSet<Owner, Uuid>,
     pub shared_files: DbHashMapSet<Owner, Uuid>,
     pub file_children: DbHashMapSet<Uuid, Uuid>,
+    /// Contents stored by an upload whose metadata change then failed, by when: removed after [crate::history::ORPHAN_GRACE]
+    /// unless something names them by then.
     pub scheduled_file_cleanups: DbHashMap<(Uuid, DocumentHmac), i64>,
     pub sub_accounts: DbHashMap<Owner, SubAccount>,
     pub sub_accounts_by_parent: DbHashMapSet<Owner, Owner>,
     pub file_attachments: DbHashMapSet<Uuid, Uuid>,
+    /// Fleetlayer: each document's versions, oldest first (`history`).
+    pub versions: DbHashMap<Uuid, Vec<DocumentVersion>>,
 }
 
 impl Schema for ServerV1 {
     fn views_mut(&mut self) -> impl AsMut<[&mut dyn View]> {
-        let views: [&mut dyn View; 10] = [
+        let views: [&mut dyn View; 11] = [
             &mut self.usernames,
             &mut self.metas,
             &mut self.accounts,
@@ -54,6 +59,7 @@ impl Schema for ServerV1 {
             &mut self.sub_accounts,
             &mut self.sub_accounts_by_parent,
             &mut self.file_attachments,
+            &mut self.versions,
         ];
         views
     }

@@ -16,7 +16,7 @@ use fleetlayer_sync::model::crypto::EncryptedDocument;
 use fleetlayer_sync::model::file_metadata::DocumentHmac;
 use uuid::Uuid;
 
-use crate::config::{Config, FeatureFlags};
+use crate::config::{Config, DEFAULT_RETENTION, FeatureFlags};
 use crate::document_service::DocumentService;
 use crate::schema::ServerDb;
 use crate::utils::get_build_info;
@@ -45,6 +45,8 @@ impl<D: DocumentService> ServerState<D> {
             index_db: Arc::new(tokio::sync::Mutex::new(index_db)),
             document_service: documents,
             clock: Default::default(),
+            uploads: Default::default(),
+            pruning: Default::default(),
         }
     }
 }
@@ -59,6 +61,8 @@ impl<D: DocumentService> ServerState<D> {
             index_db: Arc::new(tokio::sync::Mutex::new(index_db)),
             document_service: documents,
             clock: Arc::new((*self.clock).clone()),
+            uploads: Default::default(),
+            pruning: Default::default(),
         }
     }
 }
@@ -71,6 +75,7 @@ fn in_process_config() -> Config {
     Config {
         features: FeatureFlags { new_accounts: true, meta_v2: true },
         data_cap: IN_PROCESS_DATA_CAP,
+        retention: DEFAULT_RETENTION,
     }
 }
 
@@ -197,6 +202,22 @@ where
         &self, account: &Account, request: GetDocRequest,
     ) -> ApiResult<GetDocRequest> {
         ServerState::get_document(self, context(account, request))
+            .await
+            .map_err(api_error)
+    }
+
+    async fn get_document_history(
+        &self, account: &Account, request: GetDocHistoryRequest,
+    ) -> ApiResult<GetDocHistoryRequest> {
+        ServerState::get_document_history(self, context(account, request))
+            .await
+            .map_err(api_error)
+    }
+
+    async fn get_document_version(
+        &self, account: &Account, request: GetDocVersionRequest,
+    ) -> ApiResult<GetDocVersionRequest> {
+        ServerState::get_document_version(self, context(account, request))
             .await
             .map_err(api_error)
     }

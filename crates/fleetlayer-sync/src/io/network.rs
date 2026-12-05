@@ -211,6 +211,18 @@ impl Server for Network {
         self.request(account, request).await
     }
 
+    async fn get_document_history(
+        &self, account: &Account, request: GetDocHistoryRequest,
+    ) -> ApiResult<GetDocHistoryRequest> {
+        self.request(account, request).await
+    }
+
+    async fn get_document_version(
+        &self, account: &Account, request: GetDocVersionRequest,
+    ) -> ApiResult<GetDocVersionRequest> {
+        self.request(account, request).await
+    }
+
     async fn get_public_key(
         &self, account: &Account, request: GetPublicKeyRequest,
     ) -> ApiResult<GetPublicKeyRequest> {

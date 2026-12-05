@@ -238,6 +238,10 @@ where
                 for id in metas_to_delete {
                     if let Some(meta) = db.metas.get(&id) {
                         if &(meta.owner().0) == public_key {
+                            // Fleetlayer: the account's history goes with it
+                            if let Some(versions) = db.versions.remove(&id)? {
+                                docs_to_delete.extend(versions.iter().map(|v| (id, v.hmac)));
+                            }
                             for user_access_key in meta.user_access_keys() {
                                 let sharee = Owner(user_access_key.encrypted_for);
                                 db.shared_files.remove(&sharee, meta.id())?;
@@ -275,6 +279,8 @@ where
             drop(lock);
         }
 
+        docs_to_delete.sort();
+        docs_to_delete.dedup();
         for (id, version) in docs_to_delete {
             self.document_service
                 .delete(id, version)

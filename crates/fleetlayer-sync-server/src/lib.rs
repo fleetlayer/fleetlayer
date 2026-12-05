@@ -25,6 +25,10 @@ where
     pub document_service: D,
     /// Stamps metadata versions and `as_of_metadata_version`.
     pub clock: Arc<clock::Clock>,
+    /// Contents being stored that the index doesn't name yet, which pruning leaves alone.
+    pub uploads: history::Uploads,
+    /// How the last pruning went, for the health check.
+    pub pruning: history::PruningStatus,
 }
 
 #[derive(Clone)]
@@ -55,6 +59,7 @@ pub mod document_service;
 pub mod error_handler;
 pub mod file_service;
 pub mod guard;
+pub mod history;
 #[cfg(feature = "in-process")]
 pub mod in_process;
 pub mod network;

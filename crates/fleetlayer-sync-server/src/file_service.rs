@@ -86,14 +86,22 @@ where
         // Fleetlayer: with contents, in the two phases a content change takes: check everything, store the contents
         // with no lock held, then check again and promote. A new document's id must be new, so its stored content
         // can't replace anyone else's.
-        {
+        let _uploads = {
             let mut lock = self.index_db.lock().await;
             let mut tx = ServerTx::begin(&mut lock)?;
             if with_content.iter().any(|id| tx.metas.contains_key(id)) {
                 return Err(ClientError(UpsertError::DiffMalformed));
             }
             self.apply_upsert(&mut tx, req_owner, &updates, &with_content, false)?;
-        }
+            // Fleetlayer: pruning leaves these contents alone until the upsert naming them is committed or has failed
+            self.uploads.start(new_contents.iter().filter_map(|content| {
+                updates
+                    .iter()
+                    .find(|update| update.new.id() == &content.id)
+                    .and_then(|update| update.new.document_hmac().copied())
+                    .map(|hmac| (content.id, hmac))
+            }))
+        };
 
         let mut stored_contents = vec![];
         let mut result = Ok(());
@@ -130,29 +138,16 @@ where
             .await;
         }
         if result.is_err() {
-            // what another request committed meanwhile, at the same id and hmac, stays
-            let committed: HashSet<Uuid> = {
-                let lock = self.index_db.lock().await;
-                stored_contents
-                    .iter()
-                    .filter(|(id, hmac)| {
-                        lock.schema
-                            .metas
-                            .get(id)
-                            .and_then(|meta| meta.document_hmac().copied())
-                            == Some(*hmac)
-                    })
-                    .map(|(id, _)| *id)
-                    .collect()
-            };
-            for (id, hmac) in stored_contents {
-                if committed.contains(&id) {
-                    continue;
-                }
-                if let Err(err) = self.document_service.delete(id, hmac).await {
-                    warn!(?id, ?err, "couldn't remove the content of a refused upsert");
+            // Fleetlayer: scheduled for pruning rather than removed now: a retry of the same upsert stores the same id
+            // and hmac, and may commit them after this check (pruning checks again before it removes anything)
+            let mut lock = self.index_db.lock().await;
+            let mut tx = ServerTx::begin(&mut lock)?;
+            for key in stored_contents {
+                if tx.metas.get(&key.0).and_then(|meta| meta.document_hmac().copied()) != Some(key.1) {
+                    tx.scheduled_file_cleanups.insert(key, get_time().0)?;
                 }
             }
+            tx.end()?;
         }
         result
     }
@@ -272,15 +267,28 @@ where
         let tree = tree.stage_unvalidated(updates.to_vec(), self.clock.now().0 as u64);
         let tree = tree.promote()?;
 
+        // Fleetlayer: a new document's content starts its history, and a deleted document's last version stays in it,
+        // for the retention: in that order, for a document created already deleted
+        let mut history = vec![];
+        for update in updates {
+            let id = *update.new.id();
+            if with_content.contains(&id) {
+                let meta = &update.new.timestamped_value.value;
+                if let Some(hmac) = meta.document_hmac().copied() {
+                    let size = meta.doc_size().unwrap_or_default() as u64;
+                    history.push((id, None, Some((hmac, size))));
+                }
+            }
+        }
         for id in tree.ids() {
             if tree.find(&id)?.is_document()
                 && current_deleted.contains(&id)
                 && !prior_deleted.contains(&id)
             {
-                let meta = tree.find(&id)?;
-                if let Some(hmac) = meta.file.timestamped_value.value.document_hmac().copied() {
-                    db.scheduled_file_cleanups
-                        .insert((*meta.id(), hmac), get_time().0)?;
+                let meta = &tree.find(&id)?.file.timestamped_value.value;
+                if let Some(hmac) = meta.document_hmac().copied() {
+                    let size = meta.doc_size().unwrap_or_default() as u64;
+                    history.push((id, Some((hmac, size)), None));
                 }
             }
         }
@@ -297,6 +305,10 @@ where
                     db.file_attachments.remove(&of.id, id)?;
                 }
             }
+        }
+        let now = get_time().0;
+        for (id, previous, new) in history {
+            crate::history::record(db, id, previous, new, now)?;
         }
 
         Ok(())
@@ -400,15 +412,30 @@ where
             return Err(ClientError(UsageIsOverDataCap));
         }
 
+        // Fleetlayer: content returning to a version the history keeps names that version's stored content, which is
+        // never written over: a writer sending other bytes under a kept version's hash would replace the history. The
+        // same plain text encrypts to the same size, so other bytes of another size are refused.
+        let kept = db
+            .versions
+            .get(&id)
+            .and_then(|versions| versions.iter().find(|v| v.hmac == hmac_bytes))
+            .map(|v| v.size);
+        if kept.is_some_and(|size| size != new_content.value.len() as u64) {
+            return Err(ClientError(NewSizeIncorrect));
+        }
         db.scheduled_file_cleanups.remove(&(id, hmac_bytes))?;
+        // Fleetlayer: pruning leaves this content alone until the change naming it is committed or has failed
+        let _upload = self.uploads.start([(id, hmac_bytes)]);
         tx.end()?;
         drop(lock);
 
-        self.document_service
-            .insert(id, hmac_bytes, &new_content)
-            .await
-            .map_err(stored)?;
-        debug!(?id, ?hmac, "Inserted document contents");
+        if kept.is_none() {
+            self.document_service
+                .insert(id, hmac_bytes, &new_content)
+                .await
+                .map_err(stored)?;
+            debug!(?id, ?hmac, "Inserted document contents");
+        }
 
         let result = async {
             let mut lock = self.index_db.lock().await;
@@ -439,6 +466,9 @@ where
                     return Err(ClientError(OldVersionIncorrect));
                 }
             }
+            let current_meta_content = current_meta
+                .document_hmac()
+                .map(|hmac| (*hmac, current_meta.doc_size().unwrap_or_default() as u64));
 
             // every pull answered before this promote has an as_of at or below this version
             let new_meta = new_meta.file.add_time(get_time().0 as u64);
@@ -453,10 +483,15 @@ where
             tree.promote()?;
             db.scheduled_file_cleanups.remove(&(id, hmac_bytes))?;
 
-            if let Some(old_hmac) = diff.old.and_then(|old| old.document_hmac().copied()) {
-                db.scheduled_file_cleanups
-                    .insert((id, old_hmac), get_time().0)?;
-            }
+            // Fleetlayer: the version replaced stays in the history, for the retention
+            let previous = current_meta_content;
+            crate::history::record(
+                db,
+                id,
+                previous,
+                Some((hmac_bytes, new_content.value.len() as u64)),
+                get_time().0,
+            )?;
 
             tx.end()?;
             drop(lock);

@@ -9,8 +9,9 @@ use fleetlayer_sync::io::network::ApiError;
 use fleetlayer_sync::io::network::Network;
 use fleetlayer_sync::model::account::Account;
 use fleetlayer_sync::model::api::{
-    DeleteAccountRequest, ErrorWrapper, GetFileIdsRequest, GetUsernameRequest, NewAccountError,
-    NewAccountRequestV2, Request, RequestWrapper, RoutedRequest,
+    DeleteAccountRequest, ErrorWrapper, GetDocHistoryError, GetDocHistoryRequest, GetDocRequest,
+    GetDocVersionRequest, GetDocumentError, GetFileIdsRequest, GetUsernameRequest, NewAccountError, NewAccountRequestV2,
+    Request, RequestWrapper, RoutedRequest,
 };
 use fleetlayer_sync::model::clock::{TimeGetter, Timestamp, get_time};
 use fleetlayer_sync::model::core_config::Config as CoreConfig;
@@ -19,7 +20,9 @@ use fleetlayer_sync::model::meta::Meta;
 use fleetlayer_sync::model::pubkey;
 use fleetlayer_sync::model::wire::{WIRE_FORMAT_HEADER, WireFormat};
 use fleetlayer_sync_server::ServerState;
-use fleetlayer_sync_server::config::{Config, FeatureFlags};
+use fleetlayer_sync_server::config::{Config, DEFAULT_RETENTION, FeatureFlags};
+use fleetlayer_sync_server::document_service::OnDiskDocuments;
+use fleetlayer_sync_server::history::Pruned;
 use fleetlayer_sync_server::network::{DEFAULT_MAX_REQUEST, MAX_SMALL_REQUEST, router};
 use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
@@ -42,9 +45,21 @@ impl Server {
 
 /// A server on `dir`, on `port` (0 for any), and its address.
 async fn serve(dir: &Path, port: u16, new_accounts: bool) -> (SocketAddr, Server) {
-    let config =
-        Config { features: FeatureFlags { new_accounts, meta_v2: true }, data_cap: 1 << 30 };
+    let (addr, server, _) = serve_state(dir, port, new_accounts).await;
+    (addr, server)
+}
+
+/// [serve], and the server's state.
+async fn serve_state(
+    dir: &Path, port: u16, new_accounts: bool,
+) -> (SocketAddr, Server, ServerState<OnDiskDocuments>) {
+    let config = Config {
+        features: FeatureFlags { new_accounts, meta_v2: true },
+        data_cap: 1 << 30,
+        retention: DEFAULT_RETENTION,
+    };
     let state = ServerState::open(dir, config).unwrap();
+    let kept = state.clone();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .unwrap();
@@ -58,7 +73,7 @@ async fn serve(dir: &Path, port: u16, new_accounts: bool) -> (SocketAddr, Server
             .await
             .unwrap()
     });
-    (addr, Server { stop, task })
+    (addr, Server { stop, task }, kept)
 }
 
 async fn device() -> Lb {
@@ -294,5 +309,107 @@ async fn only_documents_may_be_large() {
     assert_eq!(status(GetUsernameRequest::ROUTE, GetUsernameRequest::METHOD).await, 413);
     use fleetlayer_sync::model::api::ChangeDocRequestV2;
     assert_eq!(status(ChangeDocRequestV2::ROUTE, ChangeDocRequestV2::METHOD).await, 200);
+    server.stop().await;
+}
+
+const DAY: i64 = 24 * HOUR;
+
+#[tokio::test]
+async fn every_version_is_kept_for_the_retention_a_deleted_files_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, server, state) = serve_state(dir.path(), 0, true).await;
+    let one = device().await;
+    one.create_account("alice", &url(addr)).await.unwrap();
+    let ids = one
+        .write_files(&[
+            ("/notes/gone.md".into(), b"first\n".to_vec()),
+            ("/notes/kept.md".into(), b"draft\n".to_vec()),
+        ])
+        .await
+        .unwrap();
+    let (gone, kept) = (ids[0], ids[1]);
+    one.sync().await.unwrap();
+    // an agent rewrites one, puts it back as it was, then deletes it
+    for content in [&b"second\n"[..], b"first\n"] {
+        one.write_document(gone, content).await.unwrap();
+        one.sync().await.unwrap();
+    }
+    one.delete(&gone).await.unwrap();
+    one.write_document(kept, b"final\n").await.unwrap();
+    one.sync().await.unwrap();
+
+    let network = Network::default();
+    let alice = one.get_account().unwrap().clone();
+    let history = network
+        .request(&alice, GetDocHistoryRequest { id: gone })
+        .await
+        .unwrap();
+    assert_eq!(history.retention_ms, DEFAULT_RETENTION.as_millis() as u64);
+    let versions = history.versions;
+    assert_eq!(versions.len(), 3, "{versions:?}");
+    // putting it back as it was has the first version's hash; the deletion replaced the last
+    assert_eq!(versions[0].hmac, versions[2].hmac);
+    assert!(versions.iter().all(|v| v.replaced_at.is_some()), "{versions:?}");
+    // every version reads, though the file's deleted; sync's own read still refuses a deleted file
+    for v in &versions {
+        network
+            .request(&alice, GetDocVersionRequest { id: gone, hmac: v.hmac })
+            .await
+            .unwrap();
+    }
+    let refused = network
+        .request(&alice, GetDocRequest { id: gone, hmac: versions[2].hmac })
+        .await;
+    assert!(
+        matches!(refused, Err(ApiError::Endpoint(GetDocumentError::DocumentNotFound))),
+        "{refused:?}"
+    );
+    // someone else reads neither the history nor a version
+    let mallory = device().await;
+    mallory.create_account("mallory", &url(addr)).await.unwrap();
+    let mallory = mallory.get_account().unwrap().clone();
+    let refused = network
+        .request(&mallory, GetDocHistoryRequest { id: gone })
+        .await;
+    assert!(
+        matches!(refused, Err(ApiError::Endpoint(GetDocHistoryError::NotPermissioned))),
+        "{refused:?}"
+    );
+    let refused = network
+        .request(&mallory, GetDocVersionRequest { id: gone, hmac: versions[1].hmac })
+        .await;
+    assert!(
+        matches!(refused, Err(ApiError::Endpoint(GetDocHistoryError::NotPermissioned))),
+        "{refused:?}"
+    );
+
+    // within the retention nothing goes; after it, the replaced versions and their contents do, the current one stays
+    let now = get_time().0;
+    assert_eq!(state.prune_history(now).await.unwrap(), Pruned::default());
+    let documents = versions_kept(dir.path());
+    assert_eq!(documents, 4, "first and second of one, draft and final of the other");
+    let pruned = state.prune_history(now + 31 * DAY).await.unwrap();
+    assert_eq!(pruned, Pruned { versions: 4, contents: 3 });
+    assert_eq!(versions_kept(dir.path()), 1);
+    let history = network
+        .request(&alice, GetDocHistoryRequest { id: kept })
+        .await
+        .unwrap();
+    assert_eq!(history.versions.len(), 1);
+    assert_eq!(history.versions[0].replaced_at, None);
+    assert!(
+        network
+            .request(&alice, GetDocHistoryRequest { id: gone })
+            .await
+            .unwrap()
+            .versions
+            .is_empty()
+    );
+    let two = device().await;
+    two.import_account(&one.export_account_private_key().unwrap(), &url(addr))
+        .await
+        .unwrap();
+    two.sync().await.unwrap();
+    assert_eq!(two.read_document(kept, false).await.unwrap(), b"final\n");
     server.stop().await;
 }

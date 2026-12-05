@@ -1,5 +1,7 @@
 //! The server's settings.
 
+use std::time::Duration;
+
 use fleetlayer_sync::model::meta::Meta;
 use fleetlayer_sync::model::signed_meta::SignedMeta;
 
@@ -9,7 +11,12 @@ pub struct Config {
     pub features: FeatureFlags,
     /// The most each account (with its sub-accounts) may store, in bytes, counting a fee per file.
     pub data_cap: u64,
+    /// How long a version of a document is kept after a newer one (or the document's deletion) replaces it.
+    pub retention: Duration,
 }
+
+/// Thirty days.
+pub const DEFAULT_RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Clone, Debug)]
 pub struct FeatureFlags {

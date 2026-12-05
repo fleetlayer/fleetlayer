@@ -58,6 +58,12 @@ Most releases need only the installer or a node's own update. These need more, o
   30 seconds, quietly, and a stream it no longer allows closes with code 4003 and the reason. The egress plugin checks an
   approved host in use every minute instead of once a day, and closes tunnels open to a host whose approval was
   withdrawn or that left its role's list.
+- **The sync server keeps every version of every file for 30 days** (`history_days` in its settings) after a newer one
+  replaces it or the file is deleted, so an agent overwriting your notes or deleting a folder is a restore. Devices
+  list a file's versions (`/get-document-history`) and read any of them (`/get-document-version`), a deleted file's
+  too; once an hour the server forgets versions past the retention and removes their content, never a file's current
+  version. `/health` now fails when that pruning stops working. A new guide, [Run your own sync server](guides/sync-server.md), covers its settings,
+  TLS, accounts, watching, backing up and moving it.
 - **A subscription stops when the grant it was made under goes.** A session's subscription was checked against its
   `subscribe` grant only when it was made, so revoking the grant left it delivering until someone unsubscribed. The
   grant is now decided again, quietly, before each event (no approval asked or audit entry per event), and `acl apply`

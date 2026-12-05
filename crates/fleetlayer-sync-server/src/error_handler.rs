@@ -110,6 +110,12 @@ impl From<LbErr> for ServerError<GetDocumentError> {
     }
 }
 
+impl From<LbErr> for ServerError<GetDocHistoryError> {
+    fn from(err: LbErr) -> Self {
+        internal!("{:?}", err)
+    }
+}
+
 impl From<LbErr> for ServerError<GetFileIdsError> {
     fn from(err: LbErr) -> Self {
         internal!("{:?}", err)

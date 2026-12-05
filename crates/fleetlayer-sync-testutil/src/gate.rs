@@ -142,6 +142,8 @@ impl<S: Server> Server for GatedServer<S> {
         upsert_file_metadata_v2: UpsertRequestV2,
         upsert_file_metadata_v3: UpsertRequestV3,
         get_document: GetDocRequest,
+        get_document_history: GetDocHistoryRequest,
+        get_document_version: GetDocVersionRequest,
         get_public_key: GetPublicKeyRequest,
         get_username: GetUsernameRequest,
         get_usage: GetUsageRequest,

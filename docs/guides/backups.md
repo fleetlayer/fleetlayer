@@ -52,6 +52,8 @@ with the default paths on the machine that runs each piece:
 - **Pages:** the space folders (`~/Fleetlayer/personal/` on a laptop) and the login key,
   `~/.local/state/fleetlayer/pages/login`.
 - **The gateway:** `~/.config/fleetlayer/gateway.yaml`, and the heartbeat token files it names.
+- **The sync server**, if you run one: its settings file and its `data_dir`, stopped or from a filesystem snapshot so
+  the index and the files are from the same moment ([Run your own sync server](sync-server.md#back-it-up)).
 - **Your policy files**, if they live outside a git repository.
 
 The node key, tokens and signing keys are secrets: they belong only in an encrypted backup (restic encrypts), never in
