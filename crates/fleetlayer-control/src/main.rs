@@ -260,8 +260,8 @@ enum Command {
         command: PeerCommand,
     },
     /// Where a channel's events go when nobody subscribes (`fallback <channel> <tab>@<node>`), or where trouble
-    /// nobody subscribes to goes on any channel without a fallback (`fallback --trouble <tab>@<node>`); `--none`
-    /// removes one.
+    /// nobody subscribes to goes on any channel without a fallback (`fallback --trouble <tab>@<node>`, unless
+    /// control.yaml sets `trouble_fallback`); `--none` removes one.
     Fallback {
         channel: Option<String>,
         target: Option<String>,
@@ -1032,6 +1032,7 @@ async fn main() -> anyhow::Result<()> {
     summaries::seal(settings.sealed_summaries);
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     node_tokens::trust_proxies(settings.trusted_proxies.clone());
+    unheard::configure(settings.trouble_fallback.clone());
     if cli.db.is_none() {
         cli.db = settings.db.clone();
     }
@@ -2639,6 +2640,9 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Fallback { channel, target, trouble, none } => {
+            if let (true, Some(set)) = (trouble, &settings.trouble_fallback) {
+                anyhow::bail!("control.yaml sets trouble_fallback: {set}; change it there");
+            }
             // With --trouble, the one name given is the target.
             let (channel, target) = match (trouble, channel, target) {
                 (true, Some(target), None) => (unheard::TROUBLE_FALLBACK.to_string(), Some(target)),

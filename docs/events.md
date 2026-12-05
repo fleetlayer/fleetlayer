@@ -69,12 +69,20 @@ An alert that reaches no session is worse than none: the build queue that waited
 events going to a subject nobody had subscribed to. So the control plane keeps track of what nobody hears, and sends
 the trouble somewhere.
 
+Name the fleet's trouble fallback in the control plane's settings, `control.yaml`, so a control plane rebuilt from
+its settings keeps it (restart it after a change):
+
+```yaml
+trouble_fallback: lead@laptop    # trouble nobody subscribes to, on any channel without a fallback of its own
+```
+
 ```sh
 fleetlayer-control fallback alerts oncall@laptop        # a channel's fallback: everything nobody subscribes to there
-fleetlayer-control fallback --trouble lead@laptop        # the fleet's: trouble nobody subscribes to, on any other channel
-fleetlayer-control fallback --trouble --none             # remove it
 fleetlayer endpoints                                     # the endpoints, then the subjects nobody heard in the last day
 ```
+
+Without `trouble_fallback`, `fleetlayer-control fallback --trouble lead@laptop` sets one in the database instead
+(`--trouble --none` removes it); while control.yaml names one, that command refuses and the setting wins.
 
 - **Trouble** is what an event's sender marks with a `severity` of `warning`, `error` or `critical` at the top of its
   body (`info` marks it as no trouble), and, from webhooks, an Alertmanager alert that's firing (unless its `severity`

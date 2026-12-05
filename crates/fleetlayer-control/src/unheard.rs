@@ -3,8 +3,8 @@
 //!
 //! A build queue waited three hours with nobody told: its `lease.queue` events went to a subject no session
 //! subscribed to, on a channel without a fallback. Now trouble nobody subscribes to goes to the fleet's trouble
-//! fallback (`fleetlayer-control fallback --trouble <tab>@<node>`) when its channel has no fallback of its own, and
-//! so does the all-clear that follows it, each with a line saying nobody subscribes.
+//! fallback (`trouble_fallback: <tab>@<node>` in control.yaml) when its channel has no fallback of its own, and so
+//! does the all-clear that follows it, each with a line saying nobody subscribes.
 
 use crate::db::{self, Db, now_ms};
 use fleetlayer_protocol::ext::Event;
@@ -239,9 +239,32 @@ pub async fn listed_for(app: &crate::App, tenant: &str, who: &str) -> anyhow::Re
     Ok(out)
 }
 
-/// The fleet's trouble fallback, if one is set.
+/// control.yaml's `trouble_fallback`, the fleet's own (the default tenant's): set when the control plane starts.
+static CONFIGURED: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Sets control.yaml's `trouble_fallback`. It wins over a `*` row in the database, so a control plane rebuilt from
+/// its settings keeps it.
+pub fn configure(target: Option<String>) {
+    *CONFIGURED.write().unwrap_or_else(|e| e.into_inner()) = target;
+}
+
+/// control.yaml's `trouble_fallback`, if it names one.
+pub fn configured() -> Option<String> {
+    CONFIGURED.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The fleet's trouble fallback, if one is set: control.yaml's for the default tenant, otherwise the `*` row that
+/// `fleetlayer-control fallback --trouble` sets.
 pub async fn trouble_fallback(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
-    db::fallback(db, tenant, TROUBLE_FALLBACK).await
+    pick(tenant, configured(), db::fallback(db, tenant, TROUBLE_FALLBACK).await?)
+}
+
+/// control.yaml's setting is the default tenant's alone; every other tenant has only its row.
+fn pick(tenant: &str, configured: Option<String>, row: Option<String>) -> anyhow::Result<Option<String>> {
+    Ok(match configured {
+        Some(c) if tenant == db::DEFAULT_TENANT => Some(c),
+        _ => row,
+    })
 }
 
 #[cfg(test)]
@@ -353,6 +376,15 @@ mod tests {
         // A subscription to the whole channel covers every subject on it.
         db::subscribe(&app.db, t, &db::Subscription { subject: None, ..sub }).await.unwrap();
         assert!(list(&app.db, t).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn control_yamls_trouble_fallback_wins_for_the_fleet_and_only_the_fleet() {
+        let c = Some("lead@n".to_string());
+        let row = Some("old@n".to_string());
+        assert_eq!(pick(db::DEFAULT_TENANT, c.clone(), row.clone()).unwrap(), c);
+        assert_eq!(pick(db::DEFAULT_TENANT, None, row.clone()).unwrap(), row);
+        assert_eq!(pick("other", c, row.clone()).unwrap(), row);
     }
 
     #[test]

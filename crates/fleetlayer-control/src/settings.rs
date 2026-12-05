@@ -20,6 +20,7 @@
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
 //! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
 //! sealed_summaries: true                 # optional: summaries arrive sealed to the nodes (docs/envelopes.md)
+//! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
 //! ```
 
 use std::net::SocketAddr;
@@ -67,6 +68,7 @@ struct File {
     #[serde(default)]
     sealed_summaries: bool,
     push_relays: Option<Vec<String>>,
+    trouble_fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -157,6 +159,9 @@ pub struct Settings {
     /// `sealed_summaries`: nodes seal summaries to the fleet's nodes, and the control plane keeps no summary it can
     /// read (`crate::summaries`).
     pub sealed_summaries: bool,
+    /// `trouble_fallback`: the session (`<tab>@<node>`) that gets trouble nobody subscribes to, on channels without a
+    /// fallback of their own (`crate::unheard`). It wins over `fleetlayer-control fallback --trouble`.
+    pub trouble_fallback: Option<String>,
 }
 
 fn home() -> PathBuf {
@@ -298,6 +303,17 @@ impl Settings {
                         .collect::<anyhow::Result<Vec<_>>>()
                 })
                 .transpose()?,
+            trouble_fallback: f
+                .trouble_fallback
+                .map(|t| {
+                    let t = t.trim().to_string();
+                    anyhow::ensure!(
+                        crate::route::split_target(&t).is_some() && !t.contains(char::is_whitespace),
+                        "trouble_fallback: {t:?} isn't a session (<tab>@<node>)"
+                    );
+                    Ok(t)
+                })
+                .transpose()?,
         })
     }
 }
@@ -402,6 +418,17 @@ mod tests {
         assert_eq!(Settings::parse("push_relays: []\n").unwrap().push_relays, Some(vec![]));
         for bad in ["http://push.example.com", "https://push.example.com/v1", "http://127.0.0.1.example.com"] {
             assert!(Settings::parse(&format!("push_relays: [{bad}]\n")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_trouble_fallback_is_a_session() {
+        let s = Settings::parse("trouble_fallback: ' lead@laptop '").unwrap();
+        assert_eq!(s.trouble_fallback.as_deref(), Some("lead@laptop"));
+        assert!(Settings::parse("").unwrap().trouble_fallback.is_none());
+        for bad in ["lead", "@laptop", "lead@", "le ad@laptop"] {
+            let e = Settings::parse(&format!("trouble_fallback: '{bad}'")).unwrap_err().to_string();
+            assert!(e.contains("isn't a session"), "{bad}: {e}");
         }
     }
 

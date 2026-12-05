@@ -83,7 +83,7 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Trouble nobody subscribes to reaches someone, and what nobody hears is listed** (sc-9602). An event marked as
   trouble (a `severity` of warning, error or critical in its body, a firing Alertmanager alert, a Sentry issue alert,
   CI that failed on a default branch) that reaches no subscriber, on a channel without a fallback, goes to the fleet's
-  trouble fallback (`fleetlayer-control fallback --trouble <tab>@<node>`) with a line saying nobody subscribes to that
+  trouble fallback (`trouble_fallback: <tab>@<node>` in control.yaml) with a line saying nobody subscribes to that
   subject, and so does its all-clear (the next event of its kind that isn't trouble). A channel's own fallback works
   as before. `fleetlayer endpoints`, `GET /v1/endpoints` and the dashboard's Architecture page list the subjects whose
   events reached no subscriber in the last day. A tripped `lease.queue` is marked `severity: warning`, and a channel

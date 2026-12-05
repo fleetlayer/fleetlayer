@@ -224,10 +224,14 @@ fleetlayer-control fallback alerts infra@server
 
 A session subscribed to `alerts` without `--subject` gets every alert on the channel. The fallback gets an alert only
 when nobody subscribes to it. For the channels without a fallback of their own, name where trouble goes (firing
-alerts, failed CI, a tripped build queue), and check what nobody hears now and then:
+alerts, failed CI, a tripped build queue) in the control plane's `control.yaml`, and check what nobody hears now and
+then:
+
+```yaml
+trouble_fallback: lead@server
+```
 
 ```sh
-fleetlayer-control fallback --trouble lead@server
 fleetlayer endpoints        # ends with the subjects nobody heard in the last day
 ```
 
