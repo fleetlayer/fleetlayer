@@ -1,0 +1,29 @@
+[package]
+name = "fleetlayer-sync-server"
+description = "The reference sync server for fleetlayer-sync: validates and stores file trees and encrypted documents. In-process only for now. Forked from Lockbook's server."
+version.workspace = true
+edition = "2021"
+license = "Apache-2.0 AND BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+in-process = []
+
+[dependencies]
+base64 = "0.13.0"
+bincode = "1.2.1"
+db-rs = "0.4.5"
+db-rs-derive = "0.3.7"
+fleetlayer-sync = { path = "../fleetlayer-sync" }
+itertools = "0.10.1"
+libsecp256k1 = "0.7.1"
+semver = "1.0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.44"
+tokio = { version = "1.5.0", features = ["full"] }
+tracing = "0.1.5"
+uuid = { version = "1.2.2", features = ["v4", "serde"] }
+
+[lints]
+workspace = true

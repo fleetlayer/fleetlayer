@@ -2818,3 +2818,26 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   safe, and a process that starts and finds the journal finishes the commit, then restarts.
 - **Where it lives now:** `crates/fleetlayer-node/src/update.rs` (`activate`, `recover`), `docs/guides/node-services.md`
   (Updates).
+
+## Syncing plain folders with Lockbook: what its core gets wrong for agents
+
+- **What it is:** Lockbook (Unlicense, end-to-end encrypted Markdown sync) is a good basis for syncing folders agents
+  write to all day, but a plain-files layer on top of its unmodified core hits five problems. Two devices rewriting the
+  same line of a Markdown file merge silently into one garbled line, with no sign of a conflict. Its change events
+  don't mention a remote edit to a document the device hasn't downloaded, so a folder watcher misses it. A new file is
+  visible to other devices before its content is uploaded (metadata and content go up in separate requests). And every
+  synced file is kept twice per device: the plain file and the core's encrypted copy. Each new file also costs about
+  13 ms, growing with the folder: every create and every write is its own transaction that checks the whole tree,
+  decrypting every name, so a checkout of thousands of files takes minutes to reach the core.
+- **How it was solved:** Fleetlayer forks the core (`crates/fleetlayer-sync`, with its in-process server and test
+  helpers) and fixes them inside it. Text merges check first whether both sides changed the same lines, and keep
+  both versions (the second as "name copy.md") when they did; two appends at the same place still merge. Where the copy
+  can't go (a device that may write a shared document but not its folder), Lockbook dropped the second version: the
+  fork keeps both in the document, between conflict markers. Sync announces every document whose content changed on
+  the server. A new file's content goes up in the same request as its metadata (`upsert-file-metadata-v3`), so the
+  server never shows one without the other. And a device can turn off `keep_synced_documents`, so the core keeps only
+  documents it hasn't pushed and fetches a merge base from the server when it needs one. `write_files` takes a burst
+  of paths and contents as one transaction with one check of the tree, all or nothing. For stock Lockbook on its
+  own, the same-line garbling remains: a BYO guide should say so.
+- **Where it lives now:** `crates/fleetlayer-sync` (the changes are marked "Fleetlayer"), its tests in
+  `tests/integration/fleetlayer_fixes_tests.rs`; the fork's notices in `NOTICE`.

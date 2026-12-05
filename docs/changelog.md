@@ -105,6 +105,13 @@ Most releases need only the installer or a node's own update. These need more, o
   entry of its own; `audit_key_file` keeps its secret (the signing key is derived from it); the old hourly
   `anchor-*.json` files in the anchor folder are no longer read and can be deleted. `GET /v1/audit/verify` answers
   `published` (the published checkpoint's size) in place of `anchors`.
+- **A sync engine for folders, forked from Lockbook's core** (`fleetlayer-sync`, with its server and test helpers),
+  the basis of syncing folders between machines. Nothing uses it yet. The fork fixes what a trial found:
+  two edits of the same Markdown line now keep both versions instead of merging into one garbled line
+  (as a copy beside it, or between conflict markers where a copy can't go); remote edits to
+  documents a device hasn't downloaded are announced; a new file's content goes up with its metadata, so no device
+  sees it empty; a device can keep no second copy of files it has synced; and a burst of new files goes in as one
+  change, validated once, in place of a database transaction and a check of the whole tree for every file.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

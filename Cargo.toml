@@ -40,3 +40,24 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The sync engine's tests (fleetlayer-sync) sign, encrypt and compress thousands of files per property test: these
+# crates unoptimised make them several times slower, and optimising them costs almost nothing to build.
+[profile.dev.package.libsecp256k1]
+opt-level = 3
+[profile.dev.package.libsecp256k1-core]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3
+[profile.dev.package.ghash]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.hmac]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.bincode]
+opt-level = 3

@@ -1,0 +1,439 @@
+use crate::model::ValidationFailure;
+use crate::model::account::{Account, Username};
+use crate::model::crypto::*;
+use crate::model::file_metadata::{DocumentHmac, FileDiff};
+use crate::model::signed_file::SignedFile;
+use http::Method;
+use libsecp256k1::PublicKey;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt::Debug;
+use uuid::Uuid;
+
+use super::signed_meta::SignedMeta;
+
+/// What each file costs against an account's data cap, beside its content.
+pub const METADATA_FEE: u64 = 1000;
+
+pub trait Request: Serialize + 'static {
+    type Response: Debug + DeserializeOwned + Clone;
+    type Error: Debug + DeserializeOwned + Clone;
+    const METHOD: Method;
+    const ROUTE: &'static str;
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct RequestWrapper<T: Request> {
+    pub signed_request: ECSigned<T>,
+    pub client_version: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum ErrorWrapper<E> {
+    Endpoint(E),
+    ClientUpdateRequired,
+    InvalidAuth,
+    ExpiredAuth,
+    InternalError,
+    BadRequest,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct UpsertRequestV2 {
+    pub updates: Vec<FileDiff<SignedMeta>>,
+}
+
+impl Request for UpsertRequestV2 {
+    type Response = ();
+
+    type Error = UpsertError;
+    const METHOD: Method = Method::POST;
+    const ROUTE: &'static str = "/upsert-file-metadata-v2";
+}
+
+/// Fleetlayer: an upsert that also carries the content of the new documents in it, so the server records a new
+/// document's metadata and content together and no device sees a new document before its content. A new document's
+/// metadata in `updates` carries its hmac and size, which [UpsertRequestV2] refuses.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct UpsertRequestV3 {
+    pub updates: Vec<FileDiff<SignedMeta>>,
+    pub new_contents: Vec<NewDocumentContent>,
+}
+
+/// The content of a document [UpsertRequestV3] creates.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct NewDocumentContent {
+    pub id: Uuid,
+    pub content: EncryptedDocument,
+}
+
+impl Request for UpsertRequestV3 {
+    type Response = ();
+    type Error = UpsertError;
+    const METHOD: Method = Method::POST;
+    const ROUTE: &'static str = "/upsert-file-metadata-v3";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum UpsertError {
+    /// Arises during a call to upsert, when the caller does not have the correct old version of the
+    /// File they're trying to modify
+    OldVersionIncorrect,
+
+    /// Arises during a call to upsert, when the old file is not known to the server
+    OldFileNotFound,
+
+    /// Arises during a call to upsert, when the caller suggests that a file is new, but the id already
+    /// exists
+    OldVersionRequired,
+
+    /// Arises during a call to upsert, when the person making the request is not an owner of the file
+    /// or has not signed the update
+    NotPermissioned,
+
+    /// Arises during a call to upsert, when a diff's new.id != old.id
+    DiffMalformed,
+
+    /// Metas in upsert cannot contain changes to digest
+    HmacModificationInvalid,
+
+    /// Metas in upsert cannot contain changes to doc size
+    SizeModificationInvalid,
+
+    RootModificationInvalid,
+
+    /// Found update to a deleted file
+    DeletedFileUpdated,
+
+    /// Over the User's Tier Limit
+    UsageIsOverDataCap,
+
+    /// Other misc validation failures
+    Validation(ValidationFailure),
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct ChangeDocRequestV2 {
+    pub diff: FileDiff<SignedMeta>,
+    pub new_content: EncryptedDocument,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum ChangeDocError {
+    HmacMissing,
+    NewSizeIncorrect,
+    DocumentNotFound,
+    DocumentDeleted,
+    NotPermissioned,
+    OldVersionIncorrect,
+    DiffMalformed,
+    UsageIsOverDataCap,
+}
+
+impl Request for ChangeDocRequestV2 {
+    type Response = ();
+    type Error = ChangeDocError;
+    const METHOD: Method = Method::PUT;
+    const ROUTE: &'static str = "/change-document-content-v2";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetDocRequest {
+    pub id: Uuid,
+    pub hmac: DocumentHmac,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetDocumentResponse {
+    pub content: EncryptedDocument,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetDocumentError {
+    DocumentNotFound,
+    NotPermissioned,
+    BandwidthExceeded,
+}
+
+impl Request for GetDocRequest {
+    type Response = GetDocumentResponse;
+    type Error = GetDocumentError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-document";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetPublicKeyRequest {
+    pub username: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetPublicKeyResponse {
+    pub key: PublicKey,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetPublicKeyError {
+    InvalidUsername,
+    UserNotFound,
+}
+
+impl Request for GetPublicKeyRequest {
+    type Response = GetPublicKeyResponse;
+    type Error = GetPublicKeyError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-public-key";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetUsernameRequest {
+    pub key: PublicKey,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetUsernameResponse {
+    pub username: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetUsernameError {
+    UserNotFound,
+}
+
+impl Request for GetUsernameRequest {
+    type Response = GetUsernameResponse;
+    type Error = GetUsernameError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-username";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetUsageRequest {}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetUsageResponse {
+    pub usages: Vec<FileUsage>,
+    pub cap: u64,
+}
+
+impl GetUsageResponse {
+    pub fn sum_server_usage(&self) -> u64 {
+        self.usages.iter().map(|usage| usage.size_bytes).sum()
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone, Copy)]
+pub struct FileUsage {
+    pub file_id: Uuid,
+    pub size_bytes: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetUsageError {
+    UserNotFound,
+}
+
+impl Request for GetUsageRequest {
+    type Response = GetUsageResponse;
+    type Error = GetUsageError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-usage";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetFileIdsRequest {}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetFileIdsResponse {
+    pub ids: HashSet<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetFileIdsError {
+    UserNotFound,
+}
+
+impl Request for GetFileIdsRequest {
+    type Response = GetFileIdsResponse;
+    type Error = GetFileIdsError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-file-ids";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetUpdatesRequestV2 {
+    pub since_metadata_version: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct GetUpdatesResponse {
+    pub as_of_metadata_version: u64,
+    pub file_metadata: Vec<SignedFile>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct GetUpdatesResponseV2 {
+    pub as_of_metadata_version: u64,
+    pub file_metadata: Vec<SignedMeta>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetUpdatesError {
+    UserNotFound,
+}
+
+impl Request for GetUpdatesRequestV2 {
+    type Response = GetUpdatesResponseV2;
+    type Error = GetUpdatesError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-updates-v2";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct NewAccountRequestV2 {
+    pub username: Username,
+    pub public_key: PublicKey,
+    pub root_folder: SignedMeta,
+}
+
+impl NewAccountRequestV2 {
+    pub fn new(account: &Account, root_folder: &SignedMeta) -> Self {
+        let root_folder = root_folder.clone();
+        NewAccountRequestV2 {
+            username: account.username.clone(),
+            public_key: account.public_key(),
+            root_folder,
+        }
+    }
+}
+
+impl Request for NewAccountRequestV2 {
+    type Response = NewAccountResponse;
+    type Error = NewAccountError;
+    const METHOD: Method = Method::POST;
+    const ROUTE: &'static str = "/new-account-v2";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct NewAccountResponse {
+    pub last_synced: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum NewAccountError {
+    UsernameTaken,
+    PublicKeyTaken,
+    InvalidUsername,
+    FileIdTaken,
+    Disabled,
+    RateLimited,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct NewSubAccountRequest {
+    pub username: Username,
+    pub public_key: PublicKey,
+    pub root_folder: SignedMeta,
+    pub counter: u32,
+}
+
+impl Request for NewSubAccountRequest {
+    type Response = ();
+    type Error = NewSubAccountError;
+    const METHOD: Method = Method::POST;
+    const ROUTE: &'static str = "/new-sub-account";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum NewSubAccountError {
+    UsernameTaken,
+    PublicKeyTaken,
+    InvalidUsername,
+    FileIdTaken,
+    Disabled,
+    RateLimited,
+    NotPermissioned,
+    CounterIncorrect,
+    RootInvalid,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct ListSubAccountsRequest {}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct ListSubAccountsResponse {
+    pub sub_accounts: Vec<SubAccountInfo>,
+    pub next_counter: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct SubAccountInfo {
+    pub username: Username,
+    pub public_key: PublicKey,
+    pub counter: u32,
+    pub usage: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum ListSubAccountsError {
+    UserNotFound,
+}
+
+impl Request for ListSubAccountsRequest {
+    type Response = ListSubAccountsResponse;
+    type Error = ListSubAccountsError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/list-sub-accounts";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct DeleteSubAccountRequest {
+    pub username: Username,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum DeleteSubAccountError {
+    UserNotFound,
+}
+
+impl Request for DeleteSubAccountRequest {
+    type Response = ();
+    type Error = DeleteSubAccountError;
+    const METHOD: Method = Method::DELETE;
+    const ROUTE: &'static str = "/delete-sub-account";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetBuildInfoRequest {}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum GetBuildInfoError {}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct GetBuildInfoResponse {
+    pub build_version: String,
+    pub git_commit_hash: String,
+}
+
+impl Request for GetBuildInfoRequest {
+    type Response = GetBuildInfoResponse;
+    type Error = GetBuildInfoError;
+    const METHOD: Method = Method::GET;
+    const ROUTE: &'static str = "/get-build-info";
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub struct DeleteAccountRequest {}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
+pub enum DeleteAccountError {
+    UserNotFound,
+}
+
+impl Request for DeleteAccountRequest {
+    type Response = ();
+    type Error = DeleteAccountError;
+    const METHOD: Method = Method::DELETE;
+    const ROUTE: &'static str = "/delete-account";
+}

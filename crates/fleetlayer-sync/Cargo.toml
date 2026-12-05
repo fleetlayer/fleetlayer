@@ -1,0 +1,55 @@
+[package]
+name = "fleetlayer-sync"
+description = "Fleetlayer's end-to-end encrypted sync engine core: the file tree, its validation, the three-way merge and the sync with a server. Forked from Lockbook's core library (lb-rs)."
+version.workspace = true
+# Kept at Lockbook's edition, so its fixes still port across.
+edition = "2021"
+# Our changes are Apache-2.0; the code forked from Lockbook is under BSD-3-Clause (its crate) and the Unlicense (its
+# repository). See NOTICE.
+license = "Apache-2.0 AND BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# lets Config.seed seed new ids and keys, for tests that replay; never in a release build
+test-seed = []
+
+[dependencies]
+aes-gcm = "0.10.3"
+base64 = "0.13.0"
+bincode = "1.3.3"
+bip39-dict = "0.1.3"
+bytes = "1"
+chrono = "0.4"
+db-rs = "0.4.5"
+db-rs-derive = "0.3.7"
+flate2 = "1.0"
+futures = "0.3.30"
+getrandom = "0.2"
+hmac = "0.11.0"
+http = "1"
+indexmap = "2.5.0"
+libsecp256k1 = "0.7.1"
+rand = "0.8.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = { version = "1.0.44", features = ["preserve_order"] }
+sha2 = "0.9.9"
+similar = { version = "2.6.0", features = ["unicode"] }
+time = "0.3.20"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1.5"
+unicode-segmentation = "1.10.0"
+uuid = { version = "1.2.2", features = ["v4", "serde"] }
+web-time = "1.1.0"
+
+
+[dev-dependencies]
+async-trait = "0.1.68"
+itertools = "0.10.1"
+tempfile = "3.27.0"
+fleetlayer-sync-testutil = { path = "../fleetlayer-sync-testutil" }
+
+[lints]
+workspace = true
