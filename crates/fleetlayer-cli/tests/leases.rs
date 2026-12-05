@@ -1,6 +1,7 @@
 //! Leases end to end (sc-8800): a real control plane and a node running the leases authority, as background processes.
 //! A waiter killed outright leaves the line within seconds; a waiter keeps its place while the authority's node
-//! restarts; a holder killed outright releases its lease, and the waiter gets it.
+//! restarts; a holder killed outright releases its lease, and the waiter gets it; a waiter stopped with SIGTERM or
+//! SIGHUP withdraws its request and exits 143 or 129.
 //!
 //! The other programs come from the same build: `cargo build --workspace --bins` before the tests (CI does).
 
@@ -360,4 +361,102 @@ fn the_node_keeps_no_files_open_after_its_calls() {
         }
     }
     assert!(failed.is_empty(), "the node keeps files open: {failed:?}");
+}
+
+/// A fleet with one node running the leases authority, its `build` kind one slot.
+fn one_slot_fleet(prefix: &str) -> Fleet {
+    let root = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
+    let f = Fleet { hub: Machine::new(root.path(), "hub"), children: vec![], _root: root };
+    let port = free_port();
+    f.hub.control(port);
+    let o = f.hub.control_cli(&["node", "add", "hub", "--no-owner"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let token = String::from_utf8(o.stdout).unwrap().trim().to_string();
+    f.hub.node("hub", port, &token, NODE);
+    f.hub.write(".config/fleetlayer/leases.yaml", "kinds:\n  build:\n    slots: 1\n    ttl: 1h\n");
+    f.hub.write("policy.yaml", "version: 2\ndefault: allow\nask: []\n");
+    let o = f.hub.control_cli(&["acl", "apply", f.hub.home.join("policy.yaml").to_str().unwrap()]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    f.hub.service("start", "control");
+    f.hub.service("start", "node");
+    wait_until("the node to link", 30, || f.hub.linked());
+    wait_until("the authority to answer", 60, || line(&f.hub).is_some());
+    f
+}
+
+/// Send `sig` to `c` and give its exit code, or fail if it's still running after `secs`.
+fn stop_with(c: &mut std::process::Child, sig: &str, secs: u64) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    let _ = Command::new("kill").args([&format!("-{sig}"), &c.id().to_string()]).status();
+    let until = Instant::now() + Duration::from_secs(secs);
+    loop {
+        if let Some(s) = c.try_wait().unwrap() {
+            // Killed by the signal itself (no handler) reads as the shell's 128 + n too, but the point is a handler
+            // that withdraws: the caller checks the line as well.
+            return s.code().or_else(|| s.signal().map(|n| 128 + n));
+        }
+        if Instant::now() > until {
+            let _ = c.kill();
+            panic!("still running {secs}s after SIG{sig}");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// A supervisor stops a waiting `lease run` with SIGTERM or SIGHUP, as Ctrl-C does: the request leaves the line at
+/// once and the run exits 143 or 129. And while it's still looking for the authority (its node down), it stops too.
+/// (cigen-agents, 5 Dec 2026: a TERM left the run waiting and its request in line.)
+#[test]
+fn a_waiting_run_stopped_with_term_or_hup_withdraws_and_exits() {
+    let mut f = one_slot_fleet("flterm");
+    let run = |reason: &str, at: bool| {
+        let mut args = vec!["lease", "run", "build", "--reason", reason];
+        if at {
+            args.extend(["--at", "leases@hub"]);
+        }
+        args.extend(["--", "true"]);
+        f.hub
+            .command("fleetlayer")
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let work_pid = f.hub.home.join("work.pid");
+    let script = format!("echo $$ > {}; exec sleep 300", work_pid.display());
+    let holder = f
+        .hub
+        .command("fleetlayer")
+        .args(["lease", "run", "build", "--reason", "holder", "--at", "leases@hub", "--", "sh", "-c", &script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    f.children.push(holder);
+    wait_until("the holder to hold", 30, || line(&f.hub).is_some_and(|(h, _)| h == ["holder"]));
+
+    for (sig, code) in [("TERM", 143), ("HUP", 129)] {
+        let reason = format!("waits-{sig}");
+        let mut waiter = run(&reason, true);
+        wait_until(&format!("the {sig} waiter to wait"), 30, || {
+            line(&f.hub).is_some_and(|(_, w)| w == [reason.clone()])
+        });
+        // Withdrawn by the run itself, not by its keeper noticing a dead process: the run's exit code says it
+        // heard the signal, and the line is empty when it has exited.
+        assert_eq!(stop_with(&mut waiter, sig, 10), Some(code), "SIG{sig} while in line");
+        assert_eq!(line(&f.hub).map(|(_, w)| w), Some(vec![]), "SIG{sig}: the request left the line");
+    }
+
+    // Still looking for the authority (no --at, and the node is down): a TERM stops it too.
+    f.hub.service("stop", "node");
+    let mut looking = run("looking", false);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(looking.try_wait().unwrap().is_none(), "still looking for the authority");
+    assert_eq!(stop_with(&mut looking, "TERM", 10), Some(143), "SIGTERM while looking for the authority");
+    f.hub.service("start", "node");
+    wait_until("the node to link again", 60, || f.hub.linked());
+    if let Ok(pid) = std::fs::read_to_string(&work_pid) {
+        let _ = Command::new("kill").arg(pid.trim()).status();
+    }
 }
