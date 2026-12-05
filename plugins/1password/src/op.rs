@@ -132,6 +132,23 @@ impl Op {
         serde_json::from_slice(&out).map_err(|e| OpError::Failed(format!("op item list: {e}")))
     }
 
+    /// The website addresses an item is saved for (its `urls`), for matching a page before filling it.
+    pub async fn item_urls(&self, token: &str, vault: &str, item: &str) -> Result<Vec<String>, OpError> {
+        #[derive(Deserialize)]
+        struct Url {
+            #[serde(default)]
+            href: String,
+        }
+        #[derive(Deserialize)]
+        struct Urls {
+            #[serde(default)]
+            urls: Vec<Url>,
+        }
+        let out = self.run(token, &["item", "get", item, "--vault", vault, "--format", "json"]).await?;
+        let urls: Urls = serde_json::from_slice(&out).map_err(|e| OpError::Failed(format!("op item get: {e}")))?;
+        Ok(urls.urls.into_iter().map(|u| u.href).filter(|h| !h.is_empty()).collect())
+    }
+
     pub async fn read(&self, token: &str, reference: &str) -> Result<String, OpError> {
         let out = self.run(token, &["read", "--no-newline", reference]).await?;
         String::from_utf8(out).map_err(|_| OpError::Failed(format!("{reference} isn't text")))

@@ -262,6 +262,10 @@ fn config_is_checked() {
             "roles": [{"role": "everyday", "nodes": ["agents", "mac-agents"], "read": [TOKEN]}]},
         "receive": {"from": "secrets", "write": [{"format": "env", "path": "~/s/github.env", "values": {"GITHUB_TOKEN": TOKEN}}]}
     });
+    let fill = json!({"source": {"token_files": ["/t"], "fill_hosts": ["mac"],
+        "roles": [{"role": "web", "nodes": ["agents"], "fill": [TOKEN]}]}});
+    let f = load(home, &fill).unwrap().source.unwrap();
+    assert_eq!(fills_by_node(&f.roles)["agents"], [TOKEN.to_string()].into());
     let c = load(home, &ok).unwrap();
     assert_eq!(c.source.unwrap().token_files[0], PathBuf::from("/home/a/.config/fleetlayer/1password/token"));
     assert_eq!(c.receive.unwrap().write[0].path, PathBuf::from("/home/a/s/github.env"));
@@ -276,6 +280,10 @@ fn config_is_checked() {
         (json!({"receive": {"from": "s", "write": [{"format": "file", "path": "/f"}]}}), "one ref"),
         (json!({"receive": {"from": "s", "write": [{"format": "file", "path": "rel", "ref": TOKEN}]}}), "absolute"),
         (json!({"receive": {}}), "from"),
+        (
+            json!({"source": {"token_files": ["/t"], "roles": [{"role": "a", "nodes": ["n"], "fill": [TOKEN]}]}}),
+            "fill_hosts",
+        ),
     ] {
         let e = load(home, &bad).unwrap_err();
         assert!(e.contains(says), "{bad}: {e}");
@@ -290,12 +298,14 @@ fn roles_on_several_nodes_and_nodes_in_several_roles_merge_per_node() {
             nodes: vec!["agents".into(), "mac".into()],
             read: vec![TOKEN.into()],
             ask: vec![],
+            fill: vec![],
         },
         Role {
             role: "infra".into(),
             nodes: vec!["agents".into()],
             read: vec!["op://cloud/dns/token".into()],
             ask: vec!["op://infra/db/password".into()],
+            fill: vec![],
         },
     ];
     let by = grants_by_node(&roles);
@@ -305,7 +315,13 @@ fn roles_on_several_nodes_and_nodes_in_several_roles_merge_per_node() {
     assert!(!by["agents"].contains("op://infra/db/password"));
     let asks = asks_by_node(&roles);
     assert_eq!(asks.keys().collect::<Vec<_>>(), ["agents"]);
-    let only = vec![Role { role: "ask".into(), nodes: vec!["laptop".into()], read: vec![], ask: vec![TOKEN.into()] }];
+    let only = vec![Role {
+        role: "ask".into(),
+        nodes: vec!["laptop".into()],
+        read: vec![],
+        ask: vec![TOKEN.into()],
+        fill: vec![],
+    }];
     assert!(grants_by_node(&only).is_empty());
     assert_eq!(asks_by_node(&only)["laptop"].len(), 1);
 }

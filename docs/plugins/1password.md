@@ -48,12 +48,17 @@ plugins:
             nodes: [infra]
             read: [op://terraform/aws-deploy/access-key]
             ask: [op://terraform/aws-deploy/secret-key]   # each run asks you first
+          - role: web
+            nodes: [agents]
+            fill: [op://web/staging-admin/password]       # typed into its sign-in page for the agent, never read
+        fill_hosts: [mac]                  # the browser hosts that may type values for agents
 ```
 
 | Field | Default | What it is |
 |---|---|---|
 | `token_files` | | One service-account token file per 1Password account, mode 0600 (a token file others can read is refused). Each reference is read with the token whose account has its vault (refer to a vault by its ID if two accounts share a name) |
-| `roles` | | Each `role`, its `nodes`, the items it may `read` (delivered ahead and kept there) and the items it may `ask` for (read for one run at a time, once you approve it) |
+| `roles` | | Each `role`, its `nodes`, the items it may `read` (delivered ahead and kept there), the items it may `ask` for (read for one run at a time, once you approve it) and the items it may `fill` (typed into a matching sign-in page by your browser, once you approve it, and never read) |
+| `fill_hosts` | none | The nodes of your shared browsers that may receive values to type for agents ([Fill a sign-in form](#fill-a-sign-in-form)). Needed once any role has `fill` items |
 | `op` | `op` | 1Password's command line, when it isn't on `PATH` |
 | `every_minutes` | 5 | How often it checks 1Password for changes |
 | `resend_hours` | 12 | It sends again after this long even when nothing changed, so targets can tell it's alive |
@@ -169,6 +174,88 @@ ask:
 An approval, held or not, covers exactly the call you saw: the same session, references, command, folder and reason.
 A call that differs in any of them is a request of its own, even while the first one waits. A hold (`for: 10m`) only
 saves you approving the identical run twice, such as a script that retries.
+
+## Fill a sign-in form
+
+An agent working in your [shared browser](../guides/browser.md) can have a password typed into a sign-in page for it,
+without ever seeing the password. You approve each fill with Face ID, Touch ID or a passkey, seeing the item, the
+site and the agent's reason. It suits a staging admin or a vendor dashboard the agent should sign in to now and then,
+when it shouldn't hold the password itself.
+
+The agent calls the browser's `browser_fill_secret` tool with the password field from its snapshot, the item's
+reference and a reason. Then:
+
+1. **The browser's node focuses the field** and asks the browser bridge where it is. The bridge looks from its own
+   isolated world, where the page's scripts can't fake the answer, and replies with the frame's origin
+   (`https://login.example.com`), and only for a focused password field.
+2. **The node calls the source's `fill` tool** as itself, naming the agent it acts for and that origin. You approve
+   the call. The source checks that the call comes from the browser's node itself (`-@<node>`, never one of its
+   sessions) and that it's one of its `fill_hosts`, that the agent's node is granted the item as `fill` or `ask`, and
+   that **the item is saved in 1Password for that site**: the same scheme and port, and the item's host or one under
+   it (`login.example.com` for an item saved for `example.com`). An item with no website is never filled. It then
+   seals the value to the browser's node, with a one-time value the node sent, so an answer kept from an earlier
+   approval can't be used again.
+3. **The bridge types the value**, again in its isolated world, after checking that the focused field's frame still
+   has that origin. The value travels from the node to the bridge sealed with the connection's own key, so neither
+   Playwright nor the page holds it in the clear before it lands in the field. It goes in through the input's own value
+   setter, with `input` and `change` events, so sign-in forms built with React and the like see it. The form is
+   submitted when the agent asks (`submit: true`).
+
+Only password fields are filled. The agent types the username itself. Playwright's page snapshots show a password
+field's value, so the browser's node replaces a value it typed with `[FILLED <reference>]` in everything the browser
+sends that agent. It also redacts the value from everything else it sends from then on, as it does for delivered
+secrets: if it turns up anywhere else, it's replaced with `[REDACTED <reference>]` and the node reports it.
+
+On the source's node, add `fill` to the `1password` tool's calls that always ask, and let the browser's node use it.
+The browser's node calls as itself, so its caller is `-@<node>`:
+
+```yaml
+tools:
+  - name: 1password
+    command: fleetlayer-1password
+    args: [reveal, --caller, "{caller}"]
+    allow: ["*@infra", "-@mac"]               # -@mac: the browser host's node, filling for agents
+    check_calls: true
+    always_ask: [reveal, fill]
+    call_targets:
+      reveal: ["/set"]
+```
+
+On the browser's node, turn the tool on in the shared browser's settings:
+
+```yaml
+tools:
+  - name: browser
+    # … Playwright MCP, as in the browser guide
+    fill_secret:
+      via: 1password@secrets                  # the source's tool
+```
+
+The control plane's policy must also let `-@mac` use `tool:1password@secrets`, as it does each role's agents.
+
+What it protects, and what it doesn't:
+
+- **The value never reaches the agent's context, its transcript or its machine.** It goes from the source to the
+  browser's node, sealed, and from there into one field of one page on a site the item is saved for.
+- **A page can't trick the fill into another site.** The origin comes from the bridge's isolated world, 1Password
+  checks it against the item's websites, and the bridge checks it again before typing.
+- **An agent that can read the page's code or traffic can read the password.** Playwright's `browser_evaluate` runs
+  in the page, where the filled field's value is there to read, and `browser_network_request` shows the sign-in
+  request's body. The node's redaction catches the plain value, not one the agent or the page encodes first. For
+  agents you wouldn't trust with the password, deny those tools on the browser:
+  `tools: {deny: [browser_evaluate, browser_network_request, browser_network_requests, browser_console_messages,
+  browser_find]}` (`browser_find` searches field values with a pattern, so it can test a password piece by piece;
+  `browser_run_code` is always denied). The node warns at each connection while any of them is allowed.
+  `browser_fill_secret` still works, since the node's own evaluations don't go through that filter.
+- **An item saved for a whole hosting domain** (`github.io`, `vercel.app`) matches every site under it, anyone's. Save
+  items for the site's own address, and read the origin in the approval before you approve.
+- **The browser's node is trusted with the value**, as it is with the browser itself. Other agents running as the
+  same Unix user on that machine could ask for a fill in another agent's name. You still approve each fill and see
+  which agent it names, but keep agents off the browser host's Unix user.
+- **Frames from another site in their own process** (out-of-process iframes) aren't reached. A sign-in form in such a
+  frame is filled by you, or opened in its own tab first.
+
+Every fill is in the audit log and in the source's `reveals.log`, never with the value.
 
 ## Approving it, and who may read what
 

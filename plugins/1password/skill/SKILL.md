@@ -41,6 +41,12 @@ fleetlayer secrets run --why "apply the database firewall change (ticket sc-123)
 Some roles also get files (an env file, a token file) for tools that read one; `fleetlayer readings
 onepassword.receive` shows their paths (`files`) and what's missing (`missing`) for your node.
 
+## Items to fill
+
+An item granted as `fill` (the access column of `fleetlayer secrets grants`) is never on this machine and can't be
+read with `fleetlayer secrets run`: it's a password the person's shared browser types into a sign-in page for you,
+with `browser_fill_secret` (the fleetlayer-browser skill). `ask` items can be filled the same way.
+
 ## When an item isn't there
 
 "not delivered to this node: NAME=op://…" means your role has no grant for it. Check `fleetlayer secrets grants`
@@ -58,7 +64,9 @@ in (`fleetlayer me` names your node). Grants are per role, never per session, an
    `read`, delivered ahead, and those it may `ask` for, one approved run at a time). For `ask:` items, also share the
    `reveal` tool on the source's node with `check_calls: true`, `always_ask: [reveal]` and
    `call_targets: {reveal: ["/set"]}` (the doc's "Ask each time" section). The person approves on their phone or Mac
-   (`docs/approvals.md`).
+   (`docs/approvals.md`). For `fill:` items (typed into a sign-in page by the person's shared browser), also set
+   `fill_hosts:` to the browser's node, add `fill` to the tool's `always_ask`, let `-@<browser node>` use the tool,
+   and give the browser `fill_secret: {via: 1password@<source node>}` (the doc's "Fill a sign-in form" section).
 3. `receive: {from: <the source's node>}` (and any files to write) on each role's node, plus the `deny` rule in the
    doc so only the source's node may send `1password/` bundles; then approve the first delivery to each
    (`fleetlayer readings sync.status` on the source names the command).

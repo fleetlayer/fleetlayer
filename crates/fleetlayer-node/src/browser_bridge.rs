@@ -69,6 +69,9 @@ pub const CHROME_ENV: &str = "FLEETLAYER_CHROME";
 /// `0` (or `false`) in the browser tool's `env:` turns that off for the whole browser. On by default since 3 Dec 2026
 /// (Nathan: tabs that stop answering are worse than a password manager that waits for `password_manager: true`).
 pub const HIDE_PASSWORD_MANAGERS_ENV: &str = "FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS";
+/// Set by the node when the browser tool has `fill_secret`: every attached tab gets the bridge's isolated world
+/// ([`WORLD`]) even with password managers' menus allowed, since that's where a value is typed ([`fill_marker`]).
+pub const FILL_ENV: &str = "FLEETLAYER_BROWSER_FILL";
 
 /// How long the extension has to connect after the page is opened, when it connects by itself (with a token).
 /// Playwright gives up after 30 seconds. Without a token the person approves the connection on the page, and
@@ -82,6 +85,8 @@ const FOCUS: Duration = Duration::from_secs(5);
 const OWN_IDS: u64 = 9_000_000_000_000_000;
 
 const MARK: &str = "fleetlayer-focus:";
+/// A fill marker's beginning ([`fill_marker`]).
+const FILL_MARK: &str = "fleetlayer-fill:";
 
 /// Run in every document of an attached tab, in a world of its own (the page's scripts can't see it): every form field
 /// gets the attributes password managers read as "don't offer to fill here". Their menu is a frame from their own
@@ -242,6 +247,116 @@ fn proof(key: &str, n: u64) -> String {
     hex::encode(outer)[..32].to_string()
 }
 
+/// What the node has Playwright evaluate in the agent's tab to type a secret there (sc-9572), and what comes back:
+/// `fleetlayer-fill:<n>-<proof>:<op>`. The op is [`FILL_PROBE`] (where the focused field is) or `put.<sealed>`
+/// ([`seal_fill`]); the bridge holds the command, looks or types in its own isolated world in each document of the tab,
+/// and rewrites the marker and op to a state: [`FILLED`], [`FILL_ORIGIN`], [`FILL_NO_FIELD`], or
+/// `probed.<origin in hex>`. Like a focus marker, it counts once and only with this connection's key, so the page,
+/// Playwright or a caller that reads one can do nothing with it; the value itself is sealed with the key, so neither
+/// Playwright nor the page ever holds it in the clear.
+pub fn fill_marker(key: &str, n: u64, op: &str) -> String {
+    format!("{FILL_MARK}{n}-{}:{op}", proof(key, n))
+}
+
+/// Ask where the tab's focused field is: its frame's origin, when it's a password field.
+pub const FILL_PROBE: &str = "probe";
+/// Begins a probe's answer: the origin follows in hex.
+pub const FILL_PROBED: &str = "probed.";
+/// Begins a put op: the sealed value follows in hex.
+pub const FILL_PUT: &str = "put.";
+/// The value was typed into the focused password field.
+pub const FILLED: &str = "filled";
+/// The focused password field is in a frame of another origin than the one the value was released for: nothing typed.
+pub const FILL_ORIGIN: &str = "origin";
+/// No document of the tab has a focused password field (or, for a probe, none answered in time).
+pub const FILL_NO_FIELD: &str = "nofield";
+/// A put that some document didn't answer in time (a page's submit handler that blocks): it may have been typed.
+pub const FILL_UNKNOWN: &str = "unknown";
+/// How long a put waits for the tab's documents: longer than a probe, since typing runs the page's handlers.
+const FILL_PUT_WAIT: Duration = Duration::from_secs(30);
+
+/// The key a fill's value is sealed with: from the connection's focus key, which only the node and the bridge hold.
+fn fill_cipher(key: &str) -> chacha20poly1305::ChaCha20Poly1305 {
+    use chacha20poly1305::KeyInit as _;
+    let k = Sha256::digest(format!("fleetlayer-fill-key:{key}"));
+    chacha20poly1305::ChaCha20Poly1305::new(&chacha20poly1305::Key::clone_from_slice(k.as_slice()))
+}
+
+/// What goes in a put op for marker `n`: the JSON body (`{value, origin, submit}`), sealed with a random nonce (which
+/// comes first) and the marker's number as associated data, in hex.
+pub fn seal_fill(key: &str, n: u64, body: &[u8]) -> String {
+    use chacha20poly1305::aead::{Aead as _, Payload};
+    let mut nonce = [0u8; 12];
+    if getrandom::fill(&mut nonce).is_err() {
+        return String::new();
+    }
+    let aad = n.to_be_bytes();
+    let sealed = fill_cipher(key).encrypt(&nonce.into(), Payload { msg: body, aad: &aad }).unwrap_or_default();
+    format!("{}{}", hex::encode(nonce), hex::encode(sealed))
+}
+
+/// A put op's body, opened: None unless this key sealed it for `n`.
+fn open_fill(key: &str, n: u64, sealed: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    use chacha20poly1305::aead::{Aead as _, Payload};
+    let bytes = hex::decode(sealed).ok()?;
+    if bytes.len() < 12 {
+        return None;
+    }
+    let (nonce, msg) = bytes.split_at(12);
+    let nonce = chacha20poly1305::Nonce::clone_from_slice(nonce);
+    let aad = n.to_be_bytes();
+    fill_cipher(key).decrypt(&nonce, Payload { msg, aad: &aad }).ok().map(zeroize::Zeroizing::new)
+}
+
+/// What one document says to a probe, run in [`WORLD`] (the page's scripts can't change what it sees): the frame's
+/// origin when this document has the focus and its focused element is a password field, otherwise nothing.
+const FILL_PROBE_JS: &str = r#"(() => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!document.hasFocus() || !(a instanceof HTMLInputElement) || a.type !== "password") return "";
+  return location.origin;
+})()"#;
+
+/// The put, run in [`WORLD`] in each document of the tab: only the document with the focus whose focused element is
+/// a password field types, and only when its origin is the one the value was released for. The value is set through
+/// the input prototype's own setter (frameworks that track the value see the change) with `input` and `change`, and
+/// the form is submitted when asked.
+fn fill_put_js(value: &str, origin: &str, submit: bool) -> String {
+    let lit = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"(() => {{
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!document.hasFocus() || !(a instanceof HTMLInputElement) || a.type !== "password") return "";
+  if (location.origin !== {origin}) return "{FILL_ORIGIN}";
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(a, {value});
+  a.dispatchEvent(new Event("input", {{ bubbles: true }}));
+  a.dispatchEvent(new Event("change", {{ bubbles: true }}));
+  if ({submit} && a.form) a.form.requestSubmit();
+  return "{FILLED}";
+}})()"#,
+        origin = lit(origin),
+        value = lit(value),
+    )
+}
+
+/// A fill marker's op, as the bridge reads it.
+enum FillOp {
+    Probe,
+    Put(zeroize::Zeroizing<Vec<u8>>),
+}
+
+/// A held command with a fill marker, waiting for its tab's documents to answer.
+struct Filling {
+    held: String,
+    /// The marker and op as sent: what the state replaces.
+    sent: String,
+    probe: bool,
+    left: usize,
+    said: Vec<String>,
+    since: Instant,
+}
+
 /// As the node sends it.
 pub const PENDING: &str = "pending";
 /// Like [`PENDING`], and the browser's app comes in front of the other apps too.
@@ -326,6 +441,10 @@ enum Own {
         pm: bool,
         since: Instant,
     },
+    /// One document's answer to fill marker `n`.
+    Fill {
+        n: u64,
+    },
 }
 
 /// The bridge's bookkeeping, apart from the sockets: which messages pass, and which it adds.
@@ -354,6 +473,10 @@ pub struct Bridge {
     pub guard: crate::browser_guard::Guard,
     /// Whether attached tabs get [`QUIET_AUTOFILL`] ([`HIDE_PASSWORD_MANAGERS_ENV`]). On unless the settings say off.
     pub hide_password_managers: bool,
+    /// Whether the tool types secrets ([`FILL_ENV`]): attached tabs get [`WORLD`] even without the hiding.
+    pub fill: bool,
+    /// Fill markers waiting for their tab's documents, by number.
+    fills: HashMap<u64, Filling>,
     /// What the bridge keeps per attached tab.
     tabs: HashMap<i64, Tab>,
     /// Playwright's init scripts not answered yet: the relay's command id to the tab and the setup entry's key.
@@ -462,6 +585,8 @@ impl Bridge {
             can_raise: false,
             guard: Default::default(),
             hide_password_managers: false,
+            fill: false,
+            fills: HashMap::new(),
             tabs: HashMap::new(),
             scripts: HashMap::new(),
         }
@@ -510,6 +635,122 @@ impl Bridge {
         None
     }
 
+    /// A fill marker in the relay's command that this connection's key made and that hasn't counted yet: its number,
+    /// the marker and op as written, and the op (a put's body opened). A put that doesn't open is no marker.
+    fn fill_marked(&self, text: &str) -> Option<(u64, String, FillOp)> {
+        let key = self.key.as_deref()?;
+        let mut rest = text;
+        while let Some(at) = rest.find(FILL_MARK) {
+            let start = &rest[at..];
+            rest = &rest[at + FILL_MARK.len()..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let Ok(n) = rest[..digits].parse::<u64>() else { continue };
+            if n <= self.last {
+                continue;
+            }
+            let Some(op) = rest[digits..]
+                .strip_prefix('-')
+                .and_then(|r| r.strip_prefix(proof(key, n).as_str()))
+                .and_then(|r| r.strip_prefix(':'))
+            else {
+                continue;
+            };
+            let word: String = op.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+            let sent =
+                start[..FILL_MARK.len() + (op.as_ptr() as usize - rest.as_ptr() as usize) + word.len()].to_string();
+            if word == FILL_PROBE {
+                return Some((n, sent, FillOp::Probe));
+            }
+            if let Some(sealed) = word.strip_prefix(FILL_PUT)
+                && let Some(body) = open_fill(key, n, sealed)
+            {
+                return Some((n, sent, FillOp::Put(body)));
+            }
+        }
+        None
+    }
+
+    /// A command with a fill marker: held, and the op run in each [`WORLD`] document of its tab.
+    fn fill_start(&mut self, tab: i64, n: u64, held: String, sent: String, op: FillOp, out: &mut Out) {
+        self.last = n;
+        let contexts: Vec<i64> = self.tabs.get(&tab).map(|t| t.worlds.keys().copied().collect()).unwrap_or_default();
+        let (probe, expression) = match op {
+            FillOp::Probe => (true, zeroize::Zeroizing::new(FILL_PROBE_JS.to_string())),
+            FillOp::Put(body) => {
+                let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let (Some(value), Some(origin)) = (v["value"].as_str(), v["origin"].as_str()) else {
+                    self.events.push(format!("a fill for tab {tab} had no value or origin"));
+                    let done = Filling { held, sent, probe: false, left: 0, said: vec![], since: Instant::now() };
+                    out.extension.push(self.fill_settle(n, done));
+                    return;
+                };
+                let js = fill_put_js(value, origin, v["submit"] == true);
+                // The parsed body holds the value too.
+                let mut v = v;
+                if let Some(Value::String(s)) = v.get_mut("value") {
+                    zeroize::Zeroize::zeroize(s);
+                }
+                (false, zeroize::Zeroizing::new(js))
+            }
+        };
+        self.events.push(format!(
+            "{} in tab {tab} ({} documents)",
+            if probe { "looking for the focused password field" } else { "typing a secret" },
+            contexts.len()
+        ));
+        let mut filling = Filling { held, sent, probe, left: contexts.len(), said: vec![], since: Instant::now() };
+        if contexts.is_empty() {
+            filling.left = 0;
+            out.extension.push(self.fill_settle(n, filling));
+            return;
+        }
+        for c in contexts {
+            let params = json!({"expression": expression.as_str(), "contextId": c, "returnByValue": true});
+            let cmd = zeroize::Zeroizing::new(self.own(Own::Fill { n }, tab, "Runtime.evaluate", params));
+            out.extension.push(cmd.to_string());
+        }
+        self.fills.insert(n, filling);
+    }
+
+    /// One document's answer to fill marker `n`; the held command goes on once all have answered.
+    fn fill_answer(&mut self, n: u64, said: String, out: &mut Out) {
+        let Some(f) = self.fills.get_mut(&n) else { return };
+        f.said.push(said);
+        f.left = f.left.saturating_sub(1);
+        if f.left == 0
+            && let Some(f) = self.fills.remove(&n)
+        {
+            out.extension.push(self.fill_settle(n, f));
+        }
+    }
+
+    /// The held command, its marker rewritten to what the documents said.
+    fn fill_settle(&mut self, n: u64, f: Filling) -> String {
+        let state = if f.probe {
+            match f.said.iter().find(|s| s.starts_with("https://") || s.starts_with("http://")) {
+                Some(origin) => format!("{FILL_PROBED}{}", hex::encode(origin)),
+                None => FILL_NO_FIELD.to_string(),
+            }
+        } else if f.said.iter().any(|s| s == FILLED) {
+            FILLED.to_string()
+        } else if f.left > 0 {
+            FILL_UNKNOWN.to_string()
+        } else if f.said.iter().any(|s| s == FILL_ORIGIN) {
+            FILL_ORIGIN.to_string()
+        } else {
+            FILL_NO_FIELD.to_string()
+        };
+        self.events.push(format!(
+            "fill {}: {}",
+            if f.probe { "look" } else { "put" },
+            state.split('.').next().unwrap_or("")
+        ));
+        match &self.key {
+            Some(k) => f.held.replace(&f.sent, &fill_marker(k, n, &state)),
+            None => f.held,
+        }
+    }
+
     /// A message from Playwright's relay, on its way to the extension.
     pub fn on_relay(&mut self, text: String) -> Out {
         let mut out = Out::default();
@@ -548,6 +789,15 @@ impl Bridge {
         } else {
             text
         };
+        if text.contains(FILL_MARK)
+            && let Some((n, sent, op)) = self.fill_marked(&text)
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && v["method"] == "chrome.debugger.sendCommand"
+            && let Some(tab) = v["params"][0]["tabId"].as_i64()
+        {
+            self.fill_start(tab, n, text, sent, op, &mut out);
+            return out;
+        }
         let marked = self.marked(&text);
         // Only the debugger's commands matter; the rest pass without being read.
         if marked.is_none() && !text.contains("chrome.debugger.") {
@@ -684,7 +934,13 @@ impl Bridge {
         let params = json!({"enabled": true});
         let emulate = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
         if !self.hide_password_managers {
-            return vec![emulate];
+            if !self.fill {
+                return vec![emulate];
+            }
+            // Only the world a fill is typed in.
+            let params = json!({"source": "0", "worldName": WORLD, "runImmediately": true});
+            let world = self.own(Own::Quiet, tab, "Page.addScriptToEvaluateOnNewDocument", params);
+            return vec![emulate, world];
         }
         let params = json!({"source": QUIET_AUTOFILL, "worldName": WORLD, "runImmediately": true});
         let quiet = self.own(Own::QuietAutofill { tab }, tab, "Page.addScriptToEvaluateOnNewDocument", params);
@@ -971,6 +1227,15 @@ impl Bridge {
                     }
                 }
                 Own::Quiet => {}
+                Own::Fill { n } => {
+                    let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                    let said = if failed {
+                        String::new()
+                    } else {
+                        answer["result"]["result"]["value"].as_str().unwrap_or_default().to_string()
+                    };
+                    self.fill_answer(n, said, &mut out);
+                }
                 Own::Reattach { tab } if failed => {
                     let error = serde_json::from_str::<Value>(&text).unwrap_or_default()["error"].to_string();
                     // Not this connection's any more (the person dragged it out of the group, another client has
@@ -1103,6 +1368,18 @@ impl Bridge {
         for id in late {
             if let Some(Own::Focus { held, n, window, .. }) = self.own.remove(&id) {
                 out.extension.push(self.settle(held, n, window, false));
+            }
+        }
+        // Documents that didn't answer a fill in time count as having no field.
+        let late: Vec<u64> = self
+            .fills
+            .iter()
+            .filter(|(_, f)| now.duration_since(f.since) >= if f.probe { FOCUS } else { FILL_PUT_WAIT })
+            .map(|(n, _)| *n)
+            .collect();
+        for n in late {
+            if let Some(f) = self.fills.remove(&n) {
+                out.extension.push(self.fill_settle(n, f));
             }
         }
         let taken: Vec<i64> = self.tabs.iter().filter(|(_, t)| t.back.is_some()).map(|(tab, _)| *tab).collect();
@@ -1242,6 +1519,8 @@ pub struct Settings {
     pub refused: Option<String>,
     /// [`HIDE_PASSWORD_MANAGERS_ENV`].
     pub hide_password_managers: bool,
+    /// [`FILL_ENV`].
+    pub fill: bool,
 }
 
 impl Settings {
@@ -1258,6 +1537,7 @@ impl Settings {
             // menus out, so Chrome doesn't take the tab away (Nathan, 3 Dec 2026).
             hide_password_managers: !var(HIDE_PASSWORD_MANAGERS_ENV)
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")),
+            fill: var(FILL_ENV).is_some_and(|v| v == "1"),
         }
     }
 }
@@ -1373,7 +1653,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers } = settings;
+    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -1403,6 +1683,7 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
 
     let mut state = Bridge::new(key);
     state.hide_password_managers = hide_password_managers;
+    state.fill = fill;
     log(if hide_password_managers {
         "hiding password managers' menus in agents' tabs"
     } else {
@@ -2145,6 +2426,70 @@ mod tests {
         );
     }
 
+    /// The probe and the put, run in a real Chrome: only a focused password field of the right origin is filled, a
+    /// framework's own value tracking sees the change, and the form is submitted when asked.
+    #[test]
+    fn a_fill_types_into_the_focused_password_field_in_a_real_browser() {
+        let names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].map(String::from);
+        let chrome = std::env::var("FLEETLAYER_TEST_CHROME")
+            .into_iter()
+            .chain(names)
+            .find(|name| std::process::Command::new(name).arg("--version").output().is_ok_and(|o| o.status.success()));
+        let Some(chrome) = chrome else {
+            assert!(std::env::var_os("CI").is_none(), "CI has Chrome: the fill must be tried in it");
+            eprintln!("no Chrome here: the fill isn't tried in a browser");
+            return;
+        };
+        // A file page's origin, as Chrome gives it.
+        let put = |origin: &str, submit: bool| fill_put_js("s3cret\"</script>", origin, submit).replace("</", "<\\/");
+        let page = format!(
+            r#"<!doctype html><html><body><form id="f" onsubmit="event.preventDefault(); out.push('submitted')">
+<input id="user"><input id="pw" type="password"></form>
+<script>
+  const out = [];
+  window.onerror = (m) => out.push("error " + m);
+  // Headless Chrome's page never has the focus; the bridge's tabs have focus emulation.
+  document.hasFocus = () => true;
+  const pw = document.getElementById("pw");
+  // What React does: its own value property on the element, and an input listener that compares.
+  let tracked = "";
+  const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  Object.defineProperty(pw, "value", {{ get() {{ return proto.get.call(this); }}, set(v) {{ tracked = v; proto.set.call(this, v); }} }});
+  pw.addEventListener("input", () => out.push("input " + (pw.value !== tracked)));
+  document.getElementById("user").focus();
+  out.push("user:" + eval({probe}) + ":" + eval({put_wrong}));
+  pw.focus();
+  out.push("probe:" + eval({probe}));
+  out.push("other:" + eval({put_other}));
+  out.push("put:" + eval({put_ok}) + ":" + (pw.value === 's3cret"</' + 'script>'));
+  out.push("submit:" + eval({put_submit}));
+  document.title = "RESULT[" + out.join("|") + "]";
+  document.body.setAttribute("data-result", document.title);
+</script></body></html>"#,
+            probe = serde_json::to_string(FILL_PROBE_JS).unwrap(),
+            put_wrong = serde_json::to_string(&put("file://", false)).unwrap(),
+            put_other = serde_json::to_string(&put("https://example.com", false)).unwrap(),
+            put_ok = serde_json::to_string(&put("file://", false)).unwrap(),
+            put_submit = serde_json::to_string(&put("file://", true)).unwrap(),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fill.html");
+        std::fs::write(&file, page).unwrap();
+        let out = std::process::Command::new(&chrome)
+            .args(["--headless=new", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=5000"])
+            .arg(format!("--user-data-dir={}", dir.path().join("profile").display()))
+            .arg("--dump-dom")
+            .arg(format!("file://{}", file.display()))
+            .output()
+            .unwrap();
+        let dom = String::from_utf8_lossy(&out.stdout);
+        let result = dom.split("RESULT[").nth(1).and_then(|r| r.split(']').next()).unwrap_or_default();
+        assert_eq!(
+            result, "user::|probe:file://|other:origin|input true|put:filled:true|input true|submitted|submit:filled",
+            "{dom}"
+        );
+    }
+
     #[test]
     fn a_tab_that_couldnt_be_attached_gets_nothing() {
         let mut b = Bridge::new(None);
@@ -2173,6 +2518,110 @@ mod tests {
         assert_eq!(sent(&out)[0]["id"], 40);
         assert_eq!(expression(&out), format!("'{}'", marker("secret", 1, FOCUSED)));
         assert!(!marker("secret", 1, PENDING).contains("secret"), "the key isn't in what the page evaluates");
+    }
+
+    /// Tab 7 attached on a fill browser, with the bridge's world in two documents (the top one and a frame).
+    fn fill_tab() -> Bridge {
+        let mut b = Bridge::new(Some("secret".into()));
+        b.fill = true;
+        let out = b.on_relay(attach(1, 7));
+        assert!(out.extension.len() == 1);
+        let out = b.on_extension(r#"{"id":1,"result":{}}"#.to_string());
+        let scripts: Vec<Value> =
+            sent(&out).into_iter().filter(|c| c["params"][1] == "Page.addScriptToEvaluateOnNewDocument").collect();
+        assert_eq!(scripts.len(), 1, "the world a fill is typed in, without the hiding script");
+        assert_eq!(scripts[0]["params"][2]["worldName"], WORLD);
+        b.on_extension(world_created(7, 30, "fleetlayer"));
+        b.on_extension(world_created(7, 31, "fleetlayer"));
+        b.on_extension(world_created(7, 32, ""));
+        b
+    }
+
+    fn evaluations(out: &Out) -> Vec<(u64, i64, String)> {
+        sent(out)
+            .into_iter()
+            .filter(|c| c["params"][1] == "Runtime.evaluate")
+            .map(|c| {
+                let p = &c["params"][2];
+                (c["id"].as_u64().unwrap(), p["contextId"].as_i64().unwrap(), p["expression"].as_str().unwrap().into())
+            })
+            .collect()
+    }
+
+    fn said(id: u64, value: &str) -> String {
+        json!({"id": id, "result": {"result": {"type": "string", "value": value}}}).to_string()
+    }
+
+    #[test]
+    fn a_probe_finds_the_focused_password_fields_origin_in_the_bridges_world() {
+        let mut b = fill_tab();
+        let out = b.on_relay(eval(40, &fill_marker("secret", 1, FILL_PROBE)));
+        let evals = evaluations(&out);
+        assert_eq!(evals.iter().map(|e| e.1).collect::<std::collections::BTreeSet<_>>(), [30, 31].into());
+        assert!(evals.iter().all(|e| e.2 == FILL_PROBE_JS), "the probe runs in the bridge's world only");
+        assert_eq!(out.extension.len(), 2, "the command waits");
+        assert!(b.on_extension(said(evals[0].0, "")).extension.is_empty());
+        let out = b.on_extension(said(evals[1].0, "https://login.example.com"));
+        assert_eq!(sent(&out)[0]["id"], 40);
+        let probed = format!("{FILL_PROBED}{}", hex::encode("https://login.example.com"));
+        assert_eq!(expression(&out), format!("'{}'", fill_marker("secret", 1, &probed)));
+        // Counted: the same marker again is an ordinary command.
+        let again = eval(41, &fill_marker("secret", 1, FILL_PROBE));
+        assert_eq!(b.on_relay(again.clone()).extension, vec![again]);
+    }
+
+    #[test]
+    fn a_put_types_only_what_this_connections_key_sealed_and_says_how_it_went() {
+        let mut b = fill_tab();
+        let body = br#"{"value":"hunter2\"x","origin":"https://login.example.com","submit":true}"#;
+        let op = format!("{FILL_PUT}{}", seal_fill("secret", 3, body));
+        assert!(!op.contains("hunter2"));
+        // Sealed with another key, or for another number: no marker, passed on as it came (and the page sees only
+        // ciphertext).
+        for wrong in [fill_marker("other", 3, &op), fill_marker("secret", 4, &op)] {
+            let cmd = eval(39, &wrong);
+            assert_eq!(b.on_relay(cmd.clone()).extension, vec![cmd]);
+        }
+        let out = b.on_relay(eval(40, &fill_marker("secret", 3, &op)));
+        let evals = evaluations(&out);
+        assert_eq!(evals.len(), 2);
+        assert!(evals[0].2.contains(r#"set.call(a, "hunter2\"x")"#), "{}", evals[0].2);
+        assert!(evals[0].2.contains(r#"location.origin !== "https://login.example.com""#));
+        assert!(evals[0].2.contains("if (true && a.form)"));
+        b.on_extension(said(evals[0].0, FILL_ORIGIN));
+        let out = b.on_extension(said(evals[1].0, FILLED));
+        let rewritten = expression(&out);
+        assert_eq!(rewritten, format!("'{}'", fill_marker("secret", 3, FILLED)));
+        assert!(!rewritten.contains(&op), "the sealed value never reaches the page");
+
+        // Only a frame of another origin: nothing typed, and the node hears why.
+        let op = format!("{FILL_PUT}{}", seal_fill("secret", 5, body));
+        let evals = evaluations(&b.on_relay(eval(42, &fill_marker("secret", 5, &op))));
+        b.on_extension(json!({"id": evals[0].0, "error": "context gone"}).to_string());
+        let out = b.on_extension(said(evals[1].0, FILL_ORIGIN));
+        assert_eq!(expression(&out), format!("'{}'", fill_marker("secret", 5, FILL_ORIGIN)));
+    }
+
+    #[test]
+    fn a_fill_with_no_world_or_no_answer_says_no_field() {
+        let mut b = Bridge::new(Some("secret".into()));
+        b.fill = true;
+        let out = b.on_relay(eval(40, &fill_marker("secret", 1, FILL_PROBE)));
+        assert_eq!(expression(&out), format!("'{}'", fill_marker("secret", 1, FILL_NO_FIELD)));
+        let mut b = fill_tab();
+        let evals = evaluations(&b.on_relay(eval(41, &fill_marker("secret", 2, FILL_PROBE))));
+        b.on_extension(said(evals[0].0, ""));
+        let out = b.expire(Instant::now() + FOCUS);
+        assert_eq!(expression(&out), format!("'{}'", fill_marker("secret", 2, FILL_NO_FIELD)));
+        // A put a document doesn't answer (its submit handler blocks) may have typed: the node hears it's unknown,
+        // and only after longer than a probe waits.
+        let op = format!("{FILL_PUT}{}", seal_fill("secret", 3, br#"{"value":"v","origin":"https://a.dev"}"#));
+        let evals = evaluations(&b.on_relay(eval(42, &fill_marker("secret", 3, &op))));
+        b.on_extension(said(evals[0].0, ""));
+        assert!(b.expire(Instant::now() + FOCUS).extension.is_empty());
+        let out = b.expire(Instant::now() + FILL_PUT_WAIT);
+        assert_eq!(expression(&out), format!("'{}'", fill_marker("secret", 3, FILL_UNKNOWN)));
+        assert_ne!(seal_fill("secret", 3, b"x"), seal_fill("secret", 3, b"x"), "a nonce of its own each time");
     }
 
     #[test]
@@ -2315,6 +2764,7 @@ mod tests {
             notes: Some(dir.path().join("notes")),
             refused: None,
             hide_password_managers: true,
+            fill: false,
         };
         let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
         // The extension: reads the page's address and connects to the bridge it names.

@@ -66,6 +66,13 @@ Most releases need only the installer or a node's own update. These need more, o
   A command whose receipt doesn't hold doesn't run, and every ten minutes the node checks the log hasn't shrunk or been
   rewritten since, as a problem in its health if it has. New link methods `link/audit_append` and
   `link/audit_checkpoint`, and `signKey` in the hello.
+
+- **Agents can have a password typed into a sign-in page without seeing it.** A shared browser with `fill_secret:`
+  offers `browser_fill_secret`: the agent names the password field and the item's op:// reference, you approve with
+  Face ID, Touch ID or a passkey, and 1Password releases the value only for a page on a site the item is saved for.
+  The browser bridge types it from its own isolated world after checking the frame's origin, so neither the agent nor
+  the page's scripts can redirect it. Roles get `fill:` grants, and the source lists the browser hosts that may type
+  values for agents in `fill_hosts:` ([Fill a sign-in form](plugins/1password.md#fill-a-sign-in-form)).
 - **A waiting lease keeps its turn through an authority restart.** `fleetlayer lease acquire --wait` and `fleetlayer
   lease run` look again for up to ten minutes when no node shares the leases tool for a moment (its node redeploying),
   instead of failing with "no leases authority found" and sending the caller to the back of the line.

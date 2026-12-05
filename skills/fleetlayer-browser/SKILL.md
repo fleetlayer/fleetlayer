@@ -59,6 +59,17 @@ or passkey)", and an earlier ordinary approval doesn't count.
   Get the page ready first (navigate, fill in what you can), then call it once, and say in your reply what you put in
   front and what's left for them to do. If the tool isn't in your list, the sharing machine doesn't offer it: tell the
   person which tab group to look in instead.
+- **`browser_fill_secret` types a password from the person's 1Password into a password field, and you never see
+  it.** Give `secret` (the item's op:// reference, which `fleetlayer secrets grants` lists with access `fill` or
+  `ask`), the field's `element` and `ref` from your latest snapshot, and `why` in one line the person can judge from
+  their phone ("sign in to the staging admin to check the failed import"). Type the username yourself with
+  `browser_type` first; only password fields are filled. The person approves each fill with Face ID, Touch ID or a
+  passkey, and 1Password releases it only for a page on a site the item is saved for, so a refusal naming the site
+  means you're on the wrong page: don't retry elsewhere. If it says the person hasn't answered yet, call again with the
+  same arguments. Pass `submit: true` to submit the form, or click the sign-in button yourself. Your snapshots show
+  the field as `[FILLED <reference>]`. Never try to read the password back (no `browser_evaluate` or `browser_find`
+  on it): the node redacts it and reports a leak. If the tool isn't in your list, this browser doesn't fill secrets:
+  ask the person to sign in (`browser_focus` with `password_manager: true`).
 - **To attach files, call `browser_file_upload` with `paths` (files on your machine, 50 MB at most a call) and
   `target`: the file input from `browser_snapshot` (often shown as a "Choose File" button), or the button or label
   that holds it.** Don't click the input or its button first: no file chooser opens. The files go straight onto that

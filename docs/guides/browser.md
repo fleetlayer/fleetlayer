@@ -296,6 +296,14 @@ gone ("Target page, context or browser has been closed", "No open pages availabl
 - **The tab was closed,** or the bridge saw nothing (a page's own script threw those words): the answer passes as
   Playwright gave it.
 
+### Typing a password for an agent
+
+With `fill_secret: {via: 1password@<source node>}` in the browser's settings, agents get `browser_fill_secret`: they
+name a password field and a 1Password item, you approve with Face ID, Touch ID or a passkey, and the bridge types the
+password into the field without the agent ever seeing it, only on a site the item is saved for. The setup on both
+nodes, and what it does and doesn't protect, are in
+[Fill a sign-in form](../plugins/1password.md#fill-a-sign-in-form).
+
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 
 ## The fleet's own pages are off limits

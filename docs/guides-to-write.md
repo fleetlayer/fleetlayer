@@ -2870,3 +2870,32 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **How it was solved:** the control plane asks for the feature itself. `cargo build -p <crate>` for each crate (or
   `cargo hack`) finds these.
 - **Where it lives now:** `crates/fleetlayer-control/Cargo.toml`.
+
+## Typing a password into a page for an agent that mustn't see it
+
+- **What it is:** an agent driving the person's browser needs to sign in somewhere, and the person doesn't want the
+  password in the agent's context, its transcript or on its machine.
+- **Footguns:**
+  - The page's own scripts can lie about where they are: an origin read in the page's world (`location` is safe, but
+    everything around it, `String`, `JSON`, the function's own result, can be tampered with) isn't proof. Read the
+    origin and type the value from an isolated world (CDP `Page.addScriptToEvaluateOnNewDocument` with `worldName`,
+    then `Runtime.evaluate` with that context's id), where the page's prototypes and globals aren't shared.
+  - Setting `input.value` from the page's world misses frameworks: React keeps its own `value` property on the
+    element. Call `HTMLInputElement.prototype`'s own setter and dispatch `input` and `change`; from an isolated world
+    the element's main-world properties aren't even visible, so that's the only setter there is.
+  - Headless Chrome's page never has the focus (`document.hasFocus()` is false), so a check on it fails in tests;
+    a debugged tab needs `Emulation.setFocusEmulationEnabled` for the same reason.
+  - Playwright's evaluate answers echo the code it ran: anything secret in the function text (even sealed) shows up in
+    the reply, so keep those replies away from the agent, and never put the value there in the clear.
+  - An agent that can run JavaScript in the page (`browser_evaluate`) can read the filled field. Redaction catches the
+    plain value only; deny the evaluate tool for agents you wouldn't trust with the password.
+  - 1Password service accounts can read an item's websites (`op item get --format json`, `urls[].href`): match the
+    page's origin against them (same scheme and port, the item's host or a subdomain), and never fill an item with
+    none.
+- **How it was solved:** Fleetlayer's browser bridge (between Playwright and the Chrome extension) holds a command
+  carrying a marker made with the connection's key, runs the probe and the put in its own isolated world in each
+  document of the tab, and rewrites the marker to the outcome. The value goes from the node to the bridge sealed with
+  a key derived from the connection's key; the 1Password source checks the origin against the item and seals the
+  value to the browser's node only after a strong approval.
+- **Where it lives now:** `crates/fleetlayer-node/src/browser_bridge.rs` (fill markers), `crates/fleetlayer-node/src/tools.rs`
+  (`browser_fill_secret`), `plugins/1password/src/fill.rs`; `docs/plugins/1password.md` ("Fill a sign-in form").

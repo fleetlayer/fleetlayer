@@ -128,9 +128,87 @@ pub struct Source {
     pub token_files: Vec<PathBuf>,
     /// Each node's 'ask each time' references.
     pub asks: BTreeMap<String, BTreeSet<String>>,
+    /// Each node's references it may have typed into a matching page (`fill` and `ask` grants).
+    pub fills: BTreeMap<String, BTreeSet<String>>,
+    /// The browser hosts that may receive a value to type for an agent.
+    pub fill_hosts: BTreeSet<String>,
 }
 
 impl Source {
+    /// Answer one call of `tool` from `caller`.
+    pub async fn answer_tool(&self, peer: &Peer, caller: &str, tool: &str, args: &Value) -> Value {
+        match tool {
+            crate::fill::TOOL => self.answer_fill(peer, caller, args).await,
+            _ => self.answer(peer, caller, args).await,
+        }
+    }
+
+    /// Answer one `fill` call from a browser host: `{sealed, ref, node}` or `{error}`.
+    pub async fn answer_fill(&self, peer: &Peer, caller: &str, args: &Value) -> Value {
+        let fill: crate::fill::Fill = match serde_json::from_value(args.clone()) {
+            Ok(f) => f,
+            Err(e) => return json!({"error": format!("arguments: {e}")}),
+        };
+        let outcome = self.deliver_fill(peer, caller, &fill).await;
+        self.log_fill(caller, &fill, outcome.as_ref().err());
+        match outcome {
+            Ok((node, sealed)) => json!({"sealed": sealed, "ref": fill.reference, "node": node}),
+            Err(e) => json!({"error": e}),
+        }
+    }
+
+    async fn deliver_fill(
+        &self,
+        peer: &Peer,
+        caller: &str,
+        fill: &crate::fill::Fill,
+    ) -> Result<(String, String), String> {
+        let node = crate::fill::check(fill, caller, &self.fill_hosts, &self.fills)?;
+        let tokens: Vec<String> = self.token_files.iter().filter_map(|f| op::read_token(f).ok()).collect();
+        if tokens.is_empty() {
+            return Err("the source can't read its service-account token now".into());
+        }
+        let r = Reference::parse(&fill.reference)?;
+        // The item's addresses, with whichever token's account has it.
+        let mut urls = None;
+        let mut last = None;
+        for t in &tokens {
+            match self.op.item_urls(t, &r.vault, &r.item).await {
+                Ok(u) => {
+                    urls = Some(u);
+                    break;
+                }
+                Err(OpError::NotFound(e)) => last = Some(e),
+                Err(OpError::Failed(e)) => return Err(e),
+            }
+        }
+        let urls =
+            urls.ok_or_else(|| last.unwrap_or_else(|| format!("{}: no token can read it now", fill.reference)))?;
+        // The item's sites aren't named: the refusal reaches the agent.
+        if !crate::fill::origin_matches(&fill.origin, &urls) {
+            return Err(format!(
+                "{} isn't a site {} is saved for in 1Password{}: it's filled only on those",
+                fill.origin,
+                fill.reference,
+                if urls.is_empty() { " (it has no website)" } else { "" }
+            ));
+        }
+        let values = read_all(&self.op, &tokens, std::slice::from_ref(&fill.reference)).await?;
+        let body = json!({"node": node, "readAt": jiff::Timestamp::now(), "caller": caller, "for": fill.for_,
+            "origin": fill.origin, "nonce": fill.nonce,
+            "secrets": values.iter().map(|(r, v)| json!({"ref": r, "value": v})).collect::<Vec<_>>()});
+        let seal = SyncSeal {
+            target: node.clone(),
+            items: vec![SyncItem::text(crate::ITEM, serde_json::to_string(&body).unwrap_or_default())],
+        };
+        let r: Value = peer
+            .request_within(ext::method::SYNC_SEAL, &seal, Duration::from_secs(30))
+            .await
+            .map_err(|e| format!("sealing for {node}: {}", e.message))?;
+        let sealed = r["sealed"].as_str().ok_or("the node didn't seal it")?.to_string();
+        Ok((node, sealed))
+    }
+
     /// Answer one call from `caller`: `{sealed, refs, node}` or `{error}`.
     pub async fn answer(&self, peer: &Peer, caller: &str, args: &Value) -> Value {
         let ask: Ask = match serde_json::from_value(args.clone()) {
@@ -166,16 +244,30 @@ impl Source {
         Ok((node, sealed))
     }
 
+    fn log_fill(&self, caller: &str, fill: &crate::fill::Fill, error: Option<&String>) {
+        let line = json!({"at": jiff::Timestamp::now(), "caller": caller, "fill": fill.reference, "for": fill.for_,
+            "origin": fill.origin, "why": fill.why, "delivered": error.is_none(), "error": error});
+        match error {
+            None => tracing::info!(caller, r#for = %fill.for_, origin = %fill.origin, "sent a value to fill"),
+            Some(e) => tracing::warn!(caller, r#for = %fill.for_, "refused a fill: {e}"),
+        }
+        self.append(&line);
+    }
+
     /// One JSON line per call in `reveals.log` (mode 0600): when, who, what, why, and the outcome. Never values.
     fn log(&self, caller: &str, ask: &Ask, error: Option<&String>) {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
         let line = json!({"at": jiff::Timestamp::now(), "caller": caller, "refs": ask.refs, "why": ask.why,
             "command": ask.command, "cwd": ask.cwd, "delivered": error.is_none(), "error": error});
         match error {
             None => tracing::info!(caller, refs = ?ask.refs, why = %ask.why, "revealed"),
             Some(e) => tracing::warn!(caller, refs = ?ask.refs, "refused a reveal: {e}"),
         }
+        self.append(&line);
+    }
+
+    fn append(&self, line: &Value) {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
         let path = self.home.join(".local/state/fleetlayer/1password/reveals.log");
         let res = std::fs::OpenOptions::new()
             .create(true)
@@ -212,7 +304,8 @@ pub async fn listen(source: Arc<Source>, peer: Peer) -> Result<(), String> {
                 }
                 let req: Value = serde_json::from_str(&line).unwrap_or_default();
                 let caller = req["caller"].as_str().unwrap_or_default();
-                let out = source.answer(&peer, caller, &req["args"]).await;
+                let tool = req["tool"].as_str().unwrap_or(TOOL);
+                let out = source.answer_tool(&peer, caller, tool, &req["args"]).await;
                 let _ = w.write_all(format!("{out}\n").as_bytes()).await;
             });
         }
@@ -235,6 +328,22 @@ fn tool() -> Value {
     })
 }
 
+/// The `fill` tool as `tools/list` shows it: called by a browser host's node, never by an agent.
+fn fill_tool() -> Value {
+    json!({
+        "name": crate::fill::TOOL,
+        "description": "For a browser host's node: one field of a 1Password item, sealed to that node, to type into a \
+            page for the agent named in `for`, once the person approves. Agents use the browser's \
+            browser_fill_secret instead.",
+        "inputSchema": {"type": "object", "required": ["ref", "for", "origin", "why", "nonce"], "properties": {
+            "ref": {"type": "string", "description": "op:// reference of the one field"},
+            "for": {"type": "string", "description": "the agent session it's typed for, <tab>@<node>"},
+            "origin": {"type": "string", "description": "the origin of the frame the field is in"},
+            "why": {"type": "string", "description": "the agent's reason, in one line"},
+            "nonce": {"type": "string", "description": "the node's own hex value for this call, sealed back with the value"}}}
+    })
+}
+
 /// One MCP message from the caller: the answer to send, if any.
 async fn handle(home: &Path, caller: &str, msg: &Value) -> Option<Value> {
     let id = msg.get("id")?.clone();
@@ -246,9 +355,9 @@ async fn handle(home: &Path, caller: &str, msg: &Value) -> Option<Value> {
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "fleetlayer-1password", "version": env!("CARGO_PKG_VERSION")}})),
         "ping" => ok(json!({})),
-        "tools/list" => ok(json!({"tools": [tool()]})),
-        "tools/call" if msg["params"]["name"] == TOOL => {
-            let req = json!({"caller": caller, "args": msg["params"]["arguments"]});
+        "tools/list" => ok(json!({"tools": [tool(), fill_tool()]})),
+        "tools/call" if msg["params"]["name"] == TOOL || msg["params"]["name"] == crate::fill::TOOL => {
+            let req = json!({"caller": caller, "tool": msg["params"]["name"], "args": msg["params"]["arguments"]});
             match ask_source(home, &req).await {
                 Ok(v) if v.get("error").is_some() => ok(text(v["error"].as_str().unwrap_or("?").to_string(), true)),
                 Ok(v) => ok(text(v.to_string(), false)),
@@ -287,22 +396,37 @@ pub fn ungated(always_ask: Option<&str>) -> Option<String> {
     })
 }
 
+/// Why a call of `tool` mustn't be answered: like [`ungated`], for each tool by name. `fill` needs `always_ask: [fill]`
+/// as `reveal` needs its own.
+pub fn ungated_tool(always_ask: Option<&str>, tool: &str) -> Option<String> {
+    let gated = always_ask.is_some_and(|v| v.split(',').any(|t| t.trim() == tool));
+    (!gated).then(|| {
+        format!(
+            "this node shares 1Password's {tool} without putting each call to the person: its tools: entry needs \
+             check_calls: true and {tool} in always_ask (docs/plugins/1password.md)"
+        )
+    })
+}
+
 /// `fleetlayer-1password reveal --caller <tab>@<node>`: the MCP server the node runs for each connection.
 pub async fn serve(caller: &str) {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
-    let refusal = ungated(std::env::var("FLEETLAYER_ALWAYS_ASK").ok().as_deref());
-    if let Some(r) = &refusal {
+    let always_ask = std::env::var("FLEETLAYER_ALWAYS_ASK").ok();
+    if let Some(r) = ungated(always_ask.as_deref()) {
         tracing::error!("{r}");
     }
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        let refusal = (msg["method"] == "tools/call")
+            .then(|| ungated_tool(always_ask.as_deref(), msg["params"]["name"].as_str().unwrap_or(TOOL)))
+            .flatten();
         let answer = match &refusal {
-            Some(r) if msg["method"] == "tools/call" => msg.get("id").map(|id| {
+            Some(r) => msg.get("id").map(|id| {
                 json!({"jsonrpc": "2.0", "id": id, "result": {"isError": true, "content": [{"type": "text", "text": r}]}})
             }),
-            _ => handle(&home, caller, &msg).await,
+            None => handle(&home, caller, &msg).await,
         };
         if let Some(a) = answer
             && out.write_all(format!("{a}\n").as_bytes()).await.and(out.flush().await).is_err()
@@ -359,6 +483,8 @@ mod tests {
         assert!(ungated(Some("execute")).is_some());
         assert!(ungated(Some("execute, reveal")).is_none());
         assert!(ungated(Some("reveal")).is_none());
+        assert!(ungated_tool(Some("reveal"), "fill").is_some(), "fill is asked for by its own name");
+        assert!(ungated_tool(Some("reveal, fill"), "fill").is_none());
     }
 
     #[test]
@@ -383,6 +509,7 @@ mod tests {
         let list =
             handle(home.path(), "x@mac", &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).await.unwrap();
         assert_eq!(list["result"]["tools"][0]["name"], TOOL);
+        assert_eq!(list["result"]["tools"][1]["name"], crate::fill::TOOL);
         let call =
             json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": TOOL, "arguments": {}}});
         let r = handle(home.path(), "x@mac", &call).await.unwrap();

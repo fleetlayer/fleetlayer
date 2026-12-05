@@ -21,6 +21,7 @@
 //!         - { format: env, path: ~/.config/fleetlayer/secrets/github.env, values: { GITHUB_TOKEN: op://github/deploy-bot/token } }
 //! ```
 
+mod fill;
 mod op;
 mod reveal;
 
@@ -66,6 +67,11 @@ struct Role {
     /// delivered ahead, read and sealed for one run at a time (`reveal.rs`).
     #[serde(default)]
     ask: Vec<String>,
+    /// The items this role may have typed into a matching sign-in page by the browser (`browser_fill_secret`) once the
+    /// person approves each fill, and never read: the value goes to the browser host, never to the agent (`fill.rs`).
+    /// `ask` items may be filled too.
+    #[serde(default)]
+    fill: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,6 +89,10 @@ struct Source {
     /// Send again after this long even when nothing changed, so a target can tell the source is alive.
     #[serde(default = "twelve")]
     resend_hours: u64,
+    /// The nodes that run a shared browser and may receive a value to type into a page for an agent
+    /// (`browser_fill_secret`): only the person's own browser hosts.
+    #[serde(default)]
+    fill_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -178,12 +188,21 @@ fn load(home: &Path, raw: &Value) -> Result<Config, String> {
             if r.nodes.is_empty() || !r.nodes.iter().all(|n| name_ok(n)) {
                 return Err(format!("source role {}: nodes must name at least one node", r.role));
             }
-            for x in r.read.iter().chain(&r.ask) {
+            for x in r.read.iter().chain(&r.ask).chain(&r.fill) {
                 Reference::parse(x).map_err(|e| format!("source role {}: {e}", r.role))?;
             }
-            if r.read.is_empty() && r.ask.is_empty() {
-                return Err(format!("source role {}: grant it something to read or ask for", r.role));
+            if r.read.is_empty() && r.ask.is_empty() && r.fill.is_empty() {
+                return Err(format!("source role {}: grant it something to read, ask for or fill", r.role));
             }
+        }
+        if !s.fill_hosts.iter().all(|n| name_ok(n)) {
+            return Err("source: fill_hosts names nodes".into());
+        }
+        if s.roles.iter().any(|r| !r.fill.is_empty()) && s.fill_hosts.is_empty() {
+            return Err(
+                "source: a role is granted items to fill, but fill_hosts names no browser host that may type them"
+                    .into(),
+            );
         }
     }
     if let Some(rc) = &mut c.receive {
@@ -258,6 +277,19 @@ fn asks_by_node(roles: &[Role]) -> BTreeMap<String, BTreeSet<String>> {
     for r in roles {
         for n in &r.nodes {
             by.entry(n.clone()).or_default().extend(r.ask.iter().cloned());
+        }
+    }
+    by.retain(|_, refs| !refs.is_empty());
+    by
+}
+
+/// Each node's references it may have typed into a matching page: its `fill` and `ask` grants, from every role that
+/// names it.
+fn fills_by_node(roles: &[Role]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for r in roles {
+        for n in &r.nodes {
+            by.entry(n.clone()).or_default().extend(r.fill.iter().chain(&r.ask).cloned());
         }
     }
     by.retain(|_, refs| !refs.is_empty());
@@ -735,13 +767,15 @@ impl Handler for Shared {
                 let first = self.0.lock().await.replace(plugin.clone()).is_none();
                 if first {
                     if let Some(s) = &config.source
-                        && !asks_by_node(&s.roles).is_empty()
+                        && (!asks_by_node(&s.roles).is_empty() || !fills_by_node(&s.roles).is_empty())
                     {
                         let source = Arc::new(reveal::Source {
                             home: home.clone(),
                             op: Op { bin: s.op.clone() },
                             token_files: s.token_files.clone(),
                             asks: asks_by_node(&s.roles),
+                            fills: fills_by_node(&s.roles),
+                            fill_hosts: s.fill_hosts.iter().cloned().collect(),
                         });
                         if let Err(e) = reveal::listen(source, peer.clone()).await {
                             *plugin.reveal_problem.lock().await =
@@ -866,6 +900,7 @@ async fn source_loop(plugin: Arc<Plugin>, s: Source, peer: Peer) {
                 data: json!({"source": SOURCE, "role": r.role, "nodes": r.nodes,
                     "items": r.read.iter().map(|x| json!({"ref": x, "access": "read"}))
                         .chain(r.ask.iter().map(|x| json!({"ref": x, "access": "ask"})))
+                        .chain(r.fill.iter().map(|x| json!({"ref": x, "access": "fill"})))
                         .collect::<Vec<_>>()}),
             })
             .collect();

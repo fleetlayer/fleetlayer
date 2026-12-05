@@ -142,6 +142,19 @@ pub struct ToolConfig {
     /// (`~/.local/state/fleetlayer/tools/<name>`), never the node's, since tools often confine file access to it.
     #[serde(default)]
     pub cwd: Option<std::path::PathBuf>,
+    /// For a shared browser: offer agents `browser_fill_secret`, which types a password from the person's 1Password
+    /// into the agent's page without the agent seeing it, released by the source's `fill` tool after a strong approval
+    /// (sc-9572, docs/plugins/1password.md "Fill a sign-in form").
+    #[serde(default)]
+    pub fill_secret: Option<FillSecret>,
+}
+
+/// `fill_secret:` on a shared browser.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FillSecret {
+    /// The 1Password source's reveal tool that releases values to type: `1password@<node>`.
+    pub via: String,
 }
 
 /// A tool call to make when a connection ends: a name (no arguments), or `{name, arguments}`.
@@ -210,6 +223,14 @@ impl ToolConfig {
         }
         if !self.always_ask.is_empty() && !self.check_calls {
             return Err("always_ask names calls for the gate to put to the person: set check_calls: true".into());
+        }
+        if let Some(f) = &self.fill_secret {
+            if !self.is_browser() {
+                return Err("fill_secret is for a shared browser (Playwright MCP)".into());
+            }
+            if !f.via.rsplit_once('@').is_some_and(|(t, n)| !t.is_empty() && !n.is_empty()) {
+                return Err(format!("fill_secret.via {:?}: the 1Password source's tool, <tool>@<node>", f.via));
+            }
         }
         if !self.call_targets.is_empty() && !self.check_calls {
             return Err("call_targets name calls for the gate to check: set check_calls: true".into());
@@ -288,6 +309,159 @@ fn open_chrome(home: &std::path::Path, value: &mut String) -> Result<bool, Strin
 /// The tool the node adds to a shared browser that goes through its bridge (`browser_bridge.rs`): it brings the
 /// caller's current tab to the front. The tabs otherwise open and work behind what the person is doing.
 pub const FOCUS_TOOL: &str = "browser_focus";
+/// The tool the node adds to a shared browser with `fill_secret:` (sc-9572).
+pub const FILL_TOOL: &str = "browser_fill_secret";
+/// Playwright MCP's tools that can read a filled password back (the page's own code, or the sign-in request's body).
+/// `browser_find` searches the page, field values included, with a pattern: a yes or no that never shows the value.
+pub const FILL_READERS: [&str; 5] = [
+    "browser_evaluate",
+    "browser_network_request",
+    "browser_network_requests",
+    "browser_console_messages",
+    "browser_find",
+];
+
+/// The definition of `browser_fill_secret`, as agents see it.
+fn fill_definition(wait: Duration) -> Value {
+    serde_json::json!({
+        "name": FILL_TOOL,
+        "title": "Type a password from 1Password",
+        "description": format!("Type a password from the person's 1Password into a password field on your page, without \
+            you ever seeing it. Give the field (element and ref from your latest snapshot), the password's op:// \
+            reference and why you need it. The person approves each fill with Face ID, Touch ID or a passkey, seeing \
+            the item, the site and your reason, and 1Password releases it only for a page on a site the item is saved \
+            for. Only password fields: type the username yourself with browser_type. The call waits up to {}s for the \
+            approval; if it says the person hasn't answered yet, call again with the same arguments.", wait.as_secs()),
+        "inputSchema": {"type": "object", "additionalProperties": false, "required": ["secret", "element", "ref", "why"],
+            "properties": {
+                "secret": {"type": "string", "description": "The password's 1Password reference: op://vault/item/field."},
+                "element": {"type": "string", "description": "The password field, in words the person understands."},
+                "ref": {"type": "string", "description": "The password field's ref from your latest snapshot."},
+                "submit": {"type": "boolean", "description": "Submit the field's form once it's filled. Default false."},
+                "why": {"type": "string", "description": "One line the person reads when they approve: what you're signing in to and why."}}},
+        "annotations": {"title": "Type a password from 1Password", "readOnlyHint": false, "destructiveHint": false, "openWorldHint": true},
+    })
+}
+
+/// Have the 1Password source behind `via` release `secret` to type for `caller` on `origin`, waiting up to `wait` for
+/// the person's approval. The value comes sealed to this node, is opened here and redacted from everything the node
+/// sends from now on.
+#[allow(clippy::too_many_arguments)]
+async fn release(
+    node: &Node,
+    via: &str,
+    secret: &str,
+    caller: &str,
+    origin: &str,
+    why: &str,
+    nonce: &str,
+    wait: Duration,
+) -> Result<zeroize::Zeroizing<String>, String> {
+    // The source seals the nonce with the value: an answer kept from an earlier approval doesn't open a new fill.
+    let args = serde_json::json!({"ref": secret, "for": caller, "origin": origin, "why": why, "nonce": nonce});
+    let params = serde_json::json!({"name": "fill", "arguments": args});
+    let deadline = tokio::time::Instant::now() + wait;
+    let still_waiting = |request: &str| {
+        format!(
+            "the person hasn't answered yet (request {request}). Call again with the same arguments to keep waiting \
+             for them."
+        )
+    };
+    let result = loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(10));
+        let r = match tool_once(node, via, why, &params, left).await {
+            Ok(r) => r,
+            Err(e) if e == TOOL_ONCE_LATE => return Err(still_waiting("?")),
+            Err(e) => return Err(e),
+        };
+        let text = r["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        if r["isError"] != true {
+            break text;
+        }
+        if !text.contains("haven't answered yet") {
+            return Err(format!("{via} refused: {}.", text.trim_end_matches('.')));
+        }
+        if tokio::time::Instant::now() + Duration::from_secs(5) >= deadline {
+            let request = text.split("(request ").nth(1).and_then(|t| t.split(')').next()).unwrap_or("?");
+            return Err(still_waiting(request));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    };
+    let answer: Value = serde_json::from_str(&result).map_err(|_| format!("{via} answered: {result}"))?;
+    let sealed = answer["sealed"].as_str().ok_or_else(|| format!("{via} answered: {result}"))?;
+    let items = crate::sync::open(node, sealed).map_err(|e| format!("{via}'s answer couldn't be opened: {e}"))?;
+    let content = zeroize::Zeroizing::new(items.into_iter().next().map(|i| i.content).unwrap_or_default());
+    let mut body: Value = serde_json::from_str(&content).map_err(|e| format!("{via}'s answer: {e}"))?;
+    // What the source sealed must be what was asked: for this node, this agent and this page.
+    let same = body["node"] == node.name.as_str()
+        && body["for"] == caller
+        && body["origin"] == origin
+        && body["nonce"] == nonce;
+    let found = body["secrets"].as_array_mut().into_iter().flatten().find(|s| s["ref"] == secret);
+    let value = match found.map(|s| s["value"].take()) {
+        Some(Value::String(v)) if same => zeroize::Zeroizing::new(v),
+        Some(Value::String(mut v)) => {
+            zeroize::Zeroize::zeroize(&mut v);
+            return Err(format!("{via}'s answer was for another page or agent."));
+        }
+        _ => return Err(format!("{via} didn't send {secret}.")),
+    };
+    node.secrets.remember(vec![fleetlayer_secrets::Secret { reference: secret.to_string(), value: value.to_string() }]);
+    Ok(value)
+}
+
+/// What [`tool_once`] says when the tool didn't answer in time.
+const TOOL_ONCE_LATE: &str = "the tool didn't answer in time";
+
+/// One `tools/call` to a tool another node shares, as this node itself (caller `-`): opened as a session's would be,
+/// so the policy and the person's approvals decide it. The call's result.
+async fn tool_once(node: &Node, target: &str, why: &str, params: &Value, limit: Duration) -> Result<Value, String> {
+    let (tool, on) = target.rsplit_once('@').ok_or_else(|| format!("{target}: give <tool>@<node>"))?;
+    let line = serde_json::json!({"tool": tool, "node": on, "why": why}).to_string();
+    let ws = open(node, &line).await.map_err(|e| format!("{target}: {e}"))?;
+    let (mut tx, mut rx) = ws.split();
+    let send = |v: Value| Message::Binary(format!("{v}\n").into_bytes().into());
+    let init = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "fleetlayer-node", "version": env!("CARGO_PKG_VERSION")}}});
+    let work = async {
+        tx.send(send(init)).await.map_err(|e| e.to_string())?;
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(m) = rx.next().await {
+            let bytes = match m.map_err(|e| e.to_string())? {
+                Message::Binary(b) if b.is_empty() => break,
+                Message::Binary(b) => b.to_vec(),
+                Message::Text(t) => t.as_bytes().to_vec(),
+                Message::Close(_) => break,
+                _ => continue,
+            };
+            buf.extend_from_slice(&bytes);
+            while let Some(i) = buf.iter().position(|b| *b == b'\n') {
+                let raw: Vec<u8> = buf.drain(..=i).collect();
+                let Ok(msg) = serde_json::from_slice::<Value>(&raw) else { continue };
+                if msg["id"] == 1 {
+                    if let Some(e) = msg.get("error") {
+                        return Err(format!("{target} refused to start: {}", e["message"].as_str().unwrap_or("?")));
+                    }
+                    tx.send(send(serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"})))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let call = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params});
+                    tx.send(send(call)).await.map_err(|e| e.to_string())?;
+                } else if msg["id"] == 2 {
+                    if let Some(e) = msg.get("error") {
+                        return Err(e["message"].as_str().unwrap_or("the tool answered with an error").to_string());
+                    }
+                    return Ok(msg["result"].clone());
+                }
+            }
+        }
+        Err(format!("{target} closed the connection before answering"))
+    };
+    let out = tokio::time::timeout(limit, work).await.map_err(|_| TOOL_ONCE_LATE.to_string())?;
+    let _ = tx.send(Message::Binary(Vec::new().into())).await;
+    out
+}
 
 /// What Playwright answers when the caller's page has gone.
 const LOST_PAGE: [&str; 2] = ["Target page, context or browser has been closed", "No open pages available"];
@@ -405,7 +579,18 @@ struct Focus {
     made: std::sync::atomic::AtomicU64,
     /// Replies to the node's own evaluations, from the task that reads the server's output.
     replies: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Value>>,
+    /// Each fill's nonce (by reference, origin and reason), kept so a call made again after the person approved
+    /// carries the same arguments, and so the same approval; dropped once a fill succeeds with it or it's old.
+    nonces: std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
+    /// Values typed for the caller, with their references: replaced by `[FILLED <reference>]` in everything the
+    /// browser sends back (a snapshot shows a password field's value).
+    filled: std::sync::Mutex<Vec<(String, zeroize::Zeroizing<String>)>>,
 }
+
+/// How long a fill's nonce is kept for calls made again.
+const FILL_NONCE_FOR: Duration = Duration::from_secs(15 * 60);
+/// At most this many typed values are masked per connection (the oldest go first).
+const FILLED_MAX: usize = 20;
 
 impl Focus {
     fn new(key: String) -> (Arc<Self>, tokio::sync::mpsc::Sender<Value>) {
@@ -415,7 +600,13 @@ impl Focus {
         let made =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
         (
-            Arc::new(Self { key, made: std::sync::atomic::AtomicU64::new(made), replies: tokio::sync::Mutex::new(rx) }),
+            Arc::new(Self {
+                key,
+                made: std::sync::atomic::AtomicU64::new(made),
+                replies: tokio::sync::Mutex::new(rx),
+                nonces: Default::default(),
+                filled: Default::default(),
+            }),
             tx,
         )
     }
@@ -512,8 +703,9 @@ impl Focus {
         Some(v.to_string())
     }
 
-    /// A `tools/list` result gains the focus tool (unless the server has one of that name).
-    fn list(line: &str) -> std::borrow::Cow<'_, str> {
+    /// A `tools/list` result gains the focus tool (unless the server has one of that name), and the fill tool when the
+    /// browser has `fill_secret:`.
+    fn list(line: &str, fill: Option<Duration>) -> std::borrow::Cow<'_, str> {
         if !line.contains("\"tools\"") {
             return line.into();
         }
@@ -523,6 +715,11 @@ impl Focus {
             return line.into();
         }
         tools.push(Self::definition());
+        if let Some(wait) = fill
+            && !tools.iter().any(|t| t["name"] == FILL_TOOL)
+        {
+            tools.push(fill_definition(wait));
+        }
         v.to_string().into()
     }
 
@@ -587,6 +784,225 @@ impl Focus {
             Err("this browser's tabs can't be brought to the front: its connection didn't go through Fleetlayer's \
                  browser bridge (the sharing machine's setup, in Fleetlayer's browser guide)"
                 .into())
+        }
+    }
+
+    /// One evaluation of the node's own in the caller's current tab: `arguments` made from the marker number it takes
+    /// (each counts once, upwards, so it's taken and sent with the replies held). The reply's text, or why there's
+    /// none.
+    async fn evaluate<W: AsyncWrite + Unpin>(
+        &self,
+        stdin: &tokio::sync::Mutex<W>,
+        arguments: impl FnOnce(u64) -> Value,
+    ) -> Result<(u64, String), String> {
+        let mut replies = self.replies.lock().await;
+        let n = self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let id = format!("fleetlayer-focus-{n}");
+        let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "browser_evaluate", "arguments": arguments(n)}});
+        {
+            let mut w = stdin.lock().await;
+            let line = zeroize::Zeroizing::new(format!("{call}\n"));
+            if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
+                return Err("the browser's server has stopped".into());
+            }
+        }
+        let deadline = tokio::time::Instant::now() + FIRST_CLOSE_CALL_TIMEOUT;
+        let reply = loop {
+            match tokio::time::timeout_at(deadline, replies.recv()).await {
+                Ok(Some(r)) if r["id"] != id.as_str() => continue,
+                Ok(Some(r)) => break r,
+                Ok(None) => return Err("the browser's server has stopped".into()),
+                Err(_) => {
+                    return Err(format!("the browser didn't answer within {}s", FIRST_CLOSE_CALL_TIMEOUT.as_secs()));
+                }
+            }
+        };
+        let text: String = reply["result"]["content"]
+            .as_array()
+            .map(|c| c.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"))
+            .unwrap_or_default();
+        if !reply["error"].is_null() || reply["result"]["isError"] == true {
+            let why = reply["error"]["message"].as_str().unwrap_or(&text).to_string();
+            let why: String = why
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('#') && !l.contains("fleetlayer-"))
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            return Err(why.chars().take(300).collect());
+        }
+        Ok((n, text))
+    }
+
+    /// A line from the browser with every value typed for the caller replaced by `[FILLED <reference>]`, as it appears
+    /// in JSON text.
+    fn mask<'a>(&self, line: &'a str) -> std::borrow::Cow<'a, str> {
+        let Ok(filled) = self.filled.lock() else { return line.into() };
+        let mut out = std::borrow::Cow::Borrowed(line);
+        for (reference, value) in filled.iter() {
+            let quoted = zeroize::Zeroizing::new(serde_json::to_string(value.as_str()).unwrap_or_default());
+            let escaped = &quoted[1..quoted.len().saturating_sub(1)];
+            if !escaped.is_empty() && out.contains(escaped) {
+                out = out.replace(escaped, &format!("[FILLED {reference}]")).into();
+            }
+        }
+        out
+    }
+
+    /// The state a fill marker came back with, from the reply's text (which may also show the code as sent, with
+    /// its op).
+    fn fill_state(&self, n: u64, text: &str) -> Option<String> {
+        use crate::browser_bridge::{FILL_PROBE, FILL_PUT};
+        let start = crate::browser_bridge::fill_marker(&self.key, n, "");
+        text.match_indices(&start)
+            .map(|(at, _)| {
+                text[at + start.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.').collect()
+            })
+            .find(|w: &String| w != FILL_PROBE && !w.starts_with(FILL_PUT))
+    }
+
+    /// The caller's `browser_fill_secret` call, answered: focus the field, learn its frame's origin in the bridge's
+    /// world, have the 1Password source release the value for that origin (a strong approval), and type it there.
+    async fn fill<W: AsyncWrite + Unpin>(
+        &self,
+        stdin: &tokio::sync::Mutex<W>,
+        node: &Node,
+        config: &ToolConfig,
+        call: &str,
+        caller: &str,
+    ) -> String {
+        let call = serde_json::from_str::<Value>(call).unwrap_or_default();
+        let id = call["id"].clone();
+        let reply = |ok: bool, text: String| {
+            let result = if ok {
+                serde_json::json!({"content": [{"type": "text", "text": text}]})
+            } else {
+                serde_json::json!({"isError": true, "content": [{"type": "text", "text": text}]})
+            };
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+        };
+        let Some(via) = config.fill_secret.as_ref().map(|f| f.via.clone()) else {
+            return reply(false, "This browser doesn't fill secrets.".into());
+        };
+        let tool = &config.name;
+        match self.fill_steps(stdin, node, config, &via, &call["params"]["arguments"], caller).await {
+            Ok(text) => {
+                tracing::info!(tool = %tool, caller = %caller, "typed a secret from 1Password for the caller");
+                reply(true, text)
+            }
+            Err(why) => {
+                tracing::warn!(tool = %tool, caller = %caller, "didn't type a secret for the caller: {why}");
+                reply(false, format!("Nothing was typed: {why}"))
+            }
+        }
+    }
+
+    async fn fill_steps<W: AsyncWrite + Unpin>(
+        &self,
+        stdin: &tokio::sync::Mutex<W>,
+        node: &Node,
+        config: &ToolConfig,
+        via: &str,
+        args: &Value,
+        caller: &str,
+    ) -> Result<String, String> {
+        use crate::browser_bridge::{
+            FILL_NO_FIELD, FILL_ORIGIN, FILL_PROBE, FILL_PROBED, FILL_PUT, FILL_UNKNOWN, FILLED, fill_marker, seal_fill,
+        };
+        let text = |k: &str| args[k].as_str().map(str::trim).unwrap_or_default().to_string();
+        let (secret, element, reference, why) = (text("secret"), text("element"), text("ref"), text("why"));
+        let submit = args["submit"] == true;
+        if !secret.starts_with("op://") {
+            return Err("give secret: the password's 1Password reference, op://vault/item/field.".into());
+        }
+        if reference.is_empty() || element.is_empty() {
+            return Err("give element and ref: the password field, from your latest snapshot.".into());
+        }
+        if why.is_empty() || why.contains(['\n', '\r']) {
+            return Err("say why in one line: the person reads it when they approve.".into());
+        }
+        // The field first: focused by Playwright in the page, as a click would.
+        self.evaluate(stdin, |_| {
+            serde_json::json!({"function": "(el) => { el.focus(); return 'focused'; }", "element": element, "ref": reference})
+        })
+        .await
+        .map_err(|e| format!("the field couldn't be focused ({e})."))?;
+        // Where it is, as the bridge's own world sees it: the page can't make itself look like another site there.
+        let key = self.key.clone();
+        let (n, said) = self
+            .evaluate(
+                stdin,
+                |n| serde_json::json!({"function": format!("() => '{}'", fill_marker(&key, n, FILL_PROBE))}),
+            )
+            .await
+            .map_err(|e| format!("the page didn't answer ({e})."))?;
+        let origin = match self.fill_state(n, &said).as_deref() {
+            Some(s) if s.starts_with(FILL_PROBED) => hex::decode(&s[FILL_PROBED.len()..])
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .ok_or("the bridge's answer was unreadable.")?,
+            Some(FILL_NO_FIELD) => {
+                return Err("that element isn't a password field, or it didn't keep the focus. Only password fields \
+                    are filled: type the username yourself with browser_type."
+                    .into());
+            }
+            _ => {
+                return Err("this browser's connection doesn't go through Fleetlayer's browser bridge, which types \
+                    the value (the sharing machine's setup, in Fleetlayer's browser guide)."
+                    .into());
+            }
+        };
+        // The source releases the value only for a page on a site the item is saved for, after the person's approval.
+        let nonce_key = format!("{secret}\n{origin}\n{why}");
+        let nonce = {
+            let mut nonces = self.nonces.lock().map_err(|_| "the node's fill state is broken")?;
+            nonces.retain(|_, (_, at)| at.elapsed() < FILL_NONCE_FOR);
+            match nonces.get(&nonce_key) {
+                Some((n, _)) => n.clone(),
+                None => {
+                    let n = crate::browser_bridge::new_key().map_err(|e| format!("no randomness: {e}"))?;
+                    nonces.insert(nonce_key.clone(), (n.clone(), std::time::Instant::now()));
+                    n
+                }
+            }
+        };
+        let value = release(node, via, &secret, caller, &origin, &why, &nonce, config.wait()).await?;
+        // Used: an answer carrying it opens nothing more.
+        if let Ok(mut nonces) = self.nonces.lock() {
+            nonces.remove(&nonce_key);
+        }
+        if let Ok(mut filled) = self.filled.lock() {
+            filled.retain(|(r, _)| r != &secret);
+            filled.push((secret.clone(), value.clone()));
+            let over = filled.len().saturating_sub(FILLED_MAX);
+            filled.drain(..over);
+        }
+        let body = zeroize::Zeroizing::new(
+            serde_json::json!({"value": value.as_str(), "origin": origin, "submit": submit}).to_string(),
+        );
+        let (n, said) = self
+            .evaluate(stdin, |n| {
+                let op = format!("{FILL_PUT}{}", seal_fill(&key, n, body.as_bytes()));
+                serde_json::json!({"function": format!("() => '{}'", fill_marker(&key, n, &op))})
+            })
+            .await
+            .map_err(|e| format!("the page didn't answer ({e})."))?;
+        match self.fill_state(n, &said).as_deref() {
+            Some(FILLED) => Ok(format!(
+                "Typed {secret} into the password field on {origin}{}. The value never reaches you: take a snapshot to \
+                 see the page.",
+                if submit { ", and submitted its form" } else { "" }
+            )),
+            Some(FILL_UNKNOWN) => Err(format!(
+                "the page didn't say whether the value went in (its form may still be busy){}. Take a snapshot \
+                 before calling again.",
+                if submit { ", and it may have been submitted" } else { "" }
+            )),
+            Some(FILL_ORIGIN) => {
+                Err(format!("the focused password field is no longer on {origin} (the page moved it or navigated)."))
+            }
+            _ => Err("the password field lost the focus before the value came. Call again.".into()),
         }
     }
 
@@ -1352,6 +1768,9 @@ async fn mcp_pipe<R, W, S>(
         },
     };
     let kept_focus = focus.clone().zip(focus_tx.clone());
+    let masks = focus.clone().filter(|_| config.fill_secret.is_some());
+    let lists_fill = config.fill_secret.as_ref().map(|_| config.wait());
+    let fills = config.fill_secret.is_some() && focus.is_some();
     // Judged once, at the server's first tool result that isn't an error: by then it has connected to the browser.
     let mut judge = ready.clone().map(|ready| (ready, node.tool_connections.clone(), tool.clone()));
     let down = tokio::spawn(async move {
@@ -1401,7 +1820,11 @@ async fn mcp_pipe<R, W, S>(
                 },
                 _ => line,
             };
-            let line = if focus_tx.is_some() { Focus::list(&line).into_owned() } else { line };
+            let line = match &masks {
+                Some(f) => f.mask(&line).into_owned(),
+                None => line,
+            };
+            let line = if focus_tx.is_some() { Focus::list(&line, lists_fill).into_owned() } else { line };
             // A page the guard failed shows only as Chrome's "blocked by client": say why, in the agent's result.
             let line = if focus_tx.is_some() { crate::browser_guard::explain(&line).unwrap_or(line) } else { line };
             let line = outbound(f2.as_ref(), &line);
@@ -1495,6 +1918,17 @@ async fn mcp_pipe<R, W, S>(
                         let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                     });
                 }
+                Inbound::Forward(Some(n)) if n == FILL_TOOL && fills && gated.is_none() => {
+                    let Some(f) = focus.clone() else { continue };
+                    used.set(true);
+                    let (out_tx, stdin, node, config, caller) =
+                        (out_tx.clone(), stdin.clone(), node.clone(), config.clone(), caller.clone());
+                    // In a task of its own: it waits for the person's approval.
+                    checks.spawn(async move {
+                        let reply = f.fill(&stdin, &node, &config, &text, &caller).await;
+                        let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                    });
+                }
                 Inbound::Refuse(reply) => {
                     tracing::warn!(tool = %tool, caller = %caller, line = %text, "refused a tool call");
                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
@@ -1503,6 +1937,7 @@ async fn mcp_pipe<R, W, S>(
                     let Some(g) = gated.take() else { continue };
                     let n = g.label.clone();
                     let shows = if name.as_deref() == Some(FOCUS_TOOL) { focus.clone() } else { None };
+                    let types = if name.as_deref() == Some(FILL_TOOL) && fills { focus.clone() } else { None };
                     let (node, out_tx, stdin, used) = (node.clone(), out_tx.clone(), stdin.clone(), used.clone());
                     let (config, caller, stream_id, tool) =
                         (config.clone(), caller.clone(), stream_id.clone(), tool.clone());
@@ -1535,6 +1970,11 @@ async fn mcp_pipe<R, W, S>(
                                 let line = crate::gate::with_call_id(&line, call_id.as_deref());
                                 if let Some(f) = shows {
                                     let reply = f.answer(&stdin, &line, &node.name, &tool, &caller).await;
+                                    let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                                    return;
+                                }
+                                if let Some(f) = types {
+                                    let reply = f.fill(&stdin, &node, &config, &line, &caller).await;
                                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                                     return;
                                 }
@@ -2126,6 +2566,14 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         && open_chrome(&node.home, chrome).map_err(RpcError::refused)?
     {
         focus = Focus::start(&node, &tool.name, &mut env);
+        if focus.is_some() && tool.fill_secret.is_some() {
+            env.insert(crate::browser_bridge::FILL_ENV.into(), "1".into());
+            let filter = effective_filter(&tool);
+            let open: Vec<&str> = FILL_READERS.iter().copied().filter(|t| filter.permits(t)).collect();
+            if !open.is_empty() {
+                tracing::warn!(tool = %tool.name, "fill_secret: agents of this browser can read a filled password back with {} (deny them for agents you wouldn't trust with it)", open.join(", "));
+            }
+        }
         // The fleet's own pages, which the bridge refuses (`browser_guard.rs`), unless the person allowed them.
         if focus.is_some() {
             let refused = if tool.allow_fleet_pages {
@@ -2360,6 +2808,7 @@ mod tests {
             always_ask: vec![],
             refuse_origins: vec![],
             allow_fleet_pages: false,
+            fill_secret: None,
             sensitive: None,
             warning: None,
             approval_wait: None,
@@ -2587,6 +3036,9 @@ mod liveness_tests {
         id=$(printf '%s' "$l" | sed -nE 's/.*"id":("[^"]*"|[0-9]+).*/\1/p')
         case "$l" in
           *fleetlayer-close-*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[]}}\n' "$id" ;;
+          *fleetlayer-fill:*)
+            m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-fill:[0-9]+-[0-9a-f]+):[a-z0-9.]+.*/\1/p')
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"### Result\\n\\"%s:%s\\""}]}}\n' "$id" "$m" "${FILL:-nofield}" ;;
           *fleetlayer-focus-*)
             m=$(printf '%s' "$l" | sed -nE 's/.*(fleetlayer-focus:[a-z0-9-]+):pending.*/\1/p')
             if [ "$FOCUS" = error ]; then
@@ -2619,6 +3071,11 @@ mod liveness_tests {
 
         /// With a browser bridge's focus key, what the "bridge" made of the marker, and tools the node denies.
         async fn start_with(focus: Option<&str>, state: &str, deny: &[&str]) -> Self {
+            Self::start_full(focus, state, deny, None).await
+        }
+
+        /// As `start_with`, on a browser with `fill_secret:`, whose "bridge" answers fill markers with `fill`.
+        async fn start_full(focus: Option<&str>, state: &str, deny: &[&str], fill: Option<&str>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let log = dir.path().join("server.log");
             std::fs::write(&log, "").unwrap();
@@ -2626,6 +3083,7 @@ mod liveness_tests {
                 .args(["-c", FAKE_SERVER])
                 .env("LOG", &log)
                 .env("FOCUS", state)
+                .env("FILL", fill.unwrap_or("nofield"))
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .kill_on_drop(true)
@@ -2635,13 +3093,16 @@ mod liveness_tests {
             let (near, far) = duplex(1 << 16);
             let ws_near = WebSocketStream::from_raw_socket(near, Role::Server, None).await;
             let caller = WebSocketStream::from_raw_socket(far, Role::Client, None).await;
-            let config: ToolConfig = serde_json::from_value(serde_json::json!({
+            let mut config: ToolConfig = serde_json::from_value(serde_json::json!({
                 "name": "browser", "command": "x",
                 "on_close": [{"name": "browser_tabs", "arguments": {"action": "close", "index": 0}, "repeat": 50}],
                 "close_with": ["browser_close"],
                 "tools": {"deny": deny},
             }))
             .unwrap();
+            if fill.is_some() {
+                config.fill_secret = Some(FillSecret { via: "1password@mac".into() });
+            }
             let node = Node::for_test(dir.path());
             let conns = node.tool_connections.clone();
             let conn = conns.open("browser", "ci@agents");
@@ -3250,6 +3711,88 @@ mod liveness_tests {
         ));
         assert!(!context_gone("the browser didn't bring the tab to the front"));
         assert_eq!(log.matches("fleetlayer-close-").count(), 1, "{log}");
+    }
+
+    #[tokio::test]
+    async fn the_fill_tool_is_offered_only_with_fill_secret_and_types_only_into_a_password_field() {
+        crate::test_watchdog::watch();
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.send(LIST).await;
+        assert_eq!(names(&f.reply().await), ["browser_navigate", "browser_focus"]);
+        f.leave().await;
+
+        let mut f = Fake::start_full(Some("k9"), "focused", &[], Some(crate::browser_bridge::FILL_NO_FIELD)).await;
+        f.send(LIST).await;
+        let list = f.reply().await;
+        assert_eq!(names(&list), ["browser_navigate", "browser_focus", FILL_TOOL]);
+        let tool = &list["result"]["tools"][2];
+        assert_eq!(tool["inputSchema"]["required"], serde_json::json!(["secret", "element", "ref", "why"]));
+        let call = |id: u32, args: Value| {
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": FILL_TOOL, "arguments": args}})
+            .to_string()
+        };
+        let args = serde_json::json!({"secret": "op://web/staging/password", "element": "Password", "ref": "e7",
+            "why": "sign in to staging"});
+        // Arguments the person couldn't judge, or no field: nothing reaches the page.
+        let mut bad = args.clone();
+        bad["why"] = "two\nlines".into();
+        f.send(&call(9, bad)).await;
+        let r = f.reply().await;
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("one line"), "{r}");
+        let mut bad = args.clone();
+        bad["secret"] = "hunter2".into();
+        f.send(&call(10, bad)).await;
+        assert!(f.reply().await["result"]["content"][0]["text"].as_str().unwrap().contains("op://"));
+        // The element isn't a focused password field, as the bridge's world sees it: the source is never asked.
+        f.send(&call(11, args)).await;
+        let r = f.reply().await;
+        assert_eq!(r["id"], 11);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("isn't a password field"), "{r}");
+        let log = f.leave().await;
+        assert!(log.contains(r#""ref":"e7""#) && log.contains("el.focus()"), "the field was focused first: {log}");
+        let probe: Vec<&str> = log.lines().filter(|l| l.contains("fleetlayer-fill:")).collect();
+        assert_eq!(probe.len(), 1, "{log}");
+        assert!(probe[0].contains(":probe'"), "{log}");
+        assert!(!log.contains(FILL_TOOL), "the server never hears of the tool: {log}");
+    }
+
+    #[test]
+    fn a_typed_value_is_masked_in_what_the_browser_sends_back() {
+        let (f, _tx) = Focus::new("k9".into());
+        let snapshot = r#"{"result":{"content":[{"text":"- textbox \"Password\": hun\"ter2"}]}}"#;
+        assert_eq!(f.mask(snapshot), snapshot, "nothing typed yet");
+        f.filled
+            .lock()
+            .unwrap()
+            .push(("op://web/staging/password".into(), zeroize::Zeroizing::new("hun\"ter2".into())));
+        let masked = f.mask(snapshot);
+        assert!(masked.contains(r#"\"Password\": [FILLED op://web/staging/password]"#), "{masked}");
+        assert!(!masked.contains("ter2"));
+    }
+
+    #[test]
+    fn fill_secret_is_for_a_shared_browser_through_a_named_source() {
+        let mut t: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "browser", "command": "npx", "args": ["@playwright/mcp@0.0.86", "--extension"],
+            "fill_secret": {"via": "1password@mac"},
+        }))
+        .unwrap();
+        assert!(t.check().is_ok());
+        t.fill_secret = Some(FillSecret { via: "1password".into() });
+        assert!(t.check().unwrap_err().contains("<tool>@<node>"));
+        let folders: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "files", "command": "fleetlayer-shared-folders", "fill_secret": {"via": "1password@mac"},
+        }))
+        .unwrap();
+        assert!(folders.check().unwrap_err().contains("shared browser"));
+        assert!(
+            serde_json::from_value::<ToolConfig>(serde_json::json!({
+                "name": "browser", "command": "x", "fill_secret": {"via": "1password@mac", "extra": 1},
+            }))
+            .is_err()
+        );
     }
 
     #[tokio::test]
