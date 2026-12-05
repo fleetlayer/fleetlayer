@@ -1101,6 +1101,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::warn!(file = %f.display(), "removing a moved-to file left by an unfinished move");
                 let _ = std::fs::remove_file(f);
             }
+            authz::record_sealing(&db, settings.sealed_names).await?;
             let audit_key = read_key(audit_key_file.as_deref())?;
             anyhow::ensure!(
                 audit_key.is_some() || settings.audit_witnesses.is_empty(),
@@ -1158,6 +1159,16 @@ async fn main() -> anyhow::Result<()> {
                 // Applied before the server answers, so it never decides with an older policy than the file's.
                 policy_files::apply_all(&app, &policy_files).await;
                 tokio::spawn(policy_files::run(app.clone(), policy_files));
+            }
+            // Session names sealed under a policy that names sessions one by one: the plane couldn't hold its rules, so it
+            // doesn't start (sc-9581). Checked after the policy files, so a file made fit for sealing in the same change
+            // is what's checked.
+            if settings.sealed_names {
+                for t in people::tenants(&app.db).await? {
+                    if let Some(text) = authz::stored(&app.db, &t.id).await? {
+                        authz::sealing_allows(&app.db, &text).await.map_err(|e| anyhow::anyhow!("tenant {}: {e}", t.id))?;
+                    }
+                }
             }
             serve(app, listen, hooks_listen, moved_to).await
         }

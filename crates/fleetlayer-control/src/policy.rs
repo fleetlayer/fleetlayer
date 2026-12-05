@@ -475,21 +475,53 @@ pub struct Compiled {
     uses_children: bool,
 }
 
-/// Every target pattern (the strings under a `to` key) in a policy file's rules.
-fn collect_targets(v: &serde_json::Value, out: &mut Vec<String>) {
+/// The patterns under any of `keys` (a string or a list of them), anywhere in a policy as JSON.
+fn collect_names(v: &serde_json::Value, keys: &[&str], out: &mut Vec<String>) {
     match v {
         serde_json::Value::Object(o) => {
             for (k, x) in o {
-                match (k.as_str(), x) {
-                    ("to", serde_json::Value::String(s)) => out.push(s.clone()),
-                    ("to", serde_json::Value::Array(a)) => out.extend(a.iter().filter_map(|t| t.as_str().map(String::from))),
-                    _ => collect_targets(x, out),
+                match x {
+                    serde_json::Value::String(s) if keys.contains(&k.as_str()) => out.push(s.clone()),
+                    serde_json::Value::Array(a)
+                        if keys.contains(&k.as_str()) && a.iter().all(serde_json::Value::is_string) =>
+                    {
+                        out.extend(a.iter().filter_map(|t| t.as_str().map(String::from)))
+                    }
+                    _ => collect_names(x, keys, out),
                 }
             }
         }
-        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_targets(x, out)),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| collect_names(x, keys, out)),
         _ => {}
     }
+}
+
+/// Whether `pattern` names some sessions of a node matching `node` and not others: `children`, or `<name>@<nodes>`
+/// with a name other than `*` (a tab, or a glob on tabs). `*@<node>`, `*`, people, plugins and a node's shell (`-`)
+/// don't; as a target (`side` [`Side::To`]), neither do tools, shared commands, endpoints, sync bundles, pages, apps,
+/// channels, services and hosts. As a subject those prefixes aren't reserved, so a tab could be one: it counts.
+fn names_some_sessions(pattern: &str, node: Option<&str>, side: Side) -> bool {
+    if pattern == "children" {
+        return true;
+    }
+    match pattern.rsplit_once('@') {
+        Some((name, n)) => {
+            name != "*"
+                && name != "-"
+                && !fleetlayer_protocol::ext::reserved_tab(name)
+                && !(side == Side::To && names_a_thing(name))
+                && node.is_none_or(|node| glob_matches(n, node))
+        }
+        None => false,
+    }
+}
+
+/// Whether a target's `<name>` (of `<name>@<node>`) is how the policy names something other than a session.
+fn names_a_thing(name: &str) -> bool {
+    const THINGS: [&str; 9] =
+        ["tool:", "command:", "endpoint:", "sync:", "page:", "app:", "channel:", "service:", "host:"];
+    let n = name.to_ascii_lowercase();
+    THINGS.iter().any(|k| n.starts_with(k))
 }
 
 /// Whether `pattern` (with `*` matching any run of characters) matches all of `s`.
@@ -744,25 +776,64 @@ impl Compiled {
     /// group holding one, `children`), if any: a request that names its session by a sealed tab the plane can't read
     /// (a start, sc-9581) can't be checked against it, so it's refused. `*@<node>` and `*` name every session alike.
     pub fn names_sessions_on(&self, node: &str) -> Option<String> {
-        let file = serde_json::to_value(&self.file).ok()?;
+        self.naming(&["to"], vec![]).into_iter().map(|(p, _)| p).find(|p| names_some_sessions(p, Some(node), Side::To))
+    }
+
+    /// The patterns under `keys`, then `more` (pattern, where it's from), a group's members in a group's place, each
+    /// with where it came from.
+    fn naming(&self, keys: &[&str], more: Vec<(String, Option<String>)>) -> Vec<(String, Option<String>)> {
+        let Ok(file) = serde_json::to_value(&self.file) else { return vec![] };
         let mut patterns = vec![];
-        collect_targets(&file, &mut patterns);
-        let mut expanded = vec![];
-        for p in patterns {
-            match p.strip_prefix("group:").and_then(|g| self.file.groups.get(g)) {
-                Some(members) => expanded.extend(members.iter().cloned()),
-                None => expanded.push(p),
+        collect_names(&file, keys, &mut patterns);
+        let mut out = vec![];
+        for (p, from) in patterns.into_iter().map(|p| (p, None)).chain(more) {
+            match p.strip_prefix("group:").and_then(|g| self.file.groups.get(g).map(|m| (g, m))) {
+                Some((g, members)) => {
+                    let from = match from {
+                        Some(f) => format!("group {g}, in {f}"),
+                        None => format!("group {g}"),
+                    };
+                    out.extend(members.iter().map(|m| (m.clone(), Some(from.clone()))))
+                }
+                None => out.push((p, from)),
             }
         }
-        expanded.into_iter().find(|p| {
-            if p == "children" {
-                return true;
+        out
+    }
+
+    /// Why session names can't be sealed (`sealed_names`, sc-9581) under this policy, if they can't: it names some
+    /// agents' sessions and not others, on either side of a rule (`review@home`, `worker-*@*`, a group holding one,
+    /// `children`, an untrusted tab). With names sealed the control plane never reads a tab, so it couldn't hold
+    /// those rules: it says which they are and how to write them instead.
+    pub fn blocks_sealing(&self) -> Option<String> {
+        let mut found: Vec<String> = vec![];
+        let untrusted = self.file.untrusted.iter().map(|u| (u.clone(), Some("untrusted".to_string()))).collect();
+        let targets = self.naming(&["to"], vec![]).into_iter().map(|n| (n, Side::To));
+        // `except` and `asked_by` name subjects too: a session left out of a rule, or one that may ask for a role.
+        let subjects = self.naming(&["who", "except", "asked_by"], untrusted).into_iter().map(|n| (n, Side::Who));
+        for ((p, from), side) in targets.chain(subjects) {
+            if !names_some_sessions(&p, None, side) {
+                continue;
             }
-            match p.rsplit_once('@') {
-                Some((name, n)) => name != "*" && !name.starts_with("plugin:") && glob_matches(n, node),
-                None => false,
+            let shown = match from {
+                Some(f) => format!("{p} (in {f})"),
+                None => p,
+            };
+            if !found.contains(&shown) {
+                found.push(shown);
             }
-        })
+        }
+        if found.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "session names can't be sealed (sealed_names) while the access policy names agents' sessions one by one, \
+             because the control plane never reads a sealed tab and couldn't hold these rules: {}. Write each by node \
+             instead: `*@home` for every session on home, `*@build-*` for every session on those nodes; agents that need \
+             rules of their own get a node of their own (their own Unix user and node) and are named by it. `children` \
+             can't be kept either: name the nodes the sessions start on.",
+            found.join(", ")
+        ))
     }
     /// Whether any rule names `children` (so deciding needs to know who started the target), found once when it's
     /// compiled.
@@ -1841,6 +1912,35 @@ pub fn run_cases(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_policy_that_names_agents_sessions_one_by_one_blocks_sealing() {
+        let c = |rules: &str| Compiled::parse(&format!("version: 2\ndefault: deny\n{rules}")).unwrap();
+        assert_eq!(c("").blocks_sealing(), None);
+        let by_node = "allow:\n  - { who: \"*@home\", can: message, to: \"*@build-*\" }\n  - { who: person:sam, can: read, to: \"*\" }\n  - { who: \"plugin:runner@*\", can: use_tool, to: [\"tool:browser@laptop\", \"command:deploy@build\"] }\n";
+        assert_eq!(c(by_node).blocks_sealing(), None, "by node, by person and everything are fine");
+        let to_tab = "deny:\n  - { who: \"*\", can: message, to: secret@home }\n";
+        let m = c(to_tab).blocks_sealing().unwrap();
+        assert!(m.contains("secret@home") && m.contains("`*@home`"), "{m}");
+        let who_tab = "allow:\n  - { who: \"worker-*@build\", can: message, to: \"*@home\" }\n";
+        assert!(c(who_tab).blocks_sealing().unwrap().contains("worker-*@build"));
+        let group = "groups:\n  reviewers: [review@home, person:sam]\nallow:\n  - { who: group:reviewers, can: read, to: \"*\" }\n";
+        let m = c(group).blocks_sealing().unwrap();
+        assert!(m.contains("review@home (in group reviewers)") && !m.contains("person:sam"), "{m}");
+        let kids = "allow:\n  - { who: \"*\", can: message, to: children }\n";
+        assert!(c(kids).blocks_sealing().unwrap().contains("children"));
+        let untrusted = "untrusted: [\"web@home\"]\n";
+        assert!(c(untrusted).blocks_sealing().unwrap().contains("web@home (in untrusted)"));
+        let untrusted_group = "groups:\n  web: [web@home]\nuntrusted: [group:web]\n";
+        assert!(c(untrusted_group).blocks_sealing().unwrap().contains("web@home (in group web, in untrusted)"));
+        let except = "allow:\n  - { who: \"*@home\", except: web@home, can: use_tool, to: \"tool:browser@laptop\" }\n";
+        assert!(c(except).blocks_sealing().unwrap().contains("web@home"), "a session left out of a rule");
+        let sync = "allow:\n  - { who: \"*@home\", can: sync, to: \"sync:notes@laptop\" }\n  - { who: \"-@home\", can: message, to: \"*@home\" }\n";
+        assert_eq!(c(sync).blocks_sealing(), None, "a sync bundle and a node's shell aren't sessions");
+        let tool_tab = "allow:\n  - { who: \"tool:x@home\", can: message, to: \"*@home\" }\n";
+        assert!(c(tool_tab).blocks_sealing().is_some(), "as a subject, a tab could be called tool:x");
+        assert_eq!(Compiled::parse(BUILTIN).unwrap().blocks_sealing(), None, "the built-in policy names no session");
+    }
+
     #[test]
     fn a_policy_that_names_sessions_on_a_node_is_found() {
         let c = |extra: &str| Compiled::parse(&format!("version: 2\ndefault: allow\nask: []\n{extra}")).unwrap();

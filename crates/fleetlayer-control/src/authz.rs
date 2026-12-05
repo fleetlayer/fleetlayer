@@ -153,7 +153,39 @@ pub async fn stored(db: &Db, tenant: &str) -> anyhow::Result<Option<String>> {
     Ok(row.map(|r| r.get(0)))
 }
 
+/// Refused while session names are sealed (`sealed_names`, sc-9581) if `text` names agents' sessions one by one: the
+/// control plane couldn't hold its rules ([`Compiled::blocks_sealing`]). Sealed is what this process was configured
+/// with or what the running plane last recorded ([`record_sealing`]), so `acl apply --db` alone checks too.
+pub async fn sealing_allows(db: &Db, text: &str) -> anyhow::Result<()> {
+    if (crate::route::names_sealed() || recorded_sealing(db).await?)
+        && let Some(why) = Compiled::parse(text)?.blocks_sealing()
+    {
+        anyhow::bail!("{why}");
+    }
+    Ok(())
+}
+
+/// Record whether this control plane seals names, at each start, for its other commands ([`sealing_allows`]).
+pub async fn record_sealing(db: &Db, on: bool) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO plane_flags (name, value) VALUES ('sealed_names', ?)
+         ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+    )
+    .bind(i64::from(on))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn recorded_sealing(db: &Db) -> anyhow::Result<bool> {
+    let v: Option<i64> = sqlx::query_scalar("SELECT value FROM plane_flags WHERE name = 'sealed_names'")
+        .fetch_optional(db)
+        .await?;
+    Ok(v == Some(1))
+}
+
 pub async fn store(db: &Db, tenant: &str, text: &str) -> anyhow::Result<()> {
+    sealing_allows(db, text).await?;
     sqlx::query(
         "INSERT INTO policy_files (tenant, text, applied_at) VALUES (?, ?, ?)
          ON CONFLICT (tenant) DO UPDATE SET text = excluded.text, applied_at = excluded.applied_at",
@@ -188,6 +220,13 @@ impl Authz {
             return Ok(c.clone());
         }
         let c = Arc::new(Compiled::parse(&text)?);
+        // Stored some other way (an older control plane): nothing is decided under rules the plane can't hold.
+        if crate::route::names_sealed()
+            && let Some(why) = c.blocks_sealing()
+        {
+            tracing::error!(tenant, "{why}");
+            anyhow::bail!("{why}");
+        }
         tracing::info!(tenant, "access policy (version 2) loaded");
         self.policy.write().await.insert(tenant.to_string(), (text, c.clone()));
         Ok(c)

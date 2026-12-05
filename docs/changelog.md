@@ -127,6 +127,12 @@ Most releases need only the installer or a node's own update. These need more, o
   (`person:`, `team:`, `role:`, `group:`, `service:`, `owned-by:`) or with `plugin:` now acts under its session ID.
   The control plane lists such a tab as `tab-<name>`, refuses a message sent under it, and, for nodes not yet
   updated, refuses anything done as `plugin:<name>` while a session on that node has a tab of that name.
+- **A policy that names agents' sessions one by one can't be sealed** (sc-9581). With `sealed_names: true` the control
+  plane won't start, and `acl apply` and policy files are refused, while the access policy names some sessions of a
+  node and not others (`review@home`, `worker-*@build`, `children`, on either side of a rule or in a group): the
+  plane can't read sealed tabs, so it couldn't hold those rules. The refusal lists them and how to write them by
+  node. Starts by sealed tab no longer mistake rules on tools, commands and endpoints (`tool:browser@laptop`) for
+  rules on sessions.
 - **[Sealed session names](envelopes.md#sealed-session-names)** (sc-9581, step 2). With `sealed_names: true` in
   control.yaml, a message to a session on another node carries its name sealed to that node alone; the control plane
   asks the target node which session it names (`link/resolve`) and routes, checks and logs the message by session
