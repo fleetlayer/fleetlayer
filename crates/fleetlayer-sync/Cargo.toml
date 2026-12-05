@@ -15,9 +15,9 @@ rust-version.workspace = true
 test-seed = []
 
 [dependencies]
-aes-gcm = "0.10.3"
-base64 = "0.13.0"
-bincode = "1.3.3"
+aes-gcm = "0.11.1"
+base64 = "0.23.1"
+bincode = "2.0.1"
 bip39-dict = "0.1.3"
 bytes = "1"
 chrono = "0.4"
@@ -25,18 +25,18 @@ db-rs = "0.4.5"
 db-rs-derive = "0.3.7"
 flate2 = "1.0"
 futures = "0.3.30"
-getrandom = "0.2"
-hmac = "0.11.0"
+getrandom = "0.4"
+hmac = "0.13.0"
 http = "1"
 indexmap = "2.5.0"
 libsecp256k1 = "0.7.1"
-rand = "0.8.4"
+rand = "0.10.4"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = { version = "1.0.44", features = ["preserve_order"] }
-sha2 = "0.9.9"
-similar = { version = "2.6.0", features = ["unicode"] }
+sha2 = "0.11.1"
+similar = { version = "3.2.1", features = ["unicode"] }
 time = "0.3.20"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1.5"
@@ -47,7 +47,7 @@ web-time = "1.1.0"
 
 [dev-dependencies]
 async-trait = "0.1.68"
-itertools = "0.10.1"
+itertools = "0.15.0"
 tempfile = "3.27.0"
 fleetlayer-sync-testutil = { path = "../fleetlayer-sync-testutil" }
 

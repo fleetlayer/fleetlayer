@@ -35,17 +35,17 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 futures = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "form"] }
 zeroize = "1"
-chacha20poly1305 = "0.10.1"
+chacha20poly1305 = "0.11.0"
 subtle = "2.6"
 sha2 = "0.11"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hex = "0.4"
-getrandom = "0.3.4"
+getrandom = "0.4.3"
 age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 nix = { version = "0.32.0", default-features = false, features = ["hostname", "user", "socket", "fs", "signal", "process", "resource", "net"] }
 regex = "1.13"
 # The transcript index (`index.rs`): SQLite with FTS5, built in.
-rusqlite = { version = "0.42", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 [dev-dependencies]
 # Cross-checking age's ML-KEM-768 against aws-lc-rs's (tests/pq_crypto.rs). Both MIT/Apache-2.0 (aws-lc-rs: ISC/Apache).
