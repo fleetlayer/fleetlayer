@@ -988,8 +988,10 @@ pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
     ));
     let _ = write!(
         o,
-        r#"<div class="sessions-tools">{}<a class="btn btn-sm btn-primary" href="/sessions/new">{}New session</a></div>"#,
+        r#"<div class="sessions-tools">{}<a class="btn btn-sm btn-primary" href="/sessions/new{}">{}New session</a></div>"#,
         search_form(c.csrf, ""),
+        // Sessions on one machine: a new one there.
+        node.map(|n| esc(&format!("?node={}", enc(n)))).unwrap_or_default(),
         icon("plus")
     );
     // The node filter keeps the manager filter, and the manager filter is one chip to take off.
@@ -1720,6 +1722,7 @@ mod tests {
             sessions(&s, &c, SessionsFilter { node: Some("laptop"), manager: Some("none"), ..Default::default() });
         assert!(plain.contains("1 session running in a plain terminal on laptop.") && plain.contains("notes@laptop"));
         assert!(plain.contains(r#"<a href="/sessions?node=laptop" class="filter-on""#), "{plain}");
+        assert!(plain.contains(r#"href="/sessions/new?node=laptop""#), "a new session on the machine shown");
     }
 
     #[test]

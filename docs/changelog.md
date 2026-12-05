@@ -83,8 +83,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Start a session from the dashboard.** **New session** on the Sessions page asks what the phone app's New Session
   does: the machine (the one with the most room first; a full one marked and warned about), a name, the folder (that
   machine's recent ones offered), its harness, session manager and model, a first message and a usage tier. It starts
-  as the person signed in, through the control plane's checks for a person's start, and a refusal shows with what they
-  typed kept. `GET` and `POST /v1/sessions/start` now take the dashboard's delegate token naming the person in
+  as the person signed in, through the control plane's checks for a person's start, then opens the session's page once
+  its machine lists it; a refusal shows with what they typed kept, and a start waiting for approval links Approvals.
+  The dashboard shows the control plane's refusals in its words, no longer as JSON. `GET` and `POST /v1/sessions/start` now take the dashboard's delegate token naming the person in
   `Fleetlayer-Person`, as well as a device's token; a first message on a machine they don't own names the token it came
   through (`dashboard`).
 - **The cell manager's image ships with each release.** `ghcr.io/fleetlayer/fleetlayer-cells:<tag>` (x86-64 and ARM,

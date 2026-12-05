@@ -282,7 +282,9 @@ figures from an earlier month, and marks a figure not read for twice its interva
   message and a usage tier. The options are what the control plane says this person may start (`GET
   /v1/sessions/start`), and the start goes through its checks as them: their `start` permission (an approval first
   where the policy asks), start limits, room, and the first message checked as anything they say is. It needs the
-  delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard.
+  delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard. Once
+  started, the dashboard opens the session's page as soon as its machine lists it; a start that waits for an approval
+  says so and links Approvals. On Sessions filtered to one machine, New session starts with that machine chosen.
 - **Search** on the Sessions page looks through what every session said (its transcripts), as the signed-in person:
   only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
   the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the

@@ -70,6 +70,27 @@ pub fn done_words(answer: &Value) -> String {
     }
 }
 
+/// The page that waits for a session just started to show in the fleet (its node lists it within a few seconds), then
+/// reloads into the session's own page.
+pub fn starting(node: &str, tab: &str) -> String {
+    let tab = if tab.is_empty() { "The session" } else { tab };
+    let mut o = page_head(&format!("Starting {tab}"), &esc(&format!("On {node}.")));
+    let _ = write!(
+        o,
+        r#"<p class="hint" role="status">{} started it. This page opens the session once {} lists it, usually within a few seconds. If it doesn't, look on <a href="/sessions">Sessions</a>.</p>"#,
+        esc(node),
+        esc(node)
+    );
+    o
+}
+
+/// A refusal that waits for someone to approve the start says where to find it.
+fn approval_hint(problem: &str) -> Option<&'static str> {
+    problem.contains("to approve request").then_some(
+        r#"<p class="hint">It waits for an approval: see it on <a href="/approvals">Approvals</a>. Once it's approved, start it again with the same choices.</p>"#,
+    )
+}
+
 /// The machine the form is for: the one asked for, if the person may start there; else the one with the most room;
 /// else the first.
 fn chosen<'a>(options: &'a Value, asked: Option<&str>) -> Option<&'a Value> {
@@ -99,6 +120,9 @@ pub fn page(
             icon("alert-triangle"),
             esc(p)
         );
+    }
+    if let Some(h) = problem.and_then(approval_hint) {
+        o.push_str(h);
     }
     let options = match options {
         Ok(o) => o,

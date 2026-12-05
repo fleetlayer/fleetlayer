@@ -1076,8 +1076,20 @@ async fn start_session(State(app): St, headers: HeaderMap, Form(f): Form<crate::
         Ok(answer) => {
             app.cache.forget().await;
             tracing::info!(who = %v.label(), node = ?answer["node"].as_str(), tab = ?answer["tab"].as_str(), "started a session from the dashboard");
-            let words = crate::new_session::done_words(&answer);
-            Redirect::to(&format!("/sessions?{}", flash_qs(&headers, "msg", &words))).into_response()
+            // Its page once the fleet lists it; without an ID (a manager that doesn't say), Sessions with what started.
+            match (answer["node"].as_str(), answer["sessionId"].as_str().filter(|s| !s.is_empty())) {
+                (Some(node), Some(id)) => Redirect::to(&format!(
+                    "/sessions/{}/{}?started={}",
+                    enc(node),
+                    enc(id),
+                    enc(answer["tab"].as_str().unwrap_or_default())
+                ))
+                .into_response(),
+                _ => {
+                    let words = crate::new_session::done_words(&answer);
+                    Redirect::to(&format!("/sessions?{}", flash_qs(&headers, "msg", &words))).into_response()
+                }
+            }
         }
         Err(e) => {
             let options = start_options(&app, &v).await;
@@ -1100,6 +1112,10 @@ struct SessionQuery {
     t: Option<String>,
     /// Why a share or Stop sharing didn't go through.
     err: Option<String>,
+    /// Just started from New session: until the fleet lists it, a page that waits for it.
+    started: Option<String>,
+    /// The waiting page's refresh.
+    fragment: Option<String>,
 }
 
 fn enc(s: &str) -> String {
@@ -1124,8 +1140,21 @@ async fn page_session(
     };
     let snap = app.snapshot(&v).await;
     let Some(x) = snap.sessions.iter().find(|s| s.node == node && s.session_id == id) else {
+        if q.started.is_some() {
+            // Started just now from New session (the dashboard's own redirect): wait for its node to list it.
+            let main = crate::new_session::starting(&node, q.started.as_deref().unwrap_or_default());
+            if q.fragment.is_some() {
+                return Html(main).into_response();
+            }
+            let refresh = format!("{here}?started={}&fragment=1", enc(q.started.as_deref().unwrap_or_default()));
+            return Html(shell(Page::Sessions, &v, &app, &refresh, &main)).into_response();
+        }
         return simple(StatusCode::NOT_FOUND, "Not here", r#"<p><a href="/sessions">Back to the sessions</a></p>"#);
     };
+    // Listed now: the waiting page's refresh reloads into the session's own page.
+    if q.started.is_some() && q.fragment.is_some() {
+        return Redirect::to(&here).into_response();
+    }
     let (transcript, handoffs): (Result<Value, String>, Vec<Value>) = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(d), _) => (Ok(d.timeline(&x.name(), q.before)), d.handoffs()),
         (Source::Control(c), Some(person)) => {

@@ -31,6 +31,15 @@ impl std::fmt::Display for Failed {
     }
 }
 
+/// What an error answer says: the `message` of a JSON error (`{code, message}`, as the control plane's API answers a
+/// refusal), else its text.
+fn words(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| body.trim().to_string())
+}
+
 impl Control {
     pub fn new(base: &str, token: &str) -> anyhow::Result<Control> {
         let base = base.trim_end_matches('/').to_string();
@@ -55,7 +64,8 @@ impl Control {
         let body = r.text().await.unwrap_or_default();
         match status.as_u16() {
             200..=299 => serde_json::from_str(&body).map_err(|e| Failed::Down(format!("{path}: {e}"))),
-            401 | 403 => Err(Failed::Refused(body.trim().to_string())),
+            // A refusal in the control plane's own words: its JSON error's message, or the plain text it sent.
+            400 | 401 | 403 | 409 | 422 | 429 => Err(Failed::Refused(words(&body))),
             404 => Err(Failed::Missing(if body.trim().is_empty() {
                 format!("{path} isn't there")
             } else {
@@ -157,5 +167,12 @@ mod tests {
     fn path_segments_are_encoded() {
         assert_eq!(super::enc("a b/c"), "a%20b%2Fc");
         assert_eq!(super::enc("ops-admin_1"), "ops-admin_1");
+    }
+
+    #[test]
+    fn a_refusal_reads_as_the_control_planes_words() {
+        assert_eq!(super::words(r#"{"code": -32001, "message": "laptop has no room"}"#), "laptop has no room");
+        assert_eq!(super::words(" plain words\n"), "plain words");
+        assert_eq!(super::words(r#"{"error": "x"}"#), r#"{"error": "x"}"#);
     }
 }

@@ -477,7 +477,7 @@ select.input { appearance: auto; }
 .new-session .field-wide { max-width: none; }
 .new-session .label .sub { display: inline; font-weight: 400; color: var(--color-ink-3); }
 .new-session .input.mono { font-family: var(--font-mono); font-size: var(--text-sm); }
-.new-session textarea.input { height: auto; min-height: 7rem; padding: var(--space-2xs) var(--space-xs); line-height: 1.5; resize: vertical; }
+.new-session textarea.input { font: inherit; height: auto; min-height: 7rem; padding: var(--space-2xs) var(--space-xs); line-height: 1.5; resize: vertical; }
 .share-actions { display: flex; justify-content: flex-end; }
 @media (max-width: 40rem) {
   .share-form { padding: var(--space-sm); }
