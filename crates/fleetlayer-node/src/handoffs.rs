@@ -7,6 +7,8 @@ use std::hash::{BuildHasher, Hasher};
 use fleetlayer_protocol::link::{self as l, HandoffStarted, SessionHandoff, SessionStart, StartSpec};
 use fleetlayer_protocol::rpc::RpcError;
 
+use sha2::Digest;
+
 use crate::Node;
 use crate::sessions::Session;
 
@@ -106,6 +108,22 @@ pub async fn send(
             justification: ask.why,
         },
     };
+    // Signed into the audit log before it goes, and not sent without a receipt (sc-9601): who hands what to where,
+    // and the SHA-256 of the whole start (its prompt carries the note) without putting its words in the log.
+    let start = serde_json::to_vec(&req.start).map_err(|e| RpcError::internal(e.to_string()))?;
+    let detail = serde_json::json!({
+        "from": req.from,
+        "to": req.start.node,
+        "tab": req.start.spec.tab,
+        "cwd": req.start.spec.cwd,
+        "caller": req.start.caller,
+        "switch": req.switch,
+        "start": hex::encode(sha2::Sha256::digest(&start)),
+    })
+    .to_string();
+    crate::audit::record(node, "handoff", &format!("handoff:{}", req.id), &detail).await.map_err(|why| {
+        RpcError::refused(format!("{} couldn't record this handoff in the audit log: {why}", node.name))
+    })?;
     let peer = node.link.peer().await.ok_or_else(|| {
         RpcError::not_here(format!("{} isn't linked to a control plane now, and handoffs go through it", node.name))
     })?;

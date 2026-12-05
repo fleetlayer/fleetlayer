@@ -542,6 +542,9 @@ impl Handler for FromControl {
                 "this node holds the plane signer: it serves only the signer's requests (docs/plane-identity.md)",
             ));
         }
+        if let Some((target, detail)) = remote_action(method, &p) {
+            self.node.audit.note("serve", &target, &detail);
+        }
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::SYNC_DELIVER => crate::sync::deliver(&self.node, params(p)?).await,
@@ -682,6 +685,56 @@ impl Handler for FromControl {
             crate::sync::wanted(&self.node, bundle, node).await;
         }
     }
+}
+
+/// Requests another party makes of this node that act on its sessions or hand data out, journaled for the audit log
+/// (sc-9601) as they arrive: the method, and only the fields that say who asked and of what (never a message's text,
+/// a transcript, a file's content or a hash of them). Tool calls, commands, session starts and bundles are recorded
+/// where they happen instead.
+fn remote_action(method: &str, p: &Value) -> Option<(String, String)> {
+    const NOTED: &[&str] = &[
+        l::method::TERMINAL_SERVE,
+        l::method::PAGES_SERVE,
+        l::method::SESSION_ACT_SERVE,
+        l::method::TRANSCRIPT_SERVE,
+        l::method::TRANSCRIPT_SEARCH_SERVE,
+        l::method::OWN_FILE_READ,
+        l::method::OWN_FILE_APPLY,
+        l::method::CATCHUP,
+        l::method::DELIVER,
+        l::method::EVENT_DELIVER,
+    ];
+    const FIELDS: &[&str] = &[
+        "caller", "session", "name", "tab", "from", "kind", "plugin", "path", "action", "id", "mode", "space",
+        "source", "command",
+    ];
+    if !NOTED.contains(&method) {
+        return None;
+    }
+    let short = |v: &Value| match v {
+        Value::String(s) if s.len() <= 200 => Some(v.clone()),
+        Value::Number(_) | Value::Bool(_) => Some(v.clone()),
+        _ => None,
+    };
+    let mut picked = serde_json::Map::new();
+    for f in FIELDS {
+        match p.get(*f) {
+            // An object (a message's sender, an action like `{"close": …}`): its short values, one level down, and
+            // the names of the rest.
+            Some(Value::Object(o)) => {
+                for (k, v) in o {
+                    picked.insert(format!("{f}.{k}"), short(v).unwrap_or_else(|| Value::String("…".into())));
+                }
+            }
+            Some(v) => {
+                if let Some(v) = short(v) {
+                    picked.insert((*f).to_string(), v);
+                }
+            }
+            None => {}
+        }
+    }
+    Some((format!("link:{method}"), Value::Object(picked).to_string()))
 }
 
 #[cfg(test)]

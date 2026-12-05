@@ -4,7 +4,13 @@
 //! the last one it checked. It keeps each receipt, so a plane that later drops or rewrites the entry can't show a tree
 //! that matches it. Every ten minutes it checks the log's latest checkpoint still contains the last one it saw. A log
 //! that doesn't hold up is a problem in the node's health until it restarts: it's evidence.
-//! `docs/access-control.md` ("Statements nodes sign") describes it.
+//!
+//! Other things a node does for others (sc-9601) are signed the same way. The rare ones that hand something over
+//! (a secret resolved or sealed for someone, a password typed into a page, a handoff) wait for their receipt like a
+//! command, and don't happen without one. The frequent ones (shared tool calls, bundles applied) are written to a
+//! journal first (`note`) and signed in batches every few seconds (`flush`): one statement lists them, or, when the
+//! list is longer than the log takes, its first part and the SHA-256 of the whole, which the node keeps with the
+//! receipt. `docs/access-control.md` ("Statements nodes sign") describes it.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -33,6 +39,25 @@ const MAX_DETAIL: usize = 4096;
 const RECOVER: &str = "If the control plane was restored from a backup, rolled back to a version without audit \
                        statements, or its audit key replaced on purpose, remove ~/.local/state/fleetlayer/audit/state.json \
                        on this machine (the receipts stay); otherwise keep it as evidence and look into the control plane";
+/// How often the journal of actions is signed into the log, one batch at a time: 3 statements a minute, so a node that
+/// talks to other fleets (10 a minute) keeps room for the actions that wait for their receipt.
+const FLUSH_EVERY: Duration = Duration::from_secs(20);
+/// Actions in one batch statement: 10 a second, sustained.
+const BATCH_MAX: usize = 200;
+/// The journal's largest size: past it, actions aren't journaled (and that's a problem in the node's health).
+const JOURNAL_MAX: u64 = 64 * 1024 * 1024;
+/// How long journaled actions may wait for the log before it's a problem in the node's health.
+const BACKLOG_LAG: i64 = 900;
+const JOURNAL: &str = "journal.jsonl";
+/// The batch being sent: taken from the journal whole, removed once every action in it has a receipt.
+const SENDING: &str = "journal.sending.jsonl";
+/// How far into [`SENDING`] the batches with receipts reach, in bytes.
+const SENT: &str = "journal.sent";
+/// Actions that couldn't be journaled, until a statement has told the log ([`Dropped`]).
+const DROPPED: &str = "journal.dropped.json";
+/// The node's own key for hashing tool calls' arguments (`args_hash`): only the node and those holding its files can
+/// check a hash, so the plane can't guess arguments from one.
+const ARGS_KEY: &str = "args-key";
 /// How long a receipt may wait, by default, for a checkpoint the witnesses cosigned that contains it.
 const MAX_LAG: u64 = 3600;
 /// The longest `max_lag` node.yaml may set: a week.
@@ -133,6 +158,34 @@ pub struct NodeAudit {
     witnesses: Option<Witnesses>,
     /// A receipt the witnesses haven't covered in time: cleared once they do.
     late: std::sync::Mutex<Option<String>>,
+    /// Held while a line is added to the journal or the journal is taken to be sent.
+    journal: std::sync::Mutex<()>,
+    /// Held by the one flush at a time.
+    flushing: tokio::sync::Mutex<()>,
+    /// Journaled actions the log hasn't taken in time: cleared once they're recorded.
+    backlog: std::sync::Mutex<Option<String>>,
+    /// Actions that couldn't be journaled: kept until a statement in the log says so.
+    dropped: std::sync::Mutex<Option<Dropped>>,
+    /// The key for [`NodeAudit::args_hash`], read or made at the first use; None when it can't be.
+    args_key: std::sync::OnceLock<Option<[u8; 32]>>,
+}
+
+/// Actions that couldn't be journaled (a full journal, a disk error).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Dropped {
+    count: u64,
+    first: i64,
+    last: i64,
+    why: String,
+}
+
+/// An action noted for the next batch statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Action {
+    pub at: i64,
+    pub verb: String,
+    pub target: String,
+    pub detail: String,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -184,6 +237,8 @@ impl NodeAudit {
     /// `dir` keeps the state and the receipts (`~/.local/state/fleetlayer/audit`). Without a key, statements aren't
     /// sent (`record` answers `Ok(None)`): `notice` says why.
     pub fn new(key: Option<NodeKey>, dir: PathBuf, notice: Option<String>) -> NodeAudit {
+        // Kept across restarts, so dropped actions are always told to the log.
+        let dropped = std::fs::read(dir.join(DROPPED)).ok().and_then(|b| serde_json::from_slice(&b).ok());
         NodeAudit {
             key,
             dir,
@@ -192,6 +247,11 @@ impl NodeAudit {
             evidence: Default::default(),
             witnesses: None,
             late: Default::default(),
+            journal: Default::default(),
+            flushing: Default::default(),
+            backlog: Default::default(),
+            dropped: std::sync::Mutex::new(dropped),
+            args_key: Default::default(),
         }
     }
 
@@ -215,7 +275,97 @@ impl NodeAudit {
 
     pub fn problems(&self) -> Vec<String> {
         let get = |m: &std::sync::Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        get(&self.evidence).into_iter().chain(get(&self.late)).chain(get(&self.notice)).collect()
+        get(&self.evidence)
+            .into_iter()
+            .chain(get(&self.late))
+            .chain(get(&self.backlog))
+            .chain(self.dropped.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|d| {
+                format!(
+                    "{} actions this node took for others couldn't be journaled for the audit log ({}); the log will \
+                     be told once it takes statements",
+                    d.count, d.why
+                )
+            }))
+            .chain(get(&self.notice))
+            .collect()
+    }
+
+    /// Note an action this node took for someone, for the next batch statement (`flush`). It never waits on the
+    /// network; a journal that can't be written, or is full, is a problem in the node's health.
+    pub fn note(&self, verb: &str, target: &str, detail: &str) {
+        if self.key.is_none() {
+            return;
+        }
+        let action = Action {
+            at: jiff::Timestamp::now().as_second(),
+            verb: verb.into(),
+            target: target.into(),
+            detail: detail.into(),
+        };
+        let path = self.dir.join(JOURNAL);
+        let _j = self.journal.lock().unwrap_or_else(|e| e.into_inner());
+        let why = if std::fs::metadata(&path).is_ok_and(|m| m.len() >= JOURNAL_MAX) {
+            format!("the journal is full, {} MiB", JOURNAL_MAX / 1024 / 1024)
+        } else {
+            // One write per line, so a crash can't leave half a line before the next one.
+            let line = format!("{}\n", serde_json::to_string(&action).unwrap_or_default());
+            match std::fs::create_dir_all(&self.dir)
+                .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&path))
+                .and_then(|mut f| f.write_all(line.as_bytes()))
+            {
+                Ok(()) => return,
+                Err(e) => format!("{}: {e}", path.display()),
+            }
+        };
+        tracing::error!("audit: an action wasn't journaled: {why}");
+        let mut d = self.dropped.lock().unwrap_or_else(|e| e.into_inner());
+        match d.as_mut() {
+            Some(d) => {
+                d.count += 1;
+                d.last = action.at;
+                d.why = why;
+            }
+            None => *d = Some(Dropped { count: 1, first: action.at, last: action.at, why }),
+        }
+        if let Some(d) = d.as_ref() {
+            let _ = write_atomic(&self.dir.join(DROPPED), &serde_json::to_vec(d).unwrap_or_default());
+        }
+    }
+
+    /// A tool call's arguments as the statement names them: keyed with this node's own key, so the plane, which sees
+    /// the statement, can't test guesses (a password typed through a tool) against it. Those holding the node's
+    /// files can.
+    pub fn args_hash(&self, name: &str, args: &serde_json::Value) -> String {
+        let key = self.args_key.get_or_init(|| {
+            let path = self.dir.join(ARGS_KEY);
+            match std::fs::read(&path) {
+                Ok(b) => <[u8; 32]>::try_from(b.as_slice()).ok(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut k = [0u8; 32];
+                    getrandom::fill(&mut k).ok()?;
+                    std::fs::create_dir_all(&self.dir).ok()?;
+                    write_private(&path, &k).ok()?;
+                    Some(k)
+                }
+                // Never replaced when it can't be read: earlier hashes are checked with it.
+                Err(_) => None,
+            }
+        });
+        // Without the node's key, no hash at all: a known key would let the plane test guesses.
+        let Some(key) = key else { return "unhashed (the node's args-key isn't readable)".into() };
+        let text = crate::gate::sorted(&serde_json::json!({"name": name, "arguments": args})).to_string();
+        let mut h = Sha256::new();
+        h.update(b"fleetlayer audit args v1\0");
+        h.update(key);
+        h.update(text.as_bytes());
+        hex::encode(&h.finalize()[..16])
+    }
+
+    fn set_backlog(&self, why: Option<String>) {
+        if let Some(why) = &why {
+            tracing::error!("audit: {why}");
+        }
+        *self.backlog.lock().unwrap_or_else(|e| e.into_inner()) = why;
     }
 
     fn set_notice(&self, p: Option<String>) {
@@ -263,9 +413,13 @@ impl NodeAudit {
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    fn keep_receipt(&self, statement: &Statement, r: &l::AuditReceipt) -> Result<(), String> {
+    /// Keep a receipt; with `whole`, the detail the statement cut (its SHA-256 is at the statement's end).
+    fn keep_receipt(&self, statement: &Statement, r: &l::AuditReceipt, whole: Option<&str>) -> Result<(), String> {
         let path = self.dir.join("receipts.jsonl");
-        let line = serde_json::json!({"statement": statement, "receipt": r});
+        let mut line = serde_json::json!({"statement": statement, "receipt": r});
+        if let Some(w) = whole {
+            line["detail"] = w.into();
+        }
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -419,7 +573,7 @@ pub async fn record(node: &Node, verb: &str, target: &str, detail: &str) -> Resu
                     wait_for_witnesses(&mut next.pending, r.index + 1, jiff::Timestamp::now().as_second());
                 }
                 a.save(&next)?;
-                a.keep_receipt(&statement, &r)?;
+                a.keep_receipt(&statement, &r, (statement.detail != detail).then_some(detail))?;
                 a.set_notice(None);
                 return Ok(Some(r.index));
             }
@@ -448,6 +602,166 @@ pub async fn record(node: &Node, verb: &str, target: &str, detail: &str) -> Resu
         }
     }
     Err("the audit log refused this node's statement twice".into())
+}
+
+/// Sign the journaled actions into the log, a batch at a time: each batch is one statement (`actions`, on
+/// `actions:<count>`) whose detail is the batch as JSON lines. A batch leaves the journal only once it has a receipt;
+/// one the log doesn't take waits for the next flush, and a backlog older than [`BACKLOG_LAG`] is a problem in the
+/// node's health. Without a log to record into (no key, an older control plane), the journal is dropped.
+pub async fn flush(node: &Node) -> Result<(), String> {
+    flush_with(&node.audit, |target, detail| async move {
+        let verb = target.split(':').next().unwrap_or("actions").to_string();
+        record(node, &verb, &target, &detail).await
+    })
+    .await
+}
+
+/// [`flush`], with `send(target, detail)` recording one statement.
+async fn flush_with<F, Fut>(a: &NodeAudit, mut send: F) -> Result<(), String>
+where
+    F: FnMut(String, String) -> Fut,
+    Fut: std::future::Future<Output = Result<Option<u64>, String>>,
+{
+    if a.key.is_none() {
+        return Ok(());
+    }
+    let _one = a.flushing.lock().await;
+    let (journal, sending, offset_file) = (a.dir.join(JOURNAL), a.dir.join(SENDING), a.dir.join(SENT));
+    {
+        let _j = a.journal.lock().unwrap_or_else(|e| e.into_inner());
+        if !sending.exists() && journal.exists() {
+            std::fs::rename(&journal, &sending).map_err(|e| format!("{}: {e}", journal.display()))?;
+            let _ = std::fs::remove_file(&offset_file);
+        }
+    }
+    let now = jiff::Timestamp::now().as_second();
+    let done = match std::fs::read(&sending) {
+        Ok(bytes) => {
+            // How far earlier batches of this file got: the file isn't rewritten as it drains.
+            let from = std::fs::read_to_string(&offset_file)
+                .ok()
+                .and_then(|t| t.trim().parse::<usize>().ok())
+                .filter(|o| *o <= bytes.len())
+                .unwrap_or(0);
+            // Counted in the file's bytes; a line that doesn't read (a crash mid-write, a torn block) is recorded as
+            // it is, made valid text, never dropped.
+            let mut lines: Vec<String> = vec![];
+            let mut end = from;
+            for raw in bytes[from..].split_inclusive(|b| *b == b'\n') {
+                if lines.len() == BATCH_MAX {
+                    break;
+                }
+                end += raw.len();
+                let line = String::from_utf8_lossy(raw);
+                let line = line.trim_end_matches('\n');
+                if !line.trim().is_empty() {
+                    lines.push(line.to_string());
+                }
+            }
+            if lines.is_empty() {
+                true
+            } else {
+                let n = lines.len();
+                match send(format!("actions:{n}"), lines.join("\n")).await {
+                    Ok(Some(_)) => {
+                        let finished = end >= bytes.len();
+                        if !finished {
+                            write_atomic(&offset_file, end.to_string().as_bytes())?;
+                        }
+                        // Still behind after this batch: the oldest left says how far.
+                        if let Some(at) = oldest(&bytes[end..]).filter(|at| now - at > BACKLOG_LAG) {
+                            a.set_backlog(Some(format!(
+                                "actions this node took for others are waiting {} minutes for the audit log",
+                                (now - at) / 60
+                            )));
+                        } else {
+                            a.set_backlog(None);
+                        }
+                        finished
+                    }
+                    // No log to record into yet (no receipt has pinned one): as with commands before the first
+                    // receipt, there's nothing to hold a plane to, so they go.
+                    Ok(None) => true,
+                    Err(why) => {
+                        if let Some(at) = oldest(&bytes[from..]).filter(|at| now - at > BACKLOG_LAG) {
+                            a.set_backlog(Some(format!(
+                                "actions this node took for others haven't been recorded in the audit log for {} \
+                                 minutes: {why}",
+                                (now - at) / 60
+                            )));
+                        }
+                        return Err(why);
+                    }
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            a.set_backlog(None);
+            false
+        }
+        Err(e) => return Err(format!("{}: {e}", sending.display())),
+    };
+    if done {
+        for f in [&sending, &offset_file] {
+            match std::fs::remove_file(f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            }
+        }
+    }
+    // Actions that couldn't be journaled are said in the log too, once it takes statements, so they leave a trace.
+    let dropped = a.dropped.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(d) = dropped {
+        let detail = serde_json::json!({"count": d.count, "first": d.first, "last": d.last, "why": d.why}).to_string();
+        if let Ok(Some(_)) = send(format!("dropped:{}", d.count), detail).await {
+            let mut now_dropped = a.dropped.lock().unwrap_or_else(|e| e.into_inner());
+            // Only the ones said: any dropped meanwhile stay.
+            if let Some(n) = now_dropped.as_mut() {
+                n.count -= d.count.min(n.count);
+                // Those left were dropped after the ones said.
+                n.first = d.last;
+                if n.count == 0 {
+                    *now_dropped = None;
+                }
+            }
+            let path = a.dir.join(DROPPED);
+            match now_dropped.as_ref() {
+                Some(n) => write_atomic(&path, &serde_json::to_vec(n).unwrap_or_default())?,
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The time of the first action that reads in `lines`: the journal is in the order actions were taken.
+fn oldest(lines: &[u8]) -> Option<i64> {
+    lines.split(|b| *b == b'\n').find_map(|l| serde_json::from_slice::<Action>(l).ok()).map(|x| x.at)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut f = std::fs::File::create(&tmp).map_err(err)?;
+    f.write_all(bytes).and_then(|()| f.sync_all()).map_err(err)?;
+    std::fs::rename(&tmp, path).map_err(err)?;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+    }
+    Ok(())
+}
+
+/// Flush the journal every [`FLUSH_EVERY`].
+pub async fn flusher(node: std::sync::Arc<Node>) {
+    loop {
+        tokio::time::sleep(FLUSH_EVERY).await;
+        if let Err(why) = flush(&node).await {
+            tracing::warn!("audit: the journal of actions wasn't recorded: {why}");
+        }
+    }
 }
 
 /// Check the log's latest checkpoint contains the last one this node saw. A check that couldn't run is only logged.
@@ -565,6 +879,16 @@ pub async fn run(node: std::sync::Arc<Node>) {
 /// Where the state and receipts are kept.
 pub fn dir(home: &Path) -> PathBuf {
     home.join(".local/state/fleetlayer/audit")
+}
+
+/// Write a file only this user can read.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -827,6 +1151,95 @@ mod tests {
         assert!(after_stale(3, Some(u64::MAX)).is_err());
     }
 
+    #[tokio::test]
+    async fn journaled_actions_leave_the_journal_only_once_a_batch_statement_has_a_receipt() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let a = NodeAudit::new(Some(NodeKey::from_seed(SEED)), dir.path().into(), None);
+        for i in 0..(BATCH_MAX + 5) {
+            a.note("call", &format!("tool:t/{i}"), "caller a@b; arguments 00");
+        }
+        // The log refuses: nothing leaves, and it isn't a problem until the oldest has waited too long.
+        let sent = std::sync::Mutex::new(Vec::<(String, String)>::new());
+        let refuse = |t: String, d: String| {
+            sent.lock().unwrap().push((t, d));
+            async { Err::<Option<u64>, String>("down".into()) }
+        };
+        assert_eq!(flush_with(&a, refuse).await, Err("down".into()));
+        assert!(a.problems().is_empty());
+        assert!(dir.path().join(SENDING).exists());
+        // New actions go to a new journal while a batch is being sent.
+        a.note("apply", "sync:x", "from n; version 1");
+        // It takes them a batch per flush, BATCH_MAX at a time and in order, each its own statement; the file isn't
+        // rewritten as it drains, only how far it got.
+        sent.lock().unwrap().clear();
+        let take = |t: String, d: String| {
+            sent.lock().unwrap().push((t, d));
+            async { Ok::<Option<u64>, String>(Some(1)) }
+        };
+        flush_with(&a, take).await.unwrap();
+        let got = sent.lock().unwrap().clone();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, format!("actions:{BATCH_MAX}"));
+        let first: Action = serde_json::from_str(got[0].1.lines().next().unwrap()).unwrap();
+        assert_eq!((first.verb.as_str(), first.target.as_str()), ("call", "tool:t/0"));
+        assert!(dir.path().join(SENT).exists());
+        sent.lock().unwrap().clear();
+        flush_with(&a, take).await.unwrap();
+        assert_eq!(sent.lock().unwrap()[0].0, "actions:5");
+        assert!(sent.lock().unwrap()[0].1.contains(&format!("tool:t/{}", BATCH_MAX + 4)));
+        assert!(!dir.path().join(SENDING).exists() && !dir.path().join(SENT).exists());
+        // The next flush sends what came in meanwhile.
+        sent.lock().unwrap().clear();
+        flush_with(&a, take).await.unwrap();
+        assert_eq!(sent.lock().unwrap()[0].0, "actions:1");
+        assert!(sent.lock().unwrap()[0].1.contains("sync:x"));
+        // Nothing left: nothing sent.
+        sent.lock().unwrap().clear();
+        flush_with(&a, take).await.unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+
+        // A torn line is sent as it is, never dropped, and doesn't stop the journal.
+        std::fs::write(dir.path().join(JOURNAL), b"{\"at\":1,\xff\n").unwrap();
+        flush_with(&a, take).await.unwrap();
+        assert_eq!(sent.lock().unwrap()[0].0, "actions:1");
+
+        // Actions that couldn't be journaled are a problem until a statement says so.
+        *a.dropped.lock().unwrap() = Some(Dropped { count: 3, first: 1, last: 2, why: "disk".into() });
+        assert!(
+            a.problems()[0].contains("3 actions this node took for others couldn't be journaled"),
+            "{:?}",
+            a.problems()
+        );
+        sent.lock().unwrap().clear();
+        flush_with(&a, take).await.unwrap();
+        assert_eq!(sent.lock().unwrap()[0].0, "dropped:3");
+        assert!(a.problems().is_empty());
+
+        // A backlog older than BACKLOG_LAG is a problem, cleared once it's recorded.
+        let old = Action { at: jiff::Timestamp::now().as_second() - BACKLOG_LAG - 1, ..first };
+        std::fs::write(dir.path().join(JOURNAL), format!("{}\n", serde_json::to_string(&old).unwrap())).unwrap();
+        assert!(flush_with(&a, refuse).await.is_err());
+        assert!(a.problems()[0].contains("haven't been recorded in the audit log"), "{:?}", a.problems());
+        flush_with(&a, take).await.unwrap();
+        assert!(a.problems().is_empty());
+
+        // Without a log to record into, the journal is dropped.
+        a.note("call", "tool:t/x", "");
+        flush_with(&a, |_, _| async { Ok::<Option<u64>, String>(None) }).await.unwrap();
+        assert!(!dir.path().join(SENDING).exists() && !dir.path().join(JOURNAL).exists());
+        // Argument hashes are keyed with the node's own key: stable for the node, unlike the plain hash.
+        let h = a.args_hash("type", &serde_json::json!({"text": "hunter2"}));
+        assert_eq!(h, a.args_hash("type", &serde_json::json!({"text": "hunter2"})));
+        assert_ne!(h, crate::gate::args_hash("type", &serde_json::json!({"text": "hunter2"})));
+        let again = NodeAudit::new(Some(NodeKey::from_seed(SEED)), dir.path().into(), None);
+        assert_eq!(again.args_hash("type", &serde_json::json!({"text": "hunter2"})), h);
+        // Without a key, nothing is journaled.
+        let keyless = NodeAudit::new(None, dir.path().into(), None);
+        keyless.note("call", "tool:t/y", "");
+        assert!(!dir.path().join(JOURNAL).exists());
+    }
+
     #[test]
     fn a_long_detail_is_cut_with_a_hash_of_the_whole() {
         assert_eq!(fit_detail("short"), "short");
@@ -845,8 +1258,8 @@ mod tests {
         assert_eq!(audit(home.path()).load().unwrap(), s);
         let st = statement(1, "d");
         let r = Log::new(1).append(&entry_for(&st, b"s"), 0);
-        a.keep_receipt(&st, &r).unwrap();
-        a.keep_receipt(&st, &r).unwrap();
+        a.keep_receipt(&st, &r, None).unwrap();
+        a.keep_receipt(&st, &r, None).unwrap();
         let kept = std::fs::read_to_string(dir(home.path()).join("receipts.jsonl")).unwrap();
         assert_eq!(kept.lines().count(), 2);
         assert!(audit(home.path()).sign_key().is_some());

@@ -808,8 +808,28 @@ still checks.
 
 ### Statements nodes sign
 
-Before a node runs a shared command, it signs a statement saying it's about to and puts it in the audit log. That
-makes the log hold the plane to what the node said, not only to what the plane says happened:
+A node signs what it does for others into the audit log, so the log holds the plane to what the node said, not only
+to what the plane says happened. Two kinds, by how often they happen:
+
+| Waits for its receipt, and doesn't happen without one | Signed in batches, every twenty seconds |
+| --- | --- |
+| A shared command run (`run`, `command:<name>`) | A shared tool call, checked by the MCP gate or not (`call`, `tool:<tool>/<call>`): who called and its arguments hashed with a key only the node holds |
+| Secrets resolved for a run from OpenBao (`resolve`, `secrets:bao`): the references, the reason and the command, never the values | A bundle sent (`send`) or applied (`apply`), on `sync:<bundle>`: its version, to or from whom, its item names |
+| Secrets a plugin seals for another machine, such as a 1Password reveal (`seal`, `sync:<plugin>/reveal@<node>`): the item names | A session started for someone (`start`, `session:<id>@<node>`) |
+| A password typed into a page (`fill`, `secret:<reference>`): who asked, the site and the reason | Another machine's request of this one (`serve`, `link:<method>`), as it arrives (refused ones too): a terminal opened, a session acted on, a transcript read or searched, a catch-up summary, a message delivered, a page served, an owned file read or applied; who asked and of what, never the text |
+| A handoff (`handoff`, `handoff:<id>`): from where to where, and a hash of the session start it asks for | |
+
+The batched ones go to a journal on the node first (`~/.local/state/fleetlayer/audit/journal.jsonl`), so a tool call
+never waits on the log. Every twenty seconds the node signs up to 200 waiting actions as one statement (`actions`, on
+`actions:<count>`), whose detail lists them as JSON lines: three statements a minute, which leaves room in the 10 a
+minute of a node that talks to other fleets for the ones that wait. When the list is longer than the log takes, the
+detail is its first part and the SHA-256 of the whole, and the node keeps the whole list with the receipt. A batch
+leaves the journal only once it has a receipt (after a crash between the two it's sent again, so an action can appear
+twice, never not at all). Actions waiting more than 15 minutes are a problem in the node's health; actions that
+couldn't be journaled (a full journal, 64 MiB, or a disk error) are one too, until a statement (`dropped`) has told
+the log how many and when. Nothing in a statement carries a secret's value or a hash the plane could test guesses
+against: tool calls' arguments are hashed with the node's own key (`audit/args-key`), and secrets are named only by
+their references.
 
 - **The node's sign key.** Every node makes an Ed25519 key at `~/.config/fleetlayer/node-sign-key` (the same key as
   its workload identity) and names it in its hello. The control plane keeps the first one it sees and refuses a
@@ -823,7 +843,8 @@ makes the log hold the plane to what the node said, not only to what the plane s
   an inclusion proof and a consistency proof from the last tree the node checked. The node checks all of it: its own
   bytes and words in the entry, the log's key (pinned by its first receipt), and that the new tree contains the old
   one. It keeps each receipt in `~/.local/state/fleetlayer/audit/receipts.jsonl`. If the receipt doesn't hold, or a
-  plane that gave receipts stops taking statements, the command doesn't run.
+  plane that gave receipts stops taking statements, the command (or the secret, the password or the handoff) doesn't
+  go ahead.
 - **Checked while it runs.** Every ten minutes the node checks the log's latest checkpoint still contains the last
   one it saw. A log that got smaller, changed key or was rewritten is a problem in the node's health until it
   restarts. It shows in `fleetlayer status` on that machine and fails the node's own heartbeat check, if it has one
@@ -831,9 +852,11 @@ makes the log hold the plane to what the node said, not only to what the plane s
 
 What this proves: someone holding a node's receipts and its public key (taken from the node, not from the plane) can
 show that the plane dropped or rewrote one of its statements, and the plane can't write a statement in the node's
-name that passes that check. On its own, it doesn't prove that the plane shows everyone the same log: it could show
+name that passes that check. For batched actions it proves the same once the batch has its receipt; one the plane
+never takes stays in the node's journal and in its health. Before the node's first receipt there's no log to hold a
+plane to: a control plane that doesn't take statements yet gets none, and the journal is let go, as commands run. On its own, it doesn't prove that the plane shows everyone the same log: it could show
 the node one tree and an auditor another. Witnesses (below) close that gap. A statement records that the node was
-about to run the command, not that it finished.
+about to act, not that it finished.
 
 A node refuses to go on, on purpose, when the log looks rewritten. These ordinary operations look the same to it:
 restoring the control plane from a backup (a smaller tree), rolling it back to a version without audit statements,

@@ -471,6 +471,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
             tokio::spawn(link::run(node.clone(), control));
             tokio::spawn(heartbeat::report_status(node.clone()));
             tokio::spawn(audit::run(node.clone()));
+            tokio::spawn(audit::flusher(node.clone()));
         }
         None => tracing::info!("no control: section in node.yaml, so this node works on its own"),
     }

@@ -493,6 +493,18 @@ impl Local {
                     ),
                 };
                 let mut values = crate::openbao::resolve(node, &refs, &run).await.map_err(RpcError::refused)?;
+                // Signed into the audit log before the values leave the node, and not handed over without a receipt
+                // (sc-9601): the references and the run, never the values.
+                let detail = json!({"refs": &refs, "why": &run.why, "command": run.command.first()}).to_string();
+                if let Err(why) = crate::audit::record(node, "resolve", "secrets:bao", &detail).await {
+                    for v in values.values_mut() {
+                        zeroize::Zeroize::zeroize(v);
+                    }
+                    return Err(RpcError::refused(format!(
+                        "{} couldn't record handing these secrets over in the audit log: {why}",
+                        node.name
+                    )));
+                }
                 node.secrets.remember(
                     values
                         .iter()

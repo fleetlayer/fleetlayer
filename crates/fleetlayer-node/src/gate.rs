@@ -133,7 +133,7 @@ pub fn pick<'a>(v: &'a Value, pointer: &str) -> Option<Vec<&'a Value>> {
 
 /// A value with every object's keys in order, whatever order they came in (and whether or not serde_json keeps the
 /// order it read, which a feature turned on anywhere in the build decides).
-fn sorted(v: &Value) -> Value {
+pub fn sorted(v: &Value) -> Value {
     match v {
         Value::Object(m) => {
             let mut keys: Vec<&String> = m.keys().collect();

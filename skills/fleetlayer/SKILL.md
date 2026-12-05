@@ -578,8 +578,9 @@ fleetlayer run rack-gateway-run@laptop --rack staging --app web-app --script fix
   put to them, so it's refused when it needs approval. It waits a few minutes; if they haven't answered by then, it's refused: tell them what
   you're running and why and the request ID, then run it again with exactly the same arguments once they've approved
   it. Changed arguments ask again. Don't retry in a loop.
-- **"couldn't record the run in the audit log"** means the machine wouldn't run it because the control plane's audit
-  log didn't take its signed record of the run, or answered with one that doesn't check out. Running it again won't
+- **"couldn't record the run in the audit log"** (or "couldn't record this in the audit log", for a secret, a typed
+  password or a handoff) means the machine wouldn't go ahead because the control plane's audit log didn't take its
+  signed record of it, or answered with one that doesn't check out. Running it again won't
   help: tell your person, quoting the reason, since it can mean the log was tampered with.
 - **A command can need a second approval on that machine** (a key touch, a dialog). Tell your person before you run
   it, so they're at the machine.

@@ -591,6 +591,13 @@ async fn send(node: &Arc<Node>, p: &SyncPublish, targets: &[String]) -> Result<V
     let mut results = vec![];
     let plans = plan(node, targets, &offered, &mut results).await?;
     let plans = prove(node, &peer, &p.bundle, p.version, plans, &mut results).await?;
+    if !plans.is_empty() {
+        // Journaled for the audit log (sc-9601): which bundle, which version, to whom, by item name only.
+        let to: Vec<&String> = plans.iter().map(|(t, _)| t).collect();
+        let names: Vec<&str> = p.items.iter().map(|i| i.name.as_str()).collect();
+        let detail = json!({"version": p.version, "to": to, "items": names}).to_string();
+        node.audit.note("send", &format!("sync:{}", p.bundle), &detail);
+    }
     let plain = serde_json::to_vec(&p.items).map_err(|e| RpcError::internal(e.to_string()))?;
     let mut copies = vec![];
     for (t, plan) in &plans {
@@ -627,6 +634,14 @@ pub async fn seal_for(node: &Arc<Node>, plugin: &str, s: ext::SyncSeal) -> Resul
         tracing::error!(target = %s.target, plugin, "refusing to seal: {why}");
         return Err(RpcError::refused(why));
     };
+    // Signed into the audit log before it's sealed, and not sealed without a receipt (sc-9601): what the plugin hands
+    // to whom, by item name. Never the content, nor a hash of it (a weak secret could be guessed from its hash).
+    let names: Vec<&str> = s.items.iter().map(|i| i.name.as_str()).collect();
+    let detail = json!({"items": names}).to_string();
+    if let Err(why) = crate::audit::record(node, "seal", &format!("sync:{plugin}/reveal@{}", s.target), &detail).await {
+        tracing::error!(target = %s.target, plugin, "refusing to seal: {why}");
+        return Err(RpcError::refused(format!("{} couldn't record this in the audit log: {why}", node.name)));
+    }
     let plain = serde_json::to_vec(&s.items).map_err(|e| RpcError::internal(e.to_string()))?;
     let sealed = seal_planned(&t, &plan, &plain).map_err(|e| RpcError::refused(e.to_string()))?;
     Ok(json!({"sealed": sealed}))
@@ -686,6 +701,7 @@ pub async fn deliver(node: &Arc<Node>, d: SyncDeliver) -> Result<Value, RpcError
         )
         .await?;
     if r["applied"].as_bool() == Some(true) {
+        node.audit.note("apply", &format!("sync:{}", d.bundle), &format!("from {}; version {}", d.from, d.version));
         applied.insert(d.bundle.clone(), json!(d.version));
         write_map(&applied_path, &applied).map_err(RpcError::internal)?;
     }

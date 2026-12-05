@@ -969,6 +969,11 @@ impl Focus {
             }
         };
         let value = release(node, via, &secret, caller, &origin, &why, &nonce, config.wait()).await?;
+        // Signed into the audit log before it's typed, and not typed without a receipt (sc-9601).
+        let detail = serde_json::json!({"caller": caller, "origin": origin, "why": why, "submit": submit}).to_string();
+        crate::audit::record(node, "fill", &format!("secret:{secret}"), &detail)
+            .await
+            .map_err(|why| format!("{} couldn't record this in the audit log: {why}.", node.name))?;
         // Used: an answer carrying it opens nothing more.
         if let Ok(mut nonces) = self.nonces.lock() {
             nonces.remove(&nonce_key);
@@ -1530,6 +1535,13 @@ pub fn substitute(args: &[String], session: &str, caller: &str) -> Vec<String> {
     args.iter().map(|a| a.replace("{session}", session).replace("{caller}", caller)).collect()
 }
 
+/// What a tool call's statement says: who called, and the arguments hashed with the node's own key (never the
+/// arguments themselves, which can carry anything, nor a hash the plane could test guesses against).
+fn call_detail(node: &Node, caller: &str, name: &str, line: &str) -> String {
+    let args = serde_json::from_str::<Value>(line).map(|v| v["params"]["arguments"].clone()).unwrap_or_default();
+    format!("caller {caller}; arguments {}", node.audit.args_hash(name, &args))
+}
+
 /// A session name safe to pass as an argument: letters, digits, space, `-` and `_`, at most 40 characters.
 pub fn session_name(caller: &str) -> String {
     let tab = caller.split('@').next().unwrap_or("session");
@@ -1911,6 +1923,7 @@ async fn mcp_pipe<R, W, S>(
                     let Some(f) = focus.clone() else { continue };
                     // Reaching the tab starts the server and its browser connection, like any call.
                     used.set(true);
+                    node.audit.note("call", &format!("tool:{tool}/{n}"), &call_detail(&node, &caller, &n, &text));
                     let (out_tx, stdin) = (out_tx.clone(), stdin.clone());
                     let (node_name, tool, caller) = (node_name.clone(), tool.clone(), caller.clone());
                     // In a task of its own: the first call waits for the browser, and other calls go on meanwhile.
@@ -1937,6 +1950,7 @@ async fn mcp_pipe<R, W, S>(
                 Inbound::Forward(name) if gated.is_some() => {
                     let Some(g) = gated.take() else { continue };
                     let n = g.label.clone();
+                    let hash = crate::gate::args_hash(&n, &g.args);
                     let shows = if name.as_deref() == Some(FOCUS_TOOL) { focus.clone() } else { None };
                     let types = if name.as_deref() == Some(FILL_TOOL) && fills { focus.clone() } else { None };
                     let (node, out_tx, stdin, used) = (node.clone(), out_tx.clone(), stdin.clone(), used.clone());
@@ -1952,7 +1966,7 @@ async fn mcp_pipe<R, W, S>(
                                 let call = fleetlayer_protocol::link::ToolCall {
                                     stream_id: stream_id.clone(),
                                     targets,
-                                    args_hash: crate::gate::args_hash(&n, &g.args),
+                                    args_hash: hash.clone(),
                                     // None when it's too long to show whole: the control plane then won't ask the
                                     // person, rather than show them part of it.
                                     detail: crate::gate::detail(&n, &g.args),
@@ -1968,6 +1982,8 @@ async fn mcp_pipe<R, W, S>(
                             crate::gate::Verdict::Allowed(call_id) => {
                                 tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call (checked)");
                                 used.set(true);
+                                let detail = format!("caller {caller}; arguments {}", node.audit.args_hash(&n, &g.args));
+                                node.audit.note("call", &format!("tool:{tool}/{n}"), &detail);
                                 let line = crate::gate::with_call_id(&line, call_id.as_deref());
                                 if let Some(f) = shows {
                                     let reply = f.answer(&stdin, &line, &node.name, &tool, &caller).await;
@@ -1995,6 +2011,7 @@ async fn mcp_pipe<R, W, S>(
                     if let Some(n) = name {
                         tracing::info!(tool = %tool, caller = %caller, call = %n, "tool call");
                         used.set(true);
+                        node.audit.note("call", &format!("tool:{tool}/{n}"), &call_detail(&node, &caller, &n, &text));
                     }
                     let mut w = stdin.lock().await;
                     if w.write_all(line.as_bytes()).await.is_err() {

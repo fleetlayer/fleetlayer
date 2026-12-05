@@ -2865,6 +2865,11 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
     one number.
   - Every key a component pins on the other side must move with it. Moving a node without its sign key made the
     control plane refuse it as a different node; the move's end-to-end test caught it.
+  - Signing every action and waiting for its receipt doesn't scale to tool calls (a browser agent makes dozens a
+    minute, and the log limits statements per node). Wait only for the rare actions that hand something over
+    (secrets, passwords, handoffs); journal the frequent ones locally and sign them in batches, keeping a batch until
+    it has a receipt. Never put a secret's value, or a hash of it, in a statement: a weak secret can be guessed from
+    its hash.
   - Receipts alone don't stop a split view: the host can show each actor a tree of its own. Witnesses that cosign only
     consistent extensions close it, but only if the actor checks the cosignatures with witness keys from its own
     config (never ones the host sends) and treats a receipt no cosigned tree covers after a while as a problem. With a

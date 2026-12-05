@@ -42,6 +42,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Nodes sign more of what they do into the audit log.** Besides shared command runs, a node now signs secrets it
+  resolves from OpenBao or seals for another machine, passwords it types into a page, and handoffs, each before it
+  goes ahead and not without a receipt; and shared tool calls (checked or not, their arguments hashed with a key only
+  the node holds), bundles it sends and applies, sessions it starts and other machines' requests of it (terminals,
+  session actions, transcript reads, deliveries), journaled on the node and signed in batches every twenty seconds,
+  so a call never waits on the log. A batch too long for the log is signed as its first part and the SHA-256 of the
+  whole, kept whole with the receipt. Actions that wait more than 15 minutes for the log, or couldn't be journaled,
+  are a problem in the node's health, and dropped ones are told to the log once it's back.
 - **An account at its usage limit isn't an expired token.** ai-auth's token check that Claude answers with "You've hit
   your weekly limit · resets …" now publishes `claude.token_health` as `ok: true` with `limited: true` and the limit,
   instead of `ok: false`, and `fleetlayer-claude-accounts` shows such an account as `ok` with its usage and reset times

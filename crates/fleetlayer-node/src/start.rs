@@ -155,6 +155,11 @@ pub async fn serve(node: &Arc<Node>, req: SessionServe) -> Result<Value, RpcErro
         // Not a refusal: its tab may be open already, so the start still counts against the caller's limits.
         .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))??;
     tracing::info!(caller = %req.caller, tab = %started.tab, address = %started.address, "session started");
+    let session = match started.session_id.as_deref() {
+        Some(id) => format!("session:{id}@{}", node.name),
+        None => format!("session:{}", started.address),
+    };
+    node.audit.note("start", &session, &format!("caller {}; tab {}", req.caller, started.tab));
     serde_json::to_value(started).map_err(|e| RpcError::internal(e.to_string()))
 }
 
