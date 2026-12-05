@@ -187,7 +187,11 @@ Most releases need only the installer or a node's own update. These need more, o
   seconds for the node's link to come back instead of failing at once, and what's safe to ask twice is asked again
   when the link closed before the answer. `fleetlayer lease` keeps trying for a minute to find the leases authority,
   open it and read from it (it gave up after about 7 seconds, shorter than a deploy's restart). Past that, the error
-  says the control plane is unreachable and why the last try to link failed (sc-9875).
+  says the control plane is unreachable and why the last try to link failed (sc-9875). The CLI now waits 90 seconds
+  for the node's answer where it waited 30 (60 for `session tier`); nothing waits less than before. Calls that run
+  long keep their own limits (`session start` and `resume` with `--wait`, `session handoff`, transcript reads, the
+  summaries import), and `lease`, `tools call`, `run` and the MCP tools stream over the tools socket with their own
+  waits, so none of them is cut off at 90 seconds.
 - **A handoff leaves alone what another session sharing the old session's tab listens for.** It moved every
   subscription made under the old session's tab, so a second running session in the same tab lost its CI results to
   the new session. Now a subscription held by another running session stays with it; one held by a session that has
