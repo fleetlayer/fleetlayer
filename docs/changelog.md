@@ -42,6 +42,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
+  refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
+  five-kind limit now applies only to a caller's own `--or`.
 - **A stop no longer leaves your message stuck in Claude Code's input line.** Stopping a turn before it answered put
   the message back in the box, and every message after it waited behind "unsent text in its input line". The node now
   clears it after the stop when it's text Fleetlayer typed, and leaves a draft typed in the terminal alone.

@@ -1161,7 +1161,11 @@ impl Authority {
             return self.acquire_any(req, places, progress, closed).await;
         }
         if !alternatives.is_empty() {
-            let places = std::iter::once(req.kind.clone()).chain(alternatives).collect();
+            let places: Vec<String> = std::iter::once(req.kind.clone()).chain(alternatives).collect();
+            // Five for a caller's own --or; a pool's members are the operator's, up to its MAX_POOL.
+            if places.iter().collect::<HashSet<_>>().len() > 5 {
+                return Err("--or: at most five kinds in all".into());
+            }
             return self.acquire_any(req, places, progress, closed).await;
         }
         let id = {
@@ -1405,9 +1409,6 @@ impl Authority {
             if !kinds.contains(&k) {
                 kinds.push(k);
             }
-        }
-        if kinds.len() > 5 {
-            return Err("--or: at most five kinds in all".into());
         }
         for k in &kinds {
             if settings.kinds.get(k).is_some_and(|k| k.approval) {

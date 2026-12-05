@@ -1945,3 +1945,32 @@ async fn a_by_name_request_for_a_down_pool_member_trips_its_queue_signal() {
         (Some("rented"), Some("tripped"), Some(true))
     );
 }
+
+/// A pool's members are the operator's, up to MAX_POOL: a pool of seven takes leases (the five-kind cap of a caller's
+/// own --or refused every pooled build once the pool reached six, 5 Dec 2026), and --or itself still stops at five.
+#[tokio::test]
+async fn a_pool_of_more_than_five_members_takes_leases_and_or_stops_at_five() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": []});
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed")];
+    let a = authority(dir.path(), fake.clone()).await;
+    let mut yaml = String::from("kinds:\n");
+    for i in 1..=7 {
+        yaml.push_str(&format!("  box{i}:\n    slots: 1\n"));
+    }
+    yaml.push_str("pools:\n  build:\n    members:\n");
+    for i in 1..=7 {
+        yaml.push_str(&format!("      - {{kind: box{i}, tier: {i}}}\n"));
+    }
+    yaml.push_str("    overflow_after: 5m\n");
+    std::fs::write(dir.path().join("leases.yaml"), yaml).unwrap();
+    a.round().await;
+    let sock = a.paths.socket();
+    let args = json!({"kind": "build", "reason": "cargo build", "wait": false});
+    let got = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args, |_| {}).await.unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("box1"), Some("build")));
+    let six = json!({"kind": "box2", "or": ["box3", "box4", "box5", "box6", "box7"], "reason": "x", "wait": false});
+    let e = crate::serve::ask(&sock, "acquire", Some("b@laptop"), six, |_| {}).await.unwrap_err();
+    assert!(e.to_string().contains("at most five kinds"), "{e}");
+}

@@ -435,7 +435,7 @@ pools:
   its `.dev-host` has no line for, and asks the pool again. A name that isn't a member is ignored, so one list serves
   a pool and its light twin. Leaving out every member is refused.
 - Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or
-  take a payload, and a pool has at most five.
+  take a payload, and a pool has at most sixteen.
 - The lease says which member it got (`kind`) and which pool (`pool`). `lease run` passes both to its command, with
   the lease's ID and fencing number, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL`, `FLEETLAYER_LEASE_ID` and
   `FLEETLAYER_LEASE_FENCE`.
