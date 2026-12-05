@@ -366,6 +366,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 params["tab"] = json!(a.need("tab")?);
                 params["cwd"] = json!(cwd.ok_or("cwd is required")?);
                 params["harness"] = json!(a.s("harness"));
+                params["preset"] = json!(a.s("preset"));
                 params["tier"] = json!(a.n("tier")?);
             } else {
                 // A session ID, or the tab whose most recent session to resume.
