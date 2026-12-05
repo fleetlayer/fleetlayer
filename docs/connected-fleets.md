@@ -144,8 +144,11 @@ anything in a listed range can claim any address.
 
 Once both sides are active, the plane that joined dials the inviting plane's address and keeps a link up; the inviting
 plane never dials, and accepts a link only from a peer that joined it. Messages go both ways over that one link, as
-`peer/send` requests (`{fx, from, to, text}`) answered `{result: "delivered"}`, `"not delivered"`, or `"pending"`
-for a federation ID another request is still deciding; each plane answers at most eight at once on a link.
+`peer/send` requests (`{fx, from, to, text, deadlineMs}`) answered `{result: "delivered"}`, `"not delivered"`, or
+`"pending"`: for a federation ID another request is still deciding, or for a message whose delivery may have gone in
+(its session's answer timed out), then and to every resend of it, so it's never delivered twice. `deadlineMs` is how
+long the sending plane still waits, at most ten seconds; the receiving plane delivers within it, so it never hands over
+a message nobody waits for the answer to. Each plane answers at most eight at once on a link.
 
 - **Authenticated by both signers.** The joining plane says hello with a nonce and ephemeral keys, the inviting plane
   answers with its card, and each proves itself with a link proof from its own signer over everything said. The

@@ -1810,6 +1810,35 @@ pub(crate) mod tests {
             .unwrap();
         let deciding = json!({"fx": "fx_00000000000000bb", "from": "pitch@laptop", "to": "desk@home", "text": "twice"});
         assert_eq!(b.links.peers.request(&ka.id(), "peer/send", deciding, within).await.unwrap()["result"], "pending");
+        // One whose delivery may have gone in (sc-9944) is answered "pending" too, to every resend.
+        sqlx::query("INSERT INTO peer_fx (fx, plane, result, at) VALUES ('fx_00000000000000cc', ?, 'unsure', ?)")
+            .bind(kb.id())
+            .bind(now())
+            .execute(&a.db)
+            .await
+            .unwrap();
+        let unsure = json!({"fx": "fx_00000000000000cc", "from": "pitch@laptop", "to": "desk@home", "text": "maybe"});
+        assert_eq!(b.links.peers.request(&ka.id(), "peer/send", unsure, within).await.unwrap()["result"], "pending");
+        // A sender's deadline reaches the session's node, less the way back; one too short to make is refused before
+        // its ID is claimed.
+        let timed = json!({"fx": "fx_00000000000000dd", "from": "pitch@laptop", "to": "desk@home", "text": "soon",
+            "deadlineMs": 8000});
+        assert_eq!(b.links.peers.request(&ka.id(), "peer/send", timed, within).await.unwrap()["result"], "delivered");
+        let told = home.got.lock().await.last().unwrap()["deadlineMs"].as_u64().expect("a deadline");
+        // 8 s, less the hop back to the sending plane and the one to the node and back
+        assert!((1000..=6500).contains(&told), "{told}");
+        let hurried = json!({"fx": "fx_00000000000000ee", "from": "pitch@laptop", "to": "desk@home", "text": "now",
+            "deadlineMs": 500});
+        assert_eq!(b.links.peers.request(&ka.id(), "peer/send", hurried, within).await.unwrap()["result"], "not delivered");
+        let claimed: Option<String> = sqlx::query_scalar("SELECT result FROM peer_fx WHERE fx = 'fx_00000000000000ee'")
+            .fetch_optional(&a.db)
+            .await
+            .unwrap();
+        assert!(claimed.is_none(), "{claimed:?}");
+        // but a resend of one already delivered is still answered from its record
+        let late = json!({"fx": "fx_00000000000000dd", "from": "pitch@laptop", "to": "desk@home", "text": "soon",
+            "deadlineMs": 500});
+        assert_eq!(b.links.peers.request(&ka.id(), "peer/send", late, within).await.unwrap()["result"], "delivered");
 
         // An agent open to collaborators: any of a collaborator's agents may write to it (beta isn't one yet).
         crate::peer_msgs::open(&a, t, "front@home", "collaborators", &by).await.unwrap();

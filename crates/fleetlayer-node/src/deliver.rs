@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -62,7 +63,7 @@ struct SeenAt {
 
 #[derive(Default)]
 pub struct Deliveries {
-    seen: Mutex<BTreeMap<String, SeenAt>>,
+    seen: Arc<Mutex<BTreeMap<String, SeenAt>>>,
     /// This node's sends by what they were (sender, target, text), with their ID and when it was first used.
     sends: std::sync::Mutex<HashMap<u64, (String, Instant)>>,
     counter: AtomicU64,
@@ -82,7 +83,7 @@ impl Deliveries {
                 s.seen = Seen::Unsure;
             }
         }
-        Deliveries { seen: Mutex::new(seen), path: Some(path), ..Default::default() }
+        Deliveries { seen: Arc::new(Mutex::new(seen)), path: Some(path), ..Default::default() }
     }
 
     pub fn new_id(&self, node: &str) -> String {
@@ -120,7 +121,7 @@ impl Deliveries {
 
     /// Claims `id` for a handover: None when it's new (now [`Seen::Pending`]), or what was known of it.
     pub async fn claim(&self, id: &str) -> Option<Seen> {
-        let mut seen = self.seen.lock().await;
+        let mut seen = self.seen.clone().lock_owned().await;
         let now = jiff::Timestamp::now();
         let window = jiff::SignedDuration::try_from(RESEND_WINDOW).unwrap_or_default();
         seen.retain(|_, s| now.duration_since(s.at) < window);
@@ -132,13 +133,13 @@ impl Deliveries {
             seen.remove(&oldest);
         }
         seen.insert(id.into(), SeenAt { seen: Seen::Pending, at: now });
-        self.save(&seen);
+        self.save(seen).await;
         None
     }
 
     /// What became of a claimed ID: delivered, maybe, or (None) not, for certain, so a resend goes in.
     pub async fn settle(&self, id: &str, outcome: Option<Seen>) {
-        let mut seen = self.seen.lock().await;
+        let mut seen = self.seen.clone().lock_owned().await;
         match outcome {
             Some(o) => {
                 if let Some(s) = seen.get_mut(id) {
@@ -149,18 +150,27 @@ impl Deliveries {
                 seen.remove(id);
             }
         }
-        self.save(&seen);
+        self.save(seen).await;
     }
 
-    fn save(&self, seen: &BTreeMap<String, SeenAt>) {
-        let Some(path) = &self.path else { return };
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("json.tmp");
-        let saved = serde_json::to_vec(seen).ok().is_some_and(|b| std::fs::write(&tmp, b).is_ok());
-        if !saved || std::fs::rename(&tmp, path).is_err() {
-            tracing::warn!("couldn't save {}", path.display());
+    /// Writes `seen` to `delivery-ids.json`, holding its lock until the write is done: saves stay in order and a claim
+    /// is on disk before its handover. The write runs on the blocking pool, so a slow disk stalls no other task on this
+    /// thread, and it owns the lock, so a caller that stops waiting can't let a second write overlap it (sc-9944).
+    async fn save(&self, seen: tokio::sync::OwnedMutexGuard<BTreeMap<String, SeenAt>>) {
+        let Some(path) = self.path.clone() else { return };
+        let saved = tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec(&*seen).map_err(std::io::Error::other)?;
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &path))
+        })
+        .await;
+        match saved {
+            Ok(Err(e)) => tracing::warn!("couldn't save the delivery IDs: {e}"),
+            Err(e) => tracing::warn!("saving the delivery IDs: {e}"),
+            Ok(Ok(())) => {}
         }
     }
 }

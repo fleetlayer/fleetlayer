@@ -252,8 +252,31 @@ sequenceDiagram
 ```
 <!-- end generated -->
 
-Now the ID is the one the text's first send took, for ten minutes, and a request whose ID is still being decided is
-answered "pending", which the sender reports as "it may still arrive". With both, the checker finds neither. The model
+A third came later (sc-9944), once the model let the receiver's own delivery to its session time out: the receiver
+answered "not delivered" and forgot the ID, though the session may have taken it, so a resend could be delivered
+again (the target's node also dedupes by the ID for ten minutes, so it took that record being gone too):
+
+<!-- generated: peer-send-unsure -->
+```mermaid
+sequenceDiagram
+    participant S as Sending fleet
+    participant R as Receiving fleet
+    S ->> R: peer/send, ID 1 (send 1)
+    Note over S: no answer to send 1 in time: it may still arrive
+    S ->> R: peer/send, ID 1 (send 2)
+    Note over R: claims ID 1
+    Note over R: delivers send 1, but its session's answer doesn't come in time
+    Note over R: claims ID 1
+    Note over R: delivers send 2
+    Note over S,R: delivered twice
+```
+<!-- end generated -->
+
+Now the ID is the one the text's first send took, for ten minutes; a request whose ID is still being decided is
+answered "pending", which the sender reports as "it may still arrive"; and a delivery that may have gone in is kept as
+such and answered "pending" too, then and to every resend. With all three, the checker finds none of these. The
+receiver also delivers within what the sender still waits: the sending plane tells it (`deadlineMs`, its wait less the
+way back), so it never hands over a message after the sender has stopped waiting for the answer. The model
 leaves out the message's limits and pairs (a refusal stands for them all, so not a pair added between two sends of
 the same text, seconds apart) and a receiver that restarts while deciding,
 which leaves the ID pending for its week and answers "pending" to every retry: whether that one arrived can't be told.

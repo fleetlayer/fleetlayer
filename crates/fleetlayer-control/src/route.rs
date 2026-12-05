@@ -1712,7 +1712,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     }
     // `<tab>@<node>@<peer>`: an agent of a connected fleet (sc-8088). It never touches the local message log.
     if let Some((peer, remote)) = crate::peer_msgs::peer_target(app, tenant, &s.to).await {
-        return crate::peer_msgs::send(app, tenant, from_node, &from, s, peer, remote).await;
+        return crate::peer_msgs::send(app, tenant, from_node, &from, s, peer, remote, deadline).await;
     }
     if !s.to.contains('@') {
         s.to = resolve_anywhere(app, tenant, &from, from_node, &s.to).await?;

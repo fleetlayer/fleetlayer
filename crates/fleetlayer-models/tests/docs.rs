@@ -37,10 +37,12 @@ fn the_internals_page_shows_the_models() {
     let fork = fleetlayer_models::shortest(&PeerLink { keep_checks_pinned: false }, NO_FORK_PINNED).expect("a fork");
 
     // the shortest runs that deliver a message twice, and that tell its sender "not delivered" for one that was
-    let twice = PeerSend { fx_from_first_send: false, pending_answered_as_pending: true };
+    let twice = PeerSend { fx_from_first_send: false, pending_answered_as_pending: true, unsure_kept: true };
     let twice = fleetlayer_models::shortest(&twice, DELIVERED_AT_MOST_ONCE).expect("delivered twice");
-    let misled = PeerSend { fx_from_first_send: true, pending_answered_as_pending: false };
+    let misled = PeerSend { fx_from_first_send: true, pending_answered_as_pending: false, unsure_kept: true };
     let misled = fleetlayer_models::shortest(&misled, LAST_WORD_TRUE).expect("misled");
+    let unsure = PeerSend { fx_from_first_send: true, pending_answered_as_pending: true, unsure_kept: false };
+    let unsure = fleetlayer_models::shortest(&unsure, DELIVERED_AT_MOST_ONCE).expect("unsure");
 
     // the shortest runs that deliver a resend twice, swallow a second "yes", and in which a send outlives its sender
     let fixed = LocalSend {
@@ -89,6 +91,7 @@ fn the_internals_page_shows_the_models() {
         ("peer-link-fork", peer_link::sequence_diagram(fork)),
         ("peer-send-twice", peer_send::sequence_diagram(twice)),
         ("peer-send-misled", peer_send::sequence_diagram(misled)),
+        ("peer-send-unsure", peer_send::sequence_diagram(unsure)),
         ("local-send-twice", local_send::sequence_diagram(local_twice)),
         ("local-send-swallowed", local_send::sequence_diagram(swallowed)),
         ("local-send-outlived", local_send::sequence_diagram(outlived)),

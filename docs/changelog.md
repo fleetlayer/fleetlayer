@@ -47,6 +47,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A message to a connected fleet is never delivered twice after a timeout on the receiving side, and arrives within
+  what its sender waits** (sc-9944). The peer message model gained a receiving plane whose own delivery to the session
+  times out: it answered "not delivered" and forgot the federation ID, though the session may have taken it, so a
+  resend was told "not delivered" or, once the node's own record was gone, delivered again. Now such a delivery (or a held one) is kept and answered "pending", then and to every
+  resend. The sending plane tells the other its wait (`deadlineMs`, at most ten seconds, less the way back) and waits
+  no longer than its own sender does, and the receiving plane delivers within it. "It may still arrive" answers carry
+  `mayHaveArrived`. The node writes its delivery IDs on the blocking pool, still in order and before each handover.
+  Docs: internals (a generated diagram), connected fleets.
+
 - **`/healthz` names linked nodes too old for the control plane.** It knows the oldest node version it fully supports
   (now 0.4.28, raised with each "Upgrading" note that needs it) and lists linked nodes below it under `degraded`, by
   name and version, so an uptime check goes red when the control plane runs ahead of its nodes into a combination where

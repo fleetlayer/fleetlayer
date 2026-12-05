@@ -4,8 +4,9 @@
 //! second request with the same ID is answered from the record instead of being delivered again. The receiver
 //! answers each request in a task of its own, so two requests for the same message can be decided at once. Requests
 //! and answers can be lost (a link that drops: the sender is told "no answer, it may still arrive"), the receiver may
-//! refuse a message (no pair, a limit: the same each time it decides it, seconds apart), and the person or agent
-//! sending may send the same text again. Time passes.
+//! refuse a message (no pair, a limit: the same each time it decides it, seconds apart), its own delivery to the session
+//! may go in without its answer coming back (a timeout on its side), and the person or agent sending may send the same
+//! text again. Time passes.
 //!
 //! What must hold: a message is delivered at most once, and when the sending ends, what the sender was told last is
 //! true: "delivered" if it was, "not delivered" only if it wasn't.
@@ -19,6 +20,9 @@ pub struct PeerSend {
     /// A request whose ID is still being decided is answered "pending" (the sender says it may still arrive), not
     /// "not delivered".
     pub pending_answered_as_pending: bool,
+    /// A delivery on the receiving side that may have gone in (its answer timed out) is kept as such and answered
+    /// "pending", instead of "not delivered" with the ID forgotten.
+    pub unsure_kept: bool,
 }
 
 /// The receiver's answer, as the sender hears it.
@@ -35,6 +39,8 @@ pub enum Heard {
 pub enum Record {
     Pending,
     Delivered,
+    /// Its delivery may have gone in.
+    Unsure,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +85,8 @@ pub enum Action {
     /// The sender stops waiting (ten seconds): it may still arrive. The receiver may still be deciding.
     TimeOut(usize),
     Deliver(usize),
+    /// The receiver's delivery goes in, but its answer to the receiver doesn't come in time.
+    DeliverUnsure(usize),
     Refuse(usize),
     /// The answer reaches the sender.
     Answer(usize),
@@ -144,7 +152,10 @@ impl Model for PeerSend {
                     actions.push(Action::Lost(i));
                 }
                 Task::Deciding if state.refused => actions.push(Action::Refuse(i)),
-                Task::Deciding => actions.push(Action::Deliver(i)),
+                Task::Deciding => {
+                    actions.push(Action::Deliver(i));
+                    actions.push(Action::DeliverUnsure(i));
+                }
                 Task::Answering(_) => {
                     actions.push(Action::Answer(i));
                     actions.push(Action::Lost(i));
@@ -175,6 +186,7 @@ impl Model for PeerSend {
                         Task::Deciding
                     }
                     Some(Record::Delivered) => Task::Answering(Heard::Delivered),
+                    Some(Record::Unsure) => Task::Answering(Heard::MayArrive),
                     Some(Record::Pending) if self.pending_answered_as_pending => Task::Answering(Heard::MayArrive),
                     Some(Record::Pending) => Task::Answering(Heard::NotDelivered),
                 };
@@ -186,6 +198,13 @@ impl Model for PeerSend {
                 next.deliveries += 1;
                 next.set_record(state.attempts[i].fx, Some(Record::Delivered));
                 next.attempts[i].task = Task::Answering(Heard::Delivered);
+            }
+            Action::DeliverUnsure(i) => {
+                next.deliveries += 1;
+                let (record, heard) =
+                    if self.unsure_kept { (Some(Record::Unsure), Heard::MayArrive) } else { (None, Heard::NotDelivered) };
+                next.set_record(state.attempts[i].fx, record);
+                next.attempts[i].task = Task::Answering(heard);
             }
             Action::Refuse(i) => {
                 // a refused one is decided afresh if it comes again
@@ -250,6 +269,9 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
             },
             Action::TimeOut(i) => format!("Note over S: no answer to send {} in time: it may still arrive", i + 1),
             Action::Deliver(i) => format!("Note over R: delivers send {}", i + 1),
+            Action::DeliverUnsure(i) => {
+                format!("Note over R: delivers send {}, but its session's answer doesn't come in time", i + 1)
+            }
             Action::Refuse(i) => format!("Note over R: refuses send {}", i + 1),
             Action::Answer(i) if before.attempts[i].heard.is_some() => continue,
             Action::Answer(i) => {

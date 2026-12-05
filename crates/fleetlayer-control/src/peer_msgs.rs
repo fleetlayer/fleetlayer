@@ -996,6 +996,7 @@ pub async fn send(
     s: SendRequest,
     peer: Peer,
     remote: String,
+    deadline: tokio::time::Instant,
 ) -> Result<Delivered, RpcError> {
     let db = &app.db;
     let target = format!("{remote}@{}", peer.name);
@@ -1069,13 +1070,23 @@ pub async fn send(
     let h = hmac16(db, s.text.as_bytes()).await;
     let fx = fx_for(db, &peer.plane, &pair_key, &h, now()).await?;
     let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, s.text.len());
-    let params = json!({"fx": fx, "from": local, "to": remote, "text": s.text});
-    let answer = app.links.peers.request(&peer.plane, "peer/send", params, ANSWER).await;
+    // Within what the sender still waits (sc-9944): the other fleet is told that, less the way back, so it never hands
+    // over a message nobody waits for the answer to.
+    let wait = ANSWER.min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+    if wait < MIN_WAIT {
+        return Err(RpcError::not_here(format!(
+            "{target}: too little time is left before the sender stops waiting to reach a connected fleet, so it wasn't \
+             sent"
+        )));
+    }
+    let deadline_ms = wait.saturating_sub(HOP).as_millis() as u64;
+    let params = json!({"fx": fx, "from": local, "to": remote, "text": s.text, "deadlineMs": deadline_ms});
+    let answer = app.links.peers.request(&peer.plane, "peer/send", params, wait).await;
     // Only fixed words from here on: the peer's answer and errors are its own text.
     let (decision, outcome) = match &answer {
         Ok(v) if v["result"] == DELIVERED => ("allowed", DELIVERED.to_string()),
         Ok(v) if v["result"] == NOT => ("denied", NOT.to_string()),
-        Ok(v) if v["result"] == PENDING => ("denied", "pending: an earlier send of it is being decided".to_string()),
+        Ok(v) if v["result"] == PENDING => ("denied", "pending: being decided, or may have been delivered".to_string()),
         Ok(_) => ("denied", "an answer that isn't delivered or not delivered".to_string()),
         Err(e) => ("denied", format!("no answer: {}", cut(e))),
     };
@@ -1083,17 +1094,55 @@ pub async fn send(
     match answer {
         Ok(v) if v["result"] == DELIVERED => Ok(Delivered { via: Via::HarnessChannel }),
         Ok(v) if v["result"] == NOT => Err(RpcError::refused(format!("{target} wasn't delivered"))),
-        Ok(v) if v["result"] == PENDING => Err(RpcError::not_here(format!(
-            "{target}: an earlier send of the same text is still being decided there. It may arrive; sending it again \
+        Ok(v) if v["result"] == PENDING => Err(may_arrive(RpcError::not_here(format!(
+            "{target}: it may have been delivered there, or is still being decided. It may arrive; sending it again \
              within ten minutes of the first won't deliver it twice"
-        ))),
+        )))),
         Ok(_) => Err(RpcError::refused(format!("{target}: the connected fleet's answer wasn't understood"))),
-        Err(_) => Err(RpcError::not_here(format!(
+        Err(_) => Err(may_arrive(RpcError::not_here(format!(
             "{target}: no answer from the connected fleet within {} seconds. It may still arrive; sending the same text \
              again within ten minutes of the first won't deliver it twice",
-            ANSWER.as_secs()
-        ))),
+            wait.as_secs_f32().ceil()
+        )))),
     }
+}
+
+/// How long an answer from the other fleet takes to come back, kept out of the deadline it's told.
+const HOP: Duration = Duration::from_secs(1);
+
+/// The least time a send to a connected fleet needs: a hop each way between the planes, one to the target's node and
+/// back, and the second the node keeps for itself. With less, it's refused before it's sent, for certain.
+const MIN_WAIT: Duration = Duration::from_secs(5);
+
+/// The least a receiving plane accepts from a sender's `deadlineMs`: less can't reach a session in time (a hop to its
+/// node and back, and the node's own second), so it's refused before its ID is claimed.
+const MIN_DEADLINE: Duration = Duration::from_secs(4);
+
+/// `e` marked as an answer that may have delivered the message (`data.mayHaveArrived`), as the node reads it.
+fn may_arrive(mut e: RpcError) -> RpcError {
+    let mut data = e.data.take().unwrap_or_else(|| json!({}));
+    if let Some(d) = data.as_object_mut() {
+        d.insert("mayHaveArrived".into(), true.into());
+    }
+    e.data = Some(data);
+    e
+}
+
+/// Whether a delivery here answered for certain that the message didn't go in (as the node's `not_delivered`). A
+/// timeout, a closed link or a node's "may have arrived" may have delivered it; a held one will be.
+fn certainly_not_delivered(e: &RpcError) -> bool {
+    use fleetlayer_protocol::rpc::code;
+    let certain = [
+        code::NOT_HERE,
+        code::REFUSED,
+        code::NO_CHANNEL,
+        code::NO_SUCH,
+        code::BLOCKED,
+        code::BUSY,
+        code::INVALID_PARAMS,
+        code::UNKNOWN_SESSION,
+    ];
+    certain.contains(&e.code) && !e.data.as_ref().is_some_and(|d| d["mayHaveArrived"] == true)
 }
 
 /// The federation ID for a text sent to `plane` by `pair`: the one its first send took, for ten minutes, so a send
@@ -1151,9 +1200,18 @@ pub async fn receive(app: &App, peer: &Peer, params: Value) -> Result<Value, Str
     let from = params["from"].as_str().unwrap_or_default();
     let to = params["to"].as_str().unwrap_or_default();
     let text = params["text"].as_str().unwrap_or_default();
+    // How long the sending fleet still waits for the answer, at most the longest it ever waits.
+    let wait = params["deadlineMs"].as_u64().map(|ms| Duration::from_millis(ms).min(ANSWER));
     if !valid_fx(&fx) || !valid_agent(from) || !valid_agent(to) {
         return Ok(json!({"result": NOT}));
     }
+    // Too little time to reach a session: refused before the ID is claimed, but a resend of one already decided is still
+    // answered from its record.
+    if wait.is_some_and(|w| w < MIN_DEADLINE) {
+        return Ok(json!({"result": from_record(app, peer, &fx).await}));
+    }
+    // When the sending plane stops waiting, less the way back: the checks below take from it too.
+    let deadline = wait.map(|w| tokio::time::Instant::now() + w.saturating_sub(HOP));
     // Claimed first, so a federation ID in flight twice is delivered once; a repeated one is answered from the record.
     let claimed =
         sqlx::query("INSERT INTO peer_fx (fx, plane, result, at) VALUES (?, ?, 'pending', ?) ON CONFLICT DO NOTHING")
@@ -1165,38 +1223,66 @@ pub async fn receive(app: &App, peer: &Peer, params: Value) -> Result<Value, Str
             .map(|r| r.rows_affected() == 1)
             .unwrap_or(false);
     if !claimed {
-        let seen: Option<String> = sqlx::query_scalar("SELECT result FROM peer_fx WHERE plane = ? AND fx = ?")
-            .bind(&peer.plane)
-            .bind(&fx)
-            .fetch_optional(&app.db)
-            .await
-            .ok()
-            .flatten();
-        // Still being decided (another request for it, in flight at once): "pending", never "not delivered", as it
-        // may yet be delivered (the peer message model in crates/fleetlayer-models)
-        let r = match seen.as_deref() {
-            Some(DELIVERED) => DELIVERED,
-            Some("pending") => PENDING,
-            _ => NOT,
-        };
-        return Ok(json!({"result": r}));
+        return Ok(json!({"result": from_record(app, peer, &fx).await}));
     }
-    let result = decide(app, peer, &fx, from, to, text).await;
-    // Kept only once delivered, so it's never delivered twice; a refused one is decided afresh if it comes again (an
-    // admin may have added the pair since).
-    let q = if result == DELIVERED {
-        "UPDATE peer_fx SET result = 'delivered' WHERE plane = ? AND fx = ?"
-    } else {
-        "DELETE FROM peer_fx WHERE plane = ? AND fx = ?"
+    let result = decide(app, peer, &fx, from, to, text, deadline).await;
+    // Kept once delivered, or once it may have been, so it's never delivered twice; a refused one is decided afresh if
+    // it comes again (an admin may have added the pair since).
+    let q = match result {
+        DELIVERED => "UPDATE peer_fx SET result = 'delivered' WHERE plane = ? AND fx = ?",
+        UNSURE => "UPDATE peer_fx SET result = 'unsure' WHERE plane = ? AND fx = ?",
+        _ => "DELETE FROM peer_fx WHERE plane = ? AND fx = ?",
     };
     let _ = sqlx::query(q).bind(&peer.plane).bind(&fx).execute(&app.db).await;
-    Ok(json!({"result": result}))
+    // On the wire, one that may have been delivered is "pending": it may arrive, and a resend won't deliver it twice.
+    Ok(json!({"result": if result == UNSURE { PENDING } else { result }}))
 }
+
+/// The answer for a federation ID from its record. Still being decided (another request for it, in flight at once) is
+/// "pending", never "not delivered", as it may yet be delivered (the peer message model in crates/fleetlayer-models);
+/// so is one that may have been delivered (`unsure`). No record is "not delivered".
+async fn from_record(app: &App, peer: &Peer, fx: &str) -> &'static str {
+    let seen: Option<String> = sqlx::query_scalar("SELECT result FROM peer_fx WHERE plane = ? AND fx = ?")
+        .bind(&peer.plane)
+        .bind(fx)
+        .fetch_optional(&app.db)
+        .await
+        .ok()
+        .flatten();
+    match seen.as_deref() {
+        Some(DELIVERED) => DELIVERED,
+        Some("pending" | UNSURE) => PENDING,
+        _ => NOT,
+    }
+}
+
+/// Whether too little is left before `deadline` to reach a session: a hop to its node and back, and the node's own
+/// second. Refused then, for certain, rather than sent to time out and be kept as maybe delivered.
+fn out_of_time(deadline: Option<tokio::time::Instant>) -> bool {
+    deadline.is_some_and(|d| left_ms(d) < 2_000)
+}
+
+/// What's left until `deadline`, in milliseconds.
+fn left_ms(deadline: tokio::time::Instant) -> u64 {
+    deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64
+}
+
+/// What a delivery here that may have gone in is kept as (a timeout, a closed link, a held message): a resend of it is
+/// answered "pending" and never delivered again (sc-9944).
+const UNSURE: &str = "unsure";
 
 /// This side's decision on one message, audited: the peer still active; a pair that receives, or the agent opened to
 /// the peer's trust level, both checked before any session is looked up; the agent's privileges checked again; the
 /// pair's limits; then delivery, always as outside data.
-async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &str) -> &'static str {
+async fn decide(
+    app: &App,
+    peer: &Peer,
+    fx: &str,
+    from: &str,
+    to: &str,
+    text: &str,
+    deadline: Option<tokio::time::Instant>,
+) -> &'static str {
     let (db, tenant) = (&app.db, peer.tenant.as_str());
     // A request still in flight when the peer was suspended or removed.
     if crate::peer_link::active_peer(db, &peer.plane).await.is_none() {
@@ -1217,7 +1303,7 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
     // A guest writes to its interview alone (`interview@<door>`), which is its own interviewer session: nothing else
     // here takes a guest's messages.
     if trust == "guest" {
-        return to_interview(app, peer, fx, from, to, text, door.as_deref()).await;
+        return to_interview(app, peer, fx, from, to, text, door.as_deref(), deadline).await;
     }
     let level = match (trust.as_str(), &door) {
         ("collaborator", _) => Some("collaborators".to_string()),
@@ -1272,6 +1358,10 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
         audit(app, tenant, "denied", &subject, to, reason(&format!("over {limit}"))).await;
         return NOT;
     }
+    if out_of_time(deadline) {
+        audit(app, tenant, "denied", &subject, to, reason("too little time left to reach it")).await;
+        return NOT;
+    }
     // The reply address names the peer, so a reply can never land on a local session of the same name.
     let sender = From {
         label: label(&peer.name, &trust_label(&trust, door.as_deref()), from),
@@ -1282,7 +1372,8 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("peer:{}:{fx}", peer.plane),
-        deadline_ms: None,
+        // within what the sending fleet still waits (`route::deliver` takes a hop off again)
+        deadline_ms: deadline.map(left_ms),
         kind: DeliveryKind::Message,
         subkind: Some("peer".into()),
         untrusted: true,
@@ -1314,9 +1405,14 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
             audit(app, tenant, "allowed", &subject, to, reason(&format!("delivered, hmac {h}"))).await;
             DELIVERED
         }
-        Err(e) => {
+        Err(e) if certainly_not_delivered(&e) => {
             audit(app, tenant, "denied", &subject, to, reason(&format!("not delivered: {}", cut(&e.message)))).await;
             NOT
+        }
+        Err(e) => {
+            audit(app, tenant, "allowed", &subject, to, reason(&format!("may have been delivered: {}", cut(&e.message))))
+                .await;
+            UNSURE
         }
     }
 }
@@ -1331,6 +1427,7 @@ async fn to_interview(
     to: &str,
     text: &str,
     door: Option<&str>,
+    deadline: Option<tokio::time::Instant>,
 ) -> &'static str {
     let (db, tenant) = (&app.db, peer.tenant.as_str());
     let reason = |why: &str| format!("{fx}, from plane {}, {} bytes: {why}", peer.plane, text.len());
@@ -1362,6 +1459,10 @@ async fn to_interview(
         audit(app, tenant, "denied", &subject, &interview, reason("past the most text one interview takes in")).await;
         return NOT;
     }
+    if out_of_time(deadline) {
+        audit(app, tenant, "denied", &subject, &interview, reason("too little time left to reach it")).await;
+        return NOT;
+    }
     let sender = From {
         label: label(&peer.name, &trust_label("guest", Some(door)), from),
         name: Some(format!("{from}@{}", peer.name)),
@@ -1371,7 +1472,8 @@ async fn to_interview(
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("peer:{}:{fx}", peer.plane),
-        deadline_ms: None,
+        // within what the sending fleet still waits (`route::deliver` takes a hop off again)
+        deadline_ms: deadline.map(left_ms),
         kind: DeliveryKind::Message,
         subkind: Some("peer".into()),
         untrusted: true,
@@ -1402,10 +1504,15 @@ async fn to_interview(
             audit(app, tenant, "allowed", &subject, &session, reason(&format!("delivered, hmac {h}"))).await;
             DELIVERED
         }
-        Err(e) => {
+        Err(e) if certainly_not_delivered(&e) => {
             audit(app, tenant, "denied", &subject, &session, reason(&format!("not delivered: {}", cut(&e.message))))
                 .await;
             NOT
+        }
+        Err(e) => {
+            let why = format!("may have been delivered: {}", cut(&e.message));
+            audit(app, tenant, "allowed", &subject, &session, reason(&why)).await;
+            UNSURE
         }
     }
 }
@@ -1459,23 +1566,23 @@ pub async fn interview_reply(
     let (decision, outcome) = match &answer {
         Ok(v) if v["result"] == DELIVERED => ("allowed", DELIVERED.to_string()),
         Ok(v) if v["result"] == NOT => ("denied", NOT.to_string()),
-        Ok(v) if v["result"] == PENDING => ("denied", "pending: an earlier send of it is being decided".to_string()),
+        Ok(v) if v["result"] == PENDING => ("denied", "pending: being decided, or may have been delivered".to_string()),
         Ok(_) => ("denied", "an answer that isn't delivered or not delivered".to_string()),
         Err(e) => ("denied", format!("no answer: {}", cut(e))),
     };
     audit(app, tenant, decision, &interview, &target, format!("{reason}: {outcome}")).await;
     match answer {
         Ok(v) if v["result"] == DELIVERED => Ok(Delivered { via: Via::HarnessChannel }),
-        Ok(v) if v["result"] == PENDING => Err(RpcError::not_here(format!(
-            "{target}: an earlier send of the same text is still being decided there. It may arrive; sending it again \
+        Ok(v) if v["result"] == PENDING => Err(may_arrive(RpcError::not_here(format!(
+            "{target}: it may have been delivered there, or is still being decided. It may arrive; sending it again \
              within ten minutes of the first won't deliver it twice"
-        ))),
+        )))),
         Ok(_) => Err(RpcError::refused(format!("{target} wasn't delivered"))),
-        Err(_) => Err(RpcError::not_here(format!(
+        Err(_) => Err(may_arrive(RpcError::not_here(format!(
             "{target}: no answer from the guest's fleet within {} seconds. It may still arrive; sending the same text \
              again within ten minutes of the first won't deliver it twice",
             ANSWER.as_secs()
-        ))),
+        )))),
     }
 }
 
