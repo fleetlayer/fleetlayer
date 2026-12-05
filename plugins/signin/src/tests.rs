@@ -1470,7 +1470,8 @@ async fn the_signout_command_signs_someone_out_everywhere_from_the_command_line(
     a.apply_revocations().await.unwrap();
     assert!(a.store.sessions.lock().await.sessions.is_empty());
     // Their devices too, at the control plane.
-    let devices = |s: &Arc<Mutex<Seen>>| s.lock().unwrap().events.iter().filter(|e| *e == "devices_signed_out p_a").count();
+    let devices =
+        |s: &Arc<Mutex<Seen>>| s.lock().unwrap().events.iter().filter(|e| *e == "devices_signed_out p_a").count();
     assert_eq!(devices(&seen), 1);
     // Signing in again afterwards works, and the revocation doesn't end the new session.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;

@@ -1560,8 +1560,8 @@ pub async fn post_approver_key(
         &b.read_key,
         Some(&d.id),
     )
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    .await
+    .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let mut v = serde_json::to_value(e).map_err(|e| internal(e.into()))?;
     // The fleet the device saves beside its key: what it binds every decision to, and checks requests against.
     v["fleet"] = approver_fleet(&app).await;

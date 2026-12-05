@@ -60,8 +60,8 @@ pub async fn addable(db: &Db, tenant: &str, person: &str, label: &str) -> anyhow
     .bind(person)
     .bind(live_since(now_ms()))
     .fetch_one(db)
-        .await?
-        .get(0);
+    .await?
+    .get(0);
     anyhow::ensure!(have < MAX_DEVICES, "that person already has {MAX_DEVICES} devices: remove one first");
     Ok(())
 }
@@ -179,7 +179,13 @@ pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64
 /// The devices of `person` (a person ID) that signing out everywhere at `before` (milliseconds) removes: every one
 /// added from one of the sign-in sessions it ended (`sids`), whenever that was, and every one added at or before
 /// `before` (those added from the command line have no session). A device from a sign-in since stays.
-pub async fn signed_out(db: &Db, tenant: &str, person: &str, before: i64, sids: &[String]) -> anyhow::Result<Vec<String>> {
+pub async fn signed_out(
+    db: &Db,
+    tenant: &str,
+    person: &str,
+    before: i64,
+    sids: &[String],
+) -> anyhow::Result<Vec<String>> {
     Ok(sqlx::query(
         "SELECT id FROM devices WHERE tenant = ? AND person = ?
          AND (created_at <= ? OR sid IN (SELECT value FROM json_each(?))) ORDER BY id",
@@ -257,7 +263,9 @@ pub async fn problems(db: &Db) -> Vec<String> {
     if stuck == 0 {
         return vec![];
     }
-    vec![format!("{stuck} device(s) unused for more than 90 days haven't been signed out: is the device sweep running?")]
+    vec![format!(
+        "{stuck} device(s) unused for more than 90 days haven't been signed out: is the device sweep running?"
+    )]
 }
 
 /// The person a request acts as, with their own device's token.
@@ -295,11 +303,11 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
     let row = sqlx::query(
         "SELECT id, tenant, person, label, last_used_at, sid, created_at FROM devices WHERE token_hash = ?",
     )
-        .bind(db::hash(token))
-        .fetch_optional(&app.db)
-        .await
-        .map_err(internal)?
-        .ok_or_else(gone)?;
+    .bind(db::hash(token))
+    .fetch_optional(&app.db)
+    .await
+    .map_err(internal)?
+    .ok_or_else(gone)?;
     let (id, tenant, person, label): (String, String, String, String) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
     if tenant != DEFAULT_TENANT {
@@ -1270,7 +1278,11 @@ mod tests {
         };
         assert_eq!(status("ak_1").await.unwrap(), "removed", "the device's key goes with it");
         assert_eq!(status("ak_2").await.unwrap(), "active", "a key no device enrolled stays");
-        assert_eq!(status("ak_3").await.unwrap(), "removed", "one enrolled before keys named their device, by its label");
+        assert_eq!(
+            status("ak_3").await.unwrap(),
+            "removed",
+            "one enrolled before keys named their device, by its label"
+        );
         assert_eq!(status("ak_4").await.unwrap(), "active", "another device's");
     }
 
@@ -1283,7 +1295,8 @@ mod tests {
         let (idle, idle_token) = add(&app.db, DEFAULT_TENANT, &sam, "old phone", None, "test").await.unwrap();
         let (used, used_token) = add(&app.db, DEFAULT_TENANT, &sam, "phone", None, "test").await.unwrap();
         let (fresh, fresh_token) = add(&app.db, DEFAULT_TENANT, &sam, "new phone", None, "test").await.unwrap();
-        let long_ago = now_ms() - IDLE_EXPIRY_MS - 1000;
+        // Past the hour /healthz allows the sweep before it reports one.
+        let long_ago = now_ms() - IDLE_EXPIRY_MS - 2 * 3_600_000;
         let set = |id: &str, created: i64, used: Option<i64>| {
             sqlx::query("UPDATE devices SET created_at = ?, last_used_at = ? WHERE id = ?")
                 .bind(created)
@@ -1301,7 +1314,7 @@ mod tests {
             .iter()
             .map(|d| d["id"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(listed, [used.clone()], "only the one used within the time");
+        assert_eq!(listed, std::slice::from_ref(&used), "only the one used within the time");
         assert_eq!(problems(&app.db).await.len(), 1, "expired devices the sweep hasn't removed show on /healthz");
 
         let e = of(&app, &bearer(&idle_token)).await.err().expect("expired");
