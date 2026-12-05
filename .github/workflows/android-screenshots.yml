@@ -103,7 +103,11 @@ jobs:
       # libraries (Robolectric, Roborazzi), and fetching them from Maven Central on every run got HTTP 429. A first
       # run starts from mobile.yml's cache.
       # Gradle's caches for screenshots only: nothing this job builds is published.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored here and saved at the end even when drawing failed: actions/cache saves only after a passing job, so a
+      # run that Maven Central refused saved nothing, and every run after it fetched the same jars again from the
+      # fallback (6 Dec 2026: no screenshots cache existed, and nativeruntime-dist-compat got 429).
+      - id: gradle-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             apps/mobile/.gradle-home/caches
@@ -149,3 +153,17 @@ jobs:
           name: android-screenshots
           path: apps/mobile/out/screenshots
           if-no-files-found: ignore
+      # What this run downloaded, kept for the next one whatever happened, unless the cache already had it all. A failed
+      # run saves under a key of its own, which the next run restores by prefix, so it fetches only the rest and its
+      # passing run then takes the main key: saved under the main key, a partial cache would be an exact hit from then
+      # on, never saved again.
+      - name: Own Gradle's files
+        if: always() && steps.gradle-cache.outputs.cache-hit != 'true'
+        run: sudo chown -R "$(id -u):$(id -g)" apps/mobile/.gradle-home || true
+      - if: always() && steps.gradle-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/mobile/.gradle-home/caches
+            apps/mobile/.gradle-home/wrapper
+          key: ${{ job.status == 'success' && steps.gradle-cache.outputs.cache-primary-key || format('{0}-partial-{1}', steps.gradle-cache.outputs.cache-primary-key, github.run_id) }}
