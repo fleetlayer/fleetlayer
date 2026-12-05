@@ -115,6 +115,18 @@ pub enum LeaseCommand {
         #[command(flatten)]
         at: At,
     },
+    /// Whether a lease still holds with its fencing number (`fleetlayer lease show` gives it as `fence`;
+    /// `lease run` passes it to its command as $FLEETLAYER_LEASE_FENCE): exits 0 if it does, 1 with why if it has
+    /// ended, run out or been given to someone else. Check it just before a write the lease guards, and store the
+    /// number with the write so the thing written can refuse an older one.
+    Check {
+        id: u64,
+        /// The lease's fencing number.
+        #[arg(long)]
+        fence: u64,
+        #[command(flatten)]
+        at: At,
+    },
     /// Wait until a lease of yours that's asking or waiting is held; prints its ID.
     Wait {
         id: u64,
@@ -229,6 +241,8 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let mut env = vec![("FLEETLAYER_LEASE_ID", id.to_string())];
             env.extend(lease["kind"].as_str().map(|k| ("FLEETLAYER_LEASE_KIND", k.to_string())));
             env.extend(lease["pool"].as_str().map(|p| ("FLEETLAYER_LEASE_POOL", p.to_string())));
+            // Its fencing number, for a command that writes something the lease guards (`lease check`, sc-9592).
+            env.extend(lease["fence"].as_u64().map(|f| ("FLEETLAYER_LEASE_FENCE", f.to_string())));
             let code = run_holding(&command, &env).await;
             let release = call(socket, &target, "release", json!({"id": id}), false);
             if let Err(e) = tokio::time::timeout(Duration::from_secs(10), release)
@@ -284,6 +298,21 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             let target = target(socket, &at).await?;
             let v = call(socket, &target, "show", json!({"id": id}), false).await?;
             println!("{}", serde_json::to_string_pretty(&v)?);
+            Ok(())
+        }
+        LeaseCommand::Check { id, fence, at } => {
+            let target = target(socket, &at).await?;
+            let v = call(socket, &target, "check", json!({"id": id, "fence": fence}), false).await?;
+            if as_json {
+                println!("{v}");
+            } else if v["current"] == true {
+                println!("Lease #{id} still holds with fencing number {fence}.");
+            } else {
+                eprintln!("Not current: {}", v["why"].as_str().unwrap_or("the authority didn't say why"));
+            }
+            if v["current"] != true {
+                std::process::exit(1);
+            }
             Ok(())
         }
         LeaseCommand::Wait { id, at } => {
@@ -489,6 +518,11 @@ fn held_line(lease: &Value) -> String {
     let mut line = format!(
         "Holding {kind} lease #{id} until {until} at the latest. Release it when you're done: fleetlayer lease release {id}"
     );
+    if let Some(f) = lease["fence"].as_u64() {
+        line.push_str(&format!(
+            "\nIts fencing number is {f}: fleetlayer lease check {id} --fence {f} before a write it guards."
+        ));
+    }
     // The request asked for longer idle than the kind allows: it was clipped, and the holder should know.
     if let (Some(asked), Some(got)) = (lease["idleAskedSecs"].as_i64(), lease["idleSecs"].as_i64()) {
         line.push_str(&format!(

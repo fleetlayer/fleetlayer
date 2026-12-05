@@ -94,6 +94,17 @@ id=$(fleetlayer lease acquire terraform --reason "move the DNS records" --payloa
 For several things at once, take one lease each in sorted order (so two sessions after the same two never each hold
 one and wait for the other), and release them all when you're done.
 
+A lock can run out under you: a long pause, a TTL you didn't notice. Each held lease has a fencing number (`fence`
+in `fleetlayer lease show`, printed when it starts, `$FLEETLAYER_LEASE_FENCE` under `lease run`), higher than any
+before it. Before a write the lock guards (an apply, a push), check it still holds, and stop if it doesn't:
+
+```sh
+fleetlayer lease check "$id" --fence "$fence" || exit 1   # exits 1 once the lease has ended or someone else has it
+```
+
+Where the thing you write can keep a number (a tag, a state file's field), store the fence with the write and refuse a
+write with a lower one than stored: that also stops a write already on its way when the lease ended.
+
 ## Claims the person approves
 
 Some kinds take a payload and need approval once per payload (a mail filter on an account):

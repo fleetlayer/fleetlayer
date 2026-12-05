@@ -3,7 +3,7 @@
 //! for liveness, and what goes out (events, messages to holders, readings, the plugin's status).
 //!
 //! The socket (`<state_dir>/leases.sock`, mode 0600) takes one JSON request per connection:
-//! `{"op": "acquire"|"release"|"list"|"show"|"hold"|"wait", "caller": "<tab>@<node>"|null, "args": {...}}` and answers
+//! `{"op": "acquire"|"release"|"list"|"show"|"check"|"hold"|"wait", "caller": "<tab>@<node>"|null, "args": {...}}` and answers
 //! with progress lines `{"progress": "…", "leases": [{"id", "kind", "phase", "position"}]}` (where the requests a wait
 //! waits on stand) and then one `{"result": …}` or `{"error": "…"}`. `caller` null is the
 //! authority's own admin (`fleetlayer-leases release` on its machine). A connection that keeps a lease (`hold`, a
@@ -1070,6 +1070,16 @@ impl Authority {
                     (None, Some(e)) => Ok(json!({"ended": e})),
                     (None, None) => Err(format!("no lease #{id}")),
                 }
+            }
+            // Whether a fencing number still holds its lease: `{"current": true}`, or false with why.
+            "check" => {
+                let id = id()?;
+                let fence = req.args["fence"].as_u64().ok_or("give the lease's fencing number")?;
+                let engine = self.engine.lock().await;
+                Ok(match engine.check(id, fence, Timestamp::now()) {
+                    Ok(()) => json!({"current": true, "id": id, "fence": fence}),
+                    Err(why) => json!({"current": false, "id": id, "fence": fence, "why": why}),
+                })
             }
             "hold" | "wait" => {
                 let id = id()?;

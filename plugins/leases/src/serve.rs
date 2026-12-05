@@ -4,7 +4,7 @@
 //! progress notifications. The connection closing ends what it kept (a wait, a hold).
 //!
 //! Tools: `acquire {kind, reason, payload?, wait?, ttl?, idle?, tie?, pid?, requestKey?}`, `release {id}`, `list {kind?, all?}`,
-//! `show {id}`, `wait {id}`, `hold {id}` and `kind {kind, down, reason?}`.
+//! `show {id}`, `check {id, fence}`, `wait {id}`, `hold {id}` and `kind {kind, down, reason?}`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,6 +87,13 @@ fn tools() -> Value {
             "inputSchema": {"type": "object", "properties": {"kind": {"type": "string"}, "all": {"type": "boolean"}}}
         },
         {"name": "show", "description": "One lease, or how it ended.", "inputSchema": id},
+        {
+            "name": "check",
+            "description": "Whether a lease still holds with this fencing number (its `fence`): `current` true, or false and \
+                why. Check before a write a lease guards, and carry the number with the write.",
+            "inputSchema": {"type": "object", "required": ["id", "fence"],
+                "properties": {"id": {"type": "integer"}, "fence": {"type": "integer"}}}
+        },
         {"name": "wait", "description": "Wait until a lease of yours that asks or waits is held.", "inputSchema": id},
         {
             "name": "hold",
@@ -171,7 +178,8 @@ where
                     let token = msg["params"]["_meta"]["progressToken"].clone();
                     let mut n = 0u64;
                     let progress_tx = tx.clone();
-                    let out = if ["acquire", "release", "list", "show", "wait", "hold", "kind"].contains(&name.as_str())
+                    let out = if ["acquire", "release", "list", "show", "check", "wait", "hold", "kind"]
+                        .contains(&name.as_str())
                     {
                         ask_with(&socket, &name, Some(&caller), args, |p, leases| {
                             n += 1;

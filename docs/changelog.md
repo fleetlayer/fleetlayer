@@ -45,6 +45,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 - **Slack: a rotated token works without a restart.** The plugin reads its token files again at every check (every 5
   minutes), so a new bot token written to its file takes effect within 5 minutes, as the refused-token message says.
+- **Leases have fencing numbers** (sc-9592). Each lease that starts gets a number
+  higher than any its authority gave before (`fence`; `$FLEETLAYER_LEASE_FENCE` under `lease run`), and `fleetlayer
+  lease check <id> --fence <n>` (the `check` tool) says whether it still holds, so a holder whose lock ran out stops
+  before its write; storing the number with each write lets the thing written refuse an older one.
+  [Fencing numbers](plugins/leases.md#fencing-numbers-a-lock-that-ran-out-cant-finish-its-write).
 - **Google and other upstream sign-ins work for Workspace domains.** The sign-in service now asks an upstream provider for `openid email profile`, not `openid profile`: Google puts `email`, `email_verified` and `hd` in the ID token only when `email` is asked for, so every account in a domain-limited Google upstream was refused ("this account isn't in <domain>").
 - **Shared browser: a tab taken away while nobody is at it is given up after a minute**, not ten. Ten minutes stay
   for a tab the person is at (they clicked or typed in it since the agent last did, or `browser_focus` showed it to

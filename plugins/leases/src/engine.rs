@@ -162,6 +162,11 @@ pub struct Lease {
     /// Taken from a pool: its name. The lease's `kind` is the member it waits in (and, once held, the one it got).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pool: Option<String>,
+    /// Its fencing number, given when it starts (sc-9592): higher than any this authority gave before, so a write
+    /// that carries it can be refused once a later holder's number has been seen (a holder whose lease ended while
+    /// it was paused can't finish a write it started). `fleetlayer lease check` says whether it still holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fence: Option<u64>,
 }
 
 /// A kind someone has marked down (`fleetlayer lease kind down`): it starts nothing until it's up again.
@@ -295,6 +300,9 @@ pub struct State {
     /// Kinds marked down, with who did it and why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub down: BTreeMap<String, Down>,
+    /// The last fencing number given ([`Lease::fence`]).
+    #[serde(default)]
+    pub last_fence: u64,
 }
 
 /// What a caller asks for.
@@ -550,6 +558,23 @@ impl Engine {
         self.state.leases.get(&id)
     }
 
+    /// Whether lease `id` with fencing number `fence` still holds, at `now`, and if not, why not, in words.
+    pub fn check(&self, id: u64, fence: u64, now: Timestamp) -> Result<(), String> {
+        let Some(l) = self.state.leases.get(&id) else {
+            return Err(match self.ended(id) {
+                Some(_) => format!("lease #{id} has ended"),
+                None => format!("no lease #{id}"),
+            });
+        };
+        match (l.phase, l.fence, l.expires_at) {
+            (Phase::Held, Some(f), _) if f != fence => Err(format!("lease #{id}'s fencing number is {f}, not {fence}")),
+            (Phase::Held, Some(_), Some(e)) if e <= now => Err(format!("lease #{id} ran out at {e}")),
+            (Phase::Held, Some(_), _) => Ok(()),
+            (Phase::Held, None, _) => Err(format!("lease #{id} started before fencing numbers: it has none")),
+            _ => Err(format!("lease #{id} isn't held")),
+        }
+    }
+
     pub fn ended(&self, id: u64) -> Option<&Ended> {
         self.state.ended.iter().rev().find(|e| e.lease.id == id)
     }
@@ -713,6 +738,7 @@ impl Engine {
             behind_idle: false,
             events: None,
             pool: req.pool.clone(),
+            fence: None,
         };
         self.state.leases.insert(id, lease);
         let mut changes = self.promote(settings, now);
@@ -1057,7 +1083,12 @@ impl Engine {
             let l = &self.state.leases[&id];
             !self.state.leases.values().any(|o| o.id != id && o.phase == Phase::Held && o.same_claim(l))
         };
+        // Never one given before, even by a state file that was lost or started afresh: at least the time in
+        // milliseconds, so the numbers keep rising across a new state file as long as the clock does.
+        let fence = self.state.last_fence.saturating_add(1).max(u64::try_from(now.as_millisecond()).unwrap_or(0));
+        self.state.last_fence = fence;
         let l = self.state.leases.get_mut(&id).expect("listed as waiting");
+        l.fence = Some(fence);
         // Only real waits for a slot count: not a lease that started at once, nor one that waited for a person's
         // approval (that's time waiting on someone, not on capacity). Blocked: its caller waited on the call.
         if !kind.approval && now > l.requested_at {

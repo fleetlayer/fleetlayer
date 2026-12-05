@@ -117,6 +117,40 @@ fn payloads_are_checked_and_keyed_whatever_their_order() {
     );
 }
 
+/// Each lease gets a fencing number when it starts, higher than any before it, even from a state file started afresh;
+/// a check holds only for the lease's own number while it's held and not run out (sc-9592).
+#[test]
+fn fencing_numbers_rise_and_a_check_holds_only_for_the_current_holder() {
+    let s = s();
+    let mut e = Engine::new(State::default(), t0());
+    let (a, _) = e.acquire(&s, build("a@laptop", false), t0()).unwrap();
+    let (b, _) = e.acquire(&s, build("b@laptop", false), t0()).unwrap();
+    let (c, _) = e.acquire(&s, build("c@laptop", true), t0()).unwrap();
+    let fence = |e: &Engine, id: u64| e.get(id).and_then(|l| l.fence);
+    let (fa, fb) = (fence(&e, a).unwrap(), fence(&e, b).unwrap());
+    assert!(fb > fa, "{fa} then {fb}");
+    assert!(fa >= u64::try_from(t0().as_millisecond()).unwrap(), "at least the time: a new state file can't go back");
+    assert_eq!(fence(&e, c), None, "waiting: no number yet");
+    assert_eq!(e.check(a, fa, t0()), Ok(()));
+    assert!(e.check(a, fb, t0()).unwrap_err().contains("not"), "another lease's number");
+    assert!(e.check(c, fb, t0()).unwrap_err().contains("isn't held"));
+    // a ends; c starts with a higher number, and a's number no longer holds.
+    let ch = e.release(&s, a, Some("a@laptop"), t0() + mins(1)).unwrap();
+    assert_eq!(started(&ch), vec![c]);
+    let fc = fence(&e, c).unwrap();
+    assert!(fc > fb);
+    assert!(e.check(a, fa, t0() + mins(1)).unwrap_err().contains("ended"));
+    assert!(e.check(99, 1, t0()).unwrap_err().contains("no lease #99"));
+    // Past its limit, before the tick that ends it: no longer current.
+    assert!(e.check(b, fb, t0() + mins(3 * 60)).unwrap_err().contains("ran out"));
+    // The numbers survive a restart, and a state file started afresh still gives higher ones (from the clock).
+    let saved: State = serde_json::from_str(&serde_json::to_string(&e.state).unwrap()).unwrap();
+    assert_eq!(saved.last_fence, fc);
+    let mut fresh = Engine::new(State::default(), t0() + mins(5));
+    let (d, _) = fresh.acquire(&s, build("d@laptop", false), t0() + mins(5)).unwrap();
+    assert!(fence(&fresh, d).unwrap() > fc);
+}
+
 /// A waiter nobody waits on any more (its process died, or it's still reconnecting after the authority restarted)
 /// keeps its place but isn't given a slot: the next one who's there gets it. A dead one leaves the line after the
 /// grace (sc-8644).
@@ -687,6 +721,13 @@ async fn callers_wait_in_line_through_the_socket() {
     let args = json!({"kind": "build-server", "reason": "cargo test for leases"});
     let one = crate::serve::ask(&sock, "acquire", Some("a@laptop"), args.clone(), |_| {}).await.unwrap();
     assert_eq!(one["lease"]["phase"], "held");
+    // Its fencing number comes with it, and `check` answers whether that number still holds (sc-9592).
+    let (id1, f1) = (one["lease"]["id"].as_u64().unwrap(), one["lease"]["fence"].as_u64().unwrap());
+    let ok = crate::serve::ask(&sock, "check", Some("x@server"), json!({"id": id1, "fence": f1}), |_| {}).await;
+    assert_eq!(ok.unwrap()["current"], true);
+    let stale = crate::serve::ask(&sock, "check", None, json!({"id": id1, "fence": f1 - 1}), |_| {}).await.unwrap();
+    assert_eq!(stale["current"], false);
+    assert!(stale["why"].as_str().unwrap().contains("not"), "{stale}");
     crate::serve::ask(&sock, "acquire", Some("b@laptop"), args.clone(), |_| {}).await.unwrap();
     let busy = crate::serve::ask(&sock, "acquire", Some("c@laptop"), args.clone(), |_| {}).await.unwrap_err();
     assert!(busy.to_string().contains("busy") && busy.to_string().contains("a@laptop"), "{busy}");

@@ -212,6 +212,21 @@ isn't linked), sessions are left alone, and the plugin reports it after 5 minute
 A session that isn't waiting on the call when its lease starts or ends by itself (an approval came through, the TTL
 passed) gets a message saying so, from `plugin:leases@<node>`.
 
+### Fencing numbers: a lock that ran out can't finish its write
+
+A holder can lose its lease without knowing: its machine slept past the TTL, or it ran a step longer than the lease's
+idle limit. A later holder then has the lock while the first one, waking up, finishes the write it started. Each lease
+that starts gets a **fencing number**, higher than any the authority gave before (it starts from the time in
+milliseconds, so even a state file started afresh never gives an old one again):
+
+- It's the lease's `fence` (`fleetlayer lease show`, `--json` answers), printed when the lease starts, and
+  `$FLEETLAYER_LEASE_FENCE` for the command `lease run` runs.
+- `fleetlayer lease check <id> --fence <n>` exits 0 while that lease holds with that number, and 1 (with why) once it
+  has ended, run out, or never had that number. The `check` tool answers the same as `{current, why}`.
+- Check just before a write the lease guards. Where the thing written can keep a number (a tag on the resource, a
+  field in its state), store the fence with each write and refuse one lower than stored: that also stops a write that
+  was already on its way when the lease ended, which no check before it can.
+
 ## Approval
 
 For a kind with `approval: true`, a new lease first asks the access policy: verb `write` on
@@ -422,7 +437,8 @@ pools:
 - Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or
   take a payload, and a pool has at most five.
 - The lease says which member it got (`kind`) and which pool (`pool`). `lease run` passes both to its command, with
-  the lease's ID, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL` and `FLEETLAYER_LEASE_ID`.
+  the lease's ID and fencing number, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL`, `FLEETLAYER_LEASE_ID` and
+  `FLEETLAYER_LEASE_FENCE`.
 - The `lease.pool` reading shows each pool's members, their tiers and slots, which are down, and how many requests
   wait; `fleetlayer lease list` and the dashboard's Capacity page show them too. With `check_calls`, acquiring from a
   pool is decided as `tool:leases/acquire/<pool>@<node>`: name the pool in rules that name kinds.
