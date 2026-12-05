@@ -42,6 +42,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Tokens a page shows stay out of agents' transcripts.** A shared browser's node redacts text shaped like a
+  credential (Slack, GitHub, AWS, Anthropic, OpenAI, Stripe, Google and a dozen more tokens and keys, JWTs, private
+  keys, cookie and authorization headers, fields labelled as secrets, long random strings outside links' paths) from
+  snapshots, `browser_find`, `browser_evaluate`, network output and everything else the agent gets, as
+  `[REDACTED <kind>]`, and publishes `browser.secret_redacted` on the new `browser` channel naming the page.
+  `redact_tokens: false` on the tool turns it off (sc-9775).
 - **One build host list for every checkout on a machine.** `scripts/on-dev` reads
   `~/.config/fleetlayer/dev-hosts` when a checkout has no `.dev-host` (and `$FLEETLAYER_DEV_HOST` isn't set), and
   names the file it read when a pool member has no line or a line has words it doesn't know.

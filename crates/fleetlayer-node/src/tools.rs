@@ -83,6 +83,11 @@ pub struct ToolConfig {
     /// in the person's browser, where they'd act as the person on Fleetlayer itself. Off unless the person writes it.
     #[serde(default)]
     pub allow_fleet_pages: bool,
+    /// Redact credential-shaped text (a Slack or GitHub token, a JWT, a private key, a long random string) from the
+    /// tool's results before the agent gets them, as `[REDACTED <kind>]` (`browser_redact.rs`, sc-9775). Default: on
+    /// for a shared browser, off for other tools. `false` turns it off.
+    #[serde(default)]
+    pub redact_tokens: Option<bool>,
     /// It acts as you (your signed-in sites, your files): granting it to someone else's agents then takes a strong
     /// approval (Touch ID, Face ID or a passkey, held for one request) or a policy rule with `confirm_sensitive: true`
     /// (sc-9039).
@@ -248,6 +253,12 @@ impl ToolConfig {
     pub fn sensitive(&self) -> bool {
         self.sensitive
             .unwrap_or_else(|| self.is_browser() || crate::me::folders(self).iter().any(|f| f.upload || f.delete))
+    }
+
+    /// Whether credential-shaped text is redacted from its results: `redact_tokens:` when the config says, else on for
+    /// a shared browser.
+    pub fn redacts_tokens(&self) -> bool {
+        self.redact_tokens.unwrap_or_else(|| self.is_browser())
     }
 
     /// A shared browser: Playwright MCP, by its package or program name, or by the `PLAYWRIGHT_MCP_` settings it reads.
@@ -1708,6 +1719,60 @@ where
     let _ = ws_tx.close().await;
 }
 
+/// Who gets a tool's frames, for reporting what was redacted from them: the node, the tool and the caller.
+type Redacts = (Arc<Node>, String, String);
+
+/// Frames this big are redacted off the async workers, so a snapshot of several megabytes doesn't hold up the others.
+const REDACT_BLOCKING: usize = 256 * 1024;
+
+/// A frame for the caller with credential-shaped text redacted (`browser_redact.rs`), reported when there was some.
+async fn redact_message(r: &Redacts, m: Message) -> Message {
+    let big = matches!(&m, Message::Binary(b) if b.len() > REDACT_BLOCKING)
+        || matches!(&m, Message::Text(t) if t.len() > REDACT_BLOCKING);
+    let r = r.clone();
+    let run = move || {
+        let (node, tool, caller) = &r;
+        match m {
+            Message::Binary(b) => match std::str::from_utf8(&b).ok().and_then(|t| redact_text(node, tool, caller, t)) {
+                Some(out) => Message::Binary(out.into_bytes().into()),
+                None => Message::Binary(b),
+            },
+            Message::Text(t) => match redact_text(node, tool, caller, t.as_str()) {
+                Some(out) => Message::Text(out.into()),
+                None => Message::Text(t),
+            },
+            m => m,
+        }
+    };
+    if !big {
+        return run();
+    }
+    // A redaction that failed sends nothing rather than the frame as it was.
+    tokio::task::spawn_blocking(run).await.unwrap_or_else(|e| {
+        tracing::error!("redacting a tool's frame failed, so it was dropped: {e}");
+        Message::Ping(Vec::new().into())
+    })
+}
+
+/// Each line of a frame with credential-shaped text redacted, or `None` when there was none.
+fn redact_text(node: &Arc<Node>, tool: &str, caller: &str, text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    for line in text.split_inclusive('\n') {
+        let (body, end) = line.strip_suffix('\n').map_or((line, ""), |l| (l, "\n"));
+        match crate::browser_redact::redact_line(body) {
+            Some((redacted, found)) => {
+                crate::browser_redact::report(node, tool, caller, &found);
+                out.push_str(&redacted);
+                changed = true;
+            }
+            None => out.push_str(body),
+        }
+        out.push_str(end);
+    }
+    changed.then_some(out)
+}
+
 /// `pipe` for a tool's side of a stream, one JSON-RPC line at a time in both directions: refused tool calls are answered
 /// here and never reach the tool, `tools/list` results lose refused tools, and every tool call is logged. With
 /// `check_calls`, each call is checked with the control plane first (`crate::gate`), in a task of its own, so one call
@@ -1739,14 +1804,22 @@ async fn mcp_pipe<R, W, S>(
     let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
     let (mut ws_tx, mut ws_rx) = ws.split();
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Message>(64);
-    // Everything to the caller goes through one sender: tool output, refusals and pings.
+    // Everything to the caller goes through one sender: tool output, refusals and pings. Credential-shaped text in
+    // any of it (a token a page showed) goes no further than the node (`browser_redact.rs`).
+    let redacts: Option<Redacts> = config.redacts_tokens().then(|| (node.clone(), tool.clone(), caller.clone()));
     let sender = tokio::spawn(async move {
         let mut ping = tokio::time::interval(Duration::from_secs(30));
         ping.tick().await;
         loop {
             tokio::select! {
                 m = out_rx.recv() => match m {
-                    Some(m) => if ws_tx.send(m).await.is_err() { break },
+                    Some(m) => {
+                        let m = match &redacts {
+                            Some(r) => redact_message(r, m).await,
+                            None => m,
+                        };
+                        if ws_tx.send(m).await.is_err() { break }
+                    }
                     None => break,
                 },
                 _ = ping.tick() => if ws_tx.send(Message::Ping(Vec::new().into())).await.is_err() { break },
@@ -2826,6 +2899,7 @@ mod tests {
             always_ask: vec![],
             refuse_origins: vec![],
             allow_fleet_pages: false,
+            redact_tokens: None,
             fill_secret: None,
             sensitive: None,
             warning: None,
@@ -3066,6 +3140,7 @@ mod liveness_tests {
             fi ;;
           *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"fake"}}}\n' "$id" ;;
           *tools/list*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"browser_navigate"}]}}\n' "$id" ;;
+          *browser_snapshot*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"### Page\\n- Page URL: https://api.slack.com/apps/A01/oauth?x=1\\n### Snapshot\\n- textbox \\"Workspace token field\\": xo'"x"'b-1234567890-0987654321-AbCdEfGhIjKlMnOpQrStUvWx"}]}}\n' "$id" ;;
           *browser_wait_for*) printf '{"jsonrpc":"2.0","id":%s,"result":{"isError":true,"content":[{"type":"text","text":"### Error\\nError: Target page, context or browser has been closed"}]}}\n' "$id" ;;
           *tools/call*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ;;
         esac
@@ -3116,6 +3191,7 @@ mod liveness_tests {
                 "on_close": [{"name": "browser_tabs", "arguments": {"action": "close", "index": 0}, "repeat": 50}],
                 "close_with": ["browser_close"],
                 "tools": {"deny": deny},
+                "redact_tokens": true,
             }))
             .unwrap();
             if fill.is_some() {
@@ -3626,6 +3702,35 @@ mod liveness_tests {
     const NAVIGATE: &str = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_navigate","arguments":{"url":"about:blank"}}}"#;
     const CLOSE: &str =
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_close","arguments":{}}}"#;
+
+    /// A token a page shows never reaches the agent: the node redacts it from the result (sc-9775).
+    #[tokio::test]
+    async fn a_token_in_a_snapshot_is_redacted_before_the_caller_gets_it() {
+        crate::test_watchdog::watch();
+        let mut f = Fake::start().await;
+        f.send(r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{}}}"#)
+            .await;
+        let reply = f.reply().await;
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("\"Workspace token field\": [REDACTED Slack token]"), "{text}");
+        assert!(!text.contains("xoxb-"), "{text}");
+        f.leave().await;
+    }
+
+    #[test]
+    fn tokens_are_redacted_by_default_only_from_a_shared_browser() {
+        let browser: ToolConfig =
+            serde_json::from_value(serde_json::json!({"name": "b", "command": "npx", "args": ["@playwright/mcp"]}))
+                .unwrap();
+        assert!(browser.redacts_tokens());
+        let off: ToolConfig = serde_json::from_value(
+            serde_json::json!({"name": "b", "command": "npx", "args": ["@playwright/mcp"], "redact_tokens": false}),
+        )
+        .unwrap();
+        assert!(!off.redacts_tokens());
+        let other: ToolConfig = serde_json::from_value(serde_json::json!({"name": "t", "command": "x"})).unwrap();
+        assert!(!other.redacts_tokens());
+    }
 
     #[tokio::test]
     async fn a_connection_that_never_called_a_tool_leaves_without_cleanup_calls() {

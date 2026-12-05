@@ -4548,4 +4548,10 @@ mod tests {
             assert_eq!(text_of(&json!({"text": "codex"})).as_deref(), Some("codex"));
         }
     }
+
+    /// Nodes publish `browser.secret_redacted` there (sc-9775): it mustn't become one of the control plane's own.
+    #[test]
+    fn nodes_may_publish_on_browser() {
+        assert!(super::outside_publish_allowed("browser").is_ok());
+    }
 }

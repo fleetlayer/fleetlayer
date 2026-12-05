@@ -337,6 +337,14 @@ rotating away from counts as right for its 30-day overlap; a pin to a node (an u
 Only the control plane publishes on `secrets`. Subscribe the session that looks after your machines to it, or route
 it to your alerts room.
 
+## Tokens kept from agents: `browser`
+
+When a shared browser's node redacts text shaped like a credential from what a page showed an agent
+([Browser](guides/browser.md#tokens-a-page-shows-stay-on-the-laptop)), it publishes `browser.secret_redacted` on
+`browser`: subject `tool:<tool>@<node>`, body `node`, `tool`, `caller`, `page` (the address cut to its host and
+first path segment) and `kinds`, at most once in ten minutes for the same tool, agent and page. The value never reached
+the agent. A long random string alone is only logged on the node, not published.
+
 ## Capacity signals: `capacity`
 
 Signals that a machine or a lease kind has room to spare, or too little, for the session that owns it to act on

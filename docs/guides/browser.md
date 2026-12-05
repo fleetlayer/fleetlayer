@@ -308,6 +308,39 @@ password into the field without the agent ever seeing it, only on a site the ite
 nodes, and what it does and doesn't protect, are in
 [Fill a sign-in form](../plugins/1password.md#fill-a-sign-in-form).
 
+### Tokens a page shows stay on the laptop
+
+A page can show a secret: a Slack app's OAuth page puts its bot token in a text box, an API keys page its keys, and a
+snapshot or a broad `browser_find` of it would carry the value into the agent's transcript and the model's API. So the
+laptop's node redacts text shaped like a credential from everything it sends the agent, as `[REDACTED <kind>]`:
+
+- prefixed tokens and keys: Slack (`xoxb-`, `xoxp-`, `xapp-` and the rest), GitHub (`ghp_`, `github_pat_`…), GitLab,
+  AWS access key IDs, Anthropic, OpenAI, Stripe, Google, npm, PyPI, SendGrid, Shopify, DigitalOcean, Hugging Face,
+  Sentry, Linear, Notion, Telegram and Discord, 1Password service accounts and Fleetlayer's own tokens;
+- Slack webhook URLs, JWTs and PEM private keys;
+- by where it is, whatever it looks like: the values of `Cookie`, `Set-Cookie`, `Authorization` and
+  `X-…-Token`, `-Key`, `-Secret`, `-Auth` or `-Session` headers (`browser_network_request`), of a field whose label
+  names a token, key, secret, password or credential (beside it, or on the line before it; not "Token name" or
+  "Search tokens"), and a password written into a link;
+- long random-looking strings (40 characters or more of base64, mixing upper case, lower case and digits), except in
+  a link's path or a file path, so document and file IDs in links keep working. SSH public keys, key fingerprints and
+  integrity hashes pass too.
+
+It works on text: snapshots, `browser_find`, `browser_evaluate` results, console and network output, and the node's
+own replies. A screenshot still shows the page as it is, so agents are told not to take one of such a page; and a
+result Playwright saves to a file (`filename:`) is written on the laptop as it is, so don't share Playwright's output
+folder with agents. It goes by shape and layout, so it can miss a value no rule describes (a short secret in a field
+whose label is further away or says nothing about it): treat it as a safety net, not a reason to show agents secret
+pages. With an access policy, the node publishes its events as `-@<node>`, so a rule must let it `publish` to
+`channel:browser`, as for any other event it publishes.
+
+Each redaction is logged on the laptop. Every one but a long random string alone also publishes a
+`browser.secret_redacted` event on the `browser` channel ([Events](../events.md)) naming the page (its host and first
+path segment), the agent and the kinds, at most once in ten minutes for the same page and agent. A redacted value
+never reached the agent. A false positive costs only a redacted string; if an agent really must read such values from
+this browser, `redact_tokens: false` in the tool's settings turns it off, and `redact_tokens: true` turns it on for a
+shared tool that isn't a browser.
+
 The same mechanism shares other things on the laptop: [your screenshots and downloads](shared-folders.md), for example.
 
 ## The fleet's own pages are off limits

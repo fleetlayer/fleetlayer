@@ -16,6 +16,8 @@ jiff.workspace = true
 aho-corasick = "1.1.5"
 base64 = "0.23.1"
 percent-encoding = "2.3.2"
+# Credential-shaped text (`shapes`).
+regex = "1.13"
 ed25519-dalek = "3.0.0"
 getrandom = "0.3.4"
 # A salted fingerprint of the secrets a scrubber holds (`Scrubber::fingerprint`).

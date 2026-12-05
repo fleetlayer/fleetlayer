@@ -3230,3 +3230,22 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   menus and presets come from `node.yaml` (`harnesses.<h>.models`, `presets:`).
 - **Where it lives now:** `docs/harnesses.md` (Models and presets), `crates/fleetlayer-node/src/sessions.rs`
   (`installed`).
+
+## A page in the agent's browser shows a token, and the snapshot carries it to the model
+
+- **What it is:** an agent adding scopes to a Slack app in the person's browser ran a broad `browser_find` on the app's
+  OAuth page. Playwright MCP's result lists every text box with its value, so the bot token went into the agent's
+  transcript and the model provider's logs, and had to be revoked and replaced. A skill rule ("search such pages by
+  exact label") is easy to miss.
+- **How it was solved:** the node sharing the browser redacts credential-shaped text from every tool result before it
+  leaves the machine: well-known prefixes (Slack `xox?-`, GitHub `ghp_`, AWS `AKIA`, `sk-ant-`…), JWTs, PEM private
+  keys, and long random-looking base64 outside links (an entropy test, so camel-case words, hashes, paths and document
+  IDs in URL paths pass, a query's values don't), plus values by context whatever their shape: cookie and
+  authorization headers (a session cookie is worse than a bot token), fields labelled as secrets, passwords in links.
+  It walks the JSON result string by string, never the message's ID or method, so the line stays valid and
+  screenshots' base64 is left alone, on every frame to the agent (the node's own replies too), and publishes a
+  `browser.secret_redacted` event naming only the page's host and first path segment (a path can carry a token).
+  Footgun: a channel the control plane keeps for itself refuses a node's events, silently from the node's side.
+  Screenshots aren't covered (that would take OCR).
+- **Where it lives now:** `docs/guides/browser.md` (Tokens a page shows stay on the laptop),
+  `crates/fleetlayer-secrets/src/shapes.rs`, `crates/fleetlayer-node/src/browser_redact.rs`.
