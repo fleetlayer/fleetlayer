@@ -489,7 +489,8 @@ enum SessionCommand {
     /// Mark a session optional for usage: when the share of the week left across its harness's accounts drops below
     /// its tier's threshold (30%, 15%, 5% for tiers 1, 2, 3 unless the control plane's settings say otherwise), it's
     /// paused until they reset: told to park its work, then held from every automatic message. `none` (the default
-    /// for every session) never pauses. A session may set its own; another needs `close` on it.
+    /// for every session) never pauses. A session may lower its own (or give itself one); raising it, `none` or
+    /// another session's needs `close` on it.
     Tier {
         /// `<tab>@<node>`, a tab on this node, or a session ID.
         to: String,

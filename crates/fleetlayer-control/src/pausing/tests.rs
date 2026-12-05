@@ -273,7 +273,7 @@ async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
         [(Some(5), false, "raising"), (None, false, "taking it away"), (None, true, "unpausing")]
     {
         let e = set_tier(&app, "default", "server", own(tier, unpause)).await.err().unwrap_or_else(|| panic!("{what}"));
-        assert!(e.message.contains("close") || e.code == fleetlayer_protocol::rpc::code::REFUSED, "{what}: {e:?}");
+        assert!(e.message.contains("may not close"), "{what}: {e:?}");
     }
     let still: i64 =
         sqlx::query_scalar("SELECT tier FROM session_tiers WHERE session_id = 's1'").fetch_one(&app.db).await.unwrap();
@@ -288,4 +288,20 @@ async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
         justification: None,
     };
     assert_eq!(set_tier(&app, "default", "server", mine).await.unwrap().tier, Some(3));
+}
+
+/// A tier an approved start sets (a resume with `--tier` included) takes the place of an earlier unpause: the approval
+/// said that tier, so it pauses with it (sc-9655).
+#[tokio::test]
+async fn a_tier_set_by_an_approved_start_clears_an_earlier_unpause() {
+    let app = app().await;
+    session(&app, "s1", "review", "working").await;
+    tier(&app, "s1", 2).await;
+    sqlx::query("UPDATE session_tiers SET unpaused = 1 WHERE session_id = 's1'").execute(&app.db).await.unwrap();
+    tier_new_session(&app, "default", "server", "s1", 1, "planning@laptop").await.unwrap();
+    let (t, unpaused): (i64, i64) = sqlx::query_as("SELECT tier, unpaused FROM session_tiers WHERE session_id = 's1'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!((t, unpaused), (1, 0));
 }

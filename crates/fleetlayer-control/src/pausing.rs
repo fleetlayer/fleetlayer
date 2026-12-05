@@ -630,7 +630,9 @@ pub async fn set_tier(
             (None, _) => false,
         })
     };
-    if !itself || !lowers_only().await? {
+    // Checked unless it's a session lowering its own tier; then the write below only lowers it (sc-9655).
+    let checked = !itself || !lowers_only().await?;
+    if checked {
         crate::authz::check_why(app, tenant, &caller, "close", &target, r.justification.as_deref()).await?;
     }
     let now = now_ms();
@@ -649,11 +651,14 @@ pub async fn set_tier(
     } else {
         match r.tier {
             Some(t) => {
-                sqlx::query(
+                // Unchecked, it may only lower the tier as it stands when written, so a change made meanwhile (a person
+                // lowering it) is never undone by one read before it.
+                let only_lower = if checked { "" } else { " WHERE session_tiers.tier >= excluded.tier" };
+                let n = sqlx::query(&format!(
                     "INSERT INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at) VALUES (?, ?, ?, ?, 0, ?, ?)
                      ON CONFLICT (tenant, node, session_id) DO UPDATE SET tier = excluded.tier, set_by = excluded.set_by,
-                     at = excluded.at",
-                )
+                     at = excluded.at{only_lower}",
+                ))
                 .bind(tenant)
                 .bind(&node)
                 .bind(&id)
@@ -662,7 +667,13 @@ pub async fn set_tier(
                 .bind(now)
                 .execute(&app.db)
                 .await
-                .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?;
+                .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?
+                .rows_affected();
+                if n == 0 {
+                    return Err(RpcError::refused(format!(
+                        "{target}'s tier was lowered meanwhile: setting it higher needs `close` on it"
+                    )));
+                }
             }
             None => {
                 sqlx::query("DELETE FROM session_tiers WHERE tenant = ? AND node = ? AND session_id = ?")
@@ -705,8 +716,8 @@ pub async fn tier_new_session(
     let now = now_ms();
     sqlx::query(
         "INSERT INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at) VALUES (?, ?, ?, ?, 0, ?, ?)
-         ON CONFLICT (tenant, node, session_id) DO UPDATE SET tier = excluded.tier, set_by = excluded.set_by,
-         at = excluded.at",
+         ON CONFLICT (tenant, node, session_id) DO UPDATE SET tier = excluded.tier, unpaused = 0,
+         set_by = excluded.set_by, at = excluded.at",
     )
     .bind(tenant)
     .bind(node)
