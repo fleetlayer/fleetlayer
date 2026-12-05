@@ -33,7 +33,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 flate2 = "1.1"
 similar = { version = "2.7.0", default-features = false, features = ["text"] }
 # Three-way merge of a person's draft with an agent's change to the same page.
-diffy = "0.4"
+diffy = "0.5"
 # Signing people in through the sign-in service (shared with the hub).
 fleetlayer-oidc = { path = "../../crates/fleetlayer-oidc" }
 
