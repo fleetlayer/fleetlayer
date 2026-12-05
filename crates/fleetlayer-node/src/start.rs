@@ -76,9 +76,8 @@ pub async fn open(
         }
         return Ok(started);
     };
-    let peer = node.link.peer().await.ok_or_else(|| {
-        RpcError::not_here(format!("{target} is another node, and {} isn't linked to a control plane now", node.name))
-    })?;
+    // Through a control-plane restart it waits for the link (sc-9875).
+    let peer = node.link.peer_or_wait(&node.name).await?;
     let mut req = SessionStart {
         node: target.clone(),
         spec,

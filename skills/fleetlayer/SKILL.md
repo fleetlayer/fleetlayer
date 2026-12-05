@@ -815,7 +815,9 @@ changed this way.
 ## When `fleetlayer` doesn't answer
 
 "can't reach the node" means the node isn't running on this machine: tell your person (`fleetlayer status` shows it
-once it's back). "couldn't reach its control plane (… wasn't back within 120s)" means other machines are out of reach
-for now (it waited two minutes for a restart first); this node's own sessions still work. A call through a shared tool
+once it's back). A command that needs the control plane waits through its restart (a deploy takes seconds), so a
+`subscribe` or a lease call can take a moment longer than usual: let it finish. "the control plane is unreachable"
+(after 45 seconds) or "couldn't reach its control plane (… wasn't back within 120s)" means other machines are out of
+reach for now; this node's own sessions still work. A call through a shared tool
 that "went away during this call" may or may not have done its work: check before you repeat anything that changes
 something.

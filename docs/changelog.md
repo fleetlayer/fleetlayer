@@ -182,6 +182,12 @@ Most releases need only the installer or a node's own update. These need more, o
   pool's request, not only the first.
 
 - **An agent's start is approved with its usage tier, and a session can't raise its own.** `fleetlayer session start --on <node> --tier N` sends the tier with the start: the approval shows and binds it (another tier is asked again), and the control plane sets it, where before the tier was set afterwards, outside what was approved. A session may still lower its own tier, but raising it, taking it away or unpausing itself is now checked as `close` on it, like a change to another session's tier (sc-9655).
+- **Commands ride through a control-plane restart.** `fleetlayer subscribe`, `fleet`, `me`, `watch`, `events`, a
+  message or a start for another node, the same MCP tools, and a plugin's publish and subscribe now wait up to 45
+  seconds for the node's link to come back instead of failing at once, and what's safe to ask twice is asked again
+  when the link closed before the answer. `fleetlayer lease` keeps trying for a minute to find the leases authority,
+  open it and read from it (it gave up after about 7 seconds, shorter than a deploy's restart). Past that, the error
+  says the control plane is unreachable and why the last try to link failed (sc-9875).
 - **A handoff leaves alone what another session sharing the old session's tab listens for.** It moved every
   subscription made under the old session's tab, so a second running session in the same tab lost its CI results to
   the new session. Now a subscription held by another running session stays with it; one held by a session that has

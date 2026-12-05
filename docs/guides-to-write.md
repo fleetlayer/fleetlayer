@@ -2696,6 +2696,19 @@ fleetlayer skill.
   meanwhile just wait. A call already in flight through a shared tool still fails with "try again", since it may have
   done its work.
 
+## Every client rides through a control-plane restart, not only shared tools (sc-9875)
+
+- **What happened:** two routine control-plane restarts of about 12 seconds each (a rollout, then a config change
+  that restarted it again) failed about 20 sessions' `fleetlayer subscribe ci` and lease calls on one machine, and a
+  product team reported a five-minute outage. sc-9348 had made shared tools and commands wait out a restart, but
+  every other call still failed at once while the node wasn't linked, and the lease CLI gave up after 7 seconds.
+- **How it's solved:** the node waits up to 45 seconds for its link on every call made for a command or an MCP tool
+  (`Link::peer_or_wait`), asks again over the new link what's safe to repeat (`Link::ask_again`), and says "the control
+  plane is unreachable" in words past that; the CLI waits 90 seconds for the node; the lease CLI keeps trying for a
+  minute. An end-to-end test stops the control plane while a subscribe and a lease call are waiting.
+- **For the guide (deploying and upgrading):** deploy a config change in the same rollout as the binary, so the
+  control plane restarts once, not twice; and keep each restart well under 45 seconds.
+
 ## A tmux server started by a service dies with it (sc-9353)
 
 A program a systemd service starts, daemon or not, stays in

@@ -29,6 +29,11 @@ const RESTART_BACKOFF: Duration = Duration::from_secs(3);
 /// How long a caller waits for the control plane through a restart (the link down, or the control plane not answering)
 /// before it fails closed: long enough for a deploy's restart, short enough that one that's really gone fails the call.
 pub const RELINK_WAIT: Duration = Duration::from_secs(120);
+
+/// How long a command or MCP tool call that needs the control plane waits for the link through a restart (sc-9875):
+/// a deploy's restart is about 12 seconds, and the node links again within seconds of it. Shorter than the CLI's
+/// wait for the node's answer (90 s, `NODE_WAIT` in fleetlayer-cli), so the caller hears why rather than a timeout.
+pub const CALL_WAIT: Duration = Duration::from_secs(45);
 /// The control plane pings every linked node every 30 seconds. A link that hears nothing at all for this long (no
 /// ping, no other frame) died without saying so: a laptop that slept, a NAT that forgot the connection. The node then
 /// drops it and links again, with the usual backoff, instead of waiting for a close that never comes.
@@ -142,6 +147,57 @@ impl Link {
             tokio::select! {
                 _ = linked => {}
                 _ = tokio::time::sleep((until - now).min(Duration::from_secs(1))) => {}
+            }
+        }
+    }
+
+    /// The link for a caller waiting on an answer (a command, an MCP tool call): now, or once it's back within
+    /// [`CALL_WAIT`], so a control-plane restart doesn't fail the call (sc-9875). Past that, the control plane is
+    /// unreachable, and the error says so, with why the last try to link failed.
+    pub async fn peer_or_wait(&self, node: &str) -> Result<Peer, RpcError> {
+        if let Some(p) = self.peer().await {
+            return Ok(p);
+        }
+        tracing::info!("not linked to the control plane: waiting up to {}s for it", CALL_WAIT.as_secs());
+        match self.peer_within(tokio::time::Instant::now() + CALL_WAIT).await {
+            Some(p) => Ok(p),
+            None => Err(self.unreachable(node).await),
+        }
+    }
+
+    /// The error for a control plane that wasn't back within [`CALL_WAIT`].
+    async fn unreachable(&self, node: &str) -> RpcError {
+        let why = self.last_error.lock().await.clone().map(|e| format!(": {e}")).unwrap_or_default();
+        RpcError::not_here(format!(
+            "the control plane is unreachable: {node} has had no link to it for {}s{why}. It may be restarting or \
+             down; try again in a minute (`fleetlayer status` shows the link)",
+            CALL_WAIT.as_secs()
+        ))
+    }
+
+    /// Ask the control plane something safe to ask twice (a read, or a change that leaves the same state when
+    /// repeated, such as a subscription), riding out a restart within [`CALL_WAIT`] (sc-9875): it waits for the link,
+    /// and asks again over the new link when the old one closed before the answer. Any answer, a refusal included,
+    /// comes back at once.
+    pub async fn ask_again<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        node: &str,
+        method: &str,
+        params: &P,
+    ) -> Result<R, RpcError> {
+        let until = tokio::time::Instant::now() + CALL_WAIT;
+        loop {
+            let Some(peer) = self.peer_within(until).await else {
+                return Err(self.unreachable(node).await);
+            };
+            match peer.request(method, params).await {
+                Err(e) if e.code == fleetlayer_protocol::rpc::code::CLOSED && tokio::time::Instant::now() < until => {
+                    tracing::info!(
+                        method,
+                        "the link closed before the control plane answered: asking again once it's back"
+                    );
+                }
+                r => return r,
             }
         }
     }

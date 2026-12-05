@@ -1177,6 +1177,19 @@ async fn open_own(socket: &std::path::Path) -> Result<(mcp_bridge::Reader, mcp_b
     Ok((Box::new(r), Box::new(w)))
 }
 
+/// How long a command waits for the node's answer: the node waits up to 45 s for its control plane through a restart
+/// (sc-9875, `CALL_WAIT` in fleetlayer-node), then asks it, so this outlasts both.
+pub const NODE_WAIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// Ask this node, waiting up to [`NODE_WAIT`] for the answer.
+pub async fn ask<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+    peer: &fleetlayer_plugin::Peer,
+    method: &str,
+    params: &P,
+) -> Result<R, fleetlayer_protocol::rpc::RpcError> {
+    peer.request_within(method, params, NODE_WAIT).await
+}
+
 /// How long the node has to answer an open of a shared tool or command: through a control plane restart it waits up to
 /// two minutes for the link to come back before asking (sc-9348), then up to 30 seconds for the open and 15 for the
 /// stream, so this covers all of it.
@@ -2324,7 +2337,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             unreachable!("handled before connecting")
         }
         Command::Status => {
-            let v: Value = peer.request("node/status", &json!({})).await?;
+            let v: Value = ask(&peer, "node/status", &json!({})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2373,8 +2386,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Identity { command } => {
             let v: Value = match command {
-                IdentityCommand::Enrol => peer.request("node/identity_enrol", &json!({})).await?,
-                IdentityCommand::Status => peer.request("node/identity_status", &json!({})).await?,
+                IdentityCommand::Enrol => ask(&peer, "node/identity_enrol", &json!({})).await?,
+                IdentityCommand::Status => ask(&peer, "node/identity_status", &json!({})).await?,
             };
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
@@ -2397,7 +2410,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Me => {
-            let v: Value = peer.request("node/me", &json!({"caller": caller()})).await?;
+            let v: Value = ask(&peer, "node/me", &json!({"caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2406,7 +2419,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Sessions { all, list } => {
             let filter = list.filter(all)?;
-            let v: Value = peer.request("node/sessions", &json!({})).await?;
+            let v: Value = ask(&peer, "node/sessions", &json!({})).await?;
             let node = v["node"].as_str().unwrap_or("?").to_string();
             // Who started each, from the control plane when it's reachable.
             let parents: std::collections::HashMap<String, Value> = peer
@@ -2467,7 +2480,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Find { text, list } | Command::Fleet { find: Some(text), list, .. } => {
             let filter = list.filter(true)?;
-            let v: Value = peer.request("node/find", &json!({"text": text})).await?;
+            let v: Value = ask(&peer, "node/find", &json!({"text": text})).await?;
             if list.raw {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2481,7 +2494,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Fleet { tree, list, .. } => {
-            let mut v: Value = peer.request("node/fleet", &json!({})).await?;
+            let mut v: Value = ask(&peer, "node/fleet", &json!({})).await?;
             let filter = list.filter(list.status.as_deref() == Some("ended"))?;
             if list.raw {
                 println!("{}", serde_json::to_string_pretty(&v)?);
@@ -2520,14 +2533,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Secrets { command: secrets::SecretsCommand::Forget } => {
-            let v: Value = peer.request("node/secrets_forget", &json!({})).await?;
+            let v: Value = ask(&peer, "node/secrets_forget", &json!({})).await?;
             println!(
                 "Removed what {} bundle(s) delivered to this node; the next delivery of each puts it back.",
                 v["forgotten"]
             );
         }
         Command::Secrets { .. } => {
-            let v: Value = peer.request("node/readings", &json!({"kinds": ["secrets.grants"]})).await?;
+            let v: Value = ask(&peer, "node/readings", &json!({"kinds": ["secrets.grants"]})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v["readings"])?);
             } else {
@@ -2631,7 +2644,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             );
             // Who started it, when the control plane remembers.
             if let Some(id) = v["sessionId"].as_str()
-                && let Ok(f) = peer.request::<_, Value>("node/fleet", &json!({"summaries": false})).await
+                && let Ok(f) = ask::<_, Value>(&peer, "node/fleet", &json!({"summaries": false})).await
                 && let Some(s) =
                     f["sessions"].as_array().into_iter().flatten().find(|s| s["sessionId"].as_str() == Some(id))
                 && !s["parent"].is_null()
@@ -2640,7 +2653,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Readings { kinds } => {
-            let v: Value = peer.request("node/readings", &json!({"kinds": kinds})).await?;
+            let v: Value = ask(&peer, "node/readings", &json!({"kinds": kinds})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v["readings"])?);
                 return Ok(());
@@ -2659,7 +2672,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Events { channel, all, peek, limit, target, new: _ } => {
             let args = json!({"channel": channel, "all": all, "peek": peek, "limit": limit, "target": target,
                               "caller": caller()});
-            let v: Value = peer.request("node/events", &args).await?;
+            let v: Value = ask(&peer, "node/events", &args).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v["events"])?);
             } else {
@@ -2690,7 +2703,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let args = json!({"channel": a.channel, "subject": subject, "target": a.target, "caller": caller(),
                 "start": start, "within": within, "kinds": a.kinds, "failures": a.failures, "actions": a.actions,
                 "skipBots": a.skip_bots, "skipAuthors": a.skip_authors});
-            let v: Value = peer.request(method, &args).await?;
+            let v: Value = ask(&peer, method, &args).await?;
             if cli.json {
                 println!("{v}");
             } else if subscribing && !v["commit"].is_null() {
@@ -2717,7 +2730,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Subscriptions => {
-            let v: Value = peer.request("node/subscriptions", &json!({})).await?;
+            let v: Value = ask(&peer, "node/subscriptions", &json!({})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2764,7 +2777,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Watch(a) => {
-            let v: Value = peer.request("node/watch", &watch_request(&a)?).await?;
+            let v: Value = ask(&peer, "node/watch", &watch_request(&a)?).await?;
             if cli.json {
                 println!("{v}");
             } else if v["fired"].as_bool() == Some(true) {
@@ -2780,7 +2793,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Endpoints => {
-            let v: Value = peer.request("node/endpoints", &json!({"caller": caller()})).await?;
+            let v: Value = ask(&peer, "node/endpoints", &json!({"caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2821,7 +2834,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     ("node/endpoint_parser", json!({"endpoint": endpoint, "action": "unset", "caller": caller()}))
                 }
             };
-            let v: Value = peer.request(method, &args).await?;
+            let v: Value = ask(&peer, method, &args).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2902,7 +2915,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Instructions { command: InstructionsCommand::Show { part } } => {
-            let v: Value = peer.request("node/instructions_show", &json!({})).await?;
+            let v: Value = ask(&peer, "node/instructions_show", &json!({})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2917,7 +2930,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Instructions { command: InstructionsCommand::Restore { name, from } } => {
-            let v: Value = peer.request("node/own_file_restore", &json!({"name": name, "from": from})).await?;
+            let v: Value = ask(&peer, "node/own_file_restore", &json!({"name": name, "from": from})).await?;
             println!("{}", v["outcome"].as_str().unwrap_or("done"));
         }
         Command::Instructions { command: InstructionsCommand::Propose { file, part, own, why, base } } => {
@@ -2945,7 +2958,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Watches => {
-            let v: Value = peer.request("node/watches", &json!({})).await?;
+            let v: Value = ask(&peer, "node/watches", &json!({})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -2973,7 +2986,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Unwatch { id } => {
-            let v: Value = peer.request("node/unwatch", &json!({"id": id})).await?;
+            let v: Value = ask(&peer, "node/unwatch", &json!({"id": id})).await?;
             if cli.json {
                 println!("{v}");
             } else if v["removed"].as_bool() == Some(true) {
@@ -2991,7 +3004,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 return Ok(());
             }
             let args = json!({"q": query.join(" "), "session": session, "limit": limit, "mentions": mentions});
-            let v: Value = peer.request("node/summaries", &args).await?;
+            let v: Value = ask(&peer, "node/summaries", &args).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
@@ -3065,7 +3078,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Pages { command: PagesCommand::Shares { page } } => {
             let v: Value =
-                peer.request("node/share", &json!({"page": page, "action": "list", "caller": caller()})).await?;
+                ask(&peer, "node/share", &json!({"page": page, "action": "list", "caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -3074,7 +3087,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Pages { command: PagesCommand::Chat { page, why } } => {
             let v: Value =
-                peer.request("node/pages_chat", &json!({"page": page, "why": why, "caller": caller()})).await?;
+                ask(&peer, "node/pages_chat", &json!({"page": page, "why": why, "caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -3082,7 +3095,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         }
         Command::Commands { node } => {
-            let v: Value = peer.request("node/me", &json!({"caller": caller()})).await?;
+            let v: Value = ask(&peer, "node/me", &json!({"caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&run::listed(&v, node.as_deref()))?);
                 return Ok(());
@@ -3092,7 +3105,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Run { target, why, args } => {
             let (args, why_after) = run::parse_args(&args)?;
             let why = why_after.or(why);
-            let v: Value = peer.request("node/me", &json!({"caller": caller()})).await?;
+            let v: Value = ask(&peer, "node/me", &json!({"caller": caller()})).await?;
             if v["offline"] == true {
                 anyhow::bail!("{} isn't linked to a control plane now", v["node"].as_str().unwrap_or("this node"));
             }
@@ -3132,7 +3145,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 ToolsCommand::Disable { tool } => ("node/tools_disable", json!({"tool": tool})),
                 ToolsCommand::Call { .. } | ToolsCommand::List { .. } => unreachable!("handled before connecting"),
             };
-            let v: Value = peer.request(method, &args).await?;
+            let v: Value = ask(&peer, method, &args).await?;
             if v["enabled"].as_bool() == Some(true) {
                 println!(
                     "{} is offered on any network for the next {} minutes.",
@@ -3261,7 +3274,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let req = json!({"to": to, "action": "add", "with": with, "until": until, "why": why, "chat": chat,
                 "agents": agents, "caller": caller()});
-            let v: Value = peer.request("node/share", &req).await?;
+            let v: Value = ask(&peer, "node/share", &req).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else if let Some(id) = v["pending"].as_str() {
@@ -3279,7 +3292,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             println!("{to} is no longer shared with {with}.");
         }
         Command::Session { command: SessionCommand::Shares { to } } => {
-            let v: Value = peer.request("node/share", &json!({"to": to, "action": "list", "caller": caller()})).await?;
+            let v: Value = ask(&peer, "node/share", &json!({"to": to, "action": "list", "caller": caller()})).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
@@ -3323,7 +3336,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 ),
             };
             let req = json!({"to": to, "tier": tier, "why": why, "caller": caller()});
-            let v: Value = peer.request_within("node/session_tier", &req, std::time::Duration::from_secs(60)).await?;
+            let v: Value = peer.request_within("node/session_tier", &req, NODE_WAIT).await?;
             print_tiered(&v, cli.json);
         }
         Command::Session { command: SessionCommand::Project { to, project, clear } } => {
@@ -3342,7 +3355,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Session { command: SessionCommand::Unpause { to, why } } => {
             let req = json!({"to": to, "unpause": true, "why": why, "caller": caller()});
-            let v: Value = peer.request_within("node/session_tier", &req, std::time::Duration::from_secs(60)).await?;
+            let v: Value = peer.request_within("node/session_tier", &req, NODE_WAIT).await?;
             print_tiered(&v, cli.json);
         }
         Command::Session { command: SessionCommand::Interrupt { to, why } } => {
@@ -3369,7 +3382,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     v["tab"].as_str().or(v["sessionId"].as_str()).unwrap_or_default(),
                     v["node"].as_str().unwrap_or_default()
                 );
-                let subs: Value = peer.request("node/subscriptions", &json!({})).await.unwrap_or_default();
+                let subs: Value = ask(&peer, "node/subscriptions", &json!({})).await.unwrap_or_default();
                 let undo: Vec<String> = subs["subscriptions"]
                     .as_array()
                     .into_iter()
@@ -3496,13 +3509,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Msg { command: Msg::Send { to, text, message, why, queue, untrusted } } => {
             let text = text.or(message).unwrap_or_default();
-            let r: Result<Value, _> = peer
-                .request(
-                    "_fleetlayer.dev/message/send",
-                    &json!({"to": to, "text": text, "caller": caller(), "why": why, "queue": queue,
+            let r: Result<Value, _> = ask(
+                &peer,
+                "_fleetlayer.dev/message/send",
+                &json!({"to": to, "text": text, "caller": caller(), "why": why, "queue": queue,
                         "untrusted": untrusted}),
-                )
-                .await;
+            )
+            .await;
             // A session waiting on its person: what it waits on and the ways on, and exit 75 (try later).
             let v = match r {
                 Err(e)

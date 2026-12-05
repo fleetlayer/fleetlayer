@@ -21,6 +21,14 @@ and a run allowed after its caller left is never started. `fleetlayer run` opens
 before the command started (the restart took its stream, so nothing ran); a call in flight through a shared tool when
 the control plane goes away fails with "try again", since it may already have done its work.
 
+Everything else a command or an MCP tool call asks the control plane (`subscribe`, `fleet`, `me`, `watch`, `events`,
+a message or a start for another node, a plugin's publish or subscribe) waits up to 45 seconds for the link the same
+way (sc-9875). What's safe to ask twice (a read, a subscription, an unwatch) is asked again over the new link when the
+old one closed before the answer; the rest only waits for the link before it's sent. Past 45 seconds the caller is
+told the control plane is unreachable, with why the node's last try to link failed. The CLI waits 90 seconds for the
+node's answer, so it hears that rather than a timeout, and `fleetlayer lease` keeps trying for a minute to find the
+leases authority, open it and read from it.
+
 ## Node → control plane
 
 | Method | Kind | Params → result |

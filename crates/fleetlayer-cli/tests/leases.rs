@@ -512,3 +512,37 @@ fn a_waiting_run_leaves_the_line_when_its_script_is_killed() {
         let _ = Command::new("kill").arg(pid.trim()).status();
     }
 }
+
+/// A control-plane restart doesn't fail callers (sc-9875): a subscribe and a lease call started while the control
+/// plane is down (a deploy's restart) wait for it and succeed once it's back, instead of failing at once.
+#[test]
+fn a_subscribe_and_a_lease_call_ride_through_a_control_plane_restart() {
+    let f = one_slot_fleet("flride");
+    f.hub.service("stop", "control");
+    wait_until("the node to see the control plane gone", 30, || !f.hub.linked());
+    let spawn = |args: &[&str]| {
+        f.hub
+            .command("fleetlayer")
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let subscribe = spawn(&["subscribe", "ci", "--subject", "o/api", "--target", "review@hub"]);
+    let list = spawn(&["--json", "lease", "list", "--at", "leases@hub"]);
+    // Down for a few seconds, as during a deploy, with both calls waiting.
+    std::thread::sleep(Duration::from_secs(4));
+    f.hub.service("start", "control");
+    for (what, child) in [("subscribe", subscribe), ("lease list", list)] {
+        let o = child.wait_with_output().unwrap();
+        assert!(
+            o.status.success(),
+            "{what} failed through the restart: {}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let subs = f.hub.fleetlayer(&["--json", "subscriptions"]);
+    assert!(String::from_utf8_lossy(&subs.stdout).contains("o/api"), "{}", String::from_utf8_lossy(&subs.stdout));
+}

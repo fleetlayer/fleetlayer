@@ -530,9 +530,8 @@ async fn publish_event(
     if let Some(why) = event_problem(&e) {
         return Err(RpcError::invalid_params(why));
     }
-    let peer = node.link.peer().await.ok_or_else(|| {
-        RpcError::not_here(format!("{} isn't linked to a control plane now; try again later", node.name))
-    })?;
+    // Through a control-plane restart it waits for the link (sc-9875).
+    let peer = node.link.peer_or_wait(&node.name).await?;
     let mut v = serde_json::to_value(&e).map_err(RpcError::internal)?;
     v["caller"] = json!(format!("plugin:{plugin}"));
     peer.request_within(fleetlayer_protocol::link::method::PUBLISH, &v, PUBLISH_TIMEOUT).await
@@ -555,9 +554,8 @@ pub async fn deliver_event(node: &Node, plugin: &str, d: &ext::EventDelivery) ->
 /// A plugin's subscribe, unsubscribe or catch-up, as itself (`plugin:<name>@<node>`), through the control plane.
 async fn plugin_events(node: &Node, plugin: &str, method: &str, p: Value) -> Result<Value, RpcError> {
     use fleetlayer_protocol::link as l;
-    let peer = node.link.peer().await.ok_or_else(|| {
-        RpcError::not_here(format!("{} isn't linked to a control plane now; try again later", node.name))
-    })?;
+    // Through a control-plane restart it waits for the link (sc-9875).
+    let peer = node.link.peer_or_wait(&node.name).await?;
     let target = format!("plugin:{plugin}@{}", node.name);
     let channel = || p["channel"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
     match method {
@@ -714,10 +712,14 @@ impl Handler for FromPlugin {
             }
             ext::method::FLEET_QUERY => {
                 self.grant("fleet.query")?;
-                let peer = self.node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here(format!("{} isn't linked to a control plane now", self.node.name))
-                })?;
-                peer.request::<_, Value>(fleetlayer_protocol::link::method::FLEET, &json!({"summaries": false})).await
+                self.node
+                    .link
+                    .ask_again::<_, Value>(
+                        &self.node.name,
+                        fleetlayer_protocol::link::method::FLEET,
+                        &json!({"summaries": false}),
+                    )
+                    .await
             }
             ext::method::SESSION_ANSWER | ext::method::SESSION_CLOSE | ext::method::SESSION_COMMAND => {
                 use fleetlayer_protocol::link::SessionAction;

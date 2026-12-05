@@ -293,28 +293,17 @@ impl Local {
                 node.ask_observer(ext::method::SUMMARY_IMPORT, &p, std::time::Duration::from_secs(600)).await
             }
             "node/find" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
-                let mut v: Value = peer.request(l::method::FIND, &json!({"text": p["text"]})).await?;
+                let mut v: Value =
+                    node.link.ask_again(&node.name, l::method::FIND, &json!({"text": p["text"]})).await?;
                 crate::sealed::open_in(node, crate::sealed::Answer::Find, &mut v).await;
                 Ok(v)
             }
             "node/summaries" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
-                let mut v: Value = peer.request(l::method::SUMMARIES_SEARCH, &p).await?;
+                let mut v: Value = node.link.ask_again(&node.name, l::method::SUMMARIES_SEARCH, &p).await?;
                 crate::sealed::open_in(node, crate::sealed::Answer::Summaries, &mut v).await;
                 Ok(v)
             }
             "node/fleet" | "node/subscriptions" | "node/subscribe" | "node/unsubscribe" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
                 let (m, p) = match method {
                     "node/fleet" => (l::method::FLEET, json!({})),
                     "node/subscriptions" => (l::method::SUBSCRIPTIONS, json!({})),
@@ -339,7 +328,8 @@ impl Local {
                         )
                     }
                 };
-                let mut v: Value = peer.request(m, &p).await?;
+                // Each is safe to ask twice: a read, or a subscription kept once per channel, subject and target.
+                let mut v: Value = node.link.ask_again(&node.name, m, &p).await?;
                 if m == l::method::FLEET {
                     crate::sealed::open_in(node, crate::sealed::Answer::Fleet, &mut v).await;
                 }
@@ -347,17 +337,14 @@ impl Local {
             }
             "node/parser_test" => crate::parsers::test(&p).await,
             "node/endpoints" | "node/endpoint_config" | "node/endpoint_parser" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 // As the calling session, or the node's shell when it isn't one.
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let caller = format!("{caller}@{}", node.name);
                 if method == "node/endpoints" {
-                    return peer.request::<_, Value>(l::method::ENDPOINTS, &json!({"caller": caller})).await;
+                    return node.link.ask_again(&node.name, l::method::ENDPOINTS, &json!({"caller": caller})).await;
                 }
                 if method == "node/endpoint_parser" {
                     return crate::parsers::local(node, &peer, &caller, &p).await;
@@ -379,12 +366,9 @@ impl Local {
                 Ok(json!({"outcome": outcome}))
             }
             "node/instructions_show" | "node/instructions_propose" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 if method == "node/instructions_show" {
-                    return peer.request::<_, Value>(l::method::INSTRUCTIONS_SHOW, &json!({})).await;
+                    return node.link.ask_again(&node.name, l::method::INSTRUCTIONS_SHOW, &json!({})).await;
                 }
                 // Always as the calling session: it's told what came of its proposal.
                 let c = self
@@ -401,10 +385,7 @@ impl Local {
                 peer.request::<_, Value>(l::method::INSTRUCTIONS_PROPOSE, &r).await
             }
             "node/watch" | "node/unwatch" | "node/watches" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 match method {
                     "node/watch" => {
                         // Always for the calling session: a watch's note is its own words, never another's.
@@ -426,15 +407,14 @@ impl Local {
                         }
                         peer.request::<_, Value>(l::method::WATCH, &w).await
                     }
-                    "node/unwatch" => peer.request::<_, Value>(l::method::UNWATCH, &json!({"id": p["id"]})).await,
-                    _ => peer.request::<_, Value>(l::method::WATCHES, &json!({})).await,
+                    "node/unwatch" => {
+                        node.link.ask_again(&node.name, l::method::UNWATCH, &json!({"id": p["id"]})).await
+                    }
+                    _ => node.link.ask_again(&node.name, l::method::WATCHES, &json!({})).await,
                 }
             }
             "node/events" => {
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 let target = match p.get("target").and_then(Value::as_str) {
                     Some(t) => not_a_plugin(t.to_string())?,
                     None => {
@@ -535,12 +515,12 @@ impl Local {
                 let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let mut local = json!({"node": node.name, "caller": caller, "address": format!("{caller}@{}", node.name),
                     "harness": c.as_ref().and_then(|s| s.meta.harness.clone())});
-                match node.link.peer().await {
-                    Some(peer) => {
-                        let me: Value = peer.request(l::method::ME, &l::MeRequest { caller }).await?;
-                        local["me"] = me;
-                    }
-                    None => local["offline"] = json!(true),
+                // Through a control-plane restart it waits for the link (sc-9875): `fleetlayer lease` finds the leases
+                // authority here.
+                match node.link.ask_again::<_, Value>(&node.name, l::method::ME, &l::MeRequest { caller }).await {
+                    Ok(me) => local["me"] = me,
+                    Err(e) if e.code == fleetlayer_protocol::rpc::code::NOT_HERE => local["offline"] = json!(true),
+                    Err(e) => return Err(e),
                 }
                 answer(&local)
             }
@@ -732,9 +712,7 @@ impl Local {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
-                let peer = node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here(format!("{} isn't linked to a control plane now, which keeps tiers", node.name))
-                })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?;
                 let (to, address) = crate::sealed_names::address_of(node, to).await?;
                 let req = l::SessionTier {
@@ -752,12 +730,7 @@ impl Local {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
-                let peer = node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here(format!(
-                        "{} isn't linked to a control plane now, which holds role windows",
-                        node.name
-                    ))
-                })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 let role = || p["role"].as_str().map(str::to_string).ok_or_else(|| RpcError::invalid_params("role"));
                 match method {
                     "node/role_activate" => {
@@ -790,9 +763,7 @@ impl Local {
                     why: p["why"].as_str().map(str::to_string),
                     peek: false,
                 };
-                let peer = node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here(format!("{} isn't linked to a control plane now, so it can't ask", node.name))
-                })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 peer.request_within::<_, Value>(l::method::ACCESS_CHECK, &req, std::time::Duration::from_secs(15)).await
             }
             "node/share" => {
@@ -821,10 +792,7 @@ impl Local {
                 } else {
                     l::method::INTERVIEW_NOTE
                 };
-                let peer =
-                    node.link.peer().await.ok_or_else(|| {
-                        RpcError::not_here(format!("{} isn't linked to a control plane now", node.name))
-                    })?;
+                let peer = node.link.peer_or_wait(&node.name).await?;
                 peer.request_within(m, &say, std::time::Duration::from_secs(30)).await
             }
             "node/pages_chat" => {

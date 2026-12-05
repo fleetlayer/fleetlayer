@@ -225,11 +225,8 @@ pub async fn send(
     if let Some(n) = target_node
         && n != node.name
     {
-        let peer = node.link.peer().await.ok_or_else(|| {
-            RpcError::not_here(format!(
-                "{to} is on another node ({n}), and this node isn't linked to a control plane now"
-            ))
-        })?;
+        // Through a control-plane restart it waits for the link (sc-9875).
+        let peer = node.link.peer_or_wait(&node.name).await?;
         let req = fleetlayer_protocol::link::SendRequest {
             to: to.clone(),
             delivery_id,

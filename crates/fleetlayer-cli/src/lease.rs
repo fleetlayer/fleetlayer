@@ -591,7 +591,39 @@ fn report(lease: &Value, as_json: bool) {
 
 /// The authority's tool and node, `(tool, node)`.
 async fn target(socket: &Path, at: &At) -> anyhow::Result<(String, String)> {
-    find_tool(socket, at.at.as_deref(), "leases", "leases authority", "FLEETLAYER_LEASES").await
+    ride_through(|| find_tool(socket, at.at.as_deref(), "leases", "leases authority", "FLEETLAYER_LEASES")).await
+}
+
+/// How long a lease command keeps trying through a restart (the control plane's or the authority's node's) before it
+/// fails: a deploy's restart is about 12 seconds (sc-9875).
+const RIDE_THROUGH: Duration = Duration::from_secs(60);
+
+/// Run `f`, trying again with backoff for up to [`RIDE_THROUGH`] while it fails in passing ([`transient`]), saying so
+/// on stderr. Only for what's safe to do twice: finding the authority, opening a connection, reading.
+async fn ride_through<T, F, Fut>(mut f: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    let began = tokio::time::Instant::now();
+    let mut backoff = Duration::from_secs(1);
+    loop {
+        match f().await {
+            Err(e) if transient(&e) && began.elapsed() + backoff < RIDE_THROUGH => {
+                eprintln!("{e}; trying again in {}s ({} so far)", backoff.as_secs(), so_far(began.elapsed()));
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(10));
+            }
+            Err(e) if transient(&e) => {
+                anyhow::bail!(
+                    "{e}. Still failing after {}s: the control plane or the leases authority's node is \
+                    unreachable; try again in a minute",
+                    began.elapsed().as_secs()
+                )
+            }
+            r => return r,
+        }
+    }
 }
 
 /// How long a waiting command keeps looking for an authority that isn't there (its node redeploying): long enough
@@ -637,7 +669,7 @@ pub(crate) async fn find_tool(
     })?;
     let (r, w) = stream.into_split();
     let (peer, _task) = fleetlayer_plugin::connect(r, w, std::sync::Arc::new(crate::NoRequests));
-    let v: Value = peer.request("node/me", &json!({"caller": crate::caller()})).await?;
+    let v: Value = crate::ask(&peer, "node/me", &json!({"caller": crate::caller()})).await?;
     let found: Vec<(String, String)> = v["me"]["tools"]
         .as_array()
         .into_iter()
@@ -676,18 +708,7 @@ async fn open(socket: &Path, target: &(String, String)) -> anyhow::Result<Conn> 
 /// Open the connection, trying again a few times when the way there failed in passing ([`transient`]: the node or the
 /// control plane restarting, or the proxy in front of it answering 502, 503 or 504).
 async fn open_as(socket: &Path, target: &(String, String), client: &str) -> anyhow::Result<Conn> {
-    let waits = [Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(4)];
-    let mut attempt = 0;
-    loop {
-        match open_once(socket, target, client).await {
-            Err(e) if attempt < waits.len() && transient(&e) => {
-                eprintln!("{e}; trying again");
-                tokio::time::sleep(waits[attempt]).await;
-                attempt += 1;
-            }
-            r => return r,
-        }
-    }
+    ride_through(|| open_once(socket, target, client)).await
 }
 
 async fn open_once(socket: &Path, (tool, node): &(String, String), client: &str) -> anyhow::Result<Conn> {
@@ -826,6 +847,14 @@ async fn call(
     args: Value,
     progress: bool,
 ) -> anyhow::Result<Value> {
+    // A read, or setting a kind down or up, is asked again when the connection broke before the answer (a restart).
+    if matches!(name, "list" | "show" | "check" | "kind") {
+        return ride_through(|| async {
+            let mut conn = open(socket, target).await?;
+            conn.call(name, args.clone(), progress, |_| {}).await
+        })
+        .await;
+    }
     let mut conn = open(socket, target).await?;
     conn.call(name, args, progress, |_| {}).await
 }
