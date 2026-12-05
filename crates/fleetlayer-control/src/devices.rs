@@ -2007,8 +2007,8 @@ mod tests {
         let e = crate::api::say_posted(app.clone(), h.clone(), say).await.unwrap_err();
         assert_ne!(e.0, StatusCode::UNAUTHORIZED);
         assert_ne!(e.0, StatusCode::FORBIDDEN, "{e:?}");
-        // A say's body: nobody unknown gets it read; a device may send its pictures' worth, anything else the usual
-        // 2 MB and no pictures.
+        // A say's body: nobody unknown gets it read; a device, or the dashboard's delegate token acting for a person
+        // (sc-9814), may send its pictures' worth, anything else (a page's chat) the usual 2 MB and no pictures.
         let post =
             |h: HeaderMap, body: Vec<u8>| crate::api::post_say(State(app.clone()), h, axum::body::Body::from(body));
         let words =
@@ -2017,11 +2017,23 @@ mod tests {
         assert_eq!(post(HeaderMap::new(), words(0)).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
         assert_ne!(post(h.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(post(h.clone(), words(14 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
-        assert_eq!(post(bearer(&delegate), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        let speak = db::add_token(&app.db, DEFAULT_TENANT, "pages", "speak").await.unwrap();
+        let mut page_as_sam = bearer(&speak);
+        page_as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        let mut dash_as_sam = bearer(&delegate);
+        dash_as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
+        assert_ne!(post(dash_as_sam.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post(dash_as_sam.clone(), words(14 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(post(page_as_sam.clone(), words(3 << 20)).await.unwrap_err().0, StatusCode::PAYLOAD_TOO_LARGE);
         let pictured =
             json!({"to": "api@laptop", "text": "hi", "images": [{"mediaType": "image/png", "data": "iVBORw0KGgo="}]});
+        let e = post(page_as_sam, pictured.to_string().into_bytes()).await.unwrap_err();
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("own device or the dashboard"), "{e:?}");
+        let e = post(dash_as_sam, pictured.to_string().into_bytes()).await.unwrap_err();
+        // Past the token as Sam: what stops these is only that the session takes no pictures.
+        assert!(e.1.contains("doesn't take pictures"), "the dashboard's pictures go as Sam: {e:?}");
         let e = post(bearer(&delegate), pictured.to_string().into_bytes()).await.unwrap_err();
-        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("own device"), "{e:?}");
+        assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("Fleetlayer-Person"), "naming nobody: {e:?}");
         let answer: PostAnswer =
             serde_json::from_value(json!({"to": "api@laptop", "prompt": "p1", "answers": [{"pick": 1}]})).unwrap();
         let e = post_answer(State(app.clone()), h.clone(), Json(answer)).await.unwrap_err();
@@ -2044,7 +2056,6 @@ mod tests {
         assert_eq!(e.0, StatusCode::FORBIDDEN, "{e:?}");
         let e = post_answer(State(app.clone()), bearer(&delegate), Json(answer_to("api@laptop"))).await.unwrap_err();
         assert_eq!(e.0, StatusCode::FORBIDDEN, "no person named: {e:?}");
-        let speak = db::add_token(&app.db, DEFAULT_TENANT, "pages", "speak").await.unwrap();
         let mut page_as_sam = bearer(&speak);
         page_as_sam.insert(crate::api::PERSON_HEADER, sam.parse().unwrap());
         let e = post_answer(State(app.clone()), page_as_sam, Json(answer_to("api@laptop"))).await.unwrap_err();

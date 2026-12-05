@@ -44,6 +44,9 @@ pub fn icon(name: &str) -> String {
         }
         "arrow-right" => r#"<path d="M5 12l14 0"/><path d="M13 18l6 -6"/><path d="M13 6l6 6"/>"#,
         "arrow-down" => r#"<path d="M12 5l0 14"/><path d="M18 13l-6 6"/><path d="M6 13l6 6"/>"#,
+        "photo-plus" => {
+            r#"<path d="M15 8h.01"/><path d="M12.5 21h-6.5a3 3 0 0 1 -3 -3v-12a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l4 4"/><path d="M14 14l1 -1c.67 -.644 1.45 -.824 2.182 -.54"/><path d="M16 19h6"/><path d="M19 16v6"/>"#
+        }
         "check" => r#"<path d="M5 12l5 5l10 -10"/>"#,
         "x" => r#"<path d="M18 6l-12 12"/><path d="M6 6l12 12"/>"#,
         "alert-triangle" => {

@@ -580,7 +580,7 @@ still be queued.
 
 **Pictures with what's said.** `POST /v1/sessions/say` takes `images: [{mediaType, data}]` (`data`
 is the image's bytes as base64): at most 4, each a PNG or a JPEG of at most 5 MB, 8 MB together, from the
-person's own device only, and `text`
+person's own device or the dashboard's `delegate` token naming them (never a page's chat), and `text`
 may then be empty. What a picture is comes from its first bytes, never from `mediaType`. The control plane checks all
 of this and sends nothing to a session whose `capabilities.say.pictures` is missing, which would type the text and drop the
 pictures; the audit

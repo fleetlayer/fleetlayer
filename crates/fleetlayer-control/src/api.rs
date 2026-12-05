@@ -2353,19 +2353,22 @@ async fn moved_on(app: &App, to: &str, expected: &str) -> Result<(), (StatusCode
 /// `Fleetlayer-Person` (a service people sign in to, acting for them), checked as that person's `attach` on the
 /// session and audited as them with the exact text: no service or agent says anything on its own.
 pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, body: axum::body::Body) -> ApiResult {
-    // Who's asking is settled before a byte of the body is read: a device may send pictures with it (up to
-    // `SAY_BODY_WITH_PICTURES`), anything else the usual 2 MB, and nobody without a token gets the body read at all.
+    // Who's asking is settled before a byte of the body is read: a person's device, or the dashboard's delegate token
+    // acting for them (sc-9814), may send pictures with it (up to `SAY_BODY_WITH_PICTURES`), anything else the usual
+    // 2 MB, and nobody without a token gets the body read at all.
     let device = crate::devices::of(&app, &headers).await?.is_some();
+    let mut pictured = device;
     if !device {
-        let known = match bearer(&headers) {
-            Some(token) => db::token_info(&app.db, token).await.map_err(internal)?.is_some(),
-            None => false,
+        let scope = match bearer(&headers) {
+            Some(token) => db::token_info(&app.db, token).await.map_err(internal)?.map(|(_, scope, _)| scope),
+            None => None,
         };
-        if !known {
+        let Some(scope) = scope else {
             return Err((StatusCode::UNAUTHORIZED, "a delegate token is needed".to_string()));
-        }
+        };
+        pictured = scope == "delegate";
     }
-    let limit = if device { SAY_BODY_WITH_PICTURES } else { 2 << 20 };
+    let limit = if pictured { SAY_BODY_WITH_PICTURES } else { 2 << 20 };
     // A few big bodies at a time, each given half a minute to arrive.
     let Ok(_slot) = SAY_BODIES.try_acquire() else {
         return Err((StatusCode::TOO_MANY_REQUESTS, "too many messages are arriving at once: try again".into()));
@@ -2378,14 +2381,14 @@ pub async fn post_say(State(app): State<Arc<App>>, headers: HeaderMap, body: axu
     drop(_slot);
     let s: PostSay = serde_json::from_slice(&bytes).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
     drop(bytes);
-    // Pictures only from the person's own device: a service acting for them (a page's chat) sends words.
-    if !device && !s.images.is_empty() {
-        return Err((StatusCode::FORBIDDEN, "pictures are sent from a person's own device".into()));
+    // Pictures only from the person's own device or the dashboard acting for them: a page's chat sends words.
+    if !pictured && !s.images.is_empty() {
+        return Err((StatusCode::FORBIDDEN, "pictures are sent from a person's own device or the dashboard".into()));
     }
     say_posted(app, headers, s).await
 }
 
-/// The most bytes of a say from a device: its pictures (8 MB, as base64) and its words.
+/// The most bytes of a say from a device or the dashboard: its pictures (8 MB, as base64) and its words.
 const SAY_BODY_WITH_PICTURES: usize = 14 << 20;
 /// How many say bodies are read at once.
 static SAY_BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);

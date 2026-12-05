@@ -14,6 +14,14 @@ fn now_ms() -> i64 {
     crate::views::now_ms()
 }
 
+/// What every made-up session can do from elsewhere, as a Claude Code session's node says: pictures with a message,
+/// and its prompts answered.
+fn capabilities() -> Value {
+    json!({"say": {"multiline": true, "whileWorking": "queue",
+            "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]}},
+        "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}}})
+}
+
 fn iso(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map(|t| t.to_string()).unwrap_or_default()
 }
@@ -181,7 +189,8 @@ impl Demo {
         let session = |id: &str, node: &str, tab: &str, harness: &str, status: &str, ago: i64, sentence: &str| {
             json!({"sessionId": id, "manager": "herdr", "harnessPlugin": if harness == "codex" { "codex" } else { "claude-code" },
                 "cwd": format!("/home/agent/code/{tab}"), "title": tab, "updatedAt": iso(now - ago),
-                "meta": {"harness": harness, "tab": tab, "status": status, "statusChangedAt": iso(now - ago), "running": true},
+                "meta": {"harness": harness, "tab": tab, "status": status, "statusChangedAt": iso(now - ago), "running": true,
+                    "capabilities": capabilities()},
                 "ended": null, "node": node, "summary": {"sentence": sentence}})
         };
         let working_or = |i: i64, s: &'static str| if (tick + i) % 3 == 0 { s } else { "working" };

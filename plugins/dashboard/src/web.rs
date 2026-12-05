@@ -1368,8 +1368,6 @@ fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
 #[derive(Deserialize)]
 struct SayForm {
     csrf: String,
-    #[serde(default)]
-    text: String,
 }
 
 /// The most a message from the message box may be, as the control plane takes from anyone but a device.
@@ -1377,7 +1375,9 @@ const SAY_MAX: usize = crate::prompt::WORDS_MAX;
 
 /// What the message box's three buttons ask the control plane to do, as the person.
 enum Act {
-    Say(String),
+    /// Words, the pictures with them (sc-9814, stage 4), and the page's own ID for the message, so a retry after a
+    /// send that seemed to fail is never typed twice.
+    Say(String, Vec<crate::pictures::Sent>, Option<String>),
     Interrupt,
     SendNow,
     /// The prompt card's fields (sc-9814, stage 3), checked against the prompt the session shows now.
@@ -1444,15 +1444,30 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
                 Err(why) => return done(false, why),
             }
         }
-        Act::Say(text) => {
+        Act::Say(text, pictures, message_id) => {
             let text = text.replace("\r\n", "\n");
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && pictures.is_empty() {
                 return done(false, "Write something first.".into());
             }
             if text.chars().count() > SAY_MAX {
                 return done(false, format!("That's too long to send: at most {} characters.", SAY_MAX));
             }
-            ("/v1/sessions/say", serde_json::json!({"text": text, "from": "dashboard"}))
+            let x = snap.sessions.iter().find(|s| s.node == node && s.session_id == id).expect("checked above");
+            let images = match crate::pictures::check(x, pictures) {
+                Ok(i) => i,
+                Err(why) => return done(false, why),
+            };
+            let mut b = serde_json::json!({"text": text, "from": "dashboard"});
+            if !images.is_empty() {
+                b["images"] = Value::Array(images);
+            }
+            // As the control plane takes one: 8 to 64 letters, digits, - or _; anything else is left out.
+            if let Some(m) = message_id.as_deref().filter(|m| {
+                (8..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            }) {
+                b["messageId"] = Value::String(m.to_string());
+            }
+            ("/v1/sessions/say", b)
         }
         Act::Interrupt => ("/v1/sessions/interrupt", serde_json::json!({})),
         Act::SendNow => ("/v1/sessions/send-now", serde_json::json!({})),
@@ -1460,7 +1475,7 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
     body["to"] = Value::String(format!("{id}@{node}"));
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(
-            serde_json::json!({"done": match act { Act::Say(_) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered" }}),
+            serde_json::json!({"done": match act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered" }}),
         ),
         (Source::Control(c), person) => c.post_for(path, &body, person).await,
     };
@@ -1482,6 +1497,14 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
             app.cache.forget().await;
             done(true, words)
         }
+        // It may have gone through: the page keeps the message's ID for a retry, which then never types it twice.
+        Err(e @ Failed::Down(_)) if json => no_store(
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                axum::Json(serde_json::json!({"ok": false, "words": act_refused(&e), "retry": true})),
+            )
+                .into_response(),
+        ),
         Err(e) => done(false, act_refused(&e)),
     }
 }
@@ -1509,14 +1532,69 @@ fn act_refused(e: &Failed) -> String {
     }
 }
 
+/// A message with pictures, as the page's script sends it (JSON: a form would carry the pictures half as big again).
+#[derive(Deserialize)]
+struct SayJson {
+    csrf: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    images: Vec<crate::pictures::Sent>,
+    #[serde(default, rename = "messageId")]
+    message_id: Option<String>,
+}
+
+/// How many message bodies the dashboard reads at once: with pictures, one may be 14 MB.
+static SAY_BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 async fn session_say(
     State(app): St,
     headers: HeaderMap,
     UrlPath((node, id)): UrlPath<(String, String)>,
-    Form(f): Form<SayForm>,
+    body: axum::body::Body,
 ) -> Response {
-    let csrf = f.csrf.clone();
-    session_act(app, headers, node, id, &csrf, Act::Say(f.text)).await
+    // Who's asking is settled before a byte of the body is read, which may be 14 MB with pictures: a few at a time,
+    // each given half a minute to arrive.
+    if let Err(r) = viewer(&app, &headers, &format!("/sessions/{}/{}", enc(&node), enc(&id))).await {
+        return r;
+    }
+    let Ok(_slot) = SAY_BODIES.try_acquire() else {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many messages are arriving at once: send it again.")
+            .into_response();
+    };
+    let body = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        axum::body::to_bytes(body, crate::pictures::BODY_MAX),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(_)) => return (StatusCode::PAYLOAD_TOO_LARGE, "That message is too big to send.").into_response(),
+        Err(_) => {
+            return (StatusCode::REQUEST_TIMEOUT, "That message took too long to arrive: send it again.")
+                .into_response();
+        }
+    };
+    drop(_slot);
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("application/json"));
+    let (csrf, text, images, message_id) = if json {
+        match serde_json::from_slice::<SayJson>(&body) {
+            Ok(f) => (f.csrf, f.text, f.images, f.message_id),
+            Err(_) => {
+                return (StatusCode::BAD_REQUEST, "That message didn't arrive whole: send it again.").into_response();
+            }
+        }
+    } else {
+        let field = |k: &str| {
+            form_urlencoded::parse(&body).find(|(f, _)| f == k).map(|(_, v)| v.into_owned()).unwrap_or_default()
+        };
+        let m = field("messageId");
+        (field("csrf"), field("text"), vec![], (!m.is_empty()).then_some(m))
+    };
+    session_act(app, headers, node, id, &csrf, Act::Say(text, images, message_id)).await
 }
 
 /// `POST /_/sessions/<node>/<id>/answer`: the prompt card's form (sc-9814, stage 3), as the person, through the control
@@ -2944,6 +3022,53 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
     }
 
+    /// Pictures go with a message as the person (sc-9814, stage 4): the page's script sends JSON, the dashboard
+    /// checks each picture's type from its bytes and the session's limits, and nothing it refuses reaches the control
+    /// plane.
+    #[tokio::test]
+    async fn pictures_go_with_a_message_as_the_person() {
+        use base64::Engine as _;
+        let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+        let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
+        assert!(page.contains(r#"data-pics-max="4""#) && page.contains("composer-attach"), "{page}");
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        let say = |body: Value| {
+            let req = Request::post("/_/sessions/laptop/s1/say")
+                .header(header::COOKIE, &sam)
+                .header(header::ACCEPT, "application/json")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            router(app.clone()).oneshot(req)
+        };
+        let png = b64(b"\x89PNG\r\n\x1a\nmade-up");
+        let r =
+            say(serde_json::json!({"csrf": csrf, "text": "", "images": [{"mediaType": "image/jpeg", "data": png}]}))
+                .await
+                .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert!(
+            seen.lock().unwrap().contains(&("say s1@laptop  +image/png".into(), Some("p_sam".into()))),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        // A big one fits under the route's own limit (the dashboard's usual 2 MB would refuse it).
+        let mut big = b"\xff\xd8\xff".to_vec();
+        big.resize(3 << 20, 0);
+        let r = say(serde_json::json!({"csrf": csrf, "text": "big", "images": [{"mediaType": "image/jpeg", "data": b64(&big)}]})).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let before = seen.lock().unwrap().len();
+        for bad in [
+            serde_json::json!({"csrf": csrf, "text": "x", "images": [{"mediaType": "image/png", "data": b64(b"<svg onload=x>")}]}),
+            serde_json::json!({"csrf": csrf, "text": "x", "images": (0..5).map(|_| serde_json::json!({"data": png})).collect::<Vec<_>>()}),
+            serde_json::json!({"csrf": "forged", "text": "x", "images": [{"data": png}]}),
+        ] {
+            let r = say(bad).await.unwrap();
+            assert_ne!(r.status(), StatusCode::OK);
+        }
+        assert_eq!(seen.lock().unwrap().len(), before, "{:?}", seen.lock().unwrap());
+    }
+
     /// A blocked session's prompt is answered on its page as the person (sc-9814, stage 3): the pick through the
     /// control plane's answer, a refusal's words said after it, the card in the chat's updates, and nothing sent for
     /// a prompt the session no longer shows, a forged form or a session outside the view.
@@ -3466,6 +3591,7 @@ mod tests {
                     // (Sam: api; Kim: invoices); the token alone, or another scope, every one.
                     let h = if scope == "delegate" { h } else { HeaderMap::new() };
                     let api = serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"tab": "api-tab", "status": "idle",
+                        "capabilities": {"say": {"pictures": {}}, "prompts": {"answer": {}}},
                         "prompt": {"id": "p1", "kind": "permission", "tool": {"name": "Bash", "kind": "shell", "command": "make deploy"},
                             "options": [{"n": 1, "label": "Yes"}, {"n": 2, "label": "No, and tell Claude what to do differently"}]}}});
                     let inv = serde_json::json!({"sessionId": "s2", "node": "billing", "meta": {"tab": "invoices-tab", "status": "idle"}});
@@ -3536,14 +3662,17 @@ mod tests {
                     move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
                         // As the real one: a person's `attach`; Sam may say things in s1 only, and nothing past 409.
                         let to = b["to"].as_str().unwrap_or_default().to_string();
-                        s5.lock().unwrap().push((format!("say {to} {}", b["text"].as_str().unwrap_or_default()), person(&h)));
+                        let pics = b["images"].as_array().map(|i| i.iter().map(|p| format!(" +{}", p["mediaType"].as_str().unwrap_or_default())).collect::<String>()).unwrap_or_default();
+                        s5.lock().unwrap().push((format!("say {to} {}{pics}", b["text"].as_str().unwrap_or_default()), person(&h)));
                         match (person(&h).as_deref(), to.as_str()) {
                             (Some("p_sam"), "s1@laptop") if b["text"] == "busy" => (StatusCode::CONFLICT, axum::Json(serde_json::json!({"message": "api-tab@laptop is waiting on a prompt: answer it first"}))).into_response(),
                             (Some("p_sam"), "s1@laptop") => axum::Json(serde_json::json!({"node": "laptop", "sessionId": "s1", "tab": "api-tab", "done": "queued"})).into_response(),
                             _ => (StatusCode::FORBIDDEN, "may not attach").into_response(),
                         }
                     }
-                }),
+                })
+                // As the real one: a message with pictures may be up to 14 MB.
+                .layer(axum::extract::DefaultBodyLimit::max(14 << 20)),
             )
             .route(
                 "/v1/sessions/answer",

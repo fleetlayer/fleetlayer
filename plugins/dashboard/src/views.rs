@@ -1618,6 +1618,8 @@ pub fn session_queue(x: &Session, base: &str, csrf: &str, can_say: bool) -> Stri
 /// say, as the phone's do. `can_say` is why it can't be used, when it can't (no person, or no delegate token);
 /// `note`, what the last send did (`Ok`) or why it didn't go (`Err`), when the page shows it without script;
 /// `draft_owner`, whose unsent draft the browser keeps (one person's never shows to the next on a shared browser).
+/// Pictures (sc-9814, stage 4) are added with script only (pick, paste or drop), within what the session takes: the
+/// button stays hidden until the page's script shows it.
 pub fn composer(
     x: &Session,
     base: &str,
@@ -1626,6 +1628,7 @@ pub fn composer(
     can_say: Result<(), &str>,
     note: Option<Result<&str, &str>>,
 ) -> String {
+    let pics = crate::pictures::limits(x);
     if let Some(w) = can_say.err() {
         return format!(r#"<p class="hint composer-off" role="note">{}</p>"#, esc(w));
     }
@@ -1635,13 +1638,28 @@ pub fn composer(
         None => String::new(),
     };
     format!(
-        r#"<form class="composer" method="post" action="{base}/say" data-draft="{draft}"><input type="hidden" name="csrf" value="{csrf}"><div class="composer-box"><label class="sr-only" for="say-text">Message to {tab}</label><textarea id="say-text" class="composer-text" name="text" rows="1" maxlength="100000" placeholder="Message {tab}" required></textarea><div class="composer-actions"><button type="submit" class="btn btn-sm composer-stop" formaction="{base}/interrupt" formnovalidate{stop_hidden}>{stop_icon}Stop</button><button type="submit" class="btn btn-sm btn-primary composer-send">Send</button></div></div><p class="composer-note" role="status" aria-live="polite">{note_html}</p></form>"#,
+        r#"<form class="composer" method="post" action="{base}/say" data-draft="{draft}"{pic_data}><input type="hidden" name="csrf" value="{csrf}"><ul class="composer-pics" aria-label="Pictures to send" hidden></ul><div class="composer-box">{attach}<label class="sr-only" for="say-text">Message to {tab}</label><textarea id="say-text" class="composer-text" name="text" rows="1" maxlength="100000" placeholder="Message {tab}" required></textarea><div class="composer-actions"><button type="submit" class="btn btn-sm composer-stop" formaction="{base}/interrupt" formnovalidate{stop_hidden}>{stop_icon}Stop</button><button type="submit" class="btn btn-sm btn-primary composer-send">Send</button></div></div><p class="composer-note" role="status" aria-live="polite">{note_html}</p></form>"#,
         base = esc(base),
         draft = esc(&format!("{}/{}/{}", draft_owner, x.node, x.session_id)),
         csrf = esc(csrf),
         tab = esc(&x.name()),
         stop_hidden = if session_busy(x) { "" } else { " hidden" },
         stop_icon = icon("player-pause"),
+        pic_data = pics
+            .map(|l| format!(
+                r#" data-pics-max="{}" data-pic-bytes="{}""#,
+                l.max,
+                l.max_bytes.min(l.total_bytes / l.max)
+            ))
+            .unwrap_or_default(),
+        attach = if pics.is_some() {
+            format!(
+                r#"<button type="button" class="composer-attach" aria-label="Add pictures" title="Add pictures (or paste or drop them)" hidden>{}</button><input type="file" class="composer-file" accept="image/png,image/jpeg,image/gif,image/webp,image/heic" multiple hidden tabindex="-1">"#,
+                icon("photo-plus")
+            )
+        } else {
+            String::new()
+        },
     )
 }
 
@@ -1680,11 +1698,22 @@ mod tests {
         let q = session_queue(&x, "/_/sessions/laptop/s1", "c", true);
         assert!(q.contains("1 message waiting in its queue") && q.contains("then &lt;b&gt;ship&lt;/b&gt;"), "{q}");
         assert!(q.contains(r#"action="/_/sessions/laptop/s1/send-now""#), "{q}");
-        assert!(!session_queue(&x, "/_/sessions/laptop/s1", "c", false).contains("send-now"), "no Send now without the right");
+        assert!(
+            !session_queue(&x, "/_/sessions/laptop/s1", "c", false).contains("send-now"),
+            "no Send now without the right"
+        );
         let c = composer(&x, "/_/sessions/laptop/s1", "c", "p", Ok(()), Some(Err("Not sent: <x>.")));
-        assert!(c.contains(r#"class="btn btn-sm composer-stop" formaction="/_/sessions/laptop/s1/interrupt" formnovalidate>"#), "{c}");
+        assert!(
+            c.contains(
+                r#"class="btn btn-sm composer-stop" formaction="/_/sessions/laptop/s1/interrupt" formnovalidate>"#
+            ),
+            "{c}"
+        );
         assert!(c.contains("Message api") && c.contains("Not sent: &lt;x&gt;."), "{c}");
-        let idle: Session = serde_json::from_value(serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"status": "idle"}})).unwrap();
+        let idle: Session = serde_json::from_value(
+            serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {"status": "idle"}}),
+        )
+        .unwrap();
         assert!(composer(&idle, "/b", "c", "p", Ok(()), None).contains("formnovalidate hidden>"));
         assert_eq!(session_queue(&idle, "/b", "c", true), r#"<div class="chat-queue" id="chat-queue"></div>"#);
         let off = composer(&idle, "/b", "c", "p", Err("sign in <first>"), None);

@@ -258,6 +258,10 @@ Most releases need only the installer or a node's own update. These need more, o
   waits in the browser), shows your message at once until the session has it, and says what happened (sent, queued,
   or why not, in the control plane's words). Stop ends a turn, and what waits in the session's queue shows above the
   box with Send now.
+- **Send pictures from the dashboard.** The message box takes pictures as well as words: pick, paste or drop them,
+  see them before they go and take any back. Each is shrunk in the browser to at most 2048 pixels a side, which leaves
+  its metadata behind, as the phone does. The control plane's `POST /v1/sessions/say` now takes pictures from the
+  dashboard's delegate token naming the person, as from their device; a page's chat still sends words only.
 - **Answer a session's prompts on the dashboard.** When an agent waits on you, its page shows the prompt above the
   message box and you answer it there, as on the phone: allow or refuse a command (a refusal can say what to do
   instead), answer each question of a form (several picks, previews, your own words), or approve a plan or say what

@@ -260,7 +260,9 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     const theirs = [...rows.querySelectorAll("li.msg-user time[datetime]")].map((t) => Date.parse(t.getAttribute("datetime")));
     l.querySelectorAll("li").forEach((li) => {
       const sent = Number(li.dataset.sent) - 5000;
-      if (theirs.some((t) => t >= sent)) li.remove();
+      if (!theirs.some((t) => t >= sent)) return;
+      li.querySelectorAll("img[src^='blob:']").forEach((i) => URL.revokeObjectURL(i.src));
+      li.remove();
     });
   };
 
@@ -283,7 +285,109 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       span.textContent = words;
       note.append(span);
     };
-    box.addEventListener("input", () => { grow(); save(); });
+    // The ID of a message whose send seemed to fail, kept for its retry (the control plane never types one twice);
+    // changing the message makes it a new one.
+    let retryId = null;
+    box.addEventListener("input", () => { grow(); save(); retryId = null; });
+
+    // Pictures (sc-9814, stage 4): picked, pasted or dropped, each shrunk here to a JPEG at most 2048 pixels a side
+    // (which leaves its metadata behind, as the phone does) and small enough for what the session takes.
+    const attach = form.querySelector(".composer-attach");
+    const picker = form.querySelector(".composer-file");
+    const picList = form.querySelector(".composer-pics");
+    const most = Number(form.dataset.picsMax || 0);
+    const picBytes = Number(form.dataset.picBytes || 0);
+    let pics = [];
+    const drawPics = () => {
+      picList.replaceChildren(...pics.map((p, i) => {
+        const li = document.createElement("li");
+        li.className = "composer-pic";
+        const img = document.createElement("img");
+        img.src = p.url;
+        img.alt = `Picture ${i + 1} to send`;
+        const x = document.createElement("button");
+        x.type = "button";
+        x.className = "composer-pic-remove";
+        x.setAttribute("aria-label", `Remove picture ${i + 1}`);
+        x.textContent = "×";
+        x.addEventListener("click", () => {
+          URL.revokeObjectURL(p.url);
+          pics = pics.filter((q) => q !== p);
+          drawPics();
+          box.focus();
+        });
+        li.append(img, x);
+        return li;
+      }));
+      picList.hidden = pics.length === 0;
+      box.required = pics.length === 0;
+      if (attach) attach.disabled = pics.length >= most;
+    };
+    const asJpeg = (canvas, q) => new Promise((done) => canvas.toBlob(done, "image/jpeg", q));
+    const shrink = async (file) => {
+      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      let side = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+      let blob = null;
+      for (let round = 0; round < 4 && !(blob && blob.size <= picBytes); round++) {
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * side));
+        canvas.height = Math.max(1, Math.round(bitmap.height * side));
+        const g = canvas.getContext("2d");
+        g.fillStyle = "#fff"; // a transparent picture's background, which JPEG can't keep
+        g.fillRect(0, 0, canvas.width, canvas.height);
+        g.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        for (const q of [0.85, 0.7, 0.55]) {
+          blob = await asJpeg(canvas, q);
+          if (blob && blob.size <= picBytes) break;
+        }
+        side *= 0.7;
+      }
+      bitmap.close();
+      if (!blob || blob.size > picBytes) throw new Error("too big");
+      const data = await new Promise((done, fail) => {
+        const r = new FileReader();
+        r.onload = () => done(String(r.result).split(",")[1]);
+        r.onerror = fail;
+        r.readAsDataURL(blob);
+      });
+      return { data, url: URL.createObjectURL(blob) };
+    };
+    const addPics = async (files) => {
+      for (const f of files) {
+        if (pics.length >= most) {
+          tell(false, `At most ${most} ${most === 1 ? "picture" : "pictures"} with one message.`);
+          break;
+        }
+        try {
+          pics.push(await shrink(f));
+        } catch {
+          tell(false, "That picture couldn't be read here: try a PNG or JPEG.");
+        }
+        drawPics();
+      }
+    };
+    const imagesIn = (list) => [...(list || [])].filter((f) => f.type.startsWith("image/"));
+    if (attach && most > 0) {
+      attach.hidden = false;
+      attach.addEventListener("click", () => picker.click());
+      picker.addEventListener("change", () => { addPics([...picker.files]); picker.value = ""; });
+      box.addEventListener("paste", (e) => {
+        const files = imagesIn(e.clipboardData && e.clipboardData.files);
+        if (files.length) { e.preventDefault(); addPics(files); }
+      });
+      const zone = form.querySelector(".composer-box");
+      form.addEventListener("dragover", (e) => {
+        if (![...e.dataTransfer.types].includes("Files")) return;
+        e.preventDefault();
+        zone.classList.add("is-dropping");
+      });
+      form.addEventListener("dragleave", (e) => { if (!form.contains(e.relatedTarget)) zone.classList.remove("is-dropping"); });
+      form.addEventListener("drop", (e) => {
+        zone.classList.remove("is-dropping");
+        const files = imagesIn(e.dataTransfer.files);
+        if (files.length) { e.preventDefault(); addPics(files); }
+      });
+    }
     box.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(send); }
     });
@@ -296,9 +400,18 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       const action = btn.getAttribute("formaction") || f.getAttribute("action");
       const saying = btn === send;
       const text = box.value;
-      if (saying && !text.trim()) return;
-      const body = new URLSearchParams({ csrf: form.elements.csrf.value });
-      if (saying) body.set("text", text);
+      const sending = saying ? pics : [];
+      if (saying && !text.trim() && !sending.length) return;
+      const messageId = saying ? retryId || crypto.randomUUID() : null;
+      let body = new URLSearchParams({ csrf: form.elements.csrf.value });
+      const headers = { Accept: "application/json" };
+      if (saying) { body.set("text", text); body.set("messageId", messageId); }
+      if (sending.length) {
+        body = JSON.stringify({ csrf: form.elements.csrf.value, text, messageId, images: sending.map((p) => ({ mediaType: "image/jpeg", data: p.data })) });
+        headers["Content-Type"] = "application/json";
+        pics = [];
+        drawPics();
+      }
       btn.disabled = true;
       let pending = null;
       if (saying) {
@@ -310,7 +423,18 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
         const md = document.createElement("div");
         md.className = "md md-plain";
         md.textContent = text;
-        bubble.append(md);
+        if (text.trim()) bubble.append(md);
+        if (sending.length) {
+          const strip = document.createElement("div");
+          strip.className = "msg-pics";
+          for (const p of sending) {
+            const img = document.createElement("img");
+            img.src = p.url;
+            img.alt = "";
+            strip.append(img);
+          }
+          bubble.append(strip);
+        }
         const meta = document.createElement("p");
         meta.className = "msg-meta";
         const state = document.createElement("span");
@@ -325,7 +449,7 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
         toBottom();
       }
       try {
-        const res = await fetch(action, { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
+        const res = await fetch(action, { method: "POST", body, credentials: "same-origin", headers });
         if (res.redirected || res.status === 401) { location.reload(); return; }
         const data = await res.json().catch(() => ({ ok: false, words: "That didn't go through: reload the page and try again." }));
         // A message that went in says so beside itself; everything else (queued, Stop, a refusal) under the box.
@@ -337,11 +461,16 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
           else pending.querySelector(".msg-pending-state").textContent = data.words;
           if (!data.ok && !box.value) { box.value = text; grow(); save(); }
         }
+        // Pictures that didn't go come back to the box; ones that went are let go once the transcript has them.
+        if (!data.ok && sending.length) { pics = sending.concat(pics); drawPics(); }
+        retryId = saying && data.retry ? messageId : null;
         if (data.ok) { clearTimeout(timer); timer = null; tick(); }
       } catch {
         tell(false, "That didn't go through: check your connection and try again.");
         if (pending) pending.remove();
         if (saying && !box.value) { box.value = text; grow(); save(); }
+        if (sending.length) { pics = sending.concat(pics); drawPics(); }
+        if (saying) retryId = messageId;
       } finally {
         btn.disabled = false;
         if (saying) box.focus();
