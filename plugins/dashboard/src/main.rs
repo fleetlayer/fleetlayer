@@ -40,6 +40,7 @@ mod share;
 mod sync;
 mod trend;
 mod usage;
+mod view_only;
 mod views;
 mod web;
 
@@ -77,6 +78,10 @@ struct Config {
     trusted_proxies: Vec<IpAddr>,
     #[serde(default)]
     heartbeat: Option<Heartbeat>,
+    /// Show everything and change nothing: the routes that would change something aren't served, their forms aren't
+    /// shown, and session pages say the dashboard is view-only where the message box would be.
+    #[serde(default)]
+    view_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -167,6 +172,7 @@ fn build(
         cfg.trusted_proxies,
     );
     app.issuer = cfg.signin.as_ref().map(|s| s.issuer.trim_end_matches('/').to_string());
+    app.view_only = cfg.view_only;
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok((Arc::new(app), cfg.listen, heartbeat))
 }
@@ -300,7 +306,8 @@ impl Handler for Shared {
 /// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
 const FROZEN_AT: i64 = 1_796_126_400_000;
 
-const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public]]";
+const USAGE: &str =
+    "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public] [--view-only]]";
 
 #[tokio::main]
 async fn main() {
@@ -356,6 +363,7 @@ async fn main() {
             // The public demo's cookies are Secure (it's served over HTTPS); the local one's aren't.
             let base_url = (!public).then(|| format!("http://{listen}"));
             let mut app = web::App::new(model::Source::Demo(demo::Demo::new()), auth::Auth::open(), base_url, vec![]);
+            app.view_only = args.iter().any(|a| a == "--view-only");
             if public {
                 app.public = Some(web::Public::default());
             }

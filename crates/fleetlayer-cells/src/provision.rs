@@ -616,8 +616,11 @@ pub fn state(cell: &Cell) -> Value {
         _ if s.last_good == 0 => "creating",
         _ => "ready",
     };
-    let address =
-        (state == "ready").then(|| format!("control.{}.svc:{}", namespace(&cell.name_any()), render::API_PORT));
+    let ns = namespace(&cell.name_any());
+    let address = (state == "ready").then(|| format!("control.{ns}.svc:{}", render::API_PORT));
+    // Webhooks from outside (GitHub's, Sentry's) reach the cell here, through the ingress, which routes the cell's
+    // hooks hostname to it (docs/cells.md).
+    let hooks_address = (state == "ready").then(|| format!("control.{ns}.svc:{}", render::HOOKS_PORT));
     let updated = s.last_check.clone().or_else(|| cell.metadata.creation_timestamp.as_ref().map(|t| t.0.to_string()));
     json!({
         "name": cell.name_any(),
@@ -625,6 +628,7 @@ pub fn state(cell: &Cell) -> Value {
         "phase": format!("{:?}", s.phase),
         "healthy": s.healthy,
         "address": address,
+        "hooks_address": hooks_address,
         "release": if s.release.is_empty() { None } else { Some(s.release.clone()) },
         "updated_at": updated,
         "plane_id": s.plane_id,
@@ -1079,8 +1083,10 @@ mod tests {
         let s = state(&cell);
         assert_eq!(s["state"], "ready");
         assert_eq!(s["address"], "control.cell-acme.svc:7600");
+        assert_eq!(s["hooks_address"], "control.cell-acme.svc:7601");
         cell.status.as_mut().unwrap().phase = Phase::Suspended;
         assert_eq!(state(&cell)["state"], "suspended");
         assert!(state(&cell)["address"].is_null());
+        assert!(state(&cell)["hooks_address"].is_null());
     }
 }

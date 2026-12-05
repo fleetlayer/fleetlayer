@@ -37,6 +37,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
 - [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, and its handoffs](dashboard.md#the-pages)
 - [New sessions started from the dashboard, on the machine with the most room or the one you choose, as you](dashboard.md#who-sees-what)
+- [A view-only dashboard, for people who watch without acting: one setting, and nothing on it can change anything](dashboard.md#set-it-up)
 - [Sessions grouped under project headings, from their folders, on the dashboard and in herdr's sidebar](guides/project-groups.md)
 - [A Managers page: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
 - [A Capacity page: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)

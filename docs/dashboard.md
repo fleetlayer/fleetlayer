@@ -149,7 +149,7 @@ anyone can click around: no sign-in, and nothing you do there is kept or seen by
 `fleetlayer-dashboard demo` serves a made-up fleet at `http://127.0.0.1:7690/`, with no sign-in (so only on this
 machine). Nothing you click changes anything. `--listen 127.0.0.1:<port>` serves it on another port, and `--frozen`
 stops its clock (1 December 2026, 12:00 UTC), so every page looks the same on every run: for screenshots compared
-between versions.
+between versions. `--view-only` shows it as a [view-only](#set-it-up) dashboard.
 
 `--public` serves the same demo to the internet, as demo.fleetlayer.ai does (behind an HTTPS proxy, which it
 assumes: its cookies are Secure). It may then listen on any address, and adds:
@@ -246,6 +246,7 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
 | `login_file` | A login key, for a dashboard without the sign-in service. |
 | `trusted_proxies` | Addresses whose `X-Forwarded-For` is believed, for the login key's lockout. |
 | `heartbeat` | `url` and `token_file`: pushed every minute (below). |
+| `view_only` | `true` to show everything and change nothing. The dashboard doesn't serve any route that changes something (approvals, message boxes, sharing, people, links, notifications, starting sessions), shows no form for one, and says it's view-only on every page. The control plane still decides what each person sees. |
 
 ### Spend readings, for provider plugins
 

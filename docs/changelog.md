@@ -120,6 +120,12 @@ Most releases need only the installer or a node's own update. These need more, o
   answers 503 `{"state": "waiting"}`. New control.yaml setting `setup_code_hash_file` (a setup code that lasts until the
   root is made) and plane-signer setting `await_init`. See [Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app).
   On the phone app (iPhone and Android) it's Settings, then Plane root.
+- **A view-only dashboard.** `view_only: true` in the dashboard's settings shows everything and changes nothing: the
+  routes that would change something aren't served (they answer 404), their forms and the New session button aren't
+  shown, and every page says the dashboard is view-only. For a hosted cell's dashboard, and anywhere people should
+  watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
+- **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
+  the ingress to route a cell's webhook hostname to it.
 - **A control plane that restarts or moves keeps serving its plane's card.** It kept the card only in memory, so until
   its plane signer answered again (a signer on a node that's down) `/healthz?strict` said the plane had no card, and a
   hosted cell that failed over away from its signer's node counted as broken. The newest card is now kept in the

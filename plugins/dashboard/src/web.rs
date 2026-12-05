@@ -37,6 +37,8 @@ pub struct App {
     invites_made: tokio::sync::Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>,
     /// The public demo (`demo --public`): a banner on every page, a visitor cookie for notices, a per-address limit.
     pub public: Option<Public>,
+    /// `view_only` in the config: no route that changes anything is served, and no form for one is shown.
+    pub view_only: bool,
 }
 
 /// The dashboard's control plane token: its scope, and the tenant it shows (people signed in to another are turned
@@ -134,6 +136,7 @@ impl App {
             flashes: Default::default(),
             trends: Default::default(),
             public: None,
+            view_only: false,
         }
     }
 
@@ -168,6 +171,9 @@ impl App {
     /// the login key's holder acts through an admin token. Nobody approves a role window without their own passkey,
     /// so only a person, through a delegate token, does (the admin token would skip the step-up).
     pub async fn powers(&self, v: &Viewer) -> Powers {
+        if self.view_only {
+            return Powers { act: false, windows: false };
+        }
         if matches!(self.source, Source::Demo(_)) {
             return Powers { act: true, windows: false };
         }
@@ -386,7 +392,7 @@ impl App {
 }
 
 pub fn router(app: Arc<App>) -> Router {
-    Router::new()
+    let reads = Router::new()
         .route("/healthz", get(healthz))
         .route("/version", get(version))
         .route("/_/login", get(login_page).post(login))
@@ -396,32 +402,18 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/auth/backchannel-logout", post(backchannel_logout))
         .route("/_/logout", post(logout))
         .route("/_/assets/{name}", get(asset))
-        .route("/_/approvals/{id}", post(decide))
-        .route("/_/approvals/{id}/confirm", get(confirm))
-        .route("/_/windows/{role}/close", post(close_window))
-        .route("/_/approver_keys/{id}/remove", post(approver_key_remove))
-        .route("/_/notifications", post(notifications_save))
         .route("/", get(page_overview))
         .route("/machines", get(page_machines))
         .route("/capacity", get(page_capacity))
         .route("/usage", get(page_usage))
         .route("/services", get(page_services))
-        .route("/_/links", post(link_add))
-        .route("/_/links/{name}/remove", post(link_remove))
         .route("/sessions", get(page_sessions))
         .route("/managers", get(page_managers))
         .route("/sessions/{node}/{session}", get(page_session))
         .route("/_/sessions/{node}/{session}/chat", get(session_chat))
         .route("/_/sessions/{node}/{session}/image", get(session_image))
-        .route("/_/sessions/{node}/{session}/say", post(session_say))
-        .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
-        .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
-        .route("/_/sessions/{node}/{session}/answer", post(session_answer))
-        .route("/_/sessions/{node}/{session}/share", post(session_share))
-        .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
+        // A POST, but it only reads.
         .route("/_/search", post(search))
-        .route("/sessions/new", get(page_new_session))
-        .route("/_/sessions/start", post(start_session))
         .route("/events", get(page_events))
         .route("/approvals", get(page_approvals))
         .route("/access", get(page_access))
@@ -434,11 +426,32 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/people", get(page_people))
         .route("/teams", get(page_teams))
         .route("/rules", get(page_rules))
+        .route("/guests", get(page_guests));
+    // Everything that changes something, and the pages that exist only to do that. A view-only dashboard doesn't
+    // serve them at all: they answer 404 (or 405 where a page of the same path is read).
+    let writes = Router::new()
+        .route("/_/approvals/{id}", post(decide))
+        .route("/_/approvals/{id}/confirm", get(confirm))
+        .route("/_/windows/{role}/close", post(close_window))
+        .route("/_/approver_keys/{id}/remove", post(approver_key_remove))
+        .route("/_/notifications", post(notifications_save))
+        .route("/_/links", post(link_add))
+        .route("/_/links/{name}/remove", post(link_remove))
+        .route("/_/sessions/{node}/{session}/say", post(session_say))
+        .route("/_/sessions/{node}/{session}/interrupt", post(session_interrupt))
+        .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
+        .route("/_/sessions/{node}/{session}/answer", post(session_answer))
+        .route("/_/sessions/{node}/{session}/share", post(session_share))
+        .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
+        .route("/sessions/new", get(page_new_session))
+        .route("/_/sessions/start", post(start_session))
         .route("/_/people/{action}", post(people_change))
-        .route("/guests", get(page_guests))
         .route("/_/guests/{name}/decline", post(guest_decline))
-        .route("/_/guests/{name}/promote", post(guest_promote))
+        .route("/_/guests/{name}/promote", post(guest_promote));
+    let routes = if app.view_only { reads } else { reads.merge(writes) };
+    routes
         .fallback(not_found)
+        .layer(axum::middleware::from_fn_with_state(app.clone(), crate::view_only::layer))
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .layer(axum::middleware::from_fn_with_state(app.clone(), public_layer))
@@ -700,7 +713,7 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 /// Above every page of the public demo.
 const DEMO_BANNER: &str = r#"<div class="demo-banner" role="note"><p><strong>This is a demo:</strong> a made-up fleet, live and moving. Click anything: what you do changes only your own view, and nobody else sees it.</p><a class="btn btn-sm" href="https://fleetlayer.ai/">About Fleetlayer</a></div>"#;
 
-fn simple(status: StatusCode, title: &str, body: &str) -> Response {
+pub(crate) fn simple(status: StatusCode, title: &str, body: &str) -> Response {
     // The sign-in page and the few full-page messages share the hub's login layout.
     let heading = if title == "Fleetlayer" { String::new() } else { format!("<h2>{}</h2>", esc(title)) };
     (
@@ -1357,6 +1370,9 @@ async fn session_chat(
 /// Whether the viewer may use a session's message box, or why not: a person signed in, and a dashboard token that may
 /// act for them. Whether they may say something in that session is the control plane's to decide (`attach`).
 fn can_say(app: &App, v: &Viewer) -> Result<(), &'static str> {
+    if app.view_only {
+        return Err(crate::view_only::SAYS);
+    }
     match (&app.source, app.acting_as(v)) {
         (Source::Demo(_), _) | (Source::Control(_), Some(_)) => Ok(()),
         (Source::Control(_), None) if v.person.is_none() => {
@@ -2927,6 +2943,67 @@ mod tests {
                 r.status()
             );
         }
+    }
+
+    /// A view-only dashboard serves no route that changes anything, shows no form for one, and says so on every page
+    /// and in the live view.
+    #[tokio::test]
+    async fn a_view_only_dashboard_changes_nothing() {
+        let mut app = App::new(
+            Source::Demo(crate::demo::Demo::new()),
+            Auth::open(),
+            Some("http://127.0.0.1:7690".into()),
+            vec![],
+        );
+        app.view_only = true;
+        let app = Arc::new(app);
+        for (path, body) in [
+            ("/_/approvals/ap_7d21", "csrf=demo&decision=approve"),
+            ("/_/windows/deploy/close", "csrf=demo"),
+            ("/_/notifications", "csrf=demo"),
+            ("/_/links", "csrf=demo&name=x&url=https://example.com"),
+            ("/_/links/x/remove", "csrf=demo"),
+            ("/_/guests/guest-harbor/decline", "csrf=demo"),
+            ("/_/guests/guest-harbor/promote", "csrf=demo&handle=h"),
+            ("/_/approver_keys/k1/remove", "csrf=demo"),
+            ("/_/people/invite", "csrf=demo"),
+            ("/_/sessions/workers/d1f0/say", "csrf=demo&text=hi"),
+            ("/_/sessions/workers/d1f0/interrupt", "csrf=demo"),
+            ("/_/sessions/workers/d1f0/send-now", "csrf=demo"),
+            ("/_/sessions/workers/d1f0/answer", "csrf=demo"),
+            ("/_/sessions/workers/d1f0/share", "csrf=demo&to=jun&verb=read"),
+            ("/_/sessions/workers/d1f0/shares/sh_demo1/end", "csrf=demo"),
+            ("/_/sessions/start", "csrf=demo&node=workers"),
+        ] {
+            let r = post_public(&app, path, body, None).await;
+            assert!(
+                matches!(r.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED),
+                "{path}: {}",
+                r.status()
+            );
+        }
+        assert_eq!(get(&app, "/sessions/new", None).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(get(&app, "/_/approvals/ap_7d21/confirm", None).await.0, StatusCode::NOT_FOUND);
+        let pages =
+            ["/", "/approvals", "/services", "/sessions", "/people", "/guests", "/access", "/sessions/workers/d1f0"];
+        for page in pages {
+            let (status, _, html) = get(&app, page, None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            assert!(html.contains(crate::view_only::BANNER), "{page}: the banner");
+            for (at, _) in html.match_indices("<form") {
+                let tag = &html[at..at + html[at..].find('>').unwrap()];
+                assert!(
+                    !tag.contains(r#"method="post""#) || tag.contains(r#"action="/_/search""#),
+                    "{page}: a form that changes something: {tag}"
+                );
+            }
+            assert!(!html.contains(r#"href="/sessions/new"#), "{page}: a link to New session");
+        }
+        let (_, _, fragment) = get(&app, "/approvals?fragment=1", None).await;
+        assert!(fragment.starts_with(crate::view_only::BANNER), "the live view keeps the banner");
+        // The same pages without view_only have the forms this took away.
+        let (_, _, full) = get(&demo(), "/approvals", None).await;
+        assert!(full.contains(r#"action="/_/approvals/ap_7d21""#) && !full.contains(crate::view_only::BANNER));
     }
 
     /// One address gets a polite 429 past the limit; another address, and the health check, still get through.

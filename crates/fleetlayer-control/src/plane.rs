@@ -474,13 +474,15 @@ async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
     // only after the signer accepts its request, which takes the owner's recovery key.
     let code_hash = crate::db::hash(&ask.setup_code);
     let internal = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-    sqlx::query("INSERT INTO plane_init (tenant, code_hash, updated_at) VALUES (?, ?, ?) ON CONFLICT(tenant) DO NOTHING")
-        .bind(crate::db::DEFAULT_TENANT)
-        .bind(&code_hash)
-        .bind(at)
-        .execute(&app.db)
-        .await
-        .map_err(internal)?;
+    sqlx::query(
+        "INSERT INTO plane_init (tenant, code_hash, updated_at) VALUES (?, ?, ?) ON CONFLICT(tenant) DO NOTHING",
+    )
+    .bind(crate::db::DEFAULT_TENANT)
+    .bind(&code_hash)
+    .bind(at)
+    .execute(&app.db)
+    .await
+    .map_err(internal)?;
     let v: Value = peer
         .request_within(
             l::method::PLANE_INIT,
@@ -488,7 +490,16 @@ async fn init(app: &App, body: &[u8]) -> Result<String, (StatusCode, String)> {
             Duration::from_secs(15),
         )
         .await
-        .map_err(|e| (StatusCode::CONFLICT, format!("the plane signer: {}", e.message)))?;
+        // The signer's own refusal (another recovery key made the plane) is 409; anything else (it didn't answer in time,
+        // its link closed) is 503, so the app says to try again rather than that someone else set the plane up.
+        .map_err(|e| {
+            let status = if e.code == fleetlayer_protocol::rpc::code::REFUSED {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            (status, format!("the plane signer: {}", e.message))
+        })?;
     let plane = v["plane"].as_str().unwrap_or_default().to_string();
     // Its first card pins the ID now, so the root can be made at once (asked again, it's pinned already: no card is
     // asked for, so retries can't use up the signer's hourly cards).

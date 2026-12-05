@@ -396,6 +396,20 @@ pub fn next_by_recovery(s: &State, recovery: &Key, admins: Vec<Admin>, new_recov
     }
 }
 
+/// HKDF info for the plane signer's recovery key, derived from the root's recovery kit, so one kit recovers both.
+pub const SIGNER_RECOVERY_INFO: &str = "fleetlayer-plane-signer-recovery/1";
+
+/// The plane signer's recovery key, from the root's recovery kit seed: HKDF-SHA256 with no salt, info
+/// [`SIGNER_RECOVERY_INFO`], 32 bytes out as the Ed25519 seed. The owner's phone and Mac apps derive it the same way
+/// for a plane set up by its owner (`docs/plane-identity.md`); the test pins the vector they check against.
+pub fn signer_recovery_key(kit_seed: &[u8; 32]) -> Key {
+    let mut seed = [0u8; 32];
+    hkdf::Hkdf::<Sha256>::new(None, kit_seed)
+        .expand(SIGNER_RECOVERY_INFO.as_bytes(), &mut seed)
+        .expect("32 bytes is a valid HKDF-SHA256 length");
+    Key::from_seed(&seed)
+}
+
 fn kit_check(seed: &[u8; 32]) -> [u8; 2] {
     let mut h = Sha256::new();
     h.update(DOMAIN_KIT.as_bytes());
@@ -513,6 +527,14 @@ mod tests {
         let v1 = first(PLANE, &ed(&key(1)), &key(9).public(), NOW).sign(&key(1));
         let s = check(None, &v1, NOW).unwrap();
         (vec![v1], s)
+    }
+
+    /// The vector the phone app checks too (seed 00 01 … 1f), so the two can't drift.
+    #[test]
+    fn the_signers_recovery_key_comes_from_the_kit_as_the_apps_derive_it() {
+        let kit: [u8; 32] = std::array::from_fn(|i| i as u8);
+        let seed: String = signer_recovery_key(&kit).seed().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(seed, "907a5da62dd02ff6cb3a256113a675ef9375801f7d21f0fc644cf1b6c9a6582d");
     }
 
     #[test]

@@ -281,7 +281,8 @@ req() { "$cells" request "$1" "$prov$2" --key-id e2e --key-file "$work/request-k
 for _ in $(seq 1 30); do req GET /v1/cells/acme | grep -q "\"plane_id\":\"$plane\"" && break; sleep 2; done
 req GET /v1/cells/acme | grep -q "\"plane_id\":\"$plane\"" || { req GET /v1/cells/acme; echo "the provisioner doesn't show plane $plane"; exit 1; }
 req GET /v1/cells/acme | grep -q '"waiting_for":null' || { req GET /v1/cells/acme; echo "acme still waits for its owner"; exit 1; }
-echo "   the provisioner shows plane $plane, no longer waiting"
+req GET /v1/cells/acme | grep -q '"hooks_address":"control.cell-acme.svc:7601"' || { req GET /v1/cells/acme; echo "the provisioner gives no hooks address"; exit 1; }
+echo "   the provisioner shows plane $plane, no longer waiting, and the cell's hooks address"
 
 step "provisioner: cell globex from a signed request"
 req POST /v1/cells '{"name":"globex","region":"test","plane":"plane-globex"}' | tee "$work/globex.json"

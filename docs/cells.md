@@ -156,6 +156,11 @@ encrypted with a key of the cell's own: `--sse-key-file` reads it, or makes one 
 outside the cluster: deleting the cell deletes the cluster's copy, and without it the replica can't be read. S3 servers
 accept SSE-C only over HTTPS.
 
+Each cell's Service has two ports: 7600 for its API, links and pages, and 7601 for [webhooks](events.md) from outside
+(GitHub's, Sentry's), on a listener of their own. Only the namespaces in `network.ingress_namespaces` reach either.
+Your ingress gives each cell its hostnames and routes them to the cell's `address` and `hooks_address` (the
+provisioner's `GET /v1/cells/<name>` gives both), so a sender reaches one cell's hooks and nothing else of it.
+
 ### Each cell's storage credentials
 
 Every cell's replica is in the same bucket, under its own prefix (`replica.prefix`, `{cell}/` by default). What keeps
@@ -269,7 +274,7 @@ for trying it out.
 | Request | Answer |
 | --- | --- |
 | `POST /v1/cells` with `{"name", "region", "plane"}` | 202 and the cell's state, plus `setup_code` in the answer that made the cell's Secrets: only its hash is kept, so keep it for the cell's owner. Asking again for the same name and plane gives the same answer without the code, and finishes a cell an earlier request started; another plane gives 409, another region 422. |
-| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
+| `GET /v1/cells/<name>` | 200 with `name`, `state` (`creating`, `ready`, `suspended` or `failed`), `phase`, `healthy`, `address` (the cell's Service, once ready), `hooks_address` (where the ingress sends the cell's webhooks, once ready), `release`, `updated_at`, `plane_id` (once the owner's app set the plane up), `waiting_for` (`"owner"` while the plane's signer waits for it, else null) and `plane_root` (the owner made the root), or 404. The plane's fields come from the manager's health checks, so they trail by up to one interval. |
 | `POST /v1/cells/<name>/setup-code` | 200 `{"setup_code"}`: a new setup code, replacing the one before (lost, or the first answer never arrived). The cell's control plane reads the new hash from its mounted Secret, which Kubernetes updates within about a minute: until then the old code still works and the new one doesn't. 409 once the plane is set up (its keys, or its root): its root takes only the code that made its keys. |
 | `DELETE /v1/cells/<name>` | 403 for now. Deleting a cell will need its owner's device-signed statement. |
 
