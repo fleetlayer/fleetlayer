@@ -3,6 +3,8 @@
 #   ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>  the node's Linux binaries and the release's skills, FROM scratch
 #   ghcr.io/fleetlayer/fleetlayer-cells:<tag>     the cell manager with Litestream (deploy/Dockerfile.cells), no entrypoint
 #   ghcr.io/fleetlayer/fleetlayer-sync-server:<tag>  the sync server (deploy/Dockerfile.sync-server)
+#   ghcr.io/fleetlayer/fleetlayer-node:<tag>      fleetlayer-node, the plane signer and the dashboard (deploy/Dockerfile.node):
+#                                                 a hosted cell's signer and dashboard, no entrypoint
 # Each image is signed with cosign (keyless: the certificate names this workflow and the ref it ran from) and carries a
 # build provenance attestation. The release gets an IMAGES file (one `<image>:<tag>@<digest>` per line) and its signature
 # bundle, IMAGES.sigstore.json, so a deployer pins digests it can verify. docs/releasing.md says how to check them;
@@ -72,18 +74,19 @@ jobs:
               --signer-workflow "$REPO/.github/workflows/release.yml" --source-ref "refs/tags/$TAG"
           done
       # One folder per platform, as Docker names them: ctx/control/<arch>/fleetlayer-control, ctx/cells/<arch>/
-      # fleetlayer-cells, ctx/sync-server/<arch>/fleetlayer-sync-server and ctx/node-bin/<arch>/ (the rest, the sync
-      # server too: a node can run it).
+      # fleetlayer-cells, ctx/sync-server/<arch>/fleetlayer-sync-server, ctx/node/<arch>/ (fleetlayer-node, the plane
+      # signer and the dashboard) and ctx/node-bin/<arch>/ (the rest, with copies of those four: a node runs them).
       - name: Unpack
         run: |
           set -euo pipefail
           for pair in x86_64:amd64 aarch64:arm64; do
             t=${pair%%:*} arch=${pair##*:}
-            mkdir -p "x/$arch" "ctx/control/$arch" "ctx/cells/$arch" "ctx/sync-server/$arch" "ctx/node-bin/$arch"
+            mkdir -p "x/$arch" "ctx/control/$arch" "ctx/cells/$arch" "ctx/sync-server/$arch" "ctx/node/$arch" "ctx/node-bin/$arch"
             tar -C "x/$arch" -xzf "dl/fleetlayer-$TAG-$t-unknown-linux-gnu.tar.gz" --strip-components 1
             mv "x/$arch/fleetlayer-control" "ctx/control/$arch/"
             mv "x/$arch/fleetlayer-cells" "ctx/cells/$arch/"
             cp "x/$arch/fleetlayer-sync-server" "ctx/sync-server/$arch/"
+            cp "x/$arch/fleetlayer-node" "x/$arch/fleetlayer-plane-signer" "x/$arch/fleetlayer-dashboard" "ctx/node/$arch/"
             mv "x/$arch/skills" "ctx/node-bin/$arch/skills"
             rm "x/${arch:?}/LICENSE" "x/${arch:?}/NOTICE" "x/${arch:?}/README.md"
             mkdir "ctx/node-bin/$arch/bin" && mv "x/$arch"/* "ctx/node-bin/$arch/bin/"
@@ -100,6 +103,9 @@ jobs:
           cp deploy/Dockerfile.sync-server ctx/sync-server/Dockerfile
           sed -i 's|^COPY fleetlayer-sync-server |ARG TARGETARCH\nCOPY $TARGETARCH/fleetlayer-sync-server |' ctx/sync-server/Dockerfile
           grep -q 'COPY $TARGETARCH/fleetlayer-sync-server' ctx/sync-server/Dockerfile
+          cp deploy/Dockerfile.node ctx/node/Dockerfile
+          sed -i 's|^COPY fleetlayer-node fleetlayer-plane-signer fleetlayer-dashboard |ARG TARGETARCH\nCOPY $TARGETARCH/fleetlayer-node $TARGETARCH/fleetlayer-plane-signer $TARGETARCH/fleetlayer-dashboard |' ctx/node/Dockerfile
+          grep -q 'COPY $TARGETARCH/fleetlayer-node $TARGETARCH/fleetlayer-plane-signer $TARGETARCH/fleetlayer-dashboard' ctx/node/Dockerfile
       - id: control
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -132,12 +138,21 @@ jobs:
           push: true
           provenance: false
           tags: ghcr.io/fleetlayer/fleetlayer-sync-server:${{ inputs.tag }}
+      - id: node
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ctx/node
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          tags: ghcr.io/fleetlayer/fleetlayer-node:${{ inputs.tag }}
       - name: Check the images
         env:
           CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
           NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
           CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ steps.cells.outputs.digest }}
           SYNC: ghcr.io/fleetlayer/fleetlayer-sync-server@${{ steps.syncserver.outputs.digest }}
+          NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ steps.node.outputs.digest }}
         run: |
           set -euo pipefail
           docker run --rm --platform linux/amd64 "$CONTROL" --version
@@ -145,6 +160,9 @@ jobs:
           docker run --rm --platform linux/amd64 "$CELLS" fleetlayer-cells --version
           docker run --rm --platform linux/amd64 "$CELLS" litestream version
           docker run --rm --platform linux/amd64 "$SYNC" --version
+          docker run --rm --platform linux/amd64 "$NODE" fleetlayer-node --version
+          docker run --rm --platform linux/amd64 "$NODE" fleetlayer-plane-signer --version
+          docker run --rm --platform linux/amd64 "$NODE" fleetlayer-dashboard --version
           # Each platform's Litestream is that platform's.
           for p in amd64 arm64; do
             m=$(docker buildx imagetools inspect --raw "$CELLS" | jq -r --arg p "$p" '.manifests[] | select(.platform.architecture == $p) | .digest')
@@ -182,13 +200,15 @@ jobs:
           NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
           CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ steps.cells.outputs.digest }}
           SYNC: ghcr.io/fleetlayer/fleetlayer-sync-server@${{ steps.syncserver.outputs.digest }}
-        run: scripts/scan-image "$CONTROL" "$NODEBIN" "$CELLS" "$SYNC"
+          NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ steps.node.outputs.digest }}
+        run: scripts/scan-image "$CONTROL" "$NODEBIN" "$CELLS" "$SYNC" "$NODE"
       - name: Sign
         env:
           CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
           NODEBIN: ghcr.io/fleetlayer/fleetlayer-node-bin@${{ steps.nodebin.outputs.digest }}
           CELLS: ghcr.io/fleetlayer/fleetlayer-cells@${{ steps.cells.outputs.digest }}
           SYNC: ghcr.io/fleetlayer/fleetlayer-sync-server@${{ steps.syncserver.outputs.digest }}
+          NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ steps.node.outputs.digest }}
         run: |
           set -euo pipefail
           # The annotation binds each signature to this release, so an earlier release's images can't pass for it.
@@ -196,8 +216,9 @@ jobs:
           cosign sign --yes --recursive -a "release=$TAG" "$NODEBIN"
           cosign sign --yes --recursive -a "release=$TAG" "$CELLS"
           cosign sign --yes --recursive -a "release=$TAG" "$SYNC"
+          cosign sign --yes --recursive -a "release=$TAG" "$NODE"
           # <image>:<tag>@<digest>: the tag inside the signed file, the digest what a deployer pins.
-          for i in "$CONTROL" "$NODEBIN" "$CELLS" "$SYNC"; do printf '%s\n' "${i%@*}:$TAG@${i#*@}"; done > IMAGES
+          for i in "$CONTROL" "$NODEBIN" "$CELLS" "$SYNC" "$NODE"; do printf '%s\n' "${i%@*}:$TAG@${i#*@}"; done > IMAGES
           cosign sign-blob --yes --bundle IMAGES.sigstore.json IMAGES
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -219,13 +240,18 @@ jobs:
           subject-name: ghcr.io/fleetlayer/fleetlayer-sync-server
           subject-digest: ${{ steps.syncserver.outputs.digest }}
           push-to-registry: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-node
+          subject-digest: ${{ steps.node.outputs.digest }}
+          push-to-registry: true
       # What a deployer runs, here, before anyone relies on it.
       - name: Verify
         run: |
           set -euo pipefail
           id="^https://github\.com/${REPO//./\\.}/\.github/workflows/images\.yml@refs/(tags/${TAG//./\\.}|heads/main)\$"
           iss=https://token.actions.githubusercontent.com
-          grep -c "^ghcr.io/fleetlayer/fleetlayer-[a-z-]*:$TAG@sha256:[0-9a-f]\{64\}$" IMAGES | grep -qx 4
+          grep -c "^ghcr.io/fleetlayer/fleetlayer-[a-z-]*:$TAG@sha256:[0-9a-f]\{64\}$" IMAGES | grep -qx 5
           while read -r image; do
             cosign verify --certificate-identity-regexp "$id" --certificate-oidc-issuer "$iss" -a "release=$TAG" "$image" > /dev/null
             gh attestation verify "oci://${image%%:*}@${image#*@}" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/images.yml" > /dev/null

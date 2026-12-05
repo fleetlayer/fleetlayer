@@ -142,6 +142,9 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The sync server has an image of its own.** `ghcr.io/fleetlayer/fleetlayer-sync-server` comes with each release
   for x86-64 and ARM, built, scanned, signed and attested like the other images and listed in `IMAGES`;
   `fleetlayer-sync-server --version` names its version and commit (sc-9993).
+- **A node image comes with each release.** `ghcr.io/fleetlayer/fleetlayer-node` (`fleetlayer-node`, the plane signer
+  and the dashboard, no entrypoint) is what a hosted cell's `node:` and `dashboard:` name. Until now only Nathan's own
+  builds had one, so a cell on a public release couldn't run its plane signer or dashboard. `IMAGES` lists five images.
 - **The sync server comes with the releases.** `fleetlayer-sync-server` is in every release's tarballs and the
   installer, and a node's self-update installs it with the rest, so self-hosting it no longer means building from
   source (sc-9970).

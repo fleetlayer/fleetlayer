@@ -103,9 +103,11 @@ You need a Kubernetes cluster of 1.30 or later with a storage class for local vo
 default), an S3-compatible store, and the cells image (`deploy/Dockerfile.cells`: the
 `fleetlayer-cells` binary and an unmodified Litestream release). Each release publishes it, signed, as
 `ghcr.io/fleetlayer/fleetlayer-cells` for x86-64 and ARM, listed by digest in the release's `IMAGES`
-([Releases](releasing.md#container-images)).
+([Releases](releasing.md#container-images)), beside the control plane's image and, from v0.4.30 on,
+`ghcr.io/fleetlayer/fleetlayer-node`, which runs each cell's plane signer and dashboard (one image for both `node:` and
+`dashboard:`; leave both out for a release without it).
 
-Write the settings (`cells.yaml`):
+Make the bucket first (`cells` below): nothing creates it for you. Then write the settings (`cells.yaml`):
 
 ```yaml
 releases:                       # every release a cell may run, images by digest
@@ -136,6 +138,15 @@ heartbeat:                       # optional, Gatus external-endpoint style
   manager_url: https://status.example.com/api/v1/endpoints/cells_manager/external?success={success}&error={error}
   token_file: /secrets/heartbeat/token
 ```
+
+Two settings are about your cluster rather than Fleetlayer:
+
+- `network.ingress_namespaces` names the namespaces your ingress controller runs in: nothing else reaches the cells.
+  k3s's own Traefik runs in `kube-system`, so with it that's `[kube-system]`.
+- `network.egress` must let the cells reach your S3 store, at its address and port: the example allows HTTPS anywhere
+  but a private range, so a store inside the cluster or on your LAN needs a rule of its own (`{ cidr: 10.1.2.3/32,
+  ports: [9000] }`). A test store with a self-signed certificate also needs `replica.skip_verify: true`; never use it
+  for a real one.
 
 Then install it as the cluster's administrator:
 

@@ -13,7 +13,7 @@ skip it.
 
 ## Container images
 
-Each release also publishes four images for Linux (x86-64 and ARM), built from that release's own Linux tarballs:
+Each release also publishes five images (releases before v0.4.30 have only the first three) for Linux (x86-64 and ARM), built from that release's own Linux tarballs:
 
 | Image | What's in it |
 | --- | --- |
@@ -21,6 +21,7 @@ Each release also publishes four images for Linux (x86-64 and ARM), built from t
 | `ghcr.io/fleetlayer/fleetlayer-node-bin:<tag>` | The node's Linux binaries at `/` and the release's skills in `/skills`, `FROM scratch`, to copy out |
 | `ghcr.io/fleetlayer/fleetlayer-cells:<tag>` | The cell manager and Litestream on distroless `nonroot`, with no entrypoint: the manager, a cell's restore step and its Litestream sidecar each name their command ([Cells](cells.md)) |
 | `ghcr.io/fleetlayer/fleetlayer-sync-server:<tag>` | The sync server on distroless `nonroot`, settings at `/config/sync-server.toml`, data in `/data`, port 8445 ([Run your own sync server](guides/sync-server.md)) |
+| `ghcr.io/fleetlayer/fleetlayer-node:<tag>` | `fleetlayer-node`, the plane signer and the dashboard on distroless `nonroot`, with no entrypoint: a hosted cell's plane signer and view-only dashboard ([Cells](cells.md)) |
 
 Each is signed with cosign (the signature carries the release's tag as `release=<tag>`) and has a build attestation,
 and the release's `IMAGES` file lists them by digest (`ghcr.io/fleetlayer/fleetlayer-control:v0.4.28@sha256:…`). Deploy by digest, never by tag: a tag can be moved, a digest can't,
