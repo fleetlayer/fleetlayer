@@ -149,13 +149,20 @@ pub async fn note(db: &Db, tenant: &str, e: &Event, is_trouble: bool, fallback: 
 
 /// A subscription to `channel` (one `subject`, or all of them) was made: what it covers isn't unheard any more.
 pub async fn heard(db: &Db, tenant: &str, channel: &str, subject: Option<&str>) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM unheard WHERE tenant = ? AND channel = ? AND (? IS NULL OR subject = ?)")
-        .bind(tenant)
-        .bind(channel)
-        .bind(subject)
-        .bind(subject)
-        .execute(db)
-        .await?;
+    // One to a whole repository covers its branches and commits too (sc-9928).
+    sqlx::query(
+        "DELETE FROM unheard WHERE tenant = ? AND channel = ?
+           AND (? IS NULL OR subject = ? OR (? IS NOT NULL AND substr(subject, 1, length(?) + 1) = ? || '@'))",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(subject)
+    .bind(subject)
+    .bind(subject.and_then(crate::db::whole_repo))
+    .bind(subject.and_then(crate::db::whole_repo))
+    .bind(subject.and_then(crate::db::whole_repo))
+    .execute(db)
+    .await?;
     Ok(())
 }
 

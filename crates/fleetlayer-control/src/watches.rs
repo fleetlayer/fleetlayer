@@ -226,14 +226,15 @@ pub async fn list(db: &Db, tenant: &str, node: Option<&str>) -> anyhow::Result<V
 }
 
 /// The watches event `e` matches, not yet taken. A session's status event matches the watches on its session by ID
-/// (`<id>@<node>`: set by ID, or by sealed address) as well as those by its subject (its tab, which follow the tab).
+/// (`<id>@<node>`: set by ID, or by sealed address) as well as those by its subject (its tab, which follow the tab); an
+/// `owner/repo@…` event matches the watches on the whole repository too.
 pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fired>> {
     let by_id = (e.channel == crate::status::CHANNEL)
         .then(|| Some(format!("{}@{}", e.body["sessionId"].as_str()?, e.body["node"].as_str()?)))
         .flatten();
     let rows = sqlx::query(
         "SELECT id, target, note FROM watches WHERE tenant = ? AND channel = ?
-           AND (subject IS NULL OR subject = ? OR subject = ?)
+           AND (subject IS NULL OR subject = ? OR subject = ? OR subject = ?)
            AND (json_array_length(kinds) = 0 OR ? IN (SELECT value FROM json_each(kinds)))
            AND expires_at > ?",
     )
@@ -241,6 +242,8 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
     .bind(&e.channel)
     .bind(&e.subject)
     .bind(&by_id)
+    // A watch on a whole repository hears its runs on every branch (sc-9928).
+    .bind(e.subject.as_deref().and_then(db::repo_of))
     .bind(&e.kind)
     .bind(db::now_ms())
     .fetch_all(db)

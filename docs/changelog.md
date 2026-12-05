@@ -42,6 +42,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A subscription to a repository hears its CI on every branch.** CI events are about `owner/repo@<branch>` (a
+  CircleCI job, a GitHub run), and subjects matched exactly, so `fleetlayer subscribe ci --subject owner/repo
+  --failures`, the form the docs give for a repository, never heard its failures, which went to the trouble fallback.
+  A subscription or watch to `owner/repo` now hears every `owner/repo@…` event; one to `owner/repo@main` still hears
+  only `main` (sc-9928).
 - **A node whose token is withdrawn loses its open link within 30 seconds**, however the token went: `node remove`,
   `node rotate-token --print` or a person's removal, which run outside the control plane's process and never reached
   the link, left it open until the node reconnected. The control plane now checks a linked node's token at every

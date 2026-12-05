@@ -202,7 +202,8 @@ fleetlayer subscribe ci --pr 123                             # one PR's reviews 
 fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
   --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run \
   --actions opened,closed,reopened,created,submitted
-                                                             # a repository you look after: only those kinds and
+                                                             # a repository you look after (every branch's CI,
+                                                             # as owner/repo@<branch>): only those kinds and
                                                              # actions (no edits or pushes to PRs), nothing by bots,
                                                              # CI results only when they failed
 fleetlayer subscriptions

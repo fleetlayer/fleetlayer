@@ -1225,8 +1225,24 @@ pub async fn targets_any(
     Ok(out)
 }
 
-/// The targets event `e` goes to as about `subject`: subscriptions to its whole channel, and those to that subject,
-/// whose filters take it ([`Subscription::wants`]).
+/// The repository a subject of the form `<owner>/<repo>@<branch or commit>` is about (a CircleCI job's, a GitHub run's,
+/// a pull request's), whose subscriptions and watches hear it too: one to `owner/repo` hears every branch and commit
+/// of it, while one to `owner/repo@main` hears only `main` (sc-9928). `None` for any other subject.
+pub fn repo_of(subject: &str) -> Option<&str> {
+    let (repo, rest) = subject.split_once('@')?;
+    let (owner, name) = repo.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/') && !rest.is_empty()).then_some(repo)
+}
+
+/// A subscription or watch subject that names a whole repository (`owner/repo`, no `@`): it hears `owner/repo@…`
+/// events as well as its own.
+pub fn whole_repo(subject: &str) -> Option<&str> {
+    let (owner, name) = subject.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/') && !subject.contains('@')).then_some(subject)
+}
+
+/// The targets event `e` goes to as about `subject`: subscriptions to its whole channel, those to that subject, and
+/// for `owner/repo@…`, those to the whole repository ([`repo_of`]), whose filters take it ([`Subscription::wants`]).
 pub async fn targets(
     db: &Db,
     tenant: &str,
@@ -1235,11 +1251,12 @@ pub async fn targets(
 ) -> anyhow::Result<Vec<String>> {
     let rows = sqlx::query(
         "SELECT target, session, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
-         WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ?) ORDER BY target",
+         WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ? OR subject = ?) ORDER BY target",
     )
     .bind(tenant)
     .bind(&e.channel)
     .bind(subject)
+    .bind(subject.and_then(repo_of))
     .fetch_all(db)
     .await?;
     let mut out: Vec<String> = vec![];
@@ -2055,7 +2072,8 @@ pub async fn latest_event_id(db: &Db, tenant: &str) -> anyhow::Result<i64> {
 }
 
 /// The events after ID `after`, oldest first, on any of `channels` (every channel when empty) and about `subject`
-/// when given: the cursor feed of `GET /v1/events?after=`. Each is `{id, channel, kind, subject, summary, body,
+/// when given (for a whole repository, `owner/repo`, every `owner/repo@…` too: [`whole_repo`]): the cursor feed of
+/// `GET /v1/events?after=`. Each is `{id, channel, kind, subject, summary, body,
 /// source, at}`, `at` in milliseconds.
 pub async fn events_after(
     db: &Db,
@@ -2070,7 +2088,7 @@ pub async fn events_after(
         "SELECT id, channel, kind, subject, summary, body, source, at FROM events
          WHERE tenant = ? AND id > ?
            AND (json_array_length(?) = 0 OR channel IN (SELECT value FROM json_each(?)))
-           AND (? IS NULL OR subject = ?)
+           AND (? IS NULL OR subject = ? OR (? IS NOT NULL AND substr(subject, 1, length(?) + 1) = ? || '@'))
          ORDER BY id LIMIT ?",
     )
     .bind(tenant)
@@ -2079,6 +2097,9 @@ pub async fn events_after(
     .bind(&channels)
     .bind(subject)
     .bind(subject)
+    .bind(subject.and_then(whole_repo))
+    .bind(subject.and_then(whole_repo))
+    .bind(subject.and_then(whole_repo))
     .bind(limit)
     .fetch_all(db)
     .await?;
@@ -2158,6 +2179,63 @@ mod tests {
         let fresh = dir.path().join("fresh.db");
         open(&fresh).await.unwrap();
         open(&fresh).await.unwrap();
+    }
+
+    /// A subscription to a repository hears its CI on every branch and commit; one to a branch hears only that branch
+    /// (sc-9928: a repo's CircleCI failures went to the trouble fallback although its coordinator had subscribed).
+    #[tokio::test]
+    async fn a_repo_subscription_hears_every_branch_and_a_branch_subscription_only_its_own() {
+        let db = open_memory().await.unwrap();
+        let t = DEFAULT_TENANT;
+        let sub = |subject: &str, target: &str| Subscription {
+            channel: "ci".into(),
+            subject: Some(subject.into()),
+            target: target.into(),
+            ..Default::default()
+        };
+        subscribe(&db, t, &sub("acme/api", "coordinator@agents")).await.unwrap();
+        subscribe(&db, t, &sub("acme/api@main", "release@agents")).await.unwrap();
+        subscribe(&db, t, &sub("acme/web", "web@agents")).await.unwrap();
+        let event = |kind: &str, subject: &str| fleetlayer_protocol::ext::Event {
+            channel: "ci".into(),
+            kind: kind.into(),
+            subject: Some(subject.into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: String::new(),
+            body: serde_json::json!({}),
+        };
+        let circleci = event("circleci.job", "acme/api@fix-login");
+        assert_eq!(targets(&db, t, &circleci, circleci.subject.as_deref()).await.unwrap(), ["coordinator@agents"]);
+        let main = event("circleci.job", "acme/api@main");
+        assert_eq!(
+            targets(&db, t, &main, main.subject.as_deref()).await.unwrap(),
+            ["coordinator@agents", "release@agents"]
+        );
+        // A GitHub run matches its branch and its commit: each target once.
+        let run = event("github.workflow_run", "acme/api@main");
+        let got = targets_any(&db, t, &run, &["acme/api@main", "acme/api@0123abcd"]).await.unwrap();
+        assert_eq!(got, ["coordinator@agents", "release@agents"]);
+        // Neither a repository whose name only starts the same nor a subject that isn't a repository's.
+        for subject in ["acme/api-docs@main", "acme/apiary@main", "acme@main", "api@agents"] {
+            let e = event("circleci.job", subject);
+            assert!(
+                !targets(&db, t, &e, Some(subject)).await.unwrap().contains(&"coordinator@agents".to_string()),
+                "{subject}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repo_is_read_only_from_a_repos_subject() {
+        assert_eq!(repo_of("DocSpring/docspring@main"), Some("DocSpring/docspring"));
+        assert_eq!(repo_of("o/r@0123abcd"), Some("o/r"));
+        for s in ["o/r", "tab@node", "-@node", "a/b/c@x", "/r@x", "o/@x", "o/r@"] {
+            assert_eq!(repo_of(s), None, "{s}");
+        }
+        assert_eq!(whole_repo("o/r"), Some("o/r"));
+        assert_eq!(whole_repo("o/r@main"), None);
+        assert_eq!(whole_repo("tab"), None);
     }
 
     /// A node's hello says which commit its build is from, and the fleet shows it; anything that isn't a commit is
