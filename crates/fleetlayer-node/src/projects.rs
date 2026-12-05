@@ -1,6 +1,6 @@
 //! Grouping a node's sessions under projects (sc-9141). The node's `projects:` setting lists projects in order, each
-//! with folder patterns (`~/code/visualci*`); a session goes under the first project whose folders hold its folder, or
-//! [`OTHER`]. A project the person chose wins, the latest choice: one picked in their session manager
+//! with tab patterns (`talira*`) and folder patterns (`~/code/visualci*`); a session goes under the first project whose
+//! tabs match its tab name, else the first whose folders hold its folder, else [`OTHER`]. A project the person chose wins, the latest choice: one picked in their session manager
 //! (`chosenProject`, herdr's group menu) or set with `fleetlayer session project`, kept in the node's state folder so
 //! it survives a restart.
 //! The result is the session's `meta.project`, set by the node alone ([`crate::sessions::Registry`]), which works the
@@ -24,14 +24,28 @@ pub struct ProjectConfig {
     pub name: String,
     /// The folders its sessions work in: a pattern holds a session when it matches the session's folder or any folder
     /// above it. `*` matches any run of characters, and a leading `~` is the node's home.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
+    /// Tab names its sessions go by (`talira*`, `ds *`): checked before any project's folders, so sessions sharing a
+    /// folder can still land in different projects. `*` matches any run of characters; case counts, as in folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<String>,
+}
+
+/// One project, ready to match.
+#[derive(Debug)]
+struct Project {
+    name: String,
+    /// Folder patterns, `~` expanded.
+    folders: Vec<String>,
+    tabs: Vec<String>,
 }
 
 /// The node's projects and the person's own choices.
 #[derive(Debug, Default)]
 pub struct Projects {
-    /// Each project's name and its folder patterns, `~` expanded.
-    list: Vec<(String, Vec<String>)>,
+    /// The projects, in order.
+    list: Vec<Project>,
     /// Projects set with `fleetlayer session project`, by session ID.
     chosen: std::sync::Mutex<BTreeMap<String, String>>,
     /// Where `chosen` is kept; None in tests.
@@ -54,7 +68,7 @@ impl Projects {
                     })
                     .map(|f| f.trim_end_matches('/').to_string())
                     .collect();
-                (p.name.clone(), folders)
+                Project { name: p.name.clone(), folders, tabs: p.tabs.clone() }
             })
             .collect();
         let path = state.map(|s| s.join("projects.json"));
@@ -73,29 +87,42 @@ impl Projects {
 
     /// The names of the projects, in order, then [`OTHER`].
     pub fn names(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.list.iter().map(|(n, _)| n.clone()).collect();
+        let mut out: Vec<String> = self.list.iter().map(|p| p.name.clone()).collect();
         if !out.iter().any(|n| n == OTHER) {
             out.push(OTHER.to_string());
         }
         out
     }
 
-    /// A session's project: the person's latest choice, else the first project holding its folder, else [`OTHER`].
-    /// None when the node has no projects.
-    pub fn of(&self, session_id: &str, cwd: Option<&str>) -> Option<String> {
+    /// A session's project: the person's latest choice, else the first project whose tabs match its tab name, else the
+    /// first holding its folder, else [`OTHER`]. None when the node has no projects.
+    pub fn of(&self, session_id: &str, tab: Option<&str>, cwd: Option<&str>) -> Option<String> {
         if !self.enabled() {
             return None;
         }
         if let Some(p) = self.chosen.lock().expect("projects").get(session_id) {
             return Some(p.clone());
         }
-        Some(cwd.and_then(|c| self.by_folder(c)).unwrap_or(OTHER).to_string())
+        let by_tab = tab.and_then(|t| self.by_tab(t));
+        Some(by_tab.or_else(|| cwd.and_then(|c| self.by_folder(c))).unwrap_or(OTHER).to_string())
+    }
+
+    /// The first project whose tabs match `tab`.
+    fn by_tab(&self, tab: &str) -> Option<&str> {
+        let tab = tab.trim();
+        if tab.is_empty() {
+            return None;
+        }
+        self.list
+            .iter()
+            .find(|p| p.tabs.iter().any(|t| fleetlayer_protocol::session_list::glob(t, tab)))
+            .map(|p| p.name.as_str())
     }
 
     /// The first project whose folders hold `cwd`.
     fn by_folder(&self, cwd: &str) -> Option<&str> {
         let cwd = cwd.trim_end_matches('/');
-        self.list.iter().find(|(_, folders)| folders.iter().any(|f| holds(f, cwd))).map(|(name, _)| name.as_str())
+        self.list.iter().find(|p| p.folders.iter().any(|f| holds(f, cwd))).map(|p| p.name.as_str())
     }
 
     /// The person picked `project` for a session in its session manager: their latest choice, unless it's the one
@@ -212,7 +239,8 @@ mod tests {
             r#"
 - { name: VisualCI, folders: ["~/code/visualci*"] }
 - { name: Fleetlayer + Quietdeck, folders: ["~/code/fleetlayer*", "~/code/quietdeck"] }
-- { name: DocSpring, folders: ["~/code/docspring", "/srv/docspring-*"] }
+- { name: DocSpring, folders: ["~/code/docspring", "/srv/docspring-*"], tabs: ["ds *"] }
+- { name: Talira, tabs: ["talira*"] }
 "#,
         )
         .unwrap();
@@ -222,7 +250,7 @@ mod tests {
     #[test]
     fn the_first_project_holding_its_folder_or_other() {
         let p = projects();
-        let of = |cwd: &str| p.of("s", Some(cwd)).unwrap();
+        let of = |cwd: &str| p.of("s", None, Some(cwd)).unwrap();
         assert_eq!(of("/home/sam/code/visualci"), "VisualCI");
         assert_eq!(of("/home/sam/code/visualci-site/src"), "VisualCI");
         assert_eq!(of("/home/sam/code/quietdeck/web/"), "Fleetlayer + Quietdeck");
@@ -231,8 +259,23 @@ mod tests {
         assert_eq!(of("/srv/docspring-eu"), "DocSpring");
         assert_eq!(of("/home/sam/code/docspringer"), OTHER, "a folder that only starts the same isn't held");
         assert_eq!(of("/home/sam/Notes"), OTHER);
-        assert_eq!(p.of("s", None).as_deref(), Some(OTHER));
+        assert_eq!(p.of("s", None, None).as_deref(), Some(OTHER));
         assert_eq!(p.names().last().map(String::as_str), Some(OTHER));
+    }
+
+    #[test]
+    fn a_matching_tab_comes_before_any_folder() {
+        let p = projects();
+        let of = |tab: &str, cwd: &str| p.of("s", Some(tab), Some(cwd)).unwrap();
+        assert_eq!(of("talira worker", "/home/sam/code/docspring"), "Talira", "a later project's tab beats a folder");
+        assert_eq!(of("ds billing", "/home/sam/code/visualci"), "DocSpring");
+        assert_eq!(of("dsbilling", "/home/sam/code/visualci"), "VisualCI", "the space counts");
+        assert_eq!(of("Talira", "/home/sam/code/docspring"), "DocSpring", "case counts, as in folders");
+        assert_eq!(of("  ", "/home/sam/code/docspring"), "DocSpring");
+        assert_eq!(of("talira", "/tmp"), "Talira");
+        assert_eq!(of("notes", "/tmp"), OTHER);
+        p.choose("s", Some("VisualCI")).unwrap();
+        assert_eq!(of("talira", "/tmp"), "VisualCI", "the person's choice still wins");
     }
 
     #[test]
@@ -240,33 +283,37 @@ mod tests {
         let p = projects();
         let cwd = Some("/home/sam/code/visualci");
         p.choose("s", Some("DocSpring")).unwrap();
-        assert_eq!(p.of("s", cwd).as_deref(), Some("DocSpring"));
+        assert_eq!(p.of("s", None, cwd).as_deref(), Some("DocSpring"));
         p.picked("s", "Fleetlayer + Quietdeck");
-        assert_eq!(p.of("s", cwd).as_deref(), Some("Fleetlayer + Quietdeck"), "picked in the manager later");
+        assert_eq!(p.of("s", None, cwd).as_deref(), Some("Fleetlayer + Quietdeck"), "picked in the manager later");
         p.picked("s", "  ");
-        assert_eq!(p.of("s", cwd).as_deref(), Some("Fleetlayer + Quietdeck"), "a blank pick isn't a choice");
-        assert_eq!(p.of("other", cwd).as_deref(), Some("VisualCI"), "only that session");
+        assert_eq!(p.of("s", None, cwd).as_deref(), Some("Fleetlayer + Quietdeck"), "a blank pick isn't a choice");
+        assert_eq!(p.of("other", None, cwd).as_deref(), Some("VisualCI"), "only that session");
         p.choose("s", None).unwrap();
-        assert_eq!(p.of("s", cwd).as_deref(), Some("VisualCI"));
+        assert_eq!(p.of("s", None, cwd).as_deref(), Some("VisualCI"));
     }
 
     #[test]
     fn no_projects_no_grouping() {
         let p = Projects::new(&[], Path::new("/home/sam"), None);
-        assert_eq!(p.of("s", Some("/home/sam/code/visualci")), None);
+        assert_eq!(p.of("s", None, Some("/home/sam/code/visualci")), None);
         p.picked("s", "VisualCI");
-        assert_eq!(p.of("s", Some("/home/sam/code/visualci")), None, "a group set in herdr isn't kept as a choice");
+        assert_eq!(
+            p.of("s", None, Some("/home/sam/code/visualci")),
+            None,
+            "a group set in herdr isn't kept as a choice"
+        );
     }
 
     #[test]
     fn choices_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = vec![ProjectConfig { name: "A".into(), folders: vec!["/a".into()] }];
+        let cfg = vec![ProjectConfig { name: "A".into(), folders: vec!["/a".into()], tabs: vec![] }];
         let p = Projects::new(&cfg, Path::new("/home/sam"), Some(dir.path()));
         p.choose("s1", Some("B")).unwrap();
         p.choose("s2", Some("C")).unwrap();
         let again = Projects::new(&cfg, Path::new("/home/sam"), Some(dir.path()));
-        assert_eq!(again.of("s1", Some("/a")).as_deref(), Some("B"));
-        assert_eq!(again.of("s2", Some("/a")).as_deref(), Some("C"));
+        assert_eq!(again.of("s1", None, Some("/a")).as_deref(), Some("B"));
+        assert_eq!(again.of("s2", None, Some("/a")).as_deref(), Some("C"));
     }
 }

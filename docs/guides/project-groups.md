@@ -1,7 +1,7 @@
 # Group sessions by project
 
-With a few dozen agents running, one long list gets hard to scan. Tell each machine which folders belong to which
-project, and every session lands under its project's heading: on the dashboard's Sessions page, and in herdr's sidebar
+With a few dozen agents running, one long list gets hard to scan. Tell each machine which folders (or tab names) belong
+to which project, and every session lands under its project's heading: on the dashboard's Sessions page, and in herdr's sidebar
 on builds that draw group headings. Sessions in no project's folders go under **Other**. It works whatever session
 manager a session runs in (herdr, Rex, tmux) or none (a plain terminal).
 
@@ -23,6 +23,33 @@ projects:
 - A folder pattern holds a session when it matches the session's folder or any folder above it, so `~/code/docspring`
   takes `~/code/docspring/app` too. `*` matches anything, and `~` is the node's home.
 - A session goes under the **first** project that holds its folder. The rest are under **Other**, always last.
+### When folders aren't enough
+
+Sessions for different projects sometimes work in the same folder (two products built from one checkout, or agents
+that all start in `~/code`). Give those projects `tabs:` patterns, matched against the session's tab name:
+
+```yaml
+projects:
+  - name: Talira
+    tabs: ["talira*"]
+  - name: VisualCI
+    tabs: ["visualci*"]
+    folders: ["~/code/visualci*"]
+  - name: DocSpring
+    tabs: ["ds *"]
+    folders: ["~/code/docspring"]
+```
+
+- Tabs are checked **before** any folder: a session goes under the first project whose tabs match its tab name, and
+  only if none does, under the first project whose folders hold its folder. So a `talira worker` tab in
+  `~/code/docspring` lands under Talira.
+- `*` matches anything, and the rest must match exactly, case and spaces included: `ds *` takes `ds billing` but not
+  `dsbilling` or `DS billing`. Add both spellings if your tabs vary.
+- A project can have tabs, folders or both.
+- A session's tab name can change (a session renamed in herdr): its project follows, unless you placed it yourself.
+
+### Spelling
+
 - Spell each project the same way on every machine: lists that merge machines (the dashboard) put sessions with the
   same name under one heading, in the first machine's order.
 
@@ -37,9 +64,9 @@ A session in the wrong place goes where you put it, and stays there through rest
   token yourself (`herdr pane report-metadata <pane> --source me --token group=<project>`). The node keeps that as your
   choice, and every other view follows.
 - **Anywhere else**: `fleetlayer session project <tab> <project>`, on the session's own machine. `--clear` puts it
-  back under its folder's project.
+  back under the project its tab or folder gives it.
 
-Your latest choice wins, from either place. A folder rule never moves a session you placed yourself.
+Your latest choice wins, from either place. A tab or folder rule never moves a session you placed yourself.
 
 Removing a session from its group in herdr (**Remove from group**) isn't kept: the node puts it back under its
 project the next time it checks. To keep a session out of every project, move it to **Other**.

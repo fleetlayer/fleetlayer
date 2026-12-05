@@ -427,7 +427,7 @@ impl Registry {
         if let Some(p) = in_manager.as_deref() {
             projects.picked(&s.session_id, p);
         }
-        s.meta.project = projects.of(&s.session_id, s.cwd.as_deref());
+        s.meta.project = projects.of(&s.session_id, s.meta.tab.as_deref(), s.cwd.as_deref());
         if let Some(Some(p)) = s.meta.prompt.as_mut()
             && let Some(t) = p.tool.as_mut()
         {
@@ -1321,8 +1321,16 @@ mod tests {
         crate::test_watchdog::watch();
         let r = Registry::default();
         let cfg = vec![
-            crate::projects::ProjectConfig { name: "VisualCI".into(), folders: vec!["/code/visualci*".into()] },
-            crate::projects::ProjectConfig { name: "DocSpring".into(), folders: vec!["/code/docspring".into()] },
+            crate::projects::ProjectConfig {
+                name: "VisualCI".into(),
+                folders: vec!["/code/visualci*".into()],
+                tabs: vec![],
+            },
+            crate::projects::ProjectConfig {
+                name: "DocSpring".into(),
+                folders: vec!["/code/docspring".into()],
+                tabs: vec!["ds *".into()],
+            },
         ];
         r.set_projects(crate::projects::Projects::new(&cfg, std::path::Path::new("/home/sam"), None));
         let groups = |on| ext::Roles {
@@ -1355,6 +1363,11 @@ mod tests {
         t.cwd = Some("/code/visualci".into());
         r.replace("tmux", Role::Manager, vec![t]).await;
         assert_eq!(r.get("s2").await.unwrap().meta.project.as_deref(), Some("VisualCI"));
+        // A tab a project names places it before any folder does.
+        let mut t = info("s3", "ds billing", json!({}));
+        t.cwd = Some("/code/visualci".into());
+        r.replace("tmux", Role::Manager, vec![t]).await;
+        assert_eq!(r.get("s3").await.unwrap().meta.project.as_deref(), Some("DocSpring"));
     }
 
     #[tokio::test]

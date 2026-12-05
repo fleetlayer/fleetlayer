@@ -2250,7 +2250,7 @@ Where it lives: `apps/mobile/` (settings.gradle.kts, shared/, androidApp/, iosAp
   Written: `docs/plugins/mail.md` (Shares and mentions), `docs/guides/working-with-your-team.md`; to write: a guide on
   choosing how a team is told.
 - **Grouping ~50 sessions by project, in herdr and everywhere else.** One flat list of agent tabs stops being
-  scannable. Solved (sc-9141): each node's `projects:` maps folder patterns to projects; the node sets every session's
+  scannable. Solved (sc-9141): each node's `projects:` maps folder patterns (and tab-name patterns, checked first: agents on a shared box often all start in one checkout, so folders alone can't tell their projects apart) to projects; the node sets every session's
   `meta.project` (first match, else `Other`), sends it to session managers whose role says `groups`, and keeps a
   person's pick (herdr's group menu, or `fleetlayer session project`) as their latest choice. Footguns: herdr tokens are
   one flat map per pane, so a folder rule re-applied on every change would overwrite the person's menu choice; the plugin

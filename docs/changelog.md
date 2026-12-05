@@ -48,6 +48,11 @@ Most releases need only the installer or a node's own update. These need more, o
   when their signature is checked and an amber one when only the endpoint's secret address protects them, and the
   outside services the plugins call. Four layouts (Cloud, Columns, Zones with a table of flows, Radial), light, dark or
   Auto, and Export SVG (fonts and styles inside) and Export PNG. `/graph` opens it. Logos from Simple Icons (CC0).
+- **Projects can place sessions by tab name** (sc-9141). Each project in a node's `projects:` can list `tabs:`
+  patterns (`["talira*"]`, `["ds *"]`) beside its `folders:` (now optional). A matching tab comes before any folder, so
+  sessions that share a folder (several products worked on in one checkout) still land in their own projects: the
+  person's choice first, then the first project whose tabs match, then the first whose folders hold the session's
+  folder, then **Other** ([Group sessions by project](guides/project-groups.md)).
 - **Fleetlayer Approve's window comes up focused, ready for Touch ID.** The Mac plugin started the app as a plain
   child of the node, and since macOS 14 such an app can't bring itself to the front, so a request needed a click before
   a touch. The plugin now opens it through Launch Services (`open -n -W -a`); a request answered elsewhere still closes

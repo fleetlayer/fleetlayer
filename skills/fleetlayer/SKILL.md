@@ -63,9 +63,10 @@ shared with your person (when they shared them with their agents too); a team's 
 session may message its members' sessions but not read them. A session you can't see doesn't exist for you: don't
 guess its name or ask around for it.
 
-A node with `projects:` in its node.yaml groups its sessions under project headings, worked out from their folders.
+A node with `projects:` in its node.yaml groups its sessions under project headings, worked out from their tab names (a project's `tabs:`
+patterns, checked first) and folders.
 When the person asks to move a session to another project, run `fleetlayer session project <tab> <project>` on that
-session's node (`--clear` puts it back under its folder's project); their latest choice wins, from there or from herdr's
+session's node (`--clear` puts it back under its tab's or folder's project); their latest choice wins, from there or from herdr's
 group menu.
 
 Search the summaries before asking the person "who worked on X" or "what happened to Y". To reopen a session whose ID

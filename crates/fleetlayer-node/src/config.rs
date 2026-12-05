@@ -15,8 +15,8 @@
 //!   memory_pressure: critical   # from the capacity plugin's reading, as is:
 //!   max_swap_rate: 20M   # swapping out more than this a second over the last minute
 //!   idle_after: 30m      # a node.idle event once nothing here has worked this long
-//! projects:              # group sessions by their folder, first match wins; the rest are "Other"
-//!   - { name: VisualCI, folders: ["~/code/visualci*"] }
+//! projects:              # group sessions by tab name, then folder, first match wins; the rest are "Other"
+//!   - { name: VisualCI, tabs: ["visualci*"], folders: ["~/code/visualci*"] }
 //! plugins:
 //!   - name: herdr
 //!     command: fleetlayer-herdr
@@ -131,7 +131,8 @@ pub struct NodeConfig {
     #[serde(default)]
     pub own_instructions: Vec<OwnInstructionsConfig>,
     /// Projects to group this node's sessions under, in order (`crate::projects`): each session goes under the first
-    /// whose folders hold its folder, or `Other`; a project the person chose for it wins. None: no grouping.
+    /// whose tabs match its tab name, else the first whose folders hold its folder, else `Other`; a project the person
+    /// chose for it wins. None: no grouping.
     #[serde(default)]
     pub projects: Vec<crate::projects::ProjectConfig>,
 }

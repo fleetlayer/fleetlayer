@@ -259,7 +259,8 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
   "Open in …".
 - `capabilities`: what Fleetlayer can do with the session now, below.
 - `project`: the project the session is grouped under (sc-9141), set by the node alone from its `projects:` setting:
-  the person's latest choice, else the first project whose folder patterns hold the session's folder, else `Other`.
+  the person's latest choice, else the first project whose tab patterns match the session's tab name, else the first
+  whose folder patterns hold the session's folder, else `Other`.
   Absent on a node with no `projects:`; a plugin's value is replaced ([Group sessions by project](guides/project-groups.md)).
 - `chosenProject`: a project the person picked in the session manager, from a manager whose role says `groups: true`.
   It reports the group it shows for a session while that isn't the one the node last sent; the node keeps it as the

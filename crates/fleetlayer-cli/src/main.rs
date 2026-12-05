@@ -483,8 +483,9 @@ enum SessionCommand {
         why: Option<String>,
     },
     /// Put a session under a project in grouped lists (the dashboard, herdr's headings), whatever its folder says:
-    /// `fleetlayer session project review VisualCI`. `--clear` puts it back under its folder's project. A session on
-    /// this node only, on a node with `projects:` in its node.yaml; a project picked later in the session manager wins.
+    /// `fleetlayer session project review VisualCI`. `--clear` puts it back under the project its tab or folder gives
+    /// it. A session on this node only, on a node with `projects:` in its node.yaml; a project picked later in the
+    /// session manager wins.
     Project {
         /// A tab on this node, or a session ID.
         to: String,
