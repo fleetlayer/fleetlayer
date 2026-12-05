@@ -47,7 +47,10 @@ const archLayouts = [
       <Shot class="stage__desk" name="dashboard" width={1440} height={900} crop eager
         light={visualci("overview-light-1440")} dark={visualci("overview-dark-1440")} fallback="dashboard"
         alt="The Fleetlayer dashboard: machines online, sessions and what's waiting on you, a card per machine with its sessions, and a live feed of events." />
-      <a class="stage__more" href="/screenshots/">View screenshots</a>
+      <p class="stage__more">
+        <a class="pill pill--accent" href="https://demo.fleetlayer.ai/">Try the live demo <span aria-hidden="true">→</span></a>
+        <a class="pill" href="/screenshots/">View screenshots</a>
+      </p>
       <Shot device class="stage__phone" name="app-sessions" width={720} height={1564} eager
         alt="Fleetlayer's iPhone app: every session on every machine, grouped, with what each agent is doing." />
     </div>

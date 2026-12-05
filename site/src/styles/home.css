@@ -1766,18 +1766,44 @@ html:has(.g-box[open]) {
   object-fit: contain;
 }
 
-/* The hero's link to them, under the dashboard's bottom right. */
+/* Under the dashboard's bottom right: the live demo and the screenshots, as two pills. */
 .stage__more {
-  display: block;
-  margin-top: var(--space-xs);
-  text-align: right;
-  font-size: var(--text-sm);
-  color: var(--color-muted);
-  text-decoration: none;
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  margin-top: var(--space-lg);
 }
-.stage__more:hover {
-  color: var(--color-accent);
-  text-decoration: underline;
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: 999px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+  background: var(--color-paper);
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out);
+}
+.pill:hover {
+  border-color: var(--color-accent);
+  color: var(--color-ink);
+}
+.pill--accent {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+.pill--accent:hover {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+  color: var(--color-accent-ink);
 }
 @media (max-width: 47.99rem) {
   .stage {
@@ -1786,7 +1812,7 @@ html:has(.g-box[open]) {
   }
   .stage__more {
     order: 1;
-    text-align: center;
+    justify-content: center;
     margin-top: var(--space-md);
   }
 }
