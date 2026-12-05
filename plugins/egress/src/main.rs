@@ -426,6 +426,7 @@ async fn main() -> anyhow::Result<()> {
         None => {
             tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)
+                .with_ansi(false)
                 .with_env_filter(
                     tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
                 )
@@ -436,6 +437,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Command::Serve) => {
             tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)
+                .with_ansi(false)
                 .with_env_filter(
                     tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
                 )
