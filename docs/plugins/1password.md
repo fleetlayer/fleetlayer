@@ -103,6 +103,11 @@ That's `op run`'s job, from what the role was granted and with no 1Password toke
 comes back with every delivered secret replaced by `[REDACTED <reference>]`. A reference the role wasn't granted is
 refused, with a message saying so. `fleetlayer secrets list` shows what this node has.
 
+A role that runs the 1Password Terraform or OpenTofu provider with a service account token of its own (delivered this
+way, as `OP_SERVICE_ACCOUNT_TOKEN`) can hit a 1Password error 500, `failed to auth.SRPVerifyWithHeaders`, when the
+provider signs in for several reads at once. Run the plan and apply with `-parallelism=1`; it's slower but the
+sign-ins stop failing.
+
 ## Ask each time
 
 An item granted under `ask:` is never delivered ahead. Each run that needs it asks you first, with its reason:

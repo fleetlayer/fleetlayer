@@ -2675,3 +2675,8 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   it with an upload key from 1Password (`scripts/android-release`); Play App Signing holds the real key. Release builds
   report crashes as `emulator` from an emulator, so trying the signed build doesn't look like a user's crash.
 - **Where it lives now:** `docs/guides/phone-app.md` ("Google Play"), `scripts/android-release`.
+
+- **The 1Password Terraform provider fails with parallel reads on a service account.** The onepassword provider, signed
+  in with a service account token, got 500s from 1Password (`failed to auth.SRPVerifyWithHeaders`) when it read several
+  items at once; `-parallelism=1` fixed it (found on a DocSpring infrastructure session, 5 Dec 2026). Now in
+  `docs/plugins/1password.md`, under Using the items.
