@@ -43,6 +43,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The Architecture page keeps its layout while it refreshes.** Its live view fetched the default layout, so after a
+  few seconds the page jumped from the one you picked (Access, say) back to Cloud.
 - **Signed releases and images.** Each release's `SHA256SUMS` is signed with Sigstore's cosign
   (`SHA256SUMS.sigstore.json`), and each release now publishes the control plane and the node's binaries as images,
   `ghcr.io/fleetlayer/fleetlayer-control` and `ghcr.io/fleetlayer/fleetlayer-node-bin` (x86-64 and ARM), signed, with

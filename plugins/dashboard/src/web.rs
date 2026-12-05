@@ -842,6 +842,21 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         here = format!("{path}?tag={t}");
         refresh = format!("{path}?fragment=1&tag={t}");
     }
+    // The Architecture page's layout and theme, so its live view keeps the layout being looked at (it fell back to
+    // the default one on the next refresh).
+    if which == Page::Architecture {
+        let mut parts = vec![];
+        if q.layout.is_some() {
+            parts.push(format!("layout={}", crate::arch::layout(q.layout.as_deref())));
+        }
+        if q.theme.is_some() {
+            parts.push(format!("theme={}", crate::arch::Theme::parse(q.theme.as_deref()).as_str()));
+        }
+        if !parts.is_empty() {
+            here = format!("{path}?{}", parts.join("&"));
+            refresh = format!("{path}?fragment=1&{}", parts.join("&"));
+        }
+    }
     let v = match viewer(&app, &headers, &here).await {
         Ok(v) => v,
         Err(r) => {
@@ -2552,6 +2567,16 @@ mod tests {
         let page = get_page(&app, "/sessions/laptop/s1", &cookie).await;
         assert!(page.contains("sign in with your passkey"), "{page}");
         assert!(!seen.lock().unwrap().iter().any(|(what, _)| what.starts_with("timeline")), "nothing read");
+    }
+
+    #[tokio::test]
+    async fn the_architecture_page_refreshes_the_layout_it_shows() {
+        let app = demo();
+        let (status, _, body) = get(&app, "/architecture?layout=access&theme=dark", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains(r#"data-refresh="/architecture?fragment=1&amp;layout=access&amp;theme=dark""#), "{body}");
+        let (_, _, body) = get(&app, "/architecture", None).await;
+        assert!(body.contains(r#"data-refresh="/architecture?fragment=1""#), "{body}");
     }
 
     #[tokio::test]
