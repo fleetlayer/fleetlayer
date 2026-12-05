@@ -1,9 +1,21 @@
 package ai.fleetlayer.mobile.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import kotlinx.cinterop.ExperimentalForeignApi
 import platform.Foundation.NSDate
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
 import platform.Foundation.dateWithTimeIntervalSinceNow
+import platform.UIKit.UIApplication
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationWillResignActiveNotification
+import platform.UIKit.UIColor
+import platform.UIKit.UIView
+import platform.UIKit.UIViewAutoresizingFlexibleHeight
+import platform.UIKit.UIViewAutoresizingFlexibleWidth
+import platform.UIKit.systemBackgroundColor
 import platform.UIKit.UIPasteboard
 import platform.UIKit.UIPasteboardOptionExpirationDate
 import platform.UIKit.UIPasteboardOptionLocalOnly
@@ -22,6 +34,35 @@ internal actual fun rememberSecretCopier(): (String) -> Unit = remember {
     }
 }
 
-/** iOS can't stop a screenshot; the kit's sheet asks before it closes instead. */
+/**
+ * iOS can't stop a screenshot (the kit's sheet asks before it closes instead), but it can keep the kit out of the app
+ * switcher's picture: while this is shown, the window is covered as the app leaves the foreground.
+ */
+@OptIn(ExperimentalForeignApi::class)
 @Composable
-internal actual fun HideFromScreenshots() {}
+internal actual fun HideFromScreenshots() {
+    DisposableEffect(Unit) {
+        val center = NSNotificationCenter.defaultCenter
+        var cover: UIView? = null
+        val leaving = center.addObserverForName(UIApplicationWillResignActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
+            @Suppress("DEPRECATION")
+            val window = UIApplication.sharedApplication.keyWindow
+            if (window != null && cover == null) {
+                cover = UIView(frame = window.bounds).apply {
+                    backgroundColor = UIColor.systemBackgroundColor
+                    autoresizingMask = UIViewAutoresizingFlexibleWidth or UIViewAutoresizingFlexibleHeight
+                    window.addSubview(this)
+                }
+            }
+        }
+        val back = center.addObserverForName(UIApplicationDidBecomeActiveNotification, null, NSOperationQueue.mainQueue) { _ ->
+            cover?.removeFromSuperview()
+            cover = null
+        }
+        onDispose {
+            center.removeObserver(leaving)
+            center.removeObserver(back)
+            cover?.removeFromSuperview()
+        }
+    }
+}

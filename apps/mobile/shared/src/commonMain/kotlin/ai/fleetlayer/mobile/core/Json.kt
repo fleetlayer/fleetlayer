@@ -88,6 +88,13 @@ internal fun JsonElement.asInt(): Int {
 }
 
 /** A whole number that isn't negative: a byte offset or a size. */
+/** A whole number written as one (`3`, never `3.0`, `03`, `+3` or `3e0`), as Rust's serde reads an integer. */
+internal fun JsonElement.asInteger(): Long {
+    val text = numberText()
+    if (!Regex("-?(0|[1-9][0-9]*)").matches(text)) notShaped("expected a whole number written as one")
+    return text.toLongOrNull() ?: notShaped("expected a smaller number")
+}
+
 internal fun JsonElement.asUnsigned(): Long = asLong().also { if (it < 0) notShaped("expected a number that isn't negative") }
 
 internal fun JsonElement.asDouble(): Double = numberText().toDoubleOrNull() ?: notShaped("expected a number")

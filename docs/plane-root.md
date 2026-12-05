@@ -125,8 +125,9 @@ On the phone app (iPhone and Android), **Settings, then Plane root**, for the fl
   signs version 1 with it and sends it. The recovery kit is shown once, to copy into your password manager or print:
   the app never keeps the recovery key, and asks before the kit is closed. It's held by the app, not the page, so
   leaving the page or turning the phone doesn't lose it. Copying it puts it on this phone's clipboard only (never
-  Universal Clipboard to a Mac where agents run), marked sensitive on Android, and clears it after two minutes;
-  Android also keeps the kit out of screenshots and the recent apps.
+  Universal Clipboard to a Mac where agents run), marked sensitive on Android, and clears it after two minutes.
+  Android also keeps the kit out of screenshots and the recent apps; an iPhone can't stop a screenshot, but covers
+  the kit when the app leaves the screen, so the app switcher's picture doesn't show it.
 - **A root:** its ID, version, how many admins it has and whether this phone is one, which comes from the key in its
   secure hardware, not from what it kept. A phone restored from a backup gets the settings but not the key, which
   never leaves the device it was made on: it shows "Key missing", and can't sign for the root. Each look checks the
@@ -160,6 +161,11 @@ ID you give it (`--root`) or make a sealing key for [envelopes](envelopes.md): d
   catches one that puts another plane in its place. Only a re-pin, typed at a terminal, moves that address. Showing different chains to
   different people at once, or to a device that has never seen the root, is what a transparency log with outside
   witnesses catches; that comes later.
+- **The apps read a root as the command line does.** An Ed25519 admin key of small order (a key whose signatures
+  prove nothing), or written another way than the one RFC 8032 allows, is refused everywhere, as is one that isn't a
+  point on the curve (iOS can't decode one, but such a key can't sign anyway). A version's numbers must be written
+  as whole numbers (`3`, never `3.0` or `03`), as serde reads them. A key written twice in one object is read as its
+  last value on both sides, and what's signed is built from the values read, so it can't mean two things.
 - **What's signed** is a few lines of `name length:value` under the header `fleetlayer plane root v1`, the same format
   as an approver's decision, so the apps and the command line build identical bytes (a shared test vector checks
   them).

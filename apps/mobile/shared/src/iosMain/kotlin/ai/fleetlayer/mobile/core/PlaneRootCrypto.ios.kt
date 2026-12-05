@@ -34,6 +34,8 @@ private class CryptoKitPlaneRootCrypto(
     override fun p256Verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray) =
         pVerify(publicKey.toNSData(), message.toNSData(), signature.toNSData())
     override fun p256OnCurve(publicKey: ByteArray) = onCurve(publicKey.toNSData())
+    // CryptoKit has no way to decode an Ed25519 point (see PlaneRootCrypto.ed25519OnCurve).
+    override fun ed25519OnCurve(publicKey: ByteArray) = publicKey.size == 32
     override fun random32() = random()?.toByteArray()?.takeIf { it.size == 32 } ?: throw PlaneRootProblem("no random bytes")
 }
 

@@ -163,4 +163,55 @@ class PlaneRootTests {
         assertFailsWith<JsonShapeException> { readJson(text.replace("\"sig\"", "\"extra\":1,\"sig\"")) { PlaneRootVersion.fromJson(it) } }
         assertFailsWith<JsonShapeException> { readJson(text.replace("\"kid\":", "\"name\":\"x\",\"kid\":")) { PlaneRootVersion.fromJson(it) } }
     }
+
+    /** The same encodings as `fleetlayer_plane`'s `the_apps_small_order_keys_are_weak`, each with either sign bit. */
+    @Test
+    fun small_order_ed25519_keys_are_refused() {
+        val small = listOf(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ).map { hex -> ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() } }
+        for (key in small) {
+            for (top in listOf(0, 0x80)) {
+                val k = key.copyOf().also { it[31] = ((it[31].toInt() and 0x7f) or top).toByte() }
+                assertTrue(PlaneRoot.ed25519SmallOrder(k), k.joinToString("") { "%02x".format(it) })
+                val e = assertFailsWith<PlaneRootProblem> { PlaneRootAdmin.of(PlaneRootAlg.EdDSA, k).publicKey(crypto) }
+                assertTrue("weak" in e.message!! || "isn't an Ed25519 point" in e.message!!, e.message)
+            }
+        }
+        // A real key passes; bytes that aren't a point are refused (Bouncy Castle decodes them).
+        val real = crypto.ed25519Public(ByteArray(32) { 7 })
+        assertFalse(PlaneRoot.ed25519SmallOrder(real))
+        PlaneRootAdmin.of(PlaneRootAlg.EdDSA, real).publicKey(crypto)
+        val notPoints = (2..40).map { n -> ByteArray(32).also { it[0] = n.toByte() } }.filter { !crypto.ed25519OnCurve(it) }
+        assertTrue(notPoints.isNotEmpty())
+        assertFailsWith<PlaneRootProblem> { PlaneRootAdmin.of(PlaneRootAlg.EdDSA, notPoints[0]).publicKey(crypto) }
+    }
+
+    @Test
+    fun a_version_s_numbers_are_whole_numbers_written_as_one() {
+        val v = """{"plane":"fp_x","version":VERSION,"at":5,"recovery":"r","admins":[],"by":{"kind":"admin","kid":"k"},"sig":"s"}"""
+        assertEquals(1L, readJson(v.replace("VERSION", "1")) { PlaneRootVersion.fromJson(it) }.draft.version)
+        for (bad in listOf("1.0", "1e0", "01", "-1")) {
+            assertFailsWith<JsonShapeException>(bad) { readJson(v.replace("VERSION", bad)) { PlaneRootVersion.fromJson(it) } }
+        }
+    }
+
+    /** Ways of writing a point with y at or above p: Rust, Bouncy Castle and the core all refuse them. */
+    @Test
+    fun non_canonical_ed25519_keys_are_refused() {
+        for (k in listOf(3, 4, 5, 6, 9, 10, 14, 15, 16, 18)) {
+            for (top in listOf(0x7f, 0xff)) {
+                val key = ByteArray(32) { 0xff.toByte() }.also { it[0] = (0xed + k).toByte(); it[31] = top.toByte() }
+                assertFalse(PlaneRoot.ed25519Canonical(key))
+                assertFailsWith<PlaneRootProblem> { PlaneRootAdmin.of(PlaneRootAlg.EdDSA, key).publicKey(crypto) }
+            }
+        }
+        assertTrue(PlaneRoot.ed25519Canonical(ByteArray(32) { 0xff.toByte() }.also { it[0] = 0xec.toByte(); it[31] = 0x7f }))
+    }
 }

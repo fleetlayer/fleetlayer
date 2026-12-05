@@ -175,9 +175,14 @@ pub fn verify(domain: &str, s: &Signed, public: &[u8; 32]) -> Result<(), String>
         .map_err(|_| "the signature doesn't check out".to_string())
 }
 
-/// A public key from base64url: 32 bytes, a valid point, and not weak (small order).
+/// A public key from base64url: 32 bytes, a valid point written the one way (y below p, as RFC 8032 decodes; dalek
+/// alone would take y + p too, which Bouncy Castle and the apps refuse), and not weak (small order).
 pub fn public_from_b64(s: &str) -> Result<[u8; 32], String> {
     let bytes: [u8; 32] = unb64(s)?.try_into().map_err(|_| "a public key is 32 bytes".to_string())?;
+    let y_at_or_above_p = bytes[31] & 0x7f == 0x7f && bytes[1..31].iter().all(|b| *b == 0xff) && bytes[0] >= 0xed;
+    if y_at_or_above_p {
+        return Err("not an Ed25519 key: y isn't below p".into());
+    }
     let key = VerifyingKey::from_bytes(&bytes).map_err(|e| format!("not an Ed25519 key: {e}"))?;
     if key.is_weak() {
         return Err("a weak (small-order) key".into());
@@ -530,6 +535,12 @@ mod tests {
         let a: Value = serde_json::from_str(r#"{"b":1,"a":{"d":[1,2],"c":"x"}}"#).unwrap();
         assert_eq!(canonical(&a), r#"{"a":{"c":"x","d":[1,2]},"b":1}"#);
         assert!(public_from_b64(&public_b64(&[0u8; 32])).unwrap_err().contains("weak"));
+        // y + p for a point dalek would decode (y = 3): refused, as Bouncy Castle and the apps refuse it.
+        let mut over = [0xffu8; 32];
+        over[0] = 0xf0;
+        over[31] = 0x7f;
+        assert!(VerifyingKey::from_bytes(&over).is_ok());
+        assert!(public_from_b64(&public_b64(&over)).unwrap_err().contains("below p"));
         refused(replay(&p.g.public(), &[0u8; 16], &[], NOW), "32 bytes");
     }
 

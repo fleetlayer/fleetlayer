@@ -22,6 +22,13 @@ interface PlaneRootCrypto {
     fun ed25519Verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean
 
     /**
+     * Whether `publicKey` decodes to a point on Ed25519. CryptoKit can't tell, so on iOS it's only the length: a key
+     * that isn't a point can't verify any signature, so all that lets through is a version listing an admin who can
+     * never sign. The small-order keys every platform refuses are the core's ([PlaneRoot.ed25519SmallOrder]).
+     */
+    fun ed25519OnCurve(publicKey: ByteArray): Boolean
+
+    /**
      * Whether `signature` (ASN.1 DER) is the P-256 key's ECDSA signature over `message`'s SHA-256. `publicKey` is an
      * uncompressed point (65 bytes from 0x04); a point that isn't on the curve is false, never an exception.
      */
@@ -53,7 +60,13 @@ data class PlaneRootAdmin(val kid: String, val alg: PlaneRootAlg, val key: Strin
     fun publicKey(crypto: PlaneRootCrypto): ByteArray {
         val bytes = PlaneRoot.unbase64url(key) ?: problem("admin $kid's key isn't base64url")
         when (alg) {
-            PlaneRootAlg.EdDSA -> if (bytes.size != 32) problem("an EdDSA key is 32 bytes")
+            PlaneRootAlg.EdDSA -> {
+                if (bytes.size != 32) problem("an EdDSA key is 32 bytes")
+                if (PlaneRoot.ed25519SmallOrder(bytes)) problem("admin $kid's key is a weak (small-order) Ed25519 key")
+                if (!PlaneRoot.ed25519Canonical(bytes) || !crypto.ed25519OnCurve(bytes)) {
+                    problem("admin $kid's key isn't an Ed25519 point")
+                }
+            }
             PlaneRootAlg.ES256 -> {
                 if (bytes.size != 65 || bytes[0] != 4.toByte()) {
                     problem("an ES256 key is an uncompressed P-256 point: 65 bytes, starting 0x04")
@@ -184,9 +197,9 @@ data class PlaneRootVersion(val draft: PlaneRootDraft, val sig: String) {
             return PlaneRootVersion(
                 PlaneRootDraft(
                     plane = o.required("plane") { it.asString() },
-                    version = o.required("version") { it.asUnsigned() },
+                    version = o.required("version") { v -> v.asInteger().also { if (it < 0) notShaped("a version isn't negative") } },
                     prev = o.optional("prev") { it.asString() },
-                    at = o.required("at") { it.asLong() },
+                    at = o.required("at") { it.asInteger() },
                     recovery = o.required("recovery") { it.asString() },
                     admins = o.required("admins") { a -> a.asList { PlaneRootAdmin.fromJson(it) } },
                     by = o.required("by") { PlaneRootBy.fromJson(it) },
@@ -345,6 +358,39 @@ object PlaneRoot {
 
     /** A key's ID: the first 16 base32 characters of its SHA-256. */
     fun kid(publicKey: ByteArray): String = base32(sha256(publicKey)).take(16)
+
+    /**
+     * Whether a 32-byte Ed25519 key is one of the eight points of small order (the identity, the point of order 2,
+     * those of order 4 and 8), in any encoding that decodes to one: either sign bit, and y written as p or p + 1 for 0
+     * and 1. A signature from such a key proves nothing, so Rust refuses them (`VerifyingKey::is_weak`); the list is
+     * the same as libsodium's, and `fleetlayer_plane`'s tests check each is weak there.
+     */
+    fun ed25519SmallOrder(key: ByteArray): Boolean {
+        if (key.size != 32) return false
+        val masked = key.copyOf().also { it[31] = (it[31].toInt() and 0x7f).toByte() }
+        return ED25519_SMALL_ORDER.any { it.contentEquals(masked) }
+    }
+
+    /**
+     * Whether a 32-byte Ed25519 key writes its y below p = 2^255 - 19, the one way to write each point. Rust
+     * (`fleetlayer_plane::public_from_b64`) and Bouncy Castle refuse the other ways; this makes iOS refuse them too.
+     */
+    fun ed25519Canonical(key: ByteArray): Boolean {
+        if (key.size != 32) return false
+        if (key[31].toInt() and 0x7f != 0x7f) return true
+        for (i in 30 downTo 1) if (key[i] != 0xff.toByte()) return true
+        return (key[0].toInt() and 0xff) < 0xed
+    }
+
+    private val ED25519_SMALL_ORDER: List<ByteArray> = listOf(
+        "0000000000000000000000000000000000000000000000000000000000000000", // order 4 (x = ±√-1, y = 0)
+        "0100000000000000000000000000000000000000000000000000000000000000", // the identity
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", // order 8
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", // order 8
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // order 2 (y = p - 1)
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // y = p, that is 0
+        "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", // y = p + 1, that is 1
+    ).map { hex -> ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() } }
 
     /** A recovery key's seed as people write it down: `FLR1-`, then the seed and a two-byte check in base32, in fives. */
     fun recoveryCode(seed: ByteArray): String =

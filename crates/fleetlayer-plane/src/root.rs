@@ -701,4 +701,49 @@ by 22:admin KIDA\n";
         assert_eq!(hash(&d.bytes()), "ee09a3ff8bcf3cedc98bb3f8590d4686028a44691dc7de37c1e43d43be1f8220");
         assert_eq!(recovery_code(&key(42)), "FLR1-FIVCU-KRKFI-VCUKR-KFIVC-UKRKF-IVCUK-RKFIV-CUKRK-FIVCU-KRKFI-VBDUA");
     }
+
+    /// The apps refuse these Ed25519 keys as small order (`PlaneRoot.ed25519SmallOrder` in apps/mobile), either sign
+    /// bit: each must be weak or undecodable here too, so the apps and Rust refuse the same keys.
+    #[test]
+    fn the_apps_small_order_keys_are_weak() {
+        let unhex = |h: &str| -> [u8; 32] {
+            let v: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap()).collect();
+            v.try_into().unwrap()
+        };
+        let show = |k: &[u8; 32]| k.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        for hex in [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+            "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ] {
+            for top in [0u8, 0x80] {
+                let mut k = unhex(hex);
+                k[31] = (k[31] & 0x7f) | top;
+                if let Ok(key) = ed25519_dalek::VerifyingKey::from_bytes(&k) {
+                    assert!(key.is_weak(), "{}", show(&k));
+                }
+                assert!(Admin::new(Alg::EdDSA, &k).is_err(), "{}", show(&k));
+            }
+        }
+        // And every point of small order is in that list.
+        let listed: Vec<[u8; 32]> = [
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            "0100000000000000000000000000000000000000000000000000000000000000",
+            "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+            "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+            "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        ]
+        .iter()
+        .map(|h| unhex(h))
+        .collect();
+        for p in curve25519_dalek::constants::EIGHT_TORSION {
+            let mut c = p.compress().to_bytes();
+            c[31] &= 0x7f;
+            assert!(listed.contains(&c), "{}", show(&c));
+        }
+    }
 }

@@ -13,6 +13,7 @@ import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
 import org.bouncycastle.crypto.params.Ed25519PublicKeyParameters
 import org.bouncycastle.crypto.signers.ECDSASigner
 import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.bouncycastle.math.ec.rfc8032.Ed25519
 
 /** A plane root's cryptography on Android and the JVM, from BouncyCastle (MIT), which the app already carries for push. */
 object BouncyCastlePlaneRootCrypto : PlaneRootCrypto {
@@ -34,6 +35,14 @@ object BouncyCastlePlaneRootCrypto : PlaneRootCrypto {
             update(message, 0, message.size)
             verifySignature(signature)
         }
+    } catch (_: IllegalArgumentException) {
+        false
+    }
+
+    // Decodes the point: a canonical y, on the curve. It refuses the small-order points too; the core's own list
+    // (PlaneRoot.ed25519SmallOrder) does that on every platform.
+    override fun ed25519OnCurve(publicKey: ByteArray): Boolean = try {
+        publicKey.size == 32 && Ed25519.validatePublicKeyPartial(publicKey, 0)
     } catch (_: IllegalArgumentException) {
         false
     }

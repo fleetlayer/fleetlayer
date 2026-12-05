@@ -134,6 +134,12 @@ Most releases need only the installer or a node's own update. These need more, o
   as the root's first admin; the recovery kit is shown once and never kept. Every look checks the chain from version 1
   against the phone's pin. Recover with the kit's code makes the phone the only admin and shows a new kit.
   [Plane root](plane-root.md#in-the-fleetlayer-app).
+- **The phone app checks a plane's root as strictly as the command line** (sc-9761). It refuses an Ed25519 admin key
+  of small order, written another way than RFC 8032's, or (on Android) not a point on the curve, and a version whose
+  numbers aren't written as whole numbers (`1.0`, `01`), as Rust does. Before, the app checked only a key's length.
+  The command line and the control plane now refuse a key written with y at or above p too, which ed25519-dalek
+  took and Bouncy Castle didn't. The iPhone covers the recovery kit when the app leaves the screen, so the app
+  switcher's picture doesn't show it.
 - **`fleetlayer plane root` refuses another plane at a pinned address** (sc-9762). Each pin already kept the address
   it was made at; now a card there with another plane's ID stops `show`, `init`, `seal-key` and `recover`, since a
   taken-over control plane could otherwise put a new plane, with its own root, in the pinned one's place and be
