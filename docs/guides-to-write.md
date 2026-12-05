@@ -3024,3 +3024,14 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
 - **Where it lives now:** `crates/fleetlayer-sync-folder/src/writer.rs` (the record, its check and the journal),
   `crates/fleetlayer-sync` (the stamp beside each version: `write_document_stamped`, `read_stamp`). To write into: the
   sync guide, with the node plugin (sc-9523).
+
+## Alerts that go to a subject nobody subscribes to
+
+- **What it is:** a channel can carry many subjects (one per build-box kind, per alert, per project), and a session
+  subscribes to the subjects it owns. A new subject (a new build kind, a renamed alert) has nobody until someone
+  subscribes, and its alerts are stored and go nowhere: a build queue waited three hours with nobody told.
+- **How it was solved:** senders mark trouble with a `severity`, and trouble nobody subscribes to goes to the fleet's
+  trouble fallback (the coordinator or a triage session) with a line saying nobody subscribes; the all-clear follows
+  it. `fleetlayer endpoints` lists the subjects nobody heard in the last day. The guide: set a trouble fallback on day
+  one, mark your own alerts' severity, and check the unheard list when adding a service.
+- **Where it lives now:** `crates/fleetlayer-control/src/unheard.rs`, `docs/events.md` ("Events nobody hears").

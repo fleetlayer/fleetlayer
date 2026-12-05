@@ -1089,7 +1089,8 @@ fn workflow_run_body(j: &Value) -> Option<Value> {
     }))
 }
 
-/// `link/endpoints`: the endpoints `caller` may `read` (`endpoint:<label>`), without their secrets.
+/// `link/endpoints`: the endpoints `caller` may `read` (`endpoint:<label>`), without their secrets, and the subjects
+/// nobody heard in the last day on the channels it may subscribe to (`unheard.rs`).
 pub async fn endpoints_for(app: &App, tenant: &str, caller: &str) -> Result<Value, RpcError> {
     let mut out = vec![];
     for e in db::endpoints(&app.db, tenant).await.map_err(RpcError::internal)? {
@@ -1097,7 +1098,8 @@ pub async fn endpoints_for(app: &App, tenant: &str, caller: &str) -> Result<Valu
             out.push(e);
         }
     }
-    Ok(json!({"endpoints": out}))
+    let unheard = crate::unheard::listed_for(app, tenant, caller).await.map_err(RpcError::internal)?;
+    Ok(json!({"endpoints": out, "unheard": unheard}))
 }
 
 /// `link/endpoint_config`: show an endpoint's settings (`read` on `endpoint:<label>`), or change them. A change needs

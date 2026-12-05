@@ -63,6 +63,14 @@ Most releases need only the installer or a node's own update. These need more, o
   VPN only. From the nodes' `placement` (sc-9416).
 - **Architecture's Cloud layout says what each machine is.** A physical machine, a VM or a container, with its
   hypervisor or cloud, and a VM or container sits right under the machine it runs on (sc-9416).
+- **Trouble nobody subscribes to reaches someone, and what nobody hears is listed** (sc-9602). An event marked as
+  trouble (a `severity` of warning, error or critical in its body, a firing Alertmanager alert, a Sentry issue alert,
+  CI that failed on a default branch) that reaches no subscriber, on a channel without a fallback, goes to the fleet's
+  trouble fallback (`fleetlayer-control fallback --trouble <tab>@<node>`) with a line saying nobody subscribes to that
+  subject, and so does its all-clear (the next event of its kind that isn't trouble). A channel's own fallback works
+  as before. `fleetlayer endpoints`, `GET /v1/endpoints` and the dashboard's Architecture page list the subjects whose
+  events reached no subscriber in the last day. A tripped `lease.queue` is marked `severity: warning`, and a channel
+  can't be named `*`. [Events nobody hears](events.md#events-nobody-hears).
 - **A build queue's alert no longer flaps at its threshold.** Once `lease.queue` has tripped, it clears only when the
   oldest wait is under half of `alert_wait_after` and five minutes have passed, and once cleared it trips again only
   five minutes later, so a pool running right at its threshold no longer wakes its subscriber every minute.

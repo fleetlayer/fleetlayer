@@ -63,6 +63,7 @@ mod status;
 mod stepup;
 mod streams;
 mod summaries;
+mod unheard;
 mod usage;
 mod watches;
 mod windows;
@@ -258,10 +259,16 @@ enum Command {
         #[command(subcommand)]
         command: PeerCommand,
     },
-    /// Where a channel's events go when nobody subscribes (`<tab>@<node>`), or `--none`.
+    /// Where a channel's events go when nobody subscribes (`fallback <channel> <tab>@<node>`), or where trouble
+    /// nobody subscribes to goes on any channel without a fallback (`fallback --trouble <tab>@<node>`); `--none`
+    /// removes one.
     Fallback {
-        channel: String,
+        channel: Option<String>,
         target: Option<String>,
+        /// The fleet's fallback for trouble (a tripped alert, failed CI) that reaches no subscriber, on every channel
+        /// without a fallback of its own.
+        #[arg(long)]
+        trouble: bool,
         #[arg(long)]
         none: bool,
     },
@@ -2631,7 +2638,19 @@ async fn main() -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Fallback { channel, target, none } => {
+        Command::Fallback { channel, target, trouble, none } => {
+            // With --trouble, the one name given is the target.
+            let (channel, target) = match (trouble, channel, target) {
+                (true, Some(target), None) => (unheard::TROUBLE_FALLBACK.to_string(), Some(target)),
+                (true, None, None) => (unheard::TROUBLE_FALLBACK.to_string(), None),
+                (true, Some(_), Some(_)) => anyhow::bail!("--trouble takes only a target: it's for every channel"),
+                (false, Some(channel), target) => {
+                    anyhow::ensure!(channel != unheard::TROUBLE_FALLBACK, "* isn't a channel: use --trouble");
+                    (channel, target)
+                }
+                (false, None, _) => anyhow::bail!("give a channel, or --trouble"),
+                (true, None, Some(_)) => unreachable!("clap fills the channel first"),
+            };
             anyhow::ensure!(none != target.is_some(), "give a target or --none");
             if let Some(t) = &target {
                 anyhow::ensure!(route::split_target(t).is_some(), "{t} isn't <tab>@<node>");

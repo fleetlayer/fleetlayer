@@ -657,7 +657,12 @@ impl Authority {
             }
             for (kind, tripped, summary, extra) in out {
                 let state = if tripped { "tripped" } else { "cleared" };
-                let mut body = json!({"kind": k.name, "state": state, "slots": k.slots, "authority": self.me});
+                // A tripped queue is trouble: someone is waiting for a box nobody has started. Marked, the control
+                // plane takes it to the fleet's trouble fallback when nobody subscribes to the kind (sc-9602), and its
+                // all-clear after it. An idle box is no trouble.
+                let severity = if tripped && kind == "lease.queue" { "warning" } else { "info" };
+                let mut body = json!({"kind": k.name, "state": state, "slots": k.slots, "authority": self.me,
+                    "severity": severity});
                 if let (Some(b), Some(x)) = (body.as_object_mut(), extra.as_object()) {
                     b.extend(x.clone());
                 }

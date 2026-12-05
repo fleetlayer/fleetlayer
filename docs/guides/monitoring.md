@@ -223,8 +223,16 @@ fleetlayer-control fallback alerts infra@server
 ```
 
 A session subscribed to `alerts` without `--subject` gets every alert on the channel. The fallback gets an alert only
-when nobody subscribes to it. Nothing is queued: if the target session is offline, the event is kept with its delivery
-result, so pick a fallback that's always running. A session that was offline reads what it missed with `fleetlayer
+when nobody subscribes to it. For the channels without a fallback of their own, name where trouble goes (firing
+alerts, failed CI, a tripped build queue), and check what nobody hears now and then:
+
+```sh
+fleetlayer-control fallback --trouble lead@server
+fleetlayer endpoints        # ends with the subjects nobody heard in the last day
+```
+
+Nothing is queued: if the target session is offline, the event is kept with its delivery result, so pick a fallback
+that's always running. A session that was offline reads what it missed with `fleetlayer
 events` (up to 7 days back).
 
 **Alertmanager** sends its own format, which the endpoint recognises: point a `webhook_configs` receiver at the

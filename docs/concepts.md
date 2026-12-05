@@ -63,7 +63,8 @@ sequenceDiagram
 
 Events work the same way. A webhook (a CI result, say) arrives at the control plane on a channel, and goes to the
 sessions subscribed to that channel or to one subject on it: the agent that wrote the branch hears that its build
-failed. A channel can name a fallback session for events nobody subscribed to.
+failed. A channel can name a fallback session for events nobody subscribed to, and the fleet one for trouble (a tripped
+alert, failed CI) nobody hears; `fleetlayer endpoints` lists the subjects nobody heard.
 
 ## Secrets stay on your machines
 

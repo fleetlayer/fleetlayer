@@ -308,7 +308,10 @@ impl App {
         let Source::Control(c) = &self.source else { return snap };
         let mut mine = (*snap).clone();
         match c.get_for("/v1/endpoints", self.acting_as(v)).await {
-            Ok(v) => mine.endpoints = serde_json::from_value(v["endpoints"].clone()).unwrap_or_default(),
+            Ok(v) => {
+                mine.endpoints = serde_json::from_value(v["endpoints"].clone()).unwrap_or_default();
+                mine.unheard = serde_json::from_value(v["unheard"].clone()).unwrap_or_default();
+            }
             Err(e) => {
                 mine.errors.insert("endpoints", e.to_string());
             }

@@ -4,7 +4,8 @@ Things that happen in the fleet arrive at the control plane as **events**, each 
 an alert on `alerts`, a Matrix room's message on its room's channel, a refusal on `access`. Every event is stored,
 then delivered to the sessions subscribed to its channel (or to one subject on it), or to the channel's fallback
 session when nobody subscribes (for GitHub's and CircleCI's webhooks, only CI that failed on a default branch: the
-rest is kept and goes nowhere).
+rest is kept and goes nowhere). Trouble nobody subscribes to, on a channel without a fallback, goes to the fleet's
+trouble fallback ([Events nobody hears](#events-nobody-hears)).
 
 A session subscribes with `fleetlayer subscribe <channel> [--subject <s>]`, and reads the events it missed while it
 was offline with `fleetlayer events`. Filters narrow a subscription: `--kind` (repeat it, or a comma list) keeps
@@ -61,6 +62,35 @@ fleetlayer subscriptions                                                     # "
   without `--start` keeps the subscription but turns starting off.
 - **When it can't:** the subscription keeps its last error (`fleetlayer subscriptions`), the event's delivery result says
   so, and the control plane's `/healthz` reports degraded while a subscription's last start failed within the hour.
+
+## Events nobody hears
+
+An alert that reaches no session is worse than none: the build queue that waited three hours had its `lease.queue`
+events going to a subject nobody had subscribed to. So the control plane keeps track of what nobody hears, and sends
+the trouble somewhere.
+
+```sh
+fleetlayer-control fallback alerts oncall@laptop        # a channel's fallback: everything nobody subscribes to there
+fleetlayer-control fallback --trouble lead@laptop        # the fleet's: trouble nobody subscribes to, on any other channel
+fleetlayer-control fallback --trouble --none             # remove it
+fleetlayer endpoints                                     # the endpoints, then the subjects nobody heard in the last day
+```
+
+- **Trouble** is what an event's sender marks with a `severity` of `warning`, `error` or `critical` at the top of its
+  body (`info` marks it as no trouble), and, from webhooks, an Alertmanager alert that's firing (unless its `severity`
+  label is `info` or `none`), a Sentry issue alert, and CI that failed on a default branch. The leases plugin marks a
+  tripped `lease.queue` as a warning; publish your own alerts with a `severity` and they're covered too.
+- **Where it goes:** to the channel's own fallback when it has one (everything nobody subscribes to goes there, as
+  before), otherwise to the fleet's trouble fallback. Its all-clear follows it there: the next event of the same kind
+  on that channel and subject that isn't trouble (a cleared `lease.queue`, a resolved alert), so whoever was told can
+  stop worrying. A green CI run isn't delivered to a fallback, so failed CI has no all-clear. The trouble fallback's
+  deliveries end with a line saying nobody subscribes to the event's subject, and how the session that owns it can
+  subscribe; like a fired watch's, they reach a session even while it waits on its person.
+- **Unheard:** every subject whose events reached no subscriber in the last day (watches don't count: they end) is
+  listed by `fleetlayer endpoints` and `GET /v1/endpoints` (`unheard`), trouble first, with how many events and where
+  the last one went, framed as outside data (their senders chose the subjects). A session, and a person on the
+  dashboard's Architecture page, sees those on channels they may subscribe to. A subscription that covers a subject
+  takes it off the list. Sessions' statuses, and the webhook events no fallback takes (green runs, pushes), never count.
 
 ## Watches: tell me once
 

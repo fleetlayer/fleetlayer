@@ -1429,6 +1429,11 @@ pub const OWN_CHANNELS: &[&str] = &[
 
 /// Refuse an event from outside the control plane on one of its own channels.
 pub fn outside_publish_allowed(channel: &str) -> Result<(), RpcError> {
+    if channel == crate::unheard::TROUBLE_FALLBACK {
+        return Err(RpcError::refused(
+            "* isn't a channel: it's where the fleet's trouble fallback is kept".to_string(),
+        ));
+    }
     if OWN_CHANNELS.contains(&channel) {
         return Err(RpcError::refused(format!(
             "only the control plane publishes on {channel}: an event there from anywhere else could forge it"
@@ -1437,7 +1442,8 @@ pub fn outside_publish_allowed(channel: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-/// Publish an event: store it, then deliver it to every subscriber, or the channel's fallback when none.
+/// Publish an event: store it, then deliver it to every subscriber, or when none, to the channel's fallback (or for
+/// trouble, the fleet's trouble fallback: `unheard.rs`).
 pub async fn publish(app: &App, tenant: &str, e: Event, source: &str) -> Result<PublishResult, RpcError> {
     Ok(publish_matching(app, tenant, e, source, &[]).await?.1)
 }
@@ -1476,13 +1482,44 @@ pub async fn publish_matching(
     // The fallback is for events no subscriber gets; a watch never stands in for it. Of GitHub's and CircleCI's events
     // it takes only CI that failed on a default branch, even when a watch or a subscriber that may not read it heard
     // the event: a green run on another repository's branch once reached the fallback that way (4 Dec 2026).
-    if targets.is_empty()
-        && crate::hooks::fallback_takes(&e)
-        && let Some(f) = db::fallback(&app.db, tenant, &e.channel).await.map_err(RpcError::internal)?
-        && readable(&f).await
-    {
-        targets.push(f);
+    // Trouble nobody hears goes to the fleet's trouble fallback when the channel has none, and so does the all-clear
+    // that follows it; either way the delivery says nobody subscribes, and the subject is recorded as unheard
+    // (sc-9602: a build queue waited three hours on a subject nobody subscribed to).
+    let mut fallback = None;
+    if targets.is_empty() && crate::hooks::fallback_takes(&e) {
+        use crate::unheard::Fallback;
+        // The trouble fallback's row is named `*`: an event on a channel of that name never takes it as its own.
+        let channel = match e.channel.as_str() {
+            crate::unheard::TROUBLE_FALLBACK => None,
+            c => db::fallback(&app.db, tenant, c).await.map_err(RpcError::internal)?,
+        };
+        let counts = crate::unheard::counts(&e);
+        let is_trouble = counts && crate::unheard::trouble(&e);
+        fallback = match channel {
+            Some(f) if readable(&f).await => Some(Fallback::Channel(f)),
+            // Sessions' statuses, the busiest events, never get this far: they're neither trouble nor unheard.
+            _ if counts => match crate::unheard::trouble_fallback(&app.db, tenant).await.map_err(RpcError::internal)? {
+                Some(f) if is_trouble && readable(&f).await => Some(Fallback::Trouble { target: f, clears: false }),
+                Some(f)
+                    if !is_trouble
+                        && crate::unheard::clears(&app.db, tenant, &e, &f).await.map_err(RpcError::internal)?
+                        && readable(&f).await =>
+                {
+                    Some(Fallback::Trouble { target: f, clears: true })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let to = fallback.as_ref().map(Fallback::target);
+        if counts && let Err(err) = crate::unheard::note(&app.db, tenant, &e, is_trouble, to).await {
+            tracing::warn!("recording an event nobody subscribes to: {err}");
+        }
+        if let Some(f) = to {
+            targets.push(f.to_string());
+        }
     }
+    let fallback_line = fallback.as_ref().and_then(|f| Some((f.target().to_string(), f.line()?)));
     // The watches it fires: only those whose session may read it are taken (removed, so each fires once).
     let matching = crate::watches::matching(&app.db, tenant, &e).await.map_err(RpcError::internal)?;
     let may: Vec<bool> = futures::future::join_all(matching.iter().map(|w| readable(&w.target))).await;
@@ -1500,8 +1537,10 @@ pub async fn publish_matching(
     );
     let subscribed = futures::future::join_all(targets.into_iter().map(|target| {
         let (e, subjects) = (&e, &subjects);
+        // Only the trouble fallback's delivery carries a line (and so is queued, like a fired watch's).
+        let line = fallback_line.as_ref().filter(|(f, _)| *f == target).map(|(_, l)| l.as_str());
         async move {
-            let mut r = deliver_event(app, tenant, id, e, source, target).await;
+            let mut r = deliver_event_with(app, tenant, id, e, source, target, line).await;
             // A session that isn't running, with a subscription that starts it: started, the event its first prompt.
             if !r.ok
                 && let Some(note) = crate::starts::after_missed(app, tenant, id, e, subjects, &r.target).await

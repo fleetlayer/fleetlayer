@@ -128,7 +128,9 @@ The access policy decides (write on `service:leases/kind/<kind>`); a refusal nam
 person's approval says so: run it again once they've approved. From a node other than the authority's it needs an
 allow rule (the refusal says so): ask the person for one. Its `lease.queue` and `lease.idle` events on the
 `capacity` channel (subject the kind) tell you when to bring it back and when it's idle; a `lease.queue` that stays
-tripped comes again every 15 minutes (`reminder: true`). Adding a kind for a box that has no server yet, give it
+tripped comes again every 15 minutes (`reminder: true`). A tripped one is marked `severity: warning`, so with
+nobody subscribed to its kind it goes to the fleet's trouble fallback, with its all-clear after it: whoever starts
+the box should still subscribe to the kind (`fleetlayer subscribe capacity --subject <kind>`). Adding a kind for a box that has no server yet, give it
 `start_down: "<reason>"` in leases.yaml, so it starts down instead of taking a build it can't run.
 
 Only your own node may release your lease. If the authority can't be found automatically (several nodes share one),

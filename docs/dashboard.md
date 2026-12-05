@@ -342,7 +342,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `GET /v1/token` | What its token is (scope) and which tenant it shows. |
 | `GET /v1/me/notifications` | The signed-in person's notification settings, as them, for Access (`PUT` saves them). |
 | `GET /v1/links` | Links to services Fleetlayer doesn't run, for Services (`POST /v1/links {name, url, description?}` and `DELETE /v1/links/<name>` for the tenant's admins). |
-| `GET /v1/endpoints` | The webhook endpoints (label, channel, whether each delivery's signature is checked), for Architecture. |
+| `GET /v1/endpoints` | The webhook endpoints (label, channel, whether each delivery's signature is checked), for Architecture, and `unheard`: the subjects whose events reached no subscriber in the last day ([Events nobody hears](events.md#events-nobody-hears)). |
 | `GET /v1/access` | The access map, for Architecture's Access layout: each node's reach, decided as `fleetlayer me` decides it (no approval request, no audit entry). The tenant's admins only. |
 
 And for the People, Teams and Rules pages, as the signed-in person (`Fleetlayer-Person`, with the delegate token):

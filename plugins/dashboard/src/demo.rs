@@ -749,6 +749,15 @@ impl Demo {
             {"label": "uptime-gatus", "channel": "alerts", "eventCount": 17, "signed": false, "config": {}},
         ]))
         .expect("demo endpoints");
+        // Subjects nobody subscribes to: a build queue's trouble the lead heard as the fleet's fallback, and an
+        // uptime check's news that went nowhere.
+        s.unheard = serde_json::from_value(json!([
+            {"channel": "capacity", "subject": "build-arm", "events": 6, "troubles": 5, "lastKind": "lease.queue",
+             "fallback": "lead@laptop", "lastAt": now - 12 * 60_000},
+            {"channel": "alerts", "subject": "docs-site", "events": 2, "troubles": 0, "lastKind": "webhook",
+             "fallback": null, "lastAt": now - 3 * 3_600_000},
+        ]))
+        .expect("demo unheard");
         s.access = Some(demo_access());
         s
     }

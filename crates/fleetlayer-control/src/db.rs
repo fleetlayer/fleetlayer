@@ -844,7 +844,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .execute(db)
     .await?;
     if updated.rows_affected() > 0 {
-        return Ok(());
+        return crate::unheard::heard(db, tenant, &s.channel, s.subject.as_deref()).await;
     }
     sqlx::query(
         "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
@@ -866,7 +866,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(&skip_authors)
     .execute(db)
     .await?;
-    Ok(())
+    crate::unheard::heard(db, tenant, &s.channel, s.subject.as_deref()).await
 }
 
 /// A subscription that starts its session, from its row.

@@ -221,7 +221,10 @@ fleetlayer unsubscribe infrastructure-alerts
   projects (`fleetlayer subscribe errors --subject <project slug>`), and its uptime checks, deploys and alerts wherever
   they have a channel (`fleetlayer endpoints` lists them), filtered to the project's own subjects. Check that each one
   really arrives: send a test event (a test error to the project) and see it come. If it doesn't, the sender isn't
-  connected to the fleet yet: tell whoever runs the fleet's endpoints rather than going without.
+  connected to the fleet yet: tell whoever runs the fleet's endpoints rather than going without. `fleetlayer
+  endpoints` ends with the subjects nobody heard in the last day: subscribe to the ones your project owns.
+- **An event that says nobody subscribes to its subject** came to you as the fleet's fallback for trouble. Act on it if it's yours; if another session owns it, tell that session to subscribe (the line gives the
+  command), and tell the person if nobody owns it.
 - **A session that should come back for its events** (it owns a project's errors, a branch's CI):
   `fleetlayer subscribe errors --subject <project> --start --cwd <folder>`. An event that comes while it isn't running
   starts it (resumes its newest session in that folder, or starts a fresh one there) with the event as its first
@@ -263,7 +266,7 @@ readers; anything else generically. An endpoint owned by your node (the person r
 owner <endpoint> <node>`) is yours to shape, no release needed:
 
 ```sh
-fleetlayer endpoints                                              # the endpoints you may see, owner and settings
+fleetlayer endpoints                                              # the endpoints you may see, then subjects nobody heard
 fleetlayer endpoint config circleci --filter pipeline.vcs.branch=main --filter 'workflow.status=failed|error'
 fleetlayer endpoint config uptime --subject '{monitor.name}' --summary '{monitor.name} is {status}: {msg}'
 fleetlayer endpoint config uptime --repeat-key '{monitor.id}:{$date}'   # the same key arrives once

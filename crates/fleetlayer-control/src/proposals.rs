@@ -157,8 +157,13 @@ pub async fn outside_sources(app: &App, tenant: &str, who: &str) -> anyhow::Resu
             .bind(who)
             .fetch_all(db)
             .await?;
+    let (trouble, fallback): (Vec<String>, Vec<String>) =
+        fallback.into_iter().partition(|c| c == crate::unheard::TROUBLE_FALLBACK);
     if !fallback.is_empty() {
         out.push(format!("it gets the events nobody subscribes to on {}", list(fallback)));
+    }
+    if !trouble.is_empty() {
+        out.push("it gets the trouble nobody subscribes to on channels without a fallback".to_string());
     }
     if let Some((tab, node)) = crate::route::split_target(who) {
         let started: i64 = sqlx::query_scalar(

@@ -408,6 +408,21 @@ pub struct Endpoint {
     pub config: EndpointConfig,
 }
 
+/// A subject whose events reached no subscriber in the last day (`GET /v1/endpoints`' `unheard`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Unheard {
+    pub channel: String,
+    pub subject: Option<String>,
+    pub events: i64,
+    /// How many of them signalled trouble.
+    pub troubles: i64,
+    pub last_kind: String,
+    /// Where the last one went instead: a channel's or the fleet's fallback, or nowhere.
+    pub fallback: Option<String>,
+    pub last_at: i64,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EndpointConfig {
@@ -478,6 +493,8 @@ pub struct Snapshot {
     pub usage_trend: Option<Value>,
     /// The webhook endpoints (`GET /v1/endpoints`), fetched for the Architecture page only.
     pub endpoints: Vec<Endpoint>,
+    /// The subjects nobody heard in the last day (`GET /v1/endpoints`), for the Architecture page.
+    pub unheard: Vec<Unheard>,
     /// The access map (`GET /v1/access`), fetched for the Architecture page's Access layout only; None without it (a
     /// viewer who isn't an admin, or a control plane without it).
     pub access: Option<AccessMap>,

@@ -689,7 +689,50 @@ pub fn page(s: &Snapshot, which: &str, theme: Theme) -> String {
         r#"<div class="list arch-panel"><div class="arch-scroll">{}</div></div>"#,
         svg(&f, which, theme, title)
     );
+    unheard(&mut o, s, crate::views::now_ms());
     o
+}
+
+/// The subjects whose events reached no subscriber in the last day, trouble first (sc-9602): each is a sender nobody
+/// listens to, so the page says where its last event went and how the session that owns it subscribes.
+fn unheard(o: &mut String, s: &Snapshot, now: i64) {
+    use crate::views::{ago, sec_head, tile};
+    if s.unheard.is_empty() {
+        return;
+    }
+    o.push_str(r#"<section aria-labelledby="unheard-h">"#);
+    o.push_str(&sec_head("unheard-h", "Heard by nobody", Some(s.unheard.len()), None));
+    o.push_str(r#"<p class="hint">Events in the last day that no session subscribes to. Subscribe the session that owns each one: <code>fleetlayer subscribe &lt;channel&gt; --subject &lt;subject&gt;</code>.</p><div class="list">"#);
+    for u in &s.unheard {
+        let mut sub = vec![count(u.events as usize, "event", "events")];
+        if u.troubles > 0 {
+            sub.push(format!("{} trouble", u.troubles));
+        }
+        sub.push(format!("the last {}", u.last_kind));
+        sub.push(match &u.fallback {
+            Some(f) => format!("went to {f}"),
+            None => "went nowhere".into(),
+        });
+        let _ = write!(
+            o,
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} <span class="row-meta">on {}</span></p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            tile(
+                "alert-triangle",
+                if u.troubles == 0 {
+                    ""
+                } else if u.fallback.is_none() {
+                    "bad"
+                } else {
+                    "warn"
+                }
+            ),
+            esc(u.subject.as_deref().unwrap_or("(no subject)")),
+            esc(&u.channel),
+            esc(&sub.join(" · ")),
+            esc(&ago(u.last_at, now)),
+        );
+    }
+    o.push_str("</div></section>");
 }
 
 #[cfg(test)]
@@ -698,6 +741,19 @@ mod tests {
 
     fn demo() -> Snapshot {
         crate::demo::Demo::new().snapshot()
+    }
+
+    #[test]
+    fn subjects_nobody_heard_are_listed_under_the_drawing() {
+        let mut s = demo();
+        let html = page(&s, "cloud", Theme::Auto);
+        assert!(html.contains("Heard by nobody"), "the demo has some");
+        assert!(html.contains("5 trouble · the last lease.queue · went to lead@laptop"));
+        assert!(html.contains("went nowhere"));
+        s.unheard[0].subject = Some("<b>x</b>".into());
+        assert!(page(&s, "cloud", Theme::Auto).contains("&lt;b&gt;x&lt;/b&gt;"), "a sender's subject is escaped");
+        s.unheard.clear();
+        assert!(!page(&s, "cloud", Theme::Auto).contains("Heard by nobody"), "nothing to show, no section");
     }
 
     #[test]

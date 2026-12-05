@@ -797,7 +797,18 @@ pub async fn get_subscriptions(State(app): State<Arc<App>>, headers: HeaderMap) 
 
 pub async fn get_endpoints(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     guard(&app, &headers).await?;
-    Ok(Json(json!({"endpoints": db::endpoints(&app.db, DEFAULT_TENANT).await.map_err(internal)?})))
+    // For the dashboard acting as a signed-in person, only the channels that person may subscribe to.
+    let unheard = match delegated_person(&app, &headers).await? {
+        Some(who) => crate::unheard::listed_for(&app, DEFAULT_TENANT, &who).await,
+        None => crate::unheard::list(&app.db, DEFAULT_TENANT)
+            .await
+            .map(|l| l.into_iter().take(crate::unheard::LISTED).collect()),
+    }
+    .map_err(internal)?;
+    Ok(Json(json!({
+        "endpoints": db::endpoints(&app.db, DEFAULT_TENANT).await.map_err(internal)?,
+        "unheard": unheard,
+    })))
 }
 
 #[derive(serde::Deserialize)]

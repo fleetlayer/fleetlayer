@@ -1471,6 +1471,7 @@ async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
     eventually(|| of(&fake, "lease.queue").len() == 1).await;
     let q = &of(&fake, "lease.queue")[0];
     assert_eq!((q.body["state"].as_str(), q.body["waiting"].as_u64()), (Some("tripped"), Some(1)));
+    assert_eq!(q.body["severity"], "warning", "marked as trouble, for the fleet's trouble fallback");
     assert!(q.body["oldestWaitSecs"].as_u64().unwrap() >= 6 * 60);
     let reading = fake.readings.lock().unwrap().iter().rev().find(|r| r.key == "build-server").cloned().unwrap();
     assert_eq!(reading.data["queueAlert"], true);
@@ -1492,6 +1493,7 @@ async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
     a.round().await;
     eventually(|| of(&fake, "lease.queue").len() == 3).await;
     assert_eq!(of(&fake, "lease.queue")[2].body["state"], "cleared");
+    assert_eq!(of(&fake, "lease.queue")[2].body["severity"], "info");
     // Someone has waited past the threshold again a minute after the clear: held until the clear is five minutes old.
     {
         let s = a.settings.lock().await.clone();
