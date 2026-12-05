@@ -21,6 +21,13 @@ if installed, moves sessions to another account before one runs out.
   servers your setup instructions name for connectors. Don't try to reconnect those features.
 - **Your account can change mid-task.** The rotator may move you to another account as one fills. Your work carries
   on; anything tied to one account (a connector, a claude.ai feature) doesn't follow you.
+- **Sessions start on the account with the most room.** `fleetlayer session start` and `resume` (and every other
+  start through Fleetlayer) put the new session on the account with the least of its week used, by the newest
+  `claude.usage` readings, so never start a Claude session by hand with `CLAUDE_SECURESTORAGE_CONFIG_DIR` to dodge a
+  spent account: start it through Fleetlayer. A session that stops on Claude Code's usage-limit menu ("You've hit your
+  weekly limit", Stop / Wait / Add funds) is closed and resumed on an account with room by its node, and told to carry
+  on; don't answer the menu, and never pick "Add funds" (it spends money). If every account is spent, the menu stays:
+  tell your person when the first one resets (`fleetlayer readings claude.usage`).
 
 ## Usage and token health
 

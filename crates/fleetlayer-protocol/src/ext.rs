@@ -46,6 +46,10 @@ pub mod method {
     /// Node → harness plugin, before a session of its harness starts in `cwd`: get the folder ready (Claude Code: mark
     /// it trusted). `HarnessPrepare` → `{}`.
     pub const HARNESS_PREPARE: &str = "_fleetlayer.dev/harness/prepare";
+    /// Node → accounts plugin, before a session of a harness it signs in starts or resumes, and when a session shows
+    /// its usage-limit menu: the account it should run on, as the environment that points the agent at it.
+    /// `AccountPick` → `AccountPicked`. Asked only of a plugin whose role says `accounts`.
+    pub const HARNESS_ACCOUNT: &str = "_fleetlayer.dev/harness/account";
     /// Node → harness plugin: where a stored session worked, for resuming it by its ID alone. `{sessionId}` →
     /// `Located`; `-32002` when it doesn't know the session.
     pub const HARNESS_LOCATE: &str = "_fleetlayer.dev/harness/locate";
@@ -234,6 +238,52 @@ pub struct Roles {
     /// It follows sessions and reports on them (summaries), with no other role.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observer: Option<Value>,
+    /// It chooses the account a session of these harnesses runs on (`_fleetlayer.dev/harness/account`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<AccountsRole>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountsRole {
+    /// The harnesses whose accounts it chooses (`claude`).
+    pub harnesses: Vec<String>,
+}
+
+/// `_fleetlayer.dev/harness/account`: which account a session should run on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPick {
+    pub harness: String,
+    /// The session being resumed or moved, when it has an ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The session showed its usage-limit menu: its account is full, whatever the readings say yet. The plugin counts
+    /// that account spent and never answers with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
+}
+
+/// `_fleetlayer.dev/harness/account`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountPicked {
+    /// Variables for the agent's process that put it on the chosen account. Empty: nothing to choose (no account has
+    /// room, or none is known), and the agent starts as it would have.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// The chosen account, as people read it (`account 4 (a@b.c, week 21%)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The account the session runs on now, when the plugin knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// The chosen account is the one the session already runs on: nothing to move.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same: bool,
+    /// Why there's no choice, when `env` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1151,6 +1201,9 @@ pub struct OpenSession {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// Variables to set for the agent's process, over what the session manager has (the account it runs on).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

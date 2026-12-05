@@ -164,9 +164,10 @@ impl Rex {
         cwd: &str,
         program: &str,
         args: &[String],
+        env: &std::collections::BTreeMap<String, String>,
     ) -> Result<(String, String), Failure> {
         let mut c = self.command();
-        c.args(new_args(label, cwd, program, args));
+        c.args(new_args(label, cwd, program, args, env));
         let out = match tokio::time::timeout(Duration::from_secs(30), c.output()).await {
             Ok(r) => r.map_err(|e| Failure::Other(spawn_error(&self.program, &e)))?,
             Err(_) => return Err(Failure::Other("rex new didn't answer within 30 seconds".into())),
@@ -231,9 +232,20 @@ impl Rex {
 
 /// The window gets the label too: it's the tab in Rex's apps and in the fleet, so the session keeps the name it was
 /// opened with whatever title the agent gives its terminal.
-pub fn new_args(label: &str, cwd: &str, program: &str, args: &[String]) -> Vec<String> {
-    let mut a: Vec<String> =
-        ["new", label, "--window", label, "--cwd", cwd, "--json", "--", program].map(String::from).into();
+/// The session's variables (the account it runs on) go in through `env`, which runs the agent with them set.
+pub fn new_args(
+    label: &str,
+    cwd: &str,
+    program: &str,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut a: Vec<String> = ["new", label, "--window", label, "--cwd", cwd, "--json", "--"].map(String::from).into();
+    if !env.is_empty() {
+        a.push("env".into());
+        a.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+    }
+    a.push(program.into());
     a.extend(args.iter().cloned());
     a
 }
@@ -821,9 +833,16 @@ mod tests {
     }
 
     #[test]
+    fn a_sessions_variables_go_in_through_env() {
+        let env = [("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), String::new())].into();
+        let a = new_args("t", "/w", "claude", &[], &env);
+        assert_eq!(&a[8..], ["env", "CLAUDE_SECURESTORAGE_CONFIG_DIR=", "claude"]);
+    }
+
+    #[test]
     fn new_sessions_run_the_agent_after_the_separator() {
         assert_eq!(
-            new_args("esign cert", "/w", "claude", &["--name".into(), "esign cert".into()]),
+            new_args("esign cert", "/w", "claude", &["--name".into(), "esign cert".into()], &Default::default()),
             [
                 "new",
                 "esign cert",

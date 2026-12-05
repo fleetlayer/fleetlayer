@@ -1272,3 +1272,72 @@ fn ext_reading(data: Value) -> fleetlayer_protocol::ext::Reading {
         data,
     }
 }
+
+// ------------------------------------------------------------ the account a session starts on (sc-9546)
+
+#[tokio::test]
+async fn a_session_starts_on_the_account_with_the_most_room_never_a_full_one() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    // Account 2 at 100% of its week, as the hub's poll says; account 3 has room.
+    c.borrow_reading("uuid-2", reading(Some(0.0), Some(100.0), t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", reading(Some(10.0), Some(30.0), t), super::ReadingSource::Borrowed);
+    let p = c.pick(None, false).await.expect("an account with room");
+    assert_eq!((p.id.as_str(), p.slot.as_str()), ("3", SLOT3));
+    assert!(p.label.contains("week 30%"), "{}", p.label);
+    assert!(!p.same && p.current.is_none());
+    // The fuller week of the two loses, whichever it was.
+    c.borrow_reading("uuid-2", reading(Some(0.0), Some(20.0), t + 1), super::ReadingSource::Borrowed);
+    assert_eq!(c.pick(None, false).await.expect("room").id, "2");
+    // A model's own week counts: account 2's Fable week is nearly gone.
+    let fable = Reading { models: models(95.0), ..reading(Some(0.0), Some(20.0), t + 2) };
+    c.borrow_reading("uuid-2", fable, super::ReadingSource::Borrowed);
+    assert_eq!(c.pick(None, false).await.expect("room").id, "3");
+    // Every account full: no choice, and why.
+    c.borrow_reading("uuid-2", reading(Some(0.0), Some(100.0), t + 3), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", reading(Some(0.0), Some(99.0), t + 3), super::ReadingSource::Borrowed);
+    let e = c.pick(None, false).await.expect_err("nothing has room");
+    assert!(e.contains("no Claude account here has room") && e.contains("week 100%"), "{e}");
+}
+
+#[tokio::test]
+async fn an_account_that_cant_sign_in_or_is_held_back_is_never_chosen() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    c.borrow_reading("uuid-2", reading(Some(0.0), Some(60.0), t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", reading(Some(0.0), Some(5.0), t), super::ReadingSource::Borrowed);
+    c.token_checked("uuid-3", false, Some("401 OAuth access token is invalid"));
+    assert_eq!(c.pick(None, false).await.expect("room").id, "2", "account 3's token doesn't work");
+    c.token_checked("uuid-3", true, None);
+    c.set_overflow(Some("uuid-3".into()), false);
+    assert_eq!(c.pick(None, false).await.expect("room").id, "2", "the overflow account is held back");
+    // Five-hour window full: left too.
+    c.set_overflow(None, false);
+    c.borrow_reading("uuid-3", reading(Some(95.0), Some(5.0), t + 1), super::ReadingSource::Borrowed);
+    assert_eq!(c.pick(None, false).await.expect("room").id, "2");
+}
+
+#[tokio::test]
+async fn a_session_at_its_limit_menu_moves_off_its_account_whatever_the_readings_say() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    // Its account's reading is behind: 10%, though the session met the limit.
+    c.borrow_reading("uuid-2", reading(None, Some(50.0), t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", reading(None, Some(10.0), t), super::ReadingSource::Borrowed);
+    c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
+    // A resume, before any limit: it stays where it is, the account with the most room.
+    let p = c.pick(Some("sess-1"), false).await.expect("room");
+    assert!(p.same && p.id == "3", "{p:?}");
+    // At the limit menu: its account counts spent, and the choice is another.
+    let p = c.pick(Some("sess-1"), true).await.expect("room");
+    assert_eq!(p.id, "2");
+    assert!(!p.same && p.current.as_deref().is_some_and(|l| l.starts_with("account 3")), "{p:?}");
+    assert_eq!(week(&c, "3"), Some(100.0), "counted spent, for every other choice too");
+    assert_eq!(c.pick(None, false).await.expect("room").id, "2");
+    // Nowhere else with room: it stays on the menu.
+    c.borrow_reading("uuid-2", reading(None, Some(100.0), t + 1), super::ReadingSource::Borrowed);
+    assert!(c.pick(Some("sess-1"), true).await.is_err());
+}

@@ -436,8 +436,20 @@ fn next_buffer() -> u64 {
 
 /// The command a new window runs: the agent through the person's login shell, so it finds what's on their PATH,
 /// with every argument passed as a positional parameter (never spliced into shell text).
-pub fn window_command(shell: &str, program: &str, args: &[String]) -> Vec<String> {
-    let mut c: Vec<String> = vec![shell.into(), "-lc".into(), "exec \"$0\" \"$@\"".into(), program.into()];
+/// The session's variables (`env`, the account it runs on) are set by `env` after the login shell's profile has run,
+/// so a profile can't undo them.
+pub fn window_command(
+    shell: &str,
+    program: &str,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut c: Vec<String> = vec![shell.into(), "-lc".into(), "exec \"$0\" \"$@\"".into()];
+    if !env.is_empty() {
+        c.push("env".into());
+        c.extend(env.iter().map(|(k, v)| format!("{k}={v}")));
+    }
+    c.push(program.into());
     c.extend(args.iter().cloned());
     c
 }
@@ -1060,8 +1072,23 @@ mod tests {
 
     #[test]
     fn new_windows_run_the_agent_through_the_login_shell_without_splicing() {
-        let c = window_command("/bin/zsh", "claude", &["--name".into(), "a b; rm -rf ~".into()]);
+        let none = Default::default();
+        let c = window_command("/bin/zsh", "claude", &["--name".into(), "a b; rm -rf ~".into()], &none);
         assert_eq!(c, ["/bin/zsh", "-lc", "exec \"$0\" \"$@\"", "claude", "--name", "a b; rm -rf ~"]);
+        // The account it runs on, set by env after the profile.
+        let env = [("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), "/h/.claude/accounts/4".to_string())].into();
+        let c = window_command("/bin/zsh", "claude", &[], &env);
+        assert_eq!(
+            c,
+            [
+                "/bin/zsh",
+                "-lc",
+                "exec \"$0\" \"$@\"",
+                "env",
+                "CLAUDE_SECURESTORAGE_CONFIG_DIR=/h/.claude/accounts/4",
+                "claude"
+            ]
+        );
     }
 
     #[test]

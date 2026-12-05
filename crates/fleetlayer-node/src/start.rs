@@ -255,12 +255,20 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
     // session is listed: typed into the pane, it can land in a screen the agent shows first (Codex's hooks review on a
     // resume) and be lost (sc-8652).
     let through_harness = created.is_some();
+    // The account it runs on: the one with the most room, so its first request doesn't meet a spent account's limit
+    // (sc-9546). Never for an interview, which runs on its own key.
+    let env = if plan.interview {
+        Default::default()
+    } else {
+        crate::accounts::start_env(node, &plan.harness, spec.resume.as_deref()).await
+    };
     let open = OpenSession {
         label: plan.tab.clone(),
         cwd: plan.cwd.clone(),
         harness: plan.harness.clone(),
         args: plan.args.clone(),
         prompt: if through_harness { None } else { spec.prompt.clone() },
+        env,
     };
     // Watch for the session before opening it, so its first listing isn't missed; the sessions listed before it
     // opened aren't it.

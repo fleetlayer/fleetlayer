@@ -140,6 +140,14 @@ node leaves that alone.
   account as not working until a response or a passing check says otherwise; an account that leaves the bundle goes
   once its sessions have moved off. The version starts at the clock in milliseconds. A rotator's own coordinator
   holding `coordinator.lock` is asked to shut down, and a `claude.coordinator` reading says who holds it.
+- The node half chooses the account each Claude session starts on (its `accounts` role,
+  `_fleetlayer.dev/harness/account`): of the accounts whose token works, that aren't held back (being removed, or the
+  overflow account while another has room) and aren't spent (5-hour window at 90%, week at 98%), the one with the
+  least of its week used, counting each model's own week; one with no reading yet only after every one with a reading.
+  The answer is `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to its slot (empty for Claude Code's own sign-in), and nothing
+  else: the session's config, transcripts and settings stay in `~/.claude`, so it resumes on any account. Asked with
+  `limited: true` (the session shows the usage-limit menu), it first counts the session's account spent, as the
+  rotator's `POST /accounts/:id/spent` does, by the rotator's registration of that session, and names another.
 - It needs the rotator 0.7.6 or later; from 0.7.7 the rotator also hides Sign in, Add and Remove.
 - The hub polls each signed-in account's usage every five minutes and publishes it as `claude.usage` with
   `source: poll`. When an access token has expired it has Claude Code refresh it first (`claude -p /usage` from that

@@ -656,7 +656,12 @@ static AGENT_FLAG: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 
 /// What herdr prints for an option it doesn't know.
 pub fn unknown_agent_option(stderr: &[u8]) -> bool {
-    String::from_utf8_lossy(stderr).contains("unknown option: --agent")
+    unknown_option(stderr, "--agent")
+}
+
+/// herdr refused an option it doesn't have (`unknown option: --env`).
+pub fn unknown_option(stderr: &[u8], option: &str) -> bool {
+    String::from_utf8_lossy(stderr).contains(&format!("unknown option: {option}"))
 }
 
 async fn herdr_output(herdr: &str, args: &[String]) -> Result<std::process::Output, String> {
@@ -840,7 +845,14 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
 /// For a herdr whose `tab create` has no `--agent`: a plain tab (and a workspace for it when herdr has none yet),
 /// then `herdr agent start` in its pane, which answers once the agent takes input. A failed start closes the tab.
 async fn create_tab_then_start(herdr: &str, open: &OpenSession) -> Result<(String, Option<String>), String> {
-    let out = herdr_output(herdr, &plain_tab_create(open)).await?;
+    let mut out = herdr_output(herdr, &plain_tab_create(open)).await?;
+    // A herdr older than `tab create --env` starts the session without its variables (its account): on Claude Code's
+    // own sign-in, as before they were passed.
+    if !out.status.success() && !open.env.is_empty() && unknown_option(&out.stderr, "--env") {
+        tracing::warn!(tab = %open.label, "this herdr has no tab create --env: the session starts without its account");
+        let plain = OpenSession { env: Default::default(), ..open.clone() };
+        out = herdr_output(herdr, &plain_tab_create(&plain)).await?;
+    }
     let created = if out.status.success() {
         out.stdout
     } else if String::from_utf8_lossy(&out.stderr).contains("workspace_not_found") {
@@ -887,8 +899,17 @@ async fn create_tab_then_start(herdr: &str, open: &OpenSession) -> Result<(Strin
     Ok((pane, v.pointer("/result/agent").and_then(session_value)))
 }
 
+/// The tab's shell gets the session's variables (`--env`), so the agent `herdr agent start` runs in it has them too.
 pub fn plain_tab_create(open: &OpenSession) -> Vec<String> {
-    ["tab", "create", "--label", &open.label, "--cwd", &open.cwd, "--no-focus"].map(String::from).into()
+    let mut a: Vec<String> =
+        ["tab", "create", "--label", &open.label, "--cwd", &open.cwd, "--no-focus"].map(String::from).into();
+    a.extend(env_args(open));
+    a
+}
+
+/// `--env KEY=VALUE` for each of the session's variables (the account it runs on).
+fn env_args(open: &OpenSession) -> Vec<String> {
+    open.env.iter().flat_map(|(k, v)| ["--env".to_string(), format!("{k}={v}")]).collect()
 }
 
 pub fn workspace_create(open: &OpenSession) -> Vec<String> {
@@ -984,9 +1005,9 @@ fn left_open(stderr: &[u8]) -> Option<String> {
 /// `herdr tab create` arguments: herdr runs the agent itself, with the agent's arguments after `--`.
 pub fn tab_create(open: &OpenSession) -> Vec<String> {
     let mut a: Vec<String> =
-        ["tab", "create", "--label", &open.label, "--cwd", &open.cwd, "--no-focus", "--agent", &open.harness, "--"]
-            .map(String::from)
-            .into();
+        ["tab", "create", "--label", &open.label, "--cwd", &open.cwd, "--no-focus"].map(String::from).into();
+    a.extend(env_args(open));
+    a.extend(["--agent".to_string(), open.harness.clone(), "--".to_string()]);
     a.extend(open.args.iter().cloned());
     a
 }
@@ -1252,6 +1273,7 @@ mod tests {
             harness: "claude".into(),
             args: vec!["--name".into(), "worker".into()],
             prompt: None,
+            env: Default::default(),
         };
         assert_eq!(plain_tab_create(&open), ["tab", "create", "--label", "worker", "--cwd", "/w", "--no-focus"]);
         assert_eq!(
@@ -1419,9 +1441,25 @@ mod tests {
             harness: h.into(),
             args: vec![],
             prompt: None,
+            env: Default::default(),
         };
         assert!(agent_start(&open("claude"), "w1:p1").contains(&"110000".to_string()));
         assert!(agent_start(&open("opencode"), "w1:p1").contains(&"30000".to_string()));
+    }
+
+    #[test]
+    fn the_sessions_variables_go_to_herdr_as_env_before_the_agent() {
+        let open = OpenSession {
+            label: "t".into(),
+            cwd: "/w".into(),
+            harness: "claude".into(),
+            args: vec!["--name".into(), "t".into()],
+            prompt: None,
+            env: [("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), "/h/.claude/accounts/4".to_string())].into(),
+        };
+        let env = ["--env", "CLAUDE_SECURESTORAGE_CONFIG_DIR=/h/.claude/accounts/4"];
+        assert_eq!(&tab_create(&open)[7..12], [&env[..], &["--agent", "claude", "--"]].concat());
+        assert_eq!(&plain_tab_create(&open)[7..], env);
     }
 
     #[test]
@@ -1432,6 +1470,7 @@ mod tests {
             harness: "claude".into(),
             args: vec![],
             prompt: Some("Message from planning (laptop) via Fleetlayer:\n\nfirst line\nsecond line".into()),
+            env: Default::default(),
         };
         let args = tab_create(&open);
         assert!(args.iter().all(|a| !a.contains("Message from") && !a.contains('\n')), "{args:?}");
@@ -1446,6 +1485,7 @@ mod tests {
             harness: "claude".into(),
             args: vec!["--name".into(), "esign cert".into()],
             prompt: None,
+            env: Default::default(),
         };
         assert_eq!(
             tab_create(&open),

@@ -487,7 +487,7 @@ impl Handler for Shared {
                 if !open.cwd.starts_with('/') {
                     return Err(RpcError::refused(format!("{} isn't an absolute directory", open.cwd)));
                 }
-                let command = tmux::window_command(&s.shell, &open.harness, &open.args);
+                let command = tmux::window_command(&s.shell, &open.harness, &open.args, &open.env);
                 let pane = s.tmux.open(&s.session, &open.label, &open.cwd, &command).await.map_err(failure)?;
                 let ready = wait_ready(&s, &pane, &open.harness).await;
                 let session_id = ready.as_ref().ok().cloned().flatten();

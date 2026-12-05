@@ -325,8 +325,11 @@ impl Handler for Shared {
                 if !open.cwd.starts_with('/') {
                     return Err(RpcError::refused(format!("{} isn't an absolute directory", open.cwd)));
                 }
-                let (session, block) =
-                    s.rex.new_session(&open.label, &open.cwd, &open.harness, &open.args).await.map_err(failure)?;
+                let (session, block) = s
+                    .rex
+                    .new_session(&open.label, &open.cwd, &open.harness, &open.args, &open.env)
+                    .await
+                    .map_err(failure)?;
                 let ready = wait_ready(&s, &session, &block, &open.harness).await;
                 let session_id = ready.as_ref().ok().cloned().flatten();
                 // The session is up either way: a prompt that doesn't go in is reported, not a failed open. With no

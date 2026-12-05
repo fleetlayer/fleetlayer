@@ -22,6 +22,7 @@
 pub mod core;
 pub mod deps;
 pub mod model;
+pub mod pick;
 pub mod server;
 #[cfg(test)]
 mod tests;

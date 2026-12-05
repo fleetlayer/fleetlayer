@@ -2559,10 +2559,19 @@ pub fn limit_menu(screen: &str) -> Option<(String, Vec<PromptOption>)> {
     if !options.first().is_some_and(|o| o.label.starts_with("Stop and wait for limit to reset")) {
         return None;
     }
+    // An option that spends money (Claude Code's "Add funds", buying extra usage or a bigger plan) is never offered:
+    // nobody answers it from a phone by accident, and Fleetlayer moves the session to an account with room instead.
+    let options: Vec<PromptOption> = options.into_iter().filter(|o| !spends_money(&o.label)).collect();
     let lines: Vec<&str> = screen.lines().map(|l| l.trim().trim_start_matches('⎿').trim()).collect();
     let asks = lines.iter().rposition(|l| *l == "What do you want to do?")?;
     let limit = lines[..asks].iter().rev().find(|l| l.starts_with("You've hit your") && l.contains("limit"))?;
     Some((limit.to_string(), options))
+}
+
+/// A usage-limit menu option that costs money: adding funds or credits, buying extra usage, upgrading the plan.
+fn spends_money(label: &str) -> bool {
+    let l = label.to_lowercase();
+    ["fund", "credit", "extra usage", "upgrade", "buy", "purchase"].iter().any(|w| l.contains(w))
 }
 
 /// A one-question form (Claude Code's AskUserQuestion) on the screen, for a session blocked on it whose hook was
@@ -2657,7 +2666,9 @@ fn read_limit_menu(screen: &str) -> Option<BlockedPrompt> {
         options,
         options_from: Some("screen".into()),
         asked_by: None,
-        warning: Some(format!("{limit}. The account rotator moves sessions off a full account by itself.")),
+        warning: Some(format!(
+            "{limit}. Fleetlayer moves the session to an account with room when there is one, and resumes it there."
+        )),
         tool_use_id: None,
     })
 }
@@ -2888,6 +2899,14 @@ pub async fn screen_prompts(node: std::sync::Arc<Node>) {
             let Some(peer) = manager.peer().await else { continue };
             let w = watch.entry(session.session_id.clone()).or_default();
             screen_tick(&node, &session, &peer, w).await;
+            // A Claude session on its usage-limit menu moves to an account with room (sc-9546).
+            if let Some(now) = node.registry.get(&session.session_id).await
+                && let Some(p) = now.meta.blocked_prompt()
+                && p.id.starts_with(&format!("{SCREEN_ID}limit-"))
+            {
+                let limit = p.warning.as_deref().and_then(|w| w.split(". ").next()).unwrap_or("its usage limit");
+                crate::accounts::limit_shown(&node, &now, limit);
+            }
         }
     }
 }
@@ -3149,6 +3168,22 @@ mod tests {
 
     /// Claude Code 2.1.336's usage-limit menu, as a resumed session showed it (4 December 2026).
     pub(crate) const LIMIT_MENU: &str = "› Message from a session…\n  ⎿  You've hit your weekly limit · resets Dec 9, 1am (UTC)\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at Dec 9, 1am\n\n  Enter to confirm · Esc to cancel\n";
+
+    #[test]
+    fn the_usage_limit_menus_add_funds_is_never_offered() {
+        // As the weekly-limit menu showed on 5 December 2026: Stop / Wait until Dec 9 / Add funds.
+        let menu =
+            LIMIT_MENU.replace("Dec 9, 1am\n\n", "Dec 9, 1am\n    3. Add funds to continue with extra usage\n\n");
+        let p = read_limit_menu(&menu).unwrap();
+        assert_eq!(
+            labels(&p.options),
+            ["Stop and wait for limit to reset", "Wait here, then continue automatically at Dec 9, 1am"]
+        );
+        assert!(p.questions[0].options.iter().all(|o| !o.label.contains("funds")));
+        assert!(p.warning.as_deref().unwrap().contains("moves the session to an account with room"));
+        assert!(spends_money("Add funds") && spends_money("Upgrade your plan") && spends_money("Buy extra usage"));
+        assert!(!spends_money("Stop and wait for limit to reset"));
+    }
 
     #[test]
     fn the_usage_limit_menu_is_a_question_answered_from_anywhere() {

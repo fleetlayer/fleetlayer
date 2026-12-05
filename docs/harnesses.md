@@ -34,12 +34,18 @@ question and its sign-in, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
 leaving the tab open for it.
 
+A Claude Code session starts and resumes on the account with the most room, by the newest usage readings, when the
+node runs ai-auth ([Claude accounts](guides/ai-accounts.md)): the node passes that account to the agent as it opens
+the tab, so its first request never meets a spent account's limit. The account rotator still moves it later.
+
 Claude Code's usage-limit menu ("You've hit your weekly limit · resets …", then "Stop and wait for limit to reset" or
-"Wait here, then continue automatically") shows as a question with its two options and the limit as its warning, answered
-from anywhere like any other. A resumed session reopens on the menu its last turn ended at, often stale by then (the
-account rotator moved it to another account, or the limit reset): the start picks "Stop and wait", which only takes the
-menu down, and the session takes its first prompt. If the account is still full, the prompt meets the limit again and
-the menu shows as a question to answer.
+"Wait here, then continue automatically") shows as a question with those two options and the limit as its warning,
+answered from anywhere like any other. An option that spends money ("Add funds", extra usage, an upgrade) is never
+offered. When another account has room, the node doesn't wait for anyone: it counts the session's account spent, takes
+the menu down, closes the session and resumes it by its ID on that account, with a line telling it to carry on. It
+moves a session once in 30 minutes; with no account left with room, the menu stays as a question. A resumed session
+can also reopen on the menu its last turn ended at, often stale by then: the start picks "Stop and wait", which only
+takes the menu down, and the session takes its first prompt.
 
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
 whether a person's message can be typed in (with several lines, with pictures, and what happens while it works), its

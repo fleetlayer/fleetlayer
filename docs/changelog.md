@@ -43,6 +43,16 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Claude sessions start on the account with room (sc-9546).** Every session Fleetlayer starts or resumes now starts
+  on the Claude account with the least of its week used, by the newest `claude.usage` readings, instead of Claude
+  Code's own sign-in: the node asks ai-auth (its new `accounts` role, `_fleetlayer.dev/harness/account`) and opens the
+  session with that account's `CLAUDE_SECURESTORAGE_CONFIG_DIR` (herdr's `--env`; `env` in tmux and Rex). Before,
+  a new or resumed session's first turn stopped on the weekly-limit menu when the default account was spent, before
+  the rotator could move it. A session that stops on the usage-limit menu anyway is moved: its account counts spent,
+  and the node closes it and resumes it on an account with room, telling it to carry on (once per session in 30
+  minutes; with no room anywhere the menu stays). The menu's "Add funds" (and any option that spends money) is never
+  offered as an answer. `_fleetlayer.dev/session/open` takes `env`.
+
 - **`scripts/on-dev` says when the build's memory cap killed it** (sc-9816). A build or test that ran past its memory
   scope used to fail with no error at all (systemd stops the whole scope, so cargo dies without a word). Now on-dev
   reads the scope's result and says it ran out of memory, or which signal killed it. The example parsers' test no

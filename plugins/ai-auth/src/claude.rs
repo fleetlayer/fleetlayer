@@ -39,6 +39,14 @@ pub fn slot_env(slot: &str) -> Vec<(String, String)> {
     }
 }
 
+/// The environment that puts an interactive `claude` session on a slot's sign-in: the credentials only. Its config,
+/// transcripts and settings stay the person's own (`~/.claude`), as the rotator leaves them when it moves a session, so
+/// a session started on one account resumes on another. The default slot is set empty, not left out, so a session
+/// manager started with another slot in its environment doesn't pass that one on.
+pub fn session_env(slot: &str) -> Vec<(String, String)> {
+    vec![("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), slot.into())]
+}
+
 /// The keychain account Claude Code files its items under: `$USER` when it's a plain name.
 pub fn keychain_user(user: Option<&str>) -> String {
     match user {

@@ -497,6 +497,9 @@ impl Handler for Shared {
                 let roles = Roles {
                     sync_target: applies.then(|| SyncRole { bundles: bundles() }),
                     sync_source: publishes.then(|| SyncRole { bundles: bundles() }),
+                    // The node half's coordinator knows each account's usage: it chooses the account a Claude session
+                    // starts on (sc-9546).
+                    accounts: applies.then(|| ext::AccountsRole { harnesses: vec!["claude".into()] }),
                     ..Default::default()
                 };
                 answer(&InitializeResponse {
@@ -517,6 +520,10 @@ impl Handler for Shared {
                 })
             }
             ext::method::PING => Ok(json!({})),
+            ext::method::HARNESS_ACCOUNT => {
+                let ask: ext::AccountPick = params(p)?;
+                answer(&self.pick_account(&ask).await)
+            }
             ext::method::SYNC_APPLY => {
                 let a: SyncApply = params(p)?;
                 if a.bundle == codex::BUNDLE {
@@ -634,6 +641,34 @@ impl Handler for Shared {
 }
 
 impl Shared {
+    /// `_fleetlayer.dev/harness/account`: the account a Claude session starts, resumes or moves on, as the variables
+    /// that put it there. Empty with `why` when there's nothing to choose: the session then starts as it would have.
+    async fn pick_account(&self, ask: &ext::AccountPick) -> ext::AccountPicked {
+        let none = |why: String| ext::AccountPicked { why: Some(why), ..Default::default() };
+        if ask.harness != "claude" {
+            return none(format!("this plugin chooses Claude accounts, not {}'s", ask.harness));
+        }
+        let Some(c) = coordinator::current(&self.0.coordinator) else {
+            return none("the account coordinator isn't running here".into());
+        };
+        match c.pick(ask.session_id.as_deref(), ask.limited).await {
+            Ok(p) => {
+                tracing::info!(session = ?ask.session_id, limited = ask.limited, account = %p.label, "chose an account");
+                ext::AccountPicked {
+                    env: claude::session_env(&p.slot).into_iter().collect(),
+                    account: Some(p.label),
+                    current: p.current,
+                    same: p.same,
+                    why: None,
+                }
+            }
+            Err(why) => {
+                tracing::warn!(session = ?ask.session_id, limited = ask.limited, "{why}");
+                none(why)
+            }
+        }
+    }
+
     /// The Codex bundle, on a node: from the hub's pinned key only, then applied when this machine opted in.
     async fn apply_codex(&self, a: &SyncApply) -> Result<Value, RpcError> {
         let cfg = self.0.codex.lock().await.clone().ok_or_else(|| RpcError::refused("not a node"))?;

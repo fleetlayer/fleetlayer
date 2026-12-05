@@ -237,6 +237,13 @@ The control plane keeps their history, so the dashboard and the phone show each 
 out, and a `usage.forecast` event warns before they all run dry ([Usage](../usage.md)). One account can be the
 overflow account, used only once every other is spent ([An overflow account](../usage.md#an-overflow-account)).
 
+Every session Fleetlayer starts or resumes (`fleetlayer session start|resume`, the dashboard, the phone, a handoff)
+starts on the account with the most room by those readings, never on one that's spent: the node asks the plugin and
+gives the agent that account as it opens it (`CLAUDE_SECURESTORAGE_CONFIG_DIR`). A session that meets its account's
+limit anyway and stops on Claude Code's usage-limit menu is moved: the node closes it and resumes it on an account with
+room, telling it to carry on. It never answers the menu's "Add funds". Sessions started by hand in a terminal, outside
+Fleetlayer, start on Claude Code's own sign-in as before.
+
 For sessions to switch accounts as they fill, install [the many-sessions fork of the Claude account
 rotator](https://github.com/ndbroadbent/claude-account-rotator), version 0.7.7 or later, in Claude Code. Its sessions
 find the coordinator the plugin serves and use it. The rotator's panel then says the sign-ins come from the auth hub

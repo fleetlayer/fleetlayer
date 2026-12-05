@@ -2,6 +2,7 @@
 //! enables, keeps a registry of the sessions they report, delivers messages into sessions, and serves the `fleetlayer`
 //! CLI on a local socket. Linking to the control plane comes next.
 
+mod accounts;
 mod acp_host;
 mod act;
 mod audit;

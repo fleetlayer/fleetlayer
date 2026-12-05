@@ -5,6 +5,17 @@ solved, and where the knowledge lives now. These become Fleetlayer's guides. The
 fleet of agents, not only Fleetlayer itself: Claude Code's permissions and hooks, accounts and sign-ins, session
 managers, machines that sleep.
 
+- **A new Claude Code session starts on its default sign-in, whatever the rotator would choose.** With several
+  accounts and a rotator that moves sessions as accounts fill, a session started fresh or resumed still makes its first
+  request on Claude Code's own sign-in (`~/.claude`), and when that account is spent the first turn stops on the
+  usage-limit menu (Stop / Wait until … / Add funds) before the rotator ever runs; a session already sitting on the menu
+  isn't moved either, because nothing makes another request. Fix: pick the account before the process starts and pass
+  it in its environment (`CLAUDE_SECURESTORAGE_CONFIG_DIR=<slot>`, only that: `CLAUDE_CONFIG_DIR` would move its
+  transcripts and settings too, so it couldn't resume elsewhere), and treat the menu on screen as proof the account is
+  spent: close the session and resume it by ID on another. Never answer "Add funds" automatically. Where it lives:
+  `crates/fleetlayer-node/src/accounts.rs`, `plugins/ai-auth/src/coordinator/pick.rs`; written up in
+  `docs/guides/ai-accounts.md` ("Use the accounts") and `docs/harnesses.md`.
+
 - **An iOS share extension that sends as the app.** The extension can't read the app's files or Keychain, so the app
   leaves the sessions (a file) and a copy of each token (an App Group used as a Keychain access group) in an App Group,
   and donates opened sessions as `INSendMessageIntent`s for the share sheet's top row. Footguns: xcodebuild's automatic
