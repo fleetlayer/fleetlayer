@@ -563,7 +563,17 @@ impl Authority {
                 None => drop(engine.state.queue_alerted.remove(&k.name)),
                 Some((after, ready)) => {
                     let waited = oldest.map(|o| now.duration_since(o)).unwrap_or(SignedDuration::ZERO);
-                    let tripped = ready && waited >= after;
+                    // A margin, so a pool running right at its threshold doesn't flap (agents-build-4 tripped and
+                    // cleared about every minute, 5 Dec 2026): once tripped, it clears only when the oldest wait is
+                    // under half the threshold and the last tripped event is QUEUE_HOLD old.
+                    let was = engine.state.queue_alerted.contains(&k.name);
+                    let held = engine
+                        .state
+                        .queue_alerted_at
+                        .get(&k.name)
+                        .is_none_or(|at| now.duration_since(*at) >= QUEUE_HOLD);
+                    let tripped =
+                        if was { !(held && (!ready || waited < after / 2)) } else { ready && waited >= after };
                     // Still waiting long after it said so: once more every REMIND, in case that event was missed.
                     let remind = tripped
                         && engine.state.queue_alerted.contains(&k.name)
@@ -1657,6 +1667,8 @@ fn read_state(paths: &Paths) -> anyhow::Result<State> {
 
 /// How often a `lease.queue` that stays tripped is said again (at least its own wait).
 const QUEUE_REMIND: SignedDuration = SignedDuration::from_mins(15);
+/// How long a tripped `lease.queue` stays tripped before it may clear, so a queue at its threshold doesn't flap.
+const QUEUE_HOLD: SignedDuration = SignedDuration::from_secs(5 * 60);
 
 /// Kinds seen for the first time with `start_down` are marked down. The first look takes every kind as seen.
 pub(crate) fn start_down(engine: &mut Engine, settings: &Settings, now: Timestamp) {

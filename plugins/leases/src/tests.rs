@@ -1483,8 +1483,12 @@ async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
     eventually(|| of(&fake, "lease.queue").len() == 2).await;
     let again = &of(&fake, "lease.queue")[1];
     assert_eq!((again.body["state"].as_str(), again.body["reminder"].as_bool()), (Some("tripped"), Some(true)));
-    // The waiter gives up: cleared.
+    // The waiter gives up, a minute after the reminder: still tripped, so a queue at its threshold doesn't flap.
     a.engine.lock().await.state.leases.retain(|_, l| l.phase != Phase::Waiting);
+    a.round().await;
+    assert_eq!(of(&fake, "lease.queue").len(), 2, "held five minutes before clearing");
+    // Five minutes on: cleared.
+    a.engine.lock().await.state.queue_alerted_at.insert("build-server".into(), now - mins(6));
     a.round().await;
     eventually(|| of(&fake, "lease.queue").len() == 3).await;
     assert_eq!(of(&fake, "lease.queue")[2].body["state"], "cleared");
