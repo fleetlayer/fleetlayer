@@ -11,10 +11,9 @@ We're building a hosted version (the [waitlist](https://fleetlayer.ai/#waitlist)
 can run yourself: a hosted control plane is a released `fleetlayer-control`, built from this repository by the public
 release workflow, and you can move it to your own machines, or move yours to us, whenever you like.
 
-**Anything a self-hosted fleet could use goes in this repository,** not in the hosted service. That includes the
-pieces the hosted service is built from, as they're built: relays, push to the phone apps, file sync, and the tools to
-run many control planes on one cluster. A company that wants to run Fleetlayer for its own teams, or for anyone else,
-has everything it needs here.
+**Anything a self-hosted fleet could use goes in this repository,** not in the hosted service, including the pieces
+the hosted service itself is built from, as they're built. A company that wants to run Fleetlayer for its own teams,
+or for anyone else, has everything it needs here.
 
 ## What stays private, for now
 
