@@ -14,7 +14,7 @@ use base64::Engine;
 use fleetlayer_protocol::link as l;
 use fleetlayer_protocol::rpc::code;
 use fleetlayer_secrets::workload::{NodeKey, Statement};
-use fleetlayer_tlog::{AuditEntry, Checkpoint, NoteVerifier, Receipt, tree};
+use fleetlayer_tlog::{AuditEntry, Checkpoint, Cosigner, Note, NoteVerifier, Receipt, tree};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -33,6 +33,72 @@ const MAX_DETAIL: usize = 4096;
 const RECOVER: &str = "If the control plane was restored from a backup, rolled back to a version without audit \
                        statements, or its audit key replaced on purpose, remove ~/.local/state/fleetlayer/audit/state.json \
                        on this machine (the receipts stay); otherwise keep it as evidence and look into the control plane";
+/// How long a receipt may wait, by default, for a checkpoint the witnesses cosigned that contains it.
+const MAX_LAG: u64 = 3600;
+/// The longest `max_lag` node.yaml may set: a week.
+const MAX_LAG_LIMIT: u64 = 7 * 24 * 3600;
+/// Receipts tracked one by one while they wait for the witnesses. Past it, the newest entry stands for the rest: its
+/// size grows with each receipt and it keeps the oldest time, so no receipt goes unchecked.
+const MAX_PENDING: usize = 10_000;
+
+/// `audit:` in node.yaml: the witnesses this node holds the audit log to.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditConfig {
+    /// Their cosignature keys (C2SP vkeys, `<name>+<id>+<base64(0x04 || key)>`), as each witness publishes it.
+    #[serde(default)]
+    pub witnesses: Vec<String>,
+    /// How many of them must cosign a checkpoint (all of them when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quorum: Option<usize>,
+    /// Seconds a receipt may wait for a cosigned checkpoint that contains it (3600).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lag: Option<u64>,
+}
+
+/// The witnesses, read and checked.
+#[derive(Debug, Clone)]
+pub struct Witnesses {
+    keys: Vec<Cosigner>,
+    quorum: usize,
+    max_lag: u64,
+}
+
+impl AuditConfig {
+    /// None when it names no witnesses.
+    pub fn witnesses(&self) -> Result<Option<Witnesses>, String> {
+        if self.witnesses.is_empty() {
+            return Ok(None);
+        }
+        let keys = self
+            .witnesses
+            .iter()
+            .map(|k| Cosigner::parse(k).map_err(|e| format!("audit.witnesses: {k}: {e}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (i, k) in keys.iter().enumerate() {
+            if keys[..i].iter().any(|o| o.key == k.key || (o.name == k.name && o.id == k.id)) {
+                return Err(format!("audit.witnesses lists {} twice", k.name));
+            }
+        }
+        let quorum = self.quorum.unwrap_or(keys.len());
+        if quorum == 0 || quorum > keys.len() {
+            return Err(format!("audit.quorum is 1 to {} (the witnesses listed)", keys.len()));
+        }
+        let max_lag = self.max_lag.unwrap_or(MAX_LAG);
+        if !(60..=MAX_LAG_LIMIT).contains(&max_lag) {
+            return Err(format!("audit.max_lag is 60 to {MAX_LAG_LIMIT} seconds"));
+        }
+        Ok(Some(Witnesses { keys, quorum, max_lag }))
+    }
+}
+
+impl Witnesses {
+    /// How many of them cosigned `note`.
+    fn count(&self, note: &Note) -> usize {
+        self.keys.iter().filter(|k| k.cosigned(note).is_some()).count()
+    }
+}
+
 /// The decision of a statement's entry (`node_statements::DECISION`).
 const DECISION: &str = "statement";
 
@@ -48,6 +114,10 @@ struct State {
     size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     root: Option<String>,
+    /// With witnesses: each receipt's tree size and when it came (Unix seconds), until a cosigned checkpoint
+    /// contains it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<(u64, i64)>,
 }
 
 pub struct NodeAudit {
@@ -59,6 +129,10 @@ pub struct NodeAudit {
     notice: std::sync::Mutex<Option<String>>,
     /// A log that didn't hold up: kept until the node restarts.
     evidence: std::sync::Mutex<Option<String>>,
+    /// The witnesses it holds the log to (`audit:` in node.yaml).
+    witnesses: Option<Witnesses>,
+    /// A receipt the witnesses haven't covered in time: cleared once they do.
+    late: std::sync::Mutex<Option<String>>,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -116,6 +190,8 @@ impl NodeAudit {
             lock: Default::default(),
             notice: std::sync::Mutex::new(notice),
             evidence: Default::default(),
+            witnesses: None,
+            late: Default::default(),
         }
     }
 
@@ -126,6 +202,12 @@ impl NodeAudit {
         Some(EnvelopeSigner { key, admin })
     }
 
+    /// Hold the log to these witnesses.
+    pub fn with_witnesses(mut self, w: Option<Witnesses>) -> NodeAudit {
+        self.witnesses = w;
+        self
+    }
+
     /// The sign key's public half for the hello (base64url).
     pub fn sign_key(&self) -> Option<String> {
         self.key.as_ref().map(NodeKey::public)
@@ -133,11 +215,28 @@ impl NodeAudit {
 
     pub fn problems(&self) -> Vec<String> {
         let get = |m: &std::sync::Mutex<Option<String>>| m.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        get(&self.evidence).into_iter().chain(get(&self.notice)).collect()
+        get(&self.evidence).into_iter().chain(get(&self.late)).chain(get(&self.notice)).collect()
     }
 
     fn set_notice(&self, p: Option<String>) {
         *self.notice.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    /// A problem when the oldest receipt has waited longer than `max_lag` for a cosigned tree; cleared otherwise.
+    fn set_late(&self, pending: &[(u64, i64)]) {
+        let Some(w) = &self.witnesses else { return };
+        let now = jiff::Timestamp::now().as_second();
+        let late = pending.first().filter(|(_, at)| now - at > w.max_lag as i64).map(|(size, at)| {
+            format!(
+                "the audit log's witnesses haven't cosigned a tree containing this node's statement of {} minutes ago \
+                 (tree size {size}): the log may be showing this node a tree others don't see, or a witness is down",
+                (now - at) / 60
+            )
+        });
+        if let Some(why) = &late {
+            tracing::error!("audit: {why}");
+        }
+        *self.late.lock().unwrap_or_else(|e| e.into_inner()) = late;
     }
 
     fn set_evidence(&self, why: &str) {
@@ -312,10 +411,13 @@ pub async fn record(node: &Node, verb: &str, target: &str, detail: &str) -> Resu
             node.link.ask_through_restart(l::method::AUDIT_APPEND, &req, ANSWER_WITHIN, true).await;
         match r {
             Ok(r) => {
-                let next = a
+                let mut next = a
                     .check_receipt(&state, &statement, &signed, &r)
                     .inspect_err(|why| a.set_evidence(why))
                     .map_err(|why| format!("{why}. {RECOVER}"))?;
+                if a.witnesses.is_some() {
+                    wait_for_witnesses(&mut next.pending, r.index + 1, jiff::Timestamp::now().as_second());
+                }
                 a.save(&next)?;
                 a.keep_receipt(&statement, &r)?;
                 a.set_notice(None);
@@ -355,12 +457,19 @@ pub async fn check(node: &Node) -> Result<(), String> {
         return Ok(());
     }
     let _order = a.lock.lock().await;
-    let state = a.load()?;
+    let mut state = a.load()?;
+    if a.witnesses.is_none() && !state.pending.is_empty() {
+        // Witnesses taken out of node.yaml: nothing to wait for (and nothing late if they come back).
+        state.pending.clear();
+        a.save(&state)?;
+    }
     if state.log_key.is_none() {
         // No receipt yet: nothing to hold the log to.
         return Ok(());
     }
-    let req = l::AuditCheckpoint { since: Some(state.size) };
+    // Late receipts are late whether or not the plane answers below: a plane that stops answering can't hide them.
+    a.set_late(&state.pending);
+    let req = l::AuditCheckpoint { since: Some(state.size), cosigned: a.witnesses.as_ref().map(|w| w.quorum as u64) };
     let r: l::AuditCheckpointReply =
         match node.link.ask_through_restart(l::method::AUDIT_CHECKPOINT, &req, ANSWER_WITHIN, true).await {
             Ok(r) => r,
@@ -373,17 +482,78 @@ pub async fn check(node: &Node) -> Result<(), String> {
     let held = NodeAudit::log_key(&mut next, &r.log_key).and_then(|log| {
         let signed = r.checkpoint.as_deref().ok_or("the audit log has no checkpoint now, after giving receipts")?;
         let (cp, _) = Checkpoint::open(signed, &log).map_err(|e| format!("the audit log's checkpoint: {e}"))?;
-        NodeAudit::advance(&mut next, &cp, &r.proof)
+        NodeAudit::advance(&mut next, &cp, &r.proof)?;
+        Ok((log, cp))
     });
-    if let Err(why) = held {
-        a.set_evidence(&why);
-        return Err(why);
+    let (log, cp) = match held {
+        Ok(v) => v,
+        Err(why) => {
+            a.set_evidence(&why);
+            return Err(why);
+        }
+    };
+    if let Some(w) = &a.witnesses {
+        match witnessed(w, &log, &cp, &r) {
+            Ok(size) => next.pending.retain(|(s, _)| *s > size),
+            Err(why) => {
+                a.set_evidence(&why);
+                return Err(why);
+            }
+        }
+        a.set_late(&next.pending);
     }
     a.save(&next)
 }
 
+/// Add a receipt for a tree of `size` to those waiting for the witnesses.
+fn wait_for_witnesses(pending: &mut Vec<(u64, i64)>, size: u64, now: i64) {
+    if pending.len() >= MAX_PENDING
+        && let Some(last) = pending.last_mut()
+    {
+        last.0 = last.0.max(size);
+    } else {
+        pending.push((size, now));
+    }
+}
+
+/// The largest tree size the witnesses vouch for in `r`: its witnessed checkpoint, when it's signed by the log, cosigned
+/// by a quorum, and contained in `latest` (with `r.witnessed_proof`). 0 when there's none yet; `Err` when one is there
+/// and contradicts the latest tree.
+fn witnessed(
+    w: &Witnesses,
+    log: &NoteVerifier,
+    latest: &Checkpoint,
+    r: &l::AuditCheckpointReply,
+) -> Result<u64, String> {
+    let Some(text) = &r.witnessed else { return Ok(0) };
+    let Ok((wcp, note)) = Checkpoint::open(text, log) else { return Ok(0) };
+    if w.count(&note) < w.quorum {
+        return Ok(0);
+    }
+    if wcp.size > latest.size {
+        return Err(format!(
+            "the audit log's witnesses cosigned a tree of {} entries, and it shows this node one of {}",
+            wcp.size, latest.size
+        ));
+    }
+    let proof = Receipt { index: 0, checkpoint: String::new(), proof: r.witnessed_proof.clone() }.proof_hashes()?;
+    tree::verify_consistency(wcp.size, latest.size, &wcp.root, &latest.root, &proof).map_err(|e| {
+        format!(
+            "the tree of {} the audit log shows this node doesn't contain the tree of {} its witnesses cosigned: {e}",
+            latest.size, wcp.size
+        )
+    })?;
+    Ok(wcp.size)
+}
+
 /// Check every [`CHECK_EVERY`].
 pub async fn run(node: std::sync::Arc<Node>) {
+    // Receipts that were already late before a restart are a problem from the start, not after the first check.
+    if node.audit.witnesses.is_some()
+        && let Ok(state) = node.audit.load()
+    {
+        node.audit.set_late(&state.pending);
+    }
     loop {
         tokio::time::sleep(CHECK_EVERY).await;
         if let Err(why) = check(&node).await {
@@ -557,6 +727,98 @@ mod tests {
     }
 
     #[test]
+    fn a_quorum_of_witnesses_vouches_only_for_a_tree_the_latest_contains() {
+        use fleetlayer_tlog::CosignerKey;
+        let w1 = CosignerKey::from_seed("w1", &[1; 32]).unwrap();
+        let w2 = CosignerKey::from_seed("w2", &[2; 32]).unwrap();
+        let cfg = AuditConfig {
+            witnesses: vec![w1.cosigner().to_string(), w2.cosigner().to_string()],
+            quorum: Some(1),
+            max_lag: None,
+        };
+        let w = cfg.witnesses().unwrap().unwrap();
+        assert_eq!((w.quorum, w.max_lag), (1, MAX_LAG));
+        assert!(AuditConfig { quorum: Some(3), ..cfg.clone() }.witnesses().is_err());
+        assert!(AuditConfig { witnesses: vec!["nope".into()], ..cfg.clone() }.witnesses().is_err());
+        assert!(AuditConfig::default().witnesses().unwrap().is_none());
+        let twice = vec![w1.cosigner().to_string(), w1.cosigner().to_string()];
+        assert!(AuditConfig { witnesses: twice, ..cfg.clone() }.witnesses().unwrap_err().contains("twice"));
+        let same_key = CosignerKey::from_seed("w3", &[1; 32]).unwrap().cosigner().to_string();
+        let both_names = vec![w1.cosigner().to_string(), same_key];
+        assert!(AuditConfig { witnesses: both_names, ..cfg.clone() }.witnesses().is_err());
+        for lag in [0, 59, MAX_LAG_LIMIT + 1, u64::MAX] {
+            assert!(AuditConfig { max_lag: Some(lag), ..cfg.clone() }.witnesses().is_err(), "{lag}");
+        }
+
+        // Receipts past the limit fold into the newest entry: it keeps its time and covers the largest size.
+        let mut pending = vec![];
+        for i in 0..MAX_PENDING as u64 + 5 {
+            wait_for_witnesses(&mut pending, i + 1, i as i64);
+        }
+        assert_eq!(pending.len(), MAX_PENDING);
+        assert_eq!(pending.last(), Some(&(MAX_PENDING as u64 + 5, MAX_PENDING as i64 - 1)));
+
+        // A receipt waiting longer than max_lag is a problem in the node's health, and clears once covered.
+        let dir = tempfile::tempdir().unwrap();
+        let a = NodeAudit::new(None, dir.path().into(), None).with_witnesses(Some(w.clone()));
+        let now = jiff::Timestamp::now().as_second();
+        a.set_late(&[(5, now - 60)]);
+        assert!(a.problems().is_empty());
+        a.set_late(&[(5, now - MAX_LAG as i64 - 1), (6, now)]);
+        assert!(a.problems()[0].contains("haven't cosigned a tree containing"), "{:?}", a.problems());
+        a.set_late(&[]);
+        assert!(a.problems().is_empty());
+
+        let mut log = Log::new(1);
+        for i in 0..5 {
+            log.tree.push(format!("e{i}").as_bytes());
+        }
+        let verifier = log.signer.verifier();
+        let cosigned = |log: &Log, size: u64, by: &[&CosignerKey]| {
+            let mut note = Note::parse(&log.checkpoint(size)).unwrap();
+            for k in by {
+                note.sigs.push(k.cosign(&note.text, 1));
+            }
+            note.to_string()
+        };
+        let enc = |v: Vec<tree::Hash>| v.iter().map(|h| b64().encode(h)).collect::<Vec<_>>();
+        for _ in 0..3 {
+            log.tree.push(b"more");
+        }
+        let latest = Checkpoint::open(&log.checkpoint(8), &verifier).unwrap().0;
+        let reply = |witnessed: Option<String>, proof: Vec<String>| l::AuditCheckpointReply {
+            checkpoint: Some(log.checkpoint(8)),
+            proof: vec![],
+            log_key: verifier.to_string(),
+            witnessed,
+            witnessed_proof: proof,
+        };
+        // Cosigned by one of two, quorum 1, and contained in the latest tree: it vouches for 5.
+        let r = reply(Some(cosigned(&log, 5, &[&w1])), enc(log.tree.consistency(5, 8).unwrap()));
+        assert_eq!(witnessed(&w, &verifier, &latest, &r), Ok(5));
+        // Quorum 2 needs both.
+        let both = AuditConfig { quorum: Some(2), ..cfg.clone() }.witnesses().unwrap().unwrap();
+        assert_eq!(witnessed(&both, &verifier, &latest, &r), Ok(0));
+        // A cosignature by someone else, or none at all, vouches for nothing.
+        let other = CosignerKey::from_seed("w1", &[9; 32]).unwrap();
+        let r2 = reply(Some(cosigned(&log, 5, &[&other])), enc(log.tree.consistency(5, 8).unwrap()));
+        assert_eq!(witnessed(&w, &verifier, &latest, &r2), Ok(0));
+        assert_eq!(witnessed(&w, &verifier, &latest, &reply(None, vec![])), Ok(0));
+        // A witnessed tree the latest doesn't contain (another history), or a larger one, is evidence.
+        let mut fork = Log::new(1);
+        for i in 0..5 {
+            fork.tree.push(format!("other {i}").as_bytes());
+        }
+        let r3 = reply(Some(cosigned(&fork, 5, &[&w1])), enc(log.tree.consistency(5, 8).unwrap()));
+        assert!(witnessed(&w, &verifier, &latest, &r3).unwrap_err().contains("doesn't contain"));
+        for _ in 0..4 {
+            fork.tree.push(b"x");
+        }
+        let r4 = reply(Some(cosigned(&fork, 9, &[&w1])), vec![]);
+        assert!(witnessed(&w, &verifier, &latest, &r4).unwrap_err().contains("cosigned a tree of 9"));
+    }
+
+    #[test]
     fn a_stale_seq_carries_on_after_the_plane_s_last_but_never_reuses_one() {
         assert_eq!(after_stale(3, Some(7)), Ok(8));
         assert_eq!(after_stale(3, Some(3)), Ok(4));
@@ -578,7 +840,7 @@ mod tests {
     fn the_state_and_receipts_are_kept() {
         let home = tempfile::tempdir().unwrap();
         let a = audit(home.path());
-        let s = State { seq: 4, log_key: Some("k".into()), size: 9, root: Some("r".into()) };
+        let s = State { seq: 4, log_key: Some("k".into()), size: 9, root: Some("r".into()), pending: vec![] };
         a.save(&s).unwrap();
         assert_eq!(audit(home.path()).load().unwrap(), s);
         let st = statement(1, "d");

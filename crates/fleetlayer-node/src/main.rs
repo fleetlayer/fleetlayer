@@ -456,7 +456,9 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
                 Ok(k) => (Some(k), None),
                 Err(p) => (None, Some(p)),
             };
-            audit::NodeAudit::new(key, audit::dir(&config::home()), problem)
+            // Checked when node.yaml was read.
+            let witnesses = cfg.audit.as_ref().and_then(|a| a.witnesses().ok().flatten());
+            audit::NodeAudit::new(key, audit::dir(&config::home()), problem).with_witnesses(witnesses)
         },
     });
     tracing::info!(node = %node.name, machine = %node.machine, plugins = node.plugins.len(), "fleetlayer-node starting");

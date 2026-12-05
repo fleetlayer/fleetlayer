@@ -43,6 +43,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Witnesses cosign the audit log.** List witnesses in control.yaml (`audit_witnesses`: each one's address and
+  cosignature key) and the control plane sends them each new checkpoint with a consistency proof, in the C2SP
+  tlog-witness protocol, keeps their cosignatures and publishes them with the checkpoint; a witness behind for 15
+  minutes makes it report itself degraded, and `audit verify` checks every cosignature and says how far each witness
+  got. Nodes that list the same keys (`audit:` in node.yaml, with a quorum and `max_lag`) check that the plane's tree
+  contains the latest one a quorum cosigned, and that each receipt is covered by a cosigned tree within an hour: a plane
+  that shows one node a different log than everyone else can no longer hide it. `link/audit_checkpoint` takes
+  `cosigned` and answers `witnessed` and `witnessedProof`.
 - **Bigger lease pools.** A pool can have up to 16 members, up from 5, for fleets with more build machines.
 - **Nodes say where they run.** The `node.status` reading carries `placement`: whether the node is a physical machine,
   a VM or a container (and the hypervisor, container engine or cloud, when it can tell), the IPv4 networks it's on

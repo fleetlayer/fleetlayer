@@ -831,10 +831,9 @@ makes the log hold the plane to what the node said, not only to what the plane s
 
 What this proves: someone holding a node's receipts and its public key (taken from the node, not from the plane) can
 show that the plane dropped or rewrote one of its statements, and the plane can't write a statement in the node's
-name that passes that check. What it doesn't prove yet: that the plane shows everyone the same log. It could show
-the node one tree and an auditor another, until the checkpoints the node sees are compared with the published ones
-(`audit_anchor_dir`) or cosigned by witnesses. A statement records that the node was about to run the command, not
-that it finished.
+name that passes that check. On its own, it doesn't prove that the plane shows everyone the same log: it could show
+the node one tree and an auditor another. Witnesses (below) close that gap. A statement records that the node was
+about to run the command, not that it finished.
 
 A node refuses to go on, on purpose, when the log looks rewritten. These ordinary operations look the same to it:
 restoring the control plane from a backup (a smaller tree), rolling it back to a version without audit statements,
@@ -842,6 +841,51 @@ and replacing its audit key file. After one of them, remove `~/.local/state/flee
 (a playbook can); the receipts stay, and the node pins the log again with its next statement. The node's refusal and
 its health problem say the same. Agents on a node can read its sign key, as they can its token: the node is the trust
 boundary, so they can also use up its 120 statements a minute (10 on a node that talks to other fleets).
+
+### Witnesses
+
+A witness is a small service, run by someone other than the control plane's operator, that cosigns a log's checkpoints
+and refuses to cosign two histories: it signs a new tree only with a consistency proof from the last tree it signed.
+Fleetlayer speaks the protocol transparency logs use (C2SP tlog-witness, with tlog-cosignature cosignatures), so any
+witness that follows it works, including the public witness networks.
+
+- **The control plane submits.** List them in control.yaml:
+
+  ```yaml
+  audit_witnesses:
+    - url: https://witness.example/          # its prefix: the plane posts to …/add-checkpoint
+      key: witness.example+1234abcd+BO…       # its cosignature key, as the witness publishes it
+  ```
+
+  Every minute, it sends each witness that is behind the latest checkpoint with a consistency proof from the tree the
+  witness last cosigned (its own stored cosignatures say where that is, or the witness's 409 when they're behind),
+  keeps the cosignatures it gets back (in `audit_cosignatures`, which can't be changed or
+  deleted) and adds them to the checkpoint it publishes in `audit_anchor_dir`. A witness behind the log for 15 minutes
+  (unreachable, refusing, or not cosigning; only a cosignature the plane holds counts) makes the control plane report
+  itself degraded. Witnesses need `audit_key_file`: without its own key, anyone could sign checkpoints for the log and
+  give a witness another history first, so the control plane won't start with one and not the other. Cosignatures are
+  Ed25519 (C2SP tlog-cosignature's type 0x04); witnesses that sign only with ML-DSA don't work yet. `audit verify` checks every stored
+  cosignature against the tree it names and reports how much of the log each witness has cosigned; a cosignature
+  that doesn't check out is a problem.
+- **Nodes hold the plane to them.** List the same keys in node.yaml:
+
+  ```yaml
+  audit:
+    witnesses: [witness.example+1234abcd+BO…, other.example+89abcdef+BC…]
+    quorum: 1          # how many must cosign (all of them when absent)
+    max_lag: 3600      # seconds a receipt may wait for a cosigned tree that contains it
+  ```
+
+  When the node checks the log, the plane also gives it the latest checkpoint at least `quorum` of its configured
+  witnesses cosigned, and a consistency proof to the latest tree. The node checks the cosignatures itself, against the keys in its own config, and that the
+  latest tree it was shown contains the cosigned one. A cosigned tree that isn't contained, or is larger than the
+  latest, is evidence of a second history and a problem in the node's health. So is a receipt that no cosigned tree
+  has covered after `max_lag` (60 seconds to a week), whether or not the plane answers: a plane that shows the node a
+  tree it never shows the witnesses can't get it cosigned. Each witness may be listed once.
+
+What this adds: with a quorum of honest witnesses, every tree a node holds a receipt for is one the witnesses saw, and
+the witnesses saw one history, so an auditor checking against the same witnesses sees the node's statements too. The
+node trusts the witness keys in its own node.yaml, never ones the plane sends.
 
 ## Tools at the level of their own tools
 

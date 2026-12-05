@@ -2826,12 +2826,22 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
     one number.
   - Every key a component pins on the other side must move with it. Moving a node without its sign key made the
     control plane refuse it as a different node; the move's end-to-end test caught it.
-- **How it was solved:** the standard formats (C2SP signed-note, tlog-checkpoint, tlog-tiles), so public witnesses
-  can cosign the checkpoints and existing tools can read the tiles. The signed-note specification's example key and
-  signature, and the RFC 6962 test vectors, are the first tests.
+  - Receipts alone don't stop a split view: the host can show each actor a tree of its own. Witnesses that cosign only
+    consistent extensions close it, but only if the actor checks the cosignatures with witness keys from its own
+    config (never ones the host sends) and treats a receipt no cosigned tree covers after a while as a problem. With a
+    quorum above one, ask the host for the largest tree carrying that many cosignatures, not the largest anyone
+    cosigned: witnesses can settle on different sizes, and the largest may never reach the quorum.
+  - Don't build a test vector by pairing a published key with a published signature from a different test: the
+    transparency-dev timestamp vector isn't signed by its example key. Make the vector with the reference library.
+  - A witness answers 409 with the size it last cosigned when the host's idea of it is stale (a restored database):
+    resubmit with a proof from that size, and treat a size larger than the log as evidence, not something to retry.
+- **How it was solved:** the standard formats (C2SP signed-note, tlog-checkpoint, tlog-tiles, tlog-witness and
+  tlog-cosignature), so public witnesses can cosign the checkpoints and existing tools can read the tiles. The
+  signed-note specification's example key and signature, a cosignature made with transparency-dev's Go library, and
+  the RFC 6962 test vectors are the first tests.
 - **Where it lives now:** `crates/fleetlayer-tlog`, `crates/fleetlayer-control/src/audit.rs` and
   `node_statements.rs`, `crates/fleetlayer-node/src/audit.rs`; `docs/access-control.md` ("The audit log", "Statements
-  nodes sign").
+  nodes sign", "Witnesses").
 
 ## Replacing a program's files in place without ever running a mix of two versions
 

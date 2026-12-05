@@ -119,8 +119,9 @@ pub mod method {
     /// node's last one. Sending the same signed bytes again answers the receipt it already has, with a fresh
     /// consistency proof.
     pub const AUDIT_APPEND: &str = "link/audit_append";
-    /// Node → control plane: the audit log's latest checkpoint, with a consistency proof from `since` when given.
-    /// `AuditCheckpoint` → `AuditCheckpointReply`.
+    /// Node → control plane: the audit log's latest checkpoint, with a consistency proof from `since` when given, and
+    /// the largest checkpoint its witnesses cosigned, with a proof from it to the latest. `AuditCheckpoint` →
+    /// `AuditCheckpointReply`.
     pub const AUDIT_CHECKPOINT: &str = "link/audit_checkpoint";
     /// A session opens a page or a session to a person or a team, ends that, or lists the shares of one
     /// (`fleetlayer pages share`, `fleetlayer session share`). `ShareRequest` → `{share}`, `{pending, reason}`,
@@ -432,11 +433,14 @@ pub struct AuditReceipt {
     pub log_key: String,
 }
 
-/// `link/audit_checkpoint`: `since` is the tree size the node last saw.
+/// `link/audit_checkpoint`: `since` is the tree size the node last saw; `cosigned`, how many witnesses' cosignatures
+/// the witnessed checkpoint it gets back must carry (its quorum; 1 when absent).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditCheckpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosigned: Option<u64>,
 }
 
 /// The latest signed checkpoint, the consistency proof from `since` to it (base64 hashes, empty without `since`), and
@@ -449,6 +453,12 @@ pub struct AuditCheckpointReply {
     pub checkpoint: Option<String>,
     pub proof: Vec<String>,
     pub log_key: String,
+    /// The largest checkpoint at least `cosigned` of the log's witnesses cosigned, with their cosignatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witnessed: Option<String>,
+    /// The consistency proof from `witnessed` to `checkpoint` (base64 hashes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witnessed_proof: Vec<String>,
 }
 
 /// `link/moved`: the control plane's new link URL (`wss://…/v1/link`), and the proof the new address must hold

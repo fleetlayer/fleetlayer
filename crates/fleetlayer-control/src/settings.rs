@@ -8,6 +8,9 @@
 //! admin_token_file: ~/.local/state/fleetlayer/control/admin-token
 //! audit_key_file: ~/.local/state/fleetlayer/control/audit-key
 //! audit_anchor_dir: ~/audit-anchors      # optional
+//! audit_witnesses:                        # optional: witnesses that cosign the audit log's checkpoints
+//!   - url: https://witness.example/       # its submission prefix (…/add-checkpoint)
+//!     key: witness.example/w1+1234abcd+BO…  # its cosignature key
 //! policy_files: [~/fleet/policy.yaml]    # optional, as --policy-file
 //! handoff_days: 30                       # optional: how long handoffs and their notes are kept
 //! event_days: 30                         # optional: how long events are kept (session.status: 7 at most)
@@ -44,6 +47,8 @@ struct File {
     admin_token_file: Option<String>,
     audit_key_file: Option<String>,
     audit_anchor_dir: Option<String>,
+    #[serde(default)]
+    audit_witnesses: Vec<WitnessFile>,
     #[serde(default)]
     policy_files: Vec<String>,
     handoff_days: Option<u32>,
@@ -106,6 +111,14 @@ struct SwitchFile {
     tiers: Vec<u8>,
 }
 
+/// One of `audit_witnesses`: a witness's submission prefix and its cosignature key (C2SP vkey, type 0x04).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WitnessFile {
+    url: String,
+    key: String,
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Settings {
     pub db: Option<PathBuf>,
@@ -114,6 +127,8 @@ pub struct Settings {
     pub admin_token_file: Option<PathBuf>,
     pub audit_key_file: Option<PathBuf>,
     pub audit_anchor_dir: Option<PathBuf>,
+    /// The witnesses that cosign the audit log's checkpoints (`audit::Witness`).
+    pub audit_witnesses: Vec<crate::audit::Witness>,
     pub policy_files: Vec<policy_files::Source>,
     /// How long handoffs and their notes are kept, in days (30 when absent).
     pub handoff_days: Option<u32>,
@@ -194,6 +209,32 @@ impl Settings {
             audit_key_file: f.audit_key_file.as_deref().map(expand),
             audit_anchor_dir: f.audit_anchor_dir.as_deref().map(expand),
             sealed_summaries: f.sealed_summaries,
+            audit_witnesses: f
+                .audit_witnesses
+                .iter()
+                .map(|w| {
+                    let key = fleetlayer_tlog::Cosigner::parse(&w.key)
+                        .map_err(|e| anyhow::anyhow!("audit_witnesses: the key of {}: {e}", w.url))?;
+                    anyhow::ensure!(
+                        w.url.starts_with("https://") || w.url.starts_with("http://"),
+                        "audit_witnesses: {} isn't an http(s) address",
+                        w.url
+                    );
+                    Ok(crate::audit::Witness { url: w.url.clone(), key })
+                })
+                .collect::<anyhow::Result<Vec<crate::audit::Witness>>>()
+                .and_then(|ws| {
+                    for (i, w) in ws.iter().enumerate() {
+                        anyhow::ensure!(
+                            !ws[..i]
+                                .iter()
+                                .any(|o| o.key.key == w.key.key || (o.key.name == w.key.name && o.key.id == w.key.id)),
+                            "audit_witnesses lists {} twice",
+                            w.key.name
+                        );
+                    }
+                    Ok(ws)
+                })?,
             policy_files: policy,
             handoff_days: f.handoff_days,
             event_days: f.event_days,

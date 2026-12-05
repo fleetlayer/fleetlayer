@@ -31,11 +31,11 @@ impl std::fmt::Display for NoteError {
 
 impl std::error::Error for NoteError {}
 
-fn err<T>(s: impl Into<String>) -> Result<T, NoteError> {
+pub(crate) fn err<T>(s: impl Into<String>) -> Result<T, NoteError> {
     Err(NoteError(s.into()))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c == '+' || c.is_control())
 }
 
@@ -175,6 +175,30 @@ pub struct NoteSignature {
     pub sig: Vec<u8>,
 }
 
+impl NoteSignature {
+    /// Read one signature line, `— <name> <base64(key ID || signature)>`, without its newline.
+    pub fn parse_line(line: &str) -> Result<NoteSignature, NoteError> {
+        let Some(rest) = line.strip_prefix(DASH) else { return err(format!("not a signature line: {line:?}")) };
+        let Some((name, sig)) = rest.split_once(' ') else { return err("a signature line is — <name> <signature>") };
+        if !valid_name(name) {
+            return err(format!("{name:?} isn't a key name"));
+        }
+        let raw = b64().decode(sig).map_err(|_| NoteError("a signature isn't base64".into()))?;
+        if raw.len() < 5 {
+            return err("a signature is too short");
+        }
+        let id = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        Ok(NoteSignature { name: name.into(), id, sig: raw[4..].to_vec() })
+    }
+
+    /// The signature line, without its newline.
+    pub fn line(&self) -> String {
+        let mut b = self.id.to_be_bytes().to_vec();
+        b.extend_from_slice(&self.sig);
+        format!("{DASH}{} {}", self.name, b64().encode(b))
+    }
+}
+
 /// A note: its text and its signatures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
@@ -211,19 +235,7 @@ impl Note {
         }
         let mut out = vec![];
         for line in sigs[..sigs.len() - 1].split('\n') {
-            let Some(rest) = line.strip_prefix(DASH) else { return err(format!("not a signature line: {line:?}")) };
-            let Some((name, sig)) = rest.split_once(' ') else {
-                return err("a signature line is — <name> <signature>");
-            };
-            if !valid_name(name) {
-                return err(format!("{name:?} isn't a key name"));
-            }
-            let raw = b64().decode(sig).map_err(|_| NoteError("a signature isn't base64".into()))?;
-            if raw.len() < 5 {
-                return err("a signature is too short");
-            }
-            let id = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]);
-            out.push(NoteSignature { name: name.into(), id, sig: raw[4..].to_vec() });
+            out.push(NoteSignature::parse_line(line)?);
         }
         if out.len() > 100 {
             return err("too many signatures");
@@ -245,9 +257,7 @@ impl std::fmt::Display for Note {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "{}", self.text)?;
         for s in &self.sigs {
-            let mut b = s.id.to_be_bytes().to_vec();
-            b.extend_from_slice(&s.sig);
-            writeln!(f, "{DASH}{} {}", s.name, b64().encode(b))?;
+            writeln!(f, "{}", s.line())?;
         }
         Ok(())
     }

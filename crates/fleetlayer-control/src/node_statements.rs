@@ -199,10 +199,21 @@ pub async fn checkpoint(db: &Db, audit: &Audit, req: l::AuditCheckpoint) -> Resu
         Some(old) if old > 0 && old < size => audit.consistency_proof(db, old, size).await.map_err(internal)?,
         _ => vec![],
     };
+    let (witnessed, witnessed_proof) =
+        match audit.latest_witnessed(db, req.cosigned.unwrap_or(1), size).await.map_err(internal)? {
+            Some((w, note)) if w <= size => {
+                let proof =
+                    if w < size { audit.consistency_proof(db, w, size).await.map_err(internal)? } else { vec![] };
+                (Some(note), proof)
+            }
+            _ => (None, vec![]),
+        };
     Ok(l::AuditCheckpointReply {
         checkpoint,
         proof: proof.iter().map(|h| b64().encode(h)).collect(),
         log_key: audit.verifier().to_string(),
+        witnessed,
+        witnessed_proof: witnessed_proof.iter().map(|h| b64().encode(h)).collect(),
     })
 }
 
@@ -290,11 +301,11 @@ mod tests {
         let r2 = append(&db, &audit, t, "build", req(&key, &statement(2, "build"), Some(2))).await.unwrap();
         let cp2 = Checkpoint::open(&r2.checkpoint, &log).unwrap().0;
         tree::verify_consistency(2, 3, &cp.root, &cp2.root, &hashes(&r2.consistency)).unwrap();
-        let latest = checkpoint(&db, &audit, l::AuditCheckpoint { since: Some(2) }).await.unwrap();
+        let latest = checkpoint(&db, &audit, l::AuditCheckpoint { since: Some(2), cosigned: None }).await.unwrap();
         let latest_cp = Checkpoint::open(latest.checkpoint.as_deref().unwrap(), &log).unwrap().0;
         assert_eq!(latest_cp.size, 3);
         tree::verify_consistency(2, 3, &cp.root, &latest_cp.root, &hashes(&latest.proof)).unwrap();
-        assert!(checkpoint(&db, &audit, l::AuditCheckpoint { since: Some(9) }).await.is_err());
+        assert!(checkpoint(&db, &audit, l::AuditCheckpoint { since: Some(9), cosigned: None }).await.is_err());
 
         // `audit verify` checks each statement's signature and that its row says what the node signed.
         let (report, ok) = crate::audit::verify(&audit, &db, None).await.unwrap();

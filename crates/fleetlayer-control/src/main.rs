@@ -1090,6 +1090,11 @@ async fn main() -> anyhow::Result<()> {
                 let _ = std::fs::remove_file(f);
             }
             let audit_key = read_key(audit_key_file.as_deref())?;
+            anyhow::ensure!(
+                audit_key.is_some() || settings.audit_witnesses.is_empty(),
+                "audit_witnesses needs audit_key_file: without its own key, anyone can sign checkpoints for this log \
+                 and send witnesses another history first"
+            );
             let admin_token_hash = match admin_token_file {
                 Some(f) => Some(db::hash(std::fs::read_to_string(&f)?.trim())),
                 None => None,
@@ -1101,7 +1106,9 @@ async fn main() -> anyhow::Result<()> {
                 admin_token_hash,
                 streams: streams::Streams::default(),
                 authz: authz::Authz::default(),
-                audit: audit::Audit::new(audit_key.clone()).with_anchors(audit_anchor_dir.clone()),
+                audit: audit::Audit::new(audit_key.clone())
+                    .with_anchors(audit_anchor_dir.clone())
+                    .with_witnesses(settings.audit_witnesses.clone()),
             });
             if audit_key.is_none() {
                 tracing::warn!(
@@ -1784,7 +1791,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Audit { command: AuditCommand::Verify { key_file, anchors } } => {
-            let a = audit::Audit::new(read_key(key_file.as_deref())?);
+            let a = audit::Audit::new(read_key(key_file.as_deref())?).with_witnesses(settings.audit_witnesses.clone());
             let (report, ok) = audit::verify(&a, &db, anchors.as_deref()).await?;
             for l in &report {
                 println!("{l}");

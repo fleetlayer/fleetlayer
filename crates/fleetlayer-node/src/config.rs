@@ -128,6 +128,9 @@ pub struct NodeConfig {
     /// Where this node proves who it is for workload tokens (`crate::openbao`): the sign-in service's address.
     #[serde(default)]
     pub identity: Option<IdentityConfig>,
+    /// The witnesses this node holds the audit log to (`crate::audit`): their keys, a quorum and how late they may be.
+    #[serde(default)]
+    pub audit: Option<crate::audit::AuditConfig>,
     /// OpenBao, for `bao://` references in `fleetlayer secrets run` (`crate::openbao`). Needs `identity`.
     #[serde(default)]
     pub openbao: Option<OpenBaoConfig>,
@@ -332,6 +335,9 @@ impl NodeConfig {
                     reqwest::Url::parse(&h.url).map_err(|e| anyhow::anyhow!("heartbeat url {}: {e}", h.url))?;
                 }
                 c.capacity.limits().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                if let Some(a) = &c.audit {
+                    a.witnesses().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                }
                 for t in &c.tools {
                     t.check().map_err(|e| anyhow::anyhow!("{}: tool {}: {e}", path.display(), t.name))?;
                 }

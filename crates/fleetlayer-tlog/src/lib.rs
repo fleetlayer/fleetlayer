@@ -6,11 +6,13 @@
 //! - [`entry`]: an audit entry's bytes, carrying the actor's own signed statement, and the receipt that proves an
 //!   entry is in the log.
 
+pub mod cosign;
 pub mod entry;
 pub mod note;
 pub mod tiles;
 pub mod tree;
 
+pub use cosign::{Cosigner, CosignerKey};
 pub use entry::{Actor, AuditEntry, Receipt};
 pub use note::{Checkpoint, Note, NoteSigner, NoteVerifier};
 pub use tree::{Frontier, Hash, MemoryTree};
