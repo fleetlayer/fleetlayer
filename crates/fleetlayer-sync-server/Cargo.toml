@@ -33,7 +33,7 @@ tracing = "0.1.5"
 tracing-subscriber.workspace = true
 toml = "1.2.2"
 tower = { version = "0.5", features = ["limit"] }
-tower-http = { version = "0.6.11", features = ["timeout"] }
+tower-http = { version = "0.7.1", features = ["timeout"] }
 uuid = { version = "1.2.2", features = ["v4", "serde"] }
 
 [dev-dependencies]
