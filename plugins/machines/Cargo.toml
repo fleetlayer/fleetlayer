@@ -30,7 +30,7 @@ tempfile = "3.27.0"
 # reach: tunnel's listener dials the control plane itself: rustls, the workspace's one TLS stack.
 rustls = "0.23"
 tokio-rustls = "0.26"
-webpki-roots = "0.26"
+webpki-roots = "1.0"
 
 [lints]
 workspace = true
