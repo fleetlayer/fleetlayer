@@ -989,10 +989,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
  "serde",
- "wasm-bindgen",
  "windows-link",
 ]
 
@@ -1455,35 +1453,12 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "db-rs"
-version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d7acb9b5f00c93a922b3f4208d968f28b1d6893d25555bd98b0bafab16105db"
-dependencies = [
- "bincode 1.3.3",
- "fs2",
- "serde",
- "uuid",
-]
-
-[[package]]
-name = "db-rs"
 version = "0.4.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f4b4fe2a6cde43069f4ef305951cc44020a40e2674b8463e4636846bec2c17e"
 dependencies = [
  "bincode 2.0.1",
  "serde",
-]
-
-[[package]]
-name = "db-rs-derive"
-version = "0.3.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03a52c0c6d803f73f9e242d3302bbb7912e7b5cba91c3243c1edea168eb32173"
-dependencies = [
- "db-rs 0.3.7",
- "quote",
- "syn 1.0.109",
 ]
 
 [[package]]
@@ -2455,7 +2430,6 @@ dependencies = [
  "sha2 0.11.2",
  "subtle",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -2527,7 +2501,6 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
  "hkdf",
- "jiff 1.0.3",
  "ml-kem",
  "ring",
  "serde",
@@ -2811,16 +2784,12 @@ dependencies = [
  "bincode 1.3.3",
  "bip39-dict",
  "bytes",
- "chrono",
- "db-rs 0.4.5",
- "db-rs-derive",
+ "db-rs",
  "flate2",
  "fleetlayer-sync-testutil",
  "futures",
- "getrandom 0.2.17",
  "hmac 0.13.0",
  "http",
- "indexmap 2.14.2",
  "itertools 0.15.0",
  "libsecp256k1",
  "rand 0.8.8",
@@ -2831,7 +2800,6 @@ dependencies = [
  "sha2 0.11.2",
  "sha2 0.9.9",
  "similar",
- "tempfile",
  "time",
  "tokio",
  "tracing",
@@ -2867,15 +2835,12 @@ dependencies = [
  "base64 0.13.1",
  "bincode 1.3.3",
  "chrono",
- "db-rs 0.4.5",
- "db-rs-derive",
+ "db-rs",
  "fleetlayer-sync",
  "hex",
- "itertools 0.15.0",
  "libsecp256k1",
  "md-5",
  "reqwest",
- "semver",
  "serde",
  "serde_json",
  "sha2 0.11.2",
@@ -3041,16 +3006,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "fs2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
-dependencies = [
- "libc",
- "winapi",
 ]
 
 [[package]]
@@ -6921,17 +6876,6 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
-
-[[package]]
-name = "syn"
-version = "1.0.109"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
 
 [[package]]
 name = "syn"

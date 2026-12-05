@@ -2,10 +2,10 @@
 # Every lint CI's Lint workflow runs, in one command: the same tools at the same versions (mise.toml).
 #
 #   scripts/lint          all of them
-#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny
+#   scripts/lint <name>…  only those: actions, zizmor, typos, secrets, shell, docker, js, deny, shear
 #
 # Formatting is not a lint: the git hook formats staged files (lefthook.yml), and nothing fails on it.
-# cargo-deny needs cargo; where there's none (the small agents VM) it's skipped with a note, and CI runs it.
+# cargo-deny and cargo-shear need cargo; where there's none (the small agents VM) it's skipped with a note, and CI runs it.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 if command -v mise > /dev/null; then eval "$(mise env -s bash)"; mise install --quiet; fi
@@ -42,7 +42,18 @@ run_deny() {
   cargo deny --log-level warn --manifest-path plugins/matrix/Cargo.toml check --hide-inclusion-graph -A advisory-not-detected
 }
 
-all=(actions zizmor typos secrets shell docker js deny)
+# Dependencies no code uses, in both workspaces. One used only to turn on a feature goes in its Cargo.toml's
+# [package.metadata.cargo-shear] ignored, with why beside it.
+run_shear() {
+  if ! command -v cargo > /dev/null; then
+    echo "lint: no cargo here, so cargo-shear is skipped (CI runs it)" >&2
+    return 0
+  fi
+  cargo shear
+  (cd plugins/matrix && cargo shear)
+}
+
+all=(actions zizmor typos secrets shell docker js deny shear)
 [ $# -gt 0 ] || set -- "${all[@]}"
 failed=()
 for name in "$@"; do
