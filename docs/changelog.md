@@ -128,6 +128,13 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A pool of more than five members takes leases again.** A pool may have sixteen members, but a request for one was
   refused with "--or: at most five kinds in all" once the pool had six, so every pooled build failed at once. The
   five-kind limit now applies only to a caller's own `--or`.
+- **A message to a connected fleet is never delivered twice, and its sender never told "not delivered" for one that
+  was.** A message's federation ID came from the clock's ten-minute window, so the same text sent again after "no
+  answer" got a new ID once the window turned, and was delivered a second time; it now keeps the ID of its first send
+  for ten minutes. And a send that reached the other side while an earlier one of the same text was still being
+  decided was answered "not delivered", though the earlier one then delivered it; it's now answered "pending", and
+  the sender is told it may still arrive. A model of the exchange found both
+  ([Internals](internals.md#connected-fleets-a-message-is-delivered-once-and-the-sender-told-the-truth)).
 - **A connected fleet's pinned key history can no longer be replaced by a fork.** A link checked each card the peer
   sent against the key history it read when it started, and kept any longer one, so a card refreshed on a live link
   (or kept by a second handshake) could pin a history that didn't extend the one pinned since: what someone holding

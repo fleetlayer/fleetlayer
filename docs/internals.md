@@ -200,3 +200,60 @@ changed in between; a card that doesn't extend the pinned history is refused and
 checker finds no fork. The model leaves out the rest of the link (the encryption, the signers' proofs, backoff and the
 flap hold), which tests cover, and suspension, which closes the link and is checked again before any message is
 delivered.
+
+## Connected fleets: a message is delivered once, and the sender told the truth
+
+A message to a connected fleet (`peer/send`) carries a federation ID, and the receiving plane claims the ID before it
+decides, so a second request with the same ID is answered from its record instead of being delivered again. The
+receiver answers each request in a task of its own, so two requests for one message can be decided at once. The model
+(`crates/fleetlayer-models/src/peer_send.rs`) has a sender that may send the same text twice, requests and answers
+that may be lost, a sender that stops waiting after ten seconds while the receiver may still be deciding, a receiver
+that may refuse it (no pair, a limit: the same answer each time it decides that message), and a clock that passes ten
+minutes.
+
+The rules it checks: **a message is delivered at most once**, and **what the sender heard last is true** ("delivered"
+only if it was, "not delivered" only if it wasn't). It found the code breaking both. The ID came from the clock's
+ten-minute window, so a retry after "no answer" that crossed into the next window got a new ID and was delivered
+again:
+
+<!-- generated: peer-send-twice -->
+```mermaid
+sequenceDiagram
+    participant S as Sending fleet
+    participant R as Receiving fleet
+    S ->> R: peer/send, ID 1 (send 1)
+    Note over S: no answer to send 1 in time: it may still arrive
+    Note over R: claims ID 1
+    Note over R: delivers send 1
+    Note over S: ten minutes pass
+    S ->> R: peer/send, ID 2 (send 2)
+    Note over R: claims ID 2
+    Note over R: delivers send 2
+    Note over S,R: delivered twice
+```
+<!-- end generated -->
+
+And a retry that reached the receiver while the first send was still being decided was answered "not delivered",
+though the first then delivered it:
+
+<!-- generated: peer-send-misled -->
+```mermaid
+sequenceDiagram
+    participant S as Sending fleet
+    participant R as Receiving fleet
+    S ->> R: peer/send, ID 1 (send 1)
+    Note over S: no answer to send 1 in time: it may still arrive
+    S ->> R: peer/send, ID 1 (send 2)
+    Note over R: claims ID 1
+    Note over R: ID 1 is already recorded
+    Note over R: delivers send 1
+    R -->> S: not delivered (send 2)
+    Note over S,R: told not delivered, but it was
+```
+<!-- end generated -->
+
+Now the ID is the one the text's first send took, for ten minutes, and a request whose ID is still being decided is
+answered "pending", which the sender reports as "it may still arrive". With both, the checker finds neither. The model
+leaves out the message's limits and pairs (a refusal stands for them all, so not a pair added between two sends of
+the same text, seconds apart) and a receiver that restarts while deciding,
+which leaves the ID pending for its week and answers "pending" to every retry: whether that one arrived can't be told.

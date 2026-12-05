@@ -1792,6 +1792,15 @@ pub(crate) mod tests {
         );
         assert_eq!(b.links.peers.request(&ka.id(), "peer/send", again, within).await.unwrap()["result"], "delivered");
         assert_eq!(home.got.lock().await.len(), n + 1, "delivered once");
+        // One another request is still deciding is answered "pending", never "not delivered": it may yet arrive.
+        sqlx::query("INSERT INTO peer_fx (fx, plane, result, at) VALUES ('fx_00000000000000bb', ?, 'pending', ?)")
+            .bind(kb.id())
+            .bind(now())
+            .execute(&a.db)
+            .await
+            .unwrap();
+        let deciding = json!({"fx": "fx_00000000000000bb", "from": "pitch@laptop", "to": "desk@home", "text": "twice"});
+        assert_eq!(b.links.peers.request(&ka.id(), "peer/send", deciding, within).await.unwrap()["result"], "pending");
 
         // An agent open to collaborators: any of a collaborator's agents may write to it (beta isn't one yet).
         crate::peer_msgs::open(&a, t, "front@home", "collaborators", &by).await.unwrap();

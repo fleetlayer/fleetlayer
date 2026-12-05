@@ -61,9 +61,9 @@ pub const REPLY_SECS: i64 = 24 * 3600;
 const FX_KEEP: i64 = 7 * 86_400;
 /// How long to wait for the other plane's answer: under the 12 seconds a node waits for the control plane's.
 const ANSWER: Duration = Duration::from_secs(10);
-/// A message's federation ID is the same for the same text between the same agents within this window, so a retry
-/// after "no answer" is answered from the other side's record instead of delivered twice (a refused one is decided
-/// again).
+/// A message's federation ID is the same for the same text between the same agents within this long of its first
+/// send ([`fx_for`]), so a retry after "no answer" is answered from the other side's record instead of delivered
+/// twice (a refused one is decided again).
 const RETRY_WINDOW: i64 = 600;
 /// Refused requests in one minute past the limit after which a peer's link is closed (and counts toward flapping).
 const ABUSE_PER_MINUTE: u32 = 600;
@@ -91,6 +91,8 @@ pub const LINK_METHODS_INTERVIEWER: &[&str] =
 
 const DELIVERED: &str = "delivered";
 const NOT: &str = "not delivered";
+/// The answer to a request whose federation ID another request is still deciding.
+const PENDING: &str = "pending";
 
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
@@ -779,6 +781,7 @@ pub async fn run(app: std::sync::Arc<App>) {
         let db = &app.db;
         let _ = sqlx::query("DELETE FROM peer_counts WHERE at < ?").bind(at - 86_400).execute(db).await;
         let _ = sqlx::query("DELETE FROM peer_fx WHERE at < ?").bind(at - FX_KEEP).execute(db).await;
+        let _ = sqlx::query("DELETE FROM peer_sent WHERE at < ?").bind(at - RETRY_WINDOW).execute(db).await;
         let _ = sqlx::query("DELETE FROM peer_replies WHERE at < ?").bind(at - REPLY_SECS).execute(db).await;
         reconcile(db).await;
     }
@@ -1057,10 +1060,7 @@ pub async fn send(
         return Err(RpcError::refused(format!("{local} may send at most {limit}: try later")));
     }
     let h = hmac16(db, s.text.as_bytes()).await;
-    // The same for a retry of the same text within the window: answered from the other side's record, never twice.
-    let window = now() / RETRY_WINDOW;
-    let seed = format!("{}\u{1f}{local}\u{1f}{remote}\u{1f}{h}\u{1f}{window}", peer.plane);
-    let fx = format!("fx_{}", hmac16(db, seed.as_bytes()).await);
+    let fx = fx_for(db, &peer.plane, &pair_key, &h, now()).await?;
     let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, s.text.len());
     let params = json!({"fx": fx, "from": local, "to": remote, "text": s.text});
     let answer = app.links.peers.request(&peer.plane, "peer/send", params, ANSWER).await;
@@ -1068,6 +1068,7 @@ pub async fn send(
     let (decision, outcome) = match &answer {
         Ok(v) if v["result"] == DELIVERED => ("allowed", DELIVERED.to_string()),
         Ok(v) if v["result"] == NOT => ("denied", NOT.to_string()),
+        Ok(v) if v["result"] == PENDING => ("denied", "pending: an earlier send of it is being decided".to_string()),
         Ok(_) => ("denied", "an answer that isn't delivered or not delivered".to_string()),
         Err(e) => ("denied", format!("no answer: {}", cut(e))),
     };
@@ -1075,18 +1076,53 @@ pub async fn send(
     match answer {
         Ok(v) if v["result"] == DELIVERED => Ok(Delivered { via: Via::HarnessChannel }),
         Ok(v) if v["result"] == NOT => Err(RpcError::refused(format!("{target} wasn't delivered"))),
+        Ok(v) if v["result"] == PENDING => Err(RpcError::not_here(format!(
+            "{target}: an earlier send of the same text is still being decided there. It may arrive; sending it again \
+             within ten minutes of the first won't deliver it twice"
+        ))),
         Ok(_) => Err(RpcError::refused(format!("{target}: the connected fleet's answer wasn't understood"))),
         Err(_) => Err(RpcError::not_here(format!(
             "{target}: no answer from the connected fleet within {} seconds. It may still arrive; sending the same text \
-             again within ten minutes won't deliver it twice",
+             again within ten minutes of the first won't deliver it twice",
             ANSWER.as_secs()
         ))),
     }
 }
 
+/// The federation ID for a text sent to `plane` by `pair`: the one its first send took, for ten minutes, so a send
+/// of the same text again in that time is answered from the other side's record and never delivered twice. (An ID
+/// from the clock's ten-minute window changed for a retry that crossed into the next one: the peer message model in
+/// `crates/fleetlayer-models`.)
+async fn fx_for(db: &Db, plane: &str, pair: &str, h: &str, at: i64) -> Result<String, RpcError> {
+    let fresh = format!("fx_{:016x}", rand::random::<u64>());
+    sqlx::query(
+        "INSERT INTO peer_sent (plane, pair, hmac, fx, at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (plane, pair, hmac) DO UPDATE SET fx = excluded.fx, at = excluded.at
+         WHERE peer_sent.at <= excluded.at - ?6",
+    )
+    .bind(plane)
+    .bind(pair)
+    .bind(h)
+    .bind(&fresh)
+    .bind(at)
+    .bind(RETRY_WINDOW)
+    .execute(db)
+    .await
+    .map_err(|e| RpcError::internal(e.to_string()))?;
+    // never a guess: a fresh ID for a retry could deliver it twice
+    sqlx::query_scalar("SELECT fx FROM peer_sent WHERE plane = ? AND pair = ? AND hmac = ?")
+        .bind(plane)
+        .bind(pair)
+        .bind(h)
+        .fetch_one(db)
+        .await
+        .map_err(|e| RpcError::internal(e.to_string()))
+}
+
 // ---------------------------------------------------------------- receiving
 
-/// A peer's `peer/send`, decided by this side alone: `{result: "delivered" | "not delivered"}`. The peer's hourly limit
+/// A peer's `peer/send`, decided by this side alone: `{result: "delivered" | "not delivered" | "pending"}` (an ID
+/// another request is still deciding). The peer's hourly limit
 /// is checked in memory before anything else.
 pub async fn receive(app: &App, peer: &Peer, params: Value) -> Result<Value, String> {
     let tenant = peer.tenant.as_str();
@@ -1129,7 +1165,13 @@ pub async fn receive(app: &App, peer: &Peer, params: Value) -> Result<Value, Str
             .await
             .ok()
             .flatten();
-        let r = if seen.as_deref() == Some(DELIVERED) { DELIVERED } else { NOT };
+        // Still being decided (another request for it, in flight at once): "pending", never "not delivered", as it
+        // may yet be delivered (the peer message model in crates/fleetlayer-models)
+        let r = match seen.as_deref() {
+            Some(DELIVERED) => DELIVERED,
+            Some("pending") => PENDING,
+            _ => NOT,
+        };
         return Ok(json!({"result": r}));
     }
     let result = decide(app, peer, &fx, from, to, text).await;
@@ -1398,9 +1440,7 @@ pub async fn interview_reply(
         return Err(RpcError::refused(format!("the interview may send at most {limit}: try later")));
     }
     let h = hmac16(db, text.as_bytes()).await;
-    let window = now() / RETRY_WINDOW;
-    let seed = format!("{}\u{1f}{interview}\u{1f}{remote}\u{1f}{h}\u{1f}{window}", peer.plane);
-    let fx = format!("fx_{}", hmac16(db, seed.as_bytes()).await);
+    let fx = fx_for(db, &peer.plane, &pair_key, &h, now()).await?;
     let target = format!("{remote}@{}", peer.name);
     let reason = format!("{fx}, to {} (plane {}), {} bytes, hmac {h}", peer.name, peer.plane, text.len());
     let params = json!({"fx": fx, "from": interview, "to": remote, "text": text});
@@ -1408,16 +1448,21 @@ pub async fn interview_reply(
     let (decision, outcome) = match &answer {
         Ok(v) if v["result"] == DELIVERED => ("allowed", DELIVERED.to_string()),
         Ok(v) if v["result"] == NOT => ("denied", NOT.to_string()),
+        Ok(v) if v["result"] == PENDING => ("denied", "pending: an earlier send of it is being decided".to_string()),
         Ok(_) => ("denied", "an answer that isn't delivered or not delivered".to_string()),
         Err(e) => ("denied", format!("no answer: {}", cut(e))),
     };
     audit(app, tenant, decision, &interview, &target, format!("{reason}: {outcome}")).await;
     match answer {
         Ok(v) if v["result"] == DELIVERED => Ok(Delivered { via: Via::HarnessChannel }),
+        Ok(v) if v["result"] == PENDING => Err(RpcError::not_here(format!(
+            "{target}: an earlier send of the same text is still being decided there. It may arrive; sending it again \
+             within ten minutes of the first won't deliver it twice"
+        ))),
         Ok(_) => Err(RpcError::refused(format!("{target} wasn't delivered"))),
         Err(_) => Err(RpcError::not_here(format!(
             "{target}: no answer from the guest's fleet within {} seconds. It may still arrive; sending the same text \
-             again within ten minutes won't deliver it twice",
+             again within ten minutes of the first won't deliver it twice",
             ANSWER.as_secs()
         ))),
     }
@@ -1426,6 +1471,24 @@ pub async fn interview_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text sent again within ten minutes of its first send keeps its federation ID, whatever the clock's window;
+    /// after that, or for another text, it gets a new one.
+    #[tokio::test]
+    async fn a_text_sent_again_within_ten_minutes_of_the_first_keeps_its_id() {
+        let db = crate::db::open_memory().await.unwrap();
+        let fx = |pair: &'static str, h: &'static str, at: i64| {
+            let db = db.clone();
+            async move { fx_for(&db, "fp_x", pair, h, at).await.unwrap() }
+        };
+        let first = fx("a|b", "h1", 1_000).await;
+        assert!(valid_fx(&first), "{first}");
+        assert_eq!(fx("a|b", "h1", 1_001).await, first);
+        assert_ne!(fx("a|b", "h2", 1_001).await, first);
+        assert_ne!(fx("a|c", "h1", 1_001).await, first);
+        assert_eq!(fx("a|b", "h1", 1_599).await, first, "nine minutes and 59 seconds on");
+        assert_ne!(fx("a|b", "h1", 1_600).await, first, "ten minutes on, a new message");
+    }
 
     async fn guest_db() -> Db {
         let db = crate::db::open_memory().await.unwrap();

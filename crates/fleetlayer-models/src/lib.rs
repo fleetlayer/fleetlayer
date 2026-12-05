@@ -5,6 +5,7 @@
 
 pub mod leases;
 pub mod peer_link;
+pub mod peer_send;
 pub mod sync_folder;
 
 use std::collections::{HashMap, VecDeque};

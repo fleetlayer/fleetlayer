@@ -144,8 +144,8 @@ anything in a listed range can claim any address.
 
 Once both sides are active, the plane that joined dials the inviting plane's address and keeps a link up; the inviting
 plane never dials, and accepts a link only from a peer that joined it. Messages go both ways over that one link, as
-`peer/send` requests (`{fx, from, to, text}`) answered `{result: "delivered"}` or `"not delivered"`; each plane
-answers at most eight at once on a link.
+`peer/send` requests (`{fx, from, to, text}`) answered `{result: "delivered"}`, `"not delivered"`, or `"pending"`
+for a federation ID another request is still deciding; each plane answers at most eight at once on a link.
 
 - **Authenticated by both signers.** The joining plane says hello with a nonce and ephemeral keys, the inviting plane
   answers with its card, and each proves itself with a link proof from its own signer over everything said. The
@@ -233,7 +233,9 @@ and the reply address is left out when it wouldn't fit whole.
 **What the sender learns:** only whether the message was delivered, never why not, nor whether such an agent exists,
 and never anything the other plane wrote. With no pair on its own side, the sender is told there's no such session.
 With no answer within ten seconds, it's told so: the message may still arrive, and sending the same text again within
-ten minutes is answered from the other side's record, never delivered twice.
+ten minutes of its first send takes the same federation ID, so it's answered from the other side's record, never
+delivered twice. A send that reaches the other side while an earlier one of the same text is still being decided is
+told it may still arrive, never that it wasn't delivered.
 
 **Limits.** A message is at most 16 KiB. Each plane takes at most 120 messages an hour from one peer, counted in
 memory before anything else (refused ones count too); a peer that keeps sending past it (600 refused in a minute) has
