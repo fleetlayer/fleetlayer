@@ -53,8 +53,8 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   `{sessions: [{sessionId, until?, why}]}` (on every change and when the node links); only a delivery over the link
   whose subkind starts `usage.` gets past a node's hold. A `link/session_handoff` with `switch: true`
   (`fleetlayer session switch`) replaces a closed session in its own tab: the control plane gives the new session its
-  usage tier and its parent. A node that drops held messages (the session ended while
-  paused, or past the cap of 50) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
+  usage tier and its parent. A node that drops held messages (`reason`: `ended`, the session ended while
+  paused; `cap`, past the cap of 50; `failed`, one couldn't be handed over when it carried on) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
   control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, callerSessionId?, why?}` sets
   a session's tier: checked as `close` on it, except a session lowering its own (or giving itself one). "Its own" is
   decided by `callerSessionId`, never by the tab name, which two sessions can share. With

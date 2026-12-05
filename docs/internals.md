@@ -378,3 +378,74 @@ A restart in the middle of a handover is modelled both ways: the message went in
 
 A harness plugin must say "not delivered" only when nothing went in: an error after the message was written (a closed
 socket, an answer that doesn't read, a timeout) is "it may have arrived".
+
+## Messages held for a paused session: none lost, none twice, in order
+
+`crates/fleetlayer-models/src/usage_holds.rs` models the messages a node holds for a session paused for usage
+(`hold.rs`, and `release` in `deliver.rs`). The control plane pauses the session and later lets it carry on; while
+it's paused, every message to it is held on the node's disk; when it carries on, the node hands it what was held,
+oldest first. A handover can fail for certain (the session went away mid-release), and the node may crash at any
+point. The delivery IDs it has seen are on disk (see the section above), so nothing handed over already goes in again.
+
+The rules: **each message reaches the session at most once**, **each is delivered or its loss is reported**
+(`usage.dropped`), and **the session gets its messages in the order they were sent**. Three ways it broke them:
+
+- **A release taken into memory.** Carrying on took the whole list off the disk before handing any of it over, so a
+  crash in between lost them all, and nobody was told:
+
+<!-- generated: usage-holds-in-memory -->
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant N as Node
+    participant A as Paused session
+    S ->> A: message 1 goes in at once
+    S ->> A: message 2 goes in at once
+    Note over N,A: the session is paused for usage
+    S ->> N: message 3, held
+    Note over N,A: the session carries on: its held messages are released
+    Note over N: crashes and starts again
+    Note over S,A: message 3 was lost, and nobody was told
+```
+<!-- end generated -->
+
+- **A new message overtook the held ones.** One sent while the release was still handing over went in at once:
+
+<!-- generated: usage-holds-overtaken -->
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant N as Node
+    participant A as Paused session
+    Note over N,A: the session is paused for usage
+    S ->> N: message 1, held
+    Note over N,A: the session carries on: its held messages are released
+    S ->> A: message 2 goes in at once
+    N ->> A: message 1 (held)
+    Note over S,A: the session got a newer message before an older one
+```
+<!-- end generated -->
+
+- **A failed handover only logged.** A held message the session couldn't take was written to the node's log and
+  forgotten.
+
+Now a release drains the list on disk: each message is taken off only after it's handed over, and the next pause list
+after a restart resumes a release that was cut short. A message sent meanwhile is held behind the others (its sender
+hears it's held, for a moment), and a handover that fails for certain is reported as `usage.dropped` with the reason
+`failed`. With all three, the checker finds no break.
+
+Four more things the code does that the model leaves out:
+- **It waits for the session.** A node that just restarted lists its sessions after it links, so a release waits up
+  to two minutes for its session before taking it for one that ended.
+- **It marks the message being handed over** on disk. The delivery IDs are kept for only ten minutes, so if a release
+  resumes long after a restart, a message whose handover the restart cut short isn't sent again. The session is told
+  instead that it may or may not have reached it. A handover a crash cut short counts as "may have arrived" either
+  way.
+- **The cap never drops the message being handed over,** and a drop at the cap during a release is reported when the
+  release ends.
+- **A release whose task dies is started again,** a few times. After that the session stops waiting behind its held
+  messages, which stay for the next pause list.
+
+The model also leaves out the repeat keys that replace older held messages, and the control plane's usage notices,
+which get past a hold on purpose. Reports of dropped messages wait in the node's memory until the link takes them, so
+a crash can lose a report, though never the messages it describes.

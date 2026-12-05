@@ -737,14 +737,10 @@ impl Handler for FromControl {
         if method == l::method::USAGE_PAUSED {
             match serde_json::from_value::<l::UsagePaused>(p) {
                 Ok(u) => {
-                    let released = self.node.holds.set(u.sessions).await;
-                    let node = self.node.clone();
-                    // Delivering takes a while: not on the link's reader.
-                    tokio::spawn(async move {
-                        for r in released {
-                            crate::deliver::release(&node, r).await;
-                        }
-                    });
+                    // Delivering takes a while: not on the link's reader. One release per session, side by side.
+                    for id in self.node.holds.set(u.sessions).await {
+                        tokio::spawn(crate::deliver::release_supervised(self.node.clone(), id));
+                    }
                 }
                 Err(e) => tracing::warn!("a usage pause list the node can't read: {e}"),
             }

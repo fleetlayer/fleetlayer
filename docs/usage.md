@@ -83,10 +83,13 @@ delivering them:
   go, and it's told how many.
 - What **you** type into it (the dashboard, the phone, its tab) goes straight in: you're choosing to spend.
 
-When the pool recovers, the session gets a notice to carry on, followed by what was held, oldest first. A session
-that ended while paused stays ended, and its held messages go with it. Every pause and carry-on is an event on the
-`usage` channel (`usage.paused`, `usage.resumed`, subject `<tab>@<node>`), and so is every message that was held and
-then dropped, with how many and from whom (`usage.dropped`: the session ended, or more came than it keeps), and `/v1/fleet` marks each session's
+When the pool recovers, the session gets a notice to carry on, followed by what was held, oldest first. Each held
+message stays on the node's disk until it's handed over, so a node that restarts mid-release picks up where it left
+off and delivers none twice, and a message sent meanwhile goes in after the held ones (its sender hears it's held, for
+a moment). A session that ended while paused stays ended, and its held messages go with it. Every pause and carry-on
+is an event on the `usage` channel (`usage.paused`, `usage.resumed`, subject `<tab>@<node>`), and so is every message
+that was held and then dropped, with how many and from whom (`usage.dropped`: the session ended, more came than it
+keeps, or one couldn't be handed over when it carried on), and `/v1/fleet` marks each session's
 `usageTier` and `pausedForUsage` (`{since, until, why}`).
 
 Change the thresholds in the control plane's `control.yaml`:

@@ -719,7 +719,8 @@ pub struct UsageDropped {
     pub count: usize,
     /// Who sent them (their labels), each once.
     pub senders: Vec<String>,
-    /// `ended` (the session ended while paused) or `cap` (more came than a session keeps).
+    /// `ended` (the session ended while paused), `cap` (more came than a session keeps) or `failed` (a held message
+    /// couldn't be handed over when it carried on).
     pub reason: String,
 }
 

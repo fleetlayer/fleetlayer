@@ -4,9 +4,11 @@
 //! which arrive over the link, get past a hold: nothing a session or plugin here sends can.
 //!
 //! The set and the held messages are kept in `usage-holds.json` in the node's state directory, so a node that restarts
-//! keeps holding before the control plane sends the set again (which then replaces it).
+//! keeps holding before the control plane sends the set again (which then replaces it). A session that carries on is
+//! drained: each held message stays on disk until it's handed over, so a crash mid-release loses none, and a message
+//! sent meanwhile waits behind them (`crates/fleetlayer-models/src/usage_holds.rs`, sc-9944).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use fleetlayer_protocol::ext::Deliver;
@@ -38,16 +40,34 @@ struct State {
     /// Who sent the dropped ones, per session.
     #[serde(default)]
     dropped_from: BTreeMap<String, Vec<String>>,
+    /// Sessions that carried on and still have held messages to be handed.
+    #[serde(default)]
+    draining: BTreeSet<String>,
+    /// The message a release is handing to each session now, by delivery ID, saved before the handover: one a
+    /// restart cut short may have gone in, even once its delivery ID is forgotten.
+    #[serde(default)]
+    handing: BTreeMap<String, String>,
+    /// The sessions a release is running for now (in this process).
+    #[serde(skip)]
+    running: BTreeSet<String>,
 }
 
-/// What a session gets when it carries on: its held messages, oldest first, and how many were dropped.
+/// Why a message is held: the session is paused, or a release is still handing it what was held before.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Waiting {
+    Paused(PausedSession),
+    Draining,
+}
+
+/// What a release does next for a session.
 #[derive(Debug, PartialEq)]
-pub struct Released {
-    pub session_id: String,
-    pub held: Vec<Held>,
-    pub dropped: usize,
-    /// Who sent the dropped ones.
-    pub dropped_from: Vec<String>,
+pub enum Next {
+    /// Hand this over, then call [`Holds::done`]. `again`: a release before a restart was handing it already.
+    Hand { held: Box<Held>, again: bool },
+    /// Paused again: the release stops, and resumes when the session carries on.
+    Paused,
+    /// Nothing left: the release is over.
+    Done,
 }
 
 pub struct Holds {
@@ -85,10 +105,36 @@ impl Holds {
         self.state.lock().await.paused.get(session_id).cloned()
     }
 
+    /// Hold a delivery when its session is paused or still being drained, at the back of what's held for it. Answers
+    /// why and how many are held for it now, or None when it isn't held (it goes in at once).
+    pub async fn hold_if_waiting(
+        &self,
+        session_id: &str,
+        deliver: Deliver,
+        repeat_key: Option<String>,
+    ) -> Option<(Waiting, usize)> {
+        let mut st = self.state.lock().await;
+        let why = match st.paused.get(session_id) {
+            Some(p) => Waiting::Paused(p.clone()),
+            None if st.draining.contains(session_id) => Waiting::Draining,
+            None => return None,
+        };
+        let n = Self::push(&mut st, session_id, deliver, repeat_key);
+        self.save(&st);
+        Some((why, n))
+    }
+
     /// Hold a delivery for a paused session: a newer one with the same repeat key replaces the older, and past the cap
     /// the oldest goes. Answers how many are held for it now.
+    #[cfg(test)]
     pub async fn hold(&self, session_id: &str, deliver: Deliver, repeat_key: Option<String>) -> usize {
         let mut st = self.state.lock().await;
+        let n = Self::push(&mut st, session_id, deliver, repeat_key);
+        self.save(&st);
+        n
+    }
+
+    fn push(st: &mut State, session_id: &str, deliver: Deliver, repeat_key: Option<String>) -> usize {
         let list = st.held.entry(session_id.to_string()).or_default();
         if let Some(k) = &repeat_key {
             list.retain(|h| h.repeat_key.as_ref() != Some(k));
@@ -96,8 +142,15 @@ impl Holds {
         // a resend of the same message (its delivery ID) is held once, in its newest place
         list.retain(|h| h.deliver.delivery_id != deliver.delivery_id);
         list.push(Held { deliver, repeat_key, at: jiff::Timestamp::now() });
+        // past the cap the oldest go, never the one a release is handing over now
+        let handing = st.handing.get(session_id);
         let over = list.len().saturating_sub(HELD_MAX);
-        let gone: Vec<String> = list.drain(..over).map(|h| h.deliver.from.label).collect();
+        let mut gone = vec![];
+        while gone.len() < over {
+            let Some(i) = list.iter().position(|h| Some(&h.deliver.delivery_id) != handing) else { break };
+            gone.push(list.remove(i).deliver.from.label);
+        }
+        let over = gone.len();
         let n = list.len();
         if over > 0 {
             *st.dropped.entry(session_id.to_string()).or_default() += over;
@@ -108,34 +161,121 @@ impl Holds {
                 }
             }
         }
-        self.save(&st);
         n
     }
 
-    /// The control plane's whole set of this node's paused sessions. Answers the sessions that carry on, with what
-    /// was held for them; held messages of a session that's neither paused nor carrying on are kept no longer.
-    pub async fn set(&self, paused: Vec<PausedSession>) -> Vec<Released> {
+    /// The control plane's whole set of this node's paused sessions. Answers the sessions to drain now: those that
+    /// carry on, those a release was cut short for (a restart), and any with messages held while this node was away
+    /// from the set. Each is marked running until its release ends.
+    pub async fn set(&self, paused: Vec<PausedSession>) -> Vec<String> {
         let mut st = self.state.lock().await;
         let new: BTreeMap<String, PausedSession> = paused.into_iter().map(|p| (p.session_id.clone(), p)).collect();
         let gone: Vec<String> = st.paused.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
-        let mut out = vec![];
-        for id in gone {
-            let held = st.held.remove(&id).unwrap_or_default();
-            let dropped = st.dropped.remove(&id).unwrap_or(0);
-            let dropped_from = st.dropped_from.remove(&id).unwrap_or_default();
-            out.push(Released { session_id: id, held, dropped, dropped_from });
-        }
+        st.draining.extend(gone);
         st.paused = new;
-        // Held for a session that was never in the set (it was un-paused while this node was away): delivered too.
         let strays: Vec<String> = st.held.keys().filter(|k| !st.paused.contains_key(*k)).cloned().collect();
-        for id in strays {
-            let held = st.held.remove(&id).unwrap_or_default();
-            let dropped = st.dropped.remove(&id).unwrap_or(0);
-            let dropped_from = st.dropped_from.remove(&id).unwrap_or_default();
-            out.push(Released { session_id: id, held, dropped, dropped_from });
-        }
+        st.draining.extend(strays);
+        let paused: BTreeSet<String> = st.paused.keys().cloned().collect();
+        let out: Vec<String> =
+            st.draining.iter().filter(|k| !paused.contains(*k) && !st.running.contains(*k)).cloned().collect();
+        st.running.extend(out.iter().cloned());
         self.save(&st);
         out
+    }
+
+    /// How many held messages were dropped at the cap for `session_id`, and who sent them: told once, then forgotten.
+    pub async fn take_dropped(&self, session_id: &str) -> (usize, Vec<String>) {
+        let mut st = self.state.lock().await;
+        let n = st.dropped.remove(session_id).unwrap_or(0);
+        let from = st.dropped_from.remove(session_id).unwrap_or_default();
+        if n > 0 {
+            self.save(&st);
+        }
+        (n, from)
+    }
+
+    /// The oldest message still held for a session being drained.
+    pub async fn next(&self, session_id: &str) -> Next {
+        let mut st = self.state.lock().await;
+        if st.paused.contains_key(session_id) {
+            st.running.remove(session_id);
+            return Next::Paused;
+        }
+        match st.held.get(session_id).and_then(|l| l.first()).cloned() {
+            Some(h) => {
+                let id = h.deliver.delivery_id.clone();
+                let again = st.handing.get(session_id) == Some(&id);
+                st.handing.insert(session_id.to_string(), id);
+                self.save(&st);
+                Next::Hand { held: Box::new(h), again }
+            }
+            None => {
+                st.handing.remove(session_id);
+                st.held.remove(session_id);
+                st.draining.remove(session_id);
+                st.running.remove(session_id);
+                self.save(&st);
+                Next::Done
+            }
+        }
+    }
+
+    /// Takes a held message off the disk once it's handed over (or reported dropped).
+    pub async fn done(&self, session_id: &str, delivery_id: &str) {
+        let mut st = self.state.lock().await;
+        if let Some(l) = st.held.get_mut(session_id) {
+            l.retain(|h| h.deliver.delivery_id != delivery_id);
+        }
+        if st.handing.get(session_id).is_some_and(|h| h == delivery_id) {
+            st.handing.remove(session_id);
+        }
+        self.save(&st);
+    }
+
+    /// A release that stopped without finishing (its session isn't listed yet, or its task died): it isn't running
+    /// any more, so the next pause list, or [`Holds::resume`], starts it again.
+    pub async fn stopped(&self, session_id: &str) {
+        self.state.lock().await.running.remove(session_id);
+    }
+
+    /// Marks a session's release as running again, when it's draining and no release runs for it: true when the
+    /// caller should start it.
+    pub async fn resume(&self, session_id: &str) -> bool {
+        let mut st = self.state.lock().await;
+        let go =
+            st.draining.contains(session_id) && !st.paused.contains_key(session_id) && !st.running.contains(session_id);
+        if go {
+            st.running.insert(session_id.to_string());
+        }
+        go
+    }
+
+    /// Stops draining a session whose release keeps failing: new messages go in at once, and what's held stays for
+    /// the next pause list to try again.
+    pub async fn give_up(&self, session_id: &str) {
+        let mut st = self.state.lock().await;
+        st.draining.remove(session_id);
+        st.running.remove(session_id);
+        self.save(&st);
+    }
+
+    /// Everything still held for a session that's gone, taken off the disk: its messages, and how many more were
+    /// dropped at the cap and from whom.
+    pub async fn drop_all(&self, session_id: &str) -> (Vec<Held>, usize, Vec<String>) {
+        let mut st = self.state.lock().await;
+        let held = st.held.remove(session_id).unwrap_or_default();
+        let n = st.dropped.remove(session_id).unwrap_or(0);
+        let from = st.dropped_from.remove(session_id).unwrap_or_default();
+        st.draining.remove(session_id);
+        st.running.remove(session_id);
+        st.handing.remove(session_id);
+        self.save(&st);
+        (held, n, from)
+    }
+
+    #[cfg(test)]
+    pub async fn held_for(&self, session_id: &str) -> Vec<Held> {
+        self.state.lock().await.held.get(session_id).cloned().unwrap_or_default()
     }
 
     /// How many messages are held for each paused session, for `fleetlayer status`.
@@ -181,11 +321,11 @@ mod tests {
         for i in 0..HELD_MAX {
             h.hold("s1", d(&format!("m{i}")), None).await;
         }
-        let r = h.set(vec![]).await;
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].held.len(), HELD_MAX);
-        assert_eq!(r[0].dropped, 2, "note and fire-2 went at the cap");
-        assert_eq!(r[0].held[0].deliver.delivery_id, "m0");
+        assert_eq!(h.set(vec![]).await, ["s1"]);
+        let held = h.held_for("s1").await;
+        assert_eq!(held.len(), HELD_MAX);
+        assert_eq!(h.take_dropped("s1").await.0, 2, "note and fire-2 went at the cap");
+        assert_eq!(held[0].deliver.delivery_id, "m0");
         assert!(h.paused("s1").await.is_none());
     }
 
@@ -197,9 +337,71 @@ mod tests {
         h.hold("s1", d("start-1"), None).await;
         h.hold("s1", d("other"), None).await;
         assert_eq!(h.hold("s1", d("start-1"), None).await, 2, "the resend took the first one's place");
-        let r = h.set(vec![]).await;
-        let ids: Vec<&str> = r[0].held.iter().map(|h| h.deliver.delivery_id.as_str()).collect();
+        h.set(vec![]).await;
+        let held = h.held_for("s1").await;
+        let ids: Vec<&str> = held.iter().map(|h| h.deliver.delivery_id.as_str()).collect();
         assert_eq!(ids, ["other", "start-1"]);
+    }
+
+    /// A release drains one message at a time, each on disk until it's handed over: a restart mid-release resumes it,
+    /// and a message sent meanwhile waits behind the held ones.
+    #[tokio::test]
+    async fn a_release_drains_from_disk_and_new_messages_wait_behind_it() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let h = Holds::new(dir.path().into());
+        h.set(vec![paused("s1")]).await;
+        assert!(matches!(h.hold_if_waiting("s1", d("a"), None).await, Some((Waiting::Paused(_), 1))));
+        h.hold_if_waiting("s1", d("b"), None).await;
+        assert_eq!(h.set(vec![]).await, ["s1"]);
+        assert_eq!(h.set(vec![]).await, Vec::<String>::new(), "already running");
+        let Next::Hand { held: first, again } = h.next("s1").await else { panic!("a is next") };
+        assert_eq!((first.deliver.delivery_id.as_str(), again), ("a", false));
+        // sent while the release runs: behind the held ones
+        assert_eq!(h.hold_if_waiting("s1", d("c"), None).await, Some((Waiting::Draining, 3)));
+        h.done("s1", "a").await;
+        let Next::Hand { .. } = h.next("s1").await else { panic!("b is next") };
+        // the node restarts while b is being handed over: b and c are still there, the next set resumes the release,
+        // and b is marked as one that may have gone in already
+        let again = Holds::new(dir.path().into());
+        assert_eq!(again.set(vec![]).await, ["s1"]);
+        for (want, was) in [("b", true), ("c", false)] {
+            let Next::Hand { held, again: a } = again.next("s1").await else { panic!("{want} is next") };
+            assert_eq!((held.deliver.delivery_id.as_str(), a), (want, was));
+            again.done("s1", want).await;
+        }
+        assert_eq!(again.next("s1").await, Next::Done);
+        assert_eq!(again.hold_if_waiting("s1", d("e"), None).await, None, "drained: it goes in at once");
+    }
+
+    #[tokio::test]
+    async fn the_cap_never_drops_the_message_being_handed_over() {
+        crate::test_watchdog::watch();
+        let h = Holds::in_memory();
+        h.set(vec![paused("s1")]).await;
+        h.hold_if_waiting("s1", d("first"), None).await;
+        h.set(vec![]).await;
+        let Next::Hand { .. } = h.next("s1").await else { panic!("first is next") };
+        for i in 0..HELD_MAX {
+            h.hold_if_waiting("s1", d(&format!("m{i}")), None).await;
+        }
+        let held = h.held_for("s1").await;
+        assert_eq!(held[0].deliver.delivery_id, "first", "kept while it's handed over");
+        assert_eq!(held[1].deliver.delivery_id, "m1", "m0 went at the cap");
+        assert_eq!(h.take_dropped("s1").await.0, 1);
+    }
+
+    #[tokio::test]
+    async fn a_release_stops_when_the_session_is_paused_again() {
+        crate::test_watchdog::watch();
+        let h = Holds::in_memory();
+        h.set(vec![paused("s1")]).await;
+        h.hold_if_waiting("s1", d("a"), None).await;
+        h.set(vec![]).await;
+        h.set(vec![paused("s1")]).await;
+        assert_eq!(h.next("s1").await, Next::Paused);
+        assert_eq!(h.set(vec![]).await, ["s1"], "resumed when it carries on again");
+        assert!(matches!(h.next("s1").await, Next::Hand { .. }));
     }
 
     #[tokio::test]

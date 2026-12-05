@@ -647,12 +647,15 @@ pub async fn deliver(
         Some(Seen::Pending | Seen::Unsure) => return Err(being_delivered(&d.delivery_id)),
         None => {}
     }
-    // A session paused for usage gets nothing automatic until it carries on: held, and the sender told.
+    // A session paused for usage gets nothing automatic until it carries on: held, and the sender told. One that
+    // carried on but is still being handed what was held gets it after those, in the order it was sent.
     if !hold.pass
-        && let Some(p) = node.holds.paused(&session.session_id).await
+        && let Some((why, n)) = node.holds.hold_if_waiting(&session.session_id, d.clone(), hold.repeat_key).await
     {
-        let n = node.holds.hold(&session.session_id, d.clone(), hold.repeat_key).await;
-        return Err(held(session, &node.name, &p, n));
+        return Err(match why {
+            crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n),
+            crate::hold::Waiting::Draining => behind_held(n),
+        });
     }
     if !queue && node.blocked_messages == crate::config::BlockedMessages::Refuse && blocked(session) {
         node.registry.note_refused(&session.session_id, &d.from.label).await;
@@ -709,65 +712,129 @@ pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::Paused
     RpcError { code: code::HELD, message, data: Some(data) }
 }
 
-/// Hand a session that carries on what was held for it, oldest first, after a line saying how many were dropped.
-pub async fn release(node: &Node, r: crate::hold::Released) {
-    // Nothing dropped goes unsaid: the control plane publishes `usage.dropped` with how many and from whom.
-    let tell = |count: usize, mut senders: Vec<String>, reason: &str| {
-        senders.dedup();
-        let d = fleetlayer_protocol::link::UsageDropped {
-            session_id: r.session_id.clone(),
-            count,
-            senders,
-            reason: reason.into(),
-        };
-        serde_json::to_value(d).unwrap_or_default()
-    };
-    let Some(session) = node.registry.get(&r.session_id).await else {
-        let count = r.held.len() + r.dropped;
+/// What a sender hears when its message waits behind the ones held for a session that just carried on.
+fn behind_held(n: usize) -> RpcError {
+    let message =
+        "the session just carried on after a usage pause and is being handed the messages held for it: yours \
+                   goes in right after them, in the order it was sent"
+            .to_string();
+    RpcError { code: code::HELD, message, data: Some(serde_json::json!({"held": n, "draining": true})) }
+}
+
+/// How long a release waits for its session to be listed (a node that just started lists its sessions after it links)
+/// before taking it for one that ended.
+const SESSION_WAIT: Duration = Duration::from_secs(120);
+
+/// [`release`], started again if its task dies (a few times, a few seconds apart): past that, the session stops
+/// waiting behind its held messages, which stay for the next pause list to try again.
+pub async fn release_supervised(node: std::sync::Arc<Node>, session_id: String) {
+    for _ in 0..3 {
+        let (n, id) = (node.clone(), session_id.clone());
+        if tokio::spawn(async move { release(&n, id).await }).await.is_ok() {
+            return;
+        }
+        tracing::error!(session = %session_id, "releasing held messages failed; trying again");
+        node.holds.stopped(&session_id).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        if !node.holds.resume(&session_id).await {
+            return;
+        }
+    }
+    tracing::error!(session = %session_id, "releasing held messages keeps failing: new messages go in at once");
+    node.holds.give_up(&session_id).await;
+}
+
+/// Drain a session that carries on: what was held for it, oldest first, and a line saying how many were dropped at
+/// the cap. Each stays on disk until it's handed over (`hold.rs`), so a restart resumes the release, and the delivery
+/// IDs make sure nothing handed over before the restart goes in again. One that can't be handed over is reported
+/// dropped, never only logged.
+pub async fn release(node: &Node, session_id: String) {
+    let mut session = node.registry.get(&session_id).await;
+    let until = Instant::now() + SESSION_WAIT;
+    while session.is_none() && Instant::now() < until {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        session = node.registry.get(&session_id).await;
+    }
+    let Some(session) = session else {
+        let (held, dropped, mut senders) = node.holds.drop_all(&session_id).await;
+        let count = held.len() + dropped;
         if count > 0 {
-            tracing::info!(session = %r.session_id, count, "a paused session ended: its held messages are dropped");
-            let mut senders = r.dropped_from.clone();
-            senders.extend(r.held.iter().map(|h| h.deliver.from.label.clone()));
-            senders.sort();
-            node.link
-                .send_or_hold(fleetlayer_protocol::link::method::USAGE_DROPPED, tell(count, senders, "ended"))
-                .await;
+            tracing::info!(session = %session_id, count, "a paused session ended: its held messages are dropped");
+            senders.extend(held.iter().map(|h| h.deliver.from.label.clone()));
+            tell_dropped(node, &session_id, count, senders, "ended").await;
         }
         return;
     };
-    if r.dropped > 0 {
-        node.link
-            .send_or_hold(
-                fleetlayer_protocol::link::method::USAGE_DROPPED,
-                tell(r.dropped, r.dropped_from.clone(), "cap"),
-            )
-            .await;
-    }
     let pass = Hold { pass: true, repeat_key: None, deadline: None };
-    if r.dropped > 0 {
-        let from = From { label: "Fleetlayer".into(), ..Default::default() };
-        let text = format!(
-            "{} message{} held for you while you were paused were dropped: the hold keeps the newest {}.",
-            r.dropped,
-            if r.dropped == 1 { "" } else { "s" },
-            crate::hold::HELD_MAX
-        );
-        let d = build(
-            &session,
-            node.deliveries.new_id(&node.name),
-            DeliveryKind::Message,
-            Marks::default(),
-            from,
-            text,
-            None,
-        );
-        let _ = deliver(node, &session, &d, true, pass.clone()).await;
-    }
-    for h in r.held {
-        if let Err(e) = deliver(node, &session, &h.deliver, true, pass.clone()).await {
-            tracing::warn!(session = %r.session_id, "a held message couldn't be delivered: {}", e.message);
+    tell_capped(node, &session, &pass).await;
+    loop {
+        let (h, again) = match node.holds.next(&session_id).await {
+            crate::hold::Next::Hand { held, again } => (held, again),
+            crate::hold::Next::Paused => return,
+            crate::hold::Next::Done => {
+                // dropped at the cap while the release ran
+                tell_capped(node, &session, &pass).await;
+                return;
+            }
+        };
+        let id = h.deliver.delivery_id.clone();
+        if again && node.deliveries.known(&id).await.is_none() {
+            // a restart cut its handover short, and its ID is forgotten: it may have gone in, so it isn't sent again
+            tracing::warn!(session = %session_id, "a held message may or may not have gone in before a restart");
+            let text = format!(
+                "A message from {} held for you while you were paused may or may not have reached you: this node \
+                 restarted while handing it over, so it wasn't sent again.",
+                h.deliver.from.label
+            );
+            notice(node, &session, text, &pass).await;
+        } else if let Err(e) = deliver(node, &session, &h.deliver, true, pass.clone()).await
+            && not_delivered(&e)
+        {
+            // a certain refusal is reported; one that may have arrived counts as handed over
+            tracing::warn!(session = %session_id, "a held message couldn't be delivered: {}", e.message);
+            tell_dropped(node, &session_id, 1, vec![h.deliver.from.label.clone()], "failed").await;
         }
+        node.holds.done(&session_id, &id).await;
     }
+}
+
+/// Says how many held messages were dropped, and from whom: the control plane publishes it as `usage.dropped`.
+async fn tell_dropped(node: &Node, session_id: &str, count: usize, mut senders: Vec<String>, reason: &str) {
+    senders.sort();
+    senders.dedup();
+    let d = fleetlayer_protocol::link::UsageDropped {
+        session_id: session_id.into(),
+        count,
+        senders,
+        reason: reason.into(),
+    };
+    node.link
+        .send_or_hold(fleetlayer_protocol::link::method::USAGE_DROPPED, serde_json::to_value(d).unwrap_or_default())
+        .await;
+}
+
+/// Tells the session, and the control plane, how many held messages were dropped at the cap since it was last told.
+async fn tell_capped(node: &Node, session: &Session, pass: &Hold) {
+    let (dropped, from) = node.holds.take_dropped(&session.session_id).await;
+    if dropped == 0 {
+        return;
+    }
+    tell_dropped(node, &session.session_id, dropped, from, "cap").await;
+    let text = format!(
+        "{} message{} held for you while you were paused were dropped: the hold keeps the newest {}.",
+        dropped,
+        if dropped == 1 { "" } else { "s" },
+        crate::hold::HELD_MAX
+    );
+    notice(node, session, text, pass).await;
+}
+
+/// A line from Fleetlayer itself to a session being drained.
+async fn notice(node: &Node, session: &Session, text: String, pass: &Hold) {
+    let from = From { label: "Fleetlayer".into(), ..Default::default() };
+    let id = node.deliveries.new_id(&node.name);
+    let d = build(session, id, DeliveryKind::Message, Marks::default(), from, text, None);
+    let _ = deliver(node, session, &d, true, pass.clone()).await;
 }
 
 /// Whether a session waits on its person: blocked, or showing a prompt.
@@ -1071,8 +1138,9 @@ mod tests {
         send(&node, "s1", "other", from(), None, marks("j")).await.unwrap_err();
         assert_eq!(node.holds.counts().await["s1"], 2, "the same repeat key replaced the older");
         // Carrying on hands back what was held, newest of each key, oldest first.
-        let released = node.holds.set(vec![]).await;
-        let texts: Vec<&str> = released[0].held.iter().map(|h| h.deliver.text.as_str()).collect();
+        assert_eq!(node.holds.set(vec![]).await, ["s1"]);
+        let held = node.holds.held_for("s1").await;
+        let texts: Vec<&str> = held.iter().map(|h| h.deliver.text.as_str()).collect();
         assert!(texts[0].ends_with("carry on again") && texts[1].ends_with("other"), "{texts:?}");
         assert!(node.holds.paused("s1").await.is_none());
     }
@@ -1103,8 +1171,9 @@ mod tests {
         let marks = Marks { untrusted: false, queue: true, ..Default::default() };
         let e = send(&node, "s1", "Nathan answered: ship it", from, None, marks).await.unwrap_err();
         assert_eq!(e.code, code::HELD);
-        let released = node.holds.set(vec![]).await;
-        let d = &released[0].held[0].deliver;
+        node.holds.set(vec![]).await;
+        let held = node.holds.held_for("s1").await;
+        let d = &held[0].deliver;
         assert!(!d.untrusted && d.meta.is_none(), "unmarked: {d:?}");
         assert_eq!(d.text, "Message from Quietdeck (n) via Fleetlayer:\n\nNathan answered: ship it");
         assert!(!d.text.contains("outside data"), "{}", d.text);

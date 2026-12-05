@@ -135,11 +135,12 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 - An answer that says **it may still arrive** (a timeout, a closed connection) means just that. Sending the same
   text to the same session again within ten minutes is safe: it isn't delivered twice. If that answer also says it
   may still arrive, it won't be confirmed: ask the recipient rather than sending again. "Held" means the session is
-  paused and gets it when it carries on. Any other error means it wasn't delivered. Once you've heard "delivered",
-  the same text again is a new message.
-- It's **held** (exit 75, "held") when the session is paused for usage: it gets it when it carries on, normally after
-  the accounts reset, and a newer message with the same repeat key replaces it. If it can't wait, start a new session
-  for the work (`fleetlayer session start`, briefed) and leave the paused one a note.
+  paused, or is being handed what was held for it, and gets yours after those. Any other error means it wasn't
+  delivered. Once you've heard "delivered", the same text again is a new message.
+- It's **held** (exit 75, "held") when the session is paused for usage, or for a moment while it's handed what was
+  held: it gets it when it carries on, normally after the accounts reset, and a newer message with the same repeat
+  key replaces it. If it can't wait, start a new session for the work (`fleetlayer session start`, briefed) and leave
+  the paused one a note.
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.

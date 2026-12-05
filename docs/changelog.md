@@ -71,6 +71,17 @@ Most releases need only the installer or a node's own update. These need more, o
   and answers are also read and written off the threads that answer the others, so `/health` keeps answering while a
   large one is handled, and public keys are read only in the full form Fleetlayer has always written. Clients and
   servers from before this change can't talk to each other.
+- **The sync server can't be kept busy by an unsigned upload.** It reads a request before checking its signature, and a
+  request packed with public keys in their compressed form, each costing 50 times a full key to read, could hold one of
+  its threads for tens of seconds. Keys are now read only in the full form Fleetlayer has always written, and requests
+  are read off the threads that answer the others, so `/health` keeps answering while a large upload is read.
+
+- **Messages held for a paused session survive a restart, keep their order and are never lost unsaid** (sc-9944). A
+  model of usage holds found three ways they could go wrong. A release now drains the held list on disk, taking each
+  message off only once it's handed over, so a node that restarts mid-release resumes it and delivers none twice. A
+  message sent while the release runs waits behind the held ones. A held message that can't be handed over is
+  reported as `usage.dropped` (reason `failed`) instead of only logged. See
+  [Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order).
 - **A message to a session arrives once, and its sender is told the truth.** A model of local delivery (sc-9944)
   found six ways a message could go in twice or its sender be misled. Now:
   - a session's resend of the same text keeps its delivery ID, for up to ten minutes, while the last answer said it

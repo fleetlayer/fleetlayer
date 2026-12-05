@@ -3487,3 +3487,16 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   XCUITest, Compose's text fields show up as text views, single-line ones included.
 - **Where it lives now:** `apps/mobile/shared/src/*/kotlin/ai/fleetlayer/mobile/ui/Scanner.*.kt`,
   `ui/BrowsersScreen.kt`, `apps/mobile/iosApp/UITests/PairingTests.swift`.
+
+## A queue you release in one go loses everything on a crash
+
+- **What it is:** holding messages for an agent that's paused (out of usage, waiting for a reset) and handing them
+  over when it carries on. The obvious release (take the list off the disk, then deliver each) loses the whole list if
+  the process dies in between. A message sent during the release overtakes the held ones, and a failed handover that's
+  only logged is a message nobody hears about again.
+- **How it was solved:** a stateright model (`crates/fleetlayer-models/src/usage_holds.rs`) with one switch per fix.
+  The release drains the list on disk, removing each entry only after its handover. Delivery IDs kept on disk make a
+  handover repeated after a crash a no-op. New messages queue behind a release that's running, and failures are
+  reported as an event.
+- **Where it lives now:** `crates/fleetlayer-node/src/hold.rs`, `release` in `deliver.rs`, `docs/usage.md`
+  ("Pausing"), [Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order).

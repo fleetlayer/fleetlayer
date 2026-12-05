@@ -532,7 +532,11 @@ async fn publish(app: &App, tenant: &str, kind: &str, who: &str, summary: String
 pub async fn dropped(app: &App, tenant: &str, node: &str, d: l::UsageDropped) {
     let s = crate::db::session_data(&app.db, tenant, node, &d.session_id).await.ok().flatten().unwrap_or(Value::Null);
     let who = name_of(&s, node, &d.session_id);
-    let why = if d.reason == "ended" { "it ended while paused" } else { "more came than a paused session keeps" };
+    let why = match d.reason.as_str() {
+        "ended" => "it ended while paused",
+        "failed" => "they couldn't be handed to it when it carried on",
+        _ => "more came than a paused session keeps",
+    };
     let from = if d.senders.is_empty() { String::new() } else { format!(" (from {})", d.senders.join(", ")) };
     let summary = format!(
         "{} message{} held for {who} {} dropped{from}: {why}.",
