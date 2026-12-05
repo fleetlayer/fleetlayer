@@ -31,8 +31,15 @@ stores now, not its history, so the disk has to allow for how much your agents r
 
 The server is one program, `fleetlayer-sync-server`, with one settings file. It comes with every release, for Linux
 and macOS: the installer puts it in `~/.local/bin` beside `fleetlayer`, or take it from the release's tarball for your
-machine. There's no image of its own yet: in a container, copy the binary into a small image with glibc (such as
-`gcr.io/distroless/cc-debian12`).
+machine. In a container, run `ghcr.io/fleetlayer/fleetlayer-sync-server:<tag>` (x86-64 and ARM, signed like the
+release; pin it by the digest in the release's `IMAGES` file). It reads its settings from `/config/sync-server.toml`
+and keeps everything in the `/data` volume, so set `listen = "0.0.0.0:8445"` and `data_dir = "/data"`:
+
+```sh
+docker run -d --name sync -p 127.0.0.1:8445:8445 \
+  -v /etc/fleetlayer/sync-server.toml:/config/sync-server.toml:ro \
+  -v fleetlayer-sync:/data ghcr.io/fleetlayer/fleetlayer-sync-server:<tag>
+```
 
 Its settings:
 

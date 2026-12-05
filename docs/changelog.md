@@ -75,6 +75,9 @@ Most releases need only the installer or a node's own update. These need more, o
   ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can
   read counts as running (subscriptions held by it stay its own through a handoff, and events reach it by ID), and a
   guest's interviewer is the session its start answered with, never one that took the guest's tab name first.
+- **The sync server has an image of its own.** `ghcr.io/fleetlayer/fleetlayer-sync-server` comes with each release
+  for x86-64 and ARM, built, scanned, signed and attested like the other images and listed in `IMAGES`;
+  `fleetlayer-sync-server --version` names its version and commit (sc-9993).
 - **The sync server comes with the releases.** `fleetlayer-sync-server` is in every release's tarballs and the
   installer, and a node's self-update installs it with the rest, so self-hosting it no longer means building from
   source (sc-9970).

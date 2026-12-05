@@ -1,4 +1,4 @@
-//! The sync server: `fleetlayer-sync-server <settings.toml>`. Everything it keeps is in the settings' `data_dir`, so
+//! The sync server: `fleetlayer-sync-server <settings.toml>` (`--version` prints its version and commit). Everything it keeps is in the settings' `data_dir`, so
 //! moving that folder (with the server stopped) and the settings file moves the server.
 
 use std::net::SocketAddr;
@@ -67,6 +67,10 @@ async fn run() -> Result<(), String> {
     let (Some(path), None) = (args.next(), args.next()) else {
         return Err("usage: fleetlayer-sync-server <settings.toml>".into());
     };
+    if path == "--version" || path == "-V" {
+        println!("fleetlayer-sync-server {}", fleetlayer_protocol::build::VERSION_LINE);
+        return Ok(());
+    }
     let text = std::fs::read_to_string(&path).map_err(|err| format!("reading {path}: {err}"))?;
     let settings: Settings = toml::from_str(&text).map_err(|err| format!("{path}: {err}"))?;
     let config = Config {

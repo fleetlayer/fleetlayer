@@ -18,6 +18,8 @@ base64 = "0.23.1"
 bincode = "1.2.1"
 db-rs = "0.4.5"
 fleetlayer-sync = { path = "../fleetlayer-sync" }
+# Only for --version: the version and commit every binary reports
+fleetlayer-protocol = { path = "../fleetlayer-protocol" }
 libsecp256k1 = "0.7.1"
 md-5 = "0.11"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }

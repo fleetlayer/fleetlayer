@@ -1,0 +1,13 @@
+# The sync server's image (docs/guides/sync-server.md): `fleetlayer-sync-server` on distroless `nonroot`, reading its
+# settings from /config/sync-server.toml and keeping everything in /data. Build from a folder holding a Linux
+# fleetlayer-sync-server binary:
+#   docker build -f deploy/Dockerfile.sync-server -t fleetlayer-sync-server <folder with fleetlayer-sync-server>
+# The settings must say `listen = "0.0.0.0:8445"` and `data_dir = "/data"`. Mount the file at /config/sync-server.toml
+# (or pass another path as the command) and a volume the image's user can write at /data. Put TLS in front of it.
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+COPY fleetlayer-sync-server /usr/local/bin/fleetlayer-sync-server
+USER 65532:65532
+VOLUME /data
+EXPOSE 8445
+ENTRYPOINT ["/usr/local/bin/fleetlayer-sync-server"]
+CMD ["/config/sync-server.toml"]

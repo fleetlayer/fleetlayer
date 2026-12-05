@@ -143,6 +143,16 @@ image `ghcr.io/fleetlayer/fleetlayer-demo:<commit>` from the Demo workflow. Port
 It reads the visitor's address from `CF-Connecting-IP`, so put it only behind a proxy that sets that header and that
 nothing else can reach. See [the dashboard's Try it section](../docs/dashboard.md#try-it).
 
+## The sync server
+
+`deploy/Dockerfile.sync-server`: `fleetlayer-sync-server` on distroless `nonroot` (uid and gid 65532), the image
+`ghcr.io/fleetlayer/fleetlayer-sync-server:<tag>` from each release. Port 8445 (HTTP: put TLS in front of it),
+`GET /health` for probes and monitoring. Its settings file at `/config/sync-server.toml` (the command, so another path
+works too) must say `listen = "0.0.0.0:8445"` and `data_dir = "/data"`; everything it keeps is in the `/data` volume,
+which the image's user must be able to write; the root filesystem can be read-only. Egress only to an S3 bucket, when its
+settings name one. See
+[Run your own sync server](../docs/guides/sync-server.md).
+
 ## The cell manager
 
 `deploy/Dockerfile.cells`: `fleetlayer-cells` and an unmodified Litestream release (pinned by version and SHA-256) on
