@@ -98,4 +98,6 @@ export const gallery: LoadOptions = {
   groups: { "Mac approver": { size: "desktop", fit: "contain" } },
   // The "Screenshots by VisualCI" line under the gallery (off by default since visualci-gallery 0.3.0).
   credit: true,
+  // A "New" badge on recently changed screens: off on our own galleries (Nathan, sc-9560).
+  newBadges: false,
 };
