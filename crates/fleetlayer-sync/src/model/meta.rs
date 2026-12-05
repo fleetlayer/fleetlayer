@@ -104,7 +104,6 @@ impl Meta {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn create(
         id: Uuid, key: AESKey, owner: &PublicKey, parent: Uuid, parent_key: &AESKey, name: &str,
         file_type: FileType, attachment_of: Option<AttachmentAccessInfo>,

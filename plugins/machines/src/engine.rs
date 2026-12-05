@@ -1516,7 +1516,10 @@ impl Authority {
         if same && !fresh {
             return Err("its node key wasn't kept: it can't be resumed as the same node".into());
         }
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: a new machine's node key, as nodes have"
+        )]
         let id = age::x25519::Identity::generate();
         let public = id.to_public().to_string();
         let text =
@@ -3051,7 +3054,10 @@ fn load_or_make_seal(path: &std::path::Path) -> anyhow::Result<age::x25519::Iden
         let line = text.lines().find(|l| l.starts_with("AGE-SECRET-KEY-")).unwrap_or_default();
         return line.trim().parse().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()));
     }
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the plugin's own key, as nodes have"
+    )]
     let id = age::x25519::Identity::generate();
     store::write_atomic(path, format!("{}\n", id.to_string().expose_secret()).as_bytes())?;
     Ok(id)

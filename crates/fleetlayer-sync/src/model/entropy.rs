@@ -21,7 +21,9 @@ pub struct Entropy {
 }
 
 impl Entropy {
-    pub fn new(#[allow(unused_variables)] config: &Config) -> Self {
+    pub fn new(
+        #[allow(unused_variables, reason = "read only with the test-seed feature")] config: &Config,
+    ) -> Self {
         Self {
             #[cfg(feature = "test-seed")]
             seeded: config

@@ -668,7 +668,6 @@ impl Chat {
     }
 
     /// A person's message: kept as waiting, then said as soon as the session is idle.
-    #[allow(clippy::too_many_arguments)]
     pub async fn send(
         self: &Arc<Self>,
         space: &str,
@@ -757,7 +756,6 @@ impl Chat {
     }
 
     /// A person's message to people (it starts with `@handle`s): kept in the chat, never said to the session.
-    #[allow(clippy::too_many_arguments)]
     pub async fn note(
         &self,
         space: &str,

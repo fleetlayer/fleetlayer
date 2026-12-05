@@ -1161,7 +1161,6 @@ struct Row_<'a> {
 }
 
 /// Keep a peer a guest join made: active at once, gone after [`GUEST_SECS`].
-#[allow(clippy::too_many_arguments)]
 async fn keep(
     db: &Db,
     row: &Row_<'_>,
@@ -1305,7 +1304,6 @@ fn refusal_words(code: &str) -> &'static str {
 }
 
 /// Join the plane behind a door's link as a guest, calling it `name` here and asking to be called `ask_as` there.
-#[allow(clippy::too_many_arguments)]
 pub async fn connect(
     db: &Db,
     keys: &dyn PlaneKeys,
@@ -1332,7 +1330,6 @@ pub async fn connect(
     r.map(|plane| (name, plane))
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn connect_inner(
     db: &Db,
     keys: &dyn PlaneKeys,

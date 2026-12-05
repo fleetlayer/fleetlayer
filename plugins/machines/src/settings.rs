@@ -99,7 +99,7 @@ pub struct NodeSpec {
 #[serde(deny_unknown_fields)]
 pub struct LeaseSpec {
     /// The pool its kinds are members of: for the person reading the settings (the leases settings say it).
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "read by the person, not the plugin: the leases settings say which pool")]
     pub pool: Option<String>,
     /// The leases authority, `<node>` or `<tool>@<node>`, when more than one shares a `leases` tool.
     #[serde(default)]
@@ -132,7 +132,7 @@ pub enum WakeSignal {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WakeSpec {
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "parsed so a misspelt wake signal is refused; one kind of signal so far")]
     pub on: WakeSignal,
     #[serde(default)]
     pub after: Option<String>,
@@ -285,7 +285,7 @@ impl Profile {
     }
 
     /// The number in `name`, if it's one of this profile's names.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "used by the engine's tests and the names it reads back")]
     pub fn number_of(&self, name: &str) -> Option<u32> {
         let (pre, post) = self.node.name.split_once("{n}")?;
         name.strip_prefix(pre)?.strip_suffix(post)?.parse().ok()
@@ -378,7 +378,7 @@ pub struct Settings {
 
 impl Settings {
     /// The profile whose names `name` falls under.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "used by the engine's tests and the names it reads back")]
     pub fn profile_of(&self, name: &str) -> Option<&Profile> {
         self.profiles.values().find(|p| p.number_of(name).is_some())
     }

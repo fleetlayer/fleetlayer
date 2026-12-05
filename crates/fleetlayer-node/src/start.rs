@@ -1126,7 +1126,6 @@ fn no_manager(node: &str, wanted: Option<&str>, can_open: &[String]) -> String {
 /// The started session's ID, once the node lists it: at the address it opened at, or (before the session manager
 /// ties its pane to an ID) as the harness's new session with this tab's name in this folder, which the start then
 /// joins to the pane's record so it has both the session manager and the harness's channel at once.
-#[allow(clippy::too_many_arguments)]
 async fn listed(
     node: &Node,
     manager: &str,

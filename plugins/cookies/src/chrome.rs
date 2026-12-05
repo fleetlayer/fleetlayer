@@ -95,7 +95,7 @@ impl Browser {
     }
 
     /// The Keychain item (service, account) holding the macOS password.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only on macos"))]
     pub fn keychain_item(self) -> (&'static str, &'static str) {
         match self {
             Browser::Chrome => ("Chrome Safe Storage", "Chrome"),
@@ -106,7 +106,7 @@ impl Browser {
     }
 
     /// The `application` attribute of its libsecret item on Linux.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code, reason = "not used on macos"))]
     pub fn libsecret_application(self) -> &'static str {
         match self {
             Browser::Chrome => "chrome",
@@ -138,7 +138,7 @@ pub fn derive(password: &[u8], iterations: u32) -> [u8; 16] {
 
 impl Keys {
     /// macOS: the Keychain password.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only on macos"))]
     pub fn mac(password: &[u8]) -> Keys {
         Keys { v10: vec![derive(password, 1003)], v11: vec![] }
     }

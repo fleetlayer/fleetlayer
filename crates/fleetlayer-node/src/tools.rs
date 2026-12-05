@@ -357,7 +357,6 @@ fn fill_definition(wait: Duration) -> Value {
 /// Have the 1Password source behind `via` release `secret` to type for `caller` on `origin`, waiting up to `wait` for
 /// the person's approval. The value comes sealed to this node, is opened here and redacted from everything the node
 /// sends from now on.
-#[allow(clippy::too_many_arguments)]
 async fn release(
     node: &Node,
     via: &str,
@@ -1777,7 +1776,6 @@ fn redact_text(node: &Arc<Node>, tool: &str, caller: &str, text: &str) -> Option
 /// here and never reach the tool, `tools/list` results lose refused tools, and every tool call is logged. With
 /// `check_calls`, each call is checked with the control plane first (`crate::gate`), in a task of its own, so one call
 /// waiting for the person doesn't hold up the others.
-#[allow(clippy::too_many_arguments)]
 async fn mcp_pipe<R, W, S>(
     stdout: R,
     stdin: W,
@@ -2259,7 +2257,6 @@ fn next_kept_id() -> u64 {
 }
 
 /// Put a hold between a stdio server and the connection's pipe: the pipe's ends for `mcp_pipe`, and its `Park`.
-#[allow(clippy::too_many_arguments)]
 fn hold<R, W>(
     node: Arc<Node>,
     config: ToolConfig,
@@ -2288,7 +2285,6 @@ fn is_close_reply(line: &str) -> Option<Value> {
     v["id"].as_str().is_some_and(|id| id.starts_with("fleetlayer-close-")).then_some(v)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_hold<R, W>(
     node: Arc<Node>,
     config: ToolConfig,

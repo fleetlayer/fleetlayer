@@ -203,7 +203,6 @@ async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
 
 /// The new text in the file's place, if it still holds `was`: for an approval (`Some`), recorded as used first, once
 /// ever; with `keep`, the file as it was is kept first.
-#[allow(clippy::too_many_arguments)]
 fn write(
     dir: &Path,
     home: &Path,

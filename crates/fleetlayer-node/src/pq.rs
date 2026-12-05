@@ -234,7 +234,10 @@ fn age_encrypt(recipient: &dyn age::Recipient, plain: &[u8], armor: bool) -> any
 /// Seal `plain` to a target with both layers: the post-quantum recipient inside, the X25519 one outside, armored.
 pub fn seal_nested(x25519: &str, pq: &str, plain: &[u8]) -> anyhow::Result<String> {
     let inner_to = age::pq::Recipient::from_str(pq).map_err(|e| anyhow::anyhow!("bad post-quantum key: {e}"))?;
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the outer layer of the hybrid seal is the node's classic key"
+    )]
     let outer_to = age::x25519::Recipient::from_str(x25519).map_err(|e| anyhow::anyhow!("bad key {x25519}: {e}"))?;
     let inner = age_encrypt(&inner_to, plain, false)?;
     Ok(String::from_utf8(age_encrypt(&outer_to, &inner, true)?)?)
@@ -335,14 +338,20 @@ pub fn problems(pins: &HashMap<String, Value>, now: i64) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: a node's classic key beside its post-quantum one, as nodes have"
+    )]
     fn keys() -> (age::x25519::Identity, age::pq::Identity) {
         (age::x25519::Identity::generate(), age::pq::Identity::generate())
     }
 
     /// A copy with the X25519 layer alone, as nodes from before post-quantum keys sealed them.
     fn seal_x25519_only(x25519: &str, plain: &[u8]) -> String {
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: what an older sender sealed, to test it still opens"
+        )]
         let to = age::x25519::Recipient::from_str(x25519).unwrap();
         String::from_utf8(age_encrypt(&to, plain, true).unwrap()).unwrap()
     }

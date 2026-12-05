@@ -555,7 +555,6 @@ async fn log(db: &Db, tenant: &str, by: &str, verb: &str, target: &str, reason: 
 
 /// `peer pair add`: one local agent and one named agent of an active peer, or ('' for the peer) a local pair letting a
 /// contained agent write to one of the fleet's own sessions.
-#[allow(clippy::too_many_arguments)]
 pub async fn add_pair(
     app: &App,
     tenant: &str,

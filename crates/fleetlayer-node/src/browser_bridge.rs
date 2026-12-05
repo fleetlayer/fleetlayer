@@ -1658,7 +1658,7 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
                 let (path, found_tx) = (path.clone(), found_tx.clone());
                 tokio::spawn(async move {
                     // The type tungstenite's handshake callback takes.
-                    #[allow(clippy::result_large_err)]
+                    #[allow(clippy::result_large_err, reason = "the type tungstenite's handshake callback takes")]
                     let check = move |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
                         if req.uri().path() == path {
                             Ok(resp)

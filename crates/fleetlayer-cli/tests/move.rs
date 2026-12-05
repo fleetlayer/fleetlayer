@@ -338,7 +338,10 @@ fn a_node_moves_with_its_name_and_key() {
     let mut w = inner_enc.wrap_output(&mut inner).unwrap();
     w.write_all(b"a year-long token").unwrap();
     w.finish().unwrap();
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: a node's classic key, as nodes have"
+    )]
     let recipient: age::x25519::Recipient = key.parse().unwrap();
     let enc = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient)).unwrap();
     let mut sealed = vec![];

@@ -74,7 +74,10 @@ pub async fn may_edit(app: &App, p: &auth::Person, space: &str, folder: &str) ->
 
 /// A change request's person and space, once it came from the page with its token, the page is a real folder, and
 /// they may change it.
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 pub async fn gate<'a>(
     app: &'a App,
     headers: &HeaderMap,
@@ -619,7 +622,10 @@ fn current(cfg: &SpaceConfig, folder: &str) -> Option<(String, String)> {
 
 /// A lighter check for the editor's frequent requests (preview, beat, the agent's change): a person, the page's
 /// token, and reading the page. Changing it ([`gate`]) is asked when they start and when they save.
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn reader<'a>(
     app: &'a App,
     headers: &HeaderMap,

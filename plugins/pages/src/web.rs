@@ -519,7 +519,10 @@ async fn logout(State(app): Ctx, headers: HeaderMap) -> Response {
 }
 
 /// The viewer, or the response that sends them to sign in.
-#[allow(clippy::result_large_err)] // the response is built once per request either way
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 pub(crate) async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
     match app.auth.viewer(headers).await {
         Some(v) => Ok(v),
@@ -533,7 +536,10 @@ pub(crate) async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result
 /// The space's config, when it exists and the viewer may read `target` in it (`page:<space>/*`,
 /// `page:<space>/<folder>`, `app:<space>/<name>`). Something they may not read is "not found"; when access can't be
 /// checked, a page that says so (never the content).
-#[allow(clippy::result_large_err)] // the response is built once per request either way
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 pub(crate) async fn readable<'a>(
     app: &'a App,
     v: &Viewer,
@@ -1231,7 +1237,10 @@ fn cant_ask() -> Response {
     json_error(StatusCode::FORBIDDEN, "you may not talk to this page's session: tag a person with @handle instead")
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn chat_gate<'a>(
     app: &'a App,
     headers: &HeaderMap,
@@ -1626,7 +1635,10 @@ async fn may_share(
 }
 
 /// The sharing store and the person, once they may read the page; a POST must also come from the page itself.
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn share_gate(
     app: &App,
     headers: &HeaderMap,
@@ -1641,7 +1653,10 @@ async fn share_gate(
 }
 
 /// The person, once they may read the page, signed in as themselves; a POST must also come from the page itself.
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn person_gate(
     app: &App,
     headers: &HeaderMap,
@@ -1887,7 +1902,10 @@ struct PersonShareIn {
 }
 
 /// The control plane, when sharing with people is set up (`control:`).
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 fn people_control(app: &App) -> Result<&chat::Control, Response> {
     app.chat
         .as_ref()
@@ -2331,7 +2349,7 @@ pub(crate) fn watch(dir: std::path::PathBuf, every: Duration) -> impl Stream<Ite
 }
 
 #[cfg(test)]
-#[allow(clippy::cloned_ref_to_slice_refs)]
+#[allow(clippy::cloned_ref_to_slice_refs, reason = "tests build one-item lists from references")]
 pub(crate) mod tests {
     use super::*;
     use axum::body::Body;

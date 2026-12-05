@@ -133,7 +133,6 @@ where
             || self.in_pending_share(&id)?)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn create_op(
         &mut self, id: Uuid, key: AESKey, parent: &Uuid, name: &str, file_type: FileType,
         attachment_of: Option<AttachmentAccessInfo>, keychain: &Keychain,
@@ -423,7 +422,6 @@ where
     Base: TreeLike<F = Staged::F>,
     Local: TreeLikeMut<F = Staged::F>,
 {
-    #[allow(clippy::too_many_arguments)]
     pub fn create_unvalidated(
         &mut self, id: Uuid, key: AESKey, parent: &Uuid, name: &str, file_type: FileType,
         attachment_of: Option<AttachmentAccessInfo>, keychain: &Keychain,

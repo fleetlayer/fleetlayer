@@ -206,7 +206,6 @@ fn valid_name(name: &str) -> bool {
 
 /// Enrol a key for person `handle`, asked by `who` (`<tab>@<node>`): stored as pending, and a request filed that only
 /// that person can approve.
-#[allow(clippy::too_many_arguments)]
 pub async fn enroll(
     app: &App,
     tenant: &str,

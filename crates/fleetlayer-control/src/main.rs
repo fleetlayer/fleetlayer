@@ -1167,7 +1167,9 @@ async fn main() -> anyhow::Result<()> {
             if settings.sealed_names {
                 for t in people::tenants(&app.db).await? {
                     if let Some(text) = authz::stored(&app.db, &t.id).await? {
-                        authz::sealing_allows(&app.db, &text).await.map_err(|e| anyhow::anyhow!("tenant {}: {e}", t.id))?;
+                        authz::sealing_allows(&app.db, &text)
+                            .await
+                            .map_err(|e| anyhow::anyhow!("tenant {}: {e}", t.id))?;
                     }
                 }
             }
@@ -2042,7 +2044,10 @@ async fn main() -> anyhow::Result<()> {
                     let verb = if check { "would stop" } else { "stop" };
                     for s in &stopping {
                         let what = format!("{} {}", s.channel, s.subject.as_deref().unwrap_or("(every subject)"));
-                        println!("Subscription {verb}: {} to {what}: the policy no longer lets it subscribe.", s.target);
+                        println!(
+                            "Subscription {verb}: {} to {what}: the policy no longer lets it subscribe.",
+                            s.target
+                        );
                         if !check {
                             people::log(&db, &pt, &cli.actor, "acl.subscription_stopped", &s.target, &what).await?;
                         }

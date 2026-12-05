@@ -78,7 +78,6 @@ pub fn check_stranger_card(signed: &Signed, now: i64) -> Result<Card, String> {
 }
 
 /// Everything the guest join said.
-#[allow(clippy::too_many_arguments)]
 pub fn transcript(
     door: &str,
     inviter: &str,

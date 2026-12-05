@@ -146,7 +146,6 @@ fn card_bytes(card: &Signed) -> Vec<u8> {
 
 /// What one handshake said, in order: the protocol and suite, the dialler's and acceptor's plane IDs, nonces and
 /// ephemeral X25519 keys, the dialler's ML-KEM encapsulation key and the acceptor's ciphertext, and both cards.
-#[allow(clippy::too_many_arguments)]
 pub fn transcript(
     dialler: &str,
     acceptor: &str,
@@ -380,7 +379,10 @@ mod golden {
 
     #[test]
     fn frames_seal_and_open_the_same() {
-        let (one, two) = ("f876df95f6fa3b2a10c22e445b0245dc90a2c2fd8b0951c38f", "9a410482a54ee202c3455e3f1cb2d3f14156fcc3afd061047d");
+        let (one, two) = (
+            "f876df95f6fa3b2a10c22e445b0245dc90a2c2fd8b0951c38f",
+            "9a410482a54ee202c3455e3f1cb2d3f14156fcc3afd061047d",
+        );
         let mut s = super::Sealer::new(&[9; 32]);
         assert_eq!(s.seal(b"frame one").unwrap(), unhex(one));
         assert_eq!(s.seal(b"frame two").unwrap(), unhex(two));

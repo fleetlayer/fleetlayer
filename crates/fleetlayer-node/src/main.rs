@@ -208,7 +208,10 @@ impl Node {
         tools: Vec<tools::ToolConfig>,
     ) -> Arc<Node> {
         crate::test_watchdog::watch();
-        #[allow(deprecated)]
+        #[allow(
+            deprecated,
+            reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: a test node's key, as real nodes have"
+        )]
         let key = age::x25519::Identity::generate();
         let pq = age::pq::Identity::generate();
         Arc::new(Node {

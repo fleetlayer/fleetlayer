@@ -19,7 +19,10 @@ pub fn load_or_create(path: &Path) -> anyhow::Result<Identity> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             use std::os::unix::fs::OpenOptionsExt;
-            #[allow(deprecated)]
+            #[allow(
+                deprecated,
+                reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the node's own key, which the control plane pins"
+            )]
             let id = Identity::generate();
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;

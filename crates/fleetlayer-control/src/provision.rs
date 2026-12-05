@@ -605,7 +605,10 @@ mod tests {
     /// key is spent. A machine joining again with its pinned key keeps its enrolment; a new key resets it. Suspending
     /// stops its token; deprovisioning removes the node.
     #[tokio::test]
-    #[allow(deprecated)] // the node's classical key, as nodes have
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the node's classic key, as nodes have"
+    )]
     async fn resumed_machines_keep_their_enrolment_once_they_prove_their_key() {
         let app = fleet().await;
         let db = &app.db;
@@ -785,7 +788,10 @@ mod tests {
     /// A join token is never bound to another node's key; a destroyed machine's sessions stop owning the machines
     /// they asked for, so a session of the same name on a later machine of that name doesn't inherit them.
     #[tokio::test]
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the node's classic key, as nodes have"
+    )]
     async fn keys_and_requesters_belong_to_one_node() {
         let app = fleet().await;
         let db = &app.db;

@@ -25,7 +25,7 @@ use {
 
 /// Where documents live: files under a data directory, or a map no other process can see.
 #[derive(Clone)]
-#[cfg_attr(target_family = "wasm", allow(dead_code))]
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "not used on wasm"))]
 pub enum AsyncDocs {
     Disk { location: PathBuf },
     Memory(DocMap),

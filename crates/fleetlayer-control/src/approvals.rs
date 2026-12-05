@@ -47,7 +47,6 @@ pub struct Filing<'a> {
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
 /// with [`spend_all`] once everything else about the request has passed (a tool call with several targets).
 /// `filing` says how a new request is filed ([`Filing`]).
-#[allow(clippy::too_many_arguments)]
 pub async fn check_spending(
     app: &App,
     tenant: &str,
@@ -162,7 +161,6 @@ pub async fn spend_all(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<
 }
 
 /// File a new request and announce it.
-#[allow(clippy::too_many_arguments)]
 async fn file(
     app: &App,
     tenant: &str,
@@ -180,7 +178,6 @@ async fn file(
 /// File request `id` that only the person's Touch ID, Face ID or passkey approves (`strong`), whatever the policy says,
 /// with `detail` as what they're shown: written by Fleetlayer itself (`detail_by`), built from what it stored, which the
 /// apps show as Fleetlayer's words rather than the agent's.
-#[allow(clippy::too_many_arguments)]
 pub async fn file_strong(
     app: &App,
     tenant: &str,
@@ -200,7 +197,6 @@ pub async fn file_strong(
 
 /// File a request with an ID chosen beforehand (an approver key's enrolment keeps it), and announce it. Always files:
 /// for requests that need the person whatever the policy says.
-#[allow(clippy::too_many_arguments)]
 pub async fn file_as(
     app: &App,
     tenant: &str,
@@ -214,7 +210,6 @@ pub async fn file_as(
     file_with_id(app, tenant, id, who, verb, target, hold_ms, Some(detail), Filing::default()).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn file_with_id(
     app: &App,
     tenant: &str,

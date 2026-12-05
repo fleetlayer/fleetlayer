@@ -210,7 +210,8 @@ pub(crate) async fn keep_card(
         // never does, so the kept card always carries the pinned history.
         let grew = card.history.len() > current.len();
         let same = !grew && plane::extends(&card.history, &current);
-        let history = if grew { serde_json::to_string(&card.history).map_err(|e| e.to_string())? } else { pinned.clone() };
+        let history =
+            if grew { serde_json::to_string(&card.history).map_err(|e| e.to_string())? } else { pinned.clone() };
         let written = sqlx::query(
             "UPDATE peers SET history = ?1,
                               card = CASE WHEN ?2 THEN ?3
@@ -834,7 +835,6 @@ async fn send(wire: &mut Wire, sealer: &mut pl::Sealer, v: Value) -> Result<(), 
 
 /// Run a link until it closes. `kid` is the key the peer's link proof was signed with: a refreshed card that no
 /// longer has it live closes the link.
-#[allow(clippy::too_many_arguments)]
 async fn run(
     app: Arc<App>,
     keys: Arc<dyn PlaneKeys>,

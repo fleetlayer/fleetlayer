@@ -399,7 +399,6 @@ pub fn sha256_hex(s: &str) -> String {
 /// this fleet of this install, and verifies nowhere else. The device takes both from its own pairing record, never from
 /// the request. `issuer` without a trailing `/`; `-` when the fleet has no sign-in service. None when a field has a
 /// line break or the tenant is empty.
-#[allow(clippy::too_many_arguments)]
 pub fn decision_bytes_v2(
     tenant: &str,
     issuer: Option<&str>,

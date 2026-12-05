@@ -109,6 +109,10 @@ pre-push hook runs it (all but the history-wide secret scan). The tools and why 
   `.trivyignore.yaml`, `.github/zizmor.yml`, `.github/actionlint.yaml`). Fix what a check finds; an exception goes in
   its config with the reason beside it, and a Trivy or cargo-deny exception with a date to look again (cargo-deny
   fails on an exception that no longer matches, Trivy's expire). A new check gates only once it passes on main.
+- **Clippy** runs with `-D warnings` in CI. Every `#[allow(...)]`, `cfg_attr` ones included, gives a reason
+  (`#[allow(dead_code, reason = "...")]`): `allow_attributes_without_reason` fails one that doesn't. A limit a lint
+  checks (how many arguments a function takes) is set once in `clippy.toml`, with why, never suppressed function by
+  function.
 - Not used here: **Squawk** (it checks PostgreSQL migrations; the control plane's are SQLite, checked by
   `scripts/check-migrations`) and **oxfmt** (no JavaScript formatter yet: when one comes, it goes in the hook,
   never in CI).

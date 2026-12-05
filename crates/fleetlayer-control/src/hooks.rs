@@ -700,7 +700,6 @@ pub async fn run_deadlines(app: Arc<App>) {
 /// Deliver again to `target` the results in `done` (event IDs) whose delivery to it failed, marking each that gets
 /// through. While one still fails and the oldest is younger than the subscription's wait (`within`, seconds), the
 /// subscription comes back with a deadline [`COMMIT_RETRY_SECS`] away, to try again.
-#[allow(clippy::too_many_arguments)]
 async fn retry_results(
     app: &App,
     tenant: &str,

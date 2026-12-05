@@ -1,0 +1,6 @@
+# Clippy's settings for every crate in the repository.
+
+# Request handlers, spawn helpers and test fixtures here routinely take eight to eleven arguments (state, the
+# caller, the request's parts). The lint was suppressed at 51 functions without a word, so the rule is said here
+# once instead: past eleven, split the function or group its arguments.
+too-many-arguments-threshold = 11

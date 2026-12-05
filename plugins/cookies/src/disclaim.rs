@@ -11,10 +11,10 @@
 //! `responsibility_spawnattrs_setdisclaim` is a private API that terminals and debuggers (LLDB, Qt Creator) use for
 //! the same reason. It's looked up at run time: where it's missing, the program carries on without it and says so.
 //! This module is the only unsafe code in the crate (foreign calls).
-#![allow(unsafe_code)]
+#![allow(unsafe_code, reason = "macOS foreign calls; the only unsafe code in the crate")]
 
 /// Set in the relaunched copy so it doesn't relaunch again.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only on macos"))]
 const MARK: &str = "FLEETLAYER_COOKIES_DISCLAIMED";
 
 /// On macOS, unless this is the relaunched copy: relaunch, wait and exit with the copy's status. Returns in the process

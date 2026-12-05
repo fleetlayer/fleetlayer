@@ -2357,7 +2357,7 @@ pub struct PostSay {
     files: Vec<fleetlayer_protocol::link::SayFile>,
     /// Which app the person wrote it in. Accepted and ignored: where it came from is known from the credential.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "accepted and ignored: where a message came from is known from the credential")]
     from: Option<String>,
     /// From the pages service (its speak token): the page whose chat it was written in, `page:<space>/<folder>`. A
     /// person the page was shared with for asking may then say it to the session the page names (`shares::chat_opens`).

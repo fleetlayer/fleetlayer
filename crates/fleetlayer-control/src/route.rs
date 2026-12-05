@@ -820,7 +820,6 @@ pub async fn say_as_person(
 /// or the name of the service's token). In a session on a node whose owner isn't this person (a team's or a tenant's
 /// node, someone else's machine), the text gets a first line naming them, `From <name> (<via>): `, so the agent knows
 /// who is speaking and nobody's words pass for the owner's. Their own machine's sessions get it as typed.
-#[allow(clippy::too_many_arguments)]
 pub async fn say_as_person_via(
     app: &App,
     tenant: &str,
@@ -1137,7 +1136,6 @@ pub async fn answer_as_person(
 
 /// `person`: the caller is a signed-in person, through one of the control plane's own routes (never a name a node
 /// or a service gave).
-#[allow(clippy::too_many_arguments)]
 async fn act_as(
     app: &App,
     tenant: &str,
@@ -1153,7 +1151,6 @@ async fn act_as(
 
 /// [`act_as`], with `grant`: why a person's say is allowed though their own access isn't enough (a share's
 /// `chat_opens`), in place of the access check and recorded with what's typed.
-#[allow(clippy::too_many_arguments)]
 async fn act_as_with(
     app: &App,
     tenant: &str,
@@ -1305,7 +1302,6 @@ async fn act_as_with(
 
 /// `verb` on `target` for `caller`, decided with `bound` (a command, the key pressed) as what an approval is bound to,
 /// and `detail` as what the person is shown.
-#[allow(clippy::too_many_arguments)]
 async fn check_bound(
     app: &App,
     tenant: &str,

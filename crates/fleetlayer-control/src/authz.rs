@@ -178,9 +178,8 @@ pub async fn record_sealing(db: &Db, on: bool) -> anyhow::Result<()> {
 }
 
 async fn recorded_sealing(db: &Db) -> anyhow::Result<bool> {
-    let v: Option<i64> = sqlx::query_scalar("SELECT value FROM plane_flags WHERE name = 'sealed_names'")
-        .fetch_optional(db)
-        .await?;
+    let v: Option<i64> =
+        sqlx::query_scalar("SELECT value FROM plane_flags WHERE name = 'sealed_names'").fetch_optional(db).await?;
     Ok(v == Some(1))
 }
 
@@ -773,7 +772,6 @@ async fn peek(
 
 /// Decide a request in `tenants`: allowed only if every one allows it, each recording its own say in its audit log.
 /// `home` is where a refusal is published as `access.denied` (None: not published, for a service's checks).
-#[allow(clippy::too_many_arguments)]
 async fn decide_in(
     app: &App,
     fleet: &Fleet,

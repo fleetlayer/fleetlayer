@@ -131,7 +131,6 @@ pub async fn prune(db: &db::Db) -> anyhow::Result<()> {
 /// A start of `child_tab` on `child_node` by `parent`. Replaces an earlier start in that tab. A shell is recorded as
 /// the starter but never told. A first prompt from a session or a plugin is its message, so the child may answer it
 /// (the reply window opens, as for any message).
-#[allow(clippy::too_many_arguments)]
 pub async fn record(
     app: &App,
     tenant: &str,

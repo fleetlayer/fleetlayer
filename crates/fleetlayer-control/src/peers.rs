@@ -329,7 +329,6 @@ pub async fn set_state(
 }
 
 /// Keep a peer, pending, after a join that checked out.
-#[allow(clippy::too_many_arguments)]
 async fn keep_pending(
     db: &Db,
     tenant: &str,
@@ -488,7 +487,7 @@ pub async fn upgrade(State(app): State<Arc<App>>, parts: axum::http::request::Pa
 /// X-Forwarded-For entry, or `direct`).
 const MAX_JOINS: usize = 8;
 const MAX_JOINS_PER_SOURCE: usize = 2;
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, reason = "one counter map, read only here: a type alias would name it twice")]
 static JOINS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(&'static str, String), usize>>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -700,7 +699,6 @@ async fn inviter(
 }
 
 /// Join the plane `invite_text` names, as `name` here: pending until each plane's signer confirms it.
-#[allow(clippy::too_many_arguments)]
 pub async fn join_plane(
     app: &App,
     keys: &dyn PlaneKeys,
@@ -734,7 +732,6 @@ pub async fn join_plane(
     r
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn joiner(
     app: &App,
     keys: &dyn PlaneKeys,
@@ -1574,12 +1571,23 @@ pub(crate) mod tests {
         let (genuine, genuine_card): (String, String) =
             sqlx::query_as(history_sql).bind(kb.id()).fetch_one(&a.db).await.unwrap();
         let fork = serde_json::to_string(&vec![rotate(1)]).unwrap();
-        sqlx::query("UPDATE peers SET history = ? WHERE plane_id = ?").bind(&fork).bind(kb.id()).execute(&a.db).await.unwrap();
+        sqlx::query("UPDATE peers SET history = ? WHERE plane_id = ?")
+            .bind(&fork)
+            .bind(kb.id())
+            .execute(&a.db)
+            .await
+            .unwrap();
         let refused = crate::peer_link::keep_card(&a.db, &peer, &fresh_signed, &fresh_card, now()).await;
         assert!(refused.is_err_and(|e| e.contains("doesn't extend")));
-        let (pinned, card): (String, String) = sqlx::query_as(history_sql).bind(kb.id()).fetch_one(&a.db).await.unwrap();
+        let (pinned, card): (String, String) =
+            sqlx::query_as(history_sql).bind(kb.id()).fetch_one(&a.db).await.unwrap();
         assert_eq!((pinned, card), (fork, genuine_card), "neither the pinned history nor the kept card changes");
-        sqlx::query("UPDATE peers SET history = ? WHERE plane_id = ?").bind(&genuine).bind(kb.id()).execute(&a.db).await.unwrap();
+        sqlx::query("UPDATE peers SET history = ? WHERE plane_id = ?")
+            .bind(&genuine)
+            .bind(kb.id())
+            .execute(&a.db)
+            .await
+            .unwrap();
 
         // Suspended on the inviter's side: the link closes, and the joiner can't link again while it lasts.
         set_state(&a.db, t, "beta", "suspended", Some("testing"), "admin").await.unwrap();

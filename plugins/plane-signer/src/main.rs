@@ -610,7 +610,6 @@ fn record_pending(
 
 /// Record a plane on the list in `state`, with a guest join's door and name: refused if it's on the list already or
 /// another entry holds the transcript.
-#[allow(clippy::too_many_arguments)]
 fn record(
     dir: &Path,
     us: &str,

@@ -260,7 +260,6 @@ impl Server {
     }
 
     /// Connect to the host by name, send what the client already sent, and copy both ways until either side closes.
-    #[allow(clippy::too_many_arguments)]
     async fn tunnel(
         &self,
         mut client: TcpStream,
@@ -392,7 +391,6 @@ impl Server {
         Err(last)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn log(&self, user: &Option<String>, d: &Decision, via: &str, t: &Target, up: u64, down: u64, ms: u64) {
         self.engine
             .record(Line {

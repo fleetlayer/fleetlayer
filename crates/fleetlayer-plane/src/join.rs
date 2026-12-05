@@ -335,7 +335,6 @@ impl Joins {
         n
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn finish(
         us: &str,
         peer: &str,

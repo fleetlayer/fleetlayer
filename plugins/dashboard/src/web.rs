@@ -720,7 +720,10 @@ fn person_id(v: &Viewer) -> Option<&str> {
     v.person.as_ref().map(|p| p.sub.as_str())
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result<Viewer, Response> {
     let Some(v) = app.auth.viewer(headers).await else {
         let next: String = form_urlencoded::byte_serialize(here.as_bytes()).collect();
@@ -1744,7 +1747,10 @@ fn back_to_session(headers: &HeaderMap, node: &str, id: &str, done: Result<Strin
 /// The person a share is made as: the signed-in person, through the delegate token, from a form that's theirs, for a
 /// session in their view of the fleet. Chat shares are made only by a person, so never the login key or the
 /// dashboard's own rights. The control plane decides whether they may share it.
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn sharer(
     app: &App,
     headers: &HeaderMap,
@@ -2335,7 +2341,10 @@ fn notice_ok(headers: &HeaderMap, msg: &str, t: Option<&str>) -> bool {
 }
 
 /// The viewer, when they may act and the form is theirs.
-#[allow(clippy::result_large_err)]
+#[allow(
+    clippy::result_large_err,
+    reason = "an axum Response as the error, built once per request and returned at once, never stored"
+)]
 async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
     let v = viewer(app, headers, "/approvals").await?;
     if !auth_eq(&v.csrf, csrf) {

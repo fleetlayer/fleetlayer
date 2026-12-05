@@ -237,7 +237,6 @@ pub struct Letter<'a> {
 }
 
 /// The bytes a sender signs.
-#[allow(clippy::too_many_arguments)]
 fn signed_bytes(
     kind: &str,
     subject: &str,

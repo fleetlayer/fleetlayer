@@ -801,7 +801,6 @@ fn replace_keeping_mode(path: &Path, content: &str) -> anyhow::Result<()> {
 /// The `bao` commands for one node: the auth method (fine to run again), its policy and its role. Ask-each-time items
 /// live on a KV mount of their own (`--ask-kv`, default `secret-ask`) that these policies never name: within one
 /// OpenBao policy only the most specific path pattern applies, so a deny next to a broad grant wouldn't hold.
-#[allow(clippy::too_many_arguments)]
 pub fn openbao_config(
     node: &str,
     tenant_id: &str,

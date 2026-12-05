@@ -97,7 +97,7 @@ fn detect_blocking(cfg: &PlacementConfig) -> Placement {
 
 // ------------------------------------------------------------------ what kind of machine
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "used only on linux"))]
 /// What a Linux machine says about itself: the markers a container leaves, its firmware's vendor and product.
 #[derive(Debug, Default)]
 struct Signs {
@@ -114,7 +114,7 @@ struct Signs {
     cpu_hypervisor: bool,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "used only on linux"))]
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
 }
@@ -153,7 +153,7 @@ fn machine_kind() -> (&'static str, Option<&'static str>, Option<&'static str>) 
     ("machine", None, None)
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "used only on linux"))]
 /// Kind, engine and provider from what the machine says. A container first (it sees its host's firmware), then a
 /// hypervisor or cloud by the firmware's vendor and product.
 fn classify(s: &Signs) -> (&'static str, Option<&'static str>, Option<&'static str>) {
@@ -291,7 +291,7 @@ fn networks() -> Vec<Network> {
 /// One listening socket: its address (None: every address) and port.
 type Bound = (Option<Ipv4Addr>, u16);
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "used only on linux"))]
 /// The listening sockets in `/proc/net/tcp` (IPv4) or `tcp6` (IPv6): loopback ones left out, IPv6 ones bound to a
 /// specific address too (only IPv4 networks are reported), `::` and `0.0.0.0` as every address.
 fn parse_proc_net(text: &str, v6: bool) -> Vec<Bound> {
@@ -328,7 +328,7 @@ fn parse_proc_net(text: &str, v6: bool) -> Vec<Bound> {
     out
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "used only on macos"))]
 /// The listening sockets in `netstat -an -p tcp` on macOS: `tcp4 0 0 *.22 *.* LISTEN`, `tcp46 … *.443 …`,
 /// `tcp4 … 192.168.1.5.8080 …`.
 fn parse_netstat(text: &str) -> Vec<Bound> {

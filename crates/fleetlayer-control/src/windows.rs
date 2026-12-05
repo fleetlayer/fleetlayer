@@ -422,7 +422,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     .fetch_all(db)
     .await?;
     for r in rows {
-        #[allow(clippy::type_complexity)]
+        #[allow(clippy::type_complexity, reason = "one row's columns, named where the query reads them")]
         let (tenant, id, tgt, by, decided, expires, approver, ended_by): (
             String,
             String,

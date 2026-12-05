@@ -561,7 +561,6 @@ pub(crate) async fn by_admin(app: &App, tenant: &str, decided_by: &str) -> bool 
 
 /// Apply an approved proposal in one transaction: still pending, the part still at its base, the text written as the
 /// next version, and the proposal finished, with no other writer between. None when another pass got to it first.
-#[allow(clippy::too_many_arguments)]
 async fn apply(
     db: &Db,
     tenant: &str,

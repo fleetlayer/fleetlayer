@@ -733,7 +733,6 @@ impl Snapshot {
     }
 
     /// Build from the API's answers (also what the demo hands over).
-    #[allow(clippy::too_many_arguments)]
     pub fn from_parts(
         fleet: Result<Value, Failed>,
         events: Result<Value, Failed>,

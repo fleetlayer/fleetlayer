@@ -669,7 +669,6 @@ pub fn chat_passkey_not_in_session() -> String {
 /// a person or a team (`with`: a handle or `team:<name>`), to read or, with `chat`, also to say things in it and answer
 /// its prompts; `agents` (read only) reaches the grantee's agents too. Decided and audited as `by`'s `share` on the
 /// session; sharing again with the same grantee changes the sharer's own share. The grantee is told (`person.shared`).
-#[allow(clippy::too_many_arguments)]
 pub async fn create_session(
     app: &App,
     tenant: &str,
@@ -875,7 +874,6 @@ pub enum Shared {
 /// `by` (a person's ID, or an agent) opens `target` to the person with `handle`, until `until` (ms) or for good.
 /// Decided and audited as `by`'s `share`; a live share of the same page to the same person is extended instead.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub async fn create(
     app: &App,
     tenant: &str,
@@ -891,7 +889,6 @@ pub async fn create(
 
 /// [`create`], with the page's title for what the person is told (the Share pane knows it; an agent's share doesn't).
 /// A new share tells the person: `person.shared` on the `people` channel, for notifiers such as the Slack plugin.
-#[allow(clippy::too_many_arguments)]
 pub async fn create_titled(
     app: &App,
     tenant: &str,
@@ -1167,7 +1164,6 @@ pub async fn pages_base(app: &App, tenant: &str) -> Option<String> {
 
 /// The live share of `verb` on `target` to `person` by `by`, extended to `until`, or a new one: its ID, and whether
 /// it's new.
-#[allow(clippy::too_many_arguments)]
 async fn upsert(
     app: &App,
     tenant: &str,

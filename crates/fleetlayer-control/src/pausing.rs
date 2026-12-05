@@ -343,7 +343,6 @@ fn name_of(s: &Value, node: &str, id: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn pause(
     app: &App,
     tenant: &str,
@@ -413,7 +412,6 @@ async fn resume(app: &App, tenant: &str, x: &Paused, why: Option<&str>) {
 
 /// Ask a session to switch to `to` instead of pausing (`usage.pause.switch`): it writes its note and runs
 /// `fleetlayer session switch`; if it hasn't within [`SWITCH_WITHIN`], it's paused as usual.
-#[allow(clippy::too_many_arguments)]
 async fn ask_switch(
     app: &App,
     tenant: &str,

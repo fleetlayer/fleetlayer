@@ -139,7 +139,10 @@ fn recipient(r: &str) -> anyhow::Result<Box<dyn age::Recipient + Send>> {
         return Ok(Box::new(pq));
     }
     // Classic recipients are still accepted for an operator's existing key; prefer post-quantum ones.
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: an operator's existing escrow key is still accepted"
+    )]
     age::x25519::Recipient::from_str(r).map(|x| Box::new(x) as _).map_err(|e| anyhow!("not an age recipient: {e}"))
 }
 
@@ -1046,7 +1049,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(deprecated)]
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the test seals to a classic escrow key, as an operator's existing one"
+    )]
     fn a_replica_key_is_sealed_to_the_escrow_recipients() {
         use std::io::Read;
         use std::str::FromStr;

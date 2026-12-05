@@ -415,7 +415,10 @@ async fn spend_join(tx: &mut sqlx::SqliteConnection, join: &str, now: i64, from:
 fn seal_to(public_key: &str, plain: &[u8]) -> anyhow::Result<String> {
     use std::io::Write;
     use std::str::FromStr;
-    #[allow(deprecated)] // the node's classical key is what the control plane pins; this is a five-minute nonce
+    #[allow(
+        deprecated,
+        reason = "age's classic X25519 keys, deprecated in favour of post-quantum ones: the node's classic key is what the control plane pins; this seals a five-minute nonce"
+    )]
     let to = age::x25519::Recipient::from_str(public_key).map_err(|e| anyhow::anyhow!("bad key: {e}"))?;
     let enc = age::Encryptor::with_recipients(std::iter::once(&to as &dyn age::Recipient))
         .map_err(|e| anyhow::anyhow!("sealing: {e}"))?;

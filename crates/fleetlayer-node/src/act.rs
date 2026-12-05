@@ -762,7 +762,6 @@ pub(crate) fn holds(line: &str, text: &str, pills: &[u32]) -> bool {
 ///   person's own paste), it's left alone and refused as `left`.
 /// - **Another message:** while the earlier one sits there it's refused as `earlier_left` (messages go in order);
 ///   once the earlier one is stale and taken back, or gone from the box, it goes as usual.
-#[allow(clippy::too_many_arguments)]
 async fn say_into(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
@@ -1307,7 +1306,6 @@ async fn unqueue(
 /// footer no longer offers "esc to interrupt" (the turn may have ended while the text went in), the screen is read
 /// once more and Enter goes only if the box still holds exactly the text. What's left is the moment between the last
 /// read and Enter. A say that stops before Enter for another reason takes its own text back out ([`take_back`]).
-#[allow(clippy::too_many_arguments)]
 async fn type_in(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,

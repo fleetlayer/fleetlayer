@@ -94,7 +94,7 @@ pub enum ServerStatus {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // What the provider says, kept whole for logs and later use.
+#[allow(dead_code, reason = "what the provider says, kept whole for logs and later use")]
 pub struct Server {
     pub id: String,
     pub name: String,
@@ -125,7 +125,7 @@ pub enum ImageStatus {
 }
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // What the provider says, kept whole for logs and later use.
+#[allow(dead_code, reason = "what the provider says, kept whole for logs and later use")]
 pub struct Image {
     pub id: String,
     pub status: ImageStatus,
@@ -136,7 +136,7 @@ pub struct Image {
 
 /// A thing the plugin made that isn't a server or an image: an SSH key, a firewall, a primary IP.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // What the provider says, kept whole for logs and later use.
+#[allow(dead_code, reason = "what the provider says, kept whole for logs and later use")]
 pub struct Resource {
     pub kind: &'static str,
     pub id: String,

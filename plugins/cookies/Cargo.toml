@@ -39,4 +39,5 @@ libc = "0.2.191"
 unsafe_code = "deny"
 
 [lints.clippy]
+allow_attributes_without_reason = "deny"
 dbg_macro = "deny"

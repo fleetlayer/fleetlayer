@@ -670,7 +670,7 @@ pub async fn teams_sync(
 }
 
 /// A team and every team inside it, at any depth (`team:engineering` includes `team:platform`).
-#[allow(dead_code)] // decisions in the owning tenant (docs/sso.md, step 1b) use it
+#[allow(dead_code, reason = "decisions in the owning tenant (docs/sso.md, step 1b) use it")]
 pub async fn team_and_children(db: &Db, tenant: &str, name: &str) -> anyhow::Result<Vec<String>> {
     let all = teams(db, tenant).await?;
     let mut out = vec![name.to_string()];
@@ -1318,7 +1318,7 @@ pub async fn node_enrolled(db: &Db, tenant: &str, node: &str, by: &str) -> anyho
 
 /// Whether `agent` (`<tab>@<node>`, `-@<node>`, `plugin:<name>@<node>`) is a member of `tenant`: its node belongs to
 /// the tenant or one of its teams, or the tenant admitted it and its person (if a person owns it) is a member.
-#[allow(dead_code)] // decisions in the owning tenant (docs/sso.md, step 1b) use it
+#[allow(dead_code, reason = "decisions in the owning tenant (docs/sso.md, step 1b) use it")]
 pub async fn agent_is_member(db: &Db, tenant: &str, agent: &str) -> anyhow::Result<bool> {
     // The decisions' own snapshot, so which node of that name the tenant means is worked out in one place.
     let fleet = crate::directory::Fleet::load(db).await?;
