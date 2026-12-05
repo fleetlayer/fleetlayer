@@ -25,6 +25,26 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
         Ok(doc)
     }
 
+    /// Fleetlayer: the version of document `id` whose hmac is `hmac`, from this device's store or the server's, such as
+    /// the base a plain file on disk was last written from. The server keeps a version while a file points at it.
+    #[instrument(level = "debug", skip(self), err(Debug))]
+    pub async fn read_document_version(
+        &self, id: Uuid, hmac: DocumentHmac,
+    ) -> LbResult<DecryptedDocument> {
+        let key = {
+            let tx = self.ro_tx().await;
+            let db = tx.db();
+            let mut tree = (&db.base_metadata).to_staged(&db.local_metadata).to_lazy();
+            validate::is_document(tree.find(&id)?)?;
+            tree.decrypt_key(&id, &self.keychain)?
+        };
+        let encrypted = match self.docs.maybe_get(id, hmac).await? {
+            Some(encrypted) => encrypted,
+            None => self.fetch_doc(id, hmac).await?,
+        };
+        decrypt_decompress_document(&key, &encrypted)
+    }
+
     #[instrument(level = "debug", skip(self, content), err(Debug))]
     pub async fn write_document(&self, id: Uuid, content: &[u8]) -> LbResult<()> {
         // get info so we can do operations while not holding lock

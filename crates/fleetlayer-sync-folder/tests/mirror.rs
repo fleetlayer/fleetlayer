@@ -1,0 +1,359 @@
+//! Two devices of one account, each mirroring its own folder, syncing through the in-process server.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use fleetlayer_sync::io::docs::AsyncDocs;
+use fleetlayer_sync_folder::{Mirror, Options};
+use fleetlayer_sync_testutil::fleetlayer_sync_server::in_process::InMemoryServer;
+use fleetlayer_sync_testutil::*;
+use tempfile::TempDir;
+
+type TestMirror = Mirror<InMemoryServer, AsyncDocs>;
+
+struct Device {
+    mirror: TestMirror,
+    folder: TempDir,
+    state: TempDir,
+}
+
+impl Device {
+    fn path(&self, path: &str) -> std::path::PathBuf {
+        self.folder.path().join(path)
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let target = self.path(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, content).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.path(path)).unwrap_or_else(|err| panic!("{path}: {err}"))
+    }
+
+    fn files(&self) -> BTreeMap<String, String> {
+        files_in(self.folder.path())
+    }
+
+    async fn cycle(&mut self) {
+        self.mirror.cycle().await.unwrap();
+    }
+
+    /// Opens a new mirror on the same folder and state, as after a restart.
+    async fn restart(self, options: Options) -> Device {
+        let lb = self.mirror.lb().clone();
+        let mirror =
+            Mirror::open(lb, self.folder.path(), &self.state.path().join("state.json"), options).await.unwrap();
+        Device { mirror, folder: self.folder, state: self.state }
+    }
+}
+
+fn files_in(dir: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            let relative = path.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                found.insert(format!("{relative}/"), String::new());
+                folders.push(path);
+            } else {
+                found.insert(relative, String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned());
+            }
+        }
+    }
+    found
+}
+
+async fn device(lb: Lb, options: Options) -> Device {
+    let folder = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let mirror = Mirror::open(lb, folder.path(), &state.path().join("state.json"), options).await.unwrap();
+    Device { mirror, folder, state }
+}
+
+fn options(device: &str) -> Options {
+    Options { device: device.into(), ..Options::default() }
+}
+
+async fn pair_with(a: Options, b: Options) -> (Device, Device) {
+    let first = test_core_with_account().await;
+    first.sync().await.unwrap();
+    let second = another_client(&first).await;
+    second.sync().await.unwrap();
+    (device(first, a).await, device(second, b).await)
+}
+
+async fn pair() -> (Device, Device) {
+    pair_with(options("a"), options("b")).await
+}
+
+/// Each device cycles in turn until both folders hold the same, at most a few rounds.
+async fn settle(a: &mut Device, b: &mut Device) {
+    for _ in 0..4 {
+        a.cycle().await;
+        b.cycle().await;
+        if a.files() == b.files() {
+            a.cycle().await;
+            b.cycle().await;
+            return;
+        }
+    }
+    assert_eq!(a.files(), b.files(), "the folders didn't settle");
+}
+
+#[tokio::test]
+async fn new_files_and_folders_reach_the_other_device() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\n");
+    a.write("project/plan.md", "plan\n");
+    std::fs::create_dir_all(a.path("empty/inside")).unwrap();
+
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(b.read("notes.md"), "one\n");
+    assert_eq!(b.read("project/plan.md"), "plan\n");
+    assert!(b.path("empty/inside").is_dir());
+}
+
+#[tokio::test]
+async fn a_burst_of_new_files_goes_up_in_one_cycle() {
+    let (mut a, mut b) = pair().await;
+    for i in 0..300 {
+        a.write(&format!("out/{}/{i}.md", i % 7), &format!("note {i}\n"));
+    }
+
+    a.cycle().await;
+    b.cycle().await;
+
+    assert_eq!(a.mirror.stats.pushed_creates, 300 + 8);
+    assert_eq!(a.files(), b.files());
+}
+
+#[tokio::test]
+async fn edits_on_different_lines_merge_on_both_devices() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\ntwo\nthree\n");
+    settle(&mut a, &mut b).await;
+
+    a.write("notes.md", "ONE\ntwo\nthree\n");
+    b.write("notes.md", "one\ntwo\nthree\nfour\n");
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(a.read("notes.md"), "ONE\ntwo\nthree\nfour\n");
+    assert_eq!(b.read("notes.md"), "ONE\ntwo\nthree\nfour\n");
+}
+
+#[tokio::test]
+async fn an_edit_made_while_a_remote_change_waits_merges_through_its_base() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\ntwo\nthree\n");
+    settle(&mut a, &mut b).await;
+
+    // b's core takes a's change, but b's disk is edited before the change is written to it
+    a.write("notes.md", "one\ntwo\nthree\nfrom a\n");
+    a.cycle().await;
+    b.mirror.lb().sync().await.unwrap();
+    b.write("notes.md", "from b\none\ntwo\nthree\n");
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(b.read("notes.md"), "from b\none\ntwo\nthree\nfrom a\n");
+    assert_eq!(a.read("notes.md"), "from b\none\ntwo\nthree\nfrom a\n");
+}
+
+#[tokio::test]
+async fn two_rewrites_of_one_line_keep_both() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\ntwo\nthree\n");
+    settle(&mut a, &mut b).await;
+
+    a.write("notes.md", "one\ntwo, one way\nthree\n");
+    b.write("notes.md", "one\ntwo, another way\nthree\n");
+    settle(&mut a, &mut b).await;
+
+    let files = a.files();
+    let versions: Vec<&String> = files.iter().filter(|(path, _)| path.starts_with("notes")).map(|(_, c)| c).collect();
+    assert_eq!(versions.len(), 2, "{files:?}");
+    assert!(versions.contains(&&"one\ntwo, one way\nthree\n".to_string()), "{files:?}");
+    assert!(versions.contains(&&"one\ntwo, another way\nthree\n".to_string()), "{files:?}");
+}
+
+#[tokio::test]
+async fn two_edits_of_a_binary_file_keep_both() {
+    let (mut a, mut b) = pair().await;
+    a.write("image.bin", "first");
+    settle(&mut a, &mut b).await;
+
+    a.write("image.bin", "from a");
+    b.write("image.bin", "from b");
+    settle(&mut a, &mut b).await;
+
+    let files = a.files();
+    let versions: Vec<&String> = files.iter().filter(|(path, _)| path.starts_with("image")).map(|(_, c)| c).collect();
+    assert_eq!(versions.len(), 2, "{files:?}");
+}
+
+#[tokio::test]
+async fn renames_and_moves_keep_the_file() {
+    let (mut a, mut b) = pair().await;
+    a.write("inbox/todo.md", "todo\n");
+    for i in 0..5 {
+        a.write(&format!("project/{i}.md"), &format!("{i}\n"));
+    }
+    settle(&mut a, &mut b).await;
+    let todo = a.mirror.lb().get_by_path("inbox/todo.md").await.unwrap().id;
+    let project = a.mirror.lb().get_by_path("project").await.unwrap().id;
+
+    std::fs::create_dir_all(a.path("done")).unwrap();
+    std::fs::rename(a.path("inbox/todo.md"), a.path("done/todo.md")).unwrap();
+    std::fs::rename(a.path("project"), a.path("archive")).unwrap();
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(b.read("done/todo.md"), "todo\n");
+    assert!(!b.path("project").exists());
+    assert_eq!(b.read("archive/3.md"), "3\n");
+    assert_eq!(b.mirror.lb().get_by_path("done/todo.md").await.unwrap().id, todo);
+    assert_eq!(b.mirror.lb().get_by_path("archive").await.unwrap().id, project);
+    assert_eq!(a.mirror.stats.pushed_deletes, 0);
+}
+
+#[tokio::test]
+async fn deletes_reach_the_other_device() {
+    let (mut a, mut b) = pair().await;
+    a.write("keep.md", "keep\n");
+    a.write("old/gone.md", "gone\n");
+    settle(&mut a, &mut b).await;
+
+    std::fs::remove_dir_all(a.path("old")).unwrap();
+    settle(&mut a, &mut b).await;
+
+    assert!(!b.path("old").exists());
+    assert_eq!(b.read("keep.md"), "keep\n");
+}
+
+#[tokio::test]
+async fn a_file_deleted_elsewhere_but_edited_here_stays() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\n");
+    settle(&mut a, &mut b).await;
+
+    std::fs::remove_file(a.path("notes.md")).unwrap();
+    a.cycle().await;
+    b.write("notes.md", "one\nedited on b\n");
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(a.read("notes.md"), "one\nedited on b\n");
+    assert_eq!(b.read("notes.md"), "one\nedited on b\n");
+}
+
+#[tokio::test]
+async fn many_deletes_here_wait_for_approval() {
+    let (mut a, mut b) = pair_with(Options { guard: 3, ..options("a") }, options("b")).await;
+    for i in 0..5 {
+        a.write(&format!("notes/{i}.md"), "x\n");
+    }
+    settle(&mut a, &mut b).await;
+
+    std::fs::remove_dir_all(a.path("notes")).unwrap();
+    a.cycle().await;
+    b.cycle().await;
+
+    assert_eq!(a.mirror.paused().local.len(), 6, "five files and their folder");
+    assert!(a.mirror.paused().paths.contains(&"notes/4.md".to_string()));
+    assert!(b.path("notes/4.md").exists(), "nothing deleted elsewhere yet");
+
+    a.mirror.approve_deletes().await.unwrap();
+    assert!(a.mirror.paused().is_empty());
+    settle(&mut a, &mut b).await;
+    assert!(!b.path("notes").exists());
+}
+
+#[tokio::test]
+async fn many_deletes_here_can_be_undone() {
+    let (mut a, mut b) = pair_with(Options { guard: 3, ..options("a") }, options("b")).await;
+    for i in 0..5 {
+        a.write(&format!("notes/{i}.md"), &format!("{i}\n"));
+    }
+    settle(&mut a, &mut b).await;
+
+    std::fs::remove_dir_all(a.path("notes")).unwrap();
+    a.cycle().await;
+    a.mirror.restore_deletes().await.unwrap();
+    settle(&mut a, &mut b).await;
+
+    assert_eq!(a.read("notes/4.md"), "4\n");
+    assert_eq!(b.read("notes/4.md"), "4\n");
+    assert_eq!(a.mirror.stats.pushed_deletes, 0);
+}
+
+#[tokio::test]
+async fn many_deletes_from_elsewhere_wait_too_and_can_be_refused() {
+    let (mut a, mut b) = pair_with(options("a"), Options { guard: 3, ..options("b") }).await;
+    for i in 0..5 {
+        a.write(&format!("notes/{i}.md"), &format!("{i}\n"));
+    }
+    settle(&mut a, &mut b).await;
+
+    std::fs::remove_dir_all(a.path("notes")).unwrap();
+    a.cycle().await;
+    b.cycle().await;
+    assert_eq!(b.mirror.paused().remote.len(), 6);
+    assert_eq!(b.read("notes/2.md"), "2\n");
+
+    // b's person says no: b's copies go back up as new files
+    b.mirror.restore_deletes().await.unwrap();
+    settle(&mut a, &mut b).await;
+    assert_eq!(a.read("notes/2.md"), "2\n");
+}
+
+#[tokio::test]
+async fn ignored_files_stay_on_their_device() {
+    let (mut a, mut b) = pair().await;
+    a.write("project/.git/HEAD", "ref\n");
+    a.write("project/node_modules/x/index.js", "x\n");
+    a.write("project/.plan.md.swp", "swap\n");
+    a.write("project/plan.md", "plan\n");
+    a.cycle().await;
+    b.cycle().await;
+
+    assert_eq!(b.files().keys().cloned().collect::<Vec<_>>(), vec!["project/", "project/plan.md"]);
+}
+
+#[tokio::test]
+async fn a_restart_picks_up_where_it_left_off() {
+    let (mut a, mut b) = pair().await;
+    a.write("notes.md", "one\n");
+    settle(&mut a, &mut b).await;
+
+    let mut a = a.restart(options("a")).await;
+    a.cycle().await;
+    assert_eq!(a.mirror.stats.pushed_creates + a.mirror.stats.pushed_writes + a.mirror.stats.pulled_writes, 0);
+
+    // a change made while it was stopped still goes up
+    a.write("notes.md", "one\ntwo\n");
+    let mut a = a.restart(options("a")).await;
+    settle(&mut a, &mut b).await;
+    assert_eq!(b.read("notes.md"), "one\ntwo\n");
+}
+
+#[tokio::test]
+async fn a_folder_that_already_has_files_adopts_the_same_and_keeps_the_rest() {
+    let (mut a, mut b) = pair().await;
+    a.write("same.md", "same\n");
+    a.write("differs.md", "from a\n");
+    a.cycle().await;
+    b.write("same.md", "same\n");
+    b.write("differs.md", "from b\n");
+    b.write("only-b.md", "b\n");
+
+    settle(&mut a, &mut b).await;
+
+    let files = b.files();
+    assert_eq!(files["same.md"], "same\n");
+    assert_eq!(files["differs.md"], "from a\n");
+    assert_eq!(files["differs (conflict b).md"], "from b\n");
+    assert_eq!(files["only-b.md"], "b\n");
+    assert_eq!(b.mirror.stats.pulled_writes + b.mirror.stats.pulled_creates, 1, "only differs.md written");
+}

@@ -169,6 +169,14 @@ Most releases need only the installer or a node's own update. These need more, o
   node, and upgrades them in health-checked waves that roll a failing cell back. Admission policies let it start only
   the releases you approved and act only inside the cells' namespaces; it never holds the cells' secrets. The cells
   image is `deploy/Dockerfile.cells`.
+- **Plain folders on top of that engine** (`fleetlayer-sync-folder`): a folder on disk and the engine kept in step, so
+  a person's notes or an agent's working folder can sync as ordinary files. Nothing uses it yet. Each round pushes
+  what changed on disk (a burst of new files in one change; renames and moves keep the file's identity; an edit
+  merges with what came in meanwhile), syncs, then writes what came from elsewhere, each file written whole or not at
+  all. Two edits that can't merge keep both, the other device's as `name (conflict <device>).md`. A file deleted
+  elsewhere while it was being edited here stays. More than 50 deletes at once, from either side, wait for a person
+  to approve or undo them. Version-control folders, build output and editors' scratch files never sync. A folder
+  that already has files when it's first linked adopts the copies both sides share instead of doubling them.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

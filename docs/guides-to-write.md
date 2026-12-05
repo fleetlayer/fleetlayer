@@ -2959,3 +2959,22 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   reports only IPv4. Listening ports come from `/proc/net/tcp` and `tcp6` (and `netstat` on macOS). node.yaml's
   `placement: { host: … }` names a VM's host.
 - **Where it lives now:** `crates/fleetlayer-node/src/placement.rs`, `docs/dashboard.md` (`node.status`).
+
+## Keeping a plain folder in step with a sync engine: four ways to lose or double files
+
+- **What it is:** a layer that mirrors a folder on disk into a sync engine (Lockbook's, or any other with ids and
+  versions) and back. Done naively it loses or doubles files in four ways. Linking a folder that already holds files
+  on two machines uploads each file twice, as two files with the same name. A delete from another device that crosses
+  an edit made here removes the edited file from disk before the edit reaches anyone. Moving a file into a folder
+  that doesn't exist yet in the engine becomes a delete and a create, so the file loses its identity and its history,
+  and another device's concurrent edit to it is lost. And when two edits can't merge, a conflict copy with the
+  engine's default name ("name copy.md") doesn't say where it came from.
+- **How it was solved:** a folder's first round syncs and pulls before pushing anything, adopting each file already
+  present on both sides by path (same content: adopted; different: both kept). An edit pushed from disk is marked
+  pending until a sync confirms it, and a remote delete never removes a pending or changed file: it goes up again
+  instead. A move creates its destination folder first, so the engine moves the same file. Two edits that can't
+  merge keep the local one under the name and the other as `name (conflict <device>).ext`. More than 50 deletes in
+  one round, from either side, wait for a person to approve or undo them. Each write to disk goes to a temporary file
+  beside the target, renamed into place, and the folder watcher ignores those temporary files.
+- **Where it lives now:** `crates/fleetlayer-sync-folder` (`src/lib.rs`, tests in `tests/mirror.rs`). To write
+  into: a sync guide once the node plugin ships (sc-9523).

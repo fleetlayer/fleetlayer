@@ -1,0 +1,24 @@
+[package]
+name = "fleetlayer-sync-folder"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Keeps a plain folder on disk and a fleetlayer-sync core the same"
+publish = false
+
+[dependencies]
+fleetlayer-sync = { path = "../fleetlayer-sync" }
+notify = "8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+fleetlayer-sync-testutil = { path = "../fleetlayer-sync-testutil" }
+tempfile = "3"
+
+[lints]
+workspace = true
