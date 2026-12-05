@@ -93,6 +93,7 @@ sealed interface Route {
     data object Icons : Route
     data object Groups : Route
     data object Approver : Route
+    data object PlaneRoot : Route
 
     /** A request waiting for the person's say-so, by its ID only: the screen fetches the rest. */
     data class Approval(val id: String) : Route
@@ -296,6 +297,7 @@ private fun SettingsPage(route: Route, back: () -> Unit, push: (Route) -> Unit) 
         Route.Icons -> IconSettings(back)
         Route.Groups -> GroupsEditor(back)
         Route.Approver -> ApproverSettings(back)
+        Route.PlaneRoot -> PlaneRootSettings(back)
         else -> Blank()
     }
 }

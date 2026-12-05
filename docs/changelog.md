@@ -94,6 +94,11 @@ Most releases need only the installer or a node's own update. These need more, o
   prompt's "No, and tell Claude what to do differently" take your words (the permission's are sent as a message after
   the refusal). Before, only one question with one pick could be answered there. A prompt option now carries the
   asker's `preview` (Claude Code's AskUserQuestion).
+- **The phone app makes a plane's root, and recovers it with the kit** (sc-9574). Settings, then Plane root: the
+  plane's ID to check, the setup code, and this phone's secure-hardware key (face or fingerprint for every signature)
+  as the root's first admin; the recovery kit is shown once and never kept. Every look checks the chain from version 1
+  against the phone's pin. Recover with the kit's code makes the phone the only admin and shows a new kit.
+  [Plane root](plane-root.md#in-the-fleetlayer-app).
 - **A question no longer goes missing when a node restarts.** The Claude Code plugin kept a session's question or plan
   only in memory, so a deploy while one showed left the session blocked with nothing to answer from the phone or
   `fleetlayer sessions`. Now it reads a question or plan still waiting from the transcript when it starts, and the node

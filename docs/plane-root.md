@@ -97,6 +97,25 @@ Without `--kit` it asks you to type the code. This device becomes the plane's on
 `--kit-out`, and the old kit stops working. A key this device had for the plane before is kept beside the new one,
 renamed. Store the new kit as you did the first.
 
+## In the Fleetlayer app
+
+On the phone app (iPhone and Android), **Settings, then Plane root**, for the fleet that's shown:
+
+- **No root yet:** it shows the plane's ID from its card (checked to come from the card's keys) for you to compare
+  with your plane's page, and takes the setup code. Make the root makes this phone's admin key in its secure hardware
+  (the Secure Enclave, or the Android Keystore's StrongBox or TEE), which signs only with your face or fingerprint,
+  signs version 1 with it and sends it. The recovery kit is shown once, to copy into your password manager or print:
+  the app never keeps the recovery key, and asks before the kit is closed.
+- **A root:** its ID, version, how many admins it has and whether this phone is one. Each look checks the chain from
+  version 1 against what this phone pinned (kept in the app's settings, so signing out of the fleet doesn't forget it)
+  and refuses a swapped, rolled-back or forked chain, or a root the plane stopped serving.
+- **Recover:** type or paste the kit's code. This phone becomes the only admin, with a new key, and a new kit is shown.
+  Any other phone that was an admin sees it's no longer one, and its key is removed.
+
+If the plane's answer is lost, the kit is still shown, marked as maybe not taken: the next look at the page settles
+it, keeping this phone's new key if the plane took the version and removing it if not. The app doesn't yet pin a root
+ID you give it (`--root`) or make a sealing key for [envelopes](envelopes.md): do those from the command line.
+
 ## How it stays safe
 
 - **The control plane can't sign.** It takes a version only when it extends the chain it has and is signed as the

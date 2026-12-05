@@ -1,0 +1,45 @@
+package ai.fleetlayer.mobile.core
+
+import ai.fleetlayer.mobile.ui.toByteArray
+import ai.fleetlayer.mobile.ui.toNSData
+import platform.Foundation.NSData
+
+/**
+ * A plane root's cryptography on iOS: CryptoKit's Curve25519 and P256, which Kotlin can't call, so the host app sets
+ * these when it starts (iosApp's `PlaneRootKeys.swift`). Each takes and gives raw bytes; a verify that can't parse a
+ * key or a signature answers false.
+ */
+object IosPlaneRootBridge {
+    var ed25519Public: ((NSData) -> NSData?)? = null
+    var ed25519Sign: ((NSData, NSData) -> NSData?)? = null
+    var ed25519Verify: ((NSData, NSData, NSData) -> Boolean)? = null
+    var p256Verify: ((NSData, NSData, NSData) -> Boolean)? = null
+    var p256OnCurve: ((NSData) -> Boolean)? = null
+    var random32: (() -> NSData?)? = null
+}
+
+private class CryptoKitPlaneRootCrypto(
+    val edPublic: (NSData) -> NSData?,
+    val edSign: (NSData, NSData) -> NSData?,
+    val edVerify: (NSData, NSData, NSData) -> Boolean,
+    val pVerify: (NSData, NSData, NSData) -> Boolean,
+    val onCurve: (NSData) -> Boolean,
+    val random: () -> NSData?,
+) : PlaneRootCrypto {
+    override fun ed25519Public(seed: ByteArray) = edPublic(seed.toNSData())?.toByteArray() ?: throw PlaneRootProblem("not an Ed25519 seed")
+    override fun ed25519Sign(seed: ByteArray, message: ByteArray) =
+        edSign(seed.toNSData(), message.toNSData())?.toByteArray() ?: throw PlaneRootProblem("couldn't sign with the recovery key")
+    override fun ed25519Verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray) =
+        edVerify(publicKey.toNSData(), message.toNSData(), signature.toNSData())
+    override fun p256Verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray) =
+        pVerify(publicKey.toNSData(), message.toNSData(), signature.toNSData())
+    override fun p256OnCurve(publicKey: ByteArray) = onCurve(publicKey.toNSData())
+    override fun random32() = random()?.toByteArray()?.takeIf { it.size == 32 } ?: throw PlaneRootProblem("no random bytes")
+}
+
+actual fun platformPlaneRootCrypto(): PlaneRootCrypto? = with(IosPlaneRootBridge) {
+    CryptoKitPlaneRootCrypto(
+        ed25519Public ?: return null, ed25519Sign ?: return null, ed25519Verify ?: return null,
+        p256Verify ?: return null, p256OnCurve ?: return null, random32 ?: return null,
+    )
+}

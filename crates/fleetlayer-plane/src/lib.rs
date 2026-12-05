@@ -461,6 +461,13 @@ mod tests {
 
     const NOW: i64 = 1_800_000_000;
 
+    /// A plane's ID from its card's genesis key and recovery hash: the apps check a card's ID the same way
+    /// (apps/mobile/shared PlaneRootTests), against this value.
+    #[test]
+    fn a_plane_id_from_fixed_keys() {
+        assert_eq!(plane_id_from_hash(&[1; 32], &[2; 32]), "fp_6xivncmyupqlp7upwdevwlwkg4");
+    }
+
     struct P {
         g: Key,
         r: Key,

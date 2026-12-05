@@ -1,0 +1,175 @@
+package ai.fleetlayer.mobile.ui
+
+import ai.fleetlayer.mobile.app.RecoveryKit
+import ai.fleetlayer.mobile.app.RootStanding
+import ai.fleetlayer.mobile.core.PlaneRootProblem
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.launch
+
+private val monoValue = Type.body.mono().copy(letterSpacing = 0.sp, lineHeight = 22.sp)
+
+/**
+ * The fleet's plane root (sc-9574, docs/plane-root.md): made here on a plane without one, with the operator's setup
+ * code and this phone's secure-hardware key; where it stands; and recovery with the kit.
+ */
+@Composable
+fun PlaneRootSettings(back: () -> Unit) {
+    val model = LocalModel.current
+    val roots = remember(model.client) { model.planeRoots() }
+    val scope = rememberCoroutineScope()
+    var standing by remember { mutableStateOf<RootStanding?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var setupCode by remember { mutableStateOf("") }
+    var recoveryCode by remember { mutableStateOf("") }
+    var recovering by remember { mutableStateOf(false) }
+    var kit by remember { mutableStateOf<RecoveryKit?>(null) }
+
+    fun run(work: suspend () -> Unit) {
+        busy = true
+        problem = null
+        scope.launch {
+            try {
+                work()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PlaneRootProblem) {
+                problem = e.message
+            } catch (e: Exception) {
+                problem = "Couldn't reach the plane."
+            } finally {
+                busy = false
+            }
+        }
+    }
+    fun refresh() = run { standing = roots?.standing() }
+    LaunchedEffect(roots) { if (roots != null) refresh() }
+
+    Pushed("Plane root", back) {
+        FormScroll {
+            when (val s = standing) {
+                null -> if (problem == null && roots != null) {
+                    Box(Modifier.fillMaxSize().padding(top = 40.dp)) { Spinner(Modifier.align(Alignment.Center)) }
+                }
+                is RootStanding.None -> {
+                    FormSection(footer = "Check it's the ID your plane's page shows.") {
+                        row { ValueRow(it, "Plane", s.plane, mono = true) }
+                    }
+                    val unavailable = roots?.unavailable()
+                    FormSection(footer = unavailable ?: "From your plane's operator. This phone becomes the root's admin, with $presenceCheck.") {
+                        row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
+                        row {
+                            ButtonRow(it, "Make the root", enabled = !busy && unavailable == null && setupCode.isNotBlank()) {
+                                run {
+                                    kit = roots?.make(s.plane, setupCode)
+                                    setupCode = ""
+                                    standing = roots?.standing()
+                                }
+                            }
+                        }
+                    }
+                }
+                is RootStanding.Made -> {
+                    FormSection {
+                        row { ValueRow(it, "Plane", s.plane, mono = true) }
+                        row { ValueRow(it, "Root", s.state.root, mono = true) }
+                        row { ValueRow(it, "Version", "${s.state.version}") }
+                        row { ValueRow(it, "Admins", "${s.state.admins.size}") }
+                        row { ValueRow(it, "This phone", if (s.admin) "Admin" else "Not an admin") }
+                    }
+                    FormSection(header = "Recovery kit", footer = "Makes this phone the only admin. The kit stops working, and you get a new one.") {
+                        row { FieldRow(it, "FLR1-…", recoveryCode, { recoveryCode = it }, FieldKind.SECRET) }
+                        row { ButtonRow(it, "Recover", colours.red, enabled = !busy && recoveryCode.isNotBlank()) { recovering = true } }
+                    }
+                }
+            }
+            if (roots == null) {
+                FormSection { row { FormRow(it) { Txt("This phone can't hold a plane's admin key.", Type.body, colours.secondary) } } }
+            }
+            problem?.let { p ->
+                FormSection { row { FormRow(it) { Txt(p, Type.body, colours.red) } } }
+                FormSection { row { ButtonRow(it, "Try again", enabled = !busy) { refresh() } } }
+            }
+        }
+    }
+    if (recovering) {
+        Confirm(
+            "Recover the plane?",
+            "Every other admin device stops being one.",
+            "Recover",
+            act = {
+                run {
+                    kit = roots?.recover(recoveryCode)
+                    recoveryCode = ""
+                    standing = roots?.standing()
+                }
+            },
+            dismiss = { recovering = false },
+        )
+    }
+    kit?.let { KitSheet(it) { kit = null } }
+}
+
+/** The recovery kit, shown once: the code, and the page to print or keep in a password manager. */
+@Composable
+private fun KitSheet(kit: RecoveryKit, dismiss: () -> Unit) {
+    // The older clipboard: its replacement takes a platform's own clip entry, which common code can't make.
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+    // Closed only on purpose: nothing shows the kit again.
+    var closing by remember { mutableStateOf(false) }
+    Sheet("Recovery kit", fraction = 0.92f, dismiss = { closing = true }, trailing = SheetButton("Done", prominent = true) { closing = true }) {
+        FormScroll {
+            if (kit.uncertain) {
+                FormSection {
+                    row {
+                        FormRow(it) {
+                            Txt(
+                                "The plane's answer was lost, so it may not have been taken. Keep this kit: it works if it was.",
+                                Type.body, colours.orange,
+                            )
+                        }
+                    }
+                }
+            }
+            FormSection(footer = "Print it or save it in your password manager. This phone doesn't keep it.") {
+                row {
+                    FormRow(it) {
+                        SelectionContainer { Txt(kit.code, monoValue) }
+                    }
+                }
+                row { ButtonRow(it, "Copy the code") { clipboard.setText(AnnotatedString(kit.code)) } }
+                row { ButtonRow(it, "Copy the kit") { clipboard.setText(AnnotatedString(kit.text)) } }
+            }
+            FormSection {
+                row {
+                    FormRow(it) {
+                        Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            SelectionContainer { Txt(kit.text, Type.footnote.mono(), colours.secondary) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (closing) Confirm("Kept the kit?", "This phone won't show it again.", "Done", act = dismiss, dismiss = { closing = false })
+}

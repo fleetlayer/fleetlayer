@@ -76,7 +76,10 @@ fun SettingsScreen(push: (Route) -> Unit) {
                 row { ToggleRow(it, "Expand tool calls", settings.expandTools) { on -> model.settings = model.settings.copy(expandTools = on) } }
                 row { ToggleRow(it, "Disable all animations", settings.still) { on -> model.settings = model.settings.copy(still = on) } }
             }
-            FormSection { row { PushRow(it, "Approve from this phone") { push(Route.Approver) } } }
+            FormSection(gap = 4.dp) {
+                row { PushRow(it, "Approve from this phone") { push(Route.Approver) } }
+                if (model.planeRoots() != null) row { PushRow(it, "Plane root") { push(Route.PlaneRoot) } }
+            }
             FormSection { row { ToggleRow(it, "Show conversation details", settings.debug) { on -> model.settings = model.settings.copy(debug = on) } } }
             model.crashReports?.takeIf { it.available }?.let { reports ->
                 var sending by remember { mutableStateOf(reports.wanted) }

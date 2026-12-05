@@ -2783,9 +2783,15 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   Footguns: make the root yourself in a terminal, never through an agent; check the plane ID `init` shows against the
   one your operator gave you; a root that already exists when you run `init` means someone used the code first; keep
   the kit out of any vault an agent's token reads; a proxy that routes by path must pass
-  `/.well-known/fleetlayer-plane-root`.
+  `/.well-known/fleetlayer-plane-root` (on Nathan's fleet it went to the sign-in page, a 303 to `/_/login`, while
+  `/.well-known/fleetlayer-plane` beside it worked: check both with curl after setting up the proxy).
+  The phone app (sc-9574) does the same from Settings, then Plane root, with its Secure Enclave or Keystore key. Its
+  footguns: a phone keeps the recovery key only in memory, so the kit is shown once and the app asks before it's
+  closed; a lost answer keeps the kit and the new key, and the next look settles whether the plane took the version;
+  the code's last character carries only padding bits in base32, so a typo test must change another one.
 - **Where the knowledge lives:** `docs/plane-root.md`, `crates/fleetlayer-plane/src/root.rs`,
-  `apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift`.
+  `apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift`, `apps/mobile/shared/.../core/PlaneRoot.kt` and
+  `app/PlaneRoots.kt`.
 
 ## Payloads a hosted plane can store but not read: envelopes sealed to each reader's key
 

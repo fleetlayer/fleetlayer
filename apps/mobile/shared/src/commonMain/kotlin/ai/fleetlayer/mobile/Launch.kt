@@ -20,6 +20,7 @@ import ai.fleetlayer.mobile.app.Network
 import ai.fleetlayer.mobile.app.NetworkSignIn
 import ai.fleetlayer.mobile.app.OpenLock
 import ai.fleetlayer.mobile.app.Phone
+import ai.fleetlayer.mobile.app.PlaneRoots
 import ai.fleetlayer.mobile.app.Preferences
 import ai.fleetlayer.mobile.app.RefusingSigner
 import ai.fleetlayer.mobile.app.Saved
@@ -33,7 +34,9 @@ import ai.fleetlayer.mobile.app.deviceName
 import ai.fleetlayer.mobile.app.filePictures
 import ai.fleetlayer.mobile.app.fileStores
 import ai.fleetlayer.mobile.app.memoryPictures
+import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.platformPlaneRootCrypto
 import ai.fleetlayer.mobile.core.Grouping
 import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.demo.DemoOptions
@@ -107,6 +110,7 @@ fun launch(
         crashReports = crashReports,
         push = phone.push,
         sharedSent = phone.handoff?.folder(SHARED_SENT),
+        planeRootsFor = planeRoots(phone.approverKeys, preferences),
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -172,6 +176,23 @@ internal fun signers(hardware: ApproverHardware?): (Account) -> ApprovalSigner =
         madeUp(account.address) -> DemoSigner()
         hardware == null -> RefusingSigner("This phone has nowhere safe to keep a key that approves.")
         else -> HardwareSigner(hardware, approverTag(account))
+    }
+}
+
+/**
+ * Each fleet's plane root: its admin key in the phone's secure hardware, the pins in the app's preferences. None for
+ * the made-up fleets, or on a phone without secure hardware or the root's cryptography.
+ */
+internal fun planeRoots(hardware: ApproverHardware?, preferences: Preferences): (Client<*>, Account) -> PlaneRoots? = { client, account ->
+    val crypto = platformPlaneRootCrypto()
+    if (madeUp(account.address) || hardware == null || crypto == null) {
+        null
+    } else {
+        PlaneRoots(
+            client, account.address, crypto, hardware, preferences,
+            now = { kotlin.time.Clock.System.now().epochSeconds },
+            today = { kotlin.time.Clock.System.now().toString().take(10) },
+        )
     }
 }
 

@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             bridge.askApple = { UIApplication.shared.registerForRemoteNotifications() }
         }
         UNUserNotificationCenter.current().delegate = self
+        PlaneRootKeys.install()
         return true
     }
 

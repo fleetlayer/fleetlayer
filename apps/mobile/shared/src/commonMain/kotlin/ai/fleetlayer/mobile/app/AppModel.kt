@@ -125,6 +125,8 @@ class AppModel(
     private val push: PushPlatform? = null,
     /** Where the share sheet leaves the messages it sent ([SharedMessage]), for the conversations to show. */
     private val sharedSent: Folder? = null,
+    /** A fleet's plane root, as this phone handles it: null where the phone can't hold an admin key (the demo). */
+    private val planeRootsFor: (Client<*>, Account) -> PlaneRoots? = { _, _ -> null },
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -346,6 +348,12 @@ class AppModel(
         fleet = Fleet()
         loaded = false
         sections = emptyList()
+    }
+
+    /** The shown fleet's plane root ([PlaneRoots]); null when none is shown or this phone can't hold its key. */
+    fun planeRoots(): PlaneRoots? {
+        val client = client ?: return null
+        return planeRootsFor(client, current ?: return null)
     }
 
     private fun enter(account: Account) {
