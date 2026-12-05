@@ -51,13 +51,19 @@ pub async fn post_view(
     let Some(device) = crate::devices::of(&app, &headers).await? else {
         return Err((StatusCode::FORBIDDEN, "a browser tab is taken over from a person's own signed-in device".into()));
     };
-    let opened = open(&app, crate::db::DEFAULT_TENANT, &device.who(), &device.id, &r).await;
+    let opened = open(&app, crate::db::DEFAULT_TENANT, &device.who(), (&device.id, &device.person), &r).await;
     Ok(Json(opened.map_err(crate::api::rpc_status)?))
 }
 
-/// Make a browser view for `person` (`person:<handle>`) on `device`: the decision, the session's browser, the stream,
+/// Make a browser view for `person` (`person:<handle>`, ID `person_id`) on `device`: the decision, the session's browser, the stream,
 /// and the serving node told to show it. Answers `{streamId, browser, node, until}`.
-pub async fn open(app: &Arc<App>, tenant: &str, person: &str, device: &str, r: &ViewRequest) -> Result<Value, RpcError> {
+pub async fn open(
+    app: &Arc<App>,
+    tenant: &str,
+    person: &str,
+    (device, person_id): (&str, &str),
+    r: &ViewRequest,
+) -> Result<Value, RpcError> {
     let (name, node) = r
         .session
         .rsplit_once('@')
@@ -180,6 +186,7 @@ pub async fn open(app: &Arc<App>, tenant: &str, person: &str, device: &str, r: &
         app2.streams.forget(&id2).await;
     });
     let caller = app.streams.caller_of(&tool_stream).await.unwrap_or_else(|| target.clone());
+    let session = caller.clone();
     let serve = l::BrowserViewServe {
         stream_id: id.clone(),
         tool_stream_id: tool_stream,
@@ -187,6 +194,8 @@ pub async fn open(app: &Arc<App>, tenant: &str, person: &str, device: &str, r: &
         caller,
         person: person.into(),
         until,
+        tenant: tenant.into(),
+        person_id: person_id.into(),
     };
     let asked_node =
         server.request_within::<_, Value>(l::method::BROWSER_VIEW_SERVE, &serve, std::time::Duration::from_secs(20)).await;
@@ -196,5 +205,8 @@ pub async fn open(app: &Arc<App>, tenant: &str, person: &str, device: &str, r: &
         failed(format!("refused by {serve_node}: {}", e.message)).await;
         return Err(e);
     }
-    Ok(json!({"streamId": id, "browser": format!("{tool}@{serve_node}"), "node": serve_node, "until": until}))
+    // What the device describes the view as in its handshake, the same as the node is told: a plane that tells them
+    // different things breaks the seal (`fleetlayer_plane::view::View`).
+    Ok(json!({"streamId": id, "browser": format!("{tool}@{serve_node}"), "node": serve_node, "until": until,
+        "session": session, "tenant": tenant, "personId": person_id}))
 }

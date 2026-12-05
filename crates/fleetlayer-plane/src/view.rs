@@ -9,8 +9,8 @@
 //! 3. The phone proves second, with its approver key (ES256 from the Secure Enclave or Android's keystore, or
 //!    Ed25519), once the node's proof checks out.
 //!
-//! The transcript binds the protocol and suite, the view (tenant, node, stream, session, person, until) as the control
-//! plane described it to both ends, both keys' IDs, both nonces, both ephemeral keys and the ML-KEM key and
+//! The transcript binds the protocol and suite, the view (tenant, node, stream, session, person and their ID, until) as the control
+//! plane described it to both ends, both keys and the approver key's ID, both nonces, both ephemeral keys and the ML-KEM key and
 //! ciphertext: a proof made for one view never opens another, and a plane that swaps a key or relabels a view breaks
 //! the proofs. Session keys come from both secrets together under this protocol's own labels, one per direction, so
 //! breaking X25519 alone reads nothing and nothing here ever shares keys with a plane link. Frames are
@@ -46,6 +46,9 @@ pub struct View {
     pub session: String,
     /// `person:<handle>`.
     pub person: String,
+    /// The person's ID (`p_…`), as the sign-in service pins their phone's approver key under: the node refuses a phone
+    /// pinned for anyone else.
+    pub person_id: String,
     /// Until when, Unix milliseconds.
     pub until: i64,
 }
@@ -64,6 +67,8 @@ pub struct Hello {
     pub kem_key: String,
     /// The phone's approver key, which proves in step 3.
     pub device: Admin,
+    /// The approver key's ID at the control plane and the sign-in service (`apk_…`), which the node looks it up by.
+    pub approver_key: String,
 }
 
 /// A hello's parts, decoded and checked: this protocol and suite only, a 32-byte nonce and ephemeral key, an ML-KEM-768
@@ -89,6 +94,12 @@ impl Hello {
             return Err(format!("an ML-KEM-768 key is {KEM_KEY_LEN} bytes"));
         }
         self.device.public()?;
+        let id_ok = self.approver_key.strip_prefix("apk_").is_some_and(|r| {
+            !r.is_empty() && r.len() <= 64 && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        });
+        if !id_ok {
+            return Err("the hello's approver key ID isn't one".into());
+        }
         Ok(HelloParts { nonce: b32(&self.nonce, "nonce")?, eph: b32(&self.eph, "ephemeral key")?, kem_key })
     }
 }
@@ -135,7 +146,7 @@ impl Role {
 pub fn transcript(
     view: &View,
     node: (&str, &[u8; 32]),
-    device: &Admin,
+    (device, approver_key): (&Admin, &str),
     nonces: (&[u8; 32], &[u8; 32]),
     ephs: (&[u8; 32], &[u8; 32]),
     kem_key: &[u8],
@@ -146,7 +157,7 @@ pub fn transcript(
     }
     let until = view.until.to_be_bytes();
     let device_key = device.public()?;
-    let parts: [&[u8]; 18] = [
+    let parts: [&[u8]; 20] = [
         PROTOCOL.as_bytes(),
         SUITE.as_bytes(),
         view.tenant.as_bytes(),
@@ -154,11 +165,13 @@ pub fn transcript(
         view.stream_id.as_bytes(),
         view.session.as_bytes(),
         view.person.as_bytes(),
+        view.person_id.as_bytes(),
         &until,
         node.0.as_bytes(),
         node.1,
         device.alg.name().as_bytes(),
         &device_key,
+        approver_key.as_bytes(),
         nonces.0,
         nonces.1,
         ephs.0,
@@ -218,6 +231,7 @@ mod tests {
             stream_id: "s1".into(),
             session: "review@agents".into(),
             person: "person:nathan".into(),
+            person_id: "p_nathan".into(),
             until: 1_800_000_000_000,
         }
     }
@@ -240,7 +254,7 @@ mod tests {
         let ne = Ephemeral::generate().unwrap();
         let nn = [9u8; 32];
         let (ct, node_mlkem) = encapsulate(&kem_key).unwrap();
-        let t = transcript(&view(), ("kid1", &nk), &device, (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t = transcript(&view(), ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
         let node_proof = node_key.sign(&proof_message(Role::Node, &t)).to_bytes();
         // The phone checks it, then proves.
         check_node_proof(node_key.verifying_key().as_bytes(), &node_proof, &t).unwrap();
@@ -251,14 +265,20 @@ mod tests {
         // Another view, node key ID or device gives another transcript.
         let mut other = view();
         other.stream_id = "s2".into();
-        let t2 = transcript(&other, ("kid1", &nk), &device, (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t2 = transcript(&other, ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
         assert!(check_node_proof(node_key.verifying_key().as_bytes(), &node_proof, &t2).is_err());
-        let t3 = transcript(&view(), ("kid2", &nk), &device, (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t3 = transcript(&view(), ("kid2", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
         assert_ne!(t, t3);
         let swapped = Admin::new(crate::root::Alg::EdDSA, key(4).verifying_key().as_bytes()).unwrap();
-        let t4 = transcript(&view(), ("kid1", &nk), &swapped, (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        let t4 = transcript(&view(), ("kid1", &nk), (&swapped, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
         assert_ne!(t, t4);
-        assert!(transcript(&view(), ("kid1", &nk), &device, (&pn, &nn), (&pe.public(), &ne.public()), &kem_key[1..], &ct).is_err());
+        let t5 = transcript(&view(), ("kid1", &nk), (&device, "apk_2"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        assert_ne!(t, t5, "another approver key ID");
+        let mut someone_else = view();
+        someone_else.person_id = "p_dana".into();
+        let t6 = transcript(&someone_else, ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key, &ct).unwrap();
+        assert_ne!(t, t6, "another person");
+        assert!(transcript(&view(), ("kid1", &nk), (&device, "apk_1"), (&pn, &nn), (&pe.public(), &ne.public()), &kem_key[1..], &ct).is_err());
         // Both ends' keys.
         let phone_x = pe.agree(&ne.public()).unwrap();
         let phone_m = pk.decapsulate(&ct).unwrap();
@@ -291,6 +311,7 @@ mod tests {
             eph: enc(&[2; 32]),
             kem_key: enc(&KemSecret::generate().unwrap().public()),
             device: device.clone(),
+            approver_key: "apk_1".into(),
         };
         let parts = good.check().unwrap();
         assert_eq!((parts.nonce, parts.eph), ([1; 32], [2; 32]));
@@ -305,6 +326,8 @@ mod tests {
         assert!(refused(&|h| h.eph = format!("{}=", enc(&[2; 32]))), "padding isn't strict base64url");
         assert!(refused(&|h| h.kem_key = enc(&[0; 32])));
         assert!(refused(&|h| h.device.kid = "aaaaaaaaaaaaaaaa".into()), "a key ID that isn't its key's");
+        assert!(refused(&|h| h.approver_key = "apk_../x".into()), "an approver key ID that isn't one");
+        assert!(refused(&|h| h.approver_key = "key_1".into()));
     }
 
     /// Proofs start with the header the node's workload key signs under, and nothing else it signs does.

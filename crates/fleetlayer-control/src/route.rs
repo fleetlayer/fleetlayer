@@ -3803,9 +3803,10 @@ mod tests {
             crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
             let r = |session: &str| crate::browser_view::ViewRequest { session: session.into(), browser: None };
+            let id_of = |who: &str| if who == "person:nathan" { ids[0].clone() } else { ids[1].clone() };
             let open = |who: &'static str, req: crate::browser_view::ViewRequest| {
-                let app = app.clone();
-                async move { crate::browser_view::open(&app, "default", who, "dev1", &req).await }
+                let (app, id) = (app.clone(), id_of(who));
+                async move { crate::browser_view::open(&app, "default", who, ("dev1", &id), &req).await }
             };
             let e = open("person:nathan", r("review@home")).await.unwrap_err();
             assert!(e.message.contains("has no browser open"), "{}", e.message);
@@ -3844,6 +3845,10 @@ mod tests {
             let serve = served.iter().find(|p| p["toolStreamId"] == "tool-stream-1").expect("the node was asked");
             assert_eq!((serve["person"].as_str(), serve["caller"].as_str()), (Some("person:nathan"), Some("review@home")));
             assert_eq!(serve["streamId"], opened["streamId"]);
+            // Both ends are told the same view, for their handshake.
+            assert_eq!((serve["tenant"].as_str(), opened["tenant"].as_str()), (Some("default"), Some("default")));
+            assert_eq!(opened["session"], serve["caller"]);
+            assert_eq!((opened["personId"].as_str(), serve["personId"].as_str()), (Some(ids[0].as_str()), Some(ids[0].as_str())));
             // One tab has one view, refused before anyone is asked to approve another.
             let e = open("person:nathan", r("review@home")).await.unwrap_err();
             assert_eq!(e.message, "someone is already using that browser tab");

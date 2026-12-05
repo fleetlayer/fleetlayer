@@ -837,7 +837,7 @@ enrolled with its token) are removed with it, however it goes. With it:
   out as it is. 404 when nothing there shows that path or it isn't such an image; 429 past 512 MiB of images a minute for one person (a call that fails counts as 1 MiB). Only a person's
   device reads images: `image` in an agent's or a plugin's transcript read is refused. The path must be in the
   message as the agent wrote it and as redaction left it; the node logs each path it serves.
-- `POST /v1/sessions/browser/view {session, browser?}` → `{streamId, browser, node, until}`: take over a session's
+- `POST /v1/sessions/browser/view {session, browser?}` → `{streamId, browser, node, until, session, tenant, personId}`: take over a session's
   browser tab (below, "Taking over a browser tab").
 - `GET /v1/me/view` → `{rev, view: {icons, groups}}`: how the person likes their fleet shown, the same on all their
   devices and theirs alone (nobody else reads it; it changes nothing about what they may see). `icons` maps
@@ -1189,11 +1189,19 @@ so a node that can't show tabs yet refuses).
 - **Limits.** One view a tab, at most two a person and twenty a tenant; each at most 15 minutes, less when an
   approval for a while ends sooner. Frames are at most 1 MiB either way. Requests count against the person's rate
   for acting on that session.
+- **What the node checks.** The node serving the browser checks the request again: a browser connection it serves
+  now, to that session, ending within 15 minutes (a minute's slack for clocks), in the node's own fleet at the sign-in
+  service. It accepts only a phone whose approver key the sign-in service pins, under the ID the phone's hello names,
+  for the person the view is for: the control plane can't send one person's view to someone else's phone, though who
+  may take over is still its decision. A node with no sign-in service shows no tab to a phone. A node runs at most
+  four handshakes at once and one per tab, each within two minutes, and tells a refused phone why in plain words (a
+  hint only: it isn't sealed, so the control plane could change or drop it). The tab itself (its
+  pictures, taps and typing) is still being built: today a view that seals ends at once, saying so inside the seal.
 - **The stream.** The answer's `streamId` is a stream like a shared tool's: the device connects to
   `/v1/stream/<streamId>?side=use` with its own token (the only stream a device joins, and only the view made for that
   device), and the node serving the browser gets `link/browser_view_serve` and connects as `serve`. The control plane
   copies frames unread.
-- **The seal** (being built: the handshake is defined, nodes use it once their half ships). The device and the node
+- **The seal.** The device and the node
   seal everything between them, so the control plane never reads a frame or what the person types
   (`fleetlayer_plane::view`), in the pattern of the plane link: the device's hello carries a nonce, an ephemeral
   X25519 key, an ephemeral ML-KEM-768 key and its approver key; the node answers with its own nonce, ephemeral key and
@@ -1202,7 +1210,7 @@ so a node that can't show tabs yet refuses).
   with its approver key, which the node accepts only when the sign-in service has it pinned for that person (so the
   control plane can't stand in for the phone with a key of its own; for this to hold, the control plane and the
   sign-in service must not be run by the same party). The transcript binds the view as the control plane described it to both ends (tenant, node,
-  stream, session, person, until), the node's workload key and the device's approver key, and the whole exchange, so a relabelled view or a swapped key breaks the
+  stream, session, person and their ID, until), the node's workload key and the device's approver key and its ID, and the whole exchange, so a relabelled view or a swapped key breaks the
   proofs. Keys come from both secrets together, one per direction, under the view's own labels; frames are
   ChaCha20-Poly1305 with a counter nonce, and one that doesn't open ends the view.
 - **Ending.** The view ends when either side closes, when the session's browser connection closes, when the device is

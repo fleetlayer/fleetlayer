@@ -127,7 +127,7 @@ pub async fn serve_apply(node: &Node, r: l::OwnFileApply) -> Result<Value, RpcEr
             g.person
         )));
     }
-    let pin = pinned_key(&issuer, &key_id).await.map_err(RpcError::refused)?;
+    let pin = crate::openbao::pinned_key(&issuer, &key_id).await.map_err(RpcError::refused)?;
     if pin.person != g.person || pin.tenant != g.tenant {
         return Err(RpcError::refused(format!("approval {id} was signed by someone else's device")));
     }
@@ -166,39 +166,6 @@ pub async fn serve_apply(node: &Node, r: l::OwnFileApply) -> Result<Value, RpcEr
             .map_err(RpcError::refused)?;
     tracing::info!(file = %g.name, by = %s("from"), key = %key_id, "own instruction file changed: {outcome}");
     Ok(json!({"applied": true, "outcome": outcome}))
-}
-
-/// An approver key as the person's sign-in service pinned it.
-struct Pin {
-    tenant: String,
-    person: String,
-    sign_key: String,
-}
-
-async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
-    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || key.len() > 128 {
-        return Err("the approver key's ID isn't one".into());
-    }
-    let http = crate::openbao::client()?;
-    let r = http
-        .get(format!("{issuer}/workload/approver_keys/{key}"))
-        .send()
-        .await
-        .map_err(|e| format!("the sign-in service ({issuer}) can't be reached: {e}"))?;
-    if r.status() == reqwest::StatusCode::NOT_FOUND {
-        return Err(format!(
-            "approver key {key} isn't pinned at {issuer}: its person confirms it on the sign-in service's page first"
-        ));
-    }
-    if !r.status().is_success() {
-        return Err(format!("the sign-in service answered {}", r.status()));
-    }
-    let v: Value = r.json().await.map_err(|e| format!("the sign-in service's answer: {e}"))?;
-    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
-    if s("key") != key || s("tenant").is_empty() || s("person").is_empty() || s("signKey").is_empty() {
-        return Err("the sign-in service's answer isn't a pinned approver key".into());
-    }
-    Ok(Pin { tenant: s("tenant"), person: s("person"), sign_key: s("signKey") })
 }
 
 /// The new text in the file's place, if it still holds `was`: for an approval (`Some`), recorded as used first, once

@@ -832,8 +832,8 @@ pub struct ToolServe {
 
 /// A person takes over a session's browser tab from their device (sc-9817): the node serving the browser connects to
 /// `/v1/stream/<streamId>?side=serve` and shows the tab the session's own browser connection (`toolStreamId`) works
-/// in, to the device at the other end. The control plane copies what passes unread; the node seals it to the device
-/// (a later stage of sc-9817: until then nodes refuse).
+/// in, to the device at the other end. The control plane copies what passes unread; the node and the device seal it
+/// between them (`fleetlayer_plane::view`), describing the view to each other as this names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserViewServe {
@@ -848,6 +848,12 @@ pub struct BrowserViewServe {
     pub person: String,
     /// When the view ends whatever happens (milliseconds since the epoch).
     pub until: i64,
+    /// The control plane's tenant the view is in, as the device's answer names it too.
+    #[serde(default)]
+    pub tenant: String,
+    /// The person's ID (`p_…`): the node accepts only a phone the sign-in service pins for them.
+    #[serde(default)]
+    pub person_id: String,
 }
 
 /// The most bytes in one frame of a browser view, either way.

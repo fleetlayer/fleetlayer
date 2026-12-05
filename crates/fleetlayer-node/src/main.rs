@@ -7,6 +7,7 @@ mod acp_host;
 mod act;
 mod audit;
 mod browser_bridge;
+mod browser_view;
 mod browser_guard;
 mod browser_redact;
 mod capabilities;
@@ -165,6 +166,8 @@ pub struct Node {
     pub gate: gate::Health,
     /// Live connections to the tools this node shares: closed cleanly when the node stops.
     pub tool_connections: Arc<tools::Connections>,
+    /// The browser connections this node serves now, for a person's phone to see (sc-9817).
+    pub browser_views: Arc<browser_view::Targets>,
     pub readings: readings::Readings,
     /// Every secret delivered to this node, redacted from what leaves it (`secrets.rs`).
     pub secrets: secrets::Secrets,
@@ -248,6 +251,7 @@ impl Node {
             opt_ins: Default::default(),
             gate: Default::default(),
             tool_connections: Arc::default(),
+            browser_views: Arc::default(),
             readings: Default::default(),
             secrets: secrets::Secrets::new(home.into()),
             skills: Default::default(),
@@ -444,6 +448,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         opt_ins: tools::OptIns::default(),
         gate: gate::Health::default(),
         tool_connections: Arc::default(),
+        browser_views: Arc::default(),
         readings: readings::Readings::default(),
         secrets: secrets::Secrets::new(config::home()),
         skills: skills::at_start(cfg.skills, &config::home(), env!("CARGO_PKG_VERSION")),

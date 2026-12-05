@@ -622,11 +622,7 @@ impl Handler for FromControl {
             }
             l::method::PARSE => crate::parsers::serve(&self.node, params(p)?).await,
             l::method::TOOL_SERVE => crate::tools::serve(self.node.clone(), params(p)?).await,
-            // Showing a session's browser tab to a person's device comes with the bridge's half (sc-9817, stage B):
-            // until then, refused in words.
-            l::method::BROWSER_VIEW_SERVE => {
-                Err(RpcError::refused("this node can't show a browser tab to a phone yet: update Fleetlayer on it"))
-            }
+            l::method::BROWSER_VIEW_SERVE => crate::browser_view::serve(self.node.clone(), params(p)?).await,
             l::method::TERMINAL_SERVE => crate::terminals::serve(self.node.clone(), params(p)?).await,
             l::method::COMMAND_SERVE => crate::commands::serve(self.node.clone(), params(p)?).await,
             l::method::PAGES_SERVE => crate::pages::serve(self.node.clone(), params(p)?).await,

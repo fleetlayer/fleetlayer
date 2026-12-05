@@ -487,6 +487,42 @@ fn errors(v: &Value) -> String {
     if e.is_empty() { "no reason given".into() } else { e.join("; ") }
 }
 
+/// An approver key as the person's sign-in service pinned it.
+pub(crate) struct Pin {
+    pub tenant: String,
+    pub person: String,
+    /// The key, standard base64 (a P-256 point for a phone's Secure Enclave or keystore key).
+    pub sign_key: String,
+}
+
+/// The approver key `key` as the sign-in service at `issuer` has it pinned (never the control plane's copy): own
+/// instruction files (sc-8682) and browser views (sc-9817) check a phone's key against this.
+pub(crate) async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
+    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || key.len() > 128 {
+        return Err("the approver key's ID isn't one".into());
+    }
+    let http = client()?;
+    let r = http
+        .get(format!("{issuer}/workload/approver_keys/{key}"))
+        .send()
+        .await
+        .map_err(|e| format!("the sign-in service ({issuer}) can't be reached: {e}"))?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(format!(
+            "approver key {key} isn't pinned at {issuer}: its person confirms it on the sign-in service's page first"
+        ));
+    }
+    if !r.status().is_success() {
+        return Err(format!("the sign-in service answered {}", r.status()));
+    }
+    let v = json_of(r).await;
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    if s("key") != key || s("tenant").is_empty() || s("person").is_empty() || s("signKey").is_empty() {
+        return Err("the sign-in service's answer isn't a pinned approver key".into());
+    }
+    Ok(Pin { tenant: s("tenant"), person: s("person"), sign_key: s("signKey") })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

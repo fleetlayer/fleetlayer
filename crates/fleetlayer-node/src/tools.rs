@@ -1798,6 +1798,8 @@ async fn mcp_pipe<R, W, S>(
 {
     let filter = Some(effective_filter(&config));
     let tool = config.name.clone();
+    // A browser connection is one a person's phone may see while it runs (sc-9817).
+    let _view_target = config.is_browser().then(|| node.browser_views.add(&stream_id, &tool, &caller));
     let node_name = node.name.clone();
     let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
     let (mut ws_tx, mut ws_rx) = ws.split();
