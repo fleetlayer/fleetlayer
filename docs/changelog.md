@@ -177,6 +177,9 @@ Most releases need only the installer or a node's own update. These need more, o
   null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
+- **With sealed names, a privileged agent is still kept from other fleets** (sc-10057). The check of what an agent
+  could read elsewhere found sessions by their tabs, which nodes no longer report while names are sealed, and so
+  found none: it now finds them by session ID.
 - **With sealed names, subscriptions start their session by ID** (sc-10056). A subscription for a session named by
   its ID finds it running by that ID and resumes it by ID, under the tab its node knows it by; one that can't be
   resumed starts fresh in a `sub-<id>` tab. A handoff's new session can read its note in the first minutes, before

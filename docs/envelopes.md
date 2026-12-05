@@ -167,9 +167,10 @@ the node it names and never an older one after a newer (remembered until that no
   subscribes itself is named by its ID, the plane finds it running by that ID, and resumes it by ID under the tab its
   node knows it by. One its harness can't resume any more starts fresh in a tab named from its ID (`sub-1a2b3c4d`).
   A handoff's new session may read its note from its node in the first minutes, before the plane knows its ID.
-- **What doesn't work yet with names sealed:** interviews (the guest's tab isn't seen), the warning on a guest's
-  share about what the access policy lets it read, and suggested folders for a new session in the dashboard
-  (sc-10057); until then, keep `sealed_names` off where you rely on them.
+- **Interviews and guests:** an interviewer is recorded by the session ID its start answers with, and the check
+  that keeps a privileged agent from talking to another fleet finds the sessions it could read by their IDs.
+- **What doesn't work yet with names sealed:** suggested folders for a new session in the dashboard (sc-10079); and
+  an interviewer whose harness never reports its session ID isn't recognised.
 
 ## The API
 

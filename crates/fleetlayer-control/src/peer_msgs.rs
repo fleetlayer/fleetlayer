@@ -453,11 +453,19 @@ async fn check_privileged(app: &App, tenant: &str, agent: &str, signer_node: Opt
     if signer_node == Some(node) {
         out.push("its node holds the plane signer".into());
     }
-    // Other sessions it could read or steer.
-    let sessions = sqlx::query(
-        "SELECT node, json_extract(data, '$.meta.tab') FROM sessions WHERE tenant = ? AND node != ? AND
-           json_extract(data, '$.meta.tab') IS NOT NULL LIMIT 100",
-    )
+    // Other sessions it could read or steer: by tab, or by session ID where none is reported (names sealed, sc-10057;
+    // a sealed fleet's rules treat a node's sessions alike, so either names the same rules).
+    // Sealed, the rules can name only whole nodes, so one session per node answers for all of them, and no node is
+    // left out past the limit.
+    let query = if crate::route::names_sealed() {
+        "SELECT node, MIN(json_extract(data, '$.sessionId')) FROM sessions
+           WHERE tenant = ? AND node != ? AND json_extract(data, '$.sessionId') != '' GROUP BY node LIMIT 500"
+    } else {
+        "SELECT node, COALESCE(json_extract(data, '$.meta.tab'), json_extract(data, '$.sessionId')) FROM sessions
+           WHERE tenant = ? AND node != ?
+           AND COALESCE(json_extract(data, '$.meta.tab'), json_extract(data, '$.sessionId')) IS NOT NULL LIMIT 100"
+    };
+    let sessions = sqlx::query(query)
     .bind(tenant)
     .bind(node)
     .fetch_all(db)
@@ -490,7 +498,7 @@ async fn sharing(db: &Db, tenant: &str, agent: &str) -> Vec<String> {
         .await
         .unwrap_or_default()
         .iter()
-        .map(|s| s["meta"]["tab"].as_str().unwrap_or("(no tab)").to_string())
+        .map(|s| s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or("(no tab)").to_string())
         .filter(|t| t != tab)
         .collect()
 }
@@ -1509,6 +1517,33 @@ mod tests {
             .unwrap();
         }
         assert_eq!(sharing(&db, "default", "front desk@ci").await, vec!["builder".to_string()]);
+    }
+
+    /// With names sealed nodes report no tabs: the sessions an agent could read elsewhere are found by their IDs, so a
+    /// privileged agent is still refused (sc-10057).
+    #[tokio::test]
+    async fn an_agent_that_may_read_sessions_with_sealed_names_is_still_too_privileged() {
+        let app = App {
+            db: crate::db::open_memory().await.unwrap(),
+            links: Default::default(),
+            hook_limits: Default::default(),
+            admin_token_hash: Default::default(),
+            streams: Default::default(),
+            authz: Default::default(),
+            audit: crate::audit::Audit::new(None),
+        };
+        for n in ["ci", "laptop"] {
+            crate::db::enrol(&app.db, "default", n).await.unwrap();
+        }
+        crate::people::agent_admit(&app.db, "default", "*@ci", "admin").await.unwrap();
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        sqlx::query("INSERT INTO sessions (tenant, node, session_id, data, updated_at) VALUES ('default', 'laptop', 'u3', ?, 0)")
+            .bind(serde_json::json!({"sessionId": "u3", "meta": {}}).to_string())
+            .execute(&app.db)
+            .await
+            .unwrap();
+        let why = check_privileged(&app, "default", "front@ci", None).await;
+        assert!(why.iter().any(|w| w.contains("read u3@laptop")), "{why:?}");
     }
 
     async fn guest_db() -> Db {
