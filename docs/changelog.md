@@ -56,8 +56,8 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Architecture's Cloud layout says what each machine is.** A physical machine, a VM or a container, with its
   hypervisor or cloud, and a VM or container sits right under the machine it runs on (sc-9416).
 - **A build queue's alert no longer flaps at its threshold.** Once `lease.queue` has tripped, it clears only when the
-  oldest wait is under half of `alert_wait_after` and five minutes have passed, so a pool running right at its
-  threshold no longer wakes its subscriber every minute.
+  oldest wait is under half of `alert_wait_after` and five minutes have passed, and once cleared it trips again only
+  five minutes later, so a pool running right at its threshold no longer wakes its subscriber every minute.
 - **The cell manager's image ships with each release.** `ghcr.io/fleetlayer/fleetlayer-cells:<tag>` (x86-64 and ARM,
   each with its own platform's Litestream, checked against its SHA-256) is built, signed and attested with the other
   images and listed in `IMAGES`; `fleetlayer-cells` is in the release tarballs. `scripts/release/verify` expects the

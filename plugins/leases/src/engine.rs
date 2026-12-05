@@ -277,7 +277,8 @@ pub struct State {
     /// The kinds whose `lease.queue` has tripped and not yet cleared.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub queue_alerted: std::collections::BTreeSet<String>,
-    /// When each kind's `lease.queue` last went out while tripped: it's said again every REMIND while the wait lasts.
+    /// When each kind's `lease.queue` last went out: said again every REMIND while tripped, and neither cleared nor
+    /// tripped again within QUEUE_HOLD of the last one.
     #[serde(default)]
     pub queue_alerted_at: BTreeMap<String, Timestamp>,
     /// The kinds the authority has seen in its settings, for `start_down` (None until the first look, which takes

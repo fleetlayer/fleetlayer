@@ -1492,6 +1492,21 @@ async fn a_kinds_queue_and_idle_signals_trip_once_and_clear() {
     a.round().await;
     eventually(|| of(&fake, "lease.queue").len() == 3).await;
     assert_eq!(of(&fake, "lease.queue")[2].body["state"], "cleared");
+    // Someone has waited past the threshold again a minute after the clear: held until the clear is five minutes old.
+    {
+        let s = a.settings.lock().await.clone();
+        let mut e = a.engine.lock().await;
+        e.acquire(&s, build("d@laptop", true), now).unwrap();
+        for l in e.state.leases.values_mut().filter(|l| l.phase == Phase::Waiting) {
+            l.requested_at = now - mins(6);
+        }
+    }
+    a.round().await;
+    assert_eq!(of(&fake, "lease.queue").len(), 3, "not tripped again within five minutes of clearing");
+    a.engine.lock().await.state.queue_alerted_at.insert("build-server".into(), now - mins(6));
+    a.round().await;
+    eventually(|| of(&fake, "lease.queue").len() == 4).await;
+    assert_eq!(of(&fake, "lease.queue")[3].body["state"], "tripped");
 }
 
 /// A kind marked down isn't idle: `lease.idle` never trips while it's down (however long nobody has used it), a

@@ -565,7 +565,9 @@ impl Authority {
                     let waited = oldest.map(|o| now.duration_since(o)).unwrap_or(SignedDuration::ZERO);
                     // A margin, so a pool running right at its threshold doesn't flap (agents-build-4 tripped and
                     // cleared about every minute, 5 Dec 2026): once tripped, it clears only when the oldest wait is
-                    // under half the threshold and the last tripped event is QUEUE_HOLD old.
+                    // under half the threshold and the last event is QUEUE_HOLD old; once cleared, it trips again
+                    // only QUEUE_HOLD after the clear (a down pool member whose pool frees and fills cleared and
+                    // tripped a minute apart, 5 Dec 2026).
                     let was = engine.state.queue_alerted.contains(&k.name);
                     let held = engine
                         .state
@@ -573,7 +575,7 @@ impl Authority {
                         .get(&k.name)
                         .is_none_or(|at| now.duration_since(*at) >= QUEUE_HOLD);
                     let tripped =
-                        if was { !(held && (!ready || waited < after / 2)) } else { ready && waited >= after };
+                        if was { !(held && (!ready || waited < after / 2)) } else { held && ready && waited >= after };
                     // Still waiting long after it said so: once more every REMIND, in case that event was missed.
                     let remind = tripped
                         && engine.state.queue_alerted.contains(&k.name)
@@ -593,7 +595,7 @@ impl Authority {
                             )
                         } else {
                             engine.state.queue_alerted.remove(&k.name);
-                            engine.state.queue_alerted_at.remove(&k.name);
+                            engine.state.queue_alerted_at.insert(k.name.clone(), now);
                             format!("{}: no one has waited {} for a slot now", k.name, crate::engine::words(after))
                         };
                         let summary = if remind { format!("{summary} (still)") } else { summary };
