@@ -1399,6 +1399,13 @@ managers, machines that sleep.
   and the plugin runs its own small loop (pings every 30 s, a new connection after 90 s of silence). Written:
   `docs/plugins/slack.md`, `plugins/slack/skill/SKILL.md`. Still to write: the hosted path (a Marketplace app whose
   HTTP ingress seals bodies to the customer's node), and Slack's AI-app surfaces once the plugin uses them.
+- **An agent driving a browser reads a token off the page by accident.** Adding scopes to a Slack app in the person's
+  Chrome, the agent searched the OAuth page with a broad pattern, and the result carried the Bot User OAuth Token's
+  value, since the accessibility tree holds the field's text. Fixed by revoking the app's tokens (Revoke All OAuth
+  Tokens), reinstalling, and the person pasting the new token into 1Password; the old one answered `account_inactive`
+  within seconds. Rule now in `skills/fleetlayer-browser/SKILL.md`: on a page that shows a secret, find elements by an
+  exact label, never snapshot it, and rotate anything that leaks. A browser tool that redacts token-shaped text from
+  snapshots would make it structural.
 - **An agent answering in a team channel doesn't know who reads the answer.** Connecting a person's own agent to a
   channel their colleagues read means its answers reach the colleagues too, while the agent has the person's private
   notes and the company's finances within reach. A rule only in the skill is easy to miss in the moment. Solved: the
