@@ -49,8 +49,11 @@ if [ "${1:-}" = --in-slot ]; then
   ssh_q "$host" "SHA=$sha FULL=$full SRC=$src R=$registry/fleetlayer ROOT=$root PUSH='$push_env' BINS='$bins' PKGS='$pkgs' bash -s" > /dev/null 2>&1 <<'REMOTE'
 cd $SRC
 rm -f $ROOT/$SHA.status $ROOT/$SHA.why
+# Four jobs at once, inside a 12 GB cap; when that runs out of memory (the node binary at opt-level 3 beside three
+# other crates was killed on 5 Dec), the same build carries on one job at a time from where it stopped. A real compile
+# error fails the second try too, in seconds.
 nohup sh -c "
-docker run --rm --memory 12g --memory-swap 12g -e FLEETLAYER_COMMIT=$FULL -v $SRC:/src -v $ROOT/target:/src/target -v fleetlayer-cargo-registry:/usr/local/cargo/registry -w /src rust:1.99.1-bookworm sh -c 'cargo build --release --locked -j 4 $PKGS && cargo build --release --locked -j 4 --manifest-path plugins/matrix/Cargo.toml --target-dir target && rm -rf dist && mkdir dist && cd target/release && cp fleetlayer-matrix $BINS ../../dist/ && cd ../.. && bash scripts/collect-skills dist/skills' > $ROOT/$SHA.log 2>&1 &&
+docker run --rm --memory 12g --memory-swap 12g -e FLEETLAYER_COMMIT=$FULL -v $SRC:/src -v $ROOT/target:/src/target -v fleetlayer-cargo-registry:/usr/local/cargo/registry -w /src rust:1.99.1-bookworm sh -c '{ cargo build --release --locked -j 4 $PKGS || cargo build --release --locked -j 1 $PKGS; } && cargo build --release --locked -j 4 --manifest-path plugins/matrix/Cargo.toml --target-dir target && rm -rf dist && mkdir dist && cd target/release && cp fleetlayer-matrix $BINS ../../dist/ && cd ../.. && bash scripts/collect-skills dist/skills' > $ROOT/$SHA.log 2>&1 &&
 mkdir -p dist/control && cp dist/fleetlayer-control dist/control/ &&
 DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.prebuilt -t $R/control:$SHA dist/control >> $ROOT/$SHA.log 2>&1 &&
 docker run --rm $R/control:$SHA --version >> $ROOT/$SHA.log 2>&1 &&
