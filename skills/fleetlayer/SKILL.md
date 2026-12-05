@@ -457,8 +457,9 @@ On another node both are the `interrupt` verb, which asks the person for each pr
 
 **Optional work and usage.** A session with a tier pauses by itself when the share of the week left across its
 accounts runs low (tier 1 first, at 30% by default, then 2 at 15%, 3 at 5%) and carries on after the reset. Give one
-to work that can wait (a second worker, a tidy-up) when the person asks for it or the work is clearly optional; a
-session may set its own:
+to work that can wait (a second worker, a tidy-up) when the person asks for it or the work is clearly optional. A
+session may lower its own tier; raising it or unpausing itself is checked by the policy like a change to another
+session's, and a start on another node is approved with its tier:
 
 ```sh
 fleetlayer session start --tab worker-2 --cwd ~/src/app --tier 1 --prompt "…"

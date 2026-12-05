@@ -56,7 +56,7 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   usage tier and its parent. A node that drops held messages (the session ended while
   paused, or past the cap of 50) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
   control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, why?}` sets
-  a session's tier.
+  a session's tier: checked as `close` on it, except a session lowering its own (or giving itself one).
 
 ## 2. Naming rules for extensions
 

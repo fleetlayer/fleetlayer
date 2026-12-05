@@ -607,7 +607,7 @@ async fn plugin_start(
             node.name
         ))
     })?;
-    let req = l::SessionStart { node: on, spec, caller: format!("plugin:{plugin}"), justification: why };
+    let req = l::SessionStart { node: on, spec, caller: format!("plugin:{plugin}"), justification: why, tier: None };
     peer.request_within(l::method::SESSION_START, &req, crate::start::REMOTE_TIMEOUT).await
 }
 

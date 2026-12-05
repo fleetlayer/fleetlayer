@@ -1799,6 +1799,7 @@ pub(crate) mod tests {
             spec: Default::default(),
             caller: "front".into(),
             justification: None,
+            tier: None,
         };
         let e = crate::route::start_session(&a, t, "home", start).await.unwrap_err();
         assert!(e.message.contains("talks to other fleets"), "{e:?}");

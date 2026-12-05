@@ -190,7 +190,31 @@ pub async fn start_session_via(
     }
     let caller = format!("{}@{from_node}", t.caller);
     crate::peer_msgs::refuse_contained(&app.db, tenant, &caller, "start or resume sessions").await?;
-    start_checked(app, tenant, &caller, t, via, None).await
+    // The tier it's given once running is part of what an approval of it says yes to, and is set here, not by a later
+    // `link/session_tier` the approval never saw (sc-9655).
+    let tier = t.tier;
+    if tier.is_some_and(|t| !(1..=9).contains(&t)) {
+        return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
+    }
+    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    let node = t.node.clone();
+    let mut started = start_checked(app, tenant, &caller, t, via, bound).await?;
+    if let Some(tier) = tier {
+        let set = match started.session_id.as_deref() {
+            Some(id) => {
+                crate::pausing::tier_new_session(app, tenant, &node, id, tier, &caller).await.map_err(|e| e.to_string())
+            }
+            None => Err("the node didn't say which session it started".to_string()),
+        };
+        match set {
+            Ok(()) => started.tier = Some(tier),
+            Err(e) => {
+                tracing::warn!(node = %node, "setting a new session's tier: {e}");
+                started.tier_error = Some(format!("it started without its tier {tier}: {e}"));
+            }
+        }
+    }
+    Ok(started)
 }
 
 /// A start a subscription makes (`starts.rs`), by `-@<node>`: its approval is bound to `bound` (what the person
@@ -232,6 +256,7 @@ pub async fn resume_as_person(
         spec: l::StartSpec { resume: Some(session_id.to_string()), notify: Some(l::Notify::Off), ..Default::default() },
         caller: String::new(),
         justification: None,
+        tier: None,
     };
     start_checked(app, tenant, person, t, "resume", None).await
 }
@@ -289,7 +314,7 @@ pub async fn start_as_person(
         };
         spec.prompt = Some(p);
     }
-    let t = l::SessionStart { node: node.to_string(), spec, caller: String::new(), justification: None };
+    let t = l::SessionStart { node: node.to_string(), spec, caller: String::new(), justification: None, tier: None };
     // The tier it's given once running is part of what an approval of it says yes to.
     let bound = tier.map(|_| start_spec_tiered(&t, tier));
     start_checked(app, tenant, person, t, "start", bound).await
@@ -524,7 +549,8 @@ pub async fn serve_interview(
     spec: l::StartSpec,
 ) -> Result<l::SessionStarted, RpcError> {
     let caller = format!("plugin:guests@{node}");
-    let t = l::SessionStart { node: node.into(), spec, caller: "plugin:guests".into(), justification: None };
+    let t =
+        l::SessionStart { node: node.into(), spec, caller: "plugin:guests".into(), justification: None, tier: None };
     serve_start(app, tenant, &caller, t).await
 }
 
@@ -1730,6 +1756,7 @@ mod tests {
             },
             caller: "planning".into(),
             justification: None,
+            tier: None,
         };
         let (plain, detail) = start_spec(&start(None));
         assert_eq!(detail, "resume session s1 as review on laptop");
@@ -1946,6 +1973,7 @@ mod tests {
                 },
                 caller: caller.into(),
                 justification: None,
+                tier: None,
             }
         }
 
@@ -2855,6 +2883,61 @@ mod tests {
             assert!(home.served.lock().await.is_empty());
             start(Some(2)).await.unwrap();
             assert_eq!(home.served.lock().await.len(), 1);
+        }
+
+        /// An agent's start on another node carries its tier: the approval shows and binds it, a start with another tier
+        /// needs its own, and the control plane sets the tier, so it never waits for a later change the approval didn't
+        /// see (sc-9655).
+        #[tokio::test]
+        async fn an_agents_start_is_approved_with_its_tier_and_the_tier_is_set() {
+            let (app, home) = fleet().await;
+            let policy = "version: 2\ndefault: allow\nask:\n  - { who: planning@laptop, can: start, to: \"*@home\", for: once }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            app.links.harnesses.lock().await.insert(
+                ("default".into(), "home".into()),
+                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+            );
+            let start = |tier: Option<u8>| {
+                let t = l::SessionStart {
+                    node: "home".into(),
+                    spec: l::StartSpec {
+                        tab: Some("review".into()),
+                        cwd: Some("/srv/app".into()),
+                        harness: Some("claude".into()),
+                        notify: Some(l::Notify::Off),
+                        ..Default::default()
+                    },
+                    caller: "planning".into(),
+                    justification: None,
+                    tier,
+                };
+                start_session_via(&app, "default", "laptop", t, "start")
+            };
+            let e = start(Some(0)).await.unwrap_err();
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{e:?}");
+            let e = start(Some(2)).await.unwrap_err();
+            assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
+            let (id, detail): (String, Option<String>) =
+                sqlx::query_as("SELECT id, detail FROM approvals WHERE status = 'pending'")
+                    .fetch_one(&app.db)
+                    .await
+                    .unwrap();
+            assert!(detail.as_deref().is_some_and(|d| d.ends_with(", usage tier 2")), "{detail:?}");
+            crate::approvals::decide(&app.db, "default", &id, true, None, "person:nathan").await.unwrap().unwrap();
+            for other in [Some(9), None] {
+                let e = start(other).await.unwrap_err();
+                assert!(e.message.to_lowercase().contains("approv"), "{other:?}: {}", e.message);
+            }
+            assert!(home.served.lock().await.is_empty());
+            let started = start(Some(2)).await.unwrap();
+            assert_eq!((started.tier, started.tier_error.as_deref()), (Some(2), None));
+            let set: i64 = sqlx::query_scalar(
+                "SELECT tier FROM session_tiers WHERE tenant = 'default' AND node = 'home' AND session_id = 's1'",
+            )
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+            assert_eq!(set, 2);
         }
 
         fn act(caller: &str, action: l::SessionAction) -> l::SessionActRequest {

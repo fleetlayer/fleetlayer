@@ -559,7 +559,8 @@ impl Local {
                 }
                 let caller = self.caller(o.caller.as_ref()).await;
                 let wait = wait_for(o.wait.as_ref());
-                let started = crate::start::open(node, o.spec, o.on.as_deref(), o.why.clone(), caller.as_ref()).await?;
+                let started =
+                    crate::start::open(node, o.spec, o.on.as_deref(), o.why.clone(), caller.as_ref(), o.tier).await?;
                 let mut v = serde_json::to_value(&started).map_err(RpcError::internal)?;
                 if let (Some(within), Some(id), Some(true)) =
                     (wait, started.session_id.as_deref(), started.prompt_delivered)
@@ -573,9 +574,12 @@ impl Local {
                         v["replyError"] = r["replyError"].clone();
                     }
                 }
-                // Its tier, once it's running: kept by the control plane. A start that worked isn't undone by a
-                // tier that couldn't be set; the answer says so.
-                if let Some(tier) = o.tier {
+                // Its tier, once it's running: kept by the control plane. A start on another node carried it, bound
+                // to its approval, and the control plane set it (sc-9655); one here is set now, checked as the
+                // caller's `close` on it. A start that worked isn't undone by a tier that couldn't be set; the answer
+                // says so.
+                let set_already = started.tier.is_some() || started.tier_error.is_some();
+                if let Some(tier) = o.tier.filter(|_| !set_already) {
                     let name =
                         caller.as_ref().map(|s| s.tab().unwrap_or(&s.session_id).to_string()).unwrap_or("-".into());
                     let to = format!(

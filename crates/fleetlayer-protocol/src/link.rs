@@ -1309,6 +1309,10 @@ pub struct SessionStart {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// The usage tier (1 to 9) to give it once it's running: part of what an approval of the start says yes to, and set
+    /// by the control plane, never afterwards by the caller (sc-9655).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
 }
 
 /// `link/session_serve`
@@ -1336,6 +1340,12 @@ pub struct SessionStarted {
     /// went in but no turn started in time (it may sit unsent in the input line).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_delivered: Option<bool>,
+    /// The usage tier it was given, when its start asked for one (`SessionStart::tier`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<u8>,
+    /// It started, but the tier its start asked for couldn't be set: why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_error: Option<String>,
 }
 
 /// `link/transcript_search`

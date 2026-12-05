@@ -38,6 +38,7 @@ pub async fn open(
     on: Option<&str>,
     why: Option<String>,
     caller: Option<&Session>,
+    tier: Option<u8>,
 ) -> Result<SessionStarted, RpcError> {
     let target = match on {
         Some(n) if n != node.name => Some(n.to_string()),
@@ -83,6 +84,8 @@ pub async fn open(
         spec,
         caller: caller.and_then(Session::tab).unwrap_or("-").to_string(),
         justification: why,
+        // Bound to the start's approval and set by the control plane (sc-9655).
+        tier,
     };
     peer.request_within(l::method::SESSION_START, &req, REMOTE_TIMEOUT).await
 }
@@ -345,6 +348,8 @@ pub async fn here(node: &Arc<Node>, spec: StartSpec, from: Option<&str>) -> Resu
         session_id,
         prompt_error,
         prompt_delivered,
+        tier: None,
+        tier_error: None,
     })
 }
 
@@ -399,6 +404,8 @@ async fn started_hosted(
         session_id: Some(id),
         prompt_error,
         prompt_delivered,
+        tier: None,
+        tier_error: None,
     })
 }
 

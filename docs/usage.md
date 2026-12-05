@@ -64,8 +64,11 @@ below its threshold. Tier 1 pauses first:
 | 2 | 15% left | |
 | 3 | 5% left | |
 
-It carries on once the pool is 5 points above the threshold again, which in practice means a reset. A session may set
-its own tier; setting another's needs `close` on it, as closing it would.
+It carries on once the pool is 5 points above the threshold again, which in practice means a reset. A session may lower
+its own tier, or give itself one; raising it, taking it away or unpausing itself needs `close` on it, as setting
+another's does, so an agent started at tier 2 can't make itself tier 9. A start on another node that names a tier
+(`fleetlayer session start --on … --tier`) is approved with it: the approval shows the tier, and the same start with
+another tier is asked again.
 
 **What pausing does.** The session gets a notice from the control plane, which reaches it even while it waits on its
 person: usage is low, park your work now (commit, note where you are) and stop. It shows as paused at once. If it's

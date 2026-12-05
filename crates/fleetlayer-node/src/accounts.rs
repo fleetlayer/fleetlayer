@@ -142,7 +142,7 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
         manager: s.manager.clone(),
         ..Default::default()
     };
-    match crate::start::open(&node, spec, None, Some(why), None).await {
+    match crate::start::open(&node, spec, None, Some(why), None, None).await {
         Ok(_) => tracing::info!(session = %id, %tab, to = %account, "moved a session off its full account"),
         Err(e) => tracing::error!(session = %id, %tab, "a session closed to move it didn't resume: {}", e.message),
     }

@@ -243,3 +243,49 @@ async fn a_switch_carries_the_tier_to_the_new_session() {
         sqlx::query_scalar("SELECT tier FROM session_tiers WHERE session_id = 'new'").fetch_one(&app.db).await.unwrap();
     assert_eq!(t, 2);
 }
+
+/// A session may lower its own tier, but raising it, taking it away or unpausing itself is checked as `close` on it,
+/// like anyone else's change: here the policy refuses that, so an agent approved at tier 2 stays at most tier 2
+/// (sc-9655).
+#[tokio::test]
+async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
+    let app = app().await;
+    crate::authz::store(
+        &app.db,
+        "default",
+        "version: 2\ndefault: allow\ndeny:\n  - { who: \"*\", can: close, to: \"*\" }\n",
+    )
+    .await
+    .unwrap();
+    session(&app, "s1", "review", "working").await;
+    tier(&app, "s1", 2).await;
+    let own = |tier: Option<u8>, unpause: bool| l::SessionTier {
+        to: "review".into(),
+        tier,
+        unpause,
+        caller: "review".into(),
+        justification: None,
+    };
+    let tiered = set_tier(&app, "default", "server", own(Some(1), false)).await.unwrap();
+    assert_eq!(tiered.tier, Some(1), "lowering is its own choice");
+    assert_eq!(set_tier(&app, "default", "server", own(Some(1), false)).await.unwrap().tier, Some(1), "so is the same");
+    for (tier, unpause, what) in
+        [(Some(5), false, "raising"), (None, false, "taking it away"), (None, true, "unpausing")]
+    {
+        let e = set_tier(&app, "default", "server", own(tier, unpause)).await.err().unwrap_or_else(|| panic!("{what}"));
+        assert!(e.message.contains("close") || e.code == fleetlayer_protocol::rpc::code::REFUSED, "{what}: {e:?}");
+    }
+    let still: i64 =
+        sqlx::query_scalar("SELECT tier FROM session_tiers WHERE session_id = 's1'").fetch_one(&app.db).await.unwrap();
+    assert_eq!(still, 1);
+    // A session with no tier never pauses: giving itself one pauses it sooner, so that's its own choice too.
+    session(&app, "s2", "other", "working").await;
+    let mine = l::SessionTier {
+        to: "other".into(),
+        tier: Some(3),
+        unpause: false,
+        caller: "other".into(),
+        justification: None,
+    };
+    assert_eq!(set_tier(&app, "default", "server", mine).await.unwrap().tier, Some(3));
+}

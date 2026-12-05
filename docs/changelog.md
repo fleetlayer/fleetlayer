@@ -71,6 +71,8 @@ Most releases need only the installer or a node's own update. These need more, o
   in line, and it would run the build when a slot came free. A waiting `lease run` now leaves the line when the process
   in `$FLEETLAYER_LEASE_PID` (on-dev sets it to itself) has exited, and stopping a wait withdraws every lease of a
   pool's request, not only the first.
+
+- **An agent's start is approved with its usage tier, and a session can't raise its own.** `fleetlayer session start --on <node> --tier N` sends the tier with the start: the approval shows and binds it (another tier is asked again), and the control plane sets it, where before the tier was set afterwards, outside what was approved. A session may still lower its own tier, but raising it, taking it away or unpausing itself is now checked as `close` on it, like a change to another session's tier (sc-9655).
 - **An account at its usage limit isn't an expired token.** ai-auth's token check that Claude answers with "You've hit
   your weekly limit · resets …" now publishes `claude.token_health` as `ok: true` with `limited: true` and the limit,
   instead of `ok: false`, and `fleetlayer-claude-accounts` shows such an account as `ok` with its usage and reset times

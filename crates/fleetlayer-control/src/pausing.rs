@@ -610,7 +610,27 @@ pub async fn set_tier(
     let caller = format!("{}@{from_node}", r.caller);
     let itself = node == from_node && (tab.as_deref() == Some(r.caller.as_str()) || id == r.caller);
     let target = format!("{}@{node}", tab.as_deref().unwrap_or(&id));
-    if !itself {
+    // A session may make itself pause sooner, never later: raising its own tier (or taking it away, which means it never
+    // pauses) or unpausing itself is checked like anyone else's change, as `close` on it (sc-9655). Otherwise an agent in
+    // a session approved at tier 2 could make itself tier 9 at once.
+    let lowers_only = || async {
+        let now: Option<i64> =
+            sqlx::query_scalar("SELECT tier FROM session_tiers WHERE tenant = ? AND node = ? AND session_id = ?")
+                .bind(tenant)
+                .bind(&node)
+                .bind(&id)
+                .fetch_optional(&app.db)
+                .await
+                .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?;
+        Ok::<_, RpcError>(match (r.tier, now) {
+            _ if r.unpause => false,
+            // No tier now: it never pauses, so any tier pauses it sooner.
+            (Some(_), None) => true,
+            (Some(want), Some(now)) => i64::from(want) <= now,
+            (None, _) => false,
+        })
+    };
+    if !itself || !lowers_only().await? {
         crate::authz::check_why(app, tenant, &caller, "close", &target, r.justification.as_deref()).await?;
     }
     let now = now_ms();
