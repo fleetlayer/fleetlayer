@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # The cell manager end to end, on a real two-node cluster: k3s in Docker (a server and an agent), an S3 server over
 # TLS (SeaweedFS, Apache-2.0) as each cell's bucket, the real fleetlayer-control and cells images, and the manager
-# running in the cluster under its admission policies, with each cell's plane signer on the node image. One cell is
+# running in the cluster under its admission policies, with each cell's plane signer and view-only dashboard on the
+# node image. One cell is
 # started (its signer's node joins its control plane), written to, then moved to the other node,
 # upgraded in a rollout, sent a broken release (rolled back by the manager), failed over from a stopped node and
 # deleted; after each step the rows written before it must still be there.
 #
-#   scripts/cells-e2e <fleetlayer-cells> <fleetlayer-control> <fleetlayer-node> <fleetlayer-plane-signer> (binaries)
+#   scripts/cells-e2e <fleetlayer-cells> <fleetlayer-control> <fleetlayer-node> <fleetlayer-plane-signer> \
+#     <fleetlayer-dashboard> (binaries)
 #
 # Needs Docker, Python 3 and OpenSSL. K3S_IMAGE and S3_IMAGE override the pinned versions. KEEP=1 leaves everything
 # running for a look (docker ps; the kubeconfig's path is printed).
@@ -15,6 +17,7 @@ cells=$(realpath "${1:?the fleetlayer-cells binary}")
 control=$(realpath "${2:?the fleetlayer-control binary}")
 node_bin=$(realpath "${3:?the fleetlayer-node binary}")
 signer_bin=$(realpath "${4:?the fleetlayer-plane-signer binary}")
+dashboard_bin=$(realpath "${5:?the fleetlayer-dashboard binary}")
 k3s_image=${K3S_IMAGE:-rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
 s3_image=${S3_IMAGE:-chrislusf/seaweedfs:4.56@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d}
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -91,6 +94,7 @@ cp "$cells" "$work/cells-ctx/fleetlayer-cells"
 cp "$control" "$work/control-ctx/fleetlayer-control"
 cp "$node_bin" "$work/node-ctx/fleetlayer-node"
 cp "$signer_bin" "$work/node-ctx/fleetlayer-plane-signer"
+cp "$dashboard_bin" "$work/node-ctx/fleetlayer-dashboard"
 # The release images, on the base that matches the build server's glibc: binaries built there (Debian 13) don't run
 # on Debian 12's, which the release builds target.
 sed 's#gcr.io/distroless/cc-debian12:nonroot\(@sha256:[0-9a-f]*\)\?#gcr.io/distroless/cc-debian13:nonroot#' "$repo/deploy/Dockerfile.cells" >"$work/cells-ctx/Dockerfile"
@@ -136,8 +140,8 @@ docker exec "$srv" cat /etc/rancher/k3s/k3s.yaml | sed "s#https://127.0.0.1:6443
 request_public=$("$cells" new-request-key "$work/request-key")
 cat >"$work/config.yaml" <<EOF
 releases:
-  - { name: "1.0.0", control: "$control_ref", tools: "$tools_ref", node: "$node_ref" }
-  - { name: "1.0.1", control: "$control_ref", tools: "$tools_ref", node: "$node_ref" }
+  - { name: "1.0.0", control: "$control_ref", tools: "$tools_ref", node: "$node_ref", dashboard: "$node_ref" }
+  - { name: "1.0.1", control: "$control_ref", tools: "$tools_ref", node: "$node_ref", dashboard: "$node_ref" }
   - { name: "1.0.2", control: "$broken_ref", tools: "$tools_ref", node: "$node_ref" }
 replica:
   endpoint: https://$s3_ip:8333
@@ -162,10 +166,13 @@ provisioner:
 EOF
 
 step "install the manager"
-# The cluster's DNS on the server too: on the agent, the failover below would take name lookups down with it, and the
-# manager couldn't reach any cell (a real cluster runs more than one CoreDNS replica).
-k patch deploy coredns -n kube-system -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"srv"}}}}}' >/dev/null
-k rollout status -n kube-system deploy/coredns --timeout=120s >/dev/null
+# The cluster's DNS and volume provisioner on the server too: on the agent, the failover below would take name lookups
+# down with it (the manager couldn't reach any cell), or leave the new volume unmade (a real cluster runs more than one
+# replica of each, or a provisioner of its own).
+for d in coredns local-path-provisioner; do
+  k patch deploy "$d" -n kube-system -p '{"spec":{"template":{"spec":{"nodeSelector":{"kubernetes.io/hostname":"srv"}}}}}' >/dev/null
+  k rollout status -n kube-system "deploy/$d" --timeout=120s >/dev/null
+done
 # The manager and the provisioner on the server, which the failover below keeps running: the agent is the node it
 # stops. Pinned before they're applied, since the provisioner's log volume stays on the node its first pod lands on.
 "$cells" install --config "$work/config.yaml" --image "$tools_ref" |
@@ -240,6 +247,19 @@ signer_linked || {
   echo "the signer's node never linked"; exit 1
 }
 echo "   the signer's node joined and linked"
+# The cell's dashboard: its own pod, view-only, saying sign-in isn't set up yet (no shared login).
+k rollout status -n cell-acme deploy/dashboard --timeout=120s >/dev/null || {
+  k logs -n cell-acme deploy/dashboard --tail 20; echo "the cell's dashboard never got ready"; exit 1
+}
+dashboard_page=$(docker exec -i "$srv" sh -s <<'SH'
+kubectl port-forward -n cell-acme svc/dashboard 17690:7690 >/dev/null 2>&1 &
+pf=$!
+for _ in $(seq 1 20); do wget -q -O- http://127.0.0.1:17690/sessions 2>/dev/null && break; sleep 0.5; done
+kill $pf
+SH
+)
+grep -q "set up yet" <<<"$dashboard_page" || { echo "the dashboard answered: $dashboard_page"; exit 1; }
+echo "   the cell's dashboard runs in its own pod, view-only, and says sign-in isn't set up yet"
 
 # The owner's first sign-in from the app: it sends the recovery key's public half with the setup code, the signer makes
 # the plane's keys, and the card appears. Reached through a port-forward, as the cell's NetworkPolicy lets nothing in.
@@ -364,6 +384,9 @@ echo
 step "delete"
 "$cells" delete globex --yes
 "$cells" delete acme --yes
+# Pods the stopped agent last ran (a cell's dashboard or signer can be there) stay terminating until the node is
+# removed, as on any cluster: remove it, as an operator would a node that's gone, so the namespaces can go.
+k delete node agt --wait=false >/dev/null
 for _ in $(seq 1 60); do
   k get namespace cell-acme >/dev/null 2>&1 || break
   sleep 2

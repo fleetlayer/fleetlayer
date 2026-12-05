@@ -72,6 +72,11 @@ Most releases need only the installer or a node's own update. These need more, o
   routes that would change something aren't served (they answer 404), their forms and the New session button aren't
   shown, and every page says the dashboard is view-only. For a hosted cell's dashboard, and anywhere people should
   watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
+- **Each hosted cell runs its own view-only dashboard,** in a pod of its own (the Deployment and Service `dashboard`,
+  port 7690) when the release names a `dashboard` image; the node image now carries `fleetlayer-dashboard`. It reads
+  the cell's control plane and nothing else, and says sign-in isn't set up yet until the plane's devices can sign in.
+  A view-only dashboard may now run with no sign-in and no token for that, and `serve` takes its settings from
+  `FLEETLAYER_DASHBOARD_CONFIG`.
 - **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
   the ingress to route a cell's webhook hostname to it.
 - **`children` rules go by the requesting session's own ID** (sc-9581). When two sessions share a tab (after a

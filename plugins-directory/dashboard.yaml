@@ -32,7 +32,8 @@ security: >-
   Reads only through the control plane's API with a token of its own. With a delegate token each signed-in person
   decides requests and closes windows as themselves, checked and recorded by the control plane, and opening an admin
   window takes their passkey. Every page checks the person's access again (within a minute), forms carry a
-  per-session token, and it keeps no state.
+  per-session token, and it keeps no state. With `view_only: true` it serves no route that changes anything and shows no
+  form for one.
 docs: dashboard
 description: |
   Machines with their nodes, versions, heartbeats and plugin status; sessions grouped by whether they wait on you;

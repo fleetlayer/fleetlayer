@@ -52,6 +52,9 @@ pub const HOOKS_PORT: u16 = 7601;
 pub const FIELD_MANAGER: &str = "fleetlayer-cells";
 /// The plane signer's node name, ServiceAccount, Deployment and Secret (its join token).
 pub const SIGNER: &str = "signer";
+/// The cell's view-only dashboard: its Deployment, Service, service account and pod template label.
+pub const DASHBOARD: &str = "dashboard";
+pub const DASHBOARD_PORT: u16 = 7690;
 pub const SIGNER_VOLUME: &str = "signer-state";
 pub const SIGNER_SECRET_DIR: &str = "/etc/signer";
 /// The signer's volume, and its home in it: its node's token and state, and the signer's keys. The home is a directory
@@ -85,6 +88,15 @@ pub struct Rendered {
     pub network_policies: Vec<NetworkPolicy>,
     /// The plane signer's objects, when the release has a node image.
     pub signer: Option<SignerObjects>,
+    /// The view-only dashboard's objects, when the release has a dashboard image.
+    pub dashboard: Option<DashboardObjects>,
+}
+
+#[derive(Clone)]
+pub struct DashboardObjects {
+    pub service_account: ServiceAccount,
+    pub deployment: Deployment,
+    pub service: Service,
 }
 
 #[derive(Clone)]
@@ -198,14 +210,19 @@ pub fn render(
         Some(node_image) => Some(signer_objects(cell, &ns, release, node_image, replicas, config)?),
         None => None,
     };
+    let dashboard = match &release.dashboard {
+        Some(image) => Some(dashboard_objects(cell, &ns, image, replicas)?),
+        None => None,
+    };
     Ok(Rendered {
         service_account,
         config_map,
         volume,
         deployment,
         service,
-        network_policies: network_policies(&ns, &labels, config, signer.is_some())?,
+        network_policies: network_policies(&ns, &labels, config, signer.is_some(), dashboard.is_some())?,
         signer,
+        dashboard,
     })
 }
 
@@ -253,6 +270,82 @@ fn signer_objects(
         }
     }))?;
     Ok(SignerObjects { service_account, volume, deployment })
+}
+
+/// The cell's view-only dashboard: one pod of its own (never in control's), stopped and started with the cell, no
+/// volume, no Secret, its settings in the pod spec ([`dashboard_config`]). It reaches control's API and nothing else;
+/// the ingress namespaces reach it on [`DASHBOARD_PORT`].
+fn dashboard_objects(cell: &str, ns: &str, image: &str, replicas: i32) -> anyhow::Result<DashboardObjects> {
+    let labels = json!({ CELL_LABEL: cell, "app.kubernetes.io/name": "fleetlayer-dashboard",
+        "app.kubernetes.io/managed-by": FIELD_MANAGER });
+    let service_account: ServiceAccount = from(json!({
+        "apiVersion": "v1", "kind": "ServiceAccount",
+        "metadata": { "name": DASHBOARD, "namespace": ns, "labels": labels },
+        "automountServiceAccountToken": false
+    }))?;
+    let mut pod_labels = labels.clone();
+    pod_labels[TEMPLATE_LABEL] = json!(DASHBOARD);
+    let deployment: Deployment = from(json!({
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": { "name": DASHBOARD, "namespace": ns, "labels": labels },
+        "spec": {
+            "replicas": replicas,
+            "strategy": { "type": "Recreate" },
+            "revisionHistoryLimit": 2,
+            "selector": { "matchLabels": { CELL_LABEL: cell, TEMPLATE_LABEL: DASHBOARD } },
+            "template": {
+                "metadata": { "labels": pod_labels },
+                "spec": dashboard_pod_spec(image),
+            }
+        }
+    }))?;
+    let service: Service = from(json!({
+        "apiVersion": "v1", "kind": "Service",
+        "metadata": { "name": DASHBOARD, "namespace": ns, "labels": labels },
+        "spec": {
+            "selector": { CELL_LABEL: cell, TEMPLATE_LABEL: DASHBOARD },
+            "ports": [{ "name": "web", "port": DASHBOARD_PORT, "targetPort": "web" }]
+        }
+    }))?;
+    Ok(DashboardObjects { service_account, deployment, service })
+}
+
+fn dashboard_pod_spec(image: &str) -> Value {
+    json!({
+        "serviceAccountName": DASHBOARD,
+        "automountServiceAccountToken": false,
+        "enableServiceLinks": false,
+        "terminationGracePeriodSeconds": 10,
+        "securityContext": {
+            "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532,
+            "seccompProfile": { "type": "RuntimeDefault" }
+        },
+        "containers": [{
+            "name": DASHBOARD,
+            "image": image,
+            "command": ["fleetlayer-dashboard", "serve"],
+            "env": [{ "name": "FLEETLAYER_DASHBOARD_CONFIG", "value": dashboard_config() }],
+            "ports": [{ "name": "web", "containerPort": DASHBOARD_PORT }],
+            "readinessProbe": { "httpGet": { "path": "/healthz", "port": "web" }, "periodSeconds": 10 },
+            "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "readOnlyRootFilesystem": true,
+                "capabilities": { "drop": ["ALL"] }
+            },
+            "resources": { "requests": { "cpu": "10m", "memory": "16Mi" }, "limits": { "memory": "128Mi" } }
+        }]
+    })
+}
+
+/// The dashboard's settings, the same for every cell on a release: view-only, reading the cell's control plane by its
+/// Service. No sign-in yet: it says so until its plane's devices can sign in to it (sc-9994).
+pub fn dashboard_config() -> String {
+    json!({
+        "listen": format!("0.0.0.0:{DASHBOARD_PORT}"),
+        "control": { "url": format!("http://control:{API_PORT}") },
+        "view_only": true,
+    })
+    .to_string()
 }
 
 /// The signer's pod: `signer-init` (the tools image) puts the join token where the node can replace it with its own
@@ -441,7 +534,13 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
     spec
 }
 
-fn network_policies(ns: &str, labels: &Value, config: &Config, signer: bool) -> anyhow::Result<Vec<NetworkPolicy>> {
+fn network_policies(
+    ns: &str,
+    labels: &Value,
+    config: &Config,
+    signer: bool,
+    dashboard: bool,
+) -> anyhow::Result<Vec<NetworkPolicy>> {
     let deny: NetworkPolicy = from(json!({
         "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
         "metadata": { "name": "default-deny", "namespace": ns, "labels": labels },
@@ -456,6 +555,12 @@ fn network_policies(ns: &str, labels: &Value, config: &Config, signer: bool) -> 
     if signer {
         ingress.push(json!({
             "from": [{ "podSelector": { "matchLabels": { TEMPLATE_LABEL: SIGNER } } }],
+            "ports": [{ "protocol": "TCP", "port": API_PORT }]
+        }));
+    }
+    if dashboard {
+        ingress.push(json!({
+            "from": [{ "podSelector": { "matchLabels": { TEMPLATE_LABEL: DASHBOARD } } }],
             "ports": [{ "protocol": "TCP", "port": API_PORT }]
         }));
     }
@@ -492,6 +597,25 @@ fn network_policies(ns: &str, labels: &Value, config: &Config, signer: bool) -> 
         }
     }))?;
     let mut policies = vec![deny, allow];
+    if dashboard {
+        // The dashboard reads control's API; only the ingress namespaces reach it.
+        let sources: Vec<Value> = config.network.ingress_namespaces.iter().map(|n| from_ns(n)).collect();
+        policies.push(from(json!({
+            "apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": { "name": DASHBOARD, "namespace": ns, "labels": labels },
+            "spec": {
+                "podSelector": { "matchLabels": { TEMPLATE_LABEL: DASHBOARD } },
+                "policyTypes": ["Ingress", "Egress"],
+                "ingress": if sources.is_empty() { json!([]) } else {
+                    json!([{ "from": sources, "ports": [{ "protocol": "TCP", "port": DASHBOARD_PORT }] }])
+                },
+                "egress": [dns.clone(), {
+                    "to": [{ "podSelector": { "matchLabels": { TEMPLATE_LABEL: "control" } } }],
+                    "ports": [{ "protocol": "TCP", "port": API_PORT }]
+                }]
+            }
+        }))?);
+    }
     if signer {
         // The signer talks to control's API and nothing else, and nothing talks to it.
         policies.push(from(json!({
@@ -565,6 +689,7 @@ pub fn release_signatures(release: &Release, config: &Config) -> Vec<(String, St
         .expect("a listed release renders");
     let mut pods = vec![r.deployment];
     pods.extend(r.signer.map(|s| s.deployment));
+    pods.extend(r.dashboard.map(|d| d.deployment));
     pods.into_iter()
         .flat_map(|d| {
             let spec = d.spec.and_then(|s| s.template.spec).expect("the template has a pod");
@@ -660,6 +785,41 @@ mod tests {
         let st = CellStatus { release: "0.1.0".into(), generation: 1, volume: 1, ..Default::default() };
         let e = render("acme", &st, None, 1, &sample()).err().unwrap().to_string();
         assert!(e.contains("isn't an approved release"), "{e}");
+    }
+
+    #[test]
+    fn a_release_with_a_dashboard_image_runs_a_view_only_dashboard_in_a_pod_of_its_own() {
+        let mut c = sample();
+        assert!(render("acme", &status(1, None), None, 1, &c).unwrap().dashboard.is_none());
+        c.releases[0].dashboard = Some(format!("registry.example/fleetlayer/node@sha256:{}", "6".repeat(64)));
+        let r = render("acme", &status(1, None), None, 1, &c).unwrap();
+        let d = r.dashboard.clone().expect("a dashboard");
+        assert_eq!(d.deployment.metadata.name.as_deref(), Some(DASHBOARD));
+        let pod = d.deployment.spec.unwrap().template.spec.unwrap();
+        assert_eq!(pod.service_account_name.as_deref(), Some(DASHBOARD));
+        assert!(pod.volumes.is_none(), "no volume, no Secret");
+        assert!(pod.init_containers.is_none());
+        let web = &pod.containers[0];
+        assert_eq!(web.command.as_deref(), Some(&["fleetlayer-dashboard".to_string(), "serve".to_string()][..]));
+        let settings: Value = serde_json::from_str(&dashboard_config()).unwrap();
+        assert_eq!(settings["view_only"], true);
+        assert!(settings.get("signin").is_none() && settings.get("login_file").is_none(), "no shared login");
+        assert!(settings["control"].get("token_file").is_none(), "it holds no token");
+        assert_eq!(web.env.as_ref().unwrap()[0].value.as_deref(), Some(dashboard_config().as_str()));
+        let service = serde_json::to_value(&d.service).unwrap();
+        assert_eq!(service["spec"]["ports"][0]["port"], DASHBOARD_PORT);
+        let policies: Vec<Value> = r.network_policies.iter().map(|p| serde_json::to_value(p).unwrap()).collect();
+        assert!(policies[1]["spec"]["ingress"].to_string().contains(DASHBOARD), "control lets the dashboard in");
+        let own = policies.iter().find(|p| p["metadata"]["name"] == DASHBOARD).expect("the dashboard's policy");
+        assert_eq!(own["spec"]["egress"][1]["ports"][0]["port"], API_PORT, "it reaches control's API only");
+        assert_eq!(own["spec"]["ingress"][0]["ports"][0]["port"], DASHBOARD_PORT);
+        let lines: Vec<String> = release_signatures(&c.releases[0], &c).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(lines, ["restore", "litestream", "control", "dashboard"]);
+        // Every pod's lines together: each container's name once, so no line takes another's key in the policy.
+        c.releases[0].node = Some(format!("registry.example/fleetlayer/node@sha256:{}", "5".repeat(64)));
+        let lines: Vec<String> = release_signatures(&c.releases[0], &c).into_iter().map(|(n, _)| n).collect();
+        let unique: std::collections::BTreeSet<_> = lines.iter().collect();
+        assert_eq!(unique.len(), lines.len(), "{lines:?}");
     }
 
     /// A release with a node image runs the plane signer beside control: its own account and volume, its node.yaml from

@@ -241,12 +241,12 @@ role windows from the dashboard: that needs a person's passkey. Both can be set 
 |---|---|
 | `listen` | Where it listens (`127.0.0.1:0` picks a free port and tells the gateway). |
 | `base_url` | The address people open. Required with `signin`. Plain `http://` only on `localhost`. |
-| `control` | `url` (the control plane's API) and `token_file`. |
+| `control` | `url` (the control plane's API) and `token_file`. `serve` with no file reads the settings (JSON) from `FLEETLAYER_DASHBOARD_CONFIG`. |
 | `signin` | `issuer`, `client` (default `dashboard`, also `service:<client>` in the policy) and `secret_file`. |
 | `login_file` | A login key, for a dashboard without the sign-in service. |
 | `trusted_proxies` | Addresses whose `X-Forwarded-For` is believed, for the login key's lockout. |
 | `heartbeat` | `url` and `token_file`: pushed every minute (below). |
-| `view_only` | `true` to show everything and change nothing. The dashboard doesn't serve any route that changes something (approvals, message boxes, sharing, people, links, notifications, starting sessions), shows no form for one, and says it's view-only on every page. The control plane still decides what each person sees. |
+| `view_only` | `true` to show everything and change nothing. With neither `signin` nor `login_file`, a view-only dashboard needs no token and says on every page that sign-in isn't set up yet (a [hosted cell's](cells.md), until its plane's devices can sign in). The dashboard doesn't serve any route that changes something (approvals, message boxes, sharing, people, links, notifications, starting sessions), shows no form for one, and says it's view-only on every page. The control plane still decides what each person sees. |
 
 ### Spend readings, for provider plugins
 

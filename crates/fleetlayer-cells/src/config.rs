@@ -67,6 +67,10 @@ pub struct Release {
     /// without one runs no signer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// The dashboard's image (`fleetlayer-dashboard`; the node image carries it too), by digest: each cell runs a
+    /// view-only dashboard of its own. A release without one runs no dashboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]

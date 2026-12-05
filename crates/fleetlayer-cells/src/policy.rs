@@ -95,8 +95,10 @@ fn probe_ok(p: &str) -> String {
 pub fn templates_policy() -> Value {
     let containers = "(has(object.spec.initContainers) ? object.spec.initContainers : []) + object.spec.containers";
     // A control pod: one release's three lines, in order (the prefix of a `<r>.control` key names the release). A
-    // signer pod: one release's two (`<r>.signer-init`, `<r>.node`).
-    let release = "variables.signer \
+    // signer pod: one release's two (`<r>.signer-init`, `<r>.node`). A dashboard pod: one release's one.
+    let release = "variables.kind == 'dashboard' \
+        ? params.data.exists(k, k.endsWith('.dashboard') && variables.signatures == [params.data[k]]) \
+        : variables.kind == 'signer' \
         ? params.data.exists(k, k.endsWith('.node') \
             && (k.substring(0, k.size() - 5) + '.signer-init') in params.data \
             && variables.signatures == [params.data[k.substring(0, k.size() - 5) + '.signer-init'], params.data[k]]) \
@@ -125,8 +127,9 @@ pub fn templates_policy() -> Value {
         && !has(object.spec.imagePullSecrets) \
         && (request.operation != 'CREATE' || !has(object.spec.nodeName))";
     // Each kind of pod mounts only its own: a control pod never the signer's volume or Secret, a signer pod never the
-    // cell's secrets, replica or database.
-    let volumes = "!has(object.spec.volumes) || (variables.signer ? object.spec.volumes.all(v, \
+    // cell's secrets, replica or database, a dashboard pod nothing.
+    let volumes = "!has(object.spec.volumes) || (variables.kind == 'dashboard' ? false \
+      : variables.kind == 'signer' ? object.spec.volumes.all(v, \
         (v.name == 'state' && has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == 'signer-state') \
         || (v.name == 'signer' && has(v.secret) && v.secret.secretName == 'signer' && !has(v.secret.items)) \
         || (v.name == 'tmp' && has(v.emptyDir))) \
@@ -154,8 +157,11 @@ pub fn templates_policy() -> Value {
                 "expression": format!("request.namespace.startsWith('{NAMESPACE_PREFIX}')")
             }],
             "variables": [
-                { "name": "signer", "expression": format!("has(object.metadata.labels) \
-                    && '{TEMPLATE}' in object.metadata.labels && object.metadata.labels['{TEMPLATE}'] == 'signer'",
+                // A pod labelled signer or dashboard is that kind; any other is held to control's rules.
+                { "name": "kind", "expression": format!("(has(object.metadata.labels) \
+                    && '{TEMPLATE}' in object.metadata.labels \
+                    && object.metadata.labels['{TEMPLATE}'] in ['signer', 'dashboard']) \
+                    ? object.metadata.labels['{TEMPLATE}'] : 'control'",
                     TEMPLATE = render::TEMPLATE_LABEL) },
                 { "name": "containers", "expression": containers },
                 { "name": "signatures", "expression": format!("variables.containers.map(c, {SIGNATURE_CEL})") },
@@ -165,16 +171,18 @@ pub fn templates_policy() -> Value {
                   "message": "a cell's pods take no ephemeral containers" },
                 { "expression": release,
                   "messageExpression": "'a cell\\'s pod runs exactly one approved release\\'s restore, litestream \
-                      and control (or, labelled signer, its signer-init and node), in that order; lines not \
+                      and control (or, labelled signer, its signer-init and node; labelled dashboard, its dashboard), in that \
+                      order; lines not \
                       approved: ' + \
                       variables.signatures.filter(s, !params.data.exists(k, params.data[k] == s)).join('; ')" },
                 { "expression": fields,
                   "message": "a cell's containers take no envFrom, lifecycle hooks, volume devices, subPath mounts, \
                       probes other than HTTP to themselves, or termination message other than the default file" },
                 { "expression": "has(object.spec.serviceAccountName) \
-                      && object.spec.serviceAccountName == (variables.signer ? 'signer' : 'cell') \
+                      && object.spec.serviceAccountName == (variables.kind == 'control' ? 'cell' : variables.kind) \
                       && has(object.spec.automountServiceAccountToken) && !object.spec.automountServiceAccountToken",
-                  "message": "a cell's pod runs as the service account cell (a signer pod: signer), with no token \
+                  "message": "a cell's pod runs as the service account cell (a signer pod: signer, a dashboard pod: \
+                      dashboard), with no token \
                       mounted" },
                 { "expression": pod,
                   "message": "a cell's pod uses no host namespaces, shared process namespace, host aliases, DNS \
@@ -182,7 +190,7 @@ pub fn templates_policy() -> Value {
                 { "expression": volumes,
                   "message": "a cell's pod mounts only its volume data-<n>, its cell-g<n> ConfigMap, cell-replica, \
                       cell-secrets and an emptyDir, whole; a signer pod only signer-state, the Secret signer and an \
-                      emptyDir" },
+                      emptyDir; a dashboard pod none" },
             ]
         }
     })

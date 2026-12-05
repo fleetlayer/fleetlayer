@@ -61,7 +61,7 @@ mkdir -p dist/control && cp dist/fleetlayer-control dist/control/ &&
 DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.prebuilt -t $R/control:$SHA dist/control >> $ROOT/$SHA.log 2>&1 &&
 docker run --rm $R/control:$SHA --version >> $ROOT/$SHA.log 2>&1 &&
 $PUSH docker push $R/control:$SHA >> $ROOT/$SHA.log 2>&1 &&
-mkdir -p dist/node && cp dist/fleetlayer-node dist/fleetlayer-plane-signer dist/node/ &&
+mkdir -p dist/node && cp dist/fleetlayer-node dist/fleetlayer-plane-signer dist/fleetlayer-dashboard dist/node/ &&
 DOCKER_BUILDKIT=1 docker build -f deploy/Dockerfile.node -t $R/node:$SHA dist/node >> $ROOT/$SHA.log 2>&1 &&
 docker run --rm $R/node:$SHA fleetlayer-node --version >> $ROOT/$SHA.log 2>&1 &&
 $PUSH docker push $R/node:$SHA >> $ROOT/$SHA.log 2>&1 &&

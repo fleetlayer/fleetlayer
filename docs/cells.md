@@ -44,6 +44,14 @@ recovery key. The signer's volume isn't replicated: a cell that loses it loses t
 replaces them with the recovery key ([Plane identity](plane-identity.md#what-a-plane-has)). The signer pod therefore stays on the node it
 first ran on, like any pod on a local volume; a move or failover moves only the control plane's pod.
 
+When the release has a dashboard image (the node image carries `fleetlayer-dashboard`), the cell also runs its own
+**dashboard**: a third pod (the Deployment and Service `dashboard`, port 7690), [view-only](dashboard.md#set-it-up),
+under its own service account, with no volume and no Secret. It reaches nothing but the control plane's port, and only
+`network.ingress_namespaces` reach it, so your ingress routes the cell's dashboard hostname to it as it does the hooks.
+Its settings are in its pod spec, the same for every cell on a release, and a cell moved to a release without a
+dashboard image loses it. Until a plane's devices can sign in to it, it
+holds no token and every page says sign-in isn't set up yet: no login key is shared.
+
 The manager (`fleetlayer-cells serve`, one replica in `fleetlayer-cells`) watches the `Cell` resources
 (`fleetlayer.dev/v1alpha1`, cluster-wide), renders each cell's objects, checks each cell's health every
 `health.interval_secs` and records what it did in the Cell's status (`fleetlayer-cells show <name>`).
@@ -105,6 +113,7 @@ releases:                       # every release a cell may run, images by digest
     control: ghcr.io/fleetlayer/fleetlayer-control@sha256:…
     tools: ghcr.io/fleetlayer/fleetlayer-cells@sha256:…
     node: ghcr.io/fleetlayer/fleetlayer-node@sha256:…   # optional: the plane signer's image
+    dashboard: ghcr.io/fleetlayer/fleetlayer-node@sha256:…   # optional: each cell's view-only dashboard
 replica:
   endpoint: https://s3.example.com
   region: us-east-1

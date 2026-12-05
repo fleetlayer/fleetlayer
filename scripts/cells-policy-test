@@ -38,6 +38,7 @@ releases:
     control: registry.example/fleetlayer/control@sha256:1111111111111111111111111111111111111111111111111111111111111111
     tools: registry.example/fleetlayer/cells@sha256:2222222222222222222222222222222222222222222222222222222222222222
     node: registry.example/fleetlayer/node@sha256:5555555555555555555555555555555555555555555555555555555555555555
+    dashboard: registry.example/fleetlayer/node@sha256:7777777777777777777777777777777777777777777777777777777777777777
   - name: "1.0.1"
     control: registry.example/fleetlayer/control@sha256:3333333333333333333333333333333333333333333333333333333333333333
     tools: registry.example/fleetlayer/cells@sha256:4444444444444444444444444444444444444444444444444444444444444444
@@ -54,6 +55,7 @@ k create namespace cell-acme >/dev/null
 k label namespace cell-acme fleetlayer.dev/cell=acme pod-security.kubernetes.io/enforce=restricted >/dev/null
 k create serviceaccount cell -n cell-acme >/dev/null
 k create serviceaccount signer -n cell-acme >/dev/null
+k create serviceaccount dashboard -n cell-acme >/dev/null
 # What `fleetlayer-cells create` makes: the manager's access to this namespace alone.
 k create rolebinding fleetlayer-cells-manager -n cell-acme --clusterrole=fleetlayer-cells-cell \
   --serviceaccount=fleetlayer-cells:manager >/dev/null
@@ -66,6 +68,7 @@ done
 
 "$bin" render-pod --config "$work/config.yaml" --cell acme --release 1.0.0 >"$work/pod.yaml"
 "$bin" render-pod --config "$work/config.yaml" --cell acme --release 1.0.0 --template signer >"$work/signer.yaml"
+"$bin" render-pod --config "$work/config.yaml" --cell acme --release 1.0.0 --template dashboard >"$work/dashboard.yaml"
 
 fails=0
 pass() { echo "ok:   $1"; }
@@ -85,7 +88,7 @@ refused() {
   fi
 }
 # variant <name> <python>: the rendered pod with one change, made by a line of Python on `pod` and `spec` (PyYAML).
-# FROM=signer starts from the signer's pod instead of control's.
+# FROM=signer (or dashboard) starts from that pod instead of control's.
 variant() {
   python3 - "$work/${FROM:-pod}.yaml" "$work/$1.yaml" "$2" <<'PY'
 import sys
@@ -174,6 +177,23 @@ variant controlsigner 'spec["volumes"][3]["secret"]["secretName"] = "signer"'
 refused "the signer's Secret in control's pod" "$work/controlsigner.yaml" "signer-state"
 FROM=signer variant signermixed 'spec["containers"][0]["image"] = "registry.example/fleetlayer/node@sha256:" + "6"*64'
 refused "signer containers from two releases" "$work/signermixed.yaml" "exactly one approved release"
+
+# The dashboard's pod: admitted as rendered, with nothing of control's or the signer's.
+admitted "the rendered dashboard pod" "$work/dashboard.yaml"
+FROM=dashboard variant dashcmd 'spec["containers"][0]["command"] = ["sh", "-c", "env"]'
+refused "another command in the dashboard" "$work/dashcmd.yaml" "approved release"
+FROM=dashboard variant dashenv 'spec["containers"][0]["env"][0]["value"] = spec["containers"][0]["env"][0]["value"].replace("true", "false")'
+refused "the dashboard with other settings (not view-only)" "$work/dashenv.yaml" "approved release"
+FROM=dashboard variant dashsecrets 'spec["volumes"] = [{"name": "cell-secrets", "secret": {"secretName": "cell-secrets"}}]; spec["containers"][0]["volumeMounts"] = [{"name": "cell-secrets", "mountPath": "/s"}]'
+refused "the cell's secrets mounted in the dashboard" "$work/dashsecrets.yaml" "approved release"
+FROM=dashboard variant dashvolume 'spec["volumes"] = [{"name": "cell-secrets", "secret": {"secretName": "cell-secrets"}}]'
+refused "a volume in the dashboard's pod, even unmounted" "$work/dashvolume.yaml" "a dashboard pod none"
+FROM=dashboard variant dashsa 'spec["serviceAccountName"] = "cell"'
+refused "the dashboard as the service account cell" "$work/dashsa.yaml" "dashboard pod: dashboard"
+FROM=dashboard variant dashunlabelled 'del pod["metadata"]["labels"]["fleetlayer.dev/template"]'
+refused "the dashboard's container without the dashboard label" "$work/dashunlabelled.yaml" "approved release"
+variant controldash 'pod["metadata"]["labels"]["fleetlayer.dev/template"] = "dashboard"'
+refused "control's containers labelled dashboard" "$work/controldash.yaml" "approved release"
 
 # The manager's service account: inside cell-* namespaces only, never Secrets.
 as=(--as=system:serviceaccount:fleetlayer-cells:manager)

@@ -257,7 +257,8 @@ async fn main() -> anyhow::Result<()> {
             let deployment = match template.as_str() {
                 "control" => r.deployment,
                 "signer" => r.signer.context("the release has no node image, so no signer")?.deployment,
-                other => anyhow::bail!("no pod template {other:?}: control or signer"),
+                "dashboard" => r.dashboard.context("the release has no dashboard image, so no dashboard")?.deployment,
+                other => anyhow::bail!("no pod template {other:?}: control, signer or dashboard"),
             };
             let tpl = deployment.spec.context("deployment has a spec")?.template;
             let mut meta = tpl.metadata.unwrap_or_default();

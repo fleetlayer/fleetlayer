@@ -90,8 +90,10 @@ struct ControlConfig {
     /// The control plane's API address (`https://control.example.com`, or `http://127.0.0.1:7600` on one machine).
     url: String,
     /// A token from `fleetlayer-control token add dashboard --scope delegate`, so each signed-in person decides as
-    /// themselves (or `admin` for a login key only, `read` to only look), in a file only this Unix user reads.
-    token_file: PathBuf,
+    /// themselves (or `admin` for a login key only, `read` to only look), in a file only this Unix user reads. Not
+    /// needed by a view-only dashboard with no way to sign in yet, which asks the control plane nothing.
+    #[serde(default)]
+    token_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -149,7 +151,8 @@ fn build(
     peer: Option<&Peer>,
 ) -> anyhow::Result<(Arc<web::App>, SocketAddr, Option<Heartbeat>)> {
     check_base_url(cfg.base_url.as_deref())?;
-    let token = read_secret(home, &cfg.control.token_file, "the control plane token")?;
+    let token_file = cfg.control.token_file.as_deref().ok_or_else(|| anyhow::anyhow!("control needs token_file"))?;
+    let token = read_secret(home, token_file, "the control plane token")?;
     let source = model::Source::Control(control::Control::new(&cfg.control.url, &token)?);
     let key = match &cfg.login_file {
         Some(f) => Some(auth::LoginKey::new(read_secret(home, f, "the login file")?)?),
@@ -303,11 +306,41 @@ impl Handler for Shared {
     }
 }
 
+/// A view-only dashboard with no way to sign in yet (a hosted cell's, until its plane's devices can sign in to it):
+/// one page that says so, and the health check. It holds no token and asks the control plane nothing.
+async fn run_waiting(listen: SocketAddr) -> anyhow::Result<()> {
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    tracing::info!(%listen, "the dashboard is view-only and waits for sign-in to be set up");
+    axum::serve(listener, waiting_router()).await?;
+    Ok(())
+}
+
+/// What a view-only dashboard with no sign-in serves: its health check, and one page saying so for every path.
+fn waiting_router() -> axum::Router {
+    axum::Router::new()
+        .route("/healthz", axum::routing::get(|| async { "ok" }))
+        .fallback(|| async {
+            fleetlayer_web::pane_response(
+                axum::http::StatusCode::OK,
+                "Dashboard",
+                None,
+                WAITING_HEADING,
+                "<p>This dashboard opens once your plane's devices can sign in to it.</p>",
+            )
+        })
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
+}
+
+const WAITING_HEADING: &str = "Sign-in isn't set up yet";
+
 /// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
 const FROZEN_AT: i64 = 1_796_126_400_000;
 
 const USAGE: &str =
     "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public] [--view-only]]";
+
+/// `serve` with no file takes its settings (JSON) from this variable.
+const CONFIG_ENV: &str = "FLEETLAYER_DASHBOARD_CONFIG";
 
 #[tokio::main]
 async fn main() {
@@ -322,10 +355,21 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
     let result = match args.first().map(String::as_str) {
-        Some("serve") => match args.get(1) {
-            Some(path) => {
+        Some("serve") => match args.get(1).map(std::fs::read).or_else(|| {
+            // A hosted cell's dashboard: its settings in the pod spec, which the admission policy pins.
+            std::env::var(CONFIG_ENV).ok().map(|c| Ok(c.into_bytes()))
+        }) {
+            Some(config) => {
                 async {
-                    let cfg: Config = serde_json::from_slice(&std::fs::read(path)?)?;
+                    let cfg: Config = serde_json::from_slice(&config?)?;
+                    if cfg.signin.is_none() && cfg.login_file.is_none() {
+                        anyhow::ensure!(
+                            cfg.view_only,
+                            "set signin, login_file, or both (only a view_only dashboard may have neither: it says \
+                             sign-in isn't set up yet)"
+                        );
+                        return run_waiting(cfg.listen).await;
+                    }
                     let (app, listen, heartbeat) = build(cfg, &home, None)?;
                     run(app, listen, heartbeat, None).await
                 }
@@ -387,5 +431,26 @@ async fn main() {
     if let Err(e) = result {
         eprintln!("fleetlayer-dashboard: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn a_dashboard_with_no_sign_in_says_so_on_every_page_and_shows_nothing_else() {
+        for path in ["/", "/sessions", "/_/approvals"] {
+            let r = super::waiting_router().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+            assert!(r.headers()[header::CONTENT_SECURITY_POLICY].to_str().is_ok());
+            let b = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+            assert!(b.contains("Sign-in isn&#39;t set up yet"), "{path}: {b}");
+            fleetlayer_web::check_page(&b, None).unwrap();
+        }
+        let r = super::waiting_router().oneshot(Request::get("/healthz").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
     }
 }

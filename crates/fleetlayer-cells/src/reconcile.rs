@@ -130,6 +130,14 @@ async fn apply(cell: &Cell, api: &Api<Cell>, ctx: &Ctx) -> Result<Action, Error>
             apply_in::<PersistentVolumeClaim>(&ctx.client, &ns, &signer.volume, &owner).await?;
             apply_in::<Deployment>(&ctx.client, &ns, &signer.deployment, &owner).await?;
         }
+        if let Some(dashboard) = &rendered.dashboard {
+            apply_in::<ServiceAccount>(&ctx.client, &ns, &dashboard.service_account, &owner).await?;
+            apply_in::<Deployment>(&ctx.client, &ns, &dashboard.deployment, &owner).await?;
+            apply_in::<Service>(&ctx.client, &ns, &dashboard.service, &owner).await?;
+        } else {
+            // A release without a dashboard: the one an earlier release ran goes (it holds nothing to keep).
+            remove_dashboard(&ctx.client, &ns).await?;
+        }
     }
 
     if decision.force_delete_old_pods {
@@ -203,6 +211,27 @@ where
     let name = obj.meta().name.clone().unwrap_or_default();
     api.patch(&name, &PatchParams::apply(FIELD_MANAGER).force(), &Patch::Apply(&obj)).await?;
     Ok(())
+}
+
+async fn remove_dashboard(client: &Client, ns: &str) -> Result<(), Error> {
+    async fn gone<K>(client: &Client, ns: &str) -> Result<(), Error>
+    where
+        K: kube::Resource<Scope = k8s_openapi::NamespaceResourceScope>
+            + Clone
+            + serde::de::DeserializeOwned
+            + std::fmt::Debug,
+        K::DynamicType: Default,
+    {
+        match Api::<K>::namespaced(client.clone(), ns).delete(render::DASHBOARD, &DeleteParams::default()).await {
+            Ok(_) => Ok(()),
+            Err(e) if is_not_found(&e) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+    gone::<Deployment>(client, ns).await?;
+    gone::<Service>(client, ns).await?;
+    gone::<NetworkPolicy>(client, ns).await?;
+    gone::<ServiceAccount>(client, ns).await
 }
 
 fn is_not_found(e: &kube::Error) -> bool {

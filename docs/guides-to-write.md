@@ -3433,3 +3433,13 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   without a content description don't, so they're tapped by position.
 - **Where it lives now:** `apps/mobile/iosApp/UITests/FileTests.swift`, `apps/mobile/iosApp/scripts/file-tests`,
   `apps/mobile/shared/.../Launch.kt` (`launchShareIn`, `demo`).
+
+## A dashboard people can watch but not act from
+
+- **What it is:** a dashboard for people who should see a fleet without approving, writing to sessions or changing
+  anything (a hosted plane's dashboard before its devices can sign in, a wall screen, an auditor).
+- **How it was solved:** one setting, `view_only: true`. The dashboard leaves every route that changes something out
+  of its router (they answer 404, so hiding a button can't be undone by posting the form), strips the forms for them
+  from every HTML answer (a form added later needs no gate of its own), and says it's view-only on every page. A
+  hosted cell runs one per cell in its own pod, with no token until sign-in works there.
+- **Where the knowledge lives now:** `docs/dashboard.md` (Set it up), `docs/cells.md`, `plugins/dashboard/src/view_only.rs`.
