@@ -712,14 +712,18 @@ impl Handler for FromPlugin {
             }
             ext::method::FLEET_QUERY => {
                 self.grant("fleet.query")?;
-                self.node
+                let mut v: Value = self
+                    .node
                     .link
                     .ask_again::<_, Value>(
                         &self.node.name,
                         fleetlayer_protocol::link::method::FLEET,
                         &json!({"summaries": false}),
                     )
-                    .await
+                    .await?;
+                // Its sessions' names, from the sealed directory where the plane has only that (sc-9581, 2b).
+                crate::sealed_directory::open_in(&self.node, &mut v).await;
+                Ok(v)
             }
             ext::method::SESSION_ANSWER | ext::method::SESSION_CLOSE | ext::method::SESSION_COMMAND => {
                 use fleetlayer_protocol::link::SessionAction;

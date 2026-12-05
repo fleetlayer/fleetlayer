@@ -46,6 +46,7 @@ mod projects;
 mod readings;
 mod says;
 mod sealed;
+mod sealed_directory;
 mod sealed_names;
 mod secrets;
 mod service;

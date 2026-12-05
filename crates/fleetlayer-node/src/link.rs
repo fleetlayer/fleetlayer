@@ -512,10 +512,10 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
                         push_all(&node, &peer).await
                     }
                     Ok(Change::Updated { session }) => {
-                        peer.notify(
-                            l::method::SESSION,
-                            &SessionPush { session: serde_json::to_value(&session).unwrap_or_default() },
-                        );
+                        let mut one = [serde_json::to_value(&session).unwrap_or_default()];
+                        crate::sealed_directory::add_entries(&node, &mut one).await;
+                        let [session] = one;
+                        peer.notify(l::method::SESSION, &SessionPush { session });
                     }
                     Ok(Change::Removed { session_id, renamed_to }) => {
                         peer.notify(l::method::SESSION_GONE, &SessionGone { session_id, renamed_to });
@@ -565,7 +565,10 @@ where
 }
 
 async fn push_all(node: &Node, peer: &Peer) {
-    let sessions = node.registry.all().await.iter().filter_map(|s| serde_json::to_value(s).ok()).collect();
+    let mut sessions: Vec<Value> =
+        node.registry.all().await.iter().filter_map(|s| serde_json::to_value(s).ok()).collect();
+    // With names sealed, each session's names go sealed beside them too (sc-9581, 2b).
+    crate::sealed_directory::add_entries(node, &mut sessions).await;
     peer.notify(l::method::SESSIONS, &SessionsPush { sessions });
 }
 

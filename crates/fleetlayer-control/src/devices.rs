@@ -455,6 +455,13 @@ fn name_of(session: &Value) -> &str {
 pub async fn fleet_for(app: &App, device: &Device) -> anyhow::Result<Value> {
     let marks = marks(&app.db, DEFAULT_TENANT, &device.person).await?;
     let mut fleet = fleet_as(app, &device.who(), Some(&marks)).await?;
+    // Sealed directory entries are for nodes, which open them (sc-9581, 2b): a device can't yet, and each is a
+    // kilobyte or more per reader.
+    for s in fleet.get_mut("sessions").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(o) = s.as_object_mut() {
+            o.remove("directory");
+        }
+    }
     // Their own view rides along, so every device of theirs follows a change through the fleet's etag.
     let (rev, view) = view(&app.db, DEFAULT_TENANT, &device.person).await?;
     if rev > 0 {

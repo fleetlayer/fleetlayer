@@ -125,8 +125,15 @@ work is still known by its session ID.
 - **Not sealed yet:** a handoff's first prompt still names the session it takes over, and its new tab defaults to that
   session's name; both reach the plane in the prompt until the sealed directory lands.
 
-**Until the sealed session directory lands, the plane, and so the dashboard and the phone app, show such a session
-by its ID, not its tab.** Transcript searches and session lists still carry names the plane reads; they move to
+Each node also puts its sessions' names (tab, title and folder) in its session reports as a **sealed directory
+entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored, as
+summaries are. The plane passes it on unread; a node opens it in the fleet it lists (`fleetlayer fleet`, the MCP
+`fleet` tool, and plugins such as the dashboard through it), believing an entry only from the node it names and never
+an older one after a newer (remembered until that node restarts). For now the clear fields are still sent beside it; with them gone, a session started by
+sealed tab is shown by its name again everywhere that goes through a node.
+
+**Until the clear fields stop, the plane itself, and the phone app that reads the plane directly, show a session
+started by sealed tab by its ID, not its tab.** Transcript searches and session lists still carry names the plane reads; they move to
 sealed addresses in later releases.
 
 ## The API
