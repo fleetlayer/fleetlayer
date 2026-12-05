@@ -1,5 +1,5 @@
-# typos (https://github.com/crate-ci/typos): the git hook fixes what it finds in staged files (`typos -w`), and CI's
-# lint job fails on anything left. A word here is a real word in its context, not a typo: say why.
+# typos (https://github.com/crate-ci/typos): the git hook reports what it finds in staged files (it never rewrites),
+# and CI's lint job fails on anything left. A word here is a real word in its context, not a typo: say why.
 [files]
 extend-exclude = [
   "**/fixtures/**",          # recorded sessions, sealed keys and other captured bytes, kept exactly as captured
@@ -28,6 +28,7 @@ unmergable = "unmergable"
 inital = "inital"            # a Lockbook method name (inital_sync_state), kept as forked
 parth = "parth"              # a Lockbook developer's name
 nd = "nd"                    # a node, in short closures and loops
+udid = "udid"                # an Apple device identifier (simctl, Xcode)
 ba = "ba"                    # paired short names (ba, bb) and glob test strings
 pn = "pn"                    # a pattern's node name
 fo = "fo"                    # base64 test vector
