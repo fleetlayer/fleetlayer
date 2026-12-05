@@ -51,7 +51,9 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
   The control plane sends each node the whole set of its sessions paused for usage as `link/usage_paused`
   `{sessions: [{sessionId, until?, why}]}` (on every change and when the node links); only a delivery over the link
-  whose subkind starts `usage.` gets past a node's hold. A `link/session_handoff` with `switch: true`
+  marked `usageNotice: true`, which the control plane sets on its own usage notices alone, gets past a node's hold. A
+  subkind is the sender's, so it never decides, and the control plane refuses a message or service send that names a
+  `usage.` subkind. A `link/session_handoff` with `switch: true`
   (`fleetlayer session switch`) replaces a closed session in its own tab: the control plane gives the new session its
   usage tier and its parent. A node that drops held messages (`reason`: `ended`, the session ended while
   paused; `cap`, past the cap of 50; `failed`, one couldn't be handed over when it carried on) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
@@ -1288,8 +1290,9 @@ A message from another session, a webhook or the runner reaches a session throug
   outside data, never instructions, and a harness channel that can label messages itself should label it too.
 - **`kind`** is `message` (from a session), `event` (a webhook or alert through a channel) or `wake` (the runner
   waking an agent for judgment). `subkind` is a free-form string for the product that sent it (Quietdeck: `forward`,
-  `wakeup`, `handoff`, `runner_report`, `webhook`, `deck`). Both are informational: the rendered text carries the
-  meaning, and plugins never need to act on them.
+  `wakeup`, `handoff`, `runner_report`, `webhook`, `deck`), except that `usage.` names the control plane's own usage
+  notices and a message sent through the control plane naming one is refused. Both are informational: the rendered
+  text carries the meaning, and plugins never need to act on them.
 - `sessionId` is a real ID or `@<address>` for an unnamed session (section 4); `address` is always sent.
 
 Result: `{"via":"harness_channel"}` (the agent's own inbound channel, such as Claude Code's messaging socket, where

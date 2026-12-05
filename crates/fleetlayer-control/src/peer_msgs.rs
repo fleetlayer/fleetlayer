@@ -1287,6 +1287,7 @@ async fn decide(app: &App, peer: &Peer, fx: &str, from: &str, to: &str, text: &s
         repeat_key: None,
         outside_token: None,
         address: None,
+        usage_notice: false,
     };
     match crate::route::deliver(app, tenant, to, d).await {
         Ok(_) => {
@@ -1374,6 +1375,7 @@ async fn to_interview(
         repeat_key: None,
         outside_token: None,
         address: None,
+        usage_notice: false,
     };
     match crate::route::deliver(app, tenant, &session, d).await {
         Ok(_) => {

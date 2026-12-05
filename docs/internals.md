@@ -388,7 +388,8 @@ oldest first. A handover can fail for certain (the session went away mid-release
 point. The delivery IDs it has seen are on disk (see the section above), so nothing handed over already goes in again.
 
 The rules: **each message reaches the session at most once**, **each is delivered or its loss is reported**
-(`usage.dropped`), and **the session gets its messages in the order they were sent**. Three ways it broke them:
+(`usage.dropped`), **the session gets its messages in the order they were sent**, and **nothing a sender sends reaches
+the session while it's paused**: only the control plane's own notices do. Four ways it broke them:
 
 - **A release taken into memory.** Carrying on took the whole list off the disk before handing any of it over, so a
   crash in between lost them all, and nobody was told:
@@ -429,10 +430,29 @@ sequenceDiagram
 - **A failed handover only logged.** A held message the session couldn't take was written to the node's log and
   forgotten.
 
+- **A sender named a usage subkind.** The node let a delivery past the hold when its subkind started with `usage.`,
+  as the control plane's notices do. But a sender chooses its message's subkind: a session on another node, a service
+  token, or an event's kind, which is how the usage channel's own events reached a paused session that subscribed to
+  them:
+
+<!-- generated: usage-holds-subkind -->
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant N as Node
+    participant A as Paused session
+    Note over N,A: the session is paused for usage
+    S ->> A: message 1, sent as usage.paused, goes in past the hold
+    Note over S,A: a paused session got a sender's message, and spends usage on it
+```
+<!-- end generated -->
+
 Now a release drains the list on disk: each message is taken off only after it's handed over, and the next pause list
 after a restart resumes a release that was cut short. A message sent meanwhile is held behind the others (its sender
 hears it's held, for a moment), and a handover that fails for certain is reported as `usage.dropped` with the reason
-`failed`. With all three, the checker finds no break.
+`failed`. Only a delivery carrying the usage-notice mark passes a hold, and only the control plane's notices to a
+paused session carry it (`usageNotice` on the delivery); a sender that names a `usage.` subkind is refused. With all
+four, the checker finds no break.
 
 Four more things the code does that the model leaves out:
 - **It waits for the session.** A node that just restarted lists its sessions after it links, so a release waits up

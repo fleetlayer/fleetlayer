@@ -1,7 +1,8 @@
 //! Messages held for sessions paused for usage (`docs/usage.md`, "Pausing"). The control plane decides which of this
 //! node's sessions are paused and sends the whole set (`link/usage_paused`); the node holds every message and event
 //! to them until they carry on, then delivers what it held, oldest first. Only the control plane's own usage notices,
-//! which arrive over the link, get past a hold: nothing a session or plugin here sends can.
+//! which arrive over the link marked as such (`usage_notice`), get past a hold: nothing a session or plugin here sends
+//! can, and neither can a sender elsewhere, whatever subkind it names (sc-10032).
 //!
 //! The set and the held messages are kept in `usage-holds.json` in the node's state directory, so a node that restarts
 //! keeps holding before the control plane sends the set again (which then replaces it). A session that carries on is

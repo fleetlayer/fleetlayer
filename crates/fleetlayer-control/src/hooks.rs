@@ -793,6 +793,7 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
             repeat_key: Some(format!("subscription:{channel}:{subject}")),
             outside_token: None,
             address: None,
+            usage_notice: false,
         };
         match crate::route::deliver(app, &tenant, &target, d).await {
             Ok(_) => told += 1,

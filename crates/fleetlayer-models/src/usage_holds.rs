@@ -5,8 +5,12 @@
 //! memory; the delivery IDs it has seen are on disk (the local send model's fix), so a message handed over already is
 //! never handed over again.
 //!
+//! Only the control plane's own usage notice passes a hold. A sender also chooses its message's subkind, and may name
+//! one that starts with `usage.`, as the control plane's notices do (sc-10032).
+//!
 //! What must hold: each message reaches the session at most once; once everything has settled, each was delivered or
-//! its loss was reported (`usage.dropped`); and the session gets its messages in the order they were sent.
+//! its loss was reported (`usage.dropped`); the session gets its messages in the order they were sent; and nothing a
+//! sender sends reaches the session while it's paused.
 
 use stateright::{Model, Property};
 
@@ -19,6 +23,9 @@ pub struct UsageHolds {
     pub new_wait_behind_release: bool,
     /// A held message that can't be handed over is reported as dropped, instead of only logged.
     pub report_failed: bool,
+    /// What passes a hold is a mark only the control plane's notices carry, instead of any delivery whose subkind
+    /// starts with `usage.`, which its sender chooses.
+    pub pass_by_notice_mark: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,12 +49,20 @@ pub struct State {
     /// Reported as dropped.
     pub reported: Vec<u8>,
     pub crashes: u8,
+    /// A sender's message reached the session while it was paused.
+    pub leaked: bool,
+    /// The control plane's notice reached the session while it was paused.
+    pub noticed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     /// The sender sends the next message.
     Send,
+    /// The sender sends the next message with a subkind starting with `usage.`.
+    SendAsUsage,
+    /// The control plane tells the paused session it's paused.
+    Notice,
     Pause,
     /// The session carries on: its held messages are released.
     Carry,
@@ -68,6 +83,7 @@ const MAX_CRASHES: u8 = 1;
 pub const AT_MOST_ONCE: &str = "each message reaches the session at most once";
 pub const NOTHING_LOST_UNSAID: &str = "each message is delivered or reported dropped";
 pub const IN_ORDER: &str = "the session gets its messages in the order they were sent";
+pub const HOLD_KEPT: &str = "nothing a sender sends reaches the session while it's paused";
 
 impl State {
     /// The message the release hands over next.
@@ -102,6 +118,8 @@ impl Model for UsageHolds {
             seen: vec![],
             reported: vec![],
             crashes: 0,
+            leaked: false,
+            noticed: false,
         }]
     }
 
@@ -126,23 +144,33 @@ impl Model for UsageHolds {
         if state.crashes < MAX_CRASHES {
             actions.push(Action::Crash);
         }
+        // after the others, so the shortest runs that break the other rules stay the ones drawn on the internals page
+        if state.next < MESSAGES {
+            actions.push(Action::SendAsUsage);
+        }
+        if state.paused && !state.noticed {
+            actions.push(Action::Notice);
+        }
     }
 
     fn next_state(&self, state: &State, action: Action) -> Option<State> {
         let mut next = state.clone();
         let keep = self.keep_until_delivered;
         match action {
-            Action::Send => {
+            Action::Send | Action::SendAsUsage => {
                 let m = state.next;
                 next.next += 1;
                 let behind = self.new_wait_behind_release && state.draining;
-                if state.paused || behind {
+                let passes = action == Action::SendAsUsage && !self.pass_by_notice_mark;
+                if (state.paused || behind) && !passes {
                     next.held.push(m);
                 } else {
                     next.delivered.push(m);
                     next.seen.push(m);
+                    next.leaked |= state.paused;
                 }
             }
+            Action::Notice => next.noticed = true,
             Action::Pause => {
                 next.paused = true;
                 next.pauses += 1;
@@ -202,6 +230,8 @@ impl Model for UsageHolds {
                 !s.settled() || (0..MESSAGES).all(|m| s.delivered.contains(&m) || s.reported.contains(&m))
             }),
             Property::always(IN_ORDER, |_, s: &State| s.delivered.windows(2).all(|w| w[0] < w[1])),
+            Property::always(HOLD_KEPT, |_, s: &State| !s.leaked),
+            Property::sometimes("a notice reaches the paused session", |_, s: &State| s.noticed),
             Property::sometimes("all delivered after a pause", |_, s: &State| {
                 s.settled() && s.pauses > 0 && s.delivered.len() == MESSAGES as usize
             }),
@@ -226,6 +256,14 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
                 format!("S ->> A: {} goes in at once", name(before.next))
             }
             Action::Send => format!("S ->> N: {}, held", name(before.next)),
+            Action::SendAsUsage if after.leaked && !before.leaked => {
+                format!("S ->> A: {}, sent as usage.paused, goes in past the hold", name(before.next))
+            }
+            Action::SendAsUsage if after.delivered.len() > before.delivered.len() => {
+                format!("S ->> A: {}, sent as usage.paused, goes in at once", name(before.next))
+            }
+            Action::SendAsUsage => format!("S ->> N: {}, sent as usage.paused, held", name(before.next)),
+            Action::Notice => "Note over N,A: Fleetlayer's notice that it's paused passes the hold".into(),
             Action::Pause => "Note over N,A: the session is paused for usage".into(),
             Action::Carry => "Note over N,A: the session carries on: its held messages are released".into(),
             Action::Hand if after.delivered.len() > before.delivered.len() => {
@@ -249,6 +287,9 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
             if last.delivered.iter().filter(|d| **d == m).count() > 1 {
                 lines.push(format!("    Note over S,A: the session got {} twice", name(m)));
             }
+        }
+        if last.leaked {
+            lines.push("    Note over S,A: a paused session got a sender's message, and spends usage on it".into());
         }
         if last.delivered.windows(2).any(|w| w[0] > w[1]) {
             lines.push("    Note over S,A: the session got a newer message before an older one".into());

@@ -705,6 +705,10 @@ pub struct DeliverRequest {
     /// sealed for this message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<serde_json::Value>,
+    /// The control plane's own notice to a session paused for usage: the one delivery a usage hold lets through. Only
+    /// the control plane sets it, never from anything a sender chose: a subkind is the sender's (sc-10032).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub usage_notice: bool,
 }
 
 /// A session paused for usage (`link/usage_paused`).

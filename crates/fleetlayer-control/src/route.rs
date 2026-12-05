@@ -1385,8 +1385,13 @@ async fn check_bound_with(
     let names = crate::authz::session_names(app, tenant, target).await;
     crate::authz::check_other_names(app, tenant, caller, verb, &names).await?;
     let canonical = names.first().map(String::as_str).unwrap_or(target);
-    let call =
-        crate::authz::CallContext { args_hash: bound, detail: Some(detail), audit: Some(detail), always_ask, once: always_ask };
+    let call = crate::authz::CallContext {
+        args_hash: bound,
+        detail: Some(detail),
+        audit: Some(detail),
+        always_ask,
+        once: always_ask,
+    };
     let out = crate::authz::check_call(app, tenant, caller, verb, canonical, call, why).await?;
     if let Some(e) = out.refusal {
         return Err(e);
@@ -1678,6 +1683,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     // (sc-9161).
     use fleetlayer_protocol::ext::check_name;
     check_name("the sender's label", &s.from.label).map_err(RpcError::invalid_params)?;
+    crate::pausing::sender_subkind(s.subkind.as_deref())?;
     if let Some(n) = &s.from.name {
         check_name("the sender's name", n).map_err(RpcError::invalid_params)?;
         // The link refuses such a `caller`, but a message names its sender here: never a person, a team or a role,
@@ -1756,6 +1762,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         repeat_key: s.repeat_key,
         outside_token: None,
         address: s.address,
+        usage_notice: false,
     };
     deliver(app, tenant, &s.to, d).await
 }
@@ -1787,6 +1794,7 @@ pub async fn send_as_service(
     subkind: Option<String>,
 ) -> Result<Delivered, RpcError> {
     let from = format!("service:{service}");
+    crate::pausing::sender_subkind(subkind.as_deref())?;
     if split_target(to).is_none() {
         return Err(RpcError::invalid_params(format!("{to} isn't <tab>@<node>")));
     }
@@ -1818,6 +1826,7 @@ pub async fn send_as_service(
         repeat_key: None,
         outside_token: None,
         address: None,
+        usage_notice: false,
     };
     deliver(app, tenant, to, d).await
 }
@@ -2157,6 +2166,7 @@ pub async fn deliver_event_with(
         },
         outside_token: Some(token.clone()),
         address: None,
+        usage_notice: false,
         outside_data: false,
         untrusted_sender: false,
         queue: line.is_some(),
@@ -3890,9 +3900,19 @@ mod tests {
             // Nathan may, but a takeover always asks, for this one view, even with no ask rule.
             let e = open("person:nathan", r("review@home")).await.unwrap_err();
             assert!(e.message.contains("waiting for the person to approve request"), "{}", e.message);
-            let id = e.message.split("request ").nth(1).unwrap().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
-            let (strong, detail): (i64, String) =
-                sqlx::query_as("SELECT strong, detail FROM approvals WHERE id = ?").bind(id).fetch_one(&app.db).await.unwrap();
+            let id = e
+                .message
+                .split("request ")
+                .nth(1)
+                .unwrap()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
+            let (strong, detail): (i64, String) = sqlx::query_as("SELECT strong, detail FROM approvals WHERE id = ?")
+                .bind(id)
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
             assert_eq!(strong, 1, "a strong approval");
             assert!(detail.contains("take over review@home's browser tab (browser on home)"), "{detail}");
             crate::approvals::decide(&app.db, "default", id, true, None, "person:nathan").await.unwrap();
@@ -3901,12 +3921,18 @@ mod tests {
             assert!(opened["until"].as_i64().unwrap() <= crate::db::now_ms() + l::BROWSER_VIEW_FOR_MS);
             let served = home.served.lock().await.clone();
             let serve = served.iter().find(|p| p["toolStreamId"] == "tool-stream-1").expect("the node was asked");
-            assert_eq!((serve["person"].as_str(), serve["caller"].as_str()), (Some("person:nathan"), Some("review@home")));
+            assert_eq!(
+                (serve["person"].as_str(), serve["caller"].as_str()),
+                (Some("person:nathan"), Some("review@home"))
+            );
             assert_eq!(serve["streamId"], opened["streamId"]);
             // Both ends are told the same view, for their handshake.
             assert_eq!((serve["tenant"].as_str(), opened["tenant"].as_str()), (Some("default"), Some("default")));
             assert_eq!(opened["session"], serve["caller"]);
-            assert_eq!((opened["personId"].as_str(), serve["personId"].as_str()), (Some(ids[0].as_str()), Some(ids[0].as_str())));
+            assert_eq!(
+                (opened["personId"].as_str(), serve["personId"].as_str()),
+                (Some(ids[0].as_str()), Some(ids[0].as_str()))
+            );
             // One tab has one view, refused before anyone is asked to approve another.
             let e = open("person:nathan", r("review@home")).await.unwrap_err();
             assert_eq!(e.message, "someone is already using that browser tab");
@@ -3934,7 +3960,14 @@ mod tests {
             for _ in 0..2 {
                 let e = open("person:nathan", r("other@home")).await.unwrap_err();
                 assert!(e.message.contains("waiting for the person to approve request"), "{}", e.message);
-                let id = e.message.split("request ").nth(1).unwrap().split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap();
+                let id = e
+                    .message
+                    .split("request ")
+                    .nth(1)
+                    .unwrap()
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap();
                 crate::approvals::decide(&app.db, "default", id, true, None, "person:nathan").await.unwrap();
                 open("person:nathan", r("other@home")).await.unwrap();
                 app.streams.closed("tool-stream-2").await;
@@ -4705,6 +4738,52 @@ mod tests {
             send(&app, "default", "laptop", msg("plugin:runner", None)).await.unwrap();
             send(&app, "default", "laptop", msg("review-bot", Some("s3"))).await.unwrap();
             assert_eq!(deliveries(&home).await.len(), 2, "only the plugin's and the ordinary session's arrive");
+        }
+
+        /// Only the control plane's own usage notice carries the mark a usage hold lets through (sc-10032): a session's
+        /// message and a service's send naming a `usage.` subkind are refused, and the usage channel's own events
+        /// reach a subscriber unmarked, so a paused session holds them.
+        #[tokio::test]
+        async fn only_the_control_planes_usage_notice_passes_a_hold() {
+            let (app, home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let msg = SendRequest {
+                to: "review@home".into(),
+                delivery_id: "d-usage".into(),
+                deadline_ms: None,
+                from: From { label: "planning (laptop)".into(), name: Some("planning".into()), ..Default::default() },
+                text: "carry on".into(),
+                justification: None,
+                untrusted: false,
+                subkind: Some("Usage.resumed".into()),
+                queue: true,
+                repeat_key: None,
+                address: None,
+            };
+            let e = send(&app, "default", "laptop", msg).await.unwrap_err();
+            assert!(e.message.contains("usage notices"), "{}", e.message);
+            let e = send_as_service(&app, "default", "deck", "review@home", "hi".into(), None, Some("usage.ok".into()))
+                .await
+                .unwrap_err();
+            assert!(e.message.contains("usage notices"), "{}", e.message);
+            assert!(deliveries(&home).await.is_empty());
+
+            let ok = Event {
+                channel: "usage".into(),
+                kind: "usage.ok".into(),
+                subject: Some("claude".into()),
+                at: jiff::Timestamp::now(),
+                dedupe_key: None,
+                summary: "Claude usage is back to normal".into(),
+                body: json!({}),
+            };
+            deliver_event(&app, "default", 1, &ok, "usage", "review@home".into()).await;
+            crate::pausing::notify(&app, "default", "home", "s1", "usage.paused", "paused".into()).await;
+            let got = deliveries(&home).await;
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert_eq!(got[0]["subkind"], "usage.ok");
+            assert!(got[0].get("usageNotice").is_none(), "an event isn't a usage notice: {}", got[0]);
+            assert_eq!(got[1]["usageNotice"], true, "{}", got[1]);
         }
 
         /// A message by sealed address (sc-9581): the target node says which session it names, and from there it's a

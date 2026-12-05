@@ -693,13 +693,7 @@ impl Handler for FromControl {
                 let body = ext::message_body(&text, w, &token);
                 let meta = (r.outside_token.is_some() || r.outside_data || r.untrusted_sender)
                     .then(|| ext::outside_meta(&token));
-                // Only the control plane's own usage notices pass a usage hold: they come over this link, never from
-                // anything on this node.
-                let hold = crate::deliver::Hold {
-                    pass: r.subkind.as_deref().is_some_and(|k| k.starts_with("usage.")),
-                    repeat_key: r.repeat_key.clone(),
-                    deadline,
-                };
+                let hold = hold_for(&r, deadline);
                 let marks = crate::deliver::Marks {
                     untrusted: r.untrusted,
                     subkind: r.subkind,
@@ -826,8 +820,32 @@ fn remote_action(method: &str, p: &Value) -> Option<(String, String)> {
     Some((format!("link:{method}"), Value::Object(picked).to_string()))
 }
 
+/// How a delivery from the control plane meets a usage hold. Only the control plane's own usage notices pass: they come
+/// over this link, never from anything on this node, and carry a mark no sender can choose. A subkind is the sender's
+/// (a session on another node, a service, an event's kind), so it never decides (sc-10032).
+fn hold_for(r: &DeliverRequest, deadline: Option<tokio::time::Instant>) -> crate::deliver::Hold {
+    crate::deliver::Hold { pass: r.usage_notice, repeat_key: r.repeat_key.clone(), deadline }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A delivery passes a usage hold by the control plane's usage-notice mark alone, whatever its subkind says
+    /// (sc-10032): a sender naming `usage.resumed`, or a usage channel event, is held like any other message.
+    #[test]
+    fn only_the_usage_notice_mark_passes_a_hold() {
+        use super::*;
+        let delivery = |subkind: &str, usage_notice: bool| -> DeliverRequest {
+            serde_json::from_value(serde_json::json!({
+                "name": "s1", "deliveryId": "d", "kind": "message", "subkind": subkind,
+                "from": {"label": "someone"}, "text": "carry on", "usageNotice": usage_notice,
+            }))
+            .unwrap()
+        };
+        assert!(!hold_for(&delivery("usage.resumed", false), None).pass);
+        assert!(!hold_for(&delivery("usage.ok", false), None).pass);
+        assert!(hold_for(&delivery("usage.paused", true), None).pass);
+    }
+
     /// A node holding the plane signer serves the control plane only the signer's requests (and a ping and its token's
     /// rotation): no session, terminal, command, tool, page, transcript, file or message.
     #[test]

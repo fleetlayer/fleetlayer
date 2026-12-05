@@ -520,6 +520,7 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
             repeat_key: None,
             outside_token: None,
             address: None,
+            usage_notice: false,
         };
         let r = crate::route::deliver(app, tenant, parent, d).await;
         TargetResult {

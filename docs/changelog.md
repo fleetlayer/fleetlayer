@@ -42,6 +42,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Nothing a sender names gets a message past a usage hold.** A node let a delivery past the hold for a session paused
+  for usage when its subkind started with `usage.`, which senders choose: another node's session, a service token, or
+  an event's kind, so the usage channel's own events also reached a paused session subscribed to them. Now only the
+  control plane's own notices pass, marked as such on the delivery (`usageNotice`), and a message or service send
+  naming a `usage.` subkind is refused. The usage holds model checks it ([Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order)).
 - **Sign in to a view-only dashboard with a paired browser** (sc-9994). `browser_keys: true` in a view-only
   dashboard's settings adds `/_/browser`: the browser makes a key it can't export and shows it as a QR code to scan in
   the Fleetlayer app (Settings, Plane root, Browsers, Pair a browser), with a Copy code button and its fingerprint.

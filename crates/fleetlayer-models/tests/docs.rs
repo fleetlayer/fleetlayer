@@ -59,11 +59,18 @@ fn the_internals_page_shows_the_models() {
     let outlived = fleetlayer_models::shortest(&outlived, local_send::LAST_WORD_TRUE).expect("outlived");
 
     use fleetlayer_models::usage_holds::{self, UsageHolds};
-    let holds = UsageHolds { keep_until_delivered: true, new_wait_behind_release: true, report_failed: true };
+    let holds = UsageHolds {
+        keep_until_delivered: true,
+        new_wait_behind_release: true,
+        report_failed: true,
+        pass_by_notice_mark: true,
+    };
     let in_memory = UsageHolds { keep_until_delivered: false, ..holds };
     let in_memory = fleetlayer_models::shortest(&in_memory, usage_holds::NOTHING_LOST_UNSAID).expect("lost");
     let overtaken = UsageHolds { new_wait_behind_release: false, ..holds };
     let overtaken = fleetlayer_models::shortest(&overtaken, usage_holds::IN_ORDER).expect("overtaken");
+    let past = UsageHolds { pass_by_notice_mark: false, ..holds };
+    let past = fleetlayer_models::shortest(&past, usage_holds::HOLD_KEPT).expect("past the hold");
 
     use fleetlayer_models::handoff_switch::{self, HandoffSwitch};
     let switch =
@@ -87,6 +94,7 @@ fn the_internals_page_shows_the_models() {
         ("local-send-outlived", local_send::sequence_diagram(outlived)),
         ("usage-holds-in-memory", usage_holds::sequence_diagram(in_memory)),
         ("usage-holds-overtaken", usage_holds::sequence_diagram(overtaken)),
+        ("usage-holds-subkind", usage_holds::sequence_diagram(past)),
         ("handoff-switch-note-deleted", handoff_switch::sequence_diagram(note_deleted)),
         ("handoff-switch-two-in-tab", handoff_switch::sequence_diagram(two_in_tab)),
         ("handoff-switch-forgotten", handoff_switch::sequence_diagram(forgotten)),

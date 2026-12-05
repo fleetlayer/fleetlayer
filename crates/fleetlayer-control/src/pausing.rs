@@ -490,9 +490,22 @@ pub async fn switched(app: &App, tenant: &str, old_node: &str, old_id: &str, to:
     }
 }
 
-/// The control plane's own notice to a session: over its node's link, as `usage.*`, so it passes the hold and a
-/// session waiting on its person (`queue`).
-async fn notify(app: &App, tenant: &str, node: &str, session_id: &str, subkind: &str, text: String) {
+/// Refuses a sender's message whose subkind names one of the control plane's own usage notices (`usage.`, in any case),
+/// so it can't look like one to the agent (sc-10032). It's not what keeps a hold: the node goes by the delivery's
+/// usage-notice mark, which only [notify] sets, and never reads the subkind.
+pub fn sender_subkind(subkind: Option<&str>) -> Result<(), RpcError> {
+    match subkind {
+        Some(k) if k.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("usage.")) => Err(RpcError::invalid_params(
+            format!("a message can't be sent as {k}: usage.* kinds are Fleetlayer's own usage notices"),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The control plane's own notice to a session: over its node's link, marked as a usage notice (the only delivery the
+/// hold lets through; senders can't set the mark or name a `usage.` subkind) and queued past a session waiting on its
+/// person.
+pub(crate) async fn notify(app: &App, tenant: &str, node: &str, session_id: &str, subkind: &str, text: String) {
     let d = DeliverRequest {
         name: String::new(),
         delivery_id: format!("{subkind}-{tenant}-{node}-{session_id}-{}", now_ms()),
@@ -508,6 +521,7 @@ async fn notify(app: &App, tenant: &str, node: &str, session_id: &str, subkind: 
         repeat_key: None,
         outside_token: None,
         address: None,
+        usage_notice: true,
     };
     if let Err(e) = crate::route::deliver(app, tenant, &format!("{session_id}@{node}"), d).await {
         tracing::info!(%node, session = %session_id, "a usage notice couldn't be delivered: {}", e.message);
