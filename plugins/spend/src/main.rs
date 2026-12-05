@@ -40,6 +40,9 @@ const ROUND: Duration = Duration::from_secs(60);
 const REPUBLISH: jiff::SignedDuration = jiff::SignedDuration::from_hours(1);
 /// Failed asks in a row before an account is a problem.
 const FAILS_BEFORE_PROBLEM: u32 = 3;
+/// How long an account's credentials file may be missing or unreadable before it's a problem: on a new node the
+/// 1Password plugin writes the files a minute or two after the plugin starts.
+const CREDENTIALS_GRACE: jiff::SignedDuration = jiff::SignedDuration::from_mins(10);
 
 #[derive(Parser, Debug)]
 #[command(name = "fleetlayer-spend", version = fleetlayer_protocol::build::VERSION_LINE, about = "This month's spend for each cloud and AI account, as readings")]
@@ -164,6 +167,10 @@ struct State {
     fails: u32,
     /// For the status: short, never a provider's whole answer.
     error: Option<String>,
+    /// Since when its credentials file has been missing or unreadable. The provider isn't asked meanwhile, and
+    /// the file is looked at again every round, so a file that arrives late costs no interval.
+    #[serde(skip)]
+    no_credentials_since: Option<Timestamp>,
 }
 
 struct Runner {
@@ -193,6 +200,11 @@ fn overdue(st: &State, every: jiff::SignedDuration, now: Timestamp) -> bool {
         Some((t, _)) => now.duration_since(*t) > limit,
         None => now.duration_since(tried) > limit || st.fails >= FAILS_BEFORE_PROBLEM,
     }
+}
+
+/// Whether its credentials file has been missing or unreadable for longer than the grace.
+fn no_credentials(st: &State, now: Timestamp) -> bool {
+    st.no_credentials_since.is_some_and(|t| now.duration_since(t) > CREDENTIALS_GRACE)
 }
 
 impl Runner {
@@ -238,15 +250,24 @@ impl Runner {
         for a in &s.accounts {
             let mut st = self.states.lock().await.get(&a.name).cloned().unwrap_or_default();
             if due(&st, a.every, now) {
+                let creds = match credentials(a) {
+                    Ok(c) => {
+                        st.no_credentials_since = None;
+                        c
+                    }
+                    Err(e) => {
+                        st.no_credentials_since.get_or_insert(now);
+                        st.error = Some(e);
+                        self.states.lock().await.insert(a.name.clone(), st);
+                        continue;
+                    }
+                };
                 st.last_try = Some(now);
                 asked = true;
                 // Saved before asking, so a crash in the middle doesn't ask again at once on restart.
                 self.states.lock().await.insert(a.name.clone(), st.clone());
                 self.save_states().await;
-                let answer = match credentials(a) {
-                    Ok(c) => providers::fetch(&self.http, a, &c, now).await,
-                    Err(e) => Err(e),
-                };
+                let answer = providers::fetch(&self.http, a, &creds, now).await;
                 match answer {
                     Ok(spend) => {
                         st.fails = 0;
@@ -297,7 +318,7 @@ impl Runner {
             .iter()
             .filter_map(|a| {
                 let st = states.get(&a.name)?;
-                (st.fails >= FAILS_BEFORE_PROBLEM || overdue(st, a.every, now)).then(|| {
+                (st.fails >= FAILS_BEFORE_PROBLEM || overdue(st, a.every, now) || no_credentials(st, now)).then(|| {
                     format!("{}: {}", a.name, st.error.clone().unwrap_or_else(|| "no good read lately".into()))
                 })
             })
@@ -513,6 +534,15 @@ mod tests {
         let saved: HashMap<String, State> =
             serde_json::from_str(&serde_json::to_string(&HashMap::from([("a".to_string(), st)])).unwrap()).unwrap();
         assert_eq!(saved["a"].last_try, Some(t));
+    }
+
+    #[test]
+    fn a_missing_credentials_file_is_a_problem_only_after_the_grace() {
+        let t: Timestamp = "2026-11-16T00:00:00Z".parse().unwrap();
+        let st = State { no_credentials_since: Some(t), ..Default::default() };
+        assert!(!no_credentials(&st, t + jiff::SignedDuration::from_mins(5)));
+        assert!(no_credentials(&st, t + jiff::SignedDuration::from_mins(11)));
+        assert!(!no_credentials(&State::default(), t));
     }
 
     #[test]

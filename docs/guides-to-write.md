@@ -3114,3 +3114,13 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   one line with the upstream and the reason, never the token's contents.
 - **Where it lives now:** `plugins/signin/src/upstream.rs` (`chooser_hint`, `accepted`), `docs/plugins/signin.md`
   (Upstream providers). To write into: the sign-in guide's Google Workspace section.
+
+## A billing node whose 1Password items never arrive
+
+Putting the spend plugin on a node of its own, with a policy that lets only the person read that node (its readings
+are money), stopped the 1Password source sealing the node's items: a node the source may not read is missing from its
+node list, so it refused the bundle with "has no key yet", and the spend plugin's first read of every account failed on
+a missing credentials file. Fix: the deny that hides a private node keeps an exception for the 1Password source's node
+(and any other source that seals secrets to it). The spend plugin now waits for its credentials files instead of
+spending a read on them (a missing file is a problem after ten minutes), so a late bundle no longer costs AWS's
+six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), `docs/plugins/1password.md`.

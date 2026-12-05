@@ -43,6 +43,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Spend: a credentials file that arrives late costs no read.** On a new billing node the 1Password plugin writes the
+  key files a minute or two after the spend plugin starts. The first read used to fail for every account and wait its
+  whole interval (six hours for AWS). An account isn't asked now until its file is there, the file is looked for every
+  minute, and a file still missing after ten minutes is a problem in the plugin's status.
 - **Slack: a rotated token works without a restart.** The plugin reads its token files again at every check (every 5
   minutes), so a new bot token written to its file takes effect within 5 minutes, as the refused-token message says.
 - **Leases have fencing numbers** (sc-9592). Each lease that starts gets a number

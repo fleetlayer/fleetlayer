@@ -31,6 +31,9 @@ allow:
     to: ["-@billing"]
 ```
 
+If you also deny everyone else, keep the [1Password plugin](1password.md)'s source node in the exceptions: a node the
+source can't read is missing from its list, and it refuses to seal the keys to it ("has no key yet").
+
 Deliver each key with the [1Password plugin](1password.md) as an env file only this user can read (mode 0600; a file
 others can read is refused), and add the plugin in `node.yaml`:
 
@@ -104,8 +107,11 @@ Explorer request costs money), and a failing account is asked again only on its 
 ## Monitoring
 
 It reports its status every minute: a problem when its settings can't be read or aren't there, or an account has
-failed three times in a row or had no good read for twice its interval and an hour (a refused key, a missing
-credentials file, a provider that's down), naming the account and the short reason. The detail
+failed three times in a row or had no good read for twice its interval and an hour (a refused key, a provider that's
+down), or its credentials file has been missing or unreadable for ten minutes, naming the account and the short
+reason. An account isn't asked while its credentials file is missing, and the file is looked for again every minute,
+so on a new node, where the 1Password plugin writes the files a minute or two after the plugin starts, the first
+reads happen as soon as they arrive. The detail
 holds each account's last good read. That shows on its node's status, the dashboard, and wherever node problems alert.
 
 ## Moving it
