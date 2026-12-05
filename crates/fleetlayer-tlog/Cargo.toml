@@ -1,0 +1,21 @@
+[package]
+name = "fleetlayer-tlog"
+description = "fleetlayer-tlog: an append-only Merkle log (RFC 6962 hashing, C2SP tlog-tiles, signed-note checkpoints) and its proofs, with no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sha2 = "0.11"
+ed25519-dalek = "3.0.0"
+base64 = "0.23.1"
+getrandom = "0.3.4"
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

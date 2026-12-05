@@ -67,6 +67,18 @@ Most releases need only the installer or a node's own update. These need more, o
   they're lost (`fleetlayer plane root recover`), and a used kit stops working. `show` checks the chain against the
   root this device pinned and refuses one that was swapped, rolled back or forked. The phone and Mac apps' core builds the
   same signed bytes, checked against a shared test vector.
+- **The audit log is a Merkle tree** (RFC 6962 hashing, as in Certificate Transparency), in place of the HMAC chain.
+  With every entry, the control plane signs a checkpoint of the tree (a C2SP signed note), so changing any entry
+  breaks the signature of every entry after it. With `audit_anchor_dir`, it publishes the latest checkpoint and the
+  tree's tiles (hashes only) every minute the log grew, keeps an hourly history it never overwrites, and replaces the
+  published checkpoint only with one whose tree contains it. `audit verify` rebuilds the tree and checks every
+  signature and published checkpoint. Entries can carry the signed statement of whoever acted, for the node-signed
+  entries and receipts that come next. The new `fleetlayer-tlog` crate holds the tree, its proofs, tiles and signed
+  notes, with no I/O, for the key transparency log to share. Upgrading needs nothing: existing entries keep their HMAC
+  chain (still checked) and become the tree's first leaves when the control plane starts, which signs them with an
+  entry of its own; `audit_key_file` keeps its secret (the signing key is derived from it); the old hourly
+  `anchor-*.json` files in the anchor folder are no longer read and can be deleted. `GET /v1/audit/verify` answers
+  `published` (the published checkpoint's size) in place of `anchors`.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid

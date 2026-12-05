@@ -112,10 +112,12 @@ enum Command {
         /// A file holding the admin token for the read API. Without one, the API refuses every call.
         #[arg(long, env = "FLEETLAYER_CONTROL_ADMIN_TOKEN_FILE")]
         admin_token_file: Option<PathBuf>,
-        /// A file holding the audit log's HMAC key (kept outside the database). Without one the chain is plain SHA-256.
+        /// A file holding the secret the audit log's signing key comes from (kept outside the database). Without one,
+        /// checkpoints are signed with a public key, which catches accidents but not someone able to edit the database.
         #[arg(long, env = "FLEETLAYER_CONTROL_AUDIT_KEY_FILE")]
         audit_key_file: Option<PathBuf>,
-        /// A directory outside the database for hourly audit anchors (another disk, a git checkout). Optional.
+        /// A directory outside the database where the audit log's checkpoint and tiles are published (another disk, a
+        /// git checkout, write-once storage). Optional.
         #[arg(long, env = "FLEETLAYER_CONTROL_AUDIT_ANCHOR_DIR")]
         audit_anchor_dir: Option<PathBuf>,
         /// Version 2 policy files the server applies itself, at start and whenever they change (checked every 10 s):
@@ -551,7 +553,7 @@ enum RoleCommand {
 
 #[derive(Subcommand)]
 enum AuditCommand {
-    /// Check the chain (and anchors). Exits non-zero on any break.
+    /// Check the audit log's Merkle tree, its checkpoints and the published checkpoint. Exits non-zero on any break.
     Verify {
         #[arg(long, env = "FLEETLAYER_CONTROL_AUDIT_KEY_FILE")]
         key_file: Option<PathBuf>,
@@ -1099,7 +1101,9 @@ async fn main() -> anyhow::Result<()> {
                 audit: audit::Audit::new(audit_key.clone()).with_anchors(audit_anchor_dir.clone()),
             });
             if audit_key.is_none() {
-                tracing::warn!("no --audit-key-file: the audit log is chained with plain SHA-256, not an HMAC");
+                tracing::warn!(
+                    "no --audit-key-file: the audit log's checkpoints are signed with a public key, not a secret one"
+                );
             }
             tokio::spawn(audit::run(app.clone(), audit_anchor_dir));
             tokio::spawn(starts::run(app.clone()));

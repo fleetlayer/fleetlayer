@@ -2148,10 +2148,10 @@ pub async fn healthz(
     ))
 }
 
-/// `GET /v1/audit/verify` (admin token): check the audit chain and anchors in the server, so a scheduled check doesn't
-/// open the database itself. Answers only the result and counts, never rows or their content: 200 `{result: "OK",
-/// keyed, rows, problems: 0, anchors}`, 409 with `result: "FAILED"` and how many problems. `audit verify` in the
-/// container says which rows.
+/// `GET /v1/audit/verify` (admin token): check the audit log (its Merkle tree, checkpoints and published checkpoint) in
+/// the server, so a scheduled check doesn't open the database itself. Answers only the result and counts, never rows
+/// or their content: 200 `{result: "OK", keyed, rows, problems: 0, published}`, 409 with `result: "FAILED"` and how
+/// many problems. `audit verify` in the container says which rows.
 pub async fn get_audit_verify(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -2166,17 +2166,17 @@ pub async fn get_audit_verify(
         .fetch_one(&app.db)
         .await
         .map_err(|e| internal(e.into()))?;
-    let anchors = app.audit.anchors().map(|d| {
-        std::fs::read_dir(d)
-            .map(|r| r.filter(|e| e.as_ref().is_ok_and(|e| crate::audit::is_anchor(&e.path()))).count())
-            .unwrap_or(0)
+    // The size of the checkpoint published in the anchor folder, when there is one.
+    let published = app.audit.anchors().and_then(|d| {
+        let text = std::fs::read_to_string(d.join(crate::audit::CHECKPOINT_FILE)).ok()?;
+        fleetlayer_tlog::Checkpoint::open(&text, &app.audit.verifier()).ok().map(|(cp, _)| cp.size)
     });
     let problems = report.iter().filter(|l| crate::audit::is_problem(l)).count();
     let status = if ok { StatusCode::OK } else { StatusCode::CONFLICT };
     Ok((
         status,
         Json(json!({"result": if ok { "OK" } else { "FAILED" }, "keyed": app.audit.keyed(), "rows": rows,
-            "problems": problems, "anchors": anchors})),
+            "problems": problems, "published": published})),
     ))
 }
 
@@ -2875,10 +2875,10 @@ mod tests {
         assert_eq!(get_audit_verify(State(app.clone()), h.clone()).await.unwrap_err().0, StatusCode::UNAUTHORIZED);
         h.insert("authorization", "Bearer admin-token".parse().unwrap());
         let (status, Json(v)) = get_audit_verify(State(app.clone()), h.clone()).await.unwrap();
-        assert_eq!(v, json!({"result": "OK", "keyed": false, "rows": 0, "problems": 0, "anchors": null}));
+        assert_eq!(v, json!({"result": "OK", "keyed": false, "rows": 0, "problems": 0, "published": null}));
         assert_eq!(status, StatusCode::OK);
 
-        // A row changed: FAILED with a count, and nothing about the row.
+        // A row changed: FAILED with a count (its content and its signature), and nothing about the row.
         let e = crate::audit::Entry {
             decision: "allowed".into(),
             subject: "secret-subject@laptop".into(),
@@ -2900,7 +2900,7 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(
             (v["result"].clone(), v["rows"].clone(), v["problems"].clone()),
-            (json!("FAILED"), json!(1), json!(1))
+            (json!("FAILED"), json!(1), json!(2))
         );
         assert!(!v.to_string().contains("secret-subject"), "{v}");
 

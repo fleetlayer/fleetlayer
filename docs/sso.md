@@ -565,7 +565,7 @@ A deployment starts with one tenant, `default`, which holds its nodes, policy, a
   owner-scoped rules don't match it, and `node list` says so.
 - **Adding a second tenant** (a company next to a personal one): make it, admit the agents that work for it, give it
   its policy. Nodes stay as they are. History stays in the audit log it was written to; moving existing rows between
-  tenants isn't offered, since it would break the audit chain.
+  tenants isn't offered, since it would break the audit log's tree.
 
 ## Not built yet
 

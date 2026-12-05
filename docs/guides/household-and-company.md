@@ -110,8 +110,8 @@ always for one tenant at a time, so nothing you do at work is decided by your ho
 
 - **Rename a tenant by its slug, never its ID**, as above: the ID is part of every audit entry's hash.
 - **Commands don't write the audit log themselves.** A command that changes members, teams or owners queues its
-  audit entries, and the running control plane adds them to the chain: the command doesn't hold the audit key, and
-  two writers would race for the chain's next entry. They appear once the control plane has picked them up.
+  audit entries, and the running control plane adds them to the log: the command doesn't hold the audit key, and
+  two writers would race for the log's next entry. They appear once the control plane has picked them up.
 - **History stays where it was written.** Adding the company tenant doesn't move anything that happened before into
-  it, since moving rows between tenants would break the audit chain.
+  it, since moving rows between tenants would break the audit log's tree.
 - **An agent no tenant admitted can do nothing**, and says so: `agent admit` lets it in.

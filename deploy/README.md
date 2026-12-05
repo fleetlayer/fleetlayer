@@ -52,8 +52,8 @@ reconnect as soon as the new process listens.
 | `FLEETLAYER_CONTROL_HOOKS_LISTEN` | `0.0.0.0:7601` | |
 | `FLEETLAYER_CONTROL_POLICY_FILE` | unset | Version 2 policy files the server applies itself, at start and when they change (see [The access policy](#the-access-policy)): `<tenant>=<path>`, a bare `<path>` for the first tenant, or a folder of `<tenant>.yaml`; commas between several |
 | `FLEETLAYER_CONTROL_ADMIN_TOKEN_FILE` | unset | A file holding the admin token (mount a secret). The API also takes tokens made with `token add` |
-| `FLEETLAYER_CONTROL_AUDIT_KEY_FILE` | unset | The audit log's HMAC key, at least 32 characters (mount a secret; keep a copy outside the cluster, since verifying needs it). Unset: plain SHA-256 chain |
-| `FLEETLAYER_CONTROL_AUDIT_ANCHOR_DIR` | unset | Optional: a directory outside the database (another volume, a git checkout) for hourly anchors |
+| `FLEETLAYER_CONTROL_AUDIT_KEY_FILE` | unset | The secret the audit log's signing key comes from, at least 32 characters (mount a secret; keep a copy outside the cluster, since verifying needs it). Unset: checkpoints are signed with a public key |
+| `FLEETLAYER_CONTROL_AUDIT_ANCHOR_DIR` | unset | Optional: a directory outside the database (another volume, a git checkout, write-once storage) where the audit log's latest checkpoint and tiles are published every minute it grows |
 | `FLEETLAYER_LOG` | `info` | tracing filter |
 
 ### Admin commands
@@ -83,7 +83,7 @@ SQLite in WAL mode needs its `-shm` file writable even to read.
 - `audit verify` (exits non-zero on any break) and `audit tail [--denied]`: the tamper-evident log of every access
   decision. Check it on a schedule and alert when it fails. The server does it for you with `GET /v1/audit/verify`,
   so a CronJob needs only `curl` and a token, not the database volume or the audit key. It answers only the result
-  and counts, never rows: 200 `{"result":"OK","keyed":true,"rows":N,"problems":0,"anchors":N}`, 409 with
+  and counts, never rows: 200 `{"result":"OK","keyed":true,"rows":N,"problems":0,"published":N}` (`published`: the size of the checkpoint in the anchor folder, or null), 409 with
   `"result":"FAILED"` and how many problems (run `audit verify` in the container to see which rows). It needs an
   admin token: make one for the check alone (`token add audit-check --scope admin`), put it in a Secret, and mount it
   in the CronJob, for example as the file `/run/secrets/audit-check/token`:

@@ -2765,3 +2765,23 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   `/.well-known/fleetlayer-plane-root`.
 - **Where the knowledge lives:** `docs/plane-root.md`, `crates/fleetlayer-plane/src/root.rs`,
   `apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift`.
+
+## An audit log a host can't quietly rewrite: a Merkle tree, checkpoints and somewhere else to keep them
+
+- **What it is:** an HMAC chain proves nothing to anyone but the holder of its key, and the host holds it. A Merkle
+  tree (RFC 6962 hashing) with signed checkpoints proves more: every later tree must contain an earlier checkpoint's
+  tree unchanged, and anyone can check that from hashes alone.
+- **Footguns:**
+  - An inclusion proof doesn't bind the tree's size: the same proof can verify for another size whose path has the
+    same shape. The signed checkpoint binds size and root, so always check a proof against a checkpoint you've
+    verified, never a bare root and a size someone handed you.
+  - The newest entries can still vanish unless a checkpoint covering them is kept outside the host. Publish the
+    checkpoint and tiles somewhere else (another disk, write-once storage), and never let the host overwrite a
+    published checkpoint with one for a smaller tree: that file is the evidence.
+  - Tiles are hashes only; entry bundles carry the entries themselves. Publish those only once they're sealed to an
+    auditor's key.
+- **How it was solved:** the standard formats (C2SP signed-note, tlog-checkpoint, tlog-tiles), so public witnesses
+  can cosign the checkpoints and existing tools can read the tiles. The signed-note specification's example key and
+  signature, and the RFC 6962 test vectors, are the first tests.
+- **Where it lives now:** `crates/fleetlayer-tlog`, `crates/fleetlayer-control/src/audit.rs`; `docs/access-control.md`
+  ("The audit log").

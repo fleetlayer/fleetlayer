@@ -777,13 +777,34 @@ money, and give the rest standing approval.
 ## The audit log
 
 Every decision (allowed, denied, asked, approved) is written before the action happens, and if it can't be written,
-the action is refused: the control plane fails closed. Entries are chained, each with an HMAC over its content and the
-previous entry's hash, so any changed, reordered or removed entry before the newest is detected. Optionally, every
-hour an anchor (the latest entry's position and hash, and the previous anchor's hash) is written outside the database
-(a file on another machine, a git repository, or write-once storage such as S3 Object Lock), which also catches
-deleting the newest entries. `fleetlayer-control audit verify` checks the chain and any anchors. Repeats of the
-same denial within a minute are written as one entry with a count, so a looping agent can't flood the log. This
-follows Rack Gateway's audit log, built for SOC 2.
+the action is refused: the control plane fails closed. Repeats of the same denial within a minute are written as one
+entry with a count, so a looping agent can't flood the log. This follows Rack Gateway's audit log, built for SOC 2.
+
+The log is an append-only Merkle tree, the structure Certificate Transparency uses (RFC 6962 hashing):
+
+- **Each entry is a leaf.** Its hash covers every field. When someone other than the control plane acted, the entry
+  also carries their own signed statement, exactly as they signed it, so whoever checks the log checks their
+  signature too.
+- **Each entry is signed.** With every entry, the control plane signs a checkpoint of the tree as that entry left it:
+  its size and root, as a signed note in the C2SP format that transparency logs and their witnesses use. A root covers
+  every entry before it, so changing, reordering or removing any entry breaks the signature of every entry after it.
+  The signing key comes from the secret in `audit_key_file`. Without one, it comes from a fixed public seed: that
+  catches accidents and careless edits, but not someone who can edit the database and sign again.
+- **Published outside the database.** Removing the newest entries leaves a valid log, unless a checkpoint covering
+  them is kept somewhere else. With `audit_anchor_dir`, the control plane writes the latest checkpoint and the tree's
+  tiles (hashes only, never entries, in the C2SP tlog-tiles layout) to a folder outside the database every minute the
+  log grew, and keeps one checkpoint an hour in its `checkpoints/` history, never overwritten. Use another machine's
+  disk, a git repository, or write-once storage such as S3 or B2 Object Lock. The published checkpoint is replaced
+  only by one whose tree contains it unchanged: if the log no longer does, the control plane leaves it as evidence and
+  reports itself degraded.
+- **A changed tree is written down.** Before each entry, the control plane checks that the stored tree is still the
+  one the last entry signed. If it isn't, it reports itself degraded, writes a signed `mismatch` entry saying which
+  rows were changed, and stops publishing until someone runs `audit verify`.
+
+`fleetlayer-control audit verify` rebuilds the tree from the entries and checks it against the stored hashes, every
+entry's signature and every published checkpoint. The server does the same for a scheduled check at
+`GET /v1/audit/verify`. Entries written before the log became a tree keep their HMAC chain, which `audit verify`
+still checks.
 
 ## Tools at the level of their own tools
 
