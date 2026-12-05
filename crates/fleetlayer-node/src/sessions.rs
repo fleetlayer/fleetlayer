@@ -71,18 +71,30 @@ impl Session {
     pub fn tab(&self) -> Option<&str> {
         self.meta.tab.as_deref()
     }
+    /// Its tab, or its session ID when the tab is reserved, before the ID itself is checked.
+    fn unchecked_name(&self) -> &str {
+        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_tab(t)).unwrap_or(&self.session_id)
+    }
+
     /// The name it acts under (`<name>@<node>`): its tab, or its session ID when it has none or the tab reads like
     /// something else the access policy knows (`person:…`, `plugin:…`: `ext::reserved_tab`), since whoever can rename
     /// a terminal tab chooses that name.
-    pub fn name(&self) -> &str {
-        self.tab().filter(|t| !fleetlayer_protocol::ext::reserved_tab(t)).unwrap_or(&self.session_id)
+    ///
+    /// An ID that itself reads like a reserved name (a harness that let a session choose its ID) goes as
+    /// `session-<ID>` with its colons as dashes, which names nothing the policy knows.
+    pub fn name(&self) -> std::borrow::Cow<'_, str> {
+        use fleetlayer_protocol::ext::reserved_tab;
+        match self.unchecked_name() {
+            n if !reserved_tab(n) => n.into(),
+            id => format!("session-{}", id.replace(':', "-")).into(),
+        }
     }
     /// The caller to send the control plane when it acts: its name, or `-` when it has no tab or nothing it could
     /// safely act under (an ID that itself reads like a reserved name; the control plane leaves such a session out).
-    pub fn caller(session: Option<&Session>) -> &str {
+    pub fn caller(session: Option<&Session>) -> std::borrow::Cow<'_, str> {
         match session {
-            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_tab(s.name()) => s.name(),
-            _ => "-",
+            Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_tab(s.unchecked_name()) => s.name(),
+            _ => "-".into(),
         }
     }
     /// [`Session::caller`] as sent to the control plane by `node`: while names are sealed, a named caller goes as its
@@ -1289,14 +1301,20 @@ impl Registry {
         true
     }
 
-    /// Running sessions matching a human address (`tab`) or a session ID.
+    /// Running sessions matching a human address (`tab`), the name a session acts under ([`Session::name`]: an
+    /// escaped ID comes back to its session, sc-10071) or a session ID.
     pub async fn find(&self, name: &str) -> Vec<Session> {
         let named = self.named(name);
         let sessions = self.sessions.read().await;
         if let Some(s) = sessions.get(&named) {
             return vec![self.finish(s.clone())];
         }
-        sessions.values().filter(|s| s.running() && s.tab() == Some(name)).cloned().map(|s| self.finish(s)).collect()
+        sessions
+            .values()
+            .filter(|s| s.running() && (s.tab() == Some(name) || s.name() == name))
+            .cloned()
+            .map(|s| self.finish(s))
+            .collect()
     }
 
     /// The running session at a session manager's address.
@@ -1464,6 +1482,21 @@ mod tests {
         assert_eq!(name("s2").await, "s2");
         assert_eq!(name("s3").await, "s3");
         assert_eq!(name("s4").await, "s4");
+        // An ID that itself reads like a reserved name (sc-10071): escaped, so it names nothing the policy knows
+        assert_eq!(name("plugin:x").await, "session-plugin-x");
+        assert!(!fleetlayer_protocol::ext::reserved_tab(&name("plugin:x").await));
+        // and what's addressed to that name comes back to it, as to any session's name
+        let found = r.find("session-plugin-x").await;
+        assert_eq!(found.iter().map(|s| s.session_id.as_str()).collect::<Vec<_>>(), ["plugin:x"]);
+        assert_eq!(r.find("review").await.len(), 1);
+        // A real tab of that name too: both answer, so a send to it is refused as ambiguous, never guessed
+        r.replace(
+            "herdr",
+            Role::Manager,
+            tabs.iter().chain([&("s5", "session-plugin-x")]).map(|(id, t)| info(id, t, json!({}))).collect(),
+        )
+        .await;
+        assert_eq!(r.find("session-plugin-x").await.len(), 2);
         // Its tab is still its tab, for showing and for finding it.
         assert_eq!(r.get("s2").await.unwrap().tab(), Some("plugin:runner"));
         // What the node sends the control plane as the caller when it acts (starts, handoffs, closes, shares):

@@ -71,6 +71,10 @@ Most releases need only the installer or a node's own update. These need more, o
   an event's kind, so the usage channel's own events also reached a paused session subscribed to them. Now only the
   control plane's own notices pass, marked as such on the delivery (`usageNotice`), and a message or service send
   naming a `usage.` subkind is refused. The usage holds model checks it ([Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order)).
+- **A session ID that reads like a reserved name no longer becomes a session's name** (sc-10071). A session whose tab
+  reads like a person, team, role or plugin already acted under its session ID. Now, when that ID itself reads like one
+  (`plugin:x`, from a harness that lets a session choose its ID), the node names it `session-plugin-x`. So it can't
+  subscribe or open tools as `plugin:x@node`. Today's harnesses give UUIDs, so nothing changes for them.
 - **Sign in to a view-only dashboard with a paired browser** (sc-9994). `browser_keys: true` in a view-only
   dashboard's settings adds `/_/browser`: the browser makes a key it can't export and shows it as a QR code to scan in
   the Fleetlayer app (Settings, Plane root, Browsers, Pair a browser), with a Copy code button and its fingerprint.
