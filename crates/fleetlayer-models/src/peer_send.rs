@@ -290,3 +290,30 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
     }
     lines.join("\n")
 }
+
+/// A federation ID's record on the receiving plane, drawn from every state the fixed model reaches
+/// (`crate::states`).
+pub fn state_diagram() -> String {
+    let parts = |s: &State| -> Vec<(u8, &'static str)> {
+        let name = |r: &Record| match r {
+            Record::Pending => "Pending",
+            Record::Delivered => "Delivered",
+            Record::Unsure => "Unsure",
+        };
+        s.records.iter().map(|(fx, r)| (*fx, name(r))).collect()
+    };
+    let label = |a: &Action| match a {
+        Action::Arrive(_) => Some("a request claims it"),
+        Action::Deliver(_) => Some("delivered"),
+        Action::DeliverUnsure(_) => Some("its session's answer doesn't come"),
+        Action::Refuse(_) => Some("refused: decided afresh next time"),
+        _ => None,
+    };
+    let names = [
+        ("Pending", "being decided"),
+        ("Delivered", "delivered: a resend is told so"),
+        ("Unsure", "may have been delivered: a resend is told pending"),
+    ];
+    let model = PeerSend { fx_from_first_send: true, pending_answered_as_pending: true, unsure_kept: true };
+    crate::states::state_machine(&[model], &crate::states::Projection { parts: &parts, label: &label, names: &names })
+}

@@ -298,3 +298,45 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
     }
     lines.join("\n")
 }
+
+/// A switch's life, drawn from every state the fixed model reaches (`crate::states`).
+pub fn state_diagram() -> String {
+    let parts = |s: &State| -> Vec<(u8, &'static str)> {
+        let at = match s.switch {
+            Switch::Asked => "Asked",
+            Switch::Closed => "Closed",
+            Switch::Sent => "Sent",
+            Switch::Heard(Heard::Started) => "Started",
+            Switch::Heard(Heard::Failed) => "Failed",
+            Switch::Heard(Heard::Unsure) => "Unsure",
+            Switch::Done if s.old == Old::Resumed => "Resumed",
+            Switch::Done if s.old == Old::Running => "Untouched",
+            Switch::Done => "Switched",
+            Switch::Forgotten => "Forgotten",
+        };
+        vec![(0, at)]
+    };
+    let label = |a: &Action| match a {
+        Action::Close => Some("the old session closes"),
+        Action::Send => Some("the handoff is sent"),
+        Action::Answer => Some("the control plane answers"),
+        Action::GiveUp => Some("no answer in time"),
+        Action::Decide => Some("acts on what it heard"),
+        Action::Restart => Some("the node restarts"),
+        _ => None,
+    };
+    let names = [
+        ("Asked", "waiting for the session to be idle"),
+        ("Closed", "old session closed"),
+        ("Sent", "handoff sent"),
+        ("Started", "heard: started"),
+        ("Failed", "heard: didn't start"),
+        ("Unsure", "doesn't know"),
+        ("Switched", "switched"),
+        ("Resumed", "old session resumed"),
+        ("Untouched", "old session left running"),
+        ("Forgotten", "forgotten"),
+    ];
+    let model = HandoffSwitch { keep_unsure_handoff: true, resume_only_when_sure: true, switch_survives_restart: true };
+    crate::states::state_machine(&[model], &crate::states::Projection { parts: &parts, label: &label, names: &names })
+}

@@ -161,3 +161,28 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
     }
     lines.join("\n")
 }
+
+/// One handshake or link's life, drawn from every state the fixed model reaches (`crate::states`).
+pub fn state_diagram() -> String {
+    let parts = |s: &State| -> Vec<(u8, &'static str)> {
+        let name = |x: &Session| match x {
+            Session::Closed => "Closed",
+            Session::Open { .. } => "Open",
+            Session::Checked { .. } => "Checked",
+        };
+        s.sessions.iter().enumerate().map(|(i, x)| (i as u8, name(x))).collect()
+    };
+    let label = |a: &Action| match a {
+        Action::Open(_) => Some("a handshake starts and reads the peer's pinned history"),
+        Action::Present(..) => Some("a card arrives and is checked against it; one that doesn't extend it ends the link"),
+        Action::Keep(_) => Some("kept if it still extends what's pinned now; refused otherwise, ending the link"),
+        Action::Close(_) => Some("ends"),
+    };
+    let names = [
+        ("Closed", "no handshake or link"),
+        ("Open", "handshake or link up"),
+        ("Checked", "card checked, not yet kept"),
+    ];
+    let model = PeerLink { keep_checks_pinned: true };
+    crate::states::state_machine(&[model], &crate::states::Projection { parts: &parts, label: &label, names: &names })
+}

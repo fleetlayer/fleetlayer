@@ -304,3 +304,51 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
     }
     lines.join("\n")
 }
+
+/// A message's life on the node while its session is paused, drawn from every state the fixed model reaches
+/// (`crate::states`).
+pub fn state_diagram() -> String {
+    let parts = |s: &State| -> Vec<(u8, &'static str)> {
+        (0..s.next)
+            .map(|m| {
+                let at = if s.reported.contains(&m) {
+                    "Reported"
+                } else if s.in_hand == Some(m) {
+                    "Handing"
+                } else if s.held.contains(&m) {
+                    "Held"
+                } else if s.releasing.contains(&m) {
+                    "Releasing"
+                } else if s.delivered.contains(&m) {
+                    "Delivered"
+                } else {
+                    "Lost"
+                };
+                (m, at)
+            })
+            .collect()
+    };
+    let label = |a: &Action| match a {
+        Action::Send | Action::SendAsUsage => Some("sent"),
+        Action::Hand => Some("handed over, oldest first"),
+        Action::Fail => Some("can't be handed over"),
+        Action::Forget => Some("taken off the disk"),
+        Action::Crash => Some("the node restarts"),
+        _ => None,
+    };
+    let names = [
+        ("Held", "held on disk"),
+        ("Handing", "being handed over"),
+        ("Delivered", "delivered"),
+        ("Reported", "dropped, and reported"),
+        ("Releasing", "released into memory"),
+        ("Lost", "lost"),
+    ];
+    let model = UsageHolds {
+        keep_until_delivered: true,
+        new_wait_behind_release: true,
+        report_failed: true,
+        pass_by_notice_mark: true,
+    };
+    crate::states::state_machine(&[model], &crate::states::Projection { parts: &parts, label: &label, names: &names })
+}

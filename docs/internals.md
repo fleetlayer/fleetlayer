@@ -1,18 +1,43 @@
-# Internals: what's checked by trying every ordering
+# Internals: how it works, checked every way it can go
 
 Some of Fleetlayer's parts go wrong only when steps happen in an unlucky order: two devices editing the same file, a
 person saving while a sync is halfway through, a message arriving twice. Tests rarely hit those orders. So for these
 parts Fleetlayer keeps a small model of the protocol, in Rust, and a model checker
 ([stateright](https://github.com/stateright/stateright)) tries every ordering of its steps for a small setup and
 reports the shortest run that breaks a rule. The models live in `crates/fleetlayer-models`, and their checks run with
-the tests on every push, so a model can't quietly drift from the code it describes. The diagrams on this page are
-drawn from the models by those same tests.
+the tests on every push, so a model can't quietly drift from the code it describes.
+
+**What "checked every way it can go" means.** For each part, the checker visits every state the model can reach, by
+every interleaving of its steps, within the model's bounds: two devices sharing one file, two lock holders, a message sent
+twice, a restart or two (each section gives its model's setup). Every rule holds in all of them. It doesn't cover a setup bigger than the bounds
+(a bug that needs three devices), timing and speed (only the order of steps), or code the model leaves out: each
+section says what that is. The model and the code are tied by tests and by review, not by the checker itself.
+
+**How to read a section.** It starts with how the part works: a state machine drawn from every state its model
+reaches, so it shows only what can really happen. Then the rules it keeps, what the checker found when a fix was
+switched off (the shortest run that broke a rule, as a sequence diagram), and what the model leaves out. Every diagram
+on this page is drawn from the models by the tests, never by hand.
+
+Which part each section covers:
+
+<!-- generated: internals-map -->
+```mermaid
+flowchart LR
+    device["Device"] -- "Folder sync" --- server["Sync server"]
+    holder["Lock holder"] -- "Leases" --- authority["Lease authority"]
+    plane["Control plane"] -- "Key history" --- peer["Another fleet's plane"]
+    plane -- "Messages to it" --- peer
+    sender["Sending session"] -- "Messages" --- node["Target's node"]
+    node -- "Held messages" --- session["Paused session"]
+    node -- "Switching agents" --- plane
+```
+<!-- end generated -->
 
 ## Folder sync: no write is lost
 
-Fleetlayer's own folder sync (in development: nothing uses it yet) mirrors a plain folder into an end-to-end
-encrypted sync engine on each device. Each round the mirror pushes what changed on disk into the engine, syncs with the server, and pulls what
-changed elsewhere back to disk. People and agents keep writing files the whole time, between any two of those steps.
+**How it works.** Fleetlayer's own folder sync (in development: nothing uses it yet) mirrors a plain folder into an
+end-to-end encrypted sync engine on each device. Each round the mirror pushes what changed on disk into the engine,
+syncs with the server, and pulls what changed elsewhere back to disk. People and agents keep writing files the whole time, between any two of those steps.
 
 **The model:** two devices, one file, the server. A person on each device may write the file twice or delete it once,
 at any moment. Each mirror runs its round one disk or engine operation at a time: scan, read, sync, check, write,
@@ -118,6 +143,26 @@ the merge never reached the disk the delete was made on; deleting it again remov
 
 ## Leases: a lock that ran out can't finish its write
 
+**How it works.** A holder asks for the lock, is told it holds it along with a fencing number, writes with that
+number, and releases it. The lock can run out at any moment without the holder knowing, which is why the write
+carries the number: the thing the lock guards refuses a number older than the newest it has seen.
+
+<!-- generated: leases-states -->
+```mermaid
+stateDiagram-v2
+    state "hasn't asked" as Idle
+    state "waiting for the lock" as Asked
+    state "holds the lock (it may have run out)" as Holding
+    state "wrote, or stopped" as Wrote
+    state "done" as Done
+    Asked --> Holding: told it holds it, with a fencing number
+    Holding --> Wrote: writes, with its number
+    Idle --> Asked: asks for the lock
+    Wrote --> Done: releases it
+    [*] --> Idle
+```
+<!-- end generated -->
+
 A lease of a kind with one slot is a lock, and a lock can end without its holder knowing: its machine slept past the
 TTL, a step ran longer than the idle limit, or its process looked gone. Each lease gets a fencing number when it
 starts ([Leases](plugins/leases.md#fencing-numbers-a-lock-that-ran-out-cant-finish-its-write)), so a write from a
@@ -166,6 +211,25 @@ them changes who holds a lock or which number it carries.
 
 ## Connected fleets: a peer's key history only grows
 
+**How it works.** Each handshake, or live link, reads the peer's pinned key history when it starts, checks every card
+the peer presents against it, and keeps a card only if it still extends what's pinned at that moment, not only what
+was pinned when it started.
+
+<!-- generated: peer-link-states -->
+```mermaid
+stateDiagram-v2
+    state "no handshake or link" as Closed
+    state "handshake or link up" as Open
+    state "card checked, not yet kept" as Checked
+    Checked --> Closed: kept if it still extends what's pinned now; refused otherwise, ending the link
+    Checked --> Open: kept if it still extends what's pinned now; refused otherwise, ending the link
+    Closed --> Open: a handshake starts and reads the peer's pinned history
+    Open --> Checked: a card arrives and is checked against it; one that doesn't extend it ends the link
+    Open --> Closed: a card arrives and is checked against it; one that doesn't extend it ends the link / ends
+    [*] --> Closed
+```
+<!-- end generated -->
+
 A plane connected to another ([Connected fleets](connected-fleets.md)) pins that peer's key history, and takes a card
 from it only if the card's history extends the pinned one. That's what stops someone holding one of the peer's old
 keys from presenting a history of their own (a fork) once the real one has moved past that key. Cards arrive in a
@@ -202,6 +266,23 @@ flap hold), which tests cover, and suspension, which closes the link and is chec
 delivered.
 
 ## Connected fleets: a message is delivered once, and the sender told the truth
+
+**How it works.** The receiving plane keeps a record for each federation ID. A request claims an ID nobody has
+claimed and decides it. A delivered message, or one that may have been, stays recorded, so a resend is answered from
+the record; a refused one is forgotten and decided afresh next time.
+
+<!-- generated: peer-send-states -->
+```mermaid
+stateDiagram-v2
+    state "being decided" as Pending
+    state "delivered: a resend is told so" as Delivered
+    state "may have been delivered: a resend is told pending" as Unsure
+    Pending --> Delivered: delivered
+    Pending --> Unsure: its session's answer doesn't come
+    Pending --> [*]: refused: decided afresh next time
+    [*] --> Pending: a request claims it
+```
+<!-- end generated -->
 
 A message to a connected fleet (`peer/send`) carries a federation ID, and the receiving plane claims the ID before it
 decides, so a second request with the same ID is answered from its record instead of being delivered again. The
@@ -282,6 +363,23 @@ the same text, seconds apart) and a receiver that restarts while deciding,
 which leaves the ID pending for its week and answers "pending" to every retry: whether that one arrived can't be told.
 
 ## A message to a session: it arrives once, and the sender is told the truth
+
+**How it works.** The target's node keeps the same kind of record for each delivery ID: claimed before the handover,
+then delivered, or "may have gone in" when the agent's answer didn't come or the node restarted mid-handover. Either
+way a resend of it is a no-op. A certain refusal forgets it, so a resend goes in. Records last ten minutes.
+
+<!-- generated: local-send-states -->
+```mermaid
+stateDiagram-v2
+    state "being handed over" as Pending
+    state "delivered: a resend is a no-op" as Delivered
+    state "may have gone in: a resend is a no-op" as Unsure
+    Pending --> Delivered: the agent took it
+    Pending --> Unsure: no answer in time / the node restarts
+    Pending --> [*]: refused for certain: forgotten
+    [*] --> Pending: a send claims it
+```
+<!-- end generated -->
 
 `crates/fleetlayer-models/src/local_send.rs` models a message to a session of the same fleet (`fleetlayer msg send`,
 the MCP `msg_send` tool), through the target's node and, between nodes, the control plane. The target's node
@@ -404,6 +502,26 @@ socket, an answer that doesn't read, a timeout) is "it may have arrived".
 
 ## Messages held for a paused session: none lost, none twice, in order
 
+**How it works.** While a session is paused, each message to it is held on the node's disk. When it carries on, the
+oldest is handed over and only then taken off the disk, so a restart in between hands it over again, a no-op by its
+delivery ID. One that can't be handed over is dropped, and its sender told.
+
+<!-- generated: usage-holds-states -->
+```mermaid
+stateDiagram-v2
+    state "held on disk" as Held
+    state "being handed over" as Handing
+    state "delivered" as Delivered
+    state "dropped, and reported" as Reported
+    Handing --> Delivered: taken off the disk
+    Handing --> Held: the node restarts
+    Held --> Handing: handed over, oldest first
+    Held --> Reported: can't be handed over
+    [*] --> Delivered: sent
+    [*] --> Held: sent
+```
+<!-- end generated -->
+
 `crates/fleetlayer-models/src/usage_holds.rs` models the messages a node holds for a session paused for usage
 (`hold.rs`, and `release` in `deliver.rs`). The control plane pauses the session and later lets it carry on; while
 it's paused, every message to it is held on the node's disk; when it carries on, the node hands it what was held,
@@ -494,6 +612,40 @@ which get past a hold on purpose. Reports of dropped messages wait in the node's
 a crash can lose a report, though never the messages it describes.
 
 ## Switching a session's agent: one session in the tab, and it can read its note
+
+**How it works.** A switch waits for the session to be idle, closes it, and hands its work to a new session in the
+same tab. Then it acts on what it heard: started, didn't start (it resumes the old session), or nothing certain, which
+includes a restart of its node. Then it looks in the tab once no start can still come, and resumes the old session only
+if no new one runs there.
+
+<!-- generated: handoff-switch-states -->
+```mermaid
+stateDiagram-v2
+    state "waiting for the session to be idle" as Asked
+    state "old session closed" as Closed
+    state "handoff sent" as Sent
+    state "heard: started" as Started
+    state "heard: didn't start" as Failed
+    state "doesn't know" as Unsure
+    state "switched" as Switched
+    state "old session resumed" as Resumed
+    state "old session left running" as Untouched
+    Asked --> Closed: the old session closes
+    Asked --> Untouched: the node restarts
+    Closed --> Sent: the handoff is sent
+    Closed --> Unsure: the node restarts
+    Failed --> Resumed: acts on what it heard
+    Failed --> Unsure: the node restarts
+    Sent --> Failed: the control plane answers
+    Sent --> Started: the control plane answers
+    Sent --> Unsure: no answer in time / the node restarts
+    Started --> Switched: acts on what it heard
+    Started --> Unsure: the node restarts
+    Unsure --> Resumed: acts on what it heard
+    Unsure --> Switched: acts on what it heard
+    [*] --> Asked
+```
+<!-- end generated -->
 
 `crates/fleetlayer-models/src/handoff_switch.rs` models `fleetlayer session switch` (`switch.rs` on the node, the
 handoff in the control plane's `handoffs.rs`). The node closes the old session and asks the control plane to hand its

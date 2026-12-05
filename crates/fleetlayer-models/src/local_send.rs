@@ -426,3 +426,37 @@ pub fn sequence_diagram(steps: crate::Run<State, Action>) -> String {
     }
     lines.join("\n")
 }
+
+/// A delivery ID's record on the target's node, drawn from every state the fixed model reaches (`crate::states`).
+pub fn state_diagram() -> String {
+    let parts = |s: &State| -> Vec<(u8, &'static str)> {
+        let name = |x: &Seen| match x {
+            Seen::Pending => "Pending",
+            Seen::Delivered => "Delivered",
+            Seen::Unsure => "Unsure",
+        };
+        s.seen.iter().map(|(id, x)| (*id, name(x))).collect()
+    };
+    let label = |a: &Action| match a {
+        Action::Arrive(_) => Some("a send claims it"),
+        Action::Take(_) => Some("the agent took it"),
+        Action::Refuse(_) => Some("refused for certain: forgotten"),
+        Action::Slow(_) => Some("no answer in time"),
+        Action::Restart { .. } => Some("the node restarts"),
+        _ => None,
+    };
+    let names = [
+        ("Pending", "being handed over"),
+        ("Delivered", "delivered: a resend is a no-op"),
+        ("Unsure", "may have gone in: a resend is a no-op"),
+    ];
+    let model = LocalSend {
+        ids: Ids::WhileUnsure,
+        claim_then_settle: true,
+        timeout_may_arrive: true,
+        seen_survives_restart: true,
+        deadline: true,
+        refused_resend_may_arrive: true,
+    };
+    crate::states::state_machine(&[model], &crate::states::Projection { parts: &parts, label: &label, names: &names })
+}

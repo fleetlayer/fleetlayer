@@ -84,7 +84,36 @@ fn the_internals_page_shows_the_models() {
     let forgotten = HandoffSwitch { switch_survives_restart: false, ..switch };
     let forgotten = fleetlayer_models::shortest(&forgotten, handoff_switch::WORK_CARRIES_ON).expect("forgotten");
 
+    // the map of which section covers which part: each edge names a section, which must be on the page
+    let sections = [
+        ("device", "Device", "server", "Sync server", "Folder sync", "Folder sync: no write is lost"),
+        ("holder", "Lock holder", "authority", "Lease authority", "Leases", "Leases: a lock that ran out can't finish its write"),
+        ("plane", "Control plane", "peer", "Another fleet's plane", "Key history", "Connected fleets: a peer's key history only grows"),
+        ("plane", "Control plane", "peer", "Another fleet's plane", "Messages to it", "Connected fleets: a message is delivered once, and the sender told the truth"),
+        ("sender", "Sending session", "node", "Target's node", "Messages", "A message to a session: it arrives once, and the sender is told the truth"),
+        ("node", "Target's node", "session", "Paused session", "Held messages", "Messages held for a paused session: none lost, none twice, in order"),
+        ("node", "Target's node", "plane", "Control plane", "Switching agents", "Switching a session's agent: one session in the tab, and it can read its note"),
+    ];
+    let mut map = vec!["flowchart LR".to_string()];
+    let mut named = std::collections::BTreeSet::new();
+    for (from, from_name, to, to_name, short, heading) in sections {
+        assert!(page.contains(&format!("\n## {heading}\n")), "the map names a section the page hasn't: {heading}");
+        let node = |id: &str, name: &str, named: &mut std::collections::BTreeSet<String>| {
+            if named.insert(id.to_string()) { format!("{id}[\"{name}\"]") } else { id.to_string() }
+        };
+        let (a, b) = (node(from, from_name, &mut named), node(to, to_name, &mut named));
+        map.push(format!("    {a} -- \"{short}\" --- {b}"));
+    }
+    let map = map.join("\n");
+
     let diagrams = [
+        ("internals-map", map),
+        ("leases-states", leases::state_diagram()),
+        ("peer-link-states", peer_link::state_diagram()),
+        ("peer-send-states", peer_send::state_diagram()),
+        ("local-send-states", local_send::state_diagram()),
+        ("usage-holds-states", fleetlayer_models::usage_holds::state_diagram()),
+        ("handoff-switch-states", fleetlayer_models::handoff_switch::state_diagram()),
         ("sync-folder-steps", step_diagram()),
         ("sync-folder-lost-merge", sequence_diagram(run)),
         ("leases-check-only", leases::sequence_diagram(stale)),

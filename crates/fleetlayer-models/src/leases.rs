@@ -309,3 +309,36 @@ fn fence_of(holder: Holder) -> u64 {
         _ => 0,
     }
 }
+
+/// A lock holder's life, drawn from every state the fixed model reaches (`crate::states`).
+pub fn state_diagram() -> String {
+    let parts = |s: &State| -> Vec<(u8, &'static str)> {
+        let name = |h: &Holder| match h {
+            Holder::Idle => "Idle",
+            Holder::Asked => "Asked",
+            Holder::Holding(_) => "Holding",
+            Holder::Checked(_) => "Checked",
+            Holder::Wrote(_) => "Wrote",
+            Holder::Done => "Done",
+        };
+        s.holders.iter().enumerate().map(|(i, h)| (i as u8, name(h))).collect()
+    };
+    let label = |a: &Action| match a {
+        Action::Ask(_) => Some("asks for the lock"),
+        Action::Tell(_) => Some("told it holds it, with a fencing number"),
+        Action::Check(_) => Some("checks it still holds it"),
+        Action::Write(_) => Some("writes, with its number"),
+        Action::Release(_) => Some("releases it"),
+        _ => None,
+    };
+    let names = [
+        ("Idle", "hasn't asked"),
+        ("Asked", "waiting for the lock"),
+        ("Holding", "holds the lock (it may have run out)"),
+        ("Checked", "check passed, writing"),
+        ("Wrote", "wrote, or stopped"),
+        ("Done", "done"),
+    ];
+    let model = Leases { guard: Guard::Fence, clock_may_lag: false };
+    crate::states::state_machine(&[model], &crate::states::Projection { parts: &parts, label: &label, names: &names })
+}

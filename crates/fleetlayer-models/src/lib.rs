@@ -7,6 +7,7 @@ pub mod leases;
 pub mod local_send;
 pub mod peer_link;
 pub mod peer_send;
+pub mod states;
 pub mod sync_folder;
 
 use std::collections::{HashMap, VecDeque};

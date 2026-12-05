@@ -47,6 +47,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The internals page shows how each checked part works** (sc-10067). Each section now opens with a plain account
+  and a state machine drawn from every state its model reaches (a lock holder, a federation ID's record, a delivery ID,
+  a held message, a switch), above the rules and what the checker found; a generated map at the top says which part
+  each section covers, and the page says once what "checked every way it can go" covers and what it doesn't.
 - **A message to a connected fleet is never delivered twice after a timeout on the receiving side, and arrives within
   what its sender waits** (sc-9944). The peer message model gained a receiving plane whose own delivery to the session
   times out: it answered "not delivered" and forgot the federation ID, though the session may have taken it, so a
