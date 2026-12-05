@@ -29,7 +29,11 @@ stores now, not its history, so the disk has to allow for how much your agents r
 
 ## Install and start
 
-The server is one program, `fleetlayer-sync-server`, with one settings file:
+The server is one program, `fleetlayer-sync-server`, with one settings file. It isn't in the release downloads yet
+(it joins them with the folder sync plugin): build it from a checkout with
+`cargo build --release -p fleetlayer-sync-server`, which leaves it in `target/release/`.
+
+Its settings:
 
 ```toml
 # /etc/fleetlayer/sync-server.toml
