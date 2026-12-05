@@ -2542,7 +2542,8 @@ mod tests {
                 notify: Some(l::Notify::Off),
                 ..Default::default()
             };
-            let e = start_as_person(&app, "default", "person:dana", "home", spec("review", "/srv/app")).await.unwrap_err();
+            let e =
+                start_as_person(&app, "default", "person:dana", "home", spec("review", "/srv/app")).await.unwrap_err();
             assert!(e.message.contains("person:dana may not start"), "{}", e.message);
             for (tab, cwd) in [("", "/srv/app"), ("a@b", "/srv/app"), ("review", "srv/app"), ("review", "~/app")] {
                 let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd)).await.unwrap_err();
@@ -2557,7 +2558,10 @@ mod tests {
             assert_eq!((started.tab.as_str(), started.session_id.as_deref()), ("review", Some("s1")));
             let served = home.served.lock().await.clone();
             assert_eq!(served[0]["caller"], "person:nathan");
-            assert_eq!((served[0]["cwd"].as_str(), served[0]["prompt"].as_str()), (Some("/srv/app"), Some("fix the build")));
+            assert_eq!(
+                (served[0]["cwd"].as_str(), served[0]["prompt"].as_str()),
+                (Some("/srv/app"), Some("fix the build"))
+            );
         }
 
         fn act(caller: &str, action: l::SessionAction) -> l::SessionActRequest {

@@ -127,7 +127,9 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
     let node = match r.node.filter(|n| !n.is_empty()) {
         Some(n) => n,
         None => {
-            let table = crate::room::table(&app, DEFAULT_TENANT).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            let table = crate::room::table(&app, DEFAULT_TENANT)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             crate::room::with_room(&app, DEFAULT_TENANT, &who, &table, "")
                 .await
                 .first()
@@ -148,9 +150,8 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
         ..Default::default()
     };
     tracing::info!(person = %device.handle, device = %device.id, node = %node, tab = %r.tab, "a person starts a session");
-    let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec)
-        .await
-        .map_err(crate::api::rpc_status)?;
+    let started =
+        crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec).await.map_err(crate::api::rpc_status)?;
     if let (Some(tier), Some(id)) = (r.tier, started.session_id.as_deref())
         && let Err(e) = crate::pausing::tier_new_session(&app, DEFAULT_TENANT, &node, id, tier, &who).await
     {
@@ -166,9 +167,13 @@ mod tests {
     /// A node's session managers are its running, enabled plugins with that role, in its order; others aren't.
     #[test]
     fn a_nodes_managers_are_its_running_session_manager_plugins_in_order() {
-        let status = |node: &str, plugins: Value| json!({"kind": "node.status", "key": node, "data": {"plugins": plugins}});
+        let status =
+            |node: &str, plugins: Value| json!({"kind": "node.status", "key": node, "data": {"plugins": plugins}});
         let statuses = vec![
-            status("other", json!([{"name": "tmux", "enabled": true, "state": "running", "roles": ["session_manager"]}])),
+            status(
+                "other",
+                json!([{"name": "tmux", "enabled": true, "state": "running", "roles": ["session_manager"]}]),
+            ),
             status(
                 "home",
                 json!([
