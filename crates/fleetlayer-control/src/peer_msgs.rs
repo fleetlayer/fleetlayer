@@ -1262,6 +1262,42 @@ fn out_of_time(deadline: Option<tokio::time::Instant>) -> bool {
     deadline.is_some_and(|d| left_ms(d) < 2_000)
 }
 
+/// The delivery of a message from `from` on `peer` to a session here, labelled with how the peer is trusted.
+fn peer_delivery(
+    peer: &Peer,
+    fx: &str,
+    from: &str,
+    trust: &str,
+    text: &str,
+    deadline: Option<tokio::time::Instant>,
+) -> DeliverRequest {
+    DeliverRequest {
+        name: String::new(),
+        delivery_id: format!("peer:{}:{fx}", peer.plane),
+        // within what the sending fleet still waits (`route::deliver` takes a hop off again)
+        deadline_ms: deadline.map(left_ms),
+        kind: DeliveryKind::Message,
+        subkind: Some("peer".into()),
+        untrusted: true,
+        // The reply address names the peer, so a reply can never land on a local session of the same name.
+        from: From {
+            label: label(&peer.name, trust, from),
+            name: Some(format!("{from}@{}", peer.name)),
+            node: None,
+            session_id: None,
+        },
+        text: text.to_string(),
+        // Always outside data: it's another organisation's agent, whatever its own plane says.
+        outside_data: true,
+        untrusted_sender: false,
+        queue: false,
+        repeat_key: None,
+        outside_token: None,
+        address: None,
+        usage_notice: false,
+    }
+}
+
 /// What's left until `deadline`, in milliseconds.
 fn left_ms(deadline: tokio::time::Instant) -> u64 {
     deadline.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64
@@ -1362,32 +1398,7 @@ async fn decide(
         audit(app, tenant, "denied", &subject, to, reason("too little time left to reach it")).await;
         return NOT;
     }
-    // The reply address names the peer, so a reply can never land on a local session of the same name.
-    let sender = From {
-        label: label(&peer.name, &trust_label(&trust, door.as_deref()), from),
-        name: Some(format!("{from}@{}", peer.name)),
-        node: None,
-        session_id: None,
-    };
-    let d = DeliverRequest {
-        name: String::new(),
-        delivery_id: format!("peer:{}:{fx}", peer.plane),
-        // within what the sending fleet still waits (`route::deliver` takes a hop off again)
-        deadline_ms: deadline.map(left_ms),
-        kind: DeliveryKind::Message,
-        subkind: Some("peer".into()),
-        untrusted: true,
-        from: sender,
-        text: text.to_string(),
-        // Always outside data: it's another organisation's agent, whatever its own plane says.
-        outside_data: true,
-        untrusted_sender: false,
-        queue: false,
-        repeat_key: None,
-        outside_token: None,
-        address: None,
-        usage_notice: false,
-    };
+    let d = peer_delivery(peer, fx, from, &trust_label(&trust, door.as_deref()), text, deadline);
     match crate::route::deliver(app, tenant, to, d).await {
         Ok(_) => {
             let _ = sqlx::query(
@@ -1463,30 +1474,7 @@ async fn to_interview(
         audit(app, tenant, "denied", &subject, &interview, reason("too little time left to reach it")).await;
         return NOT;
     }
-    let sender = From {
-        label: label(&peer.name, &trust_label("guest", Some(door)), from),
-        name: Some(format!("{from}@{}", peer.name)),
-        node: None,
-        session_id: None,
-    };
-    let d = DeliverRequest {
-        name: String::new(),
-        delivery_id: format!("peer:{}:{fx}", peer.plane),
-        // within what the sending fleet still waits (`route::deliver` takes a hop off again)
-        deadline_ms: deadline.map(left_ms),
-        kind: DeliveryKind::Message,
-        subkind: Some("peer".into()),
-        untrusted: true,
-        from: sender,
-        text: text.to_string(),
-        outside_data: true,
-        untrusted_sender: false,
-        queue: false,
-        repeat_key: None,
-        outside_token: None,
-        address: None,
-        usage_notice: false,
-    };
+    let d = peer_delivery(peer, fx, from, &trust_label("guest", Some(door)), text, deadline);
     match crate::route::deliver(app, tenant, &session, d).await {
         Ok(_) => {
             let _ = sqlx::query(
