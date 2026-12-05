@@ -90,6 +90,35 @@ pub async fn sealing(node: &Node) -> Result<bool, RpcError> {
     Ok(false)
 }
 
+/// How a request names `name`, a session on `target` (another node): as itself, or, with names sealed, as an empty name
+/// and its sealed address (for a session action, a transcript read or a terminal: they aren't one message, so the
+/// address names no sending session or delivery).
+pub async fn name_on(node: &Node, target: &str, name: &str) -> Result<(String, Option<Value>), RpcError> {
+    if !sealing(node).await? {
+        return Ok((name.to_string(), None));
+    }
+    if name.contains('@') {
+        return Err(RpcError::refused(
+            "session names are sealed on this fleet, and a connected fleet's sessions can't be named by sealed address \
+             yet, so nothing was sent",
+        ));
+    }
+    let a = Address { to: name.to_string(), from_session: None, delivery: None };
+    Ok((String::new(), Some(seal(node, target, &a).await?)))
+}
+
+/// [`name_on`] for a request that names its session as one address, `<name>@<node>`: on another node with names
+/// sealed, `@<node>` and the sealed address; otherwise `to` as it is.
+pub async fn address_of(node: &Node, to: &str) -> Result<(String, Option<Value>), RpcError> {
+    match crate::deliver::parse_address(to) {
+        (name, Some(target)) if target != node.name => match name_on(node, target, name).await? {
+            (_, Some(sealed)) => Ok((format!("@{target}"), Some(sealed))),
+            (_, None) => Ok((to.to_string(), None)),
+        },
+        _ => Ok((to.to_string(), None)),
+    }
+}
+
 /// `to` (a session's name on `target`) sealed to `target`'s anchored key, signed by this node.
 pub async fn seal(node: &Node, target: &str, a: &Address) -> Result<Value, RpcError> {
     let pin = crate::sealed::anchored(node).await.into_iter().find(|(name, _)| name == target).map(|(_, p)| p);

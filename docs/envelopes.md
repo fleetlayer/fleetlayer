@@ -100,8 +100,11 @@ access rules are written by tab; it's sealed too once the policy can no longer h
 - **The switch is one-way on each node:** once a node has heard that names are sealed, it seals them from then on, and
   records it in `sealed-names` in its state folder. Deleting that file is how a person turns it back off there.
 
-Starting sessions, watches, transcripts and session lists still carry names the plane reads; they move to sealed
-addresses in later releases.
+Session actions (close, answer, command, interrupt, send now), tier changes, transcript reads and terminals name a
+session on another node the same way, with its sealed address in place of its name. The plane resolves it before
+checking the request, and a caller the policy doesn't let read every session on that node gets one refusal for a name
+that's missing or kept from it ("may reach no session by that name"). Starting sessions, watches, transcript searches
+and session lists still carry names the plane reads; they move to sealed addresses in later releases.
 
 ## The API
 

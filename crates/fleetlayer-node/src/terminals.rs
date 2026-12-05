@@ -249,18 +249,20 @@ async fn open_remote(
         (None, None) => None,
     };
     let caller = crate::sessions::Session::caller(caller.as_ref()).to_string();
+    let (session, address) = crate::sealed_names::name_on(node, target_node, session).await.map_err(|e| e.message)?;
     let opened: ToolOpened = node
         .link
         .ask_through_restart(
             l::method::TERMINAL_OPEN,
             &TerminalOpen {
-                session: session.into(),
+                session,
                 node: target_node.into(),
                 caller,
                 mode: req.mode,
                 cols: req.cols,
                 rows: req.rows,
                 justification: req.why.clone(),
+                address,
             },
             Duration::from_secs(30),
             false,

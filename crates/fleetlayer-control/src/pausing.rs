@@ -589,6 +589,20 @@ pub async fn set_tier(
     if r.tier.is_some_and(|t| !(1..=9).contains(&t)) {
         return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
     }
+    // A session on another node named by sealed address (sc-9581): from here on, by the ID its node answers.
+    let mut r = r;
+    let sealed = match r.address.take() {
+        Some(address) => {
+            let node = r.to.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('@'));
+            let node = node.ok_or_else(|| RpcError::invalid_params("a sealed address goes to @<node>"))?.to_string();
+            let mut id = String::new();
+            let caller = format!("{}@{from_node}", r.caller);
+            crate::route::unseal_target(app, tenant, &caller, &node, &mut id, Some(&address)).await?;
+            r.to = format!("{id}@{node}");
+            true
+        }
+        None => false,
+    };
     let (name, node) = match r.to.rsplit_once('@') {
         Some((n, node)) if !n.is_empty() => (n.to_string(), node.to_string()),
         _ => (r.to.clone(), from_node.to_string()),
@@ -614,6 +628,9 @@ pub async fn set_tier(
     let itself = node == from_node
         && crate::authz::caller_session(&r.caller, r.caller_session_id.as_deref()) == Some(id.as_str());
     let target = format!("{}@{node}", tab.as_deref().unwrap_or(&id));
+    // In what it answers: by ID when it was named by sealed address, so a caller allowed `close` but not `read` learns
+    // no tab.
+    let shown = if sealed { format!("{id}@{node}") } else { target.clone() };
     // A session may make itself pause sooner, never later: raising its own tier (or taking it away, which means it never
     // pauses) or unpausing itself is checked like anyone else's change, as `close` on it (sc-9655). Otherwise an agent in
     // a session approved at tier 2 could make itself tier 9 at once.
@@ -636,8 +653,11 @@ pub async fn set_tier(
     };
     // Checked unless it's a session lowering its own tier; then the write below only lowers it (sc-9655).
     let checked = !itself || !lowers_only().await?;
-    if checked {
-        crate::authz::check_why(app, tenant, &caller, "close", &target, r.justification.as_deref()).await?;
+    if checked
+        && let Err(e) =
+            crate::authz::check_why(app, tenant, &caller, "close", &target, r.justification.as_deref()).await
+    {
+        return Err(if sealed { crate::route::masked(app, tenant, &caller, &node, &id, e).await } else { e });
     }
     let now = now_ms();
     if r.unpause {
@@ -650,7 +670,7 @@ pub async fn set_tier(
             .map_err(|e| RpcError::internal(anyhow::Error::from(e)))?
             .rows_affected();
         if n == 0 {
-            return Err(RpcError::refused(format!("{target} has no tier, so it never pauses")));
+            return Err(RpcError::refused(format!("{shown} has no tier, so it never pauses")));
         }
     } else {
         match r.tier {
@@ -675,7 +695,7 @@ pub async fn set_tier(
                 .rows_affected();
                 if n == 0 {
                     return Err(RpcError::refused(format!(
-                        "{target}'s tier was lowered meanwhile: setting it higher needs `close` on it"
+                        "{shown}'s tier was lowered meanwhile: setting it higher needs `close` on it"
                     )));
                 }
             }

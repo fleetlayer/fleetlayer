@@ -57,7 +57,8 @@ pub async fn act(
                     unreachable!("refused above")
                 }
             };
-            let req = SessionActRequest { node: t.into(), session: name.into(), action, caller, justification: why };
+            let (session, address) = crate::sealed_names::name_on(node, t, name).await?;
+            let req = SessionActRequest { node: t.into(), session, action, caller, justification: why, address };
             peer.request_within(method, &req, Duration::from_secs(40)).await
         }
         _ => here(node, name, action, &caller).await,

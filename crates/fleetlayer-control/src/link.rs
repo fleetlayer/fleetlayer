@@ -1122,11 +1122,22 @@ impl Handler for FromNode {
             l::method::SESSION_HANDOFF => answer(&crate::handoffs::start(app, tenant, &self.node, params(p)?).await?),
             l::method::HANDOFF_GET => answer(&crate::handoffs::get(app, tenant, &self.node, params(p)?).await?),
             l::method::TERMINAL_OPEN => {
-                let t: l::TerminalOpen = params(p)?;
+                let mut t: l::TerminalOpen = params(p)?;
                 let caller = format!("{}@{}", t.caller, self.node);
+                let sealed =
+                    crate::route::unseal_target(app, tenant, &caller, &t.node, &mut t.session, t.address.as_ref())
+                        .await?;
                 let target = format!("{}@{}", t.session, t.node);
                 let verb = t.mode.verb();
-                crate::authz::check_why(app, tenant, &caller, verb, &target, t.justification.as_deref()).await?;
+                if let Err(e) =
+                    crate::authz::check_why(app, tenant, &caller, verb, &target, t.justification.as_deref()).await
+                {
+                    return Err(if sealed {
+                        crate::route::masked(app, tenant, &caller, &t.node, &t.session, e).await
+                    } else {
+                        e
+                    });
+                }
                 let server = app
                     .links
                     .peer(tenant, &t.node)

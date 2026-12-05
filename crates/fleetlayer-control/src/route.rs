@@ -147,11 +147,19 @@ pub async fn resolve_sealed(app: &App, tenant: &str, to: &str, address: &Value) 
     Ok(format!("{id}@{node}"))
 }
 
-/// [`resolve_sealed`] for a message from `from`, which mustn't learn more by asking than it could by sending: a node
-/// that may write only to paired sessions is held to them before anything is asked, and a sender the policy doesn't
-/// let message every session on the target node gets [`not_yours`] whatever the node answers, as it does for a session
-/// it's denied once resolved, so it can't tell a denied name from a missing one.
-async fn resolve_for(app: &App, tenant: &str, from: &str, to: &str, address: &Value) -> Result<String, RpcError> {
+/// [`resolve_sealed`] for a request from `from` (`verb`: `message`, or `read` for a session action, transcript read or
+/// terminal), which mustn't learn more by asking than it could by sending: a node that may write only to paired
+/// sessions is held to them before anything is asked, and a caller the policy doesn't let `verb` every session on the
+/// target node gets [`not_yours`] whatever the node answers, as it does for a session it's denied once resolved, so it
+/// can't tell a denied name from a missing one. (One that may read every session there sees their names anyway.)
+async fn resolve_for(
+    app: &App,
+    tenant: &str,
+    from: &str,
+    to: &str,
+    address: &Value,
+    verb: &str,
+) -> Result<String, RpcError> {
     let node = to.strip_prefix('@').unwrap_or(to);
     crate::peer_msgs::contained_on(&app.db, tenant, from, node).await?;
     // Only the node's own answer can say anything about a name; an offline or unknown node is said as before.
@@ -160,29 +168,68 @@ async fn resolve_for(app: &App, tenant: &str, from: &str, to: &str, address: &Va
         Ok(id) => Ok(id),
         Err(e) if !linked || e.code == fleetlayer_protocol::rpc::code::INVALID_PARAMS => Err(e),
         Err(e) => {
-            if may_message_all_on(app, tenant, from, node).await {
+            if may_all_on(app, tenant, from, node, verb).await {
                 Err(e)
             } else {
-                Err(not_yours(from, node))
+                Err(not_yours(from, node, verb))
             }
         }
     }
 }
 
-/// The one refusal a sender that may not message every session on `node` gets for a sealed address that doesn't
-/// reach a session it may message: missing, ambiguous, stopped and denied alike.
-fn not_yours(from: &str, node: &str) -> RpcError {
-    RpcError::refused(format!("{from} may message no session by that name on {node}"))
+/// A session action, transcript read or terminal that names its session by sealed address: `session` becomes the ID
+/// `node` answers with ([`resolve_for`], as `read`). Whether it was sealed, for [`masked`].
+pub async fn unseal_target(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    node: &str,
+    session: &mut String,
+    address: Option<&Value>,
+) -> Result<bool, RpcError> {
+    let Some(address) = address else {
+        if session.is_empty() {
+            return Err(RpcError::invalid_params("no session named: give its tab or ID, or its sealed address"));
+        }
+        return Ok(false);
+    };
+    let id = resolve_for(app, tenant, caller, &format!("@{node}"), address, "read").await?;
+    *session = id.rsplit_once('@').map(|(id, _)| id.to_string()).unwrap_or_default();
+    Ok(true)
 }
 
-/// Whether `from` may message every running session on `node` (and so learns nothing from the node's own answer).
-async fn may_message_all_on(app: &App, tenant: &str, from: &str, node: &str) -> bool {
+/// A refusal of a request whose session was named by sealed address: [`not_yours`] for a caller that may not read
+/// that session, so a denied name looks like a missing one; otherwise the refusal as it was. A rate limit counts
+/// refused attempts too and names the session's ID, so it's masked the same way.
+pub async fn masked(app: &App, tenant: &str, caller: &str, node: &str, session: &str, e: RpcError) -> RpcError {
+    use fleetlayer_protocol::rpc::code;
+    if e.code != code::REFUSED && e.code != code::RATE_LIMITED {
+        return e;
+    }
+    let names = crate::authz::session_names(app, tenant, &format!("{session}@{node}")).await;
+    if crate::authz::may_names(app, tenant, caller, "read", &names, false).await {
+        e
+    } else {
+        not_yours(caller, node, "read")
+    }
+}
+
+/// The one refusal a caller that may not `verb` every session on `node` gets for a sealed address that doesn't reach a
+/// session it may: missing, ambiguous, stopped and denied alike.
+fn not_yours(from: &str, node: &str, verb: &str) -> RpcError {
+    let may = if verb == "message" { "message" } else { "reach" };
+    RpcError::refused(format!("{from} may {may} no session by that name on {node}"))
+}
+
+/// Whether `from` may `verb` (`message`, or `read`) every running session on `node`, and so learns nothing from the
+/// node's own answer.
+async fn may_all_on(app: &App, tenant: &str, from: &str, node: &str, verb: &str) -> bool {
     let Ok(sessions) = crate::db::node_sessions(&app.db, tenant, node).await else { return false };
     for s in sessions {
         let running = s["ended"].is_null() && s["meta"]["running"] != json!(false);
         let Some(id) = s["sessionId"].as_str().filter(|id| running && !id.is_empty()) else { continue };
         let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
-        if !crate::authz::may_names(app, tenant, from, "message", &names, false).await {
+        if !crate::authz::may_names(app, tenant, from, verb, &names, false).await {
             return false;
         }
     }
@@ -690,7 +737,12 @@ pub async fn act_session(
         return Err(RpcError::invalid_params(format!("{} isn't a caller a node can name", r.caller)));
     }
     let caller = format!("{}@{from_node}", r.caller);
-    act_as(app, tenant, &caller, &r.session, &r.node, r.action, r.justification.as_deref(), false).await
+    let mut session = r.session;
+    let sealed = unseal_target(app, tenant, &caller, &r.node, &mut session, r.address.as_ref()).await?;
+    match act_as(app, tenant, &caller, &session, &r.node, r.action, r.justification.as_deref(), false).await {
+        Err(e) if sealed => Err(masked(app, tenant, &caller, &r.node, &session, e).await),
+        out => out,
+    }
 }
 
 /// A service closes, answers or types a command into a session, as `service:<name>` (`POST /v1/sessions/act`).
@@ -1235,10 +1287,15 @@ pub async fn read_transcript(
         return Err(RpcError::invalid_params("an image is read by a person's device, not through a transcript read"));
     }
     let caller = format!("{}@{from_node}", r.caller);
+    let mut r = r;
+    let sealed = unseal_target(app, tenant, &caller, &r.node, &mut r.session, r.address.as_ref()).await?;
     let target = format!("{}@{}", r.session, r.node);
     // Read through a share: the node reads exactly the shared session, by its ID.
     let shared =
-        crate::authz::check_why_shared(app, tenant, &caller, "read", &target, r.justification.as_deref()).await?;
+        match crate::authz::check_why_shared(app, tenant, &caller, "read", &target, r.justification.as_deref()).await {
+            Err(e) if sealed => return Err(masked(app, tenant, &caller, &r.node, &r.session, e).await),
+            out => out?,
+        };
     let server = app
         .links
         .peer(tenant, &r.node)
@@ -1476,7 +1533,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     // A sealed address (sc-9581): the target node says which of its sessions it names, and from here on it's a
     // message to that session's ID. This plane never reads the name.
     if let Some(address) = s.address.clone() {
-        s.to = resolve_for(app, tenant, &from, &s.to, &address).await?;
+        s.to = resolve_for(app, tenant, &from, &s.to, &address, "message").await?;
     }
     // `<tab>@<node>@<peer>`: an agent of a connected fleet (sc-8088). It never touches the local message log.
     if let Some((peer, remote)) = crate::peer_msgs::peer_target(app, tenant, &s.to).await {
@@ -1490,7 +1547,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         if s.address.is_some() && e.code == fleetlayer_protocol::rpc::code::REFUSED {
             let names = crate::authz::session_names(app, tenant, &s.to).await;
             if !crate::authz::may_names(app, tenant, &from, "message", &names, false).await {
-                return Err(not_yours(&from, s.to.rsplit_once('@').map_or("", |(_, n)| n)));
+                return Err(not_yours(&from, s.to.rsplit_once('@').map_or("", |(_, n)| n), "message"));
             }
         }
         return Err(e);
@@ -3094,6 +3151,7 @@ mod tests {
                 action,
                 caller: caller.into(),
                 justification: None,
+                address: None,
             }
         }
 
@@ -4028,6 +4086,7 @@ mod tests {
                 range: range(),
                 caller: "planning".into(),
                 justification: None,
+                address: None,
             };
             let e = read_transcript(&app, "default", "laptop", r).await.unwrap_err();
             assert!(e.message.contains("person's device"), "{}", e.message);
@@ -4221,6 +4280,73 @@ mod tests {
             let e = send(&app, "default", "laptop", msg("@home", "review")).await.unwrap_err();
             assert!(e.message.contains("none is on home"), "{}", e.message);
             assert_eq!(deliveries(&home).await.len(), 1, "nothing else was delivered");
+        }
+
+        #[tokio::test]
+        async fn a_sealed_session_is_resolved_for_an_action_and_a_transcript_read() {
+            let (app, home) = fleet().await;
+            let policy = |extra: &str| format!("version: 2\ndefault: allow\nask: []\n{extra}");
+            crate::authz::store(&app.db, "default", &policy("")).await.unwrap();
+            let live = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "home", &[live("s1", "review"), live("s2", "deploy")])
+                .await
+                .unwrap();
+            let act = |name: &str| l::SessionActRequest {
+                node: "home".into(),
+                session: String::new(),
+                action: l::SessionAction::Interrupt,
+                caller: "planning".into(),
+                justification: None,
+                address: Some(json!({"fake": name})),
+            };
+            let read = |name: &str| l::TranscriptRead {
+                node: "home".into(),
+                session: String::new(),
+                range: l::TranscriptRange::default(),
+                caller: "planning".into(),
+                justification: None,
+                address: Some(json!({"fake": name})),
+            };
+            act_session(&app, "default", "laptop", act("review")).await.unwrap();
+            read_transcript(&app, "default", "laptop", read("review")).await.unwrap();
+            let served = home.served.lock().await.clone();
+            let sessions: Vec<_> = served.iter().filter_map(|p| p["session"].as_str()).collect();
+            assert_eq!(sessions, vec!["s1", "s1"], "acted on and read by the ID the node answered: {served:?}");
+            // A tier, set by sealed address too.
+            let tier = |name: &str| l::SessionTier {
+                to: "@home".into(),
+                tier: Some(3),
+                unpause: false,
+                caller: "planning".into(),
+                caller_session_id: Some("p1".into()),
+                justification: None,
+                address: Some(json!({"fake": name})),
+            };
+            let tiered = crate::pausing::set_tier(&app, "default", "laptop", tier("review")).await.unwrap();
+            assert_eq!(tiered.tier, Some(3));
+            let e = crate::pausing::set_tier(&app, "default", "laptop", tier("nobody")).await.unwrap_err();
+            assert!(e.message.contains("no session by that name on home"), "{}", e.message);
+            // Nothing named at all: refused before anything is asked.
+            let mut empty = act("review");
+            empty.address = None;
+            let e = act_session(&app, "default", "laptop", empty).await.unwrap_err();
+            assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{e:?}");
+            // The node's refusal, in words that name nothing.
+            let e = act_session(&app, "default", "laptop", act("nobody")).await.unwrap_err();
+            assert!(e.message.contains("no session by that name on home"), "{}", e.message);
+            // A caller kept from one session on home: the same answer for that session's name and for no session's.
+            let deny =
+                "deny:\n  - { who: \"planning@laptop\", can: [read, interrupt, close], to: [\"review@home\"] }\n";
+            crate::authz::store(&app.db, "default", &policy(deny)).await.unwrap();
+            for name in ["nobody", "review"] {
+                let e = act_session(&app, "default", "laptop", act(name)).await.unwrap_err();
+                assert_eq!(e.message, "planning@laptop may reach no session by that name on home", "{name}");
+                let e = read_transcript(&app, "default", "laptop", read(name)).await.unwrap_err();
+                assert_eq!(e.message, "planning@laptop may reach no session by that name on home", "{name}");
+                let e = crate::pausing::set_tier(&app, "default", "laptop", tier(name)).await.unwrap_err();
+                assert_eq!(e.message, "planning@laptop may reach no session by that name on home", "{name}");
+            }
+            assert_eq!(home.served.lock().await.iter().filter(|p| p.get("session").is_some()).count(), 2);
         }
 
         #[tokio::test]

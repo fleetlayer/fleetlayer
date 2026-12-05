@@ -676,8 +676,8 @@ pub struct DeliverRequest {
     /// ([`crate::ext::frame`]): the node puts the marks in the delivery's `_meta`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outside_token: Option<String>,
-    /// The message's sealed address ([`SendRequest::address`]), passed on: the receiving node reads the sender's label
-    /// from inside it.
+    /// The message's sealed address ([`SendRequest::address`]), passed on: the receiving node delivers only if it was
+    /// sealed for this message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<serde_json::Value>,
 }
@@ -732,6 +732,9 @@ pub struct SessionTier {
     pub caller_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// With `sealed_names`: the session's name sealed to its node, `to` being `@<node>` (as for a message).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 /// What `link/session_tier` did.
@@ -780,6 +783,10 @@ pub struct TerminalOpen {
     pub rows: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// With `sealed_names`: the session's name sealed to `node` (a `session.address` envelope), `session` being empty.
+    /// The control plane asks `node` to resolve it ([`method::RESOLVE`]) and goes on with the session ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2071,6 +2078,10 @@ pub struct SessionActRequest {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// With `sealed_names`: the session's name sealed to `node` (a `session.address` envelope), `session` being empty.
+    /// The control plane asks `node` to resolve it ([`method::RESOLVE`]) and goes on with the session ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 /// `link/session_act_serve`
@@ -2265,6 +2276,10 @@ pub struct TranscriptRead {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// With `sealed_names`: the session's name sealed to `node` (a `session.address` envelope), `session` being empty.
+    /// The control plane asks `node` to resolve it ([`method::RESOLVE`]) and goes on with the session ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
 }
 
 /// `link/transcript_serve`

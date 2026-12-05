@@ -266,6 +266,7 @@ async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
         caller: "review".into(),
         caller_session_id: Some("s1".into()),
         justification: None,
+        address: None,
     };
     let tiered = set_tier(&app, "default", "server", own(Some(1), false)).await.unwrap();
     assert_eq!(tiered.tier, Some(1), "lowering is its own choice");
@@ -288,6 +289,7 @@ async fn a_session_lowers_its_own_tier_but_raising_it_needs_the_policy() {
         caller: "other".into(),
         caller_session_id: Some("s2".into()),
         justification: None,
+        address: None,
     };
     assert_eq!(set_tier(&app, "default", "server", mine).await.unwrap().tier, Some(3));
 }
@@ -314,6 +316,7 @@ async fn a_session_sharing_a_tab_name_isnt_the_other_session() {
         caller: "review".into(),
         caller_session_id: caller_session_id.map(str::to_string),
         justification: None,
+        address: None,
     };
     for (who, caller) in [("the other session", Some("s3")), ("a caller with no session", None)] {
         let e = set_tier(&app, "default", "server", from(caller)).await.err().unwrap_or_else(|| panic!("{who}"));

@@ -438,7 +438,8 @@ pub async fn read(
                 .peer()
                 .await
                 .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-            let req = l::TranscriptRead { node: n.into(), session: name.into(), range, caller, justification: why };
+            let (session, address) = crate::sealed_names::name_on(node, n, name).await?;
+            let req = l::TranscriptRead { node: n.into(), session, range, caller, justification: why, address };
             peer.request_within(l::method::TRANSCRIPT_READ, &req, Duration::from_secs(45)).await
         }
     }

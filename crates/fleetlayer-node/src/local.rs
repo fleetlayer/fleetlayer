@@ -585,17 +585,22 @@ impl Local {
                         v["sessionId"].as_str().or(v["tab"].as_str()).unwrap_or_default(),
                         v["node"].as_str().unwrap_or(&node.name)
                     );
-                    let req = l::SessionTier {
-                        to,
-                        tier: Some(tier),
-                        unpause: false,
-                        caller: name,
-                        caller_session_id: caller.as_ref().map(|s| s.session_id.clone()),
-                        justification: o.why,
-                    };
-                    let set = match node.link.peer().await {
-                        Some(peer) => peer.request::<_, Value>(l::method::SESSION_TIER, &req).await,
-                        None => Err(RpcError::not_here("this node isn't linked to a control plane now")),
+                    let caller_session_id = caller.as_ref().map(|s| s.session_id.clone());
+                    let set = match (node.link.peer().await, crate::sealed_names::address_of(node, &to).await) {
+                        (_, Err(e)) => Err(e),
+                        (Some(peer), Ok((to, address))) => {
+                            let req = l::SessionTier {
+                                to,
+                                tier: Some(tier),
+                                unpause: false,
+                                caller: name,
+                                caller_session_id,
+                                justification: o.why,
+                                address,
+                            };
+                            peer.request::<_, Value>(l::method::SESSION_TIER, &req).await
+                        }
+                        (None, _) => Err(RpcError::not_here("this node isn't linked to a control plane now")),
                     };
                     match set {
                         Ok(t) => v["tier"] = t["tier"].clone(),
@@ -722,13 +727,16 @@ impl Local {
                 let peer = node.link.peer().await.ok_or_else(|| {
                     RpcError::not_here(format!("{} isn't linked to a control plane now, which keeps tiers", node.name))
                 })?;
+                let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?;
+                let (to, address) = crate::sealed_names::address_of(node, to).await?;
                 let req = l::SessionTier {
-                    to: p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string(),
+                    to,
                     tier: p["tier"].as_u64().map(|t| t.min(255) as u8),
                     unpause: p["unpause"].as_bool().unwrap_or(false),
                     caller,
                     caller_session_id: c.as_ref().map(|s| s.session_id.clone()),
                     justification: p["why"].as_str().map(str::to_string),
+                    address,
                 };
                 peer.request::<_, Value>(l::method::SESSION_TIER, &req).await
             }
