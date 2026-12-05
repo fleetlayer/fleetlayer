@@ -2,7 +2,7 @@
 # Build from the repository root:
 #   docker build -f deploy/Dockerfile --build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD) -t fleetlayer-control .
 
-FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS build
 # The commit it's built from, reported by `--version`, `/healthz` and `/version`: the build arg when given, else the
 # context's own (a `git archive` of a commit carries it in crates/fleetlayer-protocol/COMMIT; a clone, in .git).
 ARG FLEETLAYER_COMMIT=
