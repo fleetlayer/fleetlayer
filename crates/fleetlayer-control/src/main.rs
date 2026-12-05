@@ -1811,8 +1811,9 @@ async fn main() -> anyhow::Result<()> {
         Command::Audit { command: AuditCommand::Tail { limit, denied } } => {
             use sqlx::Row;
             let rows = sqlx::query(
-                "SELECT seq, at, decision, subject, verb, target, reason, count FROM audit_log
-                 WHERE (? = 0 OR decision = 'denied') ORDER BY seq DESC LIMIT ?",
+                "SELECT a.seq, a.at, a.decision, COALESCE(l.subject, a.subject), a.verb, COALESCE(l.target, a.target),
+                 a.reason, a.count FROM audit_log a LEFT JOIN audit_labels l ON l.seq = a.seq
+                 WHERE (? = 0 OR a.decision = 'denied') ORDER BY a.seq DESC LIMIT ?",
             )
             .bind(denied as i64)
             .bind(limit)
@@ -2126,12 +2127,14 @@ async fn main() -> anyhow::Result<()> {
                     use sqlx::Row;
                     let since = db::now_ms() - days * 86_400_000;
                     let mut seen: Vec<(String, String, String)> = vec![];
-                    for r in
-                        sqlx::query("SELECT from_subject, to_subject FROM message_log WHERE tenant = ? AND at >= ?")
-                            .bind(t)
-                            .bind(since)
-                            .fetch_all(&db)
-                            .await?
+                    for r in sqlx::query(
+                        "SELECT COALESCE(from_label, from_subject), COALESCE(to_label, to_subject) FROM message_log
+                         WHERE tenant = ? AND at >= ?",
+                    )
+                    .bind(t)
+                    .bind(since)
+                    .fetch_all(&db)
+                    .await?
                     {
                         seen.push((r.get(0), "message".into(), r.get(1)));
                     }

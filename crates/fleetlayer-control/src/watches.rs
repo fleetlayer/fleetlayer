@@ -86,6 +86,9 @@ pub async fn add(app: &App, tenant: &str, w: &WatchRequest) -> Result<Value, Rpc
         return Ok(json!({"fired": true, "summary": now.summary, "event": now}));
     }
     let id = format!("w_{}", db::new_id());
+    // A watch belongs to the session that set it, by its ID: it follows the session through renames, and a fresh
+    // session in the same tab doesn't inherit it (sc-9581).
+    let target = db::session_subject(&app.db, tenant, &w.target).await.unwrap_or_else(|| w.target.clone());
     let expires = db::now_ms() + (secs as i64) * 1000;
     let node = crate::route::split_target(&w.target).map(|(_, n)| format!("@{n}")).unwrap_or_default();
     // Counted and added in one statement, so two at once can't both pass the limits.
@@ -100,12 +103,12 @@ pub async fn add(app: &App, tenant: &str, w: &WatchRequest) -> Result<Value, Rpc
     .bind(&w.channel)
     .bind(&w.subject)
     .bind(serde_json::to_string(&w.kinds).unwrap_or_else(|_| "[]".into()))
-    .bind(&w.target)
+    .bind(&target)
     .bind(&w.note)
     .bind(expires)
     .bind(db::now_ms())
     .bind(tenant)
-    .bind(&w.target)
+    .bind(&target)
     .bind(MAX_PER_TARGET)
     .bind(tenant)
     .bind(&node)
@@ -180,20 +183,22 @@ pub async fn list(db: &Db, tenant: &str, node: Option<&str>) -> anyhow::Result<V
     .bind(node.map(|n| format!("@{n}")))
     .fetch_all(db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| {
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let target = db::session_name(db, tenant, &r.get::<String, _>(4)).await;
+        out.push({
             let kinds: String = r.get(3);
             json!({
                 "id": r.get::<String, _>(0), "channel": r.get::<String, _>(1),
                 "subject": r.get::<Option<String>, _>(2),
                 "kinds": serde_json::from_str::<Value>(&kinds).unwrap_or(json!([])),
-                "target": r.get::<String, _>(4), "note": r.get::<Option<String>, _>(5),
+                "target": target, "note": r.get::<Option<String>, _>(5),
                 "expiresAt": jiff::Timestamp::from_millisecond(r.get(6)).ok(),
                 "createdAt": jiff::Timestamp::from_millisecond(r.get(7)).ok(),
             })
-        })
-        .collect())
+        });
+    }
+    Ok(out)
 }
 
 /// The watches event `e` matches, not yet taken.
@@ -210,7 +215,7 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
     .bind(db::now_ms())
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|r| Fired { id: r.get(0), target: r.get(1), note: r.get(2) }).collect())
+    fired(db, tenant, rows).await
 }
 
 /// Take (remove) the watches `ids`: only those still there are answered, so each fires once even when two events race.
@@ -225,7 +230,17 @@ pub async fn take(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<Vec<F
     .bind(serde_json::to_string(ids)?)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().map(|r| Fired { id: r.get(0), target: r.get(1), note: r.get(2) }).collect())
+    fired(db, tenant, rows).await
+}
+
+/// Fired watches, each target by the name its session goes by now (`db::session_name`).
+async fn fired(db: &Db, tenant: &str, rows: Vec<sqlx::sqlite::SqliteRow>) -> anyhow::Result<Vec<Fired>> {
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let target: String = r.get(1);
+        out.push(Fired { id: r.get(0), target: db::session_name(db, tenant, &target).await, note: r.get(2) });
+    }
+    Ok(out)
 }
 
 /// The line added to a fired watch's delivery.
@@ -260,6 +275,7 @@ pub async fn expire(app: &App) -> anyhow::Result<usize> {
     .await?;
     for r in &rows {
         let (tenant, id, channel, target): (String, String, String, String) = (r.get(0), r.get(1), r.get(2), r.get(5));
+        let target = db::session_name(&app.db, &tenant, &target).await;
         let subject: Option<String> = r.get(3);
         let kinds: String = r.get(4);
         let note: Option<String> = r.get(6);
@@ -382,6 +398,28 @@ mod tests {
         let r = crate::route::publish(&app, t, ev("ci", "ci.done", "x"), "test").await.unwrap();
         assert_eq!(targets(&r), vec!["me@n"]);
         assert!(list(&app.db, t, None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_watch_belongs_to_the_session_that_set_it() {
+        let app = app().await;
+        let t = db::DEFAULT_TENANT;
+        let me = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}, "ended": null});
+        db::replace_sessions(&app.db, t, "n", &[me("s1", "me")]).await.unwrap();
+        add(&app, t, &watch("ci", None, &[])).await.unwrap();
+        add(&app, t, &watch("deploys", None, &[])).await.unwrap();
+        let stored: Vec<String> = sqlx::query_scalar("SELECT target FROM watches").fetch_all(&app.db).await.unwrap();
+        assert_eq!(stored, vec!["s1@n", "s1@n"], "kept by the session's ID");
+        // Renamed: it follows, under the name the session goes by now.
+        db::replace_sessions(&app.db, t, "n", &[me("s1", "me-2")]).await.unwrap();
+        assert_eq!(list(&app.db, t, None).await.unwrap()[0]["target"], json!("me-2@n"));
+        let r = crate::route::publish(&app, t, ev("ci", "ci.done", "x"), "test").await.unwrap();
+        assert_eq!(targets(&r), vec!["me-2@n"]);
+        // A fresh session that takes the tab isn't the one that set it, even while the ended one is still listed.
+        let ended = json!({"sessionId": "s1", "meta": {"tab": "me", "running": false}, "ended": {"at": "2026-12-05T00:00:00Z"}});
+        db::replace_sessions(&app.db, t, "n", &[ended, me("s2", "me")]).await.unwrap();
+        let r = crate::route::publish(&app, t, ev("deploys", "deploy.done", "x"), "test").await.unwrap();
+        assert_eq!(targets(&r), vec!["s1@n"]);
     }
 
     #[tokio::test]

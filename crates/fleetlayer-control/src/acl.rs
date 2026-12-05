@@ -2,8 +2,6 @@
 //! (`<tab>@<node>`, a sender with no session being `-@<node>`), and the message log that lets a session answer one
 //! that wrote to it, whatever the rules say.
 
-use sqlx::Row;
-
 use crate::db::{Db, now_ms};
 
 /// `*` matches any run of characters; everything else matches itself.
@@ -29,31 +27,47 @@ pub fn glob(pattern: &str, text: &str) -> bool {
 /// How long a session may answer a session that messaged it, whatever the rules say.
 pub const REPLY_WINDOW_MS: i64 = 24 * 3600 * 1000;
 
-/// Record that `from` messaged `to`.
+/// Record that `from` messaged `to`, each by its session ID when it is a session the plane knows
+/// ([`crate::db::session_subject`]), with the names it was written under beside them.
 pub async fn log_message(db: &Db, tenant: &str, from: &str, to: &str) -> anyhow::Result<()> {
+    let from_id = crate::db::session_subject(db, tenant, from).await;
+    let to_id = crate::db::session_subject(db, tenant, to).await;
     sqlx::query(
-        "INSERT INTO message_log (tenant, from_subject, to_subject, at) VALUES (?, ?, ?, ?)
-         ON CONFLICT (tenant, from_subject, to_subject) DO UPDATE SET at = excluded.at",
+        "INSERT INTO message_log (tenant, from_subject, to_subject, at, from_label, to_label) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (tenant, from_subject, to_subject) DO UPDATE SET at = excluded.at,
+         from_label = excluded.from_label, to_label = excluded.to_label",
     )
     .bind(tenant)
+    .bind(from_id.as_deref().unwrap_or(from))
+    .bind(to_id.as_deref().unwrap_or(to))
+    .bind(now_ms())
     .bind(from)
     .bind(to)
-    .bind(now_ms())
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// Whether `from` is answering: `to` messaged `from` within the reply window. Subjects are compared as the sender
-/// was recorded (`<name>@<node>`), so a session addressed by its tab replies to the tab that wrote.
+/// Whether `from` is answering: `to` messaged `from` within the reply window. Both are compared by session ID where
+/// they are sessions, so a reply reaches the session that wrote whichever of its names it's addressed by, and a session
+/// that later takes the writer's tab name isn't answered under it.
+///
+/// A message written to a session before the plane knew it (a start's first prompt, before its node lists the new
+/// session) was kept under the name it was sent to, so that name is matched too.
 pub async fn replying(db: &Db, tenant: &str, from: &str, to: &str) -> anyhow::Result<bool> {
-    let row = sqlx::query("SELECT at FROM message_log WHERE tenant = ? AND from_subject = ? AND to_subject = ?")
-        .bind(tenant)
-        .bind(to)
-        .bind(from)
-        .fetch_optional(db)
-        .await?;
-    Ok(row.is_some_and(|r| now_ms() - r.get::<i64, _>(0) < REPLY_WINDOW_MS))
+    let from_id = crate::db::session_subject(db, tenant, from).await;
+    let to_id = crate::db::session_subject(db, tenant, to).await;
+    let at: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(at) FROM message_log WHERE tenant = ? AND from_subject IN (?, ?) AND to_subject IN (?, ?)",
+    )
+    .bind(tenant)
+    .bind(to_id.as_deref().unwrap_or(to))
+    .bind(to)
+    .bind(from_id.as_deref().unwrap_or(from))
+    .bind(from)
+    .fetch_one(db)
+    .await?;
+    Ok(at.is_some_and(|at| now_ms() - at < REPLY_WINDOW_MS))
 }
 
 #[cfg(test)]
@@ -80,5 +94,31 @@ mod tests {
         log_message(&db, t, "b@y", "c@x").await.unwrap();
         assert!(replying(&db, t, "c@x", "b@y").await.unwrap());
         assert!(!replying(&db, t, "c@x", "d@y").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn replies_follow_the_session_not_its_tab() {
+        let db = crate::db::open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        let put = |id: &'static str, tab: &'static str| {
+            let db = db.clone();
+            async move {
+                let s = serde_json::json!({"sessionId": id, "meta": {"tab": tab}});
+                crate::db::upsert_session(&db, t, "y", &s).await.unwrap();
+            }
+        };
+        put("s1", "review").await;
+        log_message(&db, t, "review@y", "c@x").await.unwrap();
+        // Stored by ID, with the name it was written under for `acl suggest`.
+        let (from, label): (String, String) =
+            sqlx::query_as("SELECT from_subject, from_label FROM message_log").fetch_one(&db).await.unwrap();
+        assert_eq!((from.as_str(), label.as_str()), ("s1@y", "review@y"));
+        // The session renamed: still answered, by its new tab or its ID.
+        put("s1", "review-2").await;
+        assert!(replying(&db, t, "c@x", "review-2@y").await.unwrap());
+        assert!(replying(&db, t, "c@x", "s1@y").await.unwrap());
+        // Another session that takes the old tab isn't the one that wrote.
+        put("s2", "review").await;
+        assert!(!replying(&db, t, "c@x", "review@y").await.unwrap());
     }
 }

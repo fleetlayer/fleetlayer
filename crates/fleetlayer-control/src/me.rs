@@ -167,8 +167,10 @@ pub async fn answer(app: &App, tenant: &str, node: &str, caller: &str) -> Result
         }
     }
 
+    // Its subscriptions by its tab, and those it made under an earlier one (by its session ID).
+    let me = crate::db::session_subject(&app.db, tenant, &who).await;
     for s in crate::db::subscriptions(&app.db, tenant).await.map_err(RpcError::internal)? {
-        if s.target == who {
+        if s.target == who || (me.is_some() && s.session == me) {
             out.subscriptions.push(match s.subject {
                 Some(subj) => format!("{} ({subj})", s.channel),
                 None => s.channel,

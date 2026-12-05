@@ -44,7 +44,8 @@ through the best channel it has: the agent's own messaging channel when a harnes
 into its terminal by the session manager. The message is labelled with who sent it (`<tab> (<node>)`, the address to reply to). If the sender
 reads untrusted input, the message is also marked as outside data, so the agent that receives it treats it as it would
 treat the email itself. A session may answer a session that wrote to it in the last 24 hours, even if its rules would
-otherwise limit whom it may message (an explicit deny still holds).
+otherwise limit whom it may message (an explicit deny still holds). That's kept by session, not by tab: a renamed
+session can still be answered, and a new session that takes the writer's old tab can't be answered as if it wrote.
 
 ```mermaid
 sequenceDiagram

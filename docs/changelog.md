@@ -97,6 +97,12 @@ Most releases need only the installer or a node's own update. These need more, o
   person never looked at (its offer to save what the agent copied with a page's "copy" button) has nobody to close it,
   and the agent's commands answered "busy" for ten minutes. The busy answer now says to open a new tab if it lasts a
   minute and the person isn't signing in there.
+- **Kept by session, not by tab.** The reply window (a session may answer one that wrote to it within 24 hours),
+  watches, the policy's `children` (who started a session) and the audit log now record a session by its ID, with the
+  name it went by kept beside it for reading. A renamed session keeps its replies, watches and children, and a new
+  session that takes an old tab name inherits none of them. Subscriptions stay with their tab, and also remember the
+  session that made them: events follow it through a rename while it runs. `audit tail` shows the names. The first
+  step towards control planes that never see session names.
 - **Witnesses cosign the audit log.** List witnesses in control.yaml (`audit_witnesses`: each one's address and
   cosignature key) and the control plane sends them each new checkpoint with a consistency proof, in the C2SP
   tlog-witness protocol, keeps their cosignatures and publishes them with the checkpoint; a witness behind for 15

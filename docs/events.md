@@ -13,7 +13,7 @@ only events of those kinds, and `--failures` keeps CI results (GitHub workflow r
 statuses, CircleCI) only when they failed, timed out or didn't start, leaving other kinds alone. `--actions` keeps only
 events with those GitHub actions (`opened,created,submitted`: no edits, no `synchronize`), `--skip-bots` drops what a
 bot did or wrote, and `--skip-author <login>` what that login did or wrote; none of those three touches an event
-without that field or a CI result. Subscribing again to the same channel and subject replaces its filters; `fleetlayer subscriptions` shows them. A check suite or check run
+without that field or a CI result. Subscribing again to the same channel and subject replaces its filters; `fleetlayer subscriptions` shows them. A subscription is to a tab, and remembers the session that made it: while that session runs, its events reach it under whatever name it has now, so renaming it keeps them; once it's gone, they go to the tab, and so to a new session there. A check suite or check run
 that GitHub Actions reports is never delivered to a subscriber: its workflow runs say the same, one message each. A plugin with the `event.subscribe` grant subscribes itself and gets each event
 as data ([Plugin protocol](protocol.md#receiving-events-plugins-as-subscribers)): a runner acting on alerts, a bridge
 copying a room into another app. The [CI results guide](guides/ci-results.md) shows the whole path for one kind
@@ -120,7 +120,8 @@ fleetlayer unwatch <id>
 - It lasts `--for` (a day by default, 30 days at most). `--note` is shown when it fires or ends. A watch that fires
   while its session can't take the message (its node offline, the session waiting on a person) is over all the same,
   and `fleetlayer events` shows the event with the watch's line, "(Fleetlayer) This was your watch …".
-- Watches are for the session that sets them, and need `subscribe` on the channel. A watch on a session's status
+- Watches are for the session that sets them, by its session ID: renamed, it keeps them; a new session in its old tab
+  doesn't get them. They need `subscribe` on the channel. A watch on a session's status
   needs `read` on that session, checked when it's set and again when it fires: one that can't read the event isn't
   used up by it. Each session can have 100 at once, each node's sessions 1000.
 - A watch is extra: a channel's fallback session still gets an event nobody subscribes to, even when a watch fired.

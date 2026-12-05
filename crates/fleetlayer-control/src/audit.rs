@@ -144,6 +144,31 @@ pub struct Entry {
     pub reason: String,
 }
 
+/// A denial seen again: (first seen, repeats since, tenant, entry, its names).
+type Repeat = (i64, i64, String, Entry, Labels);
+
+/// The names an entry's subject and target went by, when [`by_session_id`] recorded them by session ID.
+#[derive(Debug, Clone, Default)]
+pub struct Labels {
+    pub subject: Option<String>,
+    pub target: Option<String>,
+}
+
+/// An entry with each session it names (`<tab>@<node>`, one session the plane knows now) by its ID, so the log, which
+/// can never be changed, never keeps a session's name in its tree (sc-9581): the names go beside it, in
+/// `audit_labels`. Anything else (people, services, channels, tools) is kept as it is. A node's signed statements
+/// never come through here: their entries are what the node signed.
+async fn by_session_id(db: &Db, tenant: &str, mut e: Entry) -> (Entry, Labels) {
+    let mut labels = Labels::default();
+    if let Some(id) = crate::db::session_subject(db, tenant, &e.subject).await.filter(|id| *id != e.subject) {
+        labels.subject = Some(std::mem::replace(&mut e.subject, id));
+    }
+    if let Some(id) = crate::db::session_subject(db, tenant, &e.target).await.filter(|id| *id != e.target) {
+        labels.target = Some(std::mem::replace(&mut e.target, id));
+    }
+    (e, labels)
+}
+
 /// The log's signing key, from the audit key file's secret (or [`UNKEYED`]). Its name, the checkpoints' origin, comes
 /// from its public key, so two logs never share one.
 pub fn log_signer(key: Option<&[u8]>) -> NoteSigner {
@@ -168,7 +193,7 @@ pub struct Audit {
     /// The last time a row couldn't be written, and why: `/healthz` reports degraded for a while after.
     failed: std::sync::Mutex<Option<(std::time::Instant, String)>>,
     /// Denials seen again within the window: key → (first seen, repeats since, entry).
-    repeats: Mutex<HashMap<String, (i64, i64, String, Entry)>>,
+    repeats: Mutex<HashMap<String, Repeat>>,
     /// Since when `/healthz` has found the database busy (no connection free), while it is.
     pub db_busy_since: std::sync::Mutex<Option<std::time::Instant>>,
 }
@@ -507,6 +532,7 @@ impl Audit {
     /// waiting for an approval), seen again within a minute is counted, and written as one row when the minute is up
     /// ([`Audit::flush`]).
     pub async fn record(&self, db: &Db, tenant: &str, e: Entry) -> anyhow::Result<()> {
+        let (e, labels) = by_session_id(db, tenant, e).await;
         if e.decision == "denied" || e.decision == "asked" {
             let key = format!("{tenant}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}", e.decision, e.subject, e.verb, e.target);
             let mut repeats = self.repeats.lock().await;
@@ -516,14 +542,32 @@ impl Audit {
                 r.1 += 1;
                 return Ok(());
             }
-            repeats.insert(key, (now_ms(), 0, tenant.to_string(), e.clone()));
+            repeats.insert(key, (now_ms(), 0, tenant.to_string(), e.clone(), labels.clone()));
         }
-        self.write(db, tenant, &e, 1).await
+        self.labelled(db, tenant, &e, 1, &labels).await
+    }
+
+    /// [`Self::write`], then the names its subject and target went by, when they were recorded by session ID.
+    async fn labelled(&self, db: &Db, tenant: &str, e: &Entry, count: i64, labels: &Labels) -> anyhow::Result<()> {
+        let index = self.append(db, tenant, e, count, None, None).await?;
+        // The names are for reading the log, outside its tree: the decision is logged already, so a name that can't be
+        // kept doesn't make it fail.
+        if (labels.subject.is_some() || labels.target.is_some())
+            && let Err(e) = sqlx::query("INSERT OR REPLACE INTO audit_labels (seq, subject, target) VALUES (?, ?, ?)")
+                .bind(index as i64 + 1)
+                .bind(&labels.subject)
+                .bind(&labels.target)
+                .execute(db)
+                .await
+        {
+            tracing::warn!("audit: keeping row {}'s names: {e}", index + 1);
+        }
+        Ok(())
     }
 
     /// Write the counted repeats of denials whose minute is up.
     pub async fn flush(&self, db: &Db) -> anyhow::Result<()> {
-        let due: Vec<(String, i64, Entry)> = {
+        let due: Vec<(String, i64, Entry, Labels)> = {
             let mut repeats = self.repeats.lock().await;
             let now = now_ms();
             let keys: Vec<String> =
@@ -531,11 +575,11 @@ impl Audit {
             keys.into_iter()
                 .filter_map(|k| repeats.remove(&k))
                 .filter(|r| r.1 > 0)
-                .map(|(_, n, t, e)| (t, n, Entry { reason: format!("{} (repeated)", e.reason), ..e }))
+                .map(|(_, n, t, e, l)| (t, n, Entry { reason: format!("{} (repeated)", e.reason), ..e }, l))
                 .collect()
         };
-        for (tenant, n, e) in due {
-            self.write(db, &tenant, &e, n).await?;
+        for (tenant, n, e, l) in due {
+            self.labelled(db, &tenant, &e, n, &l).await?;
         }
         Ok(())
     }
@@ -1369,6 +1413,41 @@ mod tests {
 
     /// Rows the HMAC chain wrote keep it, checked by `verify`, become the tree's first leaves, and are signed by the
     /// control plane's sealing row; a membership change queued across the people migration still lands.
+    #[tokio::test]
+    async fn sessions_are_recorded_by_id_with_their_names_beside_the_tree() {
+        let db = crate::db::open_memory().await.unwrap();
+        let t = crate::db::DEFAULT_TENANT;
+        let live = serde_json::json!({"sessionId": "s1", "meta": {"tab": "ci", "running": true}});
+        crate::db::replace_sessions(&db, t, "n", &[live]).await.unwrap();
+        let a = Audit::new(Some(b"k".to_vec()));
+        let e = |subject: &str, target: &str| Entry {
+            decision: "allowed".into(),
+            subject: subject.into(),
+            verb: "message".into(),
+            target: target.into(),
+            reason: "r".into(),
+        };
+        a.record(&db, t, e("ci@n", "person:sam")).await.unwrap();
+        a.record(&db, t, e("service:deck", "ci@n")).await.unwrap();
+        a.record(&db, t, e("-@n", "nobody@n")).await.unwrap();
+        let rows: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT a.subject, a.target, l.subject, l.target FROM audit_log a
+             LEFT JOIN audit_labels l ON l.seq = a.seq ORDER BY a.seq",
+        )
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let s = |x: &str| Some(x.to_string());
+        assert_eq!(
+            rows,
+            vec![
+                ("s1@n".into(), "person:sam".into(), s("ci@n"), None),
+                ("service:deck".into(), "s1@n".into(), None, s("ci@n")),
+                ("-@n".into(), "nobody@n".into(), None, None),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn rows_from_before_the_tree_keep_their_chain_and_get_sealed() {
         use sqlx::migrate::Migrator;

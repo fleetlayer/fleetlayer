@@ -584,6 +584,69 @@ pub async fn sessions_named_in(
     Ok(rows.into_iter().map(|r| (r.get(0), r.get(1))).collect())
 }
 
+/// `<session id>@<node>` for a subject that is one session the plane knows now, named by its ID or its tab; `None` for
+/// anything else (a sender with no session, a service, a tab no running session or more than one has), which callers
+/// keep as it is. What the plane stores in place of a tab (sc-9581), so a record follows the session through renames
+/// and never passes to another session that takes the same tab later. A tab matches only a running session: an ended
+/// one its node still lists isn't the tab's session any more.
+pub async fn session_subject(db: &Db, tenant: &str, subject: &str) -> Option<String> {
+    let (name, node) = subject.rsplit_once('@')?;
+    if name.is_empty() || name == "-" || name.contains([':', '@']) {
+        return None;
+    }
+    let by_id: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM sessions WHERE tenant = ? AND node = ? AND session_id = ?")
+            .bind(tenant)
+            .bind(node)
+            .bind(name)
+            .fetch_optional(db)
+            .await
+            .ok()?;
+    if by_id.is_some() {
+        return Some(subject.to_string());
+    }
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT session_id FROM sessions WHERE tenant = ? AND node = ? AND json_extract(data, '$.meta.tab') = ?
+           AND session_id != '' AND json_extract(data, '$.ended') IS NULL
+           AND COALESCE(json_extract(data, '$.meta.running'), 1) != 0 LIMIT 2",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(name)
+    .fetch_all(db)
+    .await
+    .ok()?;
+    match ids.as_slice() {
+        [id] => Some(format!("{id}@{node}")),
+        _ => None,
+    }
+}
+
+/// Where to reach a subject [`session_subject`] stored: `<tab>@<node>` while that session runs under a tab, so the
+/// policy and delivery see the name rules are written for; otherwise the subject unchanged (`<id>@<node>`, which only
+/// that session answers to, never a later session in its old tab).
+pub async fn session_name(db: &Db, tenant: &str, subject: &str) -> String {
+    running_name(db, tenant, subject).await.unwrap_or_else(|| subject.to_string())
+}
+
+/// `<tab>@<node>` for the session `<id>@<node>` while its node lists it running under a tab; None otherwise.
+pub async fn running_name(db: &Db, tenant: &str, subject: &str) -> Option<String> {
+    let (id, node) = subject.rsplit_once('@')?;
+    // Running: not ended, and not marked `running: false`.
+    let tab: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(data, '$.meta.tab') FROM sessions WHERE tenant = ? AND node = ? AND session_id = ?
+           AND json_extract(data, '$.ended') IS NULL AND COALESCE(json_extract(data, '$.meta.running'), 1) != 0",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .ok()??;
+    let tab = tab.filter(|t| !t.is_empty())?;
+    Some(format!("{tab}@{node}"))
+}
+
 pub async fn sessions_named(db: &Db, tenant: &str, node: &str, tab: &str) -> anyhow::Result<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT session_id FROM session_names WHERE tenant = ? AND node = ? AND tab = ? ORDER BY seen_at DESC",
@@ -684,6 +747,9 @@ pub struct Subscription {
     pub channel: String,
     pub subject: Option<String>,
     pub target: String,
+    /// The session that made it, `<session id>@<node>`, when the plane knew it (sc-9581).
+    #[serde(skip)]
+    pub session: Option<String>,
     /// It starts its session when an event comes and the session isn't running (`starts.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<StartWith>,
@@ -825,9 +891,12 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     let kinds = serde_json::to_string(&s.kinds)?;
     let actions = serde_json::to_string(&s.actions)?;
     let skip_authors = serde_json::to_string(&s.skip_authors)?;
+    // The session subscribing, by its ID: the newest to subscribe the target holds it.
+    let session = session_subject(db, tenant, &s.target).await;
     let updated = sqlx::query(
         "UPDATE subscriptions SET start = ?, start_cwd = ?, start_harness = ?, kinds = ?, failures = ?, actions = ?,
-         skip_bots = ?, skip_authors = ? WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
+         skip_bots = ?, skip_authors = ?, session = COALESCE(?, session)
+         WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?",
     )
     .bind(start)
     .bind(cwd)
@@ -837,6 +906,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(&actions)
     .bind(s.skip_bots)
     .bind(&skip_authors)
+    .bind(&session)
     .bind(tenant)
     .bind(&s.channel)
     .bind(&s.subject)
@@ -848,8 +918,8 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     }
     sqlx::query(
         "INSERT OR IGNORE INTO subscriptions (tenant, channel, subject, target, created_at, start, start_cwd,
-         start_harness, kinds, failures, actions, skip_bots, skip_authors)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         start_harness, kinds, failures, actions, skip_bots, skip_authors, session)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
@@ -864,6 +934,7 @@ pub async fn subscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Resul
     .bind(&actions)
     .bind(s.skip_bots)
     .bind(&skip_authors)
+    .bind(&session)
     .execute(db)
     .await?;
     crate::unheard::heard(db, tenant, &s.channel, s.subject.as_deref()).await
@@ -1091,20 +1162,26 @@ pub async fn failed_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, S
 }
 
 pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Result<bool> {
-    let n = sqlx::query("DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject IS ? AND target = ?")
-        .bind(tenant)
-        .bind(&s.channel)
-        .bind(&s.subject)
-        .bind(&s.target)
-        .execute(db)
-        .await?;
+    // Its own subscriptions by its tab, or by the session that made them (a renamed session's).
+    let session = session_subject(db, tenant, &s.target).await;
+    let n = sqlx::query(
+        "DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject IS ? AND (target = ? OR session = ?)",
+    )
+    .bind(tenant)
+    .bind(&s.channel)
+    .bind(&s.subject)
+    .bind(&s.target)
+    .bind(&session)
+    .execute(db)
+    .await?;
     Ok(n.rows_affected() > 0)
 }
 
 pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscription>> {
     let rows = sqlx::query(
-        "SELECT channel, subject, target, start, start_cwd, start_harness, starts, last_start_at, last_start_error,
-         last_start_error_at, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions WHERE tenant = ?
+        "SELECT channel, subject, target, session, start, start_cwd, start_harness, starts, last_start_at,
+         last_start_error, last_start_error_at, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
+         WHERE tenant = ?
          ORDER BY channel, target",
     )
     .bind(tenant)
@@ -1117,6 +1194,7 @@ pub async fn subscriptions(db: &Db, tenant: &str) -> anyhow::Result<Vec<Subscrip
                 channel: r.get("channel"),
                 subject: r.get("subject"),
                 target: r.get("target"),
+                session: r.get("session"),
                 start: start_with(r),
                 ..Default::default()
             }
@@ -1156,16 +1234,24 @@ pub async fn targets(
     subject: Option<&str>,
 ) -> anyhow::Result<Vec<String>> {
     let rows = sqlx::query(
-        "SELECT target, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions WHERE tenant = ? AND channel = ?
-         AND (subject IS NULL OR subject = ?) ORDER BY target",
+        "SELECT target, session, kinds, failures, actions, skip_bots, skip_authors FROM subscriptions
+         WHERE tenant = ? AND channel = ? AND (subject IS NULL OR subject = ?) ORDER BY target",
     )
     .bind(tenant)
     .bind(&e.channel)
     .bind(subject)
     .fetch_all(db)
     .await?;
-    let mut out: Vec<String> =
-        rows.iter().filter(|r| Subscription::filters_of(r).wants(e)).map(|r| r.get("target")).collect();
+    let mut out: Vec<String> = vec![];
+    for r in rows.iter().filter(|r| Subscription::filters_of(r).wants(e)) {
+        // To the session that subscribed while it runs, under the name it goes by now; otherwise to the tab.
+        let running = match r.get::<Option<String>, _>("session") {
+            Some(session) => running_name(db, tenant, &session).await,
+            None => None,
+        };
+        out.push(running.unwrap_or_else(|| r.get("target")));
+    }
+    out.sort();
     out.dedup();
     Ok(out)
 }
@@ -2380,5 +2466,31 @@ mod tests {
         assert!(endpoints(&db, DEFAULT_TENANT).await.unwrap().is_empty());
         assert_eq!(recent_events(&db, DEFAULT_TENANT, 10).await.unwrap().len(), 1);
         assert!(!remove_endpoint(&db, DEFAULT_TENANT, &e.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_subscription_follows_the_session_that_made_it_while_it_runs() {
+        let db = open_memory().await.unwrap();
+        let t = DEFAULT_TENANT;
+        let live = |id: &str, tab: &str| serde_json::json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+        replace_sessions(&db, t, "n", &[live("s1", "ci")]).await.unwrap();
+        let s = Subscription { channel: "ci".into(), target: "ci@n".into(), ..Default::default() };
+        subscribe(&db, t, &s).await.unwrap();
+        let e = fleetlayer_protocol::ext::Event {
+            channel: "ci".into(),
+            kind: "ci.done".into(),
+            subject: None,
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: "done".into(),
+            body: serde_json::Value::Null,
+        };
+        assert_eq!(targets(&db, t, &e, None).await.unwrap(), vec!["ci@n"]);
+        // Renamed: its events follow it.
+        replace_sessions(&db, t, "n", &[live("s1", "ci-2")]).await.unwrap();
+        assert_eq!(targets(&db, t, &e, None).await.unwrap(), vec!["ci-2@n"]);
+        // Gone: to the tab, as before, which a fresh session there gets.
+        replace_sessions(&db, t, "n", &[live("s2", "ci")]).await.unwrap();
+        assert_eq!(targets(&db, t, &e, None).await.unwrap(), vec!["ci@n"]);
     }
 }

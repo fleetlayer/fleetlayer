@@ -241,9 +241,12 @@ pub async fn move_listeners(
         Some(s) => format!("{channel} {s}"),
         None => channel.to_string(),
     };
+    // The new session by its ID when the plane knows it already (sc-9581): the moved subscriptions follow it, not the
+    // old session, and the moved watches are its own.
+    let to_session = db::session_subject(&app.db, tenant, to).await;
     let subs = sqlx::query(
-        "SELECT id, channel, subject, start FROM subscriptions WHERE tenant = ?
-         AND target IN (SELECT value FROM json_each(?)) ORDER BY id",
+        "SELECT id, channel, subject, start FROM subscriptions WHERE tenant = ?1
+         AND (target IN (SELECT value FROM json_each(?2)) OR session IN (SELECT value FROM json_each(?2))) ORDER BY id",
     )
     .bind(tenant)
     .bind(&olds)
@@ -257,10 +260,11 @@ pub async fn move_listeners(
         }
         let starts: bool = r.get("start");
         let moved = sqlx::query(
-            "UPDATE OR IGNORE subscriptions SET target = ?, start_cwd = CASE WHEN ? AND ? IS NOT NULL THEN ? ELSE start_cwd END
-             WHERE id = ?",
+            "UPDATE OR IGNORE subscriptions SET target = ?, session = ?,
+             start_cwd = CASE WHEN ? AND ? IS NOT NULL THEN ? ELSE start_cwd END WHERE id = ?",
         )
         .bind(to)
+        .bind(&to_session)
         .bind(starts)
         .bind(cwd)
         .bind(cwd)
@@ -290,7 +294,7 @@ pub async fn move_listeners(
             continue;
         }
         sqlx::query("UPDATE watches SET target = ? WHERE tenant = ? AND id = ?")
-            .bind(to)
+            .bind(to_session.as_deref().unwrap_or(to))
             .bind(tenant)
             .bind(&id)
             .execute(&app.db)

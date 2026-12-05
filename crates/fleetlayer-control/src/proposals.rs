@@ -132,22 +132,27 @@ pub async fn outside_sources(app: &App, tenant: &str, who: &str) -> anyhow::Resu
         out.push("the access policy lists it as reading untrusted input".to_string());
     }
     let list = |v: Vec<String>| v.join(", ");
+    // Watches are kept by session ID, and a subscription remembers the session that made it (sc-9581).
+    let me = crate::db::session_subject(db, tenant, who).await;
     let subscribed: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT channel FROM subscriptions WHERE tenant = ? AND target = ? ORDER BY channel",
+        "SELECT DISTINCT channel FROM subscriptions WHERE tenant = ? AND (target = ? OR session = ?) ORDER BY channel",
     )
     .bind(tenant)
     .bind(who)
+    .bind(&me)
     .fetch_all(db)
     .await?;
     if !subscribed.is_empty() {
         out.push(format!("it's subscribed to events on {}", list(subscribed)));
     }
-    let watched: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT channel FROM watches WHERE tenant = ? AND target = ? ORDER BY channel")
-            .bind(tenant)
-            .bind(who)
-            .fetch_all(db)
-            .await?;
+    let watched: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT channel FROM watches WHERE tenant = ? AND target IN (?, ?) ORDER BY channel",
+    )
+    .bind(tenant)
+    .bind(who)
+    .bind(me.as_deref().unwrap_or(who))
+    .fetch_all(db)
+    .await?;
     if !watched.is_empty() {
         out.push(format!("it watches {}", list(watched)));
     }
@@ -1182,6 +1187,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(by.as_deref(), Some("fleetlayer"), "the apps show it as Fleetlayer's, not the agent's words");
+    }
+
+    /// Watches are kept by session ID and subscriptions remember their session (sc-9581): a session that set either
+    /// still reads outside data, under any name it goes by.
+    #[tokio::test]
+    async fn a_watching_or_renamed_session_reads_outside_data() {
+        let app = app(POLICY).await;
+        let t = "default";
+        let live = |id: &str, tab: &str| serde_json::json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+        crate::db::replace_sessions(&app.db, t, "server", &[live("w1", "watcher"), live("s1", "subber")])
+            .await
+            .unwrap();
+        let w = fleetlayer_protocol::link::WatchRequest {
+            channel: "ci".into(),
+            subject: None,
+            kinds: vec![],
+            target: "watcher@server".into(),
+            note: None,
+            for_secs: None,
+        };
+        crate::watches::add(&app, t, &w).await.unwrap();
+        let s =
+            crate::db::Subscription { channel: "alerts".into(), target: "subber@server".into(), ..Default::default() };
+        crate::db::subscribe(&app.db, t, &s).await.unwrap();
+        crate::db::replace_sessions(&app.db, t, "server", &[live("w1", "watcher"), live("s1", "subber-2")])
+            .await
+            .unwrap();
+        for (tab, says) in [("watcher", "it watches ci"), ("subber-2", "subscribed to events on alerts")] {
+            let e = propose(&app, t, "server", req(tab, "everyone", "Be brief.")).await.unwrap_err();
+            assert!(e.message.contains("reads outside data") && e.message.contains(says), "{tab}: {}", e.message);
+        }
     }
 
     /// Two passes acting on the same approval at once apply it once: the check and the write are one transaction.

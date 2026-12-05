@@ -989,8 +989,12 @@ pub async fn child_fact(app: &App, home: &str, who: &str, names: &[String]) -> b
     if ids.is_empty() {
         return false;
     }
+    // Parents are kept by session ID: `who` is its starter only as the session it is now, never as a fresh session
+    // that took its tab. A start recorded before IDs were kept still names the tab.
+    let who_key = crate::db::session_subject(&app.db, home, who).await;
     for (id, node) in &ids {
-        if crate::parents::started_by_id(app, home, node, id).await.as_deref() != Some(who) {
+        let parent = crate::parents::started_by_id(app, home, node, id).await;
+        if parent.as_deref() != Some(who) && (who_key.is_none() || parent != who_key) {
             return false;
         }
     }
@@ -1691,17 +1695,21 @@ mod tests {
 
     /// Entries in a tenant's audit log, as `decision subject verb target`.
     async fn log(db: &Db, tenant: &str) -> Vec<String> {
-        sqlx::query("SELECT decision, subject, verb, target FROM audit_log WHERE tenant = ? ORDER BY seq")
-            .bind(tenant)
-            .fetch_all(db)
-            .await
-            .unwrap()
-            .iter()
-            .map(|r| {
-                let f = |i| r.get::<String, _>(i);
-                format!("{} {} {} {}", f(0), f(1), f(2), f(3))
-            })
-            .collect()
+        // As the log is read: by the names sessions went by.
+        sqlx::query(
+            "SELECT a.decision, COALESCE(l.subject, a.subject), a.verb, COALESCE(l.target, a.target) FROM audit_log a
+             LEFT JOIN audit_labels l ON l.seq = a.seq WHERE a.tenant = ? ORDER BY a.seq",
+        )
+        .bind(tenant)
+        .fetch_all(db)
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let f = |i| r.get::<String, _>(i);
+            format!("{} {} {} {}", f(0), f(1), f(2), f(3))
+        })
+        .collect()
     }
 
     /// Home (the `default` tenant) and Acme, with A in both and A's laptop's agents admitted per tenant.
@@ -1800,6 +1808,47 @@ mod tests {
             .await
             .unwrap();
         assert!(close("other@laptop", "job@laptop").await.is_err(), "another tenant's record");
+    }
+
+    /// A session parent is kept by its ID (sc-9581): renamed, it still has its children; a fresh session that takes its
+    /// tab has none of them.
+    #[tokio::test]
+    async fn a_parent_is_its_session_not_its_tab() {
+        let (app, _) = example().await;
+        for a in ["boss@laptop", "boss-2@laptop", "kid@laptop"] {
+            people::agent_admit(&app.db, "default", a, "admin").await.unwrap();
+        }
+        let text = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"*\", can: [close], to: [children] }\n";
+        store(&app.db, "default", text).await.unwrap();
+        let listed = |id: &str, tab: &str| serde_json::json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+        let set = |list: Vec<serde_json::Value>| {
+            let db = app.db.clone();
+            async move { crate::db::replace_sessions(&db, "default", "laptop", &list).await.unwrap() }
+        };
+        set(vec![listed("b1", "boss"), listed("k1", "kid")]).await;
+        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "boss@laptop", "start", None, false)
+            .await
+            .unwrap();
+        assert!(check(&app, "default", "boss@laptop", "close", "kid@laptop").await.is_ok());
+        let p = crate::parents::of(&app, "default", "laptop", "k1", Some("kid")).await.unwrap();
+        assert_eq!(p.parent, "boss@laptop", "shown by the name it goes by");
+        // Renamed: still its parent, shown by its new name.
+        set(vec![listed("b1", "boss-2"), listed("k1", "kid")]).await;
+        assert!(check(&app, "default", "boss-2@laptop", "close", "kid@laptop").await.is_ok());
+        let p = crate::parents::of(&app, "default", "laptop", "k1", Some("kid")).await.unwrap();
+        assert_eq!(p.parent, "boss-2@laptop");
+        // A fresh session in the old tab isn't, even while the ended one is still listed.
+        let ended = serde_json::json!({"sessionId": "b1", "meta": {"tab": "boss-2", "running": false}, "ended": {}});
+        set(vec![ended, listed("b2", "boss-2"), listed("k1", "kid")]).await;
+        assert!(check(&app, "default", "boss-2@laptop", "close", "kid@laptop").await.is_err());
+
+        // A child started with a first prompt may answer its starter, though its node didn't list it yet.
+        set(vec![listed("b3", "lead")]).await;
+        crate::parents::record(&app, "default", "laptop", "helper", Some("h1"), "lead@laptop", "start", None, true)
+            .await
+            .unwrap();
+        set(vec![listed("b3", "lead"), listed("h1", "helper")]).await;
+        assert!(crate::acl::replying(&app.db, "default", "helper@laptop", "lead@laptop").await.unwrap());
     }
 
     /// A start the node reported without a session ID can't adopt a session that was live already: another session in

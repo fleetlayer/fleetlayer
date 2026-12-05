@@ -165,6 +165,9 @@ pub async fn record(
         };
         same && matches!(crate::status::status_of(s).as_str(), "working" | "blocked")
     });
+    // The parent by its session ID when it's a session (sc-9581): a fresh session that takes its tab isn't its
+    // children's parent, and a renamed parent still is.
+    let parent_key = db::session_subject(&app.db, tenant, parent).await.unwrap_or_else(|| parent.to_string());
     let mut tx = app.db.begin().await?;
     sqlx::query("DELETE FROM session_parents WHERE started_at < ?").bind(cutoff()).execute(&mut *tx).await?;
     // A node's sessions are remembered up to a limit: its oldest starts make room.
@@ -194,7 +197,7 @@ pub async fn record(
     .bind(child_node)
     .bind(child_tab)
     .bind(child_session_id)
-    .bind(parent)
+    .bind(&parent_key)
     .bind(kind)
     .bind(via)
     .bind(notify.as_str())
@@ -207,6 +210,11 @@ pub async fn record(
     .await?;
     tx.commit().await?;
     if prompted && kind != "shell" {
+        // To the child by its ID when the start gave it, so it may answer once its node lists it, and by its tab, so it
+        // may answer before then.
+        if let Some(id) = child_session_id {
+            crate::acl::log_message(&app.db, tenant, parent, &format!("{id}@{child_node}")).await?;
+        }
         crate::acl::log_message(&app.db, tenant, parent, &child).await?;
     }
     tracing::info!(%child, %parent, via, notify = notify.as_str(), "session parent recorded");
@@ -257,11 +265,12 @@ pub async fn of(app: &App, tenant: &str, node: &str, session_id: &str, tab: Opti
         .await;
         p.child_session_id = Some(session_id.to_string());
     }
+    p.parent = db::session_name(&app.db, tenant, &p.parent).await;
     Some(p)
 }
 
 /// Who started the session `session_id` on `node`, by its newest start recorded under that ID, for the policy's
-/// `children` (`authz::child_fact`): read only. Only a start whose session ID came with the start itself counts; one
+/// `children` (`authz::child_fact`): read only. A session parent is answered by its ID (`<id>@<node>`). Only a start whose session ID came with the start itself counts; one
 /// filled in later from a session found in its tab (adopted) is a guess, good for notices, never for access. An ended
 /// session's start still counts.
 pub async fn started_by_id(app: &App, tenant: &str, node: &str, session_id: &str) -> Option<String> {
@@ -286,7 +295,11 @@ pub async fn all(app: &App, tenant: &str) -> anyhow::Result<Vec<Parent>> {
         .bind(cutoff())
         .fetch_all(&app.db)
         .await?;
-    Ok(rows.iter().map(row).collect())
+    let mut out: Vec<Parent> = rows.iter().map(row).collect();
+    for p in &mut out {
+        p.parent = db::session_name(&app.db, tenant, &p.parent).await;
+    }
+    Ok(out)
 }
 
 /// Add `parent` to each session of the fleet that has one (by session ID once known, else by tab).
