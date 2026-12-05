@@ -210,7 +210,8 @@ Then:
 
 - **Signing out** at the sign-in page, or of a service that passes it on (pages, the hub), signs that browser out of
   every service it signed in to. A service that only ends its own session doesn't reach the others.
-- **Sign out everywhere**, on the sign-in page, ends every session the person has, on every browser.
+- **Sign out everywhere**, on the sign-in page, ends every session the person has, on every browser, and signs out
+  their phone and Mac apps.
 - **For an account that may be in someone else's hands,** your agent runs `fleetlayer-signin signout --dir
   ~/.local/state/fleetlayer/signin --person p_…` on the sign-in machine, then you remove the passkey or the account
   they signed in with.

@@ -234,6 +234,17 @@ impl Control {
         }
     }
 
+    /// They signed out everywhere at `before` (milliseconds): the control plane removes every device of theirs added
+    /// by then. How many it removed.
+    /// And every device added from one of the sign-in sessions `sids`, whenever.
+    pub async fn signed_out(&self, person: &str, before: i64, sids: &[String]) -> anyhow::Result<u64> {
+        let v = self
+            .post("/v1/signin/signed_out", json!({"person": person, "before": before, "sids": sids}))
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the control plane has no /v1/signin/signed_out"))?;
+        Ok(v["removed"].as_u64().unwrap_or(0))
+    }
+
     /// Add a device for someone who has just signed in: its ID and its token, which acts as them at the control
     /// plane and is passed on to the device once.
     /// `sid`: the browser's sign-in session that said yes with its passkey (as its ID tokens' `sid` claim): the control

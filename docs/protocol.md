@@ -661,7 +661,10 @@ can't name another member, so a phone can hold it. The sign-in service adds one 
 (`POST /v1/signin/device {tenant, person, label, sid}` → `{id, token}`, shown once; `sid` is the sign-in session
 that said yes, whose passkey freshness the device's requests count), or an admin does on the control plane's
 machine (`fleetlayer-control device add <handle> --label "…"`, with `device list <handle>` and `device remove <id>`).
-Only its hash is kept, a person keeps at most 20, and adding and removing are audited. With it:
+Only its hash is kept, a person keeps at most 20, and adding and removing are audited. A device unused for 90 days
+(since it was added or last used) is signed out: its token answers 401, it gets no more push notifications, and the
+control plane removes it within ten minutes (a `/healthz` problem if it doesn't). A device's approver keys (those it
+enrolled with its token) are removed with it, however it goes. With it:
 
 - `GET /v1/me` → `{person: {id, handle}, tenant, device: {id, label}}`.
 - `GET /v1/fleet` → the fleet as that person may read it: nodes and sessions the policy's `read` allows them, a
@@ -826,8 +829,10 @@ Only its hash is kept, a person keeps at most 20, and adding and removing are au
 - `GET /v1/devices` → `{devices: [{id, label, createdAt, lastUsedAt, current}]}`, and `DELETE /v1/devices/{id}`
   removes one of their own (its token stops at once).
 
-Every other route refuses a device token like an unknown one (401). A device stops working when it's removed, and
-a person removed from the tenant loses theirs for good; signing out at the sign-in service doesn't remove devices.
+Every other route refuses a device token like an unknown one (401). A device stops working when it's removed, after
+90 days unused, and when the person signs out everywhere at the sign-in service (every device added from a sign-in
+session that ended, or by then; the apps show they're signed out) or removes the passkey that signed it in. A person removed from the tenant loses theirs for good. Signing out of
+one browser leaves devices alone.
 
 **Finding the sign-in service.** `GET /.well-known/fleetlayer` on the control plane, without a token, answers
 `{"signin": "https://signin.example.com", "dashboard": "https://fleet.example.com"}`: the sign-in service's and the

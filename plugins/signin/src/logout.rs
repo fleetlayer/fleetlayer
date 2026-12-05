@@ -8,7 +8,10 @@
 //! session would have expired anyway. One undelivered for more than an hour is a problem in `/healthz`: a sign-out
 //! that doesn't arrive is a hole, not noise.
 //!
-//! **Signing out everywhere** ends every session a person has, sends their logouts, and drops their access tokens.
+//! **Signing out everywhere** ends every session a person has, sends their logouts, drops their access tokens, and
+//! has the control plane remove every device of theirs (the phone and Mac apps) added by then. That last step waits
+//! in the same outbox and is retried the same way until the control plane confirms it: a control plane that's down
+//! when someone signs out everywhere must not leave a lost phone signed in when it comes back.
 //! The person does it from the sign-in page; an operator, for an account that may be in someone else's hands, with
 //! `fleetlayer-signin signout --dir <folder> --person <id>`, which writes `revocations.json` for the running service
 //! to act on within seconds.
@@ -54,10 +57,34 @@ pub struct Logout {
     pub last_error: Option<String>,
 }
 
+/// A person's devices for the control plane to remove: they signed out everywhere at `before`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceSignout {
+    pub person: String,
+    pub before: i64,
+    /// The sign-in sessions that ended: devices added from them go whenever they were added.
+    #[serde(default)]
+    pub sids: Vec<String>,
+    pub queued_at: i64,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub next_at: i64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Outbox {
     #[serde(default)]
     pub logouts: Vec<Logout>,
+    /// Devices to sign out at the control plane, until it confirms.
+    #[serde(default)]
+    pub devices: Vec<DeviceSignout>,
+    /// The latest sign-out everywhere the control plane has confirmed for each person, so a revocation that's acted
+    /// on again (`revocations.json`, read every few seconds) isn't sent again.
+    #[serde(default)]
+    pub devices_sent: BTreeMap<String, i64>,
 }
 
 /// People signed out everywhere by the operator: person ID to when. Sessions started before then end.
@@ -131,9 +158,14 @@ impl App {
         self.forward_cache.forget(person).await;
         let logouts = ended.iter().flat_map(|(k, s)| self.logouts_for(k, s, now)).collect();
         self.queue(logouts).await?;
+        self.pending.lock().await.forget_codes_of(person);
+        let sids: Vec<String> = ended.iter().map(|(k, _)| sid(k)).collect();
+        self.queue_device_signout(person, before, &sids).await?;
         if !ended.is_empty() {
             tracing::info!(person, sessions = ended.len(), "signed out everywhere");
         }
+        // Their devices at once when the control plane answers; otherwise the outbox retries.
+        self.deliver_device_signouts().await;
         Ok(ended.len())
     }
 
@@ -173,6 +205,10 @@ impl App {
         self.forward_cache.forget(person).await;
         let logouts = ended.iter().flat_map(|(k, s)| self.logouts_for(k, s, now)).collect();
         self.queue(logouts).await?;
+        // And the devices those sessions added, which the passkey vouched for.
+        let sids: Vec<String> = ended.iter().map(|(k, _)| sid(k)).collect();
+        self.queue_device_signout(person, 0, &sids).await?;
+        self.deliver_device_signouts().await;
         tracing::info!(person, sessions = ended.len(), "signed out the sessions of a removed passkey");
         Ok(ended.into_iter().map(|(k, _)| k).collect())
     }
@@ -190,13 +226,91 @@ impl App {
                 self.store.sessions.lock().await.sessions.values().any(|s| &s.person == person && s.created_at <= *at);
             if has {
                 self.sign_out_everywhere(person, *at).await?;
+            } else {
+                // Someone with no browser session left may still have devices: those go too, once.
+                self.queue_device_signout(person, *at, &[]).await?;
             }
         }
         Ok(())
     }
 
-    /// Send the logouts that are due: delivered ones leave the outbox, failed ones wait longer each time.
+    /// Whether the sign-in session with this `sid` is still there.
+    pub(crate) async fn session_alive(&self, sid_: &str) -> bool {
+        self.store.sessions.lock().await.sessions.keys().any(|k| sid(k) == sid_)
+    }
+
+    /// Have the control plane remove `person`'s devices added by `before` or from one of the sign-in sessions `sids`,
+    /// unless it already has (with no sessions named, for that time or a later one). Kept in the outbox until it
+    /// confirms; a second one for the same person before then is merged into it.
+    pub(crate) async fn queue_device_signout(&self, person: &str, before: i64, sids: &[String]) -> anyhow::Result<()> {
+        let mut out = self.store.logouts.lock().await;
+        if sids.is_empty() && out.devices_sent.get(person).is_some_and(|at| *at >= before) {
+            return Ok(());
+        }
+        match out.devices.iter_mut().find(|d| d.person == person) {
+            Some(d) if d.before >= before && sids.iter().all(|s| d.sids.contains(s)) => return Ok(()),
+            Some(d) => {
+                d.before = d.before.max(before);
+                for s in sids {
+                    if !d.sids.contains(s) {
+                        d.sids.push(s.clone());
+                    }
+                }
+                d.next_at = now_ms();
+            }
+            None => out.devices.push(DeviceSignout {
+                person: person.to_string(),
+                before,
+                sids: sids.to_vec(),
+                queued_at: now_ms(),
+                attempts: 0,
+                next_at: now_ms(),
+                last_error: None,
+            }),
+        }
+        self.store.save_logouts(&out)
+    }
+
+    /// Send the control plane the device sign-outs that are due; failed ones wait longer each time, never given up.
+    pub async fn deliver_device_signouts(&self) {
+        let now = now_ms();
+        let due: Vec<DeviceSignout> = {
+            let out = self.store.logouts.lock().await;
+            out.devices.iter().filter(|d| d.next_at <= now).cloned().collect()
+        };
+        for d in due {
+            let result = self.control.signed_out(&d.person, d.before, &d.sids).await;
+            let mut out = self.store.logouts.lock().await;
+            let Some(i) = out.devices.iter().position(|x| x.person == d.person) else { continue };
+            match result {
+                // Done, unless a later sign-out everywhere came in meanwhile: that one is sent next.
+                Ok(removed) => {
+                    tracing::info!(person = %d.person, removed, "the control plane signed out their devices");
+                    let sent = out.devices_sent.entry(d.person.clone()).or_insert(d.before);
+                    *sent = (*sent).max(d.before);
+                    let x = &out.devices[i];
+                    if x.before <= d.before && x.sids.iter().all(|s| d.sids.contains(s)) {
+                        out.devices.remove(i);
+                    }
+                }
+                Err(e) => {
+                    let x = &mut out.devices[i];
+                    x.attempts += 1;
+                    x.next_at = now_ms() + backoff(x.attempts - 1);
+                    x.last_error = Some(format!("{e:#}"));
+                    tracing::warn!(person = %x.person, attempts = x.attempts, "their devices weren't signed out: {e:#}");
+                }
+            }
+            if let Err(e) = self.store.save_logouts(&out) {
+                tracing::warn!("saving the sign-out outbox: {e:#}");
+            }
+        }
+    }
+
+    /// Send the logouts that are due: delivered ones leave the outbox, failed ones wait longer each time. And the
+    /// device sign-outs.
     pub async fn deliver_logouts(&self) {
+        self.deliver_device_signouts().await;
         let now = now_ms();
         let due: Vec<Logout> = {
             let mut out = self.store.logouts.lock().await;
@@ -267,6 +381,12 @@ impl App {
     pub(crate) async fn late_logouts(&self) -> Option<String> {
         let now = now_ms();
         let out = self.store.logouts.lock().await;
+        if let Some(d) = out.devices.iter().find(|d| now - d.queued_at > LATE_MS) {
+            return Some(format!(
+                "a person's devices not signed out at the control plane for more than an hour: {}",
+                d.last_error.as_deref().unwrap_or("not tried yet")
+            ));
+        }
         let late: Vec<&Logout> = out.logouts.iter().filter(|l| now - l.queued_at > LATE_MS).collect();
         let first = late.first()?;
         Some(format!(

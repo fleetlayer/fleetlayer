@@ -1136,6 +1136,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(pausing::run(app.clone()));
             tokio::spawn(room::run(app.clone()));
             tokio::spawn(approvers::run(app.clone()));
+            tokio::spawn(devices::run(app.clone()));
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(peers::run(app.clone()));
             tokio::spawn(peer_link::run_dialler(app.clone()));
@@ -2778,6 +2779,7 @@ async fn serve(
         .route("/v1/signin/workload_check", axum::routing::post(signin::post_workload_check))
         .route("/v1/signin/event", axum::routing::post(signin::post_event))
         .route("/v1/signin/device", axum::routing::post(signin::post_device))
+        .route("/v1/signin/signed_out", axum::routing::post(signin::post_signed_out))
         .route("/v1/signin/passkey", axum::routing::post(signin::post_passkey))
         .route("/v1/signin/approval_view", axum::routing::post(signin::post_approval_view))
         .route("/v1/signin/approver_key", axum::routing::post(signin::post_approver_key))

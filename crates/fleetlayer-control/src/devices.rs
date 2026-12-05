@@ -2,7 +2,9 @@
 //!
 //! A device token (`fld_…`) acts as one person and nobody else: unlike a delegate token, it can't name another
 //! member. It is added after the person signs in (the sign-in service asks, `POST /v1/signin/device`) or from the
-//! command line, kept only as a hash, and removed one device at a time. Every route it reaches decides with the
+//! command line, kept only as a hash, and removed one device at a time, all of a person's at once when they sign out
+//! everywhere ([`signed_out`]), or by itself after [`IDLE_EXPIRY_MS`] unused ([`run`]). A device's approver keys go
+//! with it ([`delete`]). Every route it reaches decides with the
 //! access policy as `person:<handle>`; routes that don't know device tokens refuse them like any unknown token.
 //!
 //! Marks are per person, so they follow them to every device: read, unread (each compared with the session's last
@@ -29,6 +31,14 @@ pub const PREFIX: &str = "fld_";
 const MAX_DEVICES: i64 = 20;
 /// `last_used_at` is written at most this often.
 const TOUCH_EVERY_MS: i64 = 60_000;
+/// A device unused this long (since it was added, or since its last use) is signed out: its token stops working and
+/// it's removed. Each use starts the time again.
+pub const IDLE_EXPIRY_MS: i64 = 90 * 24 * 3600 * 1000;
+
+/// The oldest last use (or, never used, addition) a device may have at `now` and still work.
+fn live_since(now: i64) -> i64 {
+    now - IDLE_EXPIRY_MS
+}
 
 fn internal(e: impl std::fmt::Display) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
@@ -43,10 +53,13 @@ pub fn valid_label(label: &str) -> bool {
 /// Whether a device with this label could be added for `person` now.
 pub async fn addable(db: &Db, tenant: &str, person: &str, label: &str) -> anyhow::Result<()> {
     anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
-    let have: i64 = sqlx::query("SELECT COUNT(*) FROM devices WHERE tenant = ? AND person = ?")
-        .bind(tenant)
-        .bind(person)
-        .fetch_one(db)
+    let have: i64 = sqlx::query(
+        "SELECT COUNT(*) FROM devices WHERE tenant = ? AND person = ? AND COALESCE(last_used_at, created_at) >= ?",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(live_since(now_ms()))
+    .fetch_one(db)
         .await?
         .get(0);
     anyhow::ensure!(have < MAX_DEVICES, "that person already has {MAX_DEVICES} devices: remove one first");
@@ -66,21 +79,25 @@ pub async fn add(
     anyhow::ensure!(valid_label(label), "a device's label is one line of 1 to 60 characters");
     let id = format!("dev_{}", db::new_id());
     let token = format!("{PREFIX}{}", db::new_secret());
-    // The limit in the same statement as the insert, so two at once can't both pass it.
+    let now = now_ms();
+    // The limit in the same statement as the insert, so two at once can't both pass it. Expired devices (the sweep
+    // removes them, [`run`]) don't count.
     let added = sqlx::query(
         "INSERT INTO devices (id, tenant, person, label, token_hash, created_at, added_by, sid)
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9
-         WHERE (SELECT COUNT(*) FROM devices WHERE tenant = ?2 AND person = ?3) < ?8",
+         WHERE (SELECT COUNT(*) FROM devices WHERE tenant = ?2 AND person = ?3
+                AND COALESCE(last_used_at, created_at) >= ?10) < ?8",
     )
     .bind(&id)
     .bind(tenant)
     .bind(person)
     .bind(label)
     .bind(db::hash(&token))
-    .bind(now_ms())
+    .bind(now)
     .bind(by)
     .bind(MAX_DEVICES)
     .bind(sid)
+    .bind(live_since(now))
     .execute(db)
     .await?
     .rows_affected();
@@ -88,13 +105,15 @@ pub async fn add(
     Ok((id, token))
 }
 
-/// A person's devices, oldest first: `{id, label, createdAt, lastUsedAt}`.
+/// A person's devices that still work, oldest first: `{id, label, createdAt, lastUsedAt}`.
 pub async fn list(db: &Db, tenant: &str, person: &str) -> anyhow::Result<Vec<Value>> {
     let rows = sqlx::query(
-        "SELECT id, label, created_at, last_used_at FROM devices WHERE tenant = ? AND person = ? ORDER BY created_at, id",
+        "SELECT id, label, created_at, last_used_at FROM devices WHERE tenant = ? AND person = ? \
+         AND COALESCE(last_used_at, created_at) >= ? ORDER BY created_at, id",
     )
     .bind(tenant)
     .bind(person)
+    .bind(live_since(now_ms()))
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -121,8 +140,119 @@ pub async fn remove(db: &Db, tenant: &str, id: &str, person: Option<&str>) -> an
     if person.is_some_and(|p| p != owner) {
         return Ok(None);
     }
-    sqlx::query("DELETE FROM devices WHERE tenant = ? AND id = ?").bind(tenant).bind(id).execute(db).await?;
+    delete(db, tenant, &[id.to_string()]).await?;
     Ok(Some(owner))
+}
+
+/// Remove these devices, and the approver keys each enrolled (a lost device must stop reading and deciding requests
+/// too), in one transaction. Every removal of a device goes through here. Answers how many devices went.
+pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let ids = serde_json::to_string(ids)?;
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "UPDATE approver_keys SET status = 'removed', removed_at = ? WHERE tenant = ? AND status != 'removed'
+         AND device IN (SELECT value FROM json_each(?))",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+    let gone = sqlx::query("DELETE FROM devices WHERE tenant = ? AND id IN (SELECT value FROM json_each(?))")
+        .bind(tenant)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(gone)
+}
+
+/// The devices of `person` (a person ID) that signing out everywhere at `before` (milliseconds) removes: every one
+/// added from one of the sign-in sessions it ended (`sids`), whenever that was, and every one added at or before
+/// `before` (those added from the command line have no session). A device from a sign-in since stays.
+pub async fn signed_out(db: &Db, tenant: &str, person: &str, before: i64, sids: &[String]) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query(
+        "SELECT id FROM devices WHERE tenant = ? AND person = ?
+         AND (created_at <= ? OR sid IN (SELECT value FROM json_each(?))) ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(person)
+    .bind(before)
+    .bind(serde_json::to_string(sids)?)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(|r| r.get(0))
+    .collect())
+}
+
+/// Remove every device unused for [`IDLE_EXPIRY_MS`], each on record. Answers how many went.
+pub async fn expire_idle(app: &App) -> anyhow::Result<u64> {
+    let rows = sqlx::query("SELECT tenant, id, person FROM devices WHERE COALESCE(last_used_at, created_at) < ?")
+        .bind(live_since(now_ms()))
+        .fetch_all(&app.db)
+        .await?;
+    let mut gone = 0;
+    for r in rows {
+        let (tenant, id, person): (String, String, String) = (r.get(0), r.get(1), r.get(2));
+        gone += expire(app, &tenant, &id, &person).await?;
+    }
+    Ok(gone)
+}
+
+/// Remove one expired device, and record it.
+async fn expire(app: &App, tenant: &str, id: &str, person: &str) -> anyhow::Result<u64> {
+    if delete(&app.db, tenant, &[id.to_string()]).await? == 0 {
+        return Ok(0);
+    }
+    let fleet = app.authz.fleet(&app.db).await.ok();
+    let who = fleet
+        .and_then(|f| f.tenant(tenant).and_then(|t| t.handles.get(person).cloned()))
+        .map_or_else(|| person.to_string(), |h| format!("person:{h}"));
+    let days = IDLE_EXPIRY_MS / (24 * 3600 * 1000);
+    let entry = crate::audit::Entry {
+        decision: "changed".into(),
+        subject: who,
+        verb: "device.expire".into(),
+        target: format!("device:{id}"),
+        reason: format!("signed out: unused for {days} days"),
+    };
+    if let Err(e) = app.audit.record(&app.db, tenant, entry).await {
+        tracing::warn!(device = %id, "an expired device's removal couldn't be recorded: {e}");
+    }
+    Ok(1)
+}
+
+const SWEEP_EVERY: Duration = Duration::from_secs(600);
+
+/// Removes expired devices every ten minutes, so one that's never presented again (a lost phone) is gone too, with
+/// its approver keys and push. [`problems`] says when it stops.
+pub async fn run(app: Arc<App>) {
+    loop {
+        match expire_idle(&app).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(devices = n, "signed out devices unused for 90 days"),
+            Err(e) => tracing::warn!("removing expired devices: {e}"),
+        }
+        tokio::time::sleep(SWEEP_EVERY).await;
+    }
+}
+
+/// For `/healthz`: devices expired more than an hour ago and still there, which [`run`] should have removed.
+pub async fn problems(db: &Db) -> Vec<String> {
+    let stuck: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE COALESCE(last_used_at, created_at) < ?")
+        .bind(live_since(now_ms()) - 3_600_000)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+    if stuck == 0 {
+        return vec![];
+    }
+    vec![format!("{stuck} device(s) unused for more than 90 days haven't been signed out: is the device sweep running?")]
 }
 
 /// The person a request acts as, with their own device's token.
@@ -145,7 +275,8 @@ impl Device {
 }
 
 /// The device whose token the request carries. `Ok(None)`: not a device token at all, so the caller's other tokens
-/// apply. A device token that's unknown or removed, or whose person is no longer a member, is refused here.
+/// apply. A device token that's unknown or removed, unused for [`IDLE_EXPIRY_MS`] (removed now), or whose person is no
+/// longer a member, is refused here.
 pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (StatusCode, String)> {
     let Some(token) =
         headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer "))
@@ -156,7 +287,9 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
         return Ok(None);
     }
     let gone = || (StatusCode::UNAUTHORIZED, "this device isn't signed in any more: sign in again".to_string());
-    let row = sqlx::query("SELECT id, tenant, person, label, last_used_at, sid FROM devices WHERE token_hash = ?")
+    let row = sqlx::query(
+        "SELECT id, tenant, person, label, last_used_at, sid, created_at FROM devices WHERE token_hash = ?",
+    )
         .bind(db::hash(token))
         .fetch_optional(&app.db)
         .await
@@ -167,12 +300,23 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
     if tenant != DEFAULT_TENANT {
         return Err(gone());
     }
+    let now = now_ms();
+    let last_used: Option<i64> = row.get(4);
+    if last_used.unwrap_or(row.get::<i64, _>(6)) < live_since(now) {
+        // Gone for good, on record; a failure to remove it still refuses it (the same check refuses it next time).
+        if let Err(e) = expire(app, &tenant, &id, &person).await {
+            tracing::warn!(device = %id, "an expired device couldn't be removed: {e}");
+        }
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "this device wasn't used for a long time, so it was signed out: sign in again".to_string(),
+        ));
+    }
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
     let Some(handle) = fleet.tenant(DEFAULT_TENANT).and_then(|t| t.handles.get(&person).cloned()) else {
         return Err((StatusCode::FORBIDDEN, "this device's person isn't a member any more".into()));
     };
-    let now = now_ms();
-    if row.get::<Option<i64>, _>(4).is_none_or(|at| now - at > TOUCH_EVERY_MS) {
+    if last_used.is_none_or(|at| now - at > TOUCH_EVERY_MS) {
         let touched = sqlx::query("UPDATE devices SET last_used_at = ? WHERE id = ?").bind(now).bind(&id);
         if let Err(e) = touched.execute(&app.db).await {
             tracing::warn!(device = %id, "a device's last use couldn't be written: {e}");
@@ -1053,6 +1197,136 @@ mod tests {
             .person
     }
 
+    /// Signing out everywhere at the sign-in service removes every device the person had by then, and only theirs;
+    /// one added afterwards (they signed in again) stays, and only the sign-in service's token may ask (sc-9587).
+    #[tokio::test]
+    async fn signing_out_everywhere_signs_out_the_persons_devices() {
+        let app = app().await;
+        let sam = person(&app.db, "sam").await;
+        let lee = person(&app.db, "lee").await;
+        let (_, phone) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
+        let (_, mac) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's Mac", None, "test").await.unwrap();
+        let (_, lees) = add(&app.db, DEFAULT_TENANT, &lee, "Lee's phone", None, "test").await.unwrap();
+        assert!(of(&app, &bearer(&phone)).await.unwrap().is_some());
+        let signin = crate::signin::token_add(&app.db, "signin").await.unwrap();
+        let ask_with = |token: &str, before: i64, sids: Vec<String>| {
+            let body = crate::signin::SignedOutRequest { person: sam.clone(), before, sids };
+            crate::signin::post_signed_out(State(app.clone()), bearer(token), Json(body))
+        };
+        let ask = |token: &str, before: i64| ask_with(token, before, vec![]);
+        assert!(ask(&phone, now_ms()).await.is_err(), "a device can't ask");
+        assert!(ask("admin-token", now_ms()).await.is_err(), "only the sign-in service does");
+        assert!(of(&app, &bearer(&phone)).await.unwrap().is_some());
+
+        let at = now_ms();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let (_, later) = add(&app.db, DEFAULT_TENANT, &sam, "Sam's new phone", None, "test").await.unwrap();
+        assert_eq!(ask(&signin, at).await.unwrap().0["removed"], 2);
+        for t in [&phone, &mac] {
+            let e = of(&app, &bearer(t)).await.err().expect("signed out");
+            assert_eq!(e.0, StatusCode::UNAUTHORIZED);
+        }
+        assert!(of(&app, &bearer(&later)).await.unwrap().is_some(), "signed in since");
+        assert!(of(&app, &bearer(&lees)).await.unwrap().is_some(), "someone else's");
+        // Again (the sign-in service retrying): nothing more to do.
+        assert_eq!(ask(&signin, at).await.unwrap().0["removed"], 0);
+        let logged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'device.remove_all'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(logged, 1);
+        // A time in the future is taken as now.
+        assert_eq!(ask(&signin, i64::MAX).await.unwrap().0["removed"], 1);
+        assert!(of(&app, &bearer(&later)).await.is_err());
+
+        // A device from a sign-in session that ended goes whenever it was added (a sign-in finished just after, or
+        // a control plane whose clock runs ahead); one from another session stays. Its approver keys go with it.
+        let (sid_a, sid_b) = ("a".repeat(32), "b".repeat(32));
+        let (from_a, from_a_token) = add(&app.db, DEFAULT_TENANT, &sam, "phone A", Some(&sid_a), "test").await.unwrap();
+        let (_, from_b_token) = add(&app.db, DEFAULT_TENANT, &sam, "phone B", Some(&sid_b), "test").await.unwrap();
+        sqlx::query(
+            "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at, device)
+             VALUES ('default', 'ak_1', 'sam', 'phone A', 'device phone A', 's', 'r', 'active', 'ap_1', 0, ?),
+                    ('default', 'ak_2', 'sam', 'laptop', 'laptop', 's2', 'r2', 'active', 'ap_2', 0, NULL)",
+        )
+        .bind(&from_a)
+        .execute(&app.db)
+        .await
+        .unwrap();
+        assert!(ask_with(&signin, 0, vec!["not a sid".into()]).await.is_err());
+        assert_eq!(ask_with(&signin, 0, vec![sid_a.clone()]).await.unwrap().0["removed"], 1);
+        assert!(of(&app, &bearer(&from_a_token)).await.is_err());
+        assert!(of(&app, &bearer(&from_b_token)).await.unwrap().is_some());
+        let status = |id: &'static str| {
+            sqlx::query_scalar::<_, String>("SELECT status FROM approver_keys WHERE id = ?").bind(id).fetch_one(&app.db)
+        };
+        assert_eq!(status("ak_1").await.unwrap(), "removed", "the device's key goes with it");
+        assert_eq!(status("ak_2").await.unwrap(), "active", "a key no device enrolled stays");
+    }
+
+    /// A device unused for 90 days is signed out: refused and removed, and no longer listed or counted; each use
+    /// starts the time again (sc-9587).
+    #[tokio::test]
+    async fn an_idle_device_expires_and_use_keeps_one_alive() {
+        let app = app().await;
+        let sam = person(&app.db, "sam").await;
+        let (idle, idle_token) = add(&app.db, DEFAULT_TENANT, &sam, "old phone", None, "test").await.unwrap();
+        let (used, used_token) = add(&app.db, DEFAULT_TENANT, &sam, "phone", None, "test").await.unwrap();
+        let (fresh, fresh_token) = add(&app.db, DEFAULT_TENANT, &sam, "new phone", None, "test").await.unwrap();
+        let long_ago = now_ms() - IDLE_EXPIRY_MS - 1000;
+        let set = |id: &str, created: i64, used: Option<i64>| {
+            sqlx::query("UPDATE devices SET created_at = ?, last_used_at = ? WHERE id = ?")
+                .bind(created)
+                .bind(used)
+                .bind(id.to_string())
+                .execute(&app.db)
+        };
+        set(&idle, long_ago, Some(long_ago)).await.unwrap();
+        set(&used, long_ago, Some(now_ms() - IDLE_EXPIRY_MS + 60_000)).await.unwrap();
+        set(&fresh, long_ago, None).await.unwrap();
+
+        let listed: Vec<String> = list(&app.db, DEFAULT_TENANT, &sam)
+            .await
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(listed, [used.clone()], "only the one used within the time");
+        assert_eq!(problems(&app.db).await.len(), 1, "expired devices the sweep hasn't removed show on /healthz");
+
+        let e = of(&app, &bearer(&idle_token)).await.err().expect("expired");
+        assert_eq!(e.0, StatusCode::UNAUTHORIZED);
+        assert!(e.1.contains("sign in again"), "{}", e.1);
+        assert!(of(&app, &bearer(&fresh_token)).await.is_err(), "added long ago and never used");
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM devices WHERE id IN (?, ?)")
+            .bind(&idle)
+            .bind(&fresh)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "removed when presented");
+        let logged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'device.expire'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(logged, 2);
+
+        // The sweep removes one that's never presented again (a lost phone).
+        let (lost, lost_token) = add(&app.db, DEFAULT_TENANT, &sam, "lost phone", None, "test").await.unwrap();
+        set(&lost, long_ago, Some(long_ago)).await.unwrap();
+        assert_eq!(expire_idle(&app).await.unwrap(), 1);
+        assert!(problems(&app.db).await.is_empty());
+        assert!(of(&app, &bearer(&lost_token)).await.is_err());
+        // Used now, it carries on, and its time starts again.
+        assert!(of(&app, &bearer(&used_token)).await.unwrap().is_some());
+        let last: i64 = sqlx::query_scalar("SELECT last_used_at FROM devices WHERE id = ?")
+            .bind(&used)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert!(now_ms() - last < 60_000);
+    }
+
     async fn node(db: &Db, name: &str, owner: Option<&str>) {
         sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at, owner) VALUES ('default', ?, ?, 0, ?)")
             .bind(name)
@@ -1221,6 +1495,7 @@ mod tests {
             "Ada's phone",
             &key(),
             &key(),
+            None,
         )
         .await
         .unwrap();

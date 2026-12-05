@@ -28,6 +28,10 @@ struct Seen {
     enrolment: u8,
     /// The sign-in session (`sid`) of each passkey use reported, in order.
     sids: Vec<String>,
+    /// `/v1/signin/signed_out` answers 503 while this is set.
+    devices_down: bool,
+    /// The sessions `/v1/signin/signed_out` was told of.
+    sids_signed_out: Vec<String>,
 }
 
 /// The control plane's `/v1/signin/*`, for one person (A) in one tenant (Acme), where `sign_in` is allowed on
@@ -302,6 +306,26 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                     format!("person:a may not sign_in {} (access control: no rule allows it). If this stops you \
                              doing your job, report it to your person.", b["to"].as_str().unwrap_or(""))
                 }}))
+            }),
+        )
+        .route(
+            "/v1/signin/signed_out",
+            post({
+                let s = seen.clone();
+                move |Json(b): Json<Value>| {
+                    let s = s.clone();
+                    async move {
+                        let mut s = s.lock().unwrap();
+                        if s.devices_down {
+                            return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                        }
+                        assert!(b["before"].as_i64().is_some_and(|t| t > 0), "{b}");
+                        s.events.push(format!("devices_signed_out {}", b["person"].as_str().unwrap_or("-")));
+                        let sids = b["sids"].as_array().cloned().unwrap_or_default();
+                        s.sids_signed_out.extend(sids.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                        Ok(Json(json!({"removed": 1})))
+                    }
+                }
             }),
         )
         .route(
@@ -1435,7 +1459,8 @@ async fn signing_out_everywhere_ends_every_session_its_access_tokens_and_tells_t
 
 #[tokio::test]
 async fn the_signout_command_signs_someone_out_everywhere_from_the_command_line() {
-    let control = control_plane(Arc::new(Mutex::new(Seen::default()))).await;
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let a = app(dir.path(), &control);
     let mut key = SoftPasskey::new(true);
@@ -1443,12 +1468,68 @@ async fn the_signout_command_signs_someone_out_everywhere_from_the_command_line(
     crate::logout::revoke(dir.path(), "p_a", crate::store::now_ms()).unwrap();
     a.apply_revocations().await.unwrap();
     assert!(a.store.sessions.lock().await.sessions.is_empty());
+    // Their devices too, at the control plane.
+    let devices = |s: &Arc<Mutex<Seen>>| s.lock().unwrap().events.iter().filter(|e| *e == "devices_signed_out p_a").count();
+    assert_eq!(devices(&seen), 1);
     // Signing in again afterwards works, and the revocation doesn't end the new session.
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     let s = sign_in(&a, &mut key).await;
     assert_eq!(s.status, StatusCode::OK);
     a.apply_revocations().await.unwrap();
     assert_eq!(a.store.sessions.lock().await.sessions.len(), 1);
+    // Read again every few seconds, the revocation isn't sent to the control plane again.
+    assert_eq!(devices(&seen), 1);
+}
+
+/// A code given just before signing out everywhere gives nothing afterwards (it would have brought a device that
+/// outlives the sign-out), and the sign-out names the sessions it ended, so devices added from them go whenever they
+/// were added (sc-9587).
+#[tokio::test]
+async fn a_code_from_before_signing_out_everywhere_gives_nothing() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    let cookie = register(&a, &mut key).await;
+    let (verifier, challenge) = pkce();
+    let r = call(&a, "GET", &authorize_uri("hub", &challenge), Some(&cookie), None, "").await;
+    let code = code_of(r.location.as_deref().expect("a code"));
+    let sid = crate::logout::sid(a.store.sessions.lock().await.sessions.keys().next().unwrap());
+    a.sign_out_everywhere("p_a", crate::store::now_ms()).await.unwrap();
+    assert_eq!(exchange(&a, &code, &verifier).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(seen.lock().unwrap().sids_signed_out, vec![sid]);
+}
+
+#[tokio::test]
+async fn signing_out_everywhere_signs_out_the_devices_once_the_control_plane_answers() {
+    let seen = Arc::new(Mutex::new(Seen { devices_down: true, ..Default::default() }));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let mut key = SoftPasskey::new(true);
+    register(&a, &mut key).await;
+    a.sign_out_everywhere("p_a", crate::store::now_ms()).await.unwrap();
+    {
+        let out = a.store.logouts.lock().await;
+        assert_eq!(out.devices.len(), 1, "kept for a retry");
+        assert_eq!(out.devices[0].attempts, 1);
+        assert!(out.devices[0].last_error.as_deref().is_some_and(|e| e.contains("503")), "{:?}", out.devices[0]);
+    }
+    // Kept on disk: a restart still sends it.
+    let saved: crate::logout::Outbox =
+        serde_json::from_slice(&std::fs::read(dir.path().join("logouts.json")).unwrap()).unwrap();
+    assert_eq!(saved.devices.len(), 1);
+    // A retry before it's due sends nothing; once due, it goes, and leaves the outbox.
+    seen.lock().unwrap().devices_down = false;
+    a.deliver_logouts().await;
+    assert!(!seen.lock().unwrap().events.iter().any(|e| e == "devices_signed_out p_a"));
+    a.store.logouts.lock().await.devices[0].next_at = 0;
+    a.deliver_logouts().await;
+    assert!(seen.lock().unwrap().events.iter().any(|e| e == "devices_signed_out p_a"));
+    let out = a.store.logouts.lock().await;
+    assert!(out.devices.is_empty());
+    assert!(out.devices_sent.contains_key("p_a"));
 }
 
 #[tokio::test]

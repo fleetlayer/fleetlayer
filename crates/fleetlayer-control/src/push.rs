@@ -193,13 +193,15 @@ pub fn seal(recipient: &str, plaintext: &[u8]) -> anyhow::Result<String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(sealed))
 }
 
-/// The devices with push on, of everyone in the tenant: (device ID, person ID, relay, handle, recipient).
+/// The devices with push on, of everyone in the tenant: (device ID, person ID, relay, handle, recipient). Never one
+/// unused for 90 days, signed out even before the sweep removes it.
 async fn devices(app: &App, tenant: &str) -> anyhow::Result<Vec<(String, String, String, String, String)>> {
     let rows = sqlx::query(
         "SELECT id, person, push_relay, push_handle, push_recipient FROM devices
-         WHERE tenant = ? AND push_handle IS NOT NULL ORDER BY id",
+         WHERE tenant = ? AND push_handle IS NOT NULL AND COALESCE(last_used_at, created_at) >= ? ORDER BY id",
     )
     .bind(tenant)
+    .bind(crate::db::now_ms() - crate::devices::IDLE_EXPIRY_MS)
     .fetch_all(&app.db)
     .await?;
     Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))).collect())

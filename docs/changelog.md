@@ -146,6 +146,14 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Every prompt form, tested from real screens.** `plugins/claude-code/fixtures/prompts/` holds each form Claude Code
   2.1.337 shows (one question, a form of two, a multiple choice, previews, a plan, two permission dialogs): their hooks,
   screens and the keys each answer takes. The plugin's, the node's and the phone app's tests all read them.
+- **Signing out everywhere signs out your phone and Mac apps too, and an unused device signs itself out.** Sign out
+  everywhere at the sign-in page (or an operator's `fleetlayer-signin signout`, or a Google account that's suspended)
+  now removes every device of the person's on the control plane, with the approver keys each enrolled, through
+  `POST /v1/signin/signed_out`; the apps show they're signed out. Devices go by the sign-in session they came from as
+  well as by time, so one added just as the person signed out goes too, and a sign-in code from before gives nothing.
+  Removing a passkey removes the devices its sessions added. The sign-in service keeps the request in its outbox and
+  retries until the control plane answers. A device unused for 90 days stops working, gets no more push
+  notifications and is removed (migration 0096); each use starts the time again.
 - **Start a session from the phone app.** The + on Sessions opens New Session: a name, the machine (the one with the
   most room first; a full one is marked and warned about, and can still be chosen), its harness, session manager and
   model, the folder (that machine's recent ones offered), a first message and a usage tier. It opens the new

@@ -126,6 +126,12 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// Forget every code not yet exchanged for tokens that `person` was given: they were signed out everywhere, so
+    /// none may still bring a device or a token.
+    pub(crate) fn forget_codes_of(&mut self, person: &str) {
+        self.codes.retain(|_, c| c.person != person);
+    }
+
     pub(crate) fn sweep(&mut self) {
         let now = now_ms();
         self.registering.retain(|_, r| r.expires > now);
@@ -1043,6 +1049,10 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
     if code.client != client || f.redirect_uri.as_deref() != Some(code.redirect_uri.as_str()) || !verifier_ok {
         return token_error(StatusCode::BAD_REQUEST, "invalid_grant");
     }
+    // Its sign-in session must still be there: one signed out since gives nothing.
+    if !app.session_alive(&code.sid).await {
+        return token_error(StatusCode::BAD_REQUEST, "invalid_grant");
+    }
     // Who they are now, in case they left the tenant since the code was issued.
     let person = match app.control.person(&code.person).await {
         Ok(Some(p)) => p,
@@ -1074,6 +1084,14 @@ async fn token(State(app): State<Arc<App>>, headers: HeaderMap, Form(f): Form<To
     if app.client(&client).is_some_and(|c| c.device) {
         let label = device_label(f.device_label.as_deref());
         match app.control.device(&m.tenant, &person.id, &label, &code.sid).await {
+            // Signed out (everywhere, or that browser) while it was being added: it goes again at once, by its session.
+            Ok(_) if !app.session_alive(&code.sid).await => {
+                if let Err(e) = app.queue_device_signout(&person.id, 0, std::slice::from_ref(&code.sid)).await {
+                    tracing::error!("queueing the removal of {}'s device added as they signed out: {e:#}", person.id);
+                }
+                app.deliver_device_signouts().await;
+                return token_error(StatusCode::BAD_REQUEST, "invalid_grant");
+            }
             Ok((id, token)) => {
                 // Its approver key, which the person's passkey on the page with its fingerprints confirmed: enrolled
                 // now. If that fails the device is still added, and the app enrols its key the usual way.

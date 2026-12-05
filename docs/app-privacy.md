@@ -54,8 +54,8 @@ owners share them with Google, under Google's privacy policy.
 
 ## Removing your data
 
-Tap Disconnect in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard to
-revoke it. There is no account with us to delete.
+Tap Disconnect in Settings to remove the device token; remove the phone from your devices on your fleet's dashboard,
+or sign out everywhere at your fleet's sign-in page, to revoke it. A phone unused for 90 days is signed out by itself. There is no account with us to delete.
 
 ## Contact
 

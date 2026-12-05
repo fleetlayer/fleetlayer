@@ -1549,7 +1549,17 @@ pub async fn post_approver_key(
         .ok_or((StatusCode::UNAUTHORIZED, "enrolling a key from a phone needs its device token".to_string()))?;
     let who = format!("person:{}", d.handle);
     let node = format!("device {}", d.label);
-    let e = crate::approvers::enroll(&app, DEFAULT_TENANT, &who, &node, &d.handle, &b.name, &b.sign_key, &b.read_key)
+    let e = crate::approvers::enroll(
+        &app,
+        DEFAULT_TENANT,
+        &who,
+        &node,
+        &d.handle,
+        &b.name,
+        &b.sign_key,
+        &b.read_key,
+        Some(&d.id),
+    )
         .await
         .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let mut v = serde_json::to_value(e).map_err(|e| internal(e.into()))?;
@@ -2134,6 +2144,7 @@ pub async fn healthz(
         degraded.extend(crate::starts::problems(&app.db).await);
         degraded.extend(crate::pausing::problems(&app.db).await);
         degraded.extend(crate::approvers::problems(&app.db).await);
+        degraded.extend(crate::devices::problems(&app.db).await);
         degraded.extend(crate::instructions::problems(&app).await);
         degraded.extend(crate::peer_link::problems(&app).await);
         degraded.extend(crate::interviews::problems(&app.db).await);
@@ -3299,6 +3310,7 @@ mod tests {
             "MacBook Touch ID",
             &b64(sign.public_key().as_ref()),
             &b64(read.public_key().as_ref()),
+            None,
         )
         .await
         .unwrap();
@@ -3387,6 +3399,7 @@ mod tests {
             "old phone",
             &b64(pair().public_key().as_ref()),
             &b64(pair().public_key().as_ref()),
+            None,
         )
         .await
         .unwrap();
@@ -3409,6 +3422,7 @@ mod tests {
             "new phone",
             &b64(sign2.public_key().as_ref()),
             &b64(read2.public_key().as_ref()),
+            None,
         )
         .await
         .unwrap();
@@ -3465,6 +3479,7 @@ mod tests {
             "another phone",
             &b64(pair().public_key().as_ref()),
             &b64(pair().public_key().as_ref()),
+            None,
         )
         .await
         .unwrap();

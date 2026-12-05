@@ -114,7 +114,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   fleetlayer-signin signout --dir <its dir> --person <person id>
   ```
 
-  It tells every client with a `backchannel_logout_uri` and ends forward-auth sessions. A person can do it themselves
+  It tells every client with a `backchannel_logout_uri`, ends forward-auth sessions, and has the control plane remove
+  the person's devices (the phone and Mac apps). A person can do it themselves
   with **Sign out everywhere** on the sign-in page.
 
 ## A company's provider

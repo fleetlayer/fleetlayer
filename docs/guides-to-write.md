@@ -3090,3 +3090,15 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   starts.
 - **Where it lives now:** `crates/fleetlayer-sync-server/src/network.rs`, `src/bin/fleetlayer-sync-server.rs`,
   `src/document_service.rs`. To write into: the self-hosting guide for sync (sc-9525).
+
+## "Sign out everywhere" has to reach the long-lived tokens too
+
+- **What it is:** signing out everywhere ended every browser session and services' sessions, but the apps' device
+  tokens lived on the control plane, never expired and didn't hear about it, so a lost phone stayed signed in. Any
+  setup that adds a second kind of credential (app tokens, API keys a person mints) beside the browser sign-in hits
+  the same gap.
+- **How it was solved:** the sign-in service asks the control plane to remove every device the person had by then,
+  keeps the request in its outbox and retries until it answers (a control plane that's down mustn't leave the hole),
+  and device tokens expire after 90 days unused.
+- **Where it lives now:** `plugins/signin/src/logout.rs` (`queue_device_signout`), `crates/fleetlayer-control/src/devices.rs`
+  (`remove_all`, `IDLE_EXPIRY_MS`), `docs/plugins/signin.md` (Signing out), `docs/protocol.md` (section 4).

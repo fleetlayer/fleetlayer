@@ -244,7 +244,8 @@ has an active key, the new one also needs that key's signed approval of the enro
 `POST /v1/approvals/<id>`). The answer is `{vouched: true, waiting: "match"}` until the passkey half is done too. A
 key approves from the moment it's activated (`usableAt`; a key enrolled before 3 December 2026, while a person's first
 key still waited ten minutes, may refuse before then but not approve). Each newly active key is announced as an `access.approver` event. A read signed by a
-key that isn't active answers `403`, saying whether the key "is pending", "is lapsed" or "is removed". A device token removes only its own person's keys.
+key that isn't active answers `403`, saying whether the key "is pending", "is lapsed" or "is removed". A device token removes only its own person's keys. A key a device enrolled with its own token is removed with that device: removed by hand, signed out everywhere, or
+after 90 days unused.
 
 `/stepup` returns to `return=` only in three places:
 - its own origin;

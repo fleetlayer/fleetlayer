@@ -310,7 +310,7 @@ tenant per request. No dynamic registration.
   member, even before a service handles the back-channel logout. A service that checked only at sign-in keeps its own
   session until its limit. Their other tenants are untouched.
   **"Sign out everywhere"** (the person themselves, or the deployment's operator for a compromised account) ends all
-  their sessions.
+  their sessions and removes every device of theirs (the phone and Mac apps) on the control plane.
 - If the control plane can't be reached, no new service sign-ins are issued (a check that can't be made is a refusal)
   and per-request checks fail closed. Sessions services already hold carry on until they re-check.
 
@@ -353,6 +353,10 @@ tenant per request. No dynamic registration.
     session that used the passkey, never to the person as a whole.
   - `/v1/signin/device {tenant, person, label, sid, dry?}` → `{id, token}`: add a device (a phone app) for a member who
     has just signed in for `tenant` (only the control plane's own; `dry` only says whether one could be added); the token is shown once and acts as that person only ([protocol](protocol.md), section 4). `sid` is the browser session that said yes with its passkey, kept on the device so its passkey freshness is that session's. Audited.
+  - `/v1/signin/signed_out {person, before, sids?}` → `{removed}`: the person was signed out everywhere at `before`
+    (milliseconds), or a passkey of theirs was removed (`before` 0), so every device of theirs added from one of the
+    sign-in sessions that ended (`sids`), whenever, or added by `before`, is removed with the approver keys it enrolled.
+    The sign-in service keeps it in its outbox and retries until this answers. Audited (`device.remove_all`).
   - `/v1/signin/event {tenant, person, kind, client?, detail?, ip?, device?}`: `kind` is `signed_in`, `signed_out`,
     `refused`, `passkey_added`, `passkey_removed`, `upstream_linked`, `stepup`, `approver_enrolled`,
     `workload_key_confirmed`, `workload_key_revoked`, `workload_admin_added` or `workload_admin_removed`, `detail` one

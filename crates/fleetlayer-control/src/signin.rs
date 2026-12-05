@@ -387,6 +387,62 @@ pub async fn post_device(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
     Ok(Json(json!({"id": id, "token": token})))
 }
 
+#[derive(Deserialize)]
+pub struct SignedOutRequest {
+    /// The person's ID.
+    pub person: String,
+    /// When they signed out everywhere (milliseconds): devices added at or before it are removed. 0 when only `sids`
+    /// count (a removed passkey's sessions).
+    pub before: i64,
+    /// The sign-in sessions it ended (their `sid`s): every device added from one of them is removed, whenever it was
+    /// added, so neither a clock that differs between the two services nor a sign-in finished just after decides.
+    #[serde(default)]
+    pub sids: Vec<String>,
+}
+
+/// `POST /v1/signin/signed_out {person, before, sids?}`: the person was signed out everywhere (themselves, an
+/// administrator's `signout`, their Google account stopped) or a passkey of theirs was removed, so every device added
+/// from a session that ended, or (for `before`) added by then, is removed with its approver keys, and its token stops
+/// working: the apps show they're signed out. On record first, with how many: removals that can't be recorded don't
+/// happen, and the sign-in service tries again. `{removed}`.
+pub async fn post_signed_out(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(r): Json<SignedOutRequest>,
+) -> ApiResult {
+    let by = guard(&app, &headers).await?;
+    if r.sids.len() > 10_000 || !r.sids.iter().all(|s| crate::people::valid_sid(s)) {
+        return Err(bad("sids are sign-in sessions' IDs (32 hex characters each), at most 10,000"));
+    }
+    // Never in the future: a device added after the call, from a sign-in since, stays.
+    let before = r.before.min(crate::db::now_ms());
+    let tenant = crate::db::DEFAULT_TENANT;
+    let ids = crate::devices::signed_out(&app.db, tenant, &r.person, before, &r.sids).await.map_err(internal)?;
+    if ids.is_empty() {
+        return Ok(Json(json!({"removed": 0})));
+    }
+    let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
+    let subject = fleet
+        .tenant(tenant)
+        .and_then(|t| t.handles.get(&r.person).cloned())
+        .map_or_else(|| r.person.clone(), |h| format!("person:{h}"));
+    let entry = crate::audit::Entry {
+        decision: "changed".into(),
+        subject,
+        verb: "device.remove_all".into(),
+        target: format!("device:{}", ids.join(",")),
+        reason: format!(
+            "signed out: {} device(s) from {} ended sign-in session(s) or added by {before} removed, with their approver \
+             keys (by signin:{by})",
+            ids.len(),
+            r.sids.len()
+        ),
+    };
+    app.audit.record(&app.db, tenant, entry).await.map_err(internal)?;
+    let removed = crate::devices::delete(&app.db, tenant, &ids).await.map_err(internal)?;
+    Ok(Json(json!({"removed": removed})))
+}
+
 pub async fn post_event(State(app): State<Arc<App>>, headers: HeaderMap, Json(e): Json<EventRequest>) -> ApiResult {
     let by = guard(&app, &headers).await?;
     if !EVENTS.contains(&e.kind.as_str()) {

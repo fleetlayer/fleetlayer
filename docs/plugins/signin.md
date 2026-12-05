@@ -443,15 +443,18 @@ in through an upstream provider sees the list but changes it only after signing 
 
 - **Signing out** of a service, or on the sign-in page, ends the sign-in session and tells every service that
   session signed in to (those with a `backchannel_logout_uri`), so they end theirs too.
-- **Sign out everywhere**, on the sign-in page, ends every session the person has, on every browser, and tells every
-  service each signed in to.
+- **Sign out everywhere**, on the sign-in page, ends every session the person has, on every browser, tells every
+  service each signed in to, and has the control plane remove every device of theirs (the phone and Mac apps), which
+  then show they're signed out, and their approver keys. A code not yet exchanged for tokens gives nothing after it.
+  Removing a passkey does the same for the devices its sessions added. If the control plane can't be reached, that
+  waits in `logouts.json` and is retried until it answers; one waiting more than an hour is a problem in `/healthz`.
 - **For an account that may be in someone else's hands**, the operator runs, on the sign-in machine as its user:
 
   ```sh
   fleetlayer-signin signout --dir ~/.local/state/fleetlayer/signin --person p_…
   ```
 
-  The running service signs them out everywhere within seconds. Signing in again afterwards works, so also take the
+  The running service signs them out everywhere within seconds, their devices included. Signing in again afterwards works, so also take the
   passkey or the upstream account away from whoever has it ([Managing people](#managing-people)).
 - **How long things last after that:** there are no refresh tokens. Access tokens last ten minutes and are dropped at
   once by signing out everywhere. ID tokens last ten minutes. A service's own session lasts until its logout

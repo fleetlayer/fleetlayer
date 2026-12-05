@@ -390,12 +390,12 @@ pub async fn member_remove(db: &Db, tenant: &str, handle: &str, by: &str) -> any
             .await?;
     }
     // Their devices here stop for good: invited again, they sign in again.
-    let devices = sqlx::query("DELETE FROM devices WHERE tenant = ? AND person = ?")
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM devices WHERE tenant = ? AND person = ?")
         .bind(tenant)
         .bind(&person)
-        .execute(db)
-        .await?
-        .rows_affected();
+        .fetch_all(db)
+        .await?;
+    let devices = crate::devices::delete(db, tenant, &ids).await?;
     log(
         db,
         tenant,

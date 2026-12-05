@@ -216,6 +216,7 @@ pub async fn enroll(
     name: &str,
     sign_key: &str,
     read_key: &str,
+    device: Option<&str>,
 ) -> Result<Enrolled, String> {
     let handle = handle.strip_prefix("person:").unwrap_or(handle);
     if !valid_name(name) {
@@ -245,8 +246,8 @@ pub async fn enroll(
     // The limit in the same statement as the insert, so two at once can't both pass it.
     let request_id = format!("ap_{}", new_id());
     let added = sqlx::query(
-        "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9
+        "INSERT INTO approver_keys (tenant, id, handle, name, node, sign_key, read_key, status, request, created_at, device)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?12
          WHERE (SELECT COUNT(*) FROM approver_keys WHERE tenant = ?1 AND handle = ?3
                 AND (status = 'active' OR (status = 'pending' AND created_at > ?9 - ?11))) < ?10",
     )
@@ -261,6 +262,7 @@ pub async fn enroll(
     .bind(now_ms())
     .bind(MAX_KEYS)
     .bind(PENDING_MS)
+    .bind(device)
     .execute(&app.db)
     .await
     .map_err(|e| e.to_string())?
