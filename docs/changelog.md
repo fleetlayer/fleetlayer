@@ -43,6 +43,8 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.28 (5 December 2026)
+
 - **Spend: a credentials file that arrives late costs no read.** On a new billing node the 1Password plugin writes the
   key files a minute or two after the spend plugin starts. The first read used to fail for every account and wait its
   whole interval (six hours for AWS). An account isn't asked now until its file is there, the file is looked for every
