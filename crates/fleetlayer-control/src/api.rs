@@ -1489,6 +1489,16 @@ async fn owns_request(app: &App, view: &ApprovalsView, owner: Option<&str>) -> R
     Ok(fleet.tenant(DEFAULT_TENANT).is_some_and(|t| crate::stepup::owns(t, handle, owner)))
 }
 
+/// Whether `person` (an ID) may decide a request whose sensitive tool's owner is `owner`: a tenant admin, or that
+/// owner (`get_approvals`' `mayDecide`). Push notifications go to them (`crate::push`).
+pub async fn decides_approval(app: &App, person: &str, owner: Option<&str>) -> bool {
+    match person_view(app, person).await {
+        Ok(view) if view.decides() => true,
+        Ok(view) => owns_request(app, &view, owner).await.unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
 /// [`approvals_view`] for one person, by their ID: everything for a tenant admin, their own for anyone else.
 async fn person_view(app: &App, person: &str) -> Result<ApprovalsView, (StatusCode, String)> {
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;

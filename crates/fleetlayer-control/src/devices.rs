@@ -196,7 +196,7 @@ async fn transcript_reader(app: &App, headers: &HeaderMap) -> Result<String, (St
     ))
 }
 
-async fn needed(app: &App, headers: &HeaderMap) -> Result<Device, (StatusCode, String)> {
+pub(crate) async fn needed(app: &App, headers: &HeaderMap) -> Result<Device, (StatusCode, String)> {
     of(app, headers).await?.ok_or((StatusCode::UNAUTHORIZED, "a device's token is needed".to_string()))
 }
 
@@ -684,6 +684,8 @@ pub async fn get_me(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResul
         "person": {"id": d.person, "handle": d.handle},
         "tenant": DEFAULT_TENANT,
         "device": {"id": d.id, "label": d.label},
+        // The push relays a phone may register with here, and whether this one has (`crate::push`).
+        "push": {"relays": crate::push::relays(), "on": crate::push::is_on(&app, DEFAULT_TENANT, &d.id).await},
     })))
 }
 

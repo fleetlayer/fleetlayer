@@ -15,6 +15,7 @@
 //! plane_signer: { node: plane, plugin: plane-signer, id: fp_… }   # optional: the plane's key (docs/plane-identity.md)
 //! dashboard: https://fleet.example.com   # optional: the dashboard's address, which shared browsers refuse
 //! other_names: [10.0.0.5, fleet.tail1234.ts.net]   # optional: other names the fleet's services answer to
+//! push_relays: [https://push.fleetlayer.ai]   # optional: the push relays phones may use ([] turns push off)
 //! ```
 
 use std::net::SocketAddr;
@@ -57,6 +58,7 @@ struct File {
     peer_private_addresses: bool,
     #[serde(default)]
     trusted_proxies: Vec<String>,
+    push_relays: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -132,6 +134,8 @@ pub struct Settings {
     /// `trusted_proxies`: the proxies (addresses or CIDR ranges) whose X-Forwarded-For names the client, for limits
     /// per address. Without them, the connection's own address counts.
     pub trusted_proxies: Vec<(std::net::IpAddr, u8)>,
+    /// `push_relays`: the push relays phones may register with (`crate::push`); None: the default one.
+    pub push_relays: Option<Vec<String>>,
 }
 
 fn home() -> PathBuf {
@@ -228,6 +232,24 @@ impl Settings {
                 .iter()
                 .map(|r| crate::node_tokens::parse_range(r).map_err(|e| anyhow::anyhow!("trusted_proxies: {r}: {e}")))
                 .collect::<anyhow::Result<_>>()?,
+            push_relays: f
+                .push_relays
+                .map(|list| {
+                    list.into_iter()
+                        .map(|r| {
+                            let r = r.trim().trim_end_matches('/').to_string();
+                            let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|p| {
+                                r.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+                            });
+                            anyhow::ensure!(
+                                (r.starts_with("https://") && r.len() > 8 && !r[8..].contains('/')) || local,
+                                "push_relays: {r} isn't a relay's https:// address (no path)"
+                            );
+                            Ok(r)
+                        })
+                        .collect::<anyhow::Result<Vec<_>>>()
+                })
+                .transpose()?,
         })
     }
 }
@@ -323,6 +345,17 @@ pub fn proof(path: &Path, nonce: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_relays_are_https_addresses_or_this_machine() {
+        assert_eq!(Settings::parse("").unwrap().push_relays, None);
+        let s = Settings::parse("push_relays: [https://push.example.com/, http://127.0.0.1:9000]\n").unwrap();
+        assert_eq!(s.push_relays.unwrap(), ["https://push.example.com", "http://127.0.0.1:9000"]);
+        assert_eq!(Settings::parse("push_relays: []\n").unwrap().push_relays, Some(vec![]));
+        for bad in ["http://push.example.com", "https://push.example.com/v1", "http://127.0.0.1.example.com"] {
+            assert!(Settings::parse(&format!("push_relays: [{bad}]\n")).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn a_settings_file_names_everything_serve_takes() {

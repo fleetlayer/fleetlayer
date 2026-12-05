@@ -43,6 +43,7 @@ mod policy_files;
 mod promotions;
 mod proposals;
 mod provision;
+mod push;
 mod readers;
 mod readings;
 mod room;
@@ -1015,6 +1016,7 @@ async fn main() -> anyhow::Result<()> {
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
     plane::configure(settings.plane_signer.clone());
+    push::configure(settings.push_relays.clone());
     peers::configure(settings.peer_address.clone(), settings.peer_private_addresses);
     node_tokens::trust_proxies(settings.trusted_proxies.clone());
     if cli.db.is_none() {
@@ -1106,6 +1108,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(node_tokens::run(app.clone()));
             tokio::spawn(status::prune_events(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
+            push::start(app.clone());
             tokio::spawn(watches::run(app.clone()));
             tokio::spawn(pausing::run(app.clone()));
             tokio::spawn(room::run(app.clone()));
@@ -2699,6 +2702,7 @@ async fn serve(
         .route("/v1/sessions/subagents", get(devices::get_subagents))
         .route("/v1/sessions/image", get(devices::get_image))
         .route("/v1/me", get(devices::get_me))
+        .route("/v1/me/push", axum::routing::put(push::put).delete(push::delete))
         .route("/v1/devices", get(devices::get_devices))
         .route("/v1/devices/{id}", axum::routing::delete(devices::delete_device))
         .route("/v1/token", get(api::get_token))

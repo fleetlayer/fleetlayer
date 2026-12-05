@@ -2720,3 +2720,24 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   - Pin every action in a job holding `id-token: write` to a commit SHA: a moved tag could sign as your workflow.
 - **Where it lives now:** `docs/releasing.md` ("Container images", "Check a release"), `.github/workflows/images.yml`,
   `.github/workflows/release.yml`, `scripts/release/verify`, `install.sh`.
+
+## Push notifications for a self-hosted app, without the server holding Apple's or Google's keys (sc-9545)
+
+- **What it is:** Apple delivers pushes to an App Store app only when they're signed with its developer's key, and
+  Google likewise for a Play app, so every self-hosted server would need the app maker's keys, or nobody gets pushes.
+  The notification text (a blocked session's command, an approval) is private, and Apple and Google shouldn't read it.
+- **How it was solved:** one relay (`fleetlayer-push`) holds the keys and nothing else. A phone registers its push token
+  there for an unguessable handle (only its hash is kept) and gives the handle, with an age post-quantum recipient
+  whose identity never leaves the phone, to its own control plane. The plane seals each notification to it; the phone
+  opens it (an iOS notification service extension, an Android data message) and shows the real text. There are no
+  sender accounts: the handle is the permission, and it can only send that one phone sealed pushes. Footguns:
+  - A sealed push must fit Apple's 4096 bytes: an age file to one `mlkem768x25519` recipient is about 1.6 KB before
+    the payload, so the plaintext is capped at 900 bytes and the base64 at 3600 characters.
+  - Development-signed builds (Xcode, `devicectl`) get sandbox push tokens: the phone says which by reading
+    `aps-environment` in `embedded.mobileprovision` (missing means App Store or TestFlight, so production).
+  - CryptoKit's X-Wing HPKE, which opens age's post-quantum recipient, needs iOS 26; older iPhones get no pushes.
+  - Rust's `age` crate (0.13) has `age::pq` built in; no extra crate is needed to seal.
+  - The relay's uptime check sends a real silent push (APNs background, FCM `validate_only`): a health endpoint alone
+    doesn't notice an expired key.
+- **Where it lives now:** `crates/fleetlayer-push`, `crates/fleetlayer-control/src/push.rs`; `docs/push.md` once the
+  phone apps use it.

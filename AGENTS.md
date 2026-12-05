@@ -13,9 +13,11 @@ hostnames, tokens, private repo names, customer data or anything from Nathan's p
   JSON-RPC on stdio (`docs/protocol.md`). Never compile a plugin into the node, never load dynamic libraries.
 - **The control plane holds no credentials.** Claude sign-ins and tokens, and any other secret, live only on machines
   the person controls. Secrets cross the control plane only as ciphertext sealed to a node's key, and are never
-  stored there. It keeps only hashes of the tokens that reach it, plus one exception: webhook signing secrets
+  stored there. It keeps only hashes of the tokens that reach it, plus two exceptions: webhook signing secrets
   (GitHub's, Sentry's, CircleCI's, any sender that signs), which it needs to check a delivery's signature and each of
-  which can do no more than forge a delivery to its own endpoint. Don't add another exception without asking Nathan.
+  which can do no more than forge a delivery to its own endpoint; and each phone's push handle (Nathan, 5 Dec 2026,
+  sc-9545), which can do no more than send that one phone notifications sealed to its own key, and which the phone
+  can revoke. Don't add another exception without asking Nathan.
 - **Build on ACP, don't fork it.** Extensions use ACP's own rules: `_meta` keys and `_`-prefixed methods under the
   `fleetlayer.dev/` namespace. Never add fields at the root of an ACP type.
 - **Agents' permissions are the person's choice.** Everything works with agents in their harness's normal modes

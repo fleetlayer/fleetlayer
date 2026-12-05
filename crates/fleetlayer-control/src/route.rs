@@ -1386,6 +1386,7 @@ pub async fn publish_matching(
         return Ok((None, PublishResult { duplicate: true, deliveries: vec![] }));
     };
     app.links.new_events.send_modify(|newest| *newest = (*newest).max(id));
+    crate::push::offer(tenant, &e);
     let mut subjects: Vec<&str> = vec![];
     if let Some(s) = e.subject.as_deref() {
         subjects.push(s);
