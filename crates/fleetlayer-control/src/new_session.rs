@@ -177,7 +177,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
         ..Default::default()
     };
     tracing::info!(person = %who, via = %via, node = %node, tab = ?r.tab.trim(), "a person starts a session");
-    let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec, &words)
+    let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec, &words, r.tier)
         .await
         .map_err(crate::api::rpc_status)?;
     if let (Some(tier), Some(id)) = (r.tier, started.session_id.as_deref())

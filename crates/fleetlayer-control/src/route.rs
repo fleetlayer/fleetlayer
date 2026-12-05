@@ -247,6 +247,7 @@ pub async fn start_as_person(
     node: &str,
     mut spec: l::StartSpec,
     via: &str,
+    tier: Option<u8>,
 ) -> Result<l::SessionStarted, RpcError> {
     if node.is_empty() || node.len() > 128 || node.contains('@') || node.chars().any(char::is_control) {
         return Err(RpcError::invalid_params("say which node"));
@@ -286,7 +287,9 @@ pub async fn start_as_person(
         spec.prompt = Some(p);
     }
     let t = l::SessionStart { node: node.to_string(), spec, caller: String::new(), justification: None };
-    start_checked(app, tenant, person, t, "start", None).await
+    // The tier it's given once running is part of what an approval of it says yes to.
+    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    start_checked(app, tenant, person, t, "start", bound).await
 }
 
 /// Only a harness the node offers, on every start (an agent's, a subscription's, a handoff, a person's): a session
@@ -375,6 +378,12 @@ fn definitely_not_started(e: &RpcError) -> bool {
 /// What a start's approval is bound to and shows: its whole spec, the first prompt by its length and hash. Answers
 /// (the hash, the detail the person sees).
 pub fn start_spec(t: &l::SessionStart) -> (String, String) {
+    start_spec_tiered(t, None)
+}
+
+/// [`start_spec`], with the usage tier the new session will be given (a person's start from the apps sets it once
+/// the session is running), so an approved start can't be given another tier afterwards.
+pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, String) {
     use sha2::Digest;
     let prompt = t.spec.prompt.as_deref().map(|p| (p.len(), hex::encode(sha2::Sha256::digest(p.as_bytes()))));
     let mut canonical = serde_json::json!({
@@ -384,6 +393,10 @@ pub fn start_spec(t: &l::SessionStart) -> (String, String) {
     // Only when given, so a start that names none is bound to the same hash as before managers could be named.
     if let Some(m) = &t.spec.manager {
         canonical["manager"] = serde_json::json!(m);
+    }
+    // Likewise only when given.
+    if let Some(tier) = tier {
+        canonical["tier"] = serde_json::json!(tier);
     }
     let hash = hex::encode(sha2::Sha256::digest(canonical.to_string().as_bytes()));
     let mut detail = match (&t.spec.tab, &t.spec.resume) {
@@ -405,6 +418,9 @@ pub fn start_spec(t: &l::SessionStart) -> (String, String) {
     }
     if let Some((len, h)) = &prompt {
         detail.push_str(&format!(", first prompt of {len} bytes (sha256 {})", &h[..12]));
+    }
+    if let Some(tier) = tier {
+        detail.push_str(&format!(", usage tier {tier}"));
     }
     (hash, detail)
 }
@@ -2662,6 +2678,7 @@ mod tests {
                 "home",
                 spec("review", "/srv/app"),
                 "the Fleetlayer app",
+                None,
             )
             .await
             .unwrap_err();
@@ -2669,25 +2686,25 @@ mod tests {
             for (tab, cwd) in
                 [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~/app")]
             {
-                let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd), "the Fleetlayer app")
+                let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd), "the Fleetlayer app", None)
                     .await
                     .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{tab} {cwd}: {}", e.message);
             }
             let resume = l::StartSpec { resume: Some("s0".into()), ..spec("review", "/srv/app") };
             assert!(
-                start_as_person(&app, "default", "person:nathan", "home", resume, "the Fleetlayer app").await.is_err()
+                start_as_person(&app, "default", "person:nathan", "home", resume, "the Fleetlayer app", None).await.is_err()
             );
             // Only a harness the node offers: a session manager would run any other name as a program.
             let bash = l::StartSpec { harness: Some("bash".into()), ..spec("review", "/srv/app") };
-            let e = start_as_person(&app, "default", "person:nathan", "home", bash, "the Fleetlayer app")
+            let e = start_as_person(&app, "default", "person:nathan", "home", bash, "the Fleetlayer app", None)
                 .await
                 .unwrap_err();
             assert!(e.message.contains("doesn't offer the harness"), "{}", e.message);
             // The first prompt is checked as a say is: no shell line, no command, no control characters.
             for prompt in ["fix it\n  !rm -rf ~", "/clear", "hi\u{1b}[201~"] {
                 let p = l::StartSpec { prompt: Some(prompt.into()), ..spec("review", "/srv/app") };
-                let e = start_as_person(&app, "default", "person:nathan", "home", p, "the Fleetlayer app")
+                let e = start_as_person(&app, "default", "person:nathan", "home", p, "the Fleetlayer app", None)
                     .await
                     .unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{prompt:?}: {}", e.message);
@@ -2701,6 +2718,7 @@ mod tests {
                 "home",
                 spec("review", "/srv/app"),
                 "the Fleetlayer app",
+                None,
             )
             .await
             .unwrap();
@@ -2716,12 +2734,57 @@ mod tests {
             let policy =
                 "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: person:dana, can: start, to: \"*@home\" }\n";
             crate::authz::store(&app.db, "default", policy).await.unwrap();
-            start_as_person(&app, "default", "person:dana", "home", spec("pairing", "/srv/app"), "the Fleetlayer app")
+            start_as_person(&app, "default", "person:dana", "home", spec("pairing", "/srv/app"), "the Fleetlayer app", None)
                 .await
                 .unwrap();
             let served = home.served.lock().await.clone();
             let prompt = served[1]["prompt"].as_str().unwrap_or_default();
             assert!(prompt.contains("dana") && prompt.ends_with("fix the build"), "{prompt}");
+        }
+
+        /// A person's start that waits for an approval is approved with the usage tier it will get: the approval
+        /// shows it, and the same start with another tier (or none) needs an approval of its own (sc-9589).
+        #[tokio::test]
+        async fn a_persons_start_is_approved_with_its_tier() {
+            let (app, home) = fleet().await;
+            let i = crate::people::NewInvite { handle: "dana", role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let dana = crate::people::invite_redeem(&app.db, &code, crate::people::Redeemer::New { display_name: "dana" })
+                .await
+                .unwrap()
+                .person;
+            let owner = crate::people::Owner::Person(dana);
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
+            let policy = "version: 2\ndefault: allow\nask:\n  - { who: person:dana, can: start, to: \"*@home\", for: once }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            app.links.harnesses.lock().await.insert(
+                ("default".into(), "home".into()),
+                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+            );
+            let spec = || l::StartSpec {
+                tab: Some("review".into()),
+                cwd: Some("/srv/app".into()),
+                harness: Some("claude".into()),
+                notify: Some(l::Notify::Off),
+                ..Default::default()
+            };
+            let start = |tier: Option<u8>| start_as_person(&app, "default", "person:dana", "home", spec(), "the Fleetlayer app", tier);
+            let e = start(Some(2)).await.unwrap_err();
+            assert!(e.message.to_lowercase().contains("approv"), "{}", e.message);
+            let (id, detail): (String, Option<String>) =
+                sqlx::query_as("SELECT id, detail FROM approvals WHERE status = 'pending'")
+                    .fetch_one(&app.db)
+                    .await
+                    .unwrap();
+            assert!(detail.as_deref().is_some_and(|d| d.ends_with(", usage tier 2")), "{detail:?}");
+            crate::approvals::decide(&app.db, "default", &id, true, None, "person:nathan").await.unwrap().unwrap();
+            for other in [Some(9), None] {
+                let e = start(other).await.unwrap_err();
+                assert!(e.message.to_lowercase().contains("approv"), "{other:?}: {}", e.message);
+            }
+            assert!(home.served.lock().await.is_empty());
+            start(Some(2)).await.unwrap();
+            assert_eq!(home.served.lock().await.len(), 1);
         }
 
         fn act(caller: &str, action: l::SessionAction) -> l::SessionActRequest {

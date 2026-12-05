@@ -864,7 +864,8 @@ other token is refused (401), and a delegate token naming nobody too:
   (`harnesses` above); `prompt` is typed in as their own message, checked as a say is (no control characters, no line
   that starts with `/` or `!`) and, on a node they don't own, with the line naming them (and the app, or the delegate
   token's name such as `dashboard`) in front (none: it starts
-  idle); `tier` 1 to 9 sets its usage tier. Nobody is told when it's done and the person
+  idle); `tier` 1 to 9 sets its usage tier, and is part of what an approval of the start says yes to (shown in it;
+  the same start with another tier is asked again). Nobody is told when it's done and the person
   isn't recorded as its parent. Answers like `link/session_start`; a full node's refusal names the nodes with room.
 
 The model, harness and session manager are what the node takes for `fleetlayer session start`; its permission mode is
