@@ -700,6 +700,39 @@ mod tests {
         assert!(node.holds.paused("s1").await.is_none());
     }
 
+    /// A caller-less send to a session on this node (a service on the machine, such as Quietdeck's deck delivering
+    /// its own words) with `untrusted: false` is built here and never passes the control plane, so nothing marks it:
+    /// no outside-data frame, no outside meta, whatever group the node is in on the plane. Only the sender line names
+    /// it. Quietdeck relies on this (its sc-9346): a change that marks these words must change this test on purpose.
+    #[tokio::test]
+    async fn a_callerless_send_to_a_session_here_arrives_unmarked() {
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::SessionInfo;
+        use fleetlayer_protocol::link::PausedSession;
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let meta = ext::SessionMeta { harness: Some("codex".into()), tab: Some("triage".into()), ..Default::default() };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        // Paused, so the built delivery is held where the test can read it.
+        node.holds.set(vec![PausedSession { session_id: "s1".into(), until: None, why: "test".into() }]).await;
+        let from = From { label: "Quietdeck (n)".into(), ..Default::default() };
+        let marks = Marks { untrusted: false, queue: true, ..Default::default() };
+        let e = send(&node, "s1", "Nathan answered: ship it", from, None, marks).await.unwrap_err();
+        assert_eq!(e.code, code::HELD);
+        let released = node.holds.set(vec![]).await;
+        let d = &released[0].held[0].deliver;
+        assert!(!d.untrusted && d.meta.is_none(), "unmarked: {d:?}");
+        assert_eq!(d.text, "Message from Quietdeck (n) via Fleetlayer:\n\nNathan answered: ship it");
+        assert!(!d.text.contains("outside data"), "{}", d.text);
+    }
+
     #[test]
     fn addresses_split_into_name_and_node() {
         assert_eq!(parse_address("planning@laptop"), ("planning", Some("laptop")));
