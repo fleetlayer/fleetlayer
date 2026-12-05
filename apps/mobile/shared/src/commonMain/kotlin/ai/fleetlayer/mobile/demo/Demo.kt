@@ -394,6 +394,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 rev += 1
                 200 to obj("done" to "answered")
             }
+            "POST" to "/v1/sessions/clear-input" -> 200 to obj("done" to "nothing")
             "POST" to "/v1/sessions/send-now" -> lock.withLock {
                 if (docsQueue.isEmpty()) return@withLock 409 to obj("error" to "conflict", "message" to "Nothing is queued.")
                 for (line in docsQueue) {

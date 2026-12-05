@@ -80,6 +80,7 @@ fun arrange(
     grouping: Grouping,
     order: SessionOrder,
     view: FleetView? = null,
+    needsYouFirst: Boolean = false,
 ): List<SessionSection> {
     val machines = HashMap<String, String>()
     for (node in nodes) if (node.shared != true && node.name !in machines) machines[node.name] = node.machine ?: node.name
@@ -87,6 +88,11 @@ fun arrange(
     val changed = HashMap<String, Instant>()
     if (order == SessionOrder.RECENT) for (s in sessions) if (s.id !in changed) changed[s.id] = s.changedAt ?: Instant.DISTANT_PAST
     val before = Comparator<Session> { a, b ->
+        // Waiting on the person: first in its group, whatever the order.
+        if (needsYouFirst) {
+            val x = a.status == Status.BLOCKED
+            if (x != (b.status == Status.BLOCKED)) return@Comparator if (x) -1 else 1
+        }
         when (order) {
             SessionOrder.MANAGER -> {
                 // A node's sessions stay together, in its manager's order; ones with no place come after, by name.

@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.ChatEntry
+import ai.fleetlayer.mobile.app.Chats
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.StatusMark
@@ -58,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -198,6 +200,7 @@ private fun Conversation(session: Session, back: () -> Unit) {
             // Only while some are at work, or while one's conversation is open: the finished ones are in the menu.
             if (agents.any { it.running(DisplayClock.now) } || agent != null) AgentBar(agents, agent, choose = { choosingAgent = true }, main = { agent = null })
             // A subagent's conversation is only read.
+            if (agent == null && chats.inputLineBlocks(session)) InputLineBar(session, chats)
             if (agent == null) key(session.address) { Composer(session) { jump += 1 } }
         }
     }
@@ -457,6 +460,36 @@ private fun ToolDetail(session: Session, agent: String?, tool: ToolRow, user: St
             }
             part("Input", input ?: tool.call.tool?.summary)
             if (tool.result != null) part(if (tool.failed) "Error" else "Output", output ?: tool.result.text)
+        }
+    }
+}
+
+/**
+ * Above the message field while the session's input line holds text Fleetlayer didn't type there: every message waits
+ * behind it until it's sent or cleared, and clearing it is nearly always what the person wants.
+ */
+@Composable
+private fun InputLineBar(session: Session, chats: Chats) {
+    val scope = rememberCoroutineScope()
+    var clearing by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Txt(
+            problem ?: "Unsent text in its input line is holding up your messages",
+            Type.footnote,
+            if (problem != null) colours.red else colours.orange,
+            Modifier.weight(1f),
+        )
+        MiniButton("Clear", enabled = !clearing) {
+            clearing = true
+            scope.launch {
+                problem = chats.clearInput(session)
+                clearing = false
+            }
         }
     }
 }

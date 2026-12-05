@@ -339,6 +339,18 @@ class SessionListsTest {
         assertNull(APIRequest.endShare("../approvals/ap_1"))
     }
 
+    /** "Needs you first": a session waiting on a prompt goes to the top of its group, however long ago it changed. */
+    @Test
+    fun sessionsThatNeedYouComeFirst() {
+        val blocked = sessions.map { if (it.name == "ci 9") session("ci 9", on = "laptop", status = Status.BLOCKED) else it }
+        assertEquals(listOf("-: ci 9, api, Triage, deploy, planning, ci 10"), names(arrange(blocked, nodes, Grouping.NONE, SessionOrder.RECENT, needsYouFirst = true)))
+        assertEquals(listOf("laptop: ci 9, ci 10, planning", "server: api, deploy, Triage"), names(arrange(blocked, nodes, Grouping.MACHINE, SessionOrder.ALPHABETICAL, needsYouFirst = true)))
+        // Off: where its time puts it.
+        assertEquals(listOf("-: api, Triage, deploy, planning, ci 9, ci 10"), names(arrange(blocked, nodes, Grouping.NONE, SessionOrder.RECENT)))
+        assertTrue(ViewSettings().needsYouFirst)
+        assertEquals(false, readJson("""{"needsYouFirst": false}""") { ViewSettings.fromJson(it) }.needsYouFirst)
+    }
+
     @Test
     fun oneListMostRecentFirstOrByName() {
         assertEquals(listOf("-: api, Triage, deploy, planning, ci 9, ci 10"), names(arrange(sessions, nodes, Grouping.NONE, SessionOrder.RECENT)))
@@ -1060,7 +1072,7 @@ class DeliveryContractTest {
     fun theControlPlanesAnswersBecomeOutcomes() {
         assertEquals(SendOutcome.Sent, SendOutcome.from(200, json("""{"done":"queued","repeat":true}""")))
         val typing = """{"code":-32012,"message":"someone is typing in api","data":{"typed":"none","reason":"typing"}}"""
-        assertEquals(SendOutcome.TryLater("someone is typing in api"), SendOutcome.from(409, json(typing)))
+        assertEquals(SendOutcome.TryLater("someone is typing in api", inputLine = true), SendOutcome.from(409, json(typing)))
         val left = """{"code":-32012,"message":"the turn ended before Enter","data":{"typed":"left","reason":"screen_changed"}}"""
         assertEquals(SendOutcome.TryLater("the turn ended before Enter", left = true), SendOutcome.from(409, json(left)))
         val gone = """{"error":"left_gone","message":"waited in api's input line too long, or was sent or cleared there"}"""

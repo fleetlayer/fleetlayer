@@ -2584,6 +2584,22 @@ pub async fn post_send_now(State(app): State<Arc<App>>, headers: HeaderMap, Json
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 
+/// `POST /v1/sessions/clear-input` `{to}`: a signed-in person empties a session's input line (the Clear beside "There's
+/// unsent text in its input line"): text Fleetlayer didn't type there blocks every message to it, and the person chose
+/// to throw it away. The same sign-in, check (`attach`), rate limit and audit as an interrupt. Answers `SessionActed`
+/// with `done` `cleared` or `nothing` (it was empty). 409 while a prompt or menu shows, or the line didn't read empty
+/// after; 403 for a harness Fleetlayer can't clear.
+pub async fn post_clear_input(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(i): Json<PostInterrupt>,
+) -> ApiResult {
+    let (tenant, who, _) = acting_person(&app, &headers, "clears a session's input line", &i.to).await?;
+    speak_for_page(&app, &headers, &tenant, &who, i.page.as_deref()).await?;
+    let done = crate::route::clear_input_as_person(&app, &tenant, &who, &i.to).await.map_err(rpc_status)?;
+    Ok(Json(serde_json::to_value(done).unwrap_or_default()))
+}
+
 #[derive(Debug, serde::Deserialize)]
 pub struct PostWithdraw {
     /// `<tab>@<node>`.

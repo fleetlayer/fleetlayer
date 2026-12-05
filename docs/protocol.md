@@ -530,7 +530,10 @@ the harness's own hint near its bottom (`esc to interrupt`; Gemini CLI's `esc to
 which takes Esc twice) where the harness draws it (Claude Code: in the footer below its input box; others: in their
 last few lines), no numbered menu, and for Claude Code an empty input box. Only Claude Code's input box is read, so
 for the other agents Fleetlayer can't tell whether someone is typing: Esc there never approves anything, but it can
-clear a draft. Keys never interleave: an answer, a command, a say, an interrupt and a send-now each hold the
+clear a draft. When a stop cuts a Claude Code turn short before it answered, Claude Code puts the message back in its
+input box to be edited; left there, it would hold up every message after it, so the node empties the box (Claude
+Code's clear-input key, `ctrl+l`) when what's there reads as something Fleetlayer typed into that session lately, and
+leaves anything else alone. Keys never interleave: an answer, a command, a say, an interrupt and a send-now each hold the
 session's own lock while they press anything, and read its state again once they have it. Send now is for Claude Code only (no
 other harness has such a key; stop instead), and needs a message in its queue (`meta.queued`, below). An interrupt
 answers once the session reads as anything but working, or after five seconds: `done` is `stopped` (it's idle: say
@@ -702,6 +705,11 @@ enrolled with its token) are removed with it, however it goes. With it:
   `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
   like a say and audited as them. 200 with `{node, sessionId, tab, done}`; 409 (a `-32012` error) when it can't be
   done now; 403 when it isn't allowed, or send-now for a harness without the key.
+- `POST /v1/sessions/clear-input` `{to}` empties a Claude Code session's input line, whatever is in it (the Clear
+  beside "Unsent text in its input line is holding up your messages"): text Fleetlayer didn't type there holds up
+  every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200
+  with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't read
+  empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
   `answer` on it and audited with what they picked; 409 when the prompt is gone.
 - `GET /v1/shares?to=page:<space>/<folder>` → `{shares, may_share}` (all of that page's shares for someone who may

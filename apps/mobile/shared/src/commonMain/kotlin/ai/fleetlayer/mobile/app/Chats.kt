@@ -46,8 +46,10 @@ import kotlin.time.Instant
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -147,6 +149,8 @@ class Chats(
     private val conversations = HashMap<String, Conversation>()
     private val sender: Sender<Transport>
     private var sending: Job? = null
+    /** Cuts the sender's wait short: something changed that may let a waiting message go now. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
     private var prefetching: Job? = null
     private var savingDrafts: Job? = null
 
@@ -401,12 +405,34 @@ class Chats(
 
     /** Stops a working session's turn, as Esc does. What was waiting to be said goes the moment it's idle. */
     suspend fun stop(session: Session): String? = try {
-        if (client.interrupt(session.address) == Interrupted.STOPPED) send()
+        if (client.interrupt(session.address) == Interrupted.STOPPED) {
+            wake.trySend(Unit)
+            send()
+        }
         null
     } catch (e: CancellationException) {
         throw e
     } catch (e: APIError) {
         if (e is APIError.Conflict) "It can't be stopped right now." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
+    }
+
+    /**
+     * Whether a message to this session waits because its input line holds text Fleetlayer didn't type there: the chat
+     * offers to clear it.
+     */
+    fun inputLineBlocks(session: Session): Boolean =
+        outbox.pending(session.address).any { it.inputLine == true && it.state == OutboxMessage.State.Queued }
+
+    /** Empties the session's input line, for the person who chose to throw away what's there, and sends what waited. */
+    suspend fun clearInput(session: Session): String? = try {
+        client.clearInput(session.address)
+        change { o -> o.pending(session.address).forEach { o.clearInputLine(it.id) } }
+        wake.trySend(Unit)
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        if (e is APIError.Conflict) "It can't be cleared right now." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
     }
 
     /** Has a working session read what's queued in it now. */
@@ -618,7 +644,7 @@ class Chats(
                 val again = sender.drain()
                 outbox = sender.outbox
                 if (!again) break
-                delay(backoff.next())
+                withTimeoutOrNull(backoff.next()) { wake.receive() }
             }
             sending = null
             // Something queued while the last pass was finishing.

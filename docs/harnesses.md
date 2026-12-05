@@ -62,6 +62,8 @@ Each agent handles a message that arrives while it works in its own way, and Fle
 (`fleetlayer session interrupt`, the Stop button) presses the agent's own interrupt key, only while it shows that key
 on screen. A say while the agent works goes in only where the agent queues it; elsewhere it waits until the agent is
 idle. Send now presses Claude Code's send-now key, and steers what waits in Codex's daemon queue into its turn.
+When a stop puts the message Claude Code was answering back in its input box, Fleetlayer clears it, so the next
+message isn't held up; text someone typed in the terminal is left alone, and the phone's Clear empties it on request.
 
 | Harness | Message while it works | Stop | Send now | Queued messages shown | Edit a queued message |
 |---|---|---|---|---|---|

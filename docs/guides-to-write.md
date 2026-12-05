@@ -1765,6 +1765,19 @@ managers, machines that sleep.
   Lives in `apps/mobile/ios` (`project.yml`, `Fleetlayer/Demo.swift`, `Fleetlayer/PrivacyInfo.xcprivacy`).
   Written: `docs/guides/phone-app.md`.
 
+## A stop that leaves the message in Claude Code's input line
+
+- **What:** Esc that stops a Claude Code turn before it answered puts the message back in the input box, to be edited.
+  Anything that types into the session (a phone, a page, another agent) then finds text it didn't put there and,
+  rightly, refuses to type over it, so every later message waits.
+- **How it was solved:** (Claude Code 2.1.337, 5 Dec 2026) after the stop, Fleetlayer reads the box for a second or
+  so; when it holds something Fleetlayer typed into that session lately, it presses `ctrl+l`, Claude Code's
+  `chat:clearInput` binding, and reads the box back empty. Text someone typed in the terminal is left alone, and the
+  phone's Clear (`POST /v1/sessions/clear-input`) empties the line on request. Once nothing has run in the turn the
+  message comes back; after a tool call, Esc leaves the box empty.
+- **Where it lives now:** `crates/fleetlayer-node/src/act.rs` (`clear_restored`, `clear_input`), `docs/protocol.md`
+  ("Stop and send now").
+
 ## Answering Claude Code's question forms from elsewhere: the keys each form takes
 
 - **What:** a phone or page that answers AskUserQuestion has to type what a person would, and the forms differ more

@@ -2738,6 +2738,7 @@ async fn serve(
         .route("/v1/sessions/interrupt", axum::routing::post(api::post_interrupt))
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))
+        .route("/v1/sessions/clear-input", axum::routing::post(api::post_clear_input))
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
         .route("/v1/sessions/start", get(new_session::get).post(new_session::post))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))

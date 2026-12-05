@@ -33,7 +33,7 @@ pub async fn act(
     why: Option<String>,
     caller: String,
 ) -> Result<SessionActed, RpcError> {
-    if matches!(action, SessionAction::Say { .. } | SessionAction::Withdraw { .. }) {
+    if matches!(action, SessionAction::Say { .. } | SessionAction::Withdraw { .. } | SessionAction::ClearInput) {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session, through the control plane: nothing on a node can",
         ));
@@ -53,7 +53,9 @@ pub async fn act(
                 SessionAction::Command { .. } => l::method::SESSION_COMMAND,
                 SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
                 SessionAction::SendNow => l::method::SESSION_SEND_NOW,
-                SessionAction::Say { .. } | SessionAction::Withdraw { .. } => unreachable!("refused above"),
+                SessionAction::Say { .. } | SessionAction::Withdraw { .. } | SessionAction::ClearInput => {
+                    unreachable!("refused above")
+                }
             };
             let req = SessionActRequest { node: t.into(), session: name.into(), action, caller, justification: why };
             peer.request_within(method, &req, Duration::from_secs(40)).await
@@ -139,7 +141,8 @@ pub(crate) async fn here(
         SessionAction::Close { .. }
         | SessionAction::Interrupt
         | SessionAction::SendNow
-        | SessionAction::Withdraw { .. } => None,
+        | SessionAction::Withdraw { .. }
+        | SessionAction::ClearInput => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
         SessionAction::Say { .. } => Some("typed"),
@@ -261,6 +264,13 @@ pub(crate) async fn here(
             let shown = crate::plugins::queued_text(node, &text, false);
             node.registry.note_said(&session.session_id, &shown, &text, caller, id.as_deref());
             if working { "queued" } else { "said" }
+        }
+        // Only from the control plane, for a signed-in person who chose to throw away what's in the line.
+        SessionAction::ClearInput => {
+            let roles = plugin.roles().await.session_manager.unwrap_or_default();
+            let cleared = clear_input(node, &peer, &roles, &session).await?;
+            tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, cleared, "cleared an input line");
+            if cleared { "cleared" } else { "nothing" }
         }
         // Only from the control plane, for the person whose message it was.
         SessionAction::Withdraw { id } => {
@@ -1709,7 +1719,112 @@ async fn interrupt(
     } else {
         return Err(RpcError::refused(format!("{name}'s session manager can't interrupt its sessions")));
     }
-    Ok(stopped_within(node, &session.session_id, changes).await)
+    let stopped = stopped_within(node, &session.session_id, changes).await;
+    if roles.keys && session.meta.harness.as_deref().unwrap_or("claude") == "claude" {
+        clear_restored(node, peer, session).await;
+    }
+    Ok(stopped)
+}
+
+/// How long a stop watches Claude Code's input line for the message it puts back.
+const RESTORE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 1500 });
+
+/// After a stop, empty Claude Code's input line of the message it put back there (it does when the turn is cut short
+/// before it answered, so the person can edit it): left there, it would block every message after it. Only text that
+/// reads as something Fleetlayer typed into this session lately: the line was empty when Esc went in, so nothing else
+/// should be there, and text someone typed in its terminal meanwhile is left alone.
+async fn clear_restored(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session) {
+    let until = std::time::Instant::now() + RESTORE_WAIT;
+    loop {
+        let Ok(shown) = screen(peer, session.manager_session_id(), true).await else { return };
+        if menu_showing(&shown) {
+            return;
+        }
+        match input_line(&shown) {
+            Some(line) if !line.is_empty() => {
+                if node.registry.said_matching(&session.session_id, |typed| restored_reads_as(&line, typed)) {
+                    let _ = press_clear(peer, session).await;
+                    tracing::info!(session = %session.session_id, tab = ?session.tab(), "cleared the message a stop put back");
+                }
+                return;
+            }
+            Some(_) | None if std::time::Instant::now() < until => {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// Whether Claude Code's input line, as [`input_line`] reads it, holds `typed` put back after a stop: as typed,
+/// however it wrapped, or with its lines run together.
+pub(crate) fn restored_reads_as(line: &str, typed: &str) -> bool {
+    let words = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    !typed.trim().is_empty() && (reads_as(line, typed) || words(line) == words(typed))
+}
+
+/// Press Claude Code's clear-input key (ctrl+l, `chat:clearInput`, 2.1.337) and read the line back: true when it's empty.
+async fn press_clear(peer: &fleetlayer_plugin::Peer, session: &Session) -> Result<bool, RpcError> {
+    let keys = ext::SessionKeys {
+        session_id: session.manager_session_id().to_string(),
+        steps: vec![KeyStep::Key("ctrl+l".into())],
+    };
+    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &keys, Duration::from_secs(10)).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after = screen(peer, session.manager_session_id(), true).await?;
+    Ok(input_line(&after).is_some_and(|l| l.is_empty()))
+}
+
+/// Empty a session's input line for a person who chose to throw away what's there. Claude Code only (its
+/// clear-input key), never while a prompt or menu shows (a key there would answer it). True when something was
+/// cleared, false when the line was already empty. What a say left there is gone with it.
+async fn clear_input(
+    node: &Node,
+    peer: &fleetlayer_plugin::Peer,
+    roles: &ext::SessionManagerRole,
+    session: &Session,
+) -> Result<bool, RpcError> {
+    let name = session.tab().unwrap_or(&session.session_id);
+    let harness = session.meta.harness.as_deref().unwrap_or("unknown");
+    if !roles.keys {
+        return Err(RpcError::refused(format!("{name}'s session manager can't type into its sessions")));
+    }
+    if harness != "claude" {
+        return Err(RpcError::refused(format!(
+            "{name} runs {harness}, whose input line Fleetlayer can't clear: use its terminal"
+        )));
+    }
+    if session.meta.status == Some(ext::Status::Blocked) || session.meta.blocked_prompt().is_some() {
+        return Err(busy(format!("{name} is waiting on a prompt: answer it first, so nothing was cleared")));
+    }
+    let shown = screen(peer, session.manager_session_id(), true).await?;
+    if menu_showing(&shown) {
+        return Err(busy(format!("{name} is showing a menu, so nothing was cleared")));
+    }
+    match input_line(&shown) {
+        Some(line) if line.is_empty() => {
+            clear_says(node, session);
+            return Ok(false);
+        }
+        Some(_) => {}
+        None => return Err(busy(format!("{name} isn't showing its input line, so nothing was cleared"))),
+    }
+    no_prompt_now(node, &session.session_id, name).await?;
+    if !press_clear(peer, session).await? {
+        return Err(busy(format!("{name}'s input line didn't read empty after clearing it: look at it")));
+    }
+    clear_says(node, session);
+    Ok(true)
+}
+
+/// What says left in a session's input line went with it: a retry or a withdraw of one finds it gone.
+fn clear_says(node: &Node, session: &Session) {
+    if let Some(l) = node.says.left(&session.session_id) {
+        for id in l.ids() {
+            node.says.set_gone(&id);
+        }
+        node.says.clear_left(&session.session_id);
+    }
 }
 
 /// Press Claude Code's send-now key in a working session with a person's message queued, and wait up to
@@ -4495,6 +4610,65 @@ pub(crate) mod live_tests {
             assert_eq!(interrupt(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
             assert!(keys(&fake).is_empty());
         }
+    }
+
+    /// Seen on 5 Dec 2026: a stop put the person's message back in Claude Code's input line, and every message after
+    /// it was refused as "unsent text Fleetlayer didn't put there". A stop clears it, and only text Fleetlayer typed.
+    #[tokio::test]
+    async fn a_stop_clears_the_message_claude_code_puts_back_and_nothing_else() {
+        crate::test_watchdog::watch();
+        let idle = |input: &str| screen_with(input, "");
+        let (node, fake, peer, s) =
+            setup(Status::Working, None, &[working("❯ "), idle("❯ fix the share sheet"), idle("❯ ")]).await;
+        node.registry.note_said("s1", "fix the share sheet", "fix the share sheet", "person:nathan", Some("m-1"));
+        *fake.on_key.lock().unwrap() =
+            Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
+        assert!(interrupt(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:esc", "key:ctrl+l"]);
+
+        // Text Fleetlayer didn't type (someone at the terminal): left alone.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ "), idle("❯ my own draft")]).await;
+        node.registry.note_said("s1", "fix the share sheet", "fix the share sheet", "person:nathan", Some("m-1"));
+        *fake.on_key.lock().unwrap() =
+            Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
+        assert!(interrupt(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:esc"]);
+
+        assert!(restored_reads_as("fix the share sheet and the", "fix the share sheet\nand the"));
+        assert!(!restored_reads_as("", ""));
+    }
+
+    /// The person's Clear empties the input line, whatever is in it, and never at a prompt or menu.
+    #[tokio::test]
+    async fn clear_input_empties_the_line_for_the_person() {
+        crate::test_watchdog::watch();
+        let idle = |input: &str| screen_with(input, "");
+        let (node, fake, peer, s) = setup(Status::Idle, None, &[idle("❯ something left here"), idle("❯ ")]).await;
+        node.says.set_left("s1", Some("person:nathan/m-1"), "something", 0, &[]);
+        assert!(clear_input(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:ctrl+l"]);
+        assert!(node.says.left("s1").is_none() && node.says.is_gone("person:nathan/m-1"));
+
+        // Already empty: nothing pressed.
+        let (node, fake, peer, s) = setup(Status::Idle, None, &[idle("❯ ")]).await;
+        assert!(!clear_input(&node, &peer, &roles(), &s).await.unwrap());
+        assert!(keys(&fake).is_empty());
+
+        // Still there after the key: refused, so the person looks.
+        let (node, _, peer, s) = setup(Status::Idle, None, &[idle("❯ stuck")]).await;
+        assert_eq!(clear_input(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
+
+        // At a prompt or a menu: nothing pressed.
+        for (status, screen) in [(Status::Blocked, idle("❯ x")), (Status::Idle, format!("{}{DIALOG}", idle("❯ x")))]
+        {
+            let (node, fake, peer, s) = setup(status, None, &[screen]).await;
+            assert_eq!(clear_input(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
+            assert!(keys(&fake).is_empty());
+        }
+
+        // Another harness: refused.
+        let (node, _, peer, s) = setup_as("codex", None, Status::Idle, None, &[idle("❯ x")]).await;
+        assert_eq!(clear_input(&node, &peer, &roles(), &s).await.unwrap_err().code, code::REFUSED);
     }
 
     /// Seen on 30 Nov 2026: the turn ended while the text went in, the footer lost its hint before the registry

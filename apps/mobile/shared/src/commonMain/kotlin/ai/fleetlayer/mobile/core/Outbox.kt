@@ -50,6 +50,11 @@ data class OutboxMessage(
      * Deleting it then takes the text back out first.
      */
     val left: Boolean? = null,
+    /**
+     * The last try was refused because the session's input line holds text Fleetlayer didn't type there: nothing
+     * goes until it's sent or cleared, so the chat offers to clear it.
+     */
+    val inputLine: Boolean? = null,
 ) {
     enum class Held(val raw: String) {
         /**
@@ -110,7 +115,7 @@ data class OutboxMessage(
     fun toJson(): JsonElement = jsonObjectOf(
         "id" to id.json, "to" to to.json, "text" to text.json, "createdAt" to createdAt.toSavedJson(),
         "ifStatusChangedAt" to ifStatusChangedAt.json, "state" to state.toJson(), "unanswered" to unanswered.json,
-        "waiting" to waiting.json, "left" to left.json, "images" to images.json,
+        "waiting" to waiting.json, "left" to left.json, "images" to images.json, "inputLine" to inputLine.json,
     )
 
     companion object {
@@ -131,6 +136,7 @@ data class OutboxMessage(
                 waiting = o.optional("waiting") { it.asString() },
                 left = o.optional("left") { it.asBoolean() },
                 images = o.optional("images") { list -> list.asList { it.asString() } },
+                inputLine = o.optional("inputLine") { it.asBoolean() },
             )
         }
     }
@@ -153,7 +159,7 @@ sealed interface SendOutcome {
      * requests. The ID is free again. With the control plane's reason, when it gave one. `left`: this message's own
      * text is in the session's input line, kept for the next try.
      */
-    data class TryLater(val why: String?, val left: Boolean = false) : SendOutcome
+    data class TryLater(val why: String?, val left: Boolean = false, val inputLine: Boolean = false) : SendOutcome
 
     /**
      * Its text was left in the input line and is gone from there, or can't be entered any more (409 `left_gone`): the
@@ -197,7 +203,12 @@ sealed interface SendOutcome {
                     // itself, so trying again is no use until the person has looked at the terminal.
                     parsed?.reason == "left_unchecked" -> LeftGone(text.prefixCharacters(300))
                     // Not delivered yet (it's blocked on a prompt, someone is typing in it, the screen changed).
-                    else -> TryLater(if (text.isEmpty()) null else text.prefixCharacters(200), left = parsed?.typed == "left")
+                    else -> TryLater(
+                        if (text.isEmpty()) null else text.prefixCharacters(200),
+                        left = parsed?.typed == "left",
+                        // Someone else's text in the input line (none of this message was typed): the person can clear it.
+                        inputLine = parsed?.reason == "typing" && parsed.typed != "left",
+                    )
                 }
                 503 -> TryLater("its machine is offline")
                 429 -> TryLater(null)
@@ -274,7 +285,10 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
             SendOutcome.MovedOn -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) }
             SendOutcome.OutcomeUnknown -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)) }
             is SendOutcome.TryLater -> update(id) {
-                it.copy(state = OutboxMessage.State.Queued, unanswered = false, waiting = outcome.why, left = outcome.left)
+                it.copy(
+                    state = OutboxMessage.State.Queued, unanswered = false, waiting = outcome.why, left = outcome.left,
+                    inputLine = outcome.inputLine.takeIf { b -> b },
+                )
             }
             is SendOutcome.LeftGone -> update(id) {
                 it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), waiting = outcome.why, left = false)
@@ -298,6 +312,11 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
         }
     }
 
+    /** The input line that held this message up was cleared: it goes on the next try, with nothing more said. */
+    fun clearInputLine(id: String) {
+        update(id) { it.copy(inputLine = null, waiting = null) }
+    }
+
     /**
      * The person says to send a stopped message again. One whose outcome isn't known, or whose text was left and is
      * gone, goes under a new ID (`newID`), since the old one is never typed again.
@@ -307,7 +326,7 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
             val stopped = m.state == OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN) ||
                 m.state == OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE)
             m.copy(
-                id = if (stopped) newID else m.id, unanswered = false, waiting = null, left = null, ifStatusChangedAt = null,
+                id = if (stopped) newID else m.id, unanswered = false, waiting = null, left = null, inputLine = null, ifStatusChangedAt = null,
                 state = OutboxMessage.State.Queued,
             )
         }

@@ -19,6 +19,8 @@ import kotlinx.serialization.json.JsonPrimitive
 data class ViewSettings(
     val grouping: Grouping = Grouping.MACHINE,
     val order: SessionOrder = SessionOrder.MANAGER,
+    /** Sessions waiting on the person (a prompt) come first, whatever the order: one updated longer ago isn't buried. */
+    val needsYouFirst: Boolean = true,
     /** How long a session that just finished stands out, in seconds; null: it goes straight to unread. */
     val justFinished: Double? = 60.0,
     /** How a working session's mark is drawn. */
@@ -66,6 +68,7 @@ data class ViewSettings(
         mapOf(
             "grouping" to JsonPrimitive(grouping.raw),
             "order" to JsonPrimitive(order.raw),
+            "needsYouFirst" to JsonPrimitive(needsYouFirst),
             "working" to JsonPrimitive(working.raw),
             "colours" to colours.toJson(),
             "expandTools" to JsonPrimitive(expandTools),
@@ -91,6 +94,7 @@ data class ViewSettings(
             return ViewSettings(
                 grouping = read("grouping", Grouping.MACHINE) { Grouping.fromJson(it) },
                 order = read("order", SessionOrder.MANAGER) { SessionOrder.fromJson(it) },
+                needsYouFirst = read("needsYouFirst", true) { it.asBoolean() },
                 justFinished = if (c.containsKey("justFinished")) lenient { c.optional("justFinished") { it.asDouble() } } else 60.0,
                 working = read("working", WorkingStyle.PULSE) { WorkingStyle.fromJson(it) },
                 colours = read("colours", MarkColours()) { MarkColours.fromJson(it) },

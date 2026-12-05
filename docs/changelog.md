@@ -42,6 +42,15 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A stop no longer leaves your message stuck in Claude Code's input line.** Stopping a turn before it answered put
+  the message back in the box, and every message after it waited behind "unsent text in its input line". The node now
+  clears it after the stop when it's text Fleetlayer typed, and leaves a draft typed in the terminal alone.
+- **Clear a blocked input line from the phone.** When text in a session's input line holds your messages up, the chat
+  says so above the message field, with a Clear button that empties the line and sends what waited (`POST
+  /v1/sessions/clear-input`, checked as your `attach`).
+- **Needs you first.** The phone app keeps sessions waiting on a prompt at the top of the list (of each group), however
+  long ago they changed. On by default; View → Needs you first turns it off.
+
 - **Nodes sign more of what they do into the audit log.** Besides shared command runs, a node now signs secrets it
   resolves from OpenBao or seals for another machine, passwords it types into a page, and handoffs, each before it
   goes ahead and not without a receipt; and shared tool calls (checked or not, their arguments hashed with a key only

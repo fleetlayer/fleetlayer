@@ -400,7 +400,7 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
                 if (ahead > 0) {
                     Txt("Waiting behind $ahead message${if (ahead == 1) "" else "s"}", Type.caption, colours.secondary)
                     MiniButton("Send this first") { chats.skipAhead(message.id) }
-                } else if (why != null && Clock.System.now() - message.at > 8.seconds) {
+                } else if (why != null && held.inputLine != true && Clock.System.now() - message.at > 8.seconds) {
                     // Still waiting after a while, and the control plane said why: said, so nobody is left guessing.
                     Txt("Not delivered yet: $why", Type.caption, colours.secondary, align = TextAlign.End)
                 }

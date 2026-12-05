@@ -80,8 +80,9 @@ class AppModelTests {
         assertTrue(model.loaded)
         assertEquals(Link.FINE, model.link)
         assertEquals(listOf("server", "studio"), model.sections.map { it.title })
-        // The made-up fleet's server has planning, every other named session from billing on, deploy and review.
-        assertEquals(listOf("planning", "billing", "docs", "onboarding", "mobile", "support", "deploy", "review"), model.sections[0].sessions.map { it.name })
+        // The made-up fleet's server has planning, every other named session from billing on, deploy and review; deploy
+        // waits on a prompt, so it comes first.
+        assertEquals(listOf("deploy", "planning", "billing", "docs", "onboarding", "mobile", "support", "review"), model.sections[0].sessions.map { it.name })
         assertEquals(5, model.sections[1].sessions.size)
         assertEquals(listOf("laptop"), model.fleet.nodes.filter { it.online == false }.map { it.name })
     }
@@ -101,7 +102,11 @@ class AppModelTests {
         model.settings = model.settings.copy(grouping = Grouping.NONE, order = SessionOrder.ALPHABETICAL)
         assertEquals(1, model.sections.size)
         assertNull(model.sections[0].title)
+        // deploy waits on a prompt: first, until "Needs you first" is off.
+        assertEquals("deploy", model.sections[0].sessions.first().name)
+        model.settings = model.settings.copy(needsYouFirst = false)
         assertEquals("api", model.sections[0].sessions.first().name)
+        kept.removeAt(kept.lastIndex)
         assertEquals(Grouping.NONE, kept.last().grouping)
         // A change that leaves the list as it is (the theme) is kept without rearranging anything.
         val before = model.sections

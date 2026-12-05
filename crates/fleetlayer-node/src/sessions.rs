@@ -866,6 +866,12 @@ impl Registry {
         }
     }
 
+    /// Whether `matches` holds for the text of something the node typed into session `session_id` lately: what Claude
+    /// Code puts back in its input line when a stop cuts a turn short before it answered.
+    pub fn said_matching(&self, session_id: &str, matches: impl Fn(&str) -> bool) -> bool {
+        self.said.lock().expect("said").iter().any(|s| s.session_id == session_id && matches(&s.typed))
+    }
+
     /// Whether the node typed message `id` into session `session_id` (and still remembers it).
     pub fn has_said(&self, session_id: &str, id: &str) -> bool {
         self.said.lock().expect("said").iter().any(|s| s.session_id == session_id && s.id.as_deref() == Some(id))

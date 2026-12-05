@@ -123,6 +123,10 @@ class APIRequest(
             body = requestBody(jsonObjectOf("to" to to.json, "messageId" to messageId.json)),
         )
 
+        /** Empties a session's input line of text Fleetlayer didn't type there, which holds every message up. */
+        fun clearInput(to: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/clear-input", body = requestBody(jsonObjectOf("to" to to.json)))
+
         /** Has a working session read what's queued in it now; its running work goes to the background. */
         fun sendNow(to: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/send-now", body = requestBody(jsonObjectOf("to" to to.json)))
@@ -406,6 +410,11 @@ class Client<T : Transport>(val transport: T) {
             }
             else -> throw APIError.from(answer.status, answer.body) ?: APIError.Unreadable
         }
+    }
+
+    /** Empties a session's input line. `Conflict` while a prompt or menu shows, or the line didn't read empty after. */
+    suspend fun clearInput(to: String) {
+        raw(APIRequest.clearInput(to))
     }
 
     suspend fun sendNow(to: String) {

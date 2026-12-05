@@ -155,7 +155,7 @@ class AppModel(
             val old = settingsState
             if (value == old) return
             settingsState = value
-            if (value.grouping != old.grouping || value.order != old.order) rearrange()
+            if (value.grouping != old.grouping || value.order != old.order || value.needsYouFirst != old.needsYouFirst) rearrange()
             keepSettings(value)
         }
 
@@ -514,7 +514,7 @@ class AppModel(
     }
 
     private fun rearrange() {
-        val next = arrange(fleet.sessions.filter { it.running }, fleet.nodes, settings.grouping, settings.order, view)
+        val next = arrange(fleet.sessions.filter { it.running }, fleet.nodes, settings.grouping, settings.order, view, settings.needsYouFirst)
         if (next != sections) sections = next
     }
 

@@ -1896,6 +1896,10 @@ pub enum SessionAction {
     /// Only from the control plane, for a signed-in person (`POST /v1/sessions/withdraw`), checked as their `attach`.
     /// `done`: `withdrawn`, `gone` (not there any more) or `nothing`. Only the message `id`'s own text is touched.
     Withdraw { id: String },
+    /// Empty its input line of whatever is there (text Fleetlayer didn't type, which blocks every say), for the person
+    /// who chose to throw it away. Only from the control plane, for a signed-in person (`POST /v1/sessions/clear-input`),
+    /// checked as their `attach`. Never while a prompt or menu shows. `done`: `cleared` or `nothing` (it was empty).
+    ClearInput,
 }
 
 /// The longest text a person says in a session.
@@ -1972,7 +1976,7 @@ impl SessionAction {
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
-            SessionAction::Withdraw { .. } => "attach",
+            SessionAction::Withdraw { .. } | SessionAction::ClearInput => "attach",
         }
     }
 

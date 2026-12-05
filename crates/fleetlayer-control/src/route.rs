@@ -570,7 +570,8 @@ pub async fn act_as_service(
     action: l::SessionAction,
     why: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
-    if matches!(action, l::SessionAction::Say { .. } | l::SessionAction::Withdraw { .. }) {
+    if matches!(action, l::SessionAction::Say { .. } | l::SessionAction::Withdraw { .. } | l::SessionAction::ClearInput)
+    {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session (POST /v1/sessions/say)",
         ));
@@ -842,6 +843,19 @@ pub async fn withdraw_as_person(
     act_as(app, tenant, person, session, node, l::SessionAction::Withdraw { id: id.to_string() }, None, true).await
 }
 
+/// A person empties a session's input line of text Fleetlayer didn't type there, which blocks their messages
+/// (`POST /v1/sessions/clear-input`): checked as their `attach` on it, and audited as them.
+pub async fn clear_input_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    to: &str,
+) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, l::SessionAction::ClearInput, None, true).await
+}
+
 /// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
 /// `answer` on it, and audited as them with what they picked.
 pub async fn answer_as_person(
@@ -963,6 +977,7 @@ async fn act_as_with(
         l::SessionAction::Interrupt => Some("press Esc to interrupt it".to_string()),
         l::SessionAction::SendNow => Some("press send now".to_string()),
         l::SessionAction::Withdraw { .. } => Some("take back what a say left in its input box".to_string()),
+        l::SessionAction::ClearInput => Some("clear its input line".to_string()),
     };
     // What's about to be typed is on record before the node types it, so a node that fails halfway leaves a trace.
     let record = |reason: String| crate::audit::Entry {

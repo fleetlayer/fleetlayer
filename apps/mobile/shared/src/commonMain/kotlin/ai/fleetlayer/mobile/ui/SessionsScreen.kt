@@ -887,6 +887,12 @@ private fun ViewSheet(dismiss: () -> Unit, start: Route? = null) {
                             }
                         }
                         item { Spacer(Modifier.height(SECTION_GAP)) }
+                        item {
+                            ToggleRow(Place(first = true, last = true), "Needs you first", model.settings.needsYouFirst) {
+                                model.settings = model.settings.copy(needsYouFirst = it)
+                            }
+                        }
+                        item { Spacer(Modifier.height(SECTION_GAP)) }
                         item { Link("Status marks", Place(first = true, last = false)) { pages.push(Route.Marks) } }
                         item { Link("Icons", Place(first = false, last = true)) { pages.push(Route.Icons) } }
                     }
