@@ -244,7 +244,7 @@ pub async fn start_as_person(
     tenant: &str,
     person: &str,
     node: &str,
-    spec: l::StartSpec,
+    mut spec: l::StartSpec,
 ) -> Result<l::SessionStarted, RpcError> {
     if node.is_empty() || node.len() > 128 || node.contains('@') || node.chars().any(char::is_control) {
         return Err(RpcError::invalid_params("say which node"));
@@ -252,10 +252,12 @@ pub async fn start_as_person(
     let shown =
         |n: &str| n.len() <= 128 && !n.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
     match spec.tab.as_deref() {
-        Some(tab) if !tab.is_empty() && shown(tab) && !tab.contains('@') && !tab.contains(':') => {}
+        Some(tab)
+            if !tab.is_empty() && shown(tab) && !tab.contains('@') && !tab.contains(':') && !tab.starts_with('-') => {}
         _ => {
             return Err(RpcError::invalid_params(
-                "a session needs a name: at most 128 characters, with no @, :, control or hidden characters",
+                "a session needs a name: at most 128 characters, not starting with -, with no @, :, control or hidden \
+                 characters",
             ));
         }
     }
@@ -264,6 +266,34 @@ pub async fn start_as_person(
     }
     if spec.resume.is_some() || spec.profile.is_some() {
         return Err(RpcError::invalid_params("a new session doesn't resume one or take a profile"));
+    }
+    // Only a harness the node offers: a session manager runs the harness's name as a program, and node.yaml's
+    // arguments for it (its permission mode among them) are found by that name.
+    let offered =
+        app.links.harnesses.lock().await.get(&(tenant.to_string(), node.to_string())).cloned().unwrap_or_default();
+    if let Some(h) = &spec.harness
+        && !offered.iter().any(|o| &o.name == h)
+    {
+        let names: Vec<&str> = offered.iter().map(|o| o.name.as_str()).collect();
+        return Err(RpcError::refused(format!(
+            "{node} doesn't offer the harness {h:?} (it offers: {})",
+            names.join(", ")
+        )));
+    }
+    // The first prompt is what the person says, checked as a say is (no control characters, no line that's a command
+    // or a shell line, within its length), with the line naming them in front on a node they don't own.
+    if let Some(p) = spec.prompt.take().filter(|p| !p.trim().is_empty()) {
+        let p = l::sayable(&p).map_err(RpcError::invalid_params)?;
+        let p = match speaker_line(app, tenant, person, node, Some("the Fleetlayer app")).await? {
+            Some(s) => {
+                let named = l::sayable(&format!("{}{p}", s.line))
+                    .map_err(|e| RpcError::invalid_params(format!("{e} (with the line naming you in front)")))?;
+                record_named(app, tenant, node, person, &s, &named).await?;
+                named
+            }
+            None => p,
+        };
+        spec.prompt = Some(p);
     }
     let t = l::SessionStart { node: node.to_string(), spec, caller: String::new(), justification: None };
     start_checked(app, tenant, person, t, "start", None).await
@@ -2534,6 +2564,10 @@ mod tests {
             let owner = crate::people::Owner::Person(ids[0].clone());
             crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
             crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            app.links.harnesses.lock().await.insert(
+                ("default".into(), "home".into()),
+                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+            );
             let spec = |tab: &str, cwd: &str| l::StartSpec {
                 tab: Some(tab.into()),
                 cwd: Some(cwd.into()),
@@ -2545,12 +2579,24 @@ mod tests {
             let e =
                 start_as_person(&app, "default", "person:dana", "home", spec("review", "/srv/app")).await.unwrap_err();
             assert!(e.message.contains("person:dana may not start"), "{}", e.message);
-            for (tab, cwd) in [("", "/srv/app"), ("a@b", "/srv/app"), ("review", "srv/app"), ("review", "~/app")] {
+            for (tab, cwd) in
+                [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~/app")]
+            {
                 let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd)).await.unwrap_err();
                 assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{tab} {cwd}: {}", e.message);
             }
             let resume = l::StartSpec { resume: Some("s0".into()), ..spec("review", "/srv/app") };
             assert!(start_as_person(&app, "default", "person:nathan", "home", resume).await.is_err());
+            // Only a harness the node offers: a session manager would run any other name as a program.
+            let bash = l::StartSpec { harness: Some("bash".into()), ..spec("review", "/srv/app") };
+            let e = start_as_person(&app, "default", "person:nathan", "home", bash).await.unwrap_err();
+            assert!(e.message.contains("doesn't offer the harness"), "{}", e.message);
+            // The first prompt is checked as a say is: no shell line, no command, no control characters.
+            for prompt in ["fix it\n  !rm -rf ~", "/clear", "hi\u{1b}[201~"] {
+                let p = l::StartSpec { prompt: Some(prompt.into()), ..spec("review", "/srv/app") };
+                let e = start_as_person(&app, "default", "person:nathan", "home", p).await.unwrap_err();
+                assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{prompt:?}: {}", e.message);
+            }
             assert!(home.served.lock().await.is_empty());
 
             let started =
@@ -2562,6 +2608,15 @@ mod tests {
                 (served[0]["cwd"].as_str(), served[0]["prompt"].as_str()),
                 (Some("/srv/app"), Some("fix the build"))
             );
+
+            // Someone the policy lets start on Nathan's node: their first prompt says who it's from.
+            let policy =
+                "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: person:dana, can: start, to: \"*@home\" }\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            start_as_person(&app, "default", "person:dana", "home", spec("pairing", "/srv/app")).await.unwrap();
+            let served = home.served.lock().await.clone();
+            let prompt = served[1]["prompt"].as_str().unwrap_or_default();
+            assert!(prompt.contains("dana") && prompt.ends_with("fix the build"), "{prompt}");
         }
 
         fn act(caller: &str, action: l::SessionAction) -> l::SessionActRequest {

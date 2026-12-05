@@ -832,12 +832,14 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
   folders, full, room, sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with a harness that
   the policy doesn't refuse them `start` on; `ask` when it wants their approval first. `managers` are the node's
   running session managers in its order (the first opens a session when none is named), `folders` the folders its
-  sessions worked in, newest first, `full` why it has no room (null when it has), `room` its room in words. `suggested`
+  sessions they may read worked in, newest first, `full` why it has no room (null when it has), `room` its room in words. `suggested`
   is the emptiest node with room, as a full node's refusal orders them; null when none has.
 - `POST /v1/sessions/start` `{node?, tab, cwd, harness?, model?, manager?, prompt?, tier?}` starts it, checked as
   their `start` on `<tab>@<node>` with the start bound to any approval, like `fleetlayer session start`: start limits,
-  room, then the policy. No `node`: the suggested one. `cwd` is a full path on that node; `prompt` is typed in as their
-  own message (none: it starts idle); `tier` 1 to 9 sets its usage tier. Nobody is told when it's done and the person
+  room, then the policy. No `node`: the suggested one. `cwd` is a full path on that node; `harness` one the node offers
+  (`harnesses` above); `prompt` is typed in as their own message, checked as a say is (no control characters, no line
+  that starts with `/` or `!`) and, on a node they don't own, with the line naming them in front (none: it starts
+  idle); `tier` 1 to 9 sets its usage tier. Nobody is told when it's done and the person
   isn't recorded as its parent. Answers like `link/session_start`; a full node's refusal names the nodes with room.
 
 The model, harness and session manager are what the node takes for `fleetlayer session start`; its permission mode is

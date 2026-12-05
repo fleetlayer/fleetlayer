@@ -40,7 +40,8 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
     let mut nodes = vec![];
     for r in table.iter().filter(|r| r.has_harness) {
         let ask = match crate::authz::dry(app, tenant, who, "start", &format!("-@{}", r.node)).await {
-            Dry::Denied => continue,
+            // Refused just now: asking again would be refused too.
+            Dry::Denied | Dry::Refused { .. } => continue,
             Dry::Allowed { .. } => false,
             _ => true,
         };
@@ -54,7 +55,7 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
             "node": r.node,
             "harnesses": names,
             "managers": managers(&statuses, &r.node),
-            "folders": folders(app, tenant, &r.node).await?,
+            "folders": folders(app, tenant, who, &r.node).await?,
             "full": r.full(),
             "room": room,
             "sessions": r.sessions,
@@ -84,17 +85,27 @@ fn managers(statuses: &[Value], node: &str) -> Vec<String> {
         .collect()
 }
 
-/// The folders a node's sessions worked in, most recently seen first.
-async fn folders(app: &App, tenant: &str, node: &str) -> anyhow::Result<Vec<String>> {
-    Ok(sqlx::query_scalar(
-        "SELECT cwd FROM session_names WHERE tenant = ? AND node = ? AND cwd IS NOT NULL AND cwd != ''
-         GROUP BY cwd ORDER BY MAX(seen_at) DESC LIMIT ?",
+/// The folders a node's sessions worked in, most recently seen first: only sessions `who` may read, so nobody learns
+/// another person's projects from it.
+async fn folders(app: &App, tenant: &str, who: &str, node: &str) -> anyhow::Result<Vec<String>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT cwd, tab FROM session_names WHERE tenant = ? AND node = ? AND cwd IS NOT NULL AND cwd != ''
+         GROUP BY cwd, tab ORDER BY MAX(seen_at) DESC LIMIT 200",
     )
     .bind(tenant)
     .bind(node)
-    .bind(FOLDERS)
     .fetch_all(&app.db)
-    .await?)
+    .await?;
+    let mut out: Vec<String> = vec![];
+    for (cwd, tab) in rows {
+        if out.len() as i64 >= FOLDERS || out.contains(&cwd) {
+            continue;
+        }
+        if matches!(crate::authz::dry(app, tenant, who, "read", &format!("{tab}@{node}")).await, Dry::Allowed { .. }) {
+            out.push(cwd);
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -137,7 +148,8 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
                 .ok_or((StatusCode::CONFLICT, "no node you may start on has room: choose one".to_string()))?
         }
     };
-    crate::authz::act_rate(&app, &who, &format!("{}@{node}", r.tab)).map_err(crate::api::rpc_status)?;
+    // Counted on its own (`new:`), apart from acting on a running session of that name.
+    crate::authz::act_rate(&app, &who, &format!("new:{}@{node}", r.tab.trim())).map_err(crate::api::rpc_status)?;
     let some = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let spec = l::StartSpec {
         tab: Some(r.tab.trim().to_string()),
@@ -149,7 +161,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
         notify: Some(l::Notify::Off),
         ..Default::default()
     };
-    tracing::info!(person = %device.handle, device = %device.id, node = %node, tab = %r.tab, "a person starts a session");
+    tracing::info!(person = %device.handle, device = %device.id, node = %node, tab = ?r.tab.trim(), "a person starts a session");
     let started =
         crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec).await.map_err(crate::api::rpc_status)?;
     if let (Some(tier), Some(id)) = (r.tier, started.session_id.as_deref())
