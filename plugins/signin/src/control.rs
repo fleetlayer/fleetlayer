@@ -40,6 +40,76 @@ pub struct Person {
     pub tenants: Vec<Membership>,
 }
 
+/// When the control plane was first seen unreachable, shared by every request: once it has been down longer than
+/// [`RIDE_OUT`], requests try once and fail at once, instead of each waiting out an outage on its own (sc-9709).
+#[derive(Debug, Default)]
+struct Down(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl Down {
+    fn saw(&self, r: &Result<reqwest::Response, reqwest::Error>) {
+        let unreachable = match r {
+            Err(e) => e.is_connect() || e.is_timeout(),
+            Ok(resp) => matches!(resp.status().as_u16(), 502..=504),
+        };
+        let mut since = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match (unreachable, *since) {
+            (true, None) => *since = Some(std::time::Instant::now()),
+            (false, _) => *since = None,
+            _ => {}
+        }
+    }
+
+    /// A request waited the whole ride-out and still got no answer: it's down for longer than a restart.
+    fn gave_up(&self) {
+        let long_ago = std::time::Instant::now().checked_sub(RIDE_OUT + Duration::from_secs(1));
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = long_ago;
+    }
+
+    fn longer_than_a_restart(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() > RIDE_OUT)
+    }
+}
+
+/// One attempt's time limit: the client's 10 s, cut to what's left of `limit` (at least 2 s), so the whole wait stays
+/// near `limit`.
+fn attempt_limit(started: std::time::Instant, limit: Duration) -> Duration {
+    limit.saturating_sub(started.elapsed()).clamp(Duration::from_secs(2), Duration::from_secs(10))
+}
+
+/// How long a request waits for a control plane that can't be reached (restarting) before giving up (sc-9709).
+#[cfg(not(test))]
+const RIDE_OUT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const RIDE_OUT: Duration = Duration::from_secs(6);
+
+/// The control plane's sign-in routes that are safe to send twice: reads, a dry run, and writes whose second time
+/// changes nothing (teams replaced, devices removed before a time).
+const SAFE: &[&str] = &[
+    "/v1/signin/person",
+    "/v1/signin/check",
+    "/v1/signin/workload_check",
+    "/v1/signin/approval_view",
+    "/v1/signin/teams_sync",
+    "/v1/signin/signed_out",
+];
+
+/// Whether a request's connection broke after it was sent (reset, closed early): it may have arrived.
+fn broke(e: &reqwest::Error) -> bool {
+    let mut src: Option<&(dyn std::error::Error + 'static)> = Some(e);
+    while let Some(x) = src {
+        if let Some(io) = x.downcast_ref::<std::io::Error>()
+            && matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::UnexpectedEof
+            )
+        {
+            return true;
+        }
+        src = x.source();
+    }
+    e.is_request() && !e.is_timeout() && !e.is_body() && !e.is_decode()
+}
+
 /// A request that didn't get an answer, in words for the person: nothing happened, so they can try again.
 fn unreachable(e: &reqwest::Error) -> String {
     tracing::warn!("the control plane didn't answer: {e}");
@@ -69,6 +139,7 @@ pub struct Control {
     base: String,
     token: String,
     http: reqwest::Client,
+    down: Down,
 }
 
 impl Control {
@@ -77,11 +148,58 @@ impl Control {
             base: base.trim_end_matches('/').to_string(),
             token: token.trim().to_string(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap_or_default(),
+            down: Down::default(),
+        }
+    }
+
+    /// Send a request, riding out a control plane that's restarting (a deploy stops the old one a few seconds before
+    /// the new one answers, sc-9709): tried again for up to [`RIDE_OUT`] while it can't be reached. Every request is
+    /// tried again when it couldn't connect (it never arrived). Only a `safe` one (a read, or a write that's the same
+    /// done twice) is also tried again when the connection broke after it was sent, or a proxy in front answered 502,
+    /// 503 or 504: either may follow a request the control plane got. A real answer (a 4xx) is never tried again.
+    async fn send(
+        &self,
+        what: &str,
+        safe: bool,
+        req: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let started = std::time::Instant::now();
+        let mut wait = Duration::from_millis(250);
+        let mut tries = 0;
+        // Down for longer than a restart already: one try, so a request doesn't wait for what others have waited out.
+        let ride_out = if self.down.longer_than_a_restart() { Duration::ZERO } else { RIDE_OUT };
+        loop {
+            tries += 1;
+            let r = req().timeout(attempt_limit(started, ride_out)).send().await;
+            self.down.saw(&r);
+            let again = match &r {
+                Err(e) => e.is_connect() || (safe && broke(e)),
+                Ok(resp) => {
+                    use reqwest::StatusCode as S;
+                    safe && matches!(resp.status(), S::BAD_GATEWAY | S::SERVICE_UNAVAILABLE | S::GATEWAY_TIMEOUT)
+                }
+            };
+            if !again {
+                return r;
+            }
+            if started.elapsed() + wait > ride_out {
+                if ride_out > Duration::ZERO {
+                    self.down.gave_up();
+                }
+                return r;
+            }
+            match &r {
+                Err(e) => tracing::info!("{what}: the control plane can't be reached (try {tries}), waiting: {e}"),
+                Ok(resp) => tracing::info!("{what}: the control plane's proxy answered {} (try {tries}), waiting", resp.status()),
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_secs(2));
         }
     }
 
     async fn post(&self, path: &str, body: Value) -> anyhow::Result<Option<Value>> {
-        let r = self.http.post(format!("{}{path}", self.base)).bearer_auth(&self.token).json(&body).send().await?;
+        let url = format!("{}{path}", self.base);
+        let r = self.send(path, SAFE.contains(&path), || self.http.post(&url).bearer_auth(&self.token).json(&body)).await?;
         let status = r.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -117,27 +235,11 @@ impl Control {
         };
         // Tried again only when the request never reached the control plane (it couldn't connect): once it has,
         // the invite may be spent, and a second try would fail or, worse, do it twice.
-        let mut wait = Duration::from_millis(500);
-        let mut tries = 0;
-        let resp = loop {
-            tries += 1;
-            match self
-                .http
-                .post(format!("{}/v1/signin/invite_redeem", self.base))
-                .bearer_auth(&self.token)
-                .json(&body)
-                .send()
-                .await
-            {
-                Ok(r) => break r,
-                Err(e) if e.is_connect() && tries < 4 => {
-                    tracing::warn!("redeeming an invite: can't connect to the control plane (try {tries}): {e}");
-                    tokio::time::sleep(wait).await;
-                    wait *= 3;
-                }
-                Err(e) => anyhow::bail!("{}", unreachable(&e)),
-            }
-        };
+        let url = format!("{}/v1/signin/invite_redeem", self.base);
+        let resp = self
+            .send("redeeming an invite", false, || self.http.post(&url).bearer_auth(&self.token).json(&body))
+            .await
+            .map_err(|e| anyhow::anyhow!("{}", unreachable(&e)))?;
         let status = resp.status();
         let text = resp.text().await?;
         anyhow::ensure!(status.is_success(), "{}", text.trim());
@@ -148,11 +250,9 @@ impl Control {
     /// passkey for it. `Err` is the reason, in words for the person.
     pub async fn invite_check(&self, code: &str) -> Result<Value, String> {
         let r = self
-            .http
-            .post(format!("{}/v1/signin/invite_check", self.base))
-            .bearer_auth(&self.token)
-            .json(&json!({"code": code}))
-            .send()
+            .send("/v1/signin/invite_check", true, || {
+                self.http.post(format!("{}/v1/signin/invite_check", self.base)).bearer_auth(&self.token).json(&json!({"code": code}))
+            })
             .await
             .map_err(|e| unreachable(&e))?;
         let status = r.status();
@@ -292,11 +392,9 @@ impl Control {
     /// this route, mustn't make the sign-in service forget its pins.
     pub async fn approver_key(&self, tenant: &str, key: &str) -> anyhow::Result<Value> {
         let r = self
-            .http
-            .post(format!("{}/v1/signin/approver_key", self.base))
-            .bearer_auth(&self.token)
-            .json(&json!({"tenant": tenant, "key": key}))
-            .send()
+            .send("/v1/signin/approver_key", true, || {
+                self.http.post(format!("{}/v1/signin/approver_key", self.base)).bearer_auth(&self.token).json(&json!({"tenant": tenant, "key": key}))
+            })
             .await?;
         let status = r.status();
         let text = r.text().await?;
@@ -316,11 +414,9 @@ impl Control {
         read: &str,
     ) -> anyhow::Result<Value> {
         let r = self
-            .http
-            .post(format!("{}/v1/approver_keys", self.base))
-            .bearer_auth(device_token)
-            .json(&json!({"name": name, "signKey": sign, "readKey": read}))
-            .send()
+            .send("/v1/approver_keys", false, || {
+                self.http.post(format!("{}/v1/approver_keys", self.base)).bearer_auth(device_token).json(&json!({"name": name, "signKey": sign, "readKey": read}))
+            })
             .await?;
         let status = r.status();
         let text = r.text().await?;
@@ -331,11 +427,9 @@ impl Control {
     pub async fn stepup(&self, tenant: &str, person: &str, approval: &str) -> Result<Value, String> {
         let body = json!({"tenant": tenant, "person": person, "approval": approval});
         let r = self
-            .http
-            .post(format!("{}/v1/signin/stepup", self.base))
-            .bearer_auth(&self.token)
-            .json(&body)
-            .send()
+            .send("/v1/signin/stepup", false, || {
+                self.http.post(format!("{}/v1/signin/stepup", self.base)).bearer_auth(&self.token).json(&body)
+            })
             .await
             .map_err(|e| format!("the control plane didn't answer: {e}"))?;
         let status = r.status();
@@ -364,11 +458,9 @@ impl Control {
     ) -> Result<Value, String> {
         let body = json!({"tenant": tenant, "person": person, "approval": approval, "matches": matches});
         let r = self
-            .http
-            .post(format!("{}/v1/signin/enrol_confirm", self.base))
-            .bearer_auth(&self.token)
-            .json(&body)
-            .send()
+            .send("/v1/signin/enrol_confirm", false, || {
+                self.http.post(format!("{}/v1/signin/enrol_confirm", self.base)).bearer_auth(&self.token).json(&body)
+            })
             .await
             .map_err(|e| format!("the control plane didn't answer: {e}"))?;
         let status = r.status();
@@ -464,5 +556,116 @@ mod seen_tests {
             Seen { ip: Some("203.0.113.9".into()), device: Some("Safari on macOS".into()) },
             "the address the trusted proxy added, not what the client wrote"
         );
+    }
+}
+
+#[cfg(test)]
+mod ride_out_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::Json;
+    use axum::routing::post;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// A port nothing listens on yet.
+    async fn free_port() -> std::net::SocketAddr {
+        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
+    }
+
+    fn allowed() -> Json<Value> {
+        Json(json!({"allowed": true, "rules": [], "reason": "allowed"}))
+    }
+
+    /// A control plane that refuses connections for 3 seconds (a deploy restarting it), then answers: the check
+    /// waits for it and goes through (sc-9709).
+    #[tokio::test]
+    async fn a_check_waits_out_a_control_plane_that_is_restarting() {
+        let addr = free_port().await;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let router = axum::Router::new().route("/v1/signin/check", post(|| async { allowed() }));
+            let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+            axum::serve(listener, router).await.unwrap();
+        });
+        let control = Control::new(&format!("http://{addr}"), "t");
+        let started = std::time::Instant::now();
+        let d = control.check("default", "person:alice", "sign_in", "service:x").await.unwrap();
+        assert!(d.allowed);
+        assert!(started.elapsed() >= Duration::from_secs(3), "it waited for the control plane");
+    }
+
+    /// A proxy answering 503 while nothing is behind it: a read is tried again until the control plane answers; a
+    /// write that may have arrived isn't, and a real answer (403) is never tried again.
+    #[tokio::test]
+    async fn only_safe_requests_ride_out_a_proxy_error_and_a_real_answer_is_final() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (h1, h2, h3) = (hits.clone(), hits.clone(), hits.clone());
+        let up_at = std::time::Instant::now() + Duration::from_secs(2);
+        let router = axum::Router::new()
+            .route(
+                "/v1/signin/check",
+                post(move || {
+                    let h = h1.clone();
+                    async move {
+                        h.fetch_add(1, Ordering::SeqCst);
+                        if std::time::Instant::now() < up_at {
+                            return Err(axum::http::StatusCode::SERVICE_UNAVAILABLE);
+                        }
+                        Ok(allowed())
+                    }
+                }),
+            )
+            .route(
+                "/v1/signin/join",
+                post(move || {
+                    let h = h2.clone();
+                    async move {
+                        h.fetch_add(100, Ordering::SeqCst);
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }),
+            )
+            .route(
+                "/v1/signin/person",
+                post(move || {
+                    let h = h3.clone();
+                    async move {
+                        h.fetch_add(10_000, Ordering::SeqCst);
+                        axum::http::StatusCode::FORBIDDEN
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let control = Control::new(&format!("http://{addr}"), "t");
+
+        assert!(control.check("default", "person:alice", "sign_in", "service:x").await.unwrap().allowed);
+        let checks = hits.swap(0, Ordering::SeqCst);
+        assert!(checks > 1, "the check was tried again: {checks}");
+
+        assert!(control.join("default", "Alice", "alice", "google").await.is_err());
+        assert_eq!(hits.swap(0, Ordering::SeqCst), 100, "a join is sent once");
+
+        assert!(control.person("p1").await.is_err());
+        assert_eq!(hits.swap(0, Ordering::SeqCst), 10_000, "a 403 is final");
+    }
+
+    /// A control plane that never comes back: the request gives up after the ride-out, not at once and not forever.
+    #[tokio::test]
+    async fn a_control_plane_that_stays_down_fails_after_the_ride_out() {
+        let addr = free_port().await;
+        let control = Control::new(&format!("http://{addr}"), "t");
+        let started = std::time::Instant::now();
+        assert!(control.check("default", "person:alice", "sign_in", "service:x").await.is_err());
+        let took = started.elapsed();
+        assert!(took >= RIDE_OUT - Duration::from_secs(3) && took <= RIDE_OUT + Duration::from_secs(2), "{took:?}");
+        // Waited out once: the next request doesn't wait it out again, until the control plane answers.
+        let started = std::time::Instant::now();
+        assert!(control.person("p1").await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 }

@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 pub struct Control {
+    down: Down,
     base: String,
     token: String,
     http: reqwest::Client,
@@ -40,6 +41,83 @@ fn words(body: &str) -> String {
         .unwrap_or_else(|| body.trim().to_string())
 }
 
+/// When the control plane was first seen unreachable, shared by every request: once it has been down longer than
+/// [`RIDE_OUT`], requests try once and fail at once, instead of each waiting out an outage on its own (sc-9709).
+#[derive(Debug, Default)]
+struct Down(std::sync::Mutex<Option<std::time::Instant>>);
+
+impl Down {
+    fn saw(&self, r: &Result<reqwest::Response, reqwest::Error>) {
+        let unreachable = match r {
+            Err(e) => e.is_connect() || e.is_timeout(),
+            Ok(resp) => matches!(resp.status().as_u16(), 502..=504),
+        };
+        let mut since = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match (unreachable, *since) {
+            (true, None) => *since = Some(std::time::Instant::now()),
+            (false, _) => *since = None,
+            _ => {}
+        }
+    }
+
+    /// A request waited the whole ride-out and still got no answer: it's down for longer than a restart.
+    fn gave_up(&self) {
+        let long_ago = std::time::Instant::now().checked_sub(RIDE_OUT + Duration::from_secs(1));
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = long_ago;
+    }
+
+    fn longer_than_a_restart(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() > RIDE_OUT)
+    }
+}
+
+/// One attempt's time limit: the client's 10 s, cut to what's left of `limit` (at least 2 s), so the whole wait stays
+/// near `limit`.
+fn attempt_limit(started: std::time::Instant, limit: Duration) -> Duration {
+    limit.saturating_sub(started.elapsed()).clamp(Duration::from_secs(2), Duration::from_secs(10))
+}
+
+/// How long a request waits for a control plane that can't be reached (a deploy restarting it) before the page says so
+/// (sc-9709).
+#[cfg(not(test))]
+const RIDE_OUT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const RIDE_OUT: Duration = Duration::from_secs(6);
+
+/// Send `req`, trying again for up to [`RIDE_OUT`] while the control plane can't be reached: any request that couldn't
+/// connect (it never arrived), and a GET also when its connection broke or a proxy in front answered 502, 503 or 504
+/// (a GET changes nothing, so sending it twice is harmless). A real answer is never tried again.
+async fn ride_out(req: reqwest::RequestBuilder, path: &str, down: &Down) -> Result<reqwest::Response, reqwest::Error> {
+    let started = std::time::Instant::now();
+    let mut wait = Duration::from_millis(250);
+    let mut tries = 0;
+    // Down for longer than a restart already: one try, so a page doesn't wait for what others have waited out.
+    let limit = if down.longer_than_a_restart() { Duration::ZERO } else { RIDE_OUT };
+    loop {
+        tries += 1;
+        let Some(this) = req.try_clone() else { return req.send().await };
+        let get = this.try_clone().and_then(|b| b.build().ok()).is_some_and(|r| r.method() == reqwest::Method::GET);
+        let r = this.timeout(attempt_limit(started, limit)).send().await;
+        down.saw(&r);
+        let again = match &r {
+            Err(e) => e.is_connect() || (get && !e.is_timeout() && (e.is_request() || e.is_body())),
+            Ok(resp) => get && matches!(resp.status().as_u16(), 502..=504),
+        };
+        if !again {
+            return r;
+        }
+        if started.elapsed() + wait > limit {
+            if limit > Duration::ZERO {
+                down.gave_up();
+            }
+            return r;
+        }
+        tracing::info!("{path}: the control plane can't be reached (try {tries}), waiting");
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(2));
+    }
+}
+
 impl Control {
     pub fn new(base: &str, token: &str) -> anyhow::Result<Control> {
         let base = base.trim_end_matches('/').to_string();
@@ -51,13 +129,12 @@ impl Control {
             base,
             token: token.trim().to_string(),
             http: reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?,
+            down: Down::default(),
         })
     }
 
     async fn send(&self, req: reqwest::RequestBuilder, path: &str) -> Result<Value, Failed> {
-        let r = req
-            .bearer_auth(&self.token)
-            .send()
+        let r = ride_out(req.bearer_auth(&self.token), path, &self.down)
             .await
             .map_err(|e| Failed::Down(format!("the control plane can't be reached ({})", e.without_url())))?;
         let status = r.status();
@@ -167,6 +244,39 @@ mod tests {
     fn path_segments_are_encoded() {
         assert_eq!(super::enc("a b/c"), "a%20b%2Fc");
         assert_eq!(super::enc("ops-admin_1"), "ops-admin_1");
+    }
+
+    /// A control plane restarting for 3 seconds: the dashboard's read waits for it instead of showing "Try again
+    /// soon"; a POST that might have arrived isn't sent twice (sc-9709).
+    #[tokio::test]
+    async fn a_read_waits_out_a_control_plane_restart() {
+        use super::*;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let addr = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let posts = Arc::new(AtomicUsize::new(0));
+        let p = posts.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let router = axum::Router::new().route(
+                "/v1/fleet",
+                axum::routing::get(|| async { axum::Json(serde_json::json!({"nodes": []})) }).post(move || {
+                    let p = p.clone();
+                    async move {
+                        p.fetch_add(1, Ordering::SeqCst);
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+            axum::serve(listener, router).await.unwrap();
+        });
+        let c = Control::new(&format!("http://{addr}"), "t").unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(c.get("/v1/fleet").await.unwrap(), serde_json::json!({"nodes": []}));
+        assert!(started.elapsed() >= Duration::from_secs(3));
+        assert!(c.post_for("/v1/fleet", &serde_json::json!({}), None).await.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 1, "a POST that reached it is sent once");
     }
 
     #[test]

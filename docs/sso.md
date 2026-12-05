@@ -311,8 +311,12 @@ tenant per request. No dynamic registration.
   session until its limit. Their other tenants are untouched.
   **"Sign out everywhere"** (the person themselves, or the deployment's operator for a compromised account) ends all
   their sessions and removes every device of theirs (the phone and Mac apps) on the control plane.
-- If the control plane can't be reached, no new service sign-ins are issued (a check that can't be made is a refusal)
-  and per-request checks fail closed. Sessions services already hold carry on until they re-check.
+- If the control plane can't be reached, the sign-in service waits up to about 20 seconds for it (a deploy restarts it
+  in a few), trying again only what's safe to send twice: a check, a read, or a request that never connected. Once one
+  request has waited that long, later ones try once until it answers again, so an outage doesn't hold every request up.
+  Past that, no new service sign-ins are issued (a check that can't be made is a refusal) and per-request checks fail
+  closed. Sessions services already hold carry on until they re-check. The dashboard waits the same way for its reads
+  (and for any request that couldn't connect) before it says "Try again soon".
 
 ## Signing in: passkeys, invites, and the admin pages
 

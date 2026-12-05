@@ -42,6 +42,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Sign-in and the dashboard wait out a control plane restart.** Signing in, or opening the dashboard, while a deploy
+  restarted the control plane showed "Try again soon"; both now wait up to 20 seconds for it to answer. Only what's
+  safe to send twice is tried again after it may have arrived (checks and reads, not redeeming an invite or adding a
+  device), and a real answer is never tried again. Once one request has waited the whole time, the rest try once until
+  the control plane answers, so a longer outage fails fast as before.
 - **Revocation is measured.** Every five minutes the control plane times how long an open long-poll outlives a revoked
   API token and a revoked device, and `/healthz` reports anything over 15 seconds (or not measured for 15 minutes) as a
   problem; each result is also a `revocation.canary` reading. Waiting `GET /v1/events` and `GET /v1/fleet` requests now
