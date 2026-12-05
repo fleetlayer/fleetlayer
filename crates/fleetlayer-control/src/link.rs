@@ -35,6 +35,16 @@ pub struct NodeConn {
     pub conn: u64,
 }
 
+/// Why a node link's pinger ended it.
+enum Ended {
+    /// The token it counts as is no longer the node's.
+    Withdrawn,
+    /// Its token couldn't be checked several pings running: it fails closed.
+    Unchecked,
+    /// The node stopped answering pings.
+    Silent,
+}
+
 /// Each live link's connection number, and what closes it.
 type Kick = Vec<(u64, Arc<tokio::sync::Notify>)>;
 
@@ -82,9 +92,9 @@ pub struct Links {
     /// Each live link's way to be closed from outside (a provisioned machine's node suspended or removed), by
     /// (tenant, node), with its connection number.
     kicks: std::sync::Mutex<HashMap<(String, String), Kick>>,
-    /// The token each live link counts as, by connection number: the one it linked with, until a rotation sent over
-    /// it is confirmed (`node_tokens::send`), when the node's new token takes its place.
-    link_tokens: std::sync::Mutex<HashMap<u64, String>>,
+    /// The tokens (hashes) each live link counts as, by connection number: the one it linked with, and the newest
+    /// token a rotation sent over it (`node_tokens::send`). The link stays open while either is the node's.
+    link_tokens: std::sync::Mutex<HashMap<u64, Vec<String>>>,
 }
 
 /// Resolves once `closing` turns true (without holding its value across an await, which isn't `Send`).
@@ -125,25 +135,29 @@ impl Links {
         nodes.values().filter(|c| c.peer.notify(l::method::MOVED, &m)).count()
     }
 
-    /// A rotation `node` confirmed over its current link: that link now counts as the new token, so the check that a
-    /// link's token still works (sc-9592) doesn't close it.
-    pub async fn token_rotated(&self, tenant: &str, node: &str, new_hash: &str) {
-        let Some(conn) = self.nodes.lock().await.get(&(tenant.to_string(), node.to_string())).map(|c| c.conn) else {
-            return;
-        };
+    /// A rotation is about to send link `conn` a new token (already the node's pending one): the link counts as it too,
+    /// so its promotion never closes the link (sc-9592). Only that link: another one the node's old token opened
+    /// meanwhile doesn't gain it.
+    pub(crate) fn rotation_sent(&self, conn: u64, new_hash: &str) {
         let mut tokens = self.link_tokens.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = tokens.get_mut(&conn) {
-            *h = new_hash.to_string();
+            h.truncate(1);
+            h.push(new_hash.to_string());
         }
     }
 
     /// The token link `conn` linked with.
     pub(crate) fn set_link_token(&self, conn: u64, hash: String) {
-        self.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(conn, hash);
+        self.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).insert(conn, vec![hash]);
     }
 
-    pub(crate) fn link_token(&self, conn: u64) -> Option<String> {
-        self.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).get(&conn).cloned()
+    pub(crate) fn link_tokens_of(&self, conn: u64) -> Vec<String> {
+        self.link_tokens.lock().unwrap_or_else(|e| e.into_inner()).get(&conn).cloned().unwrap_or_default()
+    }
+
+    /// The node's current link, with its connection number.
+    pub async fn peer_conn(&self, tenant: &str, node: &str) -> Option<(Peer, u64)> {
+        self.nodes.lock().await.get(&(tenant.to_string(), node.to_string())).map(|c| (c.peer.clone(), c.conn))
     }
 
     pub async fn peer(&self, tenant: &str, node: &str) -> Option<Peer> {
@@ -262,9 +276,9 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     // Its sessions paused for usage, which replace the set it kept while away.
     crate::pausing::send_set(&app, &tenant, &name).await;
 
-    // Ends with true when the node's token was withdrawn without a kick reaching this link (`node remove`,
-    // `rotate-token`, a person's removal: commands that run in another process) or couldn't be checked several pings
-    // running, false when the node stopped answering.
+    // Ends when the node's token was withdrawn without a kick reaching this link (`node remove`, `rotate-token`, a
+    // person's removal: commands that run in another process), when it couldn't be checked several pings running, or
+    // when the node stopped answering.
     let pinger = {
         let peer = peer.clone();
         let (app, tenant, name, token_hash) = (app.clone(), tenant.clone(), name.clone(), token_hash.clone());
@@ -279,15 +293,29 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
                 // A revocation takes effect on an open link within one ping (sc-9592's revocation target).
                 // A database error isn't a withdrawal: a slow disk mustn't drop every link (the next ping asks again).
                 // But a link whose token can't be checked several pings running closes: it fails closed.
-                let counts_as = app.links.link_token(conn).unwrap_or_else(|| token_hash.clone());
-                match token_still_valid(&db, &tenant, &name, &counts_as).await {
+                let mut counts_as = app.links.link_tokens_of(conn);
+                if counts_as.is_empty() {
+                    counts_as.push(token_hash.clone());
+                }
+                let mut valid = Ok(false);
+                for h in &counts_as {
+                    match token_still_valid(&db, &tenant, &name, h).await {
+                        Ok(true) => {
+                            valid = Ok(true);
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(e) => valid = Err(e),
+                    }
+                }
+                match valid {
                     Ok(true) => db_errors = 0,
-                    Ok(false) => return true,
+                    Ok(false) => return Ended::Withdrawn,
                     Err(e) => {
                         db_errors += 1;
                         tracing::warn!(node = %name, "checking a linked node's token: {e}");
                         if db_errors >= MISSED_PINGS {
-                            return true;
+                            return Ended::Unchecked;
                         }
                     }
                 }
@@ -311,7 +339,7 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
                     Err(_) => {
                         missed += 1;
                         if missed >= MISSED_PINGS {
-                            return false;
+                            return Ended::Silent;
                         }
                     }
                 }
@@ -320,11 +348,14 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     };
     let shutting_down = tokio::select! {
         _ = task => false,
-        withdrawn = pinger => {
-            if withdrawn.unwrap_or(false) {
-                tracing::info!(node = %name, "closing the link of a node whose token was withdrawn");
-            } else {
-                tracing::warn!(node = %name, "node missed {MISSED_PINGS} pings; dropping its link");
+        ended = pinger => {
+            match ended.unwrap_or(Ended::Silent) {
+                Ended::Withdrawn => tracing::info!(node = %name, "closing the link of a node whose token was withdrawn"),
+                Ended::Unchecked => tracing::warn!(
+                    node = %name,
+                    "closing the link of a node whose token couldn't be checked {MISSED_PINGS} pings running"
+                ),
+                Ended::Silent => tracing::warn!(node = %name, "node missed {MISSED_PINGS} pings; dropping its link"),
             }
             false
         }

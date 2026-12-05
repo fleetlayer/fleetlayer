@@ -641,8 +641,8 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         if state != "pending" {
             continue;
         }
-        let Some(peer) = app.links.peer(&tenant, &node).await else { continue };
-        send(app, &peer, &tenant, &node, at).await?;
+        let Some((peer, conn)) = app.links.peer_conn(&tenant, &node).await else { continue };
+        send(app, &peer, conn, &tenant, &node, at).await?;
     }
     Ok(())
 }
@@ -664,11 +664,21 @@ async fn finish(db: &Db, tenant: &str, node: &str, at: i64, state: &str, problem
 
 /// Send one rotation: the new token's hash is kept as the node's second token before it leaves, so a node that wrote
 /// it can link with it whatever happens to the answer.
-async fn send(app: &App, peer: &fleetlayer_plugin::Peer, tenant: &str, node: &str, at: i64) -> anyhow::Result<()> {
+/// `conn` is the link `peer` belongs to, which counts as the new token from then on.
+async fn send(
+    app: &App,
+    peer: &fleetlayer_plugin::Peer,
+    conn: u64,
+    tenant: &str,
+    node: &str,
+    at: i64,
+) -> anyhow::Result<()> {
     let token = format!("fln_{}", new_secret());
     let new_hash = hash(&token);
     {
-        let mut tx = app.db.begin().await?;
+        // Immediate: a `rotate-token` committing between the check that it's still waiting and the write below waits
+        // for this one, rather than failing it (and the rest of the tick) with a stale snapshot.
+        let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         // A suspended machine's node (its machine paused) gets no new token: it's linked only until the suspension
         // closes its link, and a token sent now would let it link again.
         let suspended: bool = sqlx::query_scalar(
@@ -712,6 +722,9 @@ async fn send(app: &App, peer: &fleetlayer_plugin::Peer, tenant: &str, node: &st
             .await?;
         tx.commit().await?;
     }
+    // The link it goes over counts as the new token before the node can confirm it, so the token check at a ping never
+    // sees the old one withdrawn and the new one not yet counted.
+    app.links.rotation_sent(conn, &new_hash);
     let msg = l::TokenRotate { token };
     let answer: Result<serde_json::Value, _> =
         peer.request_within(l::method::TOKEN_ROTATE, &msg, Duration::from_secs(20)).await;
@@ -721,8 +734,6 @@ async fn send(app: &App, peer: &fleetlayer_plugin::Peer, tenant: &str, node: &st
             let done = promote(&mut tx, tenant, node, &new_hash).await?;
             tx.commit().await?;
             if done {
-                // The link it answered over now counts as the new token, so it stays open.
-                app.links.token_rotated(tenant, node, &new_hash).await;
                 announce(app, tenant, "node.token_rotated", node, format!("{node}'s token was rotated")).await;
             }
         }
@@ -1123,9 +1134,9 @@ mod tests {
         assert!(node_for_token(db, &old).await.unwrap().is_none(), "the old token stopped");
         assert!(node_for_token(db, &new).await.unwrap().is_some());
         // The link it answered over counts as the new token now, so the check of an open link's token keeps it open.
-        let counts_as = app.links.link_token(0).unwrap();
-        assert_eq!(counts_as, hash(&new));
-        assert!(crate::link::token_still_valid(db, "default", "w", &counts_as).await.unwrap());
+        let counts_as = app.links.link_tokens_of(0);
+        assert_eq!(counts_as, [hash(&old), hash(&new)]);
+        assert!(crate::link::token_still_valid(db, "default", "w", &counts_as[1]).await.unwrap());
         assert_eq!(enrolment(db, "default", "w").await.unwrap().unwrap(), before, "a rotation keeps the enrolment");
         let events = db::recent_events_with_bodies(db, "default", 10).await.unwrap();
         assert!(events.iter().any(|e| e["kind"] == "node.token_rotated" && !e.to_string().contains(&new)));
@@ -1141,8 +1152,8 @@ mod tests {
         let fake = link(&app, "w", "keep").await;
         let at = request_rotation(db, "default", "w", "op").await.unwrap();
         let printed = rotate_now(db, "default", "w").await.unwrap();
-        let peer = app.links.peer("default", "w").await.unwrap();
-        send(&app, &peer, "default", "w", at).await.unwrap();
+        let (peer, conn) = app.links.peer_conn("default", "w").await.unwrap();
+        send(&app, &peer, conn, "default", "w", at).await.unwrap();
         assert!(fake.kept.lock().await.is_empty(), "nothing sent");
         assert!(node_for_token(db, &printed).await.unwrap().is_some(), "the printed token still works");
         let pending: Option<String> =
