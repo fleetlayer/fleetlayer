@@ -118,9 +118,16 @@ public struct Capabilities: Decodable, Equatable, Sendable {
             public var totalBytes: Int?
             public var types: [String]?
         }
+        /// Files of any kind with a message: how many, how big each, and how big with the pictures together.
+        public struct Files: Decodable, Equatable, Sendable {
+            public var max: Int?
+            public var maxBytes: Int?
+            public var totalBytes: Int?
+        }
         public var whileWorking: WhileWorking?
         public var multiline: Bool?
         public var pictures: Pictures?
+        public var files: Files?
     }
     public struct Queue: Decodable, Equatable, Sendable {
         public var edit: Bool?
@@ -154,6 +161,8 @@ extension Session {
     public var takesMessages: Bool { capabilities.map { $0.say != nil } ?? true }
     /// Whether pictures can go with a message; nil when its node doesn't say, and its version decides.
     public var takesPictures: Bool? { capabilities.map { $0.say?.pictures != nil } }
+    /// Whether files of any kind can go with a message: only when its node says so (an older one would drop them).
+    public var takesFiles: Bool { capabilities?.say?.files != nil }
     public var canBeStopped: Bool { capabilities.map { $0.interrupt == true } ?? true }
     public var queueCanBeEdited: Bool { capabilities.map { $0.queue?.edit == true } ?? true }
     public var queueCanBeSentNow: Bool { capabilities.map { $0.queue?.sendNow == true } ?? true }
@@ -177,6 +186,12 @@ extension Session {
         let pictures = capabilities?.say?.pictures
         return max(1, min(pictures?.maxBytes ?? SayImage.maxBytes, (pictures?.totalBytes ?? SayImage.maxTotal) / mostPictures))
     }
+    /// The most files one message to it may carry: none when it takes no files.
+    public var mostFiles: Int { capabilities?.say?.files.map { max(1, $0.max ?? SayFile.most) } ?? 0 }
+    /// The most bytes one file may be.
+    public var fileBytes: Int { max(1, capabilities?.say?.files?.maxBytes ?? SayFile.maxBytes) }
+    /// The most bytes a message's pictures and files may come to together.
+    public var attachedBytes: Int { max(1, capabilities?.say?.files?.totalBytes ?? SayImage.maxTotal) }
 }
 
 /// A message waiting in a working session until the agent takes it in.

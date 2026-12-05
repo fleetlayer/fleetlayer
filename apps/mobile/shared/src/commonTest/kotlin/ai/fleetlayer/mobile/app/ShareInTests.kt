@@ -42,6 +42,57 @@ class ShareInTests {
 
     /** The smallest PNG there is: its signature and nothing more is enough for `SayImage.from`. */
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0)
+    private val picture get() = SharedItem(null, png, png.size.toLong())
+    private val pdf = "%PDF-1.7 a report".encodeToByteArray()
+
+    /** The fleet's answer for `api@mac`, which takes files when `files`. */
+    private fun fleet(files: Boolean): String {
+        val takes = if (files) ""","files":{"max":4,"maxBytes":100,"totalBytes":1000}""" else ""
+        return """{"nodes":[],"sessions":[{"node":"mac","sessionId":"1","meta":{"tab":"api","capabilities":{"say":{"pictures":{"max":4}$takes}}},"status":"idle"}]}"""
+    }
+
+    @Test
+    fun aFileGoesAsItIsToASessionThatTakesFiles() = runTest {
+        val asked = mutableListOf<APIRequest>()
+        val share = ShareIn(handoff(), tokens(home), { Scripted { r -> asked += r; if (r.path == "v1/fleet") 200 to fleet(true) else 200 to "{}" } }, tiny)
+        share.refresh()
+        share.chosen = "api@mac"
+        assertTrue(share.send("", listOf(SharedItem("../Q3 report.pdf", pdf, pdf.size.toLong()), picture)))
+        val sent = body(asked.single { it.path == "v1/sessions/say" })
+        assertTrue(""""files":[{"data":"${kotlin.io.encoding.Base64.Default.encode(pdf)}","name":"Q3 report.pdf"}]""" in sent, sent)
+        assertTrue(""""mediaType":"image/png"""" in sent, sent)
+    }
+
+    @Test
+    fun aFileIsRefusedHereWhenItsTooBigOrTheSessionTakesNone() = runTest {
+        var said = false
+        val share = ShareIn(handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet(false) else { said = true; 200 to "{}" } } }, tiny)
+        share.refresh()
+        share.chosen = "api@mac"
+        assertFalse(share.send("", listOf(SharedItem("report.pdf", pdf, pdf.size.toLong()))))
+        assertEquals("This session takes pictures, not other files.", (share.state as ShareState.Failed).why)
+        val big = ShareIn(handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet(true) else { said = true; 200 to "{}" } } }, tiny)
+        big.refresh()
+        big.chosen = "api@mac"
+        assertFalse(big.send("", listOf(SharedItem("film.mov", null, 9_000_000))))
+        assertEquals("film.mov is too big to send: at most 1 KB a file.", (big.state as ShareState.Failed).why)
+        assertFalse(said)
+    }
+
+    /** A raw photo, or anything the platform called a picture, is drawn afresh or refused: never sent with its metadata. */
+    @Test
+    fun aPictureThatCantBeDrawnAfreshIsRefusedNotSentAsItIs() = runTest {
+        var said = false
+        val tiff = byteArrayOf(0x49, 0x49, 0x2A, 0, 8, 0, 0, 0, 1, 2, 3)
+        for (item in listOf(SharedItem("IMG_1.DNG", tiff, tiff.size.toLong()), SharedItem("photo", pdf, pdf.size.toLong(), image = true))) {
+            val share = ShareIn(handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet(true) else { said = true; 200 to "{}" } } }, { _, _ -> null })
+            share.refresh()
+            share.chosen = "api@mac"
+            assertTrue(item.picture)
+            assertFalse(share.send("", listOf(item)))
+        }
+        assertFalse(said)
+    }
 
     @Test
     fun theSessionOpenedLastComesFirstAndIsChosenThenThoseThatNeedThePerson() {
@@ -68,7 +119,7 @@ class ShareInTests {
         val asked = mutableListOf<APIRequest>()
         val share = ShareIn(handoff(), tokens(home), { Scripted { request -> asked += request; 200 to "{}" } }, tiny)
         share.chosen = "api@mac"
-        assertTrue(share.send("look at this", listOf(png)))
+        assertTrue(share.send("look at this", listOf(picture)))
         assertIs<ShareState.Sent>(share.state)
         val say = asked.single { it.path == "v1/sessions/say" }
         val sent = body(say)
@@ -80,7 +131,7 @@ class ShareInTests {
     @Test
     fun noAnswerSaysSoAndSendsNothingElse() = runTest {
         val share = ShareIn(handoff(), tokens(home), { Scripted { throw IllegalStateException("offline") } }, tiny)
-        assertFalse(share.send("", listOf(png)))
+        assertFalse(share.send("", listOf(picture)))
         assertEquals("Couldn't reach fleet.example.com. Try again.", (share.state as ShareState.Failed).why)
     }
 
@@ -88,7 +139,7 @@ class ShareInTests {
     fun aPictureThatCantBeSentStopsTheMessage() = runTest {
         var said = false
         val share = ShareIn(handoff(), tokens(home), { Scripted { said = true; 200 to "{}" } }, { _, _ -> null })
-        assertFalse(share.send("", listOf(png)))
+        assertFalse(share.send("", listOf(picture)))
         assertFalse(said)
         assertIs<ShareState.Failed>(share.state)
     }
@@ -166,6 +217,7 @@ class SharedMessageTests {
     private val home = Account(id = "", address = "https://fleet.example.com", handle = "sam")
     private val work = Account(id = "w1", address = "https://work.example.com", handle = "sam")
     private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0)
+    private val picture get() = SharedItem(null, png, png.size.toLong())
 
     @Test
     fun whatTheShareSheetSentIsLeftForTheAppAndTakenOncePerFleet() = runTest {
@@ -173,7 +225,7 @@ class SharedMessageTests {
         val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
         val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
         val share = ShareIn(handoff, tokens, { Scripted { 200 to """{"delivered":true}""" } }, { b, _ -> b }, sentFolder = folder)
-        assertTrue(share.send("Look at this", listOf(png)))
+        assertTrue(share.send("Look at this", listOf(picture)))
         assertEquals(2, folder.files.size, "${folder.files.keys}")
         assertEquals(emptyList(), SharedMessage.take(folder, work), "another fleet's isn't taken")
         val (message, pictures) = SharedMessage.take(folder, home).single()
@@ -191,7 +243,7 @@ class SharedMessageTests {
         val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
         var said: String? = null
         val share = ShareIn(handoff, tokens, { Scripted { r -> said = body(r); 409 to busy } }, { b, _ -> b }, sentFolder = folder)
-        assertTrue(share.send("Look at this", listOf(png)))
+        assertTrue(share.send("Look at this", listOf(picture)))
         val queued = assertIs<ShareState.Queued>(share.state)
         assertTrue(queued.why!!.startsWith("There's unsent text"), queued.why)
         val (message, pictures) = SharedMessage.take(folder, home).single()
@@ -203,12 +255,30 @@ class SharedMessageTests {
     }
 
     @Test
+    fun aQueuedSharesFilesWaitWithItAndASentOnesAreOnlyNamed() = runTest {
+        val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+        val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
+        val pdf = "%PDF-1.7".encodeToByteArray()
+        val file = SharedItem("plan.pdf", pdf, pdf.size.toLong())
+        val queued = MemoryFolder()
+        ShareIn(handoff, tokens, { Scripted { 409 to busy } }, { b, _ -> b }, sentFolder = queued).send("", listOf(file))
+        val waiting = SharedMessage.take(queued, home).single().first
+        assertEquals("plan.pdf", waiting.files.single().name)
+        assertContentEquals(pdf, waiting.files.single().bytes)
+        val went = MemoryFolder()
+        ShareIn(handoff, tokens, { Scripted { 200 to "{}" } }, { b, _ -> b }, sentFolder = went).send("", listOf(file))
+        assertEquals(1, went.files.size, "${went.files.keys}")
+        val sent = SharedMessage.take(went, home).single().first
+        assertEquals(SharedFile("plan.pdf", pdf.size), sent.files.single())
+    }
+
+    @Test
     fun noAnswerWaitsForTheAppUnderTheSameID() = runTest {
         val folder = MemoryFolder()
         val handoff = Handoff(listOf(HandoffFleet(home, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
         val tokens = MemoryTokens().also { it.set("token", home.tokenName) }
         val share = ShareIn(handoff, tokens, { Scripted { throw IllegalStateException("offline") } }, { b, _ -> b }, sentFolder = folder)
-        assertTrue(share.send("", listOf(png)))
+        assertTrue(share.send("", listOf(picture)))
         assertIs<ShareState.Queued>(share.state)
         assertTrue(SharedMessage.take(folder, home).single().first.unanswered)
     }

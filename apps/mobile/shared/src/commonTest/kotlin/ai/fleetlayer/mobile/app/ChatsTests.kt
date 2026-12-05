@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.TimelineItem
 import ai.fleetlayer.mobile.core.PromptAnswer
 import ai.fleetlayer.mobile.core.Session
@@ -16,6 +17,7 @@ import ai.fleetlayer.mobile.ui.Markdown
 import ai.fleetlayer.mobile.ui.Span
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -252,6 +254,22 @@ class ChatsTests {
         assertEquals("share-1", waiting.id)
         assertEquals("someone is typing in it", waiting.waiting)
         assertEquals(listOf("share-1", "share-2"), chats.sent.map { it.id })
+    }
+
+    @Test
+    fun aQueuedSharesFilesAreKeptToGoWithItAndASentOnesAreOnlyNamed() = runTest {
+        val model = model { NoSaying(it) }
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        val at = DisplayClock.now
+        val bytes = "a,b\n1,2".encodeToByteArray()
+        chats.adopt(SharedMessage(account, "share-1", planning.address, "", at, queued = true, files = listOf(SharedFile("t.csv", bytes.size, bytes))), emptyList())
+        chats.adopt(SharedMessage(account, "share-2", planning.address, "", at, files = listOf(SharedFile("u.csv", 9))), emptyList())
+        runCurrent()
+        val file = chats.outbox.messages.single().files!!.single()
+        assertEquals("t.csv", file.name)
+        assertContentEquals(bytes, chats.pictures.read(file.stored))
+        assertEquals(listOf(OutboxFile("u.csv", "", 9)), chats.sent.single { it.id == "share-2" }.files)
     }
 
     @Test

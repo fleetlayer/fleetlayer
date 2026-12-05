@@ -496,7 +496,8 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     private suspend fun say(body: JsonObject): Pair<Int, JsonElement> {
         val text = body.str("text") ?: ""
         val pictures = (body["images"] as? JsonArray)?.size ?: 0
-        if (text.isEmpty() && pictures == 0) return 400 to obj("error" to "bad_request", "message" to "no text")
+        val files = (body["files"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.str("name") } ?: emptyList()
+        if (text.isEmpty() && pictures == 0 && files.isEmpty()) return 400 to obj("error" to "bad_request", "message" to "no text")
         if (body.str("to")?.startsWith("docs@") == true) {
             // As slow as a real say to a far machine, then queued behind the session's work.
             delay(3.seconds)
@@ -507,8 +508,11 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             return 200 to obj("delivered" to true)
         }
         lock.withLock {
-            // As a node types it: the words, then a line for the pictures.
-            add("user", if (pictures > 0) "$text\nPicture${if (pictures == 1) "" else "s"}:" + (1..pictures).joinToString(" ") { "[Image #$it]" } else text)
+            // As a node types it: the words, a line for each file, then a line for the pictures.
+            val withFiles = files.withIndex().fold(text) { said, (n, name) ->
+                (if (said.isEmpty()) "" else "$said\n") + "File: /home/sam/.local/state/fleetlayer/inbox/planning-1/0f1e2d3c4b5a6978-f${n + 1}-$name"
+            }
+            add("user", if (pictures > 0) "$withFiles\nPicture${if (pictures == 1) "" else "s"}:" + (1..pictures).joinToString(" ") { "[Image #$it]" } else withFiles)
             working = true
             rev += 1
         }
@@ -562,7 +566,11 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 "text" to "The release built in **6 minutes 12 seconds**, a minute faster than last week. Here's where the time went:\n\n![Build time by step]($RELEASE_CHART)\n\nLinking is still the slowest step.",
             ),
             obj("id" to "4000.0", "kind" to "notice", "text" to "Conversation compacted", "at" to at(40)),
-            obj("id" to "5000.0", "kind" to "user", "text" to "Did the error rate settle after it went out?", "at" to at(12)),
+            // With a file, as a node types one: a line naming where it keeps it.
+            obj(
+                "id" to "5000.0", "kind" to "user", "at" to at(12),
+                "text" to "Did the error rate settle after it went out?\nFile: /home/sam/.local/state/fleetlayer/inbox/release-1/3f9a1c2e7b4d8a60-f1-error-rates.csv",
+            ),
             obj("id" to "6000.0", "kind" to "thought", "text" to "The dashboard's last hour should answer this.", "at" to at(12)),
             obj("id" to "7000.0", "kind" to "assistant", "text" to "Yes. It went back to normal within ten minutes of the release, and it's stayed there since.", "at" to at(11)),
         )
@@ -745,7 +753,10 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                         "prompt" to onboardingPrompt(),
                         // Claude Code's node: every form answered from the app, words on a multiple choice included.
                         "capabilities" to obj(
-                            "say" to obj("whileWorking" to "queue", "multiline" to true, "pictures" to obj("max" to 4)),
+                            "say" to obj(
+                                "whileWorking" to "queue", "multiline" to true, "pictures" to obj("max" to 4),
+                                "files" to obj("max" to 4, "maxBytes" to (5 shl 20), "totalBytes" to (8 shl 20)),
+                            ),
                             "queue" to obj("edit" to true, "sendNow" to true),
                             "interrupt" to true,
                             "subagents" to true,

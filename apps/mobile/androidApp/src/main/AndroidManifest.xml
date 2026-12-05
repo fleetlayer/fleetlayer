@@ -36,7 +36,7 @@
             <!-- The share target the sharing shortcuts name (sessions opened in the app). -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
-        <!-- "Fleetlayer" in the share sheet: pictures from another app sent to a session. Its own task, left out of
+        <!-- "Fleetlayer" in the share sheet: pictures, files and text from another app sent to a session. Its own task, left out of
              Recents, so sharing never brings up or replaces the app. -->
         <activity
             android:name=".ShareActivity"
@@ -49,7 +49,8 @@
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="image/*" />
+                <!-- Any file, and text: pictures are made small and sent as pictures, other files as they are. -->
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
     </application>

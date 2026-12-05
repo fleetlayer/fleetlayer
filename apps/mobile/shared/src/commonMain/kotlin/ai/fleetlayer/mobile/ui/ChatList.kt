@@ -7,6 +7,7 @@ import ai.fleetlayer.mobile.app.PromptForm
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.MessagePart
+import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.PromptAnswer
 import ai.fleetlayer.mobile.core.SentMessage
@@ -17,6 +18,7 @@ import ai.fleetlayer.mobile.core.TimelineItem
 import ai.fleetlayer.mobile.core.TimelineRow
 import ai.fleetlayer.mobile.core.ToolRow
 import ai.fleetlayer.mobile.core.homeAsTilde
+import ai.fleetlayer.mobile.core.sentFiles
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -167,20 +169,26 @@ fun EntryView(entry: ChatEntry, session: Session, agent: String?, user: String?,
     val chats = LocalModel.current.chats ?: return
     when (val kind = entry.kind) {
         is ChatEntry.Kind.Row -> {
-            // The session's copy of a message sent from here with pictures: the pictures stay over it.
-            val own = entry.sentID?.let { id -> chats.sent.firstOrNull { it.id == id }?.images }.orEmpty()
-            if (own.isEmpty()) {
+            // The session's copy of a message sent from here with pictures: the pictures stay over it. Its files show
+            // as the phone sent them, and any other message's as its node named them.
+            val own = entry.sentID?.let { id -> chats.sent.firstOrNull { it.id == id } }
+            val images = own?.images.orEmpty()
+            val ownFiles = own?.files.orEmpty()
+            val said = (kind.row as? TimelineRow.Item)?.item?.takeIf { it.kind == TimelineItem.Kind.USER }?.text
+            val named = remember(said) { said?.let(::sentFiles).orEmpty() }
+            if (images.isEmpty() && ownFiles.isEmpty() && named.isEmpty()) {
                 Line(kind.row, session, agent, user, conversation, look)
             } else {
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    OutgoingRow(own)
+                    OutgoingRow(images)
+                    if (ownFiles.isNotEmpty()) FileRows(ownFiles) else NamedFileRows(named)
                     Line(kind.row, session, agent, user, conversation, look)
                 }
             }
         }
         is ChatEntry.Kind.Mine -> MineView(kind.message, kind.state, chats)
         // One sent from this phone can be taken back and changed.
-        is ChatEntry.Kind.Queued -> QueuedView(session, kind.text, kind.last, kind.images, entry.sentID, chats)
+        is ChatEntry.Kind.Queued -> QueuedView(session, kind.text, kind.last, kind.images, kind.files, entry.sentID, chats)
         is ChatEntry.Kind.Prompt -> PromptView(session, kind.prompt, chats)
         ChatEntry.Kind.Working -> WorkingLine()
         is ChatEntry.Kind.Done -> DoneLine(kind.at)
@@ -280,7 +288,8 @@ private fun Bubble(text: String, from: String? = null, quiet: Boolean = false) {
 @Composable
 private fun ItemView(item: TimelineItem, user: String?, session: Session, agent: String?) {
     when (item.kind) {
-        TimelineItem.Kind.USER -> Bubble(item.said, from = item.speaker?.name)
+        // Only pictures or files, with no words: no empty bubble under them.
+        TimelineItem.Kind.USER -> if (item.said.isNotBlank() || item.speaker != null) Bubble(item.said, from = item.speaker?.name)
         TimelineItem.Kind.PEER -> Bubble(item.text ?: "", from = item.from, quiet = true)
         TimelineItem.Kind.ASSISTANT -> {
             val text = item.text ?: ""
@@ -325,16 +334,17 @@ internal fun MiniButton(title: String, enabled: Boolean = true, destructive: Boo
 
 /** A message waiting in a working session: an outline, not yet a bubble. The last one can be pushed in now. */
 @Composable
-private fun QueuedView(session: Session, text: String, last: Boolean, images: List<String>, id: String?, chats: Chats) {
+private fun QueuedView(session: Session, text: String, last: Boolean, images: List<String>, files: List<OutboxFile>, id: String?, chats: Chats) {
     var sending by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(start = 44.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         OutgoingRow(images, Modifier.graphicsLayer { alpha = 0.6f })
+        FileRows(files, Modifier.graphicsLayer { alpha = 0.6f })
         if (text.isNotEmpty()) {
             val line = colours.secondary.copy(alpha = colours.secondary.alpha * 0.6f)
-            val editable = id != null && images.isEmpty() && session.queueCanBeEdited
+            val editable = id != null && images.isEmpty() && files.isEmpty() && session.queueCanBeEdited
             Box {
                 Txt(
                     text,
@@ -390,6 +400,7 @@ private fun QueuedView(session: Session, text: String, last: Boolean, images: Li
 private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: Chats) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         OutgoingRow(message.images ?: emptyList())
+        FileRows(message.files ?: emptyList())
         if (message.text.isNotEmpty()) Bubble(message.text)
         val held = chats.outbox.messages.firstOrNull { it.id == message.id }
         when (state) {

@@ -14,7 +14,7 @@ public actor Sender<T: Transport> {
 
     private var picture: (@Sendable (String) async -> Data?)?
 
-    /// How a message's pictures are read from the phone's storage, by the names the outbox holds.
+    /// How a message's pictures and files are read from the phone's storage, by the names the outbox holds.
     public func pictures(_ read: @escaping @Sendable (String) async -> Data?) {
         picture = read
     }
@@ -25,6 +25,16 @@ public actor Sender<T: Transport> {
         for name in names {
             guard let bytes = await picture?(name), let image = SayImage(bytes) else { return nil }
             out.append(image)
+        }
+        return out
+    }
+
+    /// A message's files, or nil when one can't be read, is over the size a file may be, or has no name that can go.
+    private func readFiles(_ files: [OutboxFile]) async -> [SayFile]? {
+        var out: [SayFile] = []
+        for file in files {
+            guard let bytes = await picture?(file.stored), let sayFile = SayFile(name: file.name, bytes: bytes) else { return nil }
+            out.append(sayFile)
         }
         return out
     }
@@ -68,10 +78,14 @@ public actor Sender<T: Transport> {
             await save(outbox)
             let began = Date.now
             let outcome: SendOutcome
+            // Never sent without them: the words alone would say something else.
             if let pictures = await read(message.images ?? []) {
-                outcome = await client.say(message, images: pictures)
+                if let files = await readFiles(message.files ?? []) {
+                    outcome = await client.say(message, images: pictures, files: files)
+                } else {
+                    outcome = .refused("A file of this message is no longer on the phone.")
+                }
             } else {
-                // Never sent without them: the words alone would say something else.
                 outcome = .refused("A picture of this message is no longer on the phone.")
             }
             tries.append(SayTry(id: message.id, to: to, at: began, took: Date.now.timeIntervalSince(began), outcome: "\(outcome)"))

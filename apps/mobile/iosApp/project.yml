@@ -124,9 +124,10 @@ targets:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
           NSExtensionAttributes:
-            # Up to four pictures, as many as a message takes.
+            # Up to four pictures and four files of any kind, as many as a message takes.
             NSExtensionActivationRule:
               NSExtensionActivationSupportsImageWithMaxCount: 4
+              NSExtensionActivationSupportsFileWithMaxCount: 4
             # The sessions the app donates (opened, messaged) are offered in the share sheet's top row.
             IntentsSupported: [INSendMessageIntent]
     preBuildScripts: *compileShared

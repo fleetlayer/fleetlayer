@@ -3397,3 +3397,20 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   tenant.
 - **Where it lives now:** `docs/plane-identity.md` (A plane set up by its owner's app), `docs/cells.md`,
   `plugins/plane-signer/src/main.rs` (`init_for_owner`), `crates/fleetlayer-control/src/plane.rs` (`post_init`).
+
+## Sending any file from a phone app to an agent, without running out of memory or leaking metadata
+
+- **What it is:** letting a person send a PDF, a log or a spreadsheet to an agent from a phone (its picker and the
+  system share sheet), as pictures already go. An iOS share extension has about 120 MB of memory and the person may
+  pick a film; a picture's metadata (where it was taken) shouldn't go to a session that takes files but not pictures;
+  and Android's catch-all share filter also catches plain text.
+- **How it was solved:** the size is read before the bytes (iOS `fileSizeKey` inside `loadFileRepresentation`'s
+  callback, a mapped `NSData` in the app's picker; Android `OpenableColumns.SIZE`, then at most limit + 1 bytes, off
+  the main thread). A file too big arrives with its name and size and is refused by name before sending. Pictures are
+  told by their first bytes (HEIC's `ftyp` brand, TIFF and raw photos, JPEG XL), never by the type the sending app
+  claims, and drawn afresh as JPEG or refused, never sent as they are. Android reads only other apps' `content://`
+  URIs (a `file://` one could name the app's own private files) and at most four whole pictures from one share. Android takes
+  `EXTRA_TEXT` into the message box. The node's `File: <path>` lines are turned back into file chips in the chat, so
+  files sent from any client show the same.
+- **Where it lives now:** `docs/guides/phone-app.md` (the share sheet), `apps/mobile/shared/.../core/Files.kt`,
+  `ui/Pictures.*.kt`, `apps/mobile/iosApp/iosShare/ShareViewController.swift`.

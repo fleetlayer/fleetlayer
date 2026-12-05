@@ -54,7 +54,7 @@ iOS and Android alike (sc-9048). Until it's at parity, the apps people use are t
   conversation (the made-up sessions are `planning`, `docs` (working, with a subagent), `deploy` (asking permission)
   and `review` (one that can't be typed into) on `server`, and the rest of the list). `-demoExtras` adds what the
   iPhone app's demo has no picture of: `onboarding-1@server` stops to ask a question, `release-1@studio` is a
-  finished conversation with an image, a notice and a thought, `pairing-1@dana-laptop` is shared with Sam by `dana`,
+  finished conversation with an image, a file sent with a message, a notice and a thought, `pairing-1@dana-laptop` is shared with Sam by `dana`,
   and with `-demoApprover` a third request (`ap_3`, a sensitive tool's) carries words the agent wrote. `-fresh` opens as just installed, on the sign-in screen
   (only the made-up fleets answer: "Look around a demo fleet", or the device token `demo` at their address);
   `-demoLocked` puts the lock screen over the app, its prompt always cancelled; `-demoApprover` sets the phone up to

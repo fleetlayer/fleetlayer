@@ -55,6 +55,8 @@ data class OutboxMessage(
      * goes until it's sent or cleared, so the chat offers to clear it.
      */
     val inputLine: Boolean? = null,
+    /** Its files: the names they go under and are kept under on the phone. Their bytes are read when it's sent. */
+    val files: List<OutboxFile>? = null,
 ) {
     enum class Held(val raw: String) {
         /**
@@ -116,6 +118,7 @@ data class OutboxMessage(
         "id" to id.json, "to" to to.json, "text" to text.json, "createdAt" to createdAt.toSavedJson(),
         "ifStatusChangedAt" to ifStatusChangedAt.json, "state" to state.toJson(), "unanswered" to unanswered.json,
         "waiting" to waiting.json, "left" to left.json, "images" to images.json, "inputLine" to inputLine.json,
+        "files" to files?.let { list -> JsonArray(list.map { it.toJson() }) },
     )
 
     companion object {
@@ -137,11 +140,34 @@ data class OutboxMessage(
                 left = o.optional("left") { it.asBoolean() },
                 images = o.optional("images") { list -> list.asList { it.asString() } },
                 inputLine = o.optional("inputLine") { it.asBoolean() },
+                files = o.optional("files") { list -> list.asList { OutboxFile.fromJson(it) } },
             )
         }
     }
 
     object Serializer : JsonShapeSerializer<OutboxMessage>("ai.fleetlayer.mobile.core.OutboxMessage", { OutboxMessage.fromJson(it) }, { it.toJson() })
+}
+
+/**
+ * A file going with a message: the name it goes under (made safe, as the agent gets it), the name the app keeps its
+ * bytes under on the phone (empty for one only named under a message already delivered), and how many bytes it is.
+ */
+@Serializable(with = OutboxFile.Serializer::class)
+data class OutboxFile(val name: String, val stored: String, val size: Int) {
+    fun toJson(): JsonElement = jsonObjectOf("name" to name.json, "stored" to stored.json, "size" to JsonPrimitive(size))
+
+    companion object {
+        fun fromJson(json: JsonElement): OutboxFile {
+            val o = json.asObject()
+            return OutboxFile(
+                name = o.required("name") { it.asString() },
+                stored = o.required("stored") { it.asString() },
+                size = o.required("size") { it.asInt() },
+            )
+        }
+    }
+
+    object Serializer : JsonShapeSerializer<OutboxFile>("ai.fleetlayer.mobile.core.OutboxFile", { OutboxFile.fromJson(it) }, { it.toJson() })
 }
 
 /** How one try at sending went. */

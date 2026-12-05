@@ -35,6 +35,18 @@ nonisolated enum Outgoing {
         }
     }
 
+    /// Keeps a picked file exactly as it is, never opened, under a name of the app's own (never the file's), with no
+    /// extension anything would open it by; nil when it couldn't be kept.
+    static func keepFile(_ data: Data) -> String? {
+        let name = UUID().uuidString.lowercased() + ".file"
+        do {
+            try data.write(to: folder().appendingPathComponent(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return name
+        } catch {
+            return nil
+        }
+    }
+
     /// Everything kept for a fleet goes, when it's disconnected.
     static func forget(scope: String) {
         try? FileManager.default.removeItem(at: folder(scope))
@@ -139,6 +151,46 @@ struct OutgoingRow: View {
     var body: some View {
         if !names.isEmpty {
             HStack(spacing: 6) { ForEach(names, id: \.self) { OutgoingThumb(name: $0, side: 96, opens: true) } }
+        }
+    }
+}
+
+/// A file going with a message, or that went with one: its symbol, its name on one line (cut in the middle, so its
+/// extension shows), and its size under it when it's known. Never opened on the phone: only named.
+struct FileChip: View {
+    let name: String
+    var size: Int?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc").font(.system(size: 18)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name).font(.footnote).lineLimit(1).truncationMode(.middle)
+                if let size { Text(fileSize(size)).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, 12).padding(.vertical, 6)
+        .frame(minHeight: 44)
+        .frame(maxWidth: 240, alignment: .leading)
+        .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A message's files, one under another: as the phone sent them, or by the names its node gave them.
+struct FileRows: View {
+    var files: [OutboxFile] = []
+    var names: [String] = []
+
+    var body: some View {
+        if !files.isEmpty || !names.isEmpty {
+            VStack(alignment: .trailing, spacing: 5) {
+                if files.isEmpty {
+                    ForEach(Array(names.enumerated()), id: \.offset) { FileChip(name: $0.element) }
+                } else {
+                    ForEach(files, id: \.self) { FileChip(name: $0.name, size: $0.size) }
+                }
+            }
         }
     }
 }

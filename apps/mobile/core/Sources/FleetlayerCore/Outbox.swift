@@ -46,12 +46,15 @@ public struct OutboxMessage: Codable, Equatable, Sendable, Identifiable {
     public var left: Bool?
     /// Its pictures: the names the app keeps them under on the phone. Their bytes are read when it's sent.
     public var images: [String]?
+    /// Its files: the names they go under and are kept under on the phone. Their bytes are read when it's sent.
+    public var files: [OutboxFile]?
 
     public init(
         id: String, to: String, text: String, createdAt: Date, ifStatusChangedAt: String?, state: State = .queued,
-        images: [String]? = nil
+        images: [String]? = nil, files: [OutboxFile]? = nil
     ) {
         self.images = images
+        self.files = files
         self.id = id
         self.to = to
         self.text = text

@@ -71,7 +71,10 @@ fun fileStores(files: Folder): (Account) -> PhoneStore {
     return { account -> stores.getOrPut(account.id) { FileStore(files, account.scope) } }
 }
 
-/** Pictures picked for a fleet's messages, made small enough to send, as files in a folder of the fleet's own (the iPhone app's `Outgoing`). */
+/**
+ * Pictures picked for a fleet's messages, made small enough to send, and files as they were picked, in a folder of the
+ * fleet's own (the iPhone app's `Outgoing`).
+ */
 class FilePictures(
     private val folder: Folder,
     private val shrink: suspend (ByteArray, Int) -> ByteArray?,
@@ -82,6 +85,13 @@ class FilePictures(
         val small = shrink(bytes, most) ?: return null
         val name = Uuid.random().toString().lowercase() + ".jpg"
         return if (folder.write(name, small)) name else null
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    override fun keepFile(bytes: ByteArray): String? {
+        // Under a name of the app's own, with no extension anything would open it by.
+        val name = Uuid.random().toString().lowercase() + ".file"
+        return if (folder.write(name, bytes)) name else null
     }
 
     // Only a name this store gave out: never a path (the folder refuses one).

@@ -3,8 +3,10 @@ package ai.fleetlayer.mobile.ui
 import ai.fleetlayer.mobile.app.HandoffSession
 import ai.fleetlayer.mobile.app.ShareIn
 import ai.fleetlayer.mobile.app.ShareState
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.ViewSettings
+import ai.fleetlayer.mobile.core.sayFileName
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -44,13 +46,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * The share sheet's screen: the pictures shared, a line for words, and the sessions to send them to, the one picked
- * first already chosen. Send sends; Cancel or a sent message calls [done] (true once it's sent).
+ * The share sheet's screen: the pictures and files shared, a line for words (starting with `words`, text another app
+ * shared), and the sessions to send them to, the one picked first already chosen. Send sends; Cancel or a sent
+ * message calls [done] (true once it's sent).
  */
 @Composable
-fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> Unit) {
+fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", done: (Boolean) -> Unit) {
     CompositionLocalProvider(LocalPalette provides if (isSystemInDarkTheme()) Palette.dark else Palette.light) {
-        var text by remember { mutableStateOf("") }
+        var text by remember { mutableStateOf(words) }
         val scope = rememberCoroutineScope()
         val state = share.state
         val sending = state == ShareState.Sending
@@ -77,7 +80,7 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                 // Once it's waiting in the app, it's on its way: closing isn't cancelling it.
                 leading = if (queued != null) SheetButton("Done") { done(true) } else SheetButton("Cancel", enabled = !sending) { done(false) },
                 trailing = SheetButton("Send", prominent = true, enabled = share.chosen != null && !sending && (state == ShareState.Ready || failed != null)) {
-                    scope.launch { share.send(text, pictures) }
+                    scope.launch { share.send(text, items) }
                 },
             )
             // Under the bar, where it's seen however far the list is scrolled.
@@ -90,7 +93,8 @@ fun ShareInScreen(share: ShareIn, pictures: List<ByteArray>, done: (Boolean) -> 
                 Txt(notice, Type.footnote, if (failed != null) colours.red else colours.secondary, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
             }
             FormScroll {
-                Thumbs(pictures)
+                Thumbs(items.filter { it.picture }.mapNotNull { it.bytes })
+                SharedFiles(items.filter { !it.picture })
                 if (share.fleets.isEmpty()) {
                     FormSection(footer = "Sign in to your fleet in Fleetlayer first.") {}
                     return@FormScroll
@@ -162,5 +166,17 @@ private fun Thumbs(pictures: List<ByteArray>) {
                 image?.let { Image(it, contentDescription = "Picture", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             }
         }
+    }
+}
+
+/** The files being shared, by name and size, in a row. */
+@Composable
+private fun SharedFiles(files: List<SharedItem>) {
+    if (files.isEmpty()) return
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Measure.rowSide, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (file in files) FileChip(file.name?.let(::sayFileName) ?: "file", file.size.takeIf { it >= 0 })
     }
 }

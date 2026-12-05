@@ -1,9 +1,13 @@
 package ai.fleetlayer.mobile.android
 
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.ShortcutSuggestions
+import ai.fleetlayer.mobile.core.SayFile
+import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.app.androidPhone
 import ai.fleetlayer.mobile.launchShareIn
 import ai.fleetlayer.mobile.ui.ShareInScreen
+import ai.fleetlayer.mobile.ui.sharedItem
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -21,8 +25,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * "Fleetlayer" in Android's share sheet: up to four pictures from another app sent to a session, with the shared
- * screen ([ShareInScreen]). A sharing shortcut (a session opened in the app) picks its session to start with.
+ * "Fleetlayer" in Android's share sheet: up to four pictures and four files of any kind from another app, and any text
+ * it shares, sent to a session, with the shared screen ([ShareInScreen]). A sharing shortcut (a session opened in the
+ * app) picks its session to start with.
  */
 class ShareActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,19 +36,30 @@ class ShareActivity : ComponentActivity() {
         val phone = androidPhone(applicationContext)
         val share = launchShareIn(phone.handoff, phone.tokens, ShortcutSuggestions.sessionOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)))
         val shared = uris(intent).take(MOST)
+        val words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { shared.isEmpty() } ?: ""
         setContent {
-            var pictures by remember { mutableStateOf<List<ByteArray>?>(null) }
-            LaunchedEffect(Unit) { pictures = withContext(Dispatchers.IO) { shared.mapNotNull(::read) } }
-            pictures?.let { loaded ->
-                ShareInScreen(share, loaded) { sent ->
+            var items by remember { mutableStateOf<List<SharedItem>?>(null) }
+            // Never more of a file than one may be: a larger one comes with its name and size, to be refused by name.
+            // A picture may be read whole to be drawn afresh, so only as many as a message takes: one more comes with
+            // no bytes, enough to say there are too many.
+            LaunchedEffect(Unit) {
+                items = withContext(Dispatchers.IO) {
+                    val out = mutableListOf<SharedItem>()
+                    for (uri in shared) {
+                        val pictures = out.count { it.image && it.bytes != null } < SayImage.MOST
+                        sharedItem(applicationContext, uri, SayFile.MAX_BYTES, pictures = pictures)?.let(out::add)
+                    }
+                    out
+                }
+            }
+            items?.let { loaded ->
+                ShareInScreen(share, loaded, words) { sent ->
                     setResult(if (sent) Activity.RESULT_OK else Activity.RESULT_CANCELED)
                     finish()
                 }
             }
         }
     }
-
-    private fun read(uri: Uri): ByteArray? = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
 
     private fun uris(intent: Intent): List<Uri> = when (intent.action) {
         Intent.ACTION_SEND -> listOfNotNull(stream(intent))
@@ -68,7 +84,7 @@ class ShareActivity : ComponentActivity() {
         }
 
     private companion object {
-        /** As many pictures as a message takes. */
-        const val MOST = 4
+        /** As many pictures and files as a message takes. */
+        const val MOST = 8
     }
 }

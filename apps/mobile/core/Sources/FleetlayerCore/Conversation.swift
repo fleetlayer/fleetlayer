@@ -14,9 +14,12 @@ public struct SentMessage: Codable, Equatable, Sendable, Identifiable {
 
     /// Its pictures, as the outbox names them.
     public var images: [String]?
+    /// Its files, as the outbox holds them (their bytes go from the phone once it's delivered).
+    public var files: [OutboxFile]?
 
-    public init(id: String, to: String, text: String, after: ItemID?, at: Date, images: [String]? = nil) {
+    public init(id: String, to: String, text: String, after: ItemID?, at: Date, images: [String]? = nil, files: [OutboxFile]? = nil) {
         self.images = images
+        self.files = files
         self.id = id
         self.to = to
         self.text = text
@@ -40,6 +43,8 @@ public func spoken(_ text: String) -> String {
     if text.hasSuffix("]") || text.hasSuffix(":"), let line = text.range(of: typed, options: .regularExpression) {
         text = String(text[..<line.lowerBound])
     }
+    // The lines it types for a message's files (`File: <path>`), before the pictures': shown as the files, not this.
+    if text.contains("File: ") { text = fileLines(text).rest }
     return text
 }
 

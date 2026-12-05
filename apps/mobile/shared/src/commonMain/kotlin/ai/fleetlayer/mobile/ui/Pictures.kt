@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.core.imageType
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.ImageBitmap
@@ -35,10 +36,17 @@ internal val SHRINK_STEPS = listOf(2048 to 0.85, 2048 to 0.7, 1600 to 0.7, 1280 
 
 /**
  * What the message box's + offers: the phone's photo library, its files, and its camera where it has one. Each opens
- * the platform's own picker; what's picked arrives as each picture's bytes.
+ * the platform's own picker; what's picked arrives as items: a photo's bytes, or a file's name, size and bytes.
  */
 class PicturePicker(val library: () -> Unit, val files: () -> Unit, val camera: (() -> Unit)?)
 
-/** The platform's pickers, for at most `most` pictures at a time. */
+/** The most bytes a picked picture is read at, before it's made small: past this it isn't read. */
+internal const val PICTURE_READ_MAX = 64 shl 20
+
+/**
+ * The platform's pickers, for at most `most` at a time. Its file picker offers files of any kind when `anyFile` (else
+ * pictures only), and never reads one over `fileLimit` bytes that isn't a picture: that one comes with its name and
+ * size and no bytes, for the message box to say it's too big.
+ */
 @Composable
-internal expect fun rememberPicturePicker(most: Int, picked: (List<ByteArray>) -> Unit): PicturePicker
+internal expect fun rememberPicturePicker(most: Int, anyFile: Boolean, fileLimit: Int, picked: (List<SharedItem>) -> Unit): PicturePicker

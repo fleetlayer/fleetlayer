@@ -2,7 +2,9 @@
 
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.core.imageType
+import ai.fleetlayer.mobile.core.pictureLike
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -56,6 +58,7 @@ import platform.CoreGraphics.CGRectMake
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
+import platform.Foundation.NSDataReadingMappedIfSafe
 import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
 import platform.Foundation.create
@@ -93,6 +96,7 @@ import platform.UIKit.UINavigationControllerDelegateProtocol
 import platform.UIKit.UIViewController
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
+import platform.UniformTypeIdentifiers.UTTypeData
 import platform.UniformTypeIdentifiers.UTTypeImage
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
@@ -283,7 +287,10 @@ private fun presenter(): UIViewController? {
 }
 
 /** Holds the pickers' delegates, which the pickers themselves only hold weakly. */
-private class Pickers(var most: Int, var picked: (List<ByteArray>) -> Unit) {
+private class Pickers(var most: Int, var picked: (List<SharedItem>) -> Unit) {
+    var anyFile = false
+    var fileLimit = 0
+
     private val library = object : NSObject(), PHPickerViewControllerDelegateProtocol {
         override fun picker(picker: PHPickerViewController, didFinishPicking: List<*>) {
             picker.dismissViewControllerAnimated(true, null)
@@ -298,7 +305,7 @@ private class Pickers(var most: Int, var picked: (List<ByteArray>) -> Unit) {
                     dispatch_async(dispatch_get_main_queue()) {
                         out[i] = bytes
                         left -= 1
-                        if (left == 0) picked(out.filterNotNull())
+                        if (left == 0) picked(out.filterNotNull().map { SharedItem(null, it, it.size.toLong(), image = true) })
                     }
                 }
             }
@@ -308,7 +315,8 @@ private class Pickers(var most: Int, var picked: (List<ByteArray>) -> Unit) {
     private val files = object : NSObject(), UIDocumentPickerDelegateProtocol {
         override fun documentPicker(controller: UIDocumentPickerViewController, didPickDocumentsAtURLs: List<*>) {
             val urls = didPickDocumentsAtURLs.filterIsInstance<NSURL>().take(most)
-            picked(urls.mapNotNull { NSData.dataWithContentsOfURL(it)?.toByteArray() })
+            val items = urls.mapNotNull { fileItem(it, fileLimit) }
+            if (items.isNotEmpty()) picked(items)
         }
     }
 
@@ -316,7 +324,7 @@ private class Pickers(var most: Int, var picked: (List<ByteArray>) -> Unit) {
         override fun imagePickerController(picker: UIImagePickerController, didFinishPickingMediaWithInfo: Map<Any?, *>) {
             val image = didFinishPickingMediaWithInfo[UIImagePickerControllerOriginalImage] as? UIImage
             picker.dismissViewControllerAnimated(true, null)
-            image?.let { UIImageJPEGRepresentation(it, 0.9) }?.toByteArray()?.let { picked(listOf(it)) }
+            image?.let { UIImageJPEGRepresentation(it, 0.9) }?.toByteArray()?.let { picked(listOf(SharedItem(null, it, it.size.toLong(), image = true))) }
         }
 
         override fun imagePickerControllerDidCancel(picker: UIImagePickerController) {
@@ -334,7 +342,8 @@ private class Pickers(var most: Int, var picked: (List<ByteArray>) -> Unit) {
     }
 
     fun openFiles() {
-        val picker = UIDocumentPickerViewController(forOpeningContentTypes = listOf(UTTypeImage), asCopy = true)
+        // Any file that's data (not a folder or a package), or pictures only.
+        val picker = UIDocumentPickerViewController(forOpeningContentTypes = listOf(if (anyFile) UTTypeData else UTTypeImage), asCopy = true)
         picker.allowsMultipleSelection = most > 1
         picker.delegate = files
         presenter()?.presentViewController(picker, animated = true, completion = null)
@@ -349,12 +358,36 @@ private class Pickers(var most: Int, var picked: (List<ByteArray>) -> Unit) {
 }
 
 @Composable
-internal actual fun rememberPicturePicker(most: Int, picked: (List<ByteArray>) -> Unit): PicturePicker {
+internal actual fun rememberPicturePicker(most: Int, anyFile: Boolean, fileLimit: Int, picked: (List<SharedItem>) -> Unit): PicturePicker {
     val latest = rememberUpdatedState(picked)
     val pickers = remember { Pickers(most) { latest.value(it) } }
     pickers.most = maxOf(1, most)
+    pickers.anyFile = anyFile
+    pickers.fileLimit = fileLimit
     return remember(pickers) {
         val hasCamera = UIImagePickerController.isSourceTypeAvailable(UIImagePickerControllerSourceType.UIImagePickerControllerSourceTypeCamera)
         PicturePicker(library = pickers::openLibrary, files = pickers::openFiles, camera = if (hasCamera) pickers::openCamera else null)
     }
+}
+
+/**
+ * A picked file (the picker's own copy) as something to send: its name, its size, and its bytes, copied only when it's
+ * a picture by its first bytes (up to [PICTURE_READ_MAX]) or a file of at most `limit` bytes. Mapped, not read, to
+ * find that out, so a large file costs no memory. Never opened as anything but bytes. Null when it can't be read.
+ */
+internal fun fileItem(url: NSURL, limit: Int): SharedItem? {
+    val name = url.lastPathComponent
+    val data = NSData.dataWithContentsOfURL(url, NSDataReadingMappedIfSafe, null) ?: return null
+    val size = data.length.toLong()
+    val most = if (pictureLike(data.head(16))) PICTURE_READ_MAX else limit
+    if (size > most) return SharedItem(name, null, size)
+    return SharedItem(name, data.toByteArray(), size)
+}
+
+/** The first `n` bytes (or all, when there are fewer). */
+internal fun NSData.head(n: Int): ByteArray {
+    val count = minOf(n.toULong(), length).toInt()
+    val out = ByteArray(count)
+    if (count > 0) out.usePinned { memcpy(it.addressOf(0), bytes, count.toULong()) }
+    return out
 }

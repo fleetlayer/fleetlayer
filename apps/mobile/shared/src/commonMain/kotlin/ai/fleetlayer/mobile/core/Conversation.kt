@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.core
 
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 
 /**
@@ -20,10 +21,12 @@ data class SentMessage(
     val at: Instant,
     /** Its pictures, as the outbox names them. */
     val images: List<String>? = null,
+    /** Its files, as the outbox holds them (their bytes go from the phone once it's delivered). */
+    val files: List<OutboxFile>? = null,
 ) {
     fun toJson(): JsonElement = jsonObjectOf(
         "id" to id.json, "to" to to.json, "text" to text.json, "after" to after?.toJson(), "at" to at.toSavedJson(),
-        "images" to images.json,
+        "images" to images.json, "files" to files?.let { list -> JsonArray(list.map { it.toJson() }) },
     )
 
     companion object {
@@ -36,6 +39,7 @@ data class SentMessage(
                 after = o.optional("after") { ItemID.fromJson(it) },
                 at = o.required("at") { it.asSavedTime() },
                 images = o.optional("images") { list -> list.asList { it.asString() } },
+                files = o.optional("files") { list -> list.asList { OutboxFile.fromJson(it) } },
             )
         }
     }
@@ -62,6 +66,8 @@ fun spoken(text: String): String {
     if (out.endsWith("]") || out.endsWith(":")) {
         picturesLine(out)?.let { out = out.substring(0, it) }
     }
+    // The lines it types for a message's files (`File: <path>`), before the pictures': shown as the files, not this.
+    if (out.contains("File: ")) out = fileLines(out).first
     return out
 }
 

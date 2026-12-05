@@ -1,6 +1,12 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.core.imageType
+import ai.fleetlayer.mobile.core.pictureLike
+import android.content.ContentResolver
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -10,6 +16,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -17,7 +24,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -106,21 +115,72 @@ private fun turn(bitmap: Bitmap, orientation: Int): Bitmap {
 
 /** Android's photo picker and its file picker. No camera: taking a photo needs a file to put it in, for stage 4. */
 @Composable
-internal actual fun rememberPicturePicker(most: Int, picked: (List<ByteArray>) -> Unit): PicturePicker {
+internal actual fun rememberPicturePicker(most: Int, anyFile: Boolean, fileLimit: Int, picked: (List<SharedItem>) -> Unit): PicturePicker {
     val context = LocalContext.current
     val latest = rememberUpdatedState(picked)
-    val read = { uris: List<android.net.Uri> ->
-        val bytes = uris.take(maxOf(1, most)).mapNotNull { uri -> runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull() }
-        if (bytes.isNotEmpty()) latest.value(bytes)
+    val limit = rememberUpdatedState(fileLimit)
+    val scope = rememberCoroutineScope()
+    // Read off the main thread: a file may come from a cloud drive, over the network.
+    val read = { uris: List<android.net.Uri>, named: Boolean ->
+        scope.launch {
+            val items = withContext(Dispatchers.IO) { uris.take(maxOf(1, most)).mapNotNull { sharedItem(context, it, limit.value, named) } }
+            if (items.isNotEmpty()) latest.value(items)
+        }
+        Unit
     }
     // The photo picker takes at least two at a time; one more than room is left trimmed off.
-    val library = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxOf(2, most))) { read(it) }
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { read(it) }
+    val library = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxOf(2, most))) { read(it, false) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { read(it, true) }
+    val any = rememberUpdatedState(anyFile)
     return remember(library, files) {
         PicturePicker(
             library = { library.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-            files = { files.launch(arrayOf("image/*")) },
+            files = { files.launch(if (any.value) arrayOf("*/*") else arrayOf("image/*")) },
             camera = null,
         )
     }
+}
+
+/**
+ * What a content URI holds, as something to send: its name when `named` (a document's display name), its size, and
+ * its bytes, read only when it's a picture by its first bytes (up to [PICTURE_READ_MAX], and only when `pictures`) or a
+ * file of at most `limit` bytes. Never opened as anything but bytes. Null when it can't be read at all, or isn't
+ * another app's content. Blocks: call it off the main thread.
+ */
+fun sharedItem(context: Context, uri: Uri, limit: Int, named: Boolean = true, pictures: Boolean = true): SharedItem? = runCatching {
+    // Only another app's content: a file:// URI read in this process could name the app's own private files.
+    if (uri.scheme != ContentResolver.SCHEME_CONTENT || uri.authority?.startsWith(context.packageName) == true) return@runCatching null
+    val resolver = context.contentResolver
+    var name: String? = null
+    var size = -1L
+    if (named) {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                if (!c.isNull(0)) name = c.getString(0)
+                if (!c.isNull(1)) size = c.getLong(1)
+            }
+        }
+    }
+    resolver.openInputStream(uri)?.use { input ->
+        // What it is by its first bytes, never by the type the sending app gave it.
+        val head = readAtMost(input, 15)
+        val picture = pictureLike(head)
+        val most = if (picture) PICTURE_READ_MAX else limit
+        if ((picture && !pictures) || size > most) return@runCatching SharedItem(name, null, size, image = picture)
+        val rest = if (head.size < 16) ByteArray(0) else readAtMost(input, most - head.size)
+        val bytes = head + rest
+        if (bytes.size > most) SharedItem(name, null, maxOf(size, bytes.size.toLong()), image = picture) else SharedItem(name, bytes, bytes.size.toLong(), image = picture)
+    }
+}.getOrNull()
+
+/** Up to `most` + 1 bytes of `input`: one more than `most` says it's bigger, without reading the rest. */
+private fun readAtMost(input: InputStream, most: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (out.size() <= most) {
+        val n = input.read(buffer, 0, minOf(buffer.size, most + 1 - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
 }

@@ -1,8 +1,10 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.AttachLimits
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.SendOutcome
@@ -17,7 +19,13 @@ import ai.fleetlayer.mobile.core.statusMark
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.asBoolean
 import ai.fleetlayer.mobile.core.asObject
+import ai.fleetlayer.mobile.core.asInt
+import ai.fleetlayer.mobile.core.asList
 import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.fileSize
+import ai.fleetlayer.mobile.core.pictureFileName
+import ai.fleetlayer.mobile.core.pictureLike
+import ai.fleetlayer.mobile.core.sayFileName
 import ai.fleetlayer.mobile.core.json
 import ai.fleetlayer.mobile.core.jsonObjectOf
 import ai.fleetlayer.mobile.core.optional
@@ -144,7 +152,20 @@ data class HandoffSession(
 }
 
 /**
- * The share sheet: pictures (and words, if the person adds some) from another app, sent to a session the person
+ * Something another app shared, or the person picked: its name when it came with one, its bytes (null when it's over
+ * what can be read, so it was never read), and how many bytes it is. `image`: the platform said it's a picture (the
+ * photo library, the camera, a share of an image).
+ */
+class SharedItem(val name: String?, val bytes: ByteArray?, val size: Long, val image: Boolean = false) {
+    /**
+     * Whether it's a picture: by what the platform said or by its first bytes. A picture is always drawn afresh, or
+     * refused when it can't be: never sent as it is, with its metadata.
+     */
+    val picture: Boolean get() = image || bytes?.let(::pictureLike) == true
+}
+
+/**
+ * The share sheet: pictures and files (and words, if the person adds some) from another app, sent to a session the person
  * picks. The list comes from the [Handoff] at once and from the fleet when it answers; the session opened last in the
  * app, or the one a suggestion named ([suggested]), is picked to start with. Nothing goes until [send].
  */
@@ -221,23 +242,56 @@ class ShareIn(
         if (chosen == null || sessions.none { it.address == chosen }) chosen = sessions.firstOrNull()?.address
     }
 
-    /** Sends `text` and `pictures` to the chosen session. True once the fleet has it. */
-    suspend fun send(text: String, pictures: List<ByteArray>): Boolean {
+    /** Sends `text` and what was shared to the chosen session. True once the fleet has it. */
+    suspend fun send(text: String, items: List<SharedItem>): Boolean {
         val shown = fleet ?: return false
         val to = chosen ?: return false
         val client = client(shown) ?: return failed("Sign in to ${shown.account.host} in Fleetlayer first.")
         state = ShareState.Sending
         val session = live[to]
-        val most = session?.mostPictures ?: SayImage.MOST
-        if (pictures.size > most) return failed(if (most == 1) "This session takes one picture at a time." else "This session takes up to $most pictures at a time.")
-        val each = session?.pictureBytes ?: minOf(SayImage.MAX_BYTES, SayImage.MAX_TOTAL / maxOf(1, pictures.size))
-        val images = pictures.map { bytes -> shrink(bytes, each)?.let(SayImage::from) ?: return failed("One of these pictures can't be sent.") }
+        // A session the fleet hasn't answered for yet: what every node takes, and files left for the fleet to check.
+        val limits = session?.let { AttachLimits.of(it, it.takesPictures != false) }
+            ?: AttachLimits.UNKNOWN.copy(files = SayFile.MOST, total = SayImage.MAX_TOTAL)
+        val (pictures, others) = items.partition { it.picture && limits.pictures > 0 }
+        others.firstOrNull { it.bytes == null || it.size > limits.fileBytes }?.let {
+            return failed("${it.name?.let(::sayFileName) ?: "One of these files"} is too big to send: at most ${fileSize(limits.fileBytes.toLong())} a file.")
+        }
+        if (others.isNotEmpty() && limits.files == 0) {
+            return failed(if (limits.pictures > 0) "This session takes pictures, not other files." else "This session takes words only.")
+        }
+        if (pictures.size > limits.pictures) {
+            return failed(if (limits.pictures == 1) "This session takes one picture at a time." else "This session takes up to ${limits.pictures} pictures at a time.")
+        }
+        if (others.size > limits.files) {
+            return failed(if (limits.files == 1) "This session takes one file at a time." else "This session takes up to ${limits.files} files at a time.")
+        }
+        // Each file's name and the bytes that go.
+        val kept = mutableListOf<SharedFile>()
+        for (item in others) {
+            val bytes = item.bytes ?: return failed("${item.name?.let(::sayFileName) ?: "One of these files"} is too big to send.")
+            // A picture to a session that takes files but not pictures is still drawn afresh, so its metadata stays here.
+            val (name, sent) = if (item.picture) pictureFileName(item.name) to shrink(bytes, limits.fileBytes) else (item.name ?: "file") to bytes
+            val safe = sayFileName(name)
+            if (sent == null || safe == null) return failed("${item.name?.let(::sayFileName) ?: "One of these files"} can't be sent.")
+            kept += SharedFile(safe, sent.size, sent)
+        }
+        val files = kept.map { SayFile.from(it.name, it.bytes!!) ?: return failed("${it.name} can't be sent.") }
+        val room = limits.total - kept.sumOf { it.size }
+        val each = minOf(limits.pictureBytes, room / maxOf(1, pictures.size))
+        if (room < 0 || (pictures.isNotEmpty() && each <= 0)) {
+            return failed("These come to over ${fileSize(limits.total.toLong())} together: send some in another message.")
+        }
+        val images = pictures.map { item ->
+            val bytes = item.bytes ?: return failed("One of these pictures is too big to read here.")
+            shrink(bytes, each)?.let(SayImage::from) ?: return failed("One of these pictures can't be sent.")
+        }
         val message = OutboxMessage(
             id = OutboxMessage.newID(), to = to, text = Sayable.normal(text), createdAt = Clock.System.now(), ifStatusChangedAt = null,
             images = images.indices.map { "shared-$it" }.ifEmpty { null },
         )
-        val shared = SharedMessage(shown.account, message.id, to, message.text, message.createdAt)
-        return when (val outcome = client.say(message, images)) {
+        // Named under the message; the bytes stay with it only while it waits to go.
+        val shared = SharedMessage(shown.account, message.id, to, message.text, message.createdAt, files = kept.map { it.copy(bytes = null) })
+        return when (val outcome = client.say(message, images, files)) {
             SendOutcome.Sent -> {
                 sentFolder?.let { shared.leave(it, images) }
                 state = ShareState.Sent
@@ -245,9 +299,9 @@ class ShareIn(
             }
             // As the chat does: kept to go again, here by the app, which takes it from the App Group when it next runs.
             // The same ID goes again, so a try the control plane already holds isn't typed twice.
-            SendOutcome.NoAnswer -> queue(shared, images, "Couldn't reach ${shown.account.host}", unanswered = true)
+            SendOutcome.NoAnswer -> queue(shared.copy(files = kept), images, "Couldn't reach ${shown.account.host}", unanswered = true)
                 ?: failed("Couldn't reach ${shown.account.host}. Try again.")
-            is SendOutcome.TryLater -> queue(shared, images, outcome.why, left = outcome.left)
+            is SendOutcome.TryLater -> queue(shared.copy(files = kept), images, outcome.why, left = outcome.left)
                 ?: failed(outcome.why ?: "The session can't take it now. Try again.")
             is SendOutcome.Refused -> failed(outcome.why)
             is SendOutcome.LeftGone -> failed(outcome.why)
@@ -307,10 +361,18 @@ sealed interface ShareState {
     data class Failed(val why: String) : ShareState
 }
 
+/** A file that went with a shared message, or waits to: its name, its size, and its bytes while it waits. */
+data class SharedFile(val name: String, val size: Int, val bytes: ByteArray? = null) {
+    override fun equals(other: Any?): Boolean =
+        other is SharedFile && other.name == name && other.size == size && (other.bytes?.contentEquals(bytes ?: return false) ?: (bytes == null))
+
+    override fun hashCode(): Int = name.hashCode() * 31 + size
+}
+
 /**
  * A message the share sheet sent, left in the App Group's folder until the app takes it ([take]): the app keeps it
  * as one of its own sent messages, so the conversation shows its pictures over the session's copy, as it does for a
- * message sent from the app. Its pictures are files beside it, `<id>-<n>`.
+ * message sent from the app. Its pictures are files beside it, `<id>-<n>`, and a queued one's files `<id>-f<n>`.
  */
 data class SharedMessage(
     val account: Account,
@@ -326,7 +388,10 @@ data class SharedMessage(
     val unanswered: Boolean = false,
     /** The share sheet's try left its text in the session's input line. */
     val left: Boolean = false,
+    /** Its files: names and sizes, and the bytes of a queued one's, to go when the app sends it. */
+    val files: List<SharedFile> = emptyList(),
 ) {
+
     fun toJson(): JsonElement = jsonObjectOf(
         "fleet" to account.id.json,
         "address" to account.address.json,
@@ -339,6 +404,7 @@ data class SharedMessage(
         "waiting" to waiting?.json,
         "unanswered" to (if (unanswered) JsonPrimitive(true) else null),
         "left" to (if (left) JsonPrimitive(true) else null),
+        "files" to files.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { jsonObjectOf("name" to it.name.json, "size" to JsonPrimitive(it.size)) }) },
     )
 
     /**
@@ -350,6 +416,9 @@ data class SharedMessage(
         images.forEachIndexed { n, image ->
             val bytes = runCatching { kotlin.io.encoding.Base64.Default.decode(image.data) }.getOrNull() ?: return false
             if (!folder.write("$id-$n", bytes)) return false
+        }
+        files.forEachIndexed { n, file ->
+            if (file.bytes != null && !folder.write("$id-f$n", file.bytes)) return false
         }
         return folder.write("$id.json", toJson().toString().encodeToByteArray())
     }
@@ -372,12 +441,24 @@ data class SharedMessage(
                         waiting = o.optional("waiting") { it.asString() },
                         unanswered = o.optional("unanswered") { it.asBoolean() } ?: false,
                         left = o.optional("left") { it.asBoolean() } ?: false,
+                        files = o.optional("files") { list ->
+                            list.asList { f ->
+                                val file = f.asObject()
+                                SharedFile(file.required("name") { it.asString() }, file.required("size") { it.asInt() })
+                            }
+                        } ?: emptyList(),
                     )
                 }
                 if (message != null && (message.account.id != account.id || message.account.address != account.address)) continue
-                val pictures = names.filter { it.startsWith("${name.removeSuffix(".json")}-") }.sorted()
-                if (message != null) out += message to pictures.mapNotNull { folder.read(it) }
-                for (picture in pictures) folder.remove(picture)
+                val stem = "${name.removeSuffix(".json")}-"
+                val beside = names.filter { it.startsWith(stem) }
+                // Pictures are `<id>-<n>`, files `<id>-f<n>`.
+                val pictures = beside.filter { n -> n.substring(stem.length).let { it.isNotEmpty() && it.all(Char::isDigit) } }.sortedBy { it.substring(stem.length).toInt() }
+                if (message != null) {
+                    val files = message.files.mapIndexed { n, f -> f.copy(bytes = if (message.queued) folder.read("${stem}f$n") else null) }
+                    out += message.copy(files = files) to pictures.mapNotNull { folder.read(it) }
+                }
+                for (other in beside) folder.remove(other)
                 folder.remove(name)
             }
             return out

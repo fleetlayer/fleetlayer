@@ -34,11 +34,12 @@ app talks to.
   secure hardware, which never leave it.
 - Recent conversations, your settings, and messages still to be sent, in the app's own files. Deleting the app removes
   them.
-- Pictures you choose or take are sent only to the session you send them to. The camera is used only when you take
-  a picture.
+- Pictures and files you choose or take are sent only to the session you send them to, and kept in the app's files
+  only until they're delivered. Files go as they are and are never opened on the phone. The camera is used only when
+  you take a picture.
 - For sharing from other apps (from version 0.2): the names of your sessions and a copy of the device token, in a
-  folder and a Keychain group that only Fleetlayer and its share extension can read. Pictures you share go only to
-  the session you pick; one that can't go yet waits in that folder until the app sends it. The sessions you open are offered in iOS's share sheet, from suggestions iOS keeps on the
+  folder and a Keychain group that only Fleetlayer and its share extension can read. Pictures and files you share go
+  only to the session you pick; one that can't go yet waits in that folder until the app sends it. The sessions you open are offered in iOS's share sheet, from suggestions iOS keeps on the
   phone; signing out of a fleet deletes them.
 - On Android, sharing works the same way: the names of your sessions stay in the app's own files, and the sessions
   you open are offered in Android's share sheet as shortcuts kept on the phone.

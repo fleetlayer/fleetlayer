@@ -17,7 +17,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * outbox before a message goes out and after its answer, so closing the app at any point loses and repeats nothing.
  *
  * Its operations take turns: each change to the outbox, with its save, finishes before the next starts. Only the
- * sending itself (and reading a message's pictures) happens outside a turn, so a message can be added or changed while
+ * sending itself (and reading a message's pictures and files) happens outside a turn, so a message can be added or changed while
  * another is on its way. `save`, `tried` and the picture reader must not call back into the sender: they run inside a
  * turn, and would wait for it forever.
  *
@@ -50,7 +50,7 @@ class Sender<T : Transport>(private val client: Client<T>, outbox: Outbox, priva
 
     private var picture: (suspend (String) -> ByteArray?)? = null
 
-    /** How a message's pictures are read from the phone's storage, by the names the outbox holds. */
+    /** How a message's pictures and files are read from the phone's storage, by the names the outbox holds. */
     suspend fun pictures(read: suspend (String) -> ByteArray?) {
         mutex.withLock { picture = read }
     }
@@ -66,6 +66,16 @@ class Sender<T : Transport>(private val client: Client<T>, outbox: Outbox, priva
         for (name in names) {
             val bytes = reader?.invoke(name) ?: return null
             out.add(SayImage.from(bytes) ?: return null)
+        }
+        return out
+    }
+
+    /** A message's files, or null when one can't be read, is over the size a file may be, or has no name that can go. */
+    private suspend fun readFiles(files: List<OutboxFile>, reader: (suspend (String) -> ByteArray?)?): List<SayFile>? {
+        val out = mutableListOf<SayFile>()
+        for (file in files) {
+            val bytes = reader?.invoke(file.stored) ?: return null
+            out.add(SayFile.from(file.name, bytes) ?: return null)
         }
         return out
     }
@@ -113,11 +123,12 @@ class Sender<T : Transport>(private val client: Client<T>, outbox: Outbox, priva
                 } ?: break
                 val began = Clock.System.now()
                 val pictures = read(message.images ?: emptyList(), reader)
+                val files = if (pictures != null) readFiles(message.files ?: emptyList(), reader) else null
                 // Never sent without them: the words alone would say something else.
-                val outcome = if (pictures != null) {
-                    client.say(message, pictures)
-                } else {
-                    SendOutcome.Refused("A picture of this message is no longer on the phone.")
+                val outcome = when {
+                    pictures == null -> SendOutcome.Refused("A picture of this message is no longer on the phone.")
+                    files == null -> SendOutcome.Refused("A file of this message is no longer on the phone.")
+                    else -> client.say(message, pictures, files)
                 }
                 mutex.withLock {
                     tries = (tries + SayTry(message.id, message.to, began, Clock.System.now() - began, outcome.description)).takeLast(60)

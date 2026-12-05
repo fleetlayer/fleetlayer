@@ -330,6 +330,12 @@ Most releases need only the installer or a node's own update. These need more, o
   waits in the browser), shows your message at once until the session has it, and says what happened (sent, queued,
   or why not, in the control plane's words). Stop ends a turn, and what waits in the session's queue shows above the
   box with Send now.
+- **Send files from the phone app.** The message box's + takes any file from the phone's files as well as photos, and
+  Fleetlayer in the share sheet takes files of any kind from other apps (and text, on Android), to a session whose
+  node takes files: at most 4, 5 MB each, 8 MB together with the pictures. A file goes as it is, never opened on the
+  phone, and one too big is refused by name before anything is sent. Pictures are still made small first, and a
+  picture to a session that takes files but not pictures goes as a JPEG drawn afresh, so its metadata stays behind.
+  Sent files show as chips with their names under the message, from the node's `File:` lines, whichever app sent them.
 - **Send files with a message.** Files of any kind (a PDF, a log, a spreadsheet) go with what a person says, from the
   dashboard's message box (pick, paste or drop them) or any client of `POST /v1/sessions/say` (`files: [{name,
   data}]`): at most 4, 5 MB each, 8 MB together with the pictures. The control plane gives each a safe name and sends

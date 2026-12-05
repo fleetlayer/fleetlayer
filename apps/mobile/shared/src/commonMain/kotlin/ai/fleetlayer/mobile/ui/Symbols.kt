@@ -350,6 +350,22 @@ object Symbols {
         fill { circle(16.8f, 7.4f, 1.4f) }
     }
 
+    /** doc, a file going with a message. */
+    val doc = symbol("doc") {
+        stroke(1.7f) {
+            moveTo(14f, 3f)
+            lineTo(7f, 3f)
+            arcTo(2f, 2f, 0f, false, false, 5f, 5f)
+            lineTo(5f, 19f)
+            arcTo(2f, 2f, 0f, false, false, 7f, 21f)
+            lineTo(17f, 21f)
+            arcTo(2f, 2f, 0f, false, false, 19f, 19f)
+            lineTo(19f, 8f)
+            close()
+            moveTo(14f, 3f); lineTo(14f, 8f); lineTo(19f, 8f)
+        }
+    }
+
     val camera = symbol("camera") {
         stroke(1.7f) {
             moveTo(3f, 8.5f)

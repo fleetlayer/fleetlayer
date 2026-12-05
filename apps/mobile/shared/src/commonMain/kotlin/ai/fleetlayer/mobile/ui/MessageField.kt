@@ -1,10 +1,16 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.picturesOffered
+import ai.fleetlayer.mobile.core.AttachLimits
+import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.SayProblem
 import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.fileSize
+import ai.fleetlayer.mobile.core.pictureFileName
+import ai.fleetlayer.mobile.core.sayFileName
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,12 +18,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -59,8 +67,10 @@ fun Composer(session: Session, sent: () -> Unit) {
     var draft by remember(key) { mutableStateOf(chats.drafts[key] ?: "") }
     var stopping by remember(key) { mutableStateOf(false) }
     var stopProblem by remember(key) { mutableStateOf<String?>(null) }
-    // The pictures going with the message, by the names they're kept under.
+    // The pictures going with the message, by the names they're kept under, with their sizes; and its files.
     var attached by remember(key) { mutableStateOf(listOf<String>()) }
+    var pictureSizes by remember(key) { mutableStateOf(mapOf<String, Int>()) }
+    var files by remember(key) { mutableStateOf(listOf<OutboxFile>()) }
     var reading by remember(key) { mutableIntStateOf(0) }
     var choosing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -70,13 +80,57 @@ fun Composer(session: Session, sent: () -> Unit) {
         chats.draft(key, text)
     }
 
-    val picker = rememberPicturePicker(maxOf(1, session.mostPictures - attached.size)) { picked ->
+    val picturesTaken = session.takesPictures ?: picturesOffered(model.fleet.nodes.firstOrNull { it.name == session.node }?.version)
+    val limits = AttachLimits.of(session, picturesTaken)
+
+    /** Adds one picked item as a picture or a file, as the session takes them; the reason when it can't go. */
+    suspend fun add(item: SharedItem): String? {
+        val shown = item.name?.let(::sayFileName)
+        val bytes = item.bytes ?: return "${shown ?: "That file"} is too big to send: at most ${fileSize(limits.fileBytes.toLong())} a file."
+        if (item.picture && limits.pictures > 0) {
+            if (attached.size >= limits.pictures) return if (limits.pictures == 1) "One picture at a time here." else "At most ${limits.pictures} pictures with one message."
+            val name = chats.pictures.keep(bytes, limits.pictureBytes) ?: return "That picture can't be sent."
+            attached = attached + name
+            pictureSizes = pictureSizes + (name to (chats.pictures.read(name)?.size ?: 0))
+        } else {
+            if (limits.files == 0) return if (limits.pictures > 0) "This session takes pictures, not other files." else "This session takes words only."
+            if (files.size >= limits.files) return if (limits.files == 1) "One file at a time here." else "At most ${limits.files} files with one message."
+            val file = if (item.picture) {
+                // A picture to a session that takes files but not pictures is still drawn afresh, so its metadata stays here.
+                val stored = chats.pictures.keep(bytes, limits.fileBytes) ?: return "That picture can't be sent."
+                OutboxFile(sayFileName(pictureFileName(item.name)) ?: "picture.jpg", stored, chats.pictures.read(stored)?.size ?: 0)
+            } else {
+                if (bytes.size > limits.fileBytes) return "${shown ?: "That file"} is too big to send: at most ${fileSize(limits.fileBytes.toLong())} a file."
+                val stored = chats.pictures.keepFile(bytes) ?: return "That file couldn't be kept to send."
+                OutboxFile(shown ?: "file", stored, bytes.size)
+            }
+            files = files + file
+        }
+        if (pictureSizes.values.sum() + files.sumOf { it.size } > limits.total) {
+            // The last one added goes back off.
+            if (files.isNotEmpty() && !(item.picture && limits.pictures > 0)) {
+                chats.pictures.remove(files.last().stored)
+                files = files.dropLast(1)
+            } else {
+                val last = attached.last()
+                chats.pictures.remove(last)
+                attached = attached.dropLast(1)
+                pictureSizes = pictureSizes - last
+            }
+            return "Those come to over ${fileSize(limits.total.toLong())} together: send some in another message."
+        }
+        return null
+    }
+
+    val room = maxOf(0, limits.pictures - attached.size) + maxOf(0, limits.files - files.size)
+    val picker = rememberPicturePicker(maxOf(1, room), anyFile = session.takesFiles, fileLimit = limits.fileBytes) { picked ->
         scope.launch {
-            for (bytes in picked) {
+            stopProblem = null
+            for (item in picked) {
                 reading += 1
-                val name = chats.pictures.keep(bytes, session.pictureBytes)
+                val problem = add(item)
                 reading -= 1
-                if (name != null && attached.size < session.mostPictures) attached = attached + name else stopProblem = "That picture can't be sent."
+                if (problem != null) stopProblem = problem
             }
         }
     }
@@ -92,22 +146,39 @@ fun Composer(session: Session, sent: () -> Unit) {
     val trouble = if (draft.isEmpty()) null else Sayable.problem(draft)
     val sendable = when {
         reading > 0 -> false
-        attached.isEmpty() -> trouble == null && draft.isNotEmpty()
+        attached.isEmpty() && files.isEmpty() -> trouble == null && draft.isNotEmpty()
         else -> trouble == null || trouble == SayProblem.Empty
     }
     Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val problem = trouble?.takeIf { it != SayProblem.Empty }?.let(::explain) ?: stopProblem
         if (problem != null) Txt(problem, Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
-        if (attached.isNotEmpty() || reading > 0) {
-            Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
+            Row(
+                // Each with room for its mark at the top right, which the scrolling would otherwise cut off.
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 for (name in attached) {
-                    Box {
+                    Box(Modifier.padding(top = 6.dp, end = 6.dp)) {
                         OutgoingThumb(name)
                         RemoveBadge(
                             Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp),
                         ) {
                             attached = attached - name
+                            pictureSizes = pictureSizes - name
                             chats.pictures.remove(name)
+                        }
+                    }
+                }
+                for (file in files) {
+                    Box(Modifier.padding(top = 6.dp, end = 6.dp)) {
+                        FileChip(file.name, file.size.toLong())
+                        RemoveBadge(
+                            Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-6).dp),
+                        ) {
+                            files = files - file
+                            chats.pictures.remove(file.stored)
                         }
                     }
                 }
@@ -115,9 +186,8 @@ fun Composer(session: Session, sent: () -> Unit) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val offered = session.takesPictures ?: picturesOffered(model.fleet.nodes.firstOrNull { it.name == session.node }?.version)
-            if (offered) {
-                val full = attached.size >= session.mostPictures
+            if (limits.pictures > 0 || limits.files > 0) {
+                val full = attached.size >= limits.pictures && files.size >= limits.files
                 Box {
                     Box(
                         Modifier
@@ -174,8 +244,10 @@ fun Composer(session: Session, sent: () -> Unit) {
                     .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable && shows) {
                         val text = draft
                         type("")
-                        chats.say(text, session, attached)
+                        chats.say(text, session, attached, files)
                         attached = emptyList()
+                        pictureSizes = emptyMap()
+                        files = emptyList()
                         sent()
                     },
                 contentAlignment = Alignment.Center,

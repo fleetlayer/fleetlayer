@@ -206,8 +206,22 @@ starts the activity with `Intent.EXTRA_SHORTCUT_ID`, which picks the session. Gi
 Code: `androidApp/.../ShareActivity.kt`, `ShareSuggestions.android.kt`.
 
 The screen is shared Compose (`ShareInScreen`), hosted by `apps/mobile/iosApp/iosShare/ShareViewController.swift`,
-which loads the pictures (a screenshot from the markup screen comes as an image, not a file). Code:
+which loads the pictures (a screenshot from the markup screen comes as an image, not a file) and the files. Code:
 `apps/mobile/shared/.../app/ShareIn.kt`, `Keychain.ios.kt` (`KeychainTokens`), `ShareSuggestions.ios.kt`.
+
+Files of any kind take three things the pictures didn't:
+
+- **Know a file's size before reading it.** A share extension gets little memory (around 120 MB), and the person may
+  share a film. iOS: `loadFileRepresentation` hands over a URL that's only there inside its callback, so read
+  `fileSizeKey` there and copy the bytes only when they're within the limit. The app's own picker maps the file
+  (`NSDataReadingMappedIfSafe`) to look at its size and first bytes. Android: ask the provider for `OpenableColumns.SIZE`,
+  then read at most one byte past the limit, off the main thread (a document can come from a cloud drive). A file too
+  big still comes through with its name and size, so the person is told which one, before anything is sent.
+- **Android's `*/*` filter matches text too.** With the share activity open to any type, a link or a paragraph shared
+  from a browser arrives with `EXTRA_TEXT` and no stream: put it in the message box rather than showing an empty share.
+  The `<share-target>` in `shortcuts.xml` needs the same type, or the session shortcuts stop showing for files.
+- **Swift 6 and Kotlin objects.** A Kotlin class isn't `Sendable`, so the extension loads tuples of `String`, `Data`
+  and `Int64` off the main actor and builds `SharedItems` (the Kotlin side's collector) on it.
 
 ## Approving with Touch ID or Face ID: what's read is what's signed
 

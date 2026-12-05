@@ -232,7 +232,9 @@ fun AddPicture(added: (String) -> Unit = {}) {
             if (name == null) problem = failed else added(name)
         }
     }
-    val picker = rememberPicturePicker(most = 1) { picked -> picked.firstOrNull()?.let { bytes -> take("That picture couldn't be read.") { bytes } } }
+    val picker = rememberPicturePicker(most = 1, anyFile = false, fileLimit = 0) { picked ->
+        picked.firstOrNull()?.let { item -> take("That picture couldn't be read.") { item.bytes } }
+    }
     Box {
         if (busy) {
             Spinner()

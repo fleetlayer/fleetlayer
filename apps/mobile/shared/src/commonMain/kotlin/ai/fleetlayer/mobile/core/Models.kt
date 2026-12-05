@@ -200,6 +200,9 @@ data class Session(
     /** Whether pictures can go with a message; null when its node doesn't say, and its version decides. */
     val takesPictures: Boolean? get() = capabilities?.let { it.say?.pictures != null }
 
+    /** Whether files of any kind can go with a message: only when its node says so (an older one would drop them). */
+    val takesFiles: Boolean get() = capabilities?.say?.files != null
+
     val canBeStopped: Boolean get() = capabilities?.let { it.interrupt == true } ?: true
     val queueCanBeEdited: Boolean get() = capabilities?.let { it.queue?.edit == true } ?: true
     val queueCanBeSentNow: Boolean get() = capabilities?.let { it.queue?.sendNow == true } ?: true
@@ -251,6 +254,15 @@ data class Session(
             val pictures = capabilities?.say?.pictures
             return maxOf(1, minOf(pictures?.maxBytes ?: SayImage.MAX_BYTES, (pictures?.totalBytes ?: SayImage.MAX_TOTAL) / mostPictures))
         }
+
+    /** The most files one message to it may carry: none when it takes no files. */
+    val mostFiles: Int get() = capabilities?.say?.files?.let { maxOf(1, it.max ?: SayFile.MOST) } ?: 0
+
+    /** The most bytes one file may be. */
+    val fileBytes: Int get() = maxOf(1, capabilities?.say?.files?.maxBytes ?: SayFile.MAX_BYTES)
+
+    /** The most bytes a message's pictures and files may come to together. */
+    val attachedBytes: Int get() = maxOf(1, capabilities?.say?.files?.totalBytes ?: SayImage.MAX_TOTAL)
 
     companion object {
         fun fromJson(json: JsonElement): Session {
@@ -312,7 +324,12 @@ data class Capabilities(
     val subagents: Boolean? = null,
     val transcript: Boolean? = null,
 ) {
-    data class Say(val whileWorking: WhileWorking? = null, val multiline: Boolean? = null, val pictures: Pictures? = null) {
+    data class Say(
+        val whileWorking: WhileWorking? = null,
+        val multiline: Boolean? = null,
+        val pictures: Pictures? = null,
+        val files: Files? = null,
+    ) {
         /** What happens to a message said while it works: it waits its turn, it's taken in at once, or it's refused. */
         enum class WhileWorking(val raw: String) {
             QUEUE("queue"), STEER("steer"), WAIT("wait");
@@ -337,6 +354,20 @@ data class Capabilities(
             }
         }
 
+        /** Files of any kind with a message: how many, how big each, and how big with the pictures together. */
+        data class Files(val max: Int? = null, val maxBytes: Int? = null, val totalBytes: Int? = null) {
+            companion object {
+                fun fromJson(json: JsonElement): Files {
+                    val o = json.asObject()
+                    return Files(
+                        max = o.optional("max") { it.asInt() },
+                        maxBytes = o.optional("maxBytes") { it.asInt() },
+                        totalBytes = o.optional("totalBytes") { it.asInt() },
+                    )
+                }
+            }
+        }
+
         companion object {
             fun fromJson(json: JsonElement): Say {
                 val o = json.asObject()
@@ -344,6 +375,7 @@ data class Capabilities(
                     whileWorking = o.optional("whileWorking") { WhileWorking.fromJson(it) },
                     multiline = o.optional("multiline") { it.asBoolean() },
                     pictures = o.optional("pictures") { Pictures.fromJson(it) },
+                    files = o.optional("files") { Files.fromJson(it) },
                 )
             }
         }

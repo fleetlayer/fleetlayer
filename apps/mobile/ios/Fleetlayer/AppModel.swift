@@ -490,17 +490,19 @@ final class AppModel {
     /// Messages said to a session while it was working.
     private var saidWhileWorking = Set<String>()
 
-    func say(_ text: String, to session: Session, images: [String] = []) {
+    func say(_ text: String, to session: Session, images: [String] = [], files: [OutboxFile] = []) {
         let message = OutboxMessage(
             id: OutboxMessage.newID(), to: session.address, text: Sayable.normal(text), createdAt: .now,
-            ifStatusChangedAt: nil, images: images.isEmpty ? nil : images)
+            ifStatusChangedAt: nil, images: images.isEmpty ? nil : images, files: files.isEmpty ? nil : files)
         // Said while it was working, it will wait in the session's queue. Said while it was idle, it starts the
         // session's turn, and the session turning to working then says nothing about this message.
         if session.status == .working { saidWhileWorking.insert(message.id) }
         // On screen at once, where it will stay.
         let after = conversation(session).timeline.items.last?.id
         sent.append(
-            SentMessage(id: message.id, to: message.to, text: message.text, after: after, at: message.createdAt, images: message.images))
+            SentMessage(
+                id: message.id, to: message.to, text: message.text, after: after, at: message.createdAt, images: message.images,
+                files: message.files))
         change { $0.enqueue(message) }
     }
 
@@ -571,7 +573,7 @@ struct ChatEntry: Identifiable, Equatable {
         /// (nil: sent).
         case mine(SentMessage, OutboxMessage.State?)
         /// A message waiting in the working session until the agent takes it in; `last` carries Send now.
-        case queued(String, last: Bool, images: [String] = [])
+        case queued(String, last: Bool, images: [String] = [], files: [OutboxFile] = [])
         case prompt(BlockedPrompt)
         case working
         case older
@@ -747,7 +749,7 @@ extension AppModel {
             let own = mine.first { $0.id == line.messageId && !queuedMine.contains($0.id) }
                 ?? mine.first { !shown.contains($0.id) && !queuedMine.contains($0.id) && waiting[$0.id] == nil && $0.text == text }
             if let own { queuedMine.insert(own.id) }
-            ahead.append(ChatEntry(id: own.map { "sent-\($0.id)" } ?? "queued-\(n)-\(line.at ?? "")", kind: .queued(text, last: n == lines.count - 1, images: own?.images ?? [])))
+            ahead.append(ChatEntry(id: own.map { "sent-\($0.id)" } ?? "queued-\(n)-\(line.at ?? "")", kind: .queued(text, last: n == lines.count - 1, images: own?.images ?? [], files: own?.files ?? [])))
         }
         lines = []
         var early: [ChatEntry] = []
@@ -761,7 +763,8 @@ extension AppModel {
             if session.status == .working, session.queuesWhileWorking, saidWhileWorking.contains(message.id), onItsWay, outbox.stoppedAhead(of: message.id) == 0,
                 message.at.timeIntervalSinceNow > -8
             {
-                early.append(ChatEntry(id: "sent-\(message.id)", kind: .queued(message.text, last: false, images: message.images ?? [])))
+                early.append(ChatEntry(
+                    id: "sent-\(message.id)", kind: .queued(message.text, last: false, images: message.images ?? [], files: message.files ?? [])))
                 continue
             }
             out.append(ChatEntry(id: "sent-\(message.id)", kind: .mine(message, waiting[message.id]?.state)))
@@ -769,7 +772,8 @@ extension AppModel {
         let known = Set(mine.map(\.id))
         for message in outbox.pending(for: session.address) where !known.contains(message.id) {
             let stand = SentMessage(
-                id: message.id, to: message.to, text: message.text, after: nil, at: message.createdAt, images: message.images)
+                id: message.id, to: message.to, text: message.text, after: nil, at: message.createdAt, images: message.images,
+                files: message.files)
             out.append(ChatEntry(id: "sent-\(message.id)", kind: .mine(stand, message.state)))
         }
         if let prompt = session.prompt { out.append(ChatEntry(id: "prompt-\(prompt.id)", kind: .prompt(prompt))) }
@@ -777,13 +781,13 @@ extension AppModel {
         // Send now sits under the last waiting message only, and is there as soon as the message is.
         if !early.isEmpty {
             ahead = ahead.map { entry in
-                if case .queued(let text, _, let images) = entry.kind {
-                    return ChatEntry(id: entry.id, kind: .queued(text, last: false, images: images))
+                if case .queued(let text, _, let images, let files) = entry.kind {
+                    return ChatEntry(id: entry.id, kind: .queued(text, last: false, images: images, files: files))
                 }
                 return entry
             }
-            if case .queued(let text, _, let images) = early[early.count - 1].kind {
-                early[early.count - 1] = ChatEntry(id: early[early.count - 1].id, kind: .queued(text, last: true, images: images))
+            if case .queued(let text, _, let images, let files) = early[early.count - 1].kind {
+                early[early.count - 1] = ChatEntry(id: early[early.count - 1].id, kind: .queued(text, last: true, images: images, files: files))
             }
         }
         return out + ahead + early
@@ -798,8 +802,9 @@ extension AppModel {
             pending.contains($0.id) || $0.at.timeIntervalSinceNow > ($0.images?.isEmpty == false ? -30 * 86400 : -3600)
         }
         if kept != sent { sent = kept }
-        // Pictures no message holds any more go from the phone.
+        // Pictures no message holds any more go from the phone, and files once their message is delivered.
         let held = Set(kept.flatMap { $0.images ?? [] }).union(outbox.messages.flatMap { $0.images ?? [] })
+            .union(outbox.messages.flatMap { $0.files?.map(\.stored) ?? [] })
         Task.detached(priority: .utility) { Outgoing.tidy(keeping: held) }
     }
 

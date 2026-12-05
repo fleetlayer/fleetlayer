@@ -114,17 +114,21 @@ extension APIRequest {
     }
 
     /// Sends a message from the outbox. Its ID means it's typed at most once however often this is sent.
-    /// `images` are the message's pictures, read from the phone's storage for this try.
-    public static func say(_ message: OutboxMessage, images: [SayImage] = []) -> APIRequest {
+    /// `images` and `files` are the message's pictures and files, read from the phone's storage for this try.
+    public static func say(_ message: OutboxMessage, images: [SayImage] = [], files: [SayFile] = []) -> APIRequest {
         struct Body: Encodable {
             var to: String
             var text: String
             var from = "the phone"
             var messageId: String
             var images: [SayImage]?
+            var files: [SayFile]?
         }
         // No condition on the session's state: a working session queues what's said to it.
-        let body = Body(to: message.to, text: message.text, messageId: message.id, images: images.isEmpty ? nil : images)
+        let body = Body(
+            to: message.to, text: message.text, messageId: message.id, images: images.isEmpty ? nil : images,
+            files: files.isEmpty ? nil : files
+        )
         return APIRequest(method: "POST", path: "v1/sessions/say", body: json(body))
     }
 
@@ -338,9 +342,9 @@ public struct Client<T: Transport>: Sendable {
     }
 
     /// One try at sending an outbox message. Never throws: every way it can go is an outcome the outbox records.
-    public func say(_ message: OutboxMessage, images: [SayImage] = []) async -> SendOutcome {
+    public func say(_ message: OutboxMessage, images: [SayImage] = [], files: [SayFile] = []) async -> SendOutcome {
         do {
-            let (status, body) = try await transport.send(.say(message, images: images))
+            let (status, body) = try await transport.send(.say(message, images: images, files: files))
             return SendOutcome(status: status, body: body)
         } catch {
             return .noAnswer

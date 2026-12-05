@@ -39,6 +39,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
         private val SCREENS = linkedMapOf(
             "sessions" to Screen(listOf(), "Paused for usage until"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
+            // A file sent with a message: named under it, never opened.
+            "conversation-file" to Screen(listOf("-demoExtras", "-place.sessions", "release-1@studio"), "error-rates.csv"),
             "search" to Screen(listOf("-demoSearch", "build"), "Not searched"),
             "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),

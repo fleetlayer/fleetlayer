@@ -8,6 +8,7 @@ import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.Interrupted
 import ai.fleetlayer.mobile.core.ItemID
 import ai.fleetlayer.mobile.core.Outbox
+import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.PromptAnswer
 import ai.fleetlayer.mobile.core.SayBackoff
@@ -88,7 +89,7 @@ data class ChatEntry(val id: String, val kind: Kind) {
         data class Mine(val message: SentMessage, val state: OutboxMessage.State?) : Kind
 
         /** A message waiting in the working session until the agent takes it in; `last` carries Send now. */
-        data class Queued(val text: String, val last: Boolean, val images: List<String> = emptyList()) : Kind
+        data class Queued(val text: String, val last: Boolean, val images: List<String> = emptyList(), val files: List<OutboxFile> = emptyList()) : Kind
 
         data class Prompt(val prompt: BlockedPrompt) : Kind
 
@@ -117,7 +118,7 @@ class Chats(
     private val scope: CoroutineScope,
     private val client: Client<Transport>,
     private val store: PhoneStore,
-    /** The pictures picked for messages. */
+    /** The pictures and files picked for messages. */
     val pictures: PictureStore,
     private val fleet: () -> Fleet,
     private val settings: () -> ViewSettings,
@@ -195,11 +196,17 @@ class Chats(
         if (sent.any { it.id == message.id } || outbox.messages.any { it.id == message.id }) return
         val names = pictures.mapNotNull { this.pictures.keep(it, ai.fleetlayer.mobile.core.SayImage.MAX_BYTES) }
         val images = names.ifEmpty { null }
-        keepSent(sent + SentMessage(message.id, message.to, message.text, after = null, at = message.at, images = images))
+        // A sent one's files are only named under it; a waiting one's are kept until they go. One whose bytes didn't
+        // come through can't go: it's refused as one no longer on the phone, never sent without it.
+        val kept = message.files.map { file ->
+            val stored = if (message.queued) file.bytes?.let { this.pictures.keepFile(it) } ?: "" else ""
+            OutboxFile(file.name, stored, file.size)
+        }.ifEmpty { null }
+        keepSent(sent + SentMessage(message.id, message.to, message.text, after = null, at = message.at, images = images, files = kept))
         if (!message.queued) return
         val waiting = OutboxMessage(
             id = message.id, to = message.to, text = message.text, createdAt = message.at, ifStatusChangedAt = null, images = images,
-            unanswered = message.unanswered, waiting = message.waiting, left = message.left.takeIf { it },
+            unanswered = message.unanswered, waiting = message.waiting, left = message.left.takeIf { it }, files = kept,
         )
         change { it.enqueue(waiting) }
     }
@@ -577,7 +584,7 @@ class Chats(
             if (own != null) queuedMine += own.id
             ahead += ChatEntry(
                 own?.let { "sent-${it.id}" } ?: "queued-$n-${line.at ?: ""}",
-                ChatEntry.Kind.Queued(text, last = n == lines.size - 1, images = own?.images ?: emptyList()),
+                ChatEntry.Kind.Queued(text, last = n == lines.size - 1, images = own?.images ?: emptyList(), files = own?.files ?: emptyList()),
             )
         }
         val early = mutableListOf<ChatEntry>()
@@ -592,7 +599,10 @@ class Chats(
             if (session.status == Status.WORKING && session.queuesWhileWorking && message.id in saidWhileWorking && onItsWay &&
                 outbox.stoppedAhead(message.id) == 0 && now - message.at < 8.seconds
             ) {
-                early += ChatEntry("sent-${message.id}", ChatEntry.Kind.Queued(message.text, last = false, images = message.images ?: emptyList()))
+                early += ChatEntry(
+                    "sent-${message.id}",
+                    ChatEntry.Kind.Queued(message.text, last = false, images = message.images ?: emptyList(), files = message.files ?: emptyList()),
+                )
                 continue
             }
             out += ChatEntry("sent-${message.id}", ChatEntry.Kind.Mine(message, state))
@@ -600,7 +610,7 @@ class Chats(
         val known = mine.mapTo(HashSet()) { it.id }
         for (message in pending) {
             if (message.id in known) continue
-            val stand = SentMessage(message.id, message.to, message.text, after = null, at = message.createdAt, images = message.images)
+            val stand = SentMessage(message.id, message.to, message.text, after = null, at = message.createdAt, images = message.images, files = message.files)
             out += ChatEntry("sent-${message.id}", ChatEntry.Kind.Mine(stand, message.state))
         }
         session.prompt?.let { out += ChatEntry("prompt-${it.id}", ChatEntry.Kind.Prompt(it)) }
@@ -619,17 +629,17 @@ class Chats(
 
     // Saying
 
-    fun say(text: String, to: Session, images: List<String> = emptyList()) {
+    fun say(text: String, to: Session, images: List<String> = emptyList(), files: List<OutboxFile> = emptyList()) {
         val message = OutboxMessage(
             id = OutboxMessage.newID(), to = to.address, text = Sayable.normal(text), createdAt = clock(), ifStatusChangedAt = null,
-            images = images.ifEmpty { null },
+            images = images.ifEmpty { null }, files = files.ifEmpty { null },
         )
         // Said while it was working, it will wait in the session's queue. Said while it was idle, it starts the
         // session's turn, and the session turning to working then says nothing about this message.
         if (to.status == Status.WORKING) saidWhileWorking += message.id
         // On screen at once, where it will stay.
         val after = conversation(to).timeline.items.lastOrNull()?.id
-        keepSent(sent + SentMessage(message.id, message.to, message.text, after = after, at = message.createdAt, images = message.images))
+        keepSent(sent + SentMessage(message.id, message.to, message.text, after = after, at = message.createdAt, images = message.images, files = message.files))
         change { it.enqueue(message) }
     }
 
@@ -669,8 +679,9 @@ class Chats(
         // conversation can show.
         val kept = sent.filter { it.id in pending || now - it.at < (if (it.images.isNullOrEmpty()) 1.hours else 30.days) }
         keepSent(kept)
-        // Pictures no message holds any more go from the phone.
-        val held = (kept.flatMap { it.images ?: emptyList() } + outbox.messages.flatMap { it.images ?: emptyList() }).toSet()
+        // Pictures no message holds any more go from the phone, and files once their message is delivered.
+        val held = (kept.flatMap { it.images ?: emptyList() } + outbox.messages.flatMap { it.images ?: emptyList() } +
+            outbox.messages.flatMap { m -> m.files?.map { it.stored } ?: emptyList() }).toSet()
         pictures.tidy(held)
     }
 
@@ -749,9 +760,13 @@ class Chats(
     private fun sayAgain(ids: List<String>, address: String) {
         val session = fleet().sessions.firstOrNull { it.address == address } ?: return
         for (id in ids) {
-            val text = sent.firstOrNull { it.id == id }?.text ?: outbox.messages.firstOrNull { it.id == id }?.text ?: continue
+            val waiting = outbox.messages.firstOrNull { it.id == id }
+            val was = sent.firstOrNull { it.id == id }
+            val text = was?.text ?: waiting?.text ?: continue
             forget(id)
-            say(text, session)
+            // With what went with it: the sender refuses it, never sending the words alone, once the phone no longer
+            // has a file's bytes.
+            say(text, session, waiting?.images ?: was?.images ?: emptyList(), waiting?.files ?: was?.files ?: emptyList())
         }
     }
 

@@ -1,6 +1,7 @@
 import FleetlayerCore
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One session: its conversation, what it's asking, and a box to say something.
 struct SessionView: View {
@@ -308,20 +309,27 @@ private struct EntryView: View {
     var body: some View {
         switch entry.kind {
         case .row(let row):
-            // The session's copy of a message sent from here with pictures: the pictures stay over it.
-            let own = entry.id.hasPrefix("sent-") ? model.sent.first { $0.id == entry.id.dropFirst(5) }?.images ?? [] : []
-            if own.isEmpty {
+            // The session's copy of a message sent from here with pictures: the pictures stay over it. Its files show
+            // as the phone sent them, and any other message's as its node named them.
+            let mine = entry.id.hasPrefix("sent-") ? model.sent.first { $0.id == entry.id.dropFirst(5) } : nil
+            let own = mine?.images ?? []
+            let ownFiles = mine?.files ?? []
+            let named: [String] = { if case .item(let item, _) = row, item.kind == .user { return sentFiles(item.text ?? "") } else { return [] } }()
+            if own.isEmpty && ownFiles.isEmpty && named.isEmpty {
                 line(row)
             } else {
                 VStack(alignment: .trailing, spacing: 5) {
                     OutgoingRow(names: own).frame(maxWidth: .infinity, alignment: .trailing)
+                    FileRows(files: ownFiles, names: named).frame(maxWidth: .infinity, alignment: .trailing)
                     line(row)
                 }
             }
         case .mine(let message, let state): MineView(message: message, state: state)
-        case .queued(let text, let last, let images):
+        case .queued(let text, let last, let images, let files):
             // One sent from this phone can be taken back and changed.
-            QueuedView(session: session, text: text, last: last, images: images, id: entry.id.hasPrefix("sent-") ? String(entry.id.dropFirst(5)) : nil)
+            QueuedView(
+                session: session, text: text, last: last, images: images, files: files,
+                id: entry.id.hasPrefix("sent-") ? String(entry.id.dropFirst(5)) : nil)
         case .prompt(let prompt): PromptView(session: session, prompt: prompt)
         case .working: WorkingLine()
         case .older:
@@ -410,7 +418,11 @@ private struct ItemView: View {
 
     var body: some View {
         switch item.kind {
-        case .user: Bubble(text: item.said, from: item.speaker?.name)
+        case .user:
+            // Only pictures or files, with no words: no empty bubble under them.
+            if !item.said.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || item.speaker != nil {
+                Bubble(text: item.said, from: item.speaker?.name)
+            }
         case .peer: Bubble(text: item.text ?? "", from: item.from, quiet: true)
         case .assistant:
             let parts = Perf.time("message parts") { ShownImage.parts(of: item.text ?? "") }
@@ -493,6 +505,7 @@ private struct QueuedView: View {
     let text: String
     let last: Bool
     var images: [String] = []
+    var files: [OutboxFile] = []
     var id: String?
     @State private var sending = false
     @State private var problem: String?
@@ -500,6 +513,7 @@ private struct QueuedView: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             OutgoingRow(names: images).opacity(0.6)
+            FileRows(files: files).opacity(0.6)
             if !text.isEmpty {
                 Text(text)
                 .foregroundStyle(.secondary)
@@ -511,7 +525,7 @@ private struct QueuedView: View {
                 }
                 .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 17))
                 .contextMenu {
-                    if let id, images.isEmpty, session.queueCanBeEdited {
+                    if let id, images.isEmpty, files.isEmpty, session.queueCanBeEdited {
                         Button("Edit", systemImage: "pencil") {
                             Task { problem = await model.edit(id, in: session, shown: text) }
                         }
@@ -553,25 +567,89 @@ private struct Composer: View {
     @State private var stopProblem: String?
     /// The pictures going with the message, by the names they're kept under.
     @State private var attached: [String] = []
+    @State private var pictureSizes: [String: Int] = [:]
+    /// Its files.
+    @State private var files: [OutboxFile] = []
     @State private var picks: [PhotosPickerItem] = []
     @State private var picking = false
+    @State private var choosingFiles = false
     @State private var camera = false
     @State private var reading = 0
 
     /// Whether what's written and attached can be sent.
     private var sendable: Bool {
         if reading > 0 { return false }
-        if attached.isEmpty { return Sayable.problem(draft) == nil }
+        if attached.isEmpty && files.isEmpty { return Sayable.problem(draft) == nil }
         let problem = Sayable.problem(draft)
         return problem == nil || problem == .empty
     }
 
+    private var limits: AttachLimits {
+        AttachLimits(session, pictures: session.takesPictures ?? Outgoing.offered(by: model.fleet.nodes.first { $0.name == session.node }?.version))
+    }
+
     private func attach(_ data: Data) async {
+        if let problem = await add(name: nil, data: data, size: data.count) { stopProblem = problem }
+    }
+
+    /// Adds one picked item as a picture or a file, as the session takes them; the reason when it can't go.
+    private func add(name: String?, data: Data?, size: Int) async -> String? {
+        let limits = limits
+        let shown = name.flatMap(sayFileName)
+        guard let data else { return "\(shown ?? "That file") is too big to send: at most \(fileSize(limits.fileBytes)) a file." }
         reading += 1
-        let most = session.pictureBytes
-        let name = await Task.detached(priority: .userInitiated) { Outgoing.keep(data, most: most) }.value
-        reading -= 1
-        if let name, attached.count < session.mostPictures { attached.append(name) } else { stopProblem = "That picture can't be sent." }
+        defer { reading -= 1 }
+        let picture = pictureLike(data)
+        if picture && limits.pictures > 0 {
+            if attached.count >= limits.pictures { return "At most \(limits.pictures) pictures with one message." }
+            let most = limits.pictureBytes
+            guard let kept = await Task.detached(priority: .userInitiated, operation: { Outgoing.keep(data, most: most) }).value else {
+                return "That picture can't be sent."
+            }
+            attached.append(kept)
+            pictureSizes[kept] = Outgoing.read(kept)?.count ?? 0
+        } else {
+            if limits.files == 0 { return limits.pictures > 0 ? "This session takes pictures, not other files." : "This session takes words only." }
+            if files.count >= limits.files { return "At most \(limits.files) files with one message." }
+            if picture {
+                // A picture to a session that takes files but not pictures is still drawn afresh, so its metadata stays here.
+                let most = limits.fileBytes
+                guard let kept = await Task.detached(priority: .userInitiated, operation: { Outgoing.keep(data, most: most) }).value else {
+                    return "That picture can't be sent."
+                }
+                files.append(OutboxFile(name: sayFileName(pictureFileName(name)) ?? "picture.jpg", stored: kept, size: Outgoing.read(kept)?.count ?? 0))
+            } else {
+                if data.count > limits.fileBytes { return "\(shown ?? "That file") is too big to send: at most \(fileSize(limits.fileBytes)) a file." }
+                guard let kept = Outgoing.keepFile(data) else { return "That file couldn't be kept to send." }
+                files.append(OutboxFile(name: shown ?? "file", stored: kept, size: data.count))
+            }
+        }
+        if pictureSizes.values.reduce(0, +) + files.reduce(0, { $0 + $1.size }) > limits.total {
+            // The last one added goes back off.
+            if picture && limits.pictures > 0, let last = attached.popLast() {
+                Outgoing.remove(last)
+                pictureSizes[last] = nil
+            } else if let last = files.popLast() {
+                Outgoing.remove(last.stored)
+            }
+            return "Those come to over \(fileSize(limits.total)) together: send some in another message."
+        }
+        return nil
+    }
+
+    /// A file from the Files app, read only when it's a picture or no bigger than a file may be.
+    private func pickFile(_ url: URL) async {
+        let open = url.startAccessingSecurityScopedResource()
+        defer { if open { url.stopAccessingSecurityScopedResource() } }
+        let limit = limits.fileBytes
+        guard let mapped = try? Data(contentsOf: url, options: .mappedIfSafe) else {
+            stopProblem = "That file couldn't be read."
+            return
+        }
+        let most = pictureLike(mapped.prefix(16)) ? 64 << 20 : limit
+        // Copied out of the mapping, which ends with the access to the file.
+        let data = mapped.count <= most ? mapped.withUnsafeBytes { Data($0) } : nil
+        if let problem = await add(name: url.lastPathComponent, data: data, size: mapped.count) { stopProblem = problem }
     }
 
     var body: some View {
@@ -583,13 +661,15 @@ private struct Composer: View {
             } else if let stopProblem {
                 Text(stopProblem).font(.caption).foregroundStyle(.red).padding(.horizontal, 20)
             }
-            if !attached.isEmpty || reading > 0 {
+            if !attached.isEmpty || !files.isEmpty || reading > 0 {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(attached, id: \.self) { name in
                         OutgoingThumb(name: name)
                             .overlay(alignment: .topTrailing) {
                                 Button {
                                     attached.removeAll { $0 == name }
+                                    pictureSizes[name] = nil
                                     Outgoing.remove(name)
                                 } label: {
                                     Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
@@ -599,23 +679,41 @@ private struct Composer: View {
                                 .accessibilityLabel("Remove picture")
                             }
                     }
+                    ForEach(files, id: \.self) { file in
+                        FileChip(name: file.name, size: file.size)
+                            .overlay(alignment: .topTrailing) {
+                                Button {
+                                    files.removeAll { $0 == file }
+                                    Outgoing.remove(file.stored)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                                        .foregroundStyle(.white, .black.opacity(0.6)).font(.system(size: 20))
+                                }
+                                .offset(x: 6, y: -6)
+                                .accessibilityLabel("Remove \(file.name)")
+                            }
+                    }
                     if reading > 0 { ProgressView().frame(width: 64, height: 64) }
                 }
+                // Room for each one's mark at the top right, which the scrolling would otherwise cut off.
                 .padding(.horizontal, 16)
-                .padding(.top, 6)
+                .padding(.top, 12)
+                }
+                .padding(.top, -6)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                if session.takesPictures ?? Outgoing.offered(by: model.fleet.nodes.first { $0.name == session.node }?.version) {
+                if limits.pictures > 0 || limits.files > 0 {
                     Menu {
                         Button("Photo Library", systemImage: "photo.on.rectangle") { picking = true }
                         if Camera.there { Button("Take Photo", systemImage: "camera") { camera = true } }
+                        if limits.files > 0 { Button("Choose File", systemImage: "folder") { choosingFiles = true } }
                     } label: {
                         Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(.label))
                             .frame(width: 38, height: 38)
                             .background(.fill.tertiary, in: Circle())
                     }
-                    .disabled(attached.count >= session.mostPictures)
-                    .accessibilityLabel("Add a picture")
+                    .disabled(attached.count >= limits.pictures && files.count >= limits.files)
+                    .accessibilityLabel(limits.files > 0 ? "Add pictures or files" : "Add a picture")
                     .padding(.bottom, MessageField.under)
                 }
                 if session.takesMessages {
@@ -651,8 +749,10 @@ private struct Composer: View {
                     // Now, not when the view next hears of the change: a redraw in between must not bring it back.
                     model.drafts[key] = nil
                     justSent = (text, .now)
-                    model.say(text, to: session, images: attached)
+                    model.say(text, to: session, images: attached, files: files)
                     attached = []
+                    pictureSizes = [:]
+                    files = []
                     sent()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill").resizable().frame(width: 38, height: 38)
@@ -667,7 +767,12 @@ private struct Composer: View {
         }
         // No space under the row: the message box reaches down into it (`MessageField.under`).
         .padding(.top, 8)
-        .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: max(1, session.mostPictures - attached.count), matching: .images)
+        .photosPicker(isPresented: $picking, selection: $picks, maxSelectionCount: max(1, limits.pictures - attached.count), matching: .images)
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            guard case .success(let urls) = result else { return }
+            stopProblem = nil
+            Task { for url in urls.prefix(max(1, limits.files - files.count + limits.pictures - attached.count)) { await pickFile(url) } }
+        }
         .onChange(of: picks) {
             let chosen = picks
             guard !chosen.isEmpty else { return }
@@ -722,6 +827,7 @@ private struct MineView: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 5) {
             OutgoingRow(names: message.images ?? [])
+            FileRows(files: message.files ?? [])
             if !message.text.isEmpty { Bubble(text: message.text) }
             status
         }

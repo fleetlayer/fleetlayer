@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.core.imageType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -50,5 +51,5 @@ private fun fitted(bytes: ByteArray, side: Int): Image? = runCatching {
 }.getOrNull()
 
 @Composable
-internal actual fun rememberPicturePicker(most: Int, picked: (List<ByteArray>) -> Unit): PicturePicker =
+internal actual fun rememberPicturePicker(most: Int, anyFile: Boolean, fileLimit: Int, picked: (List<SharedItem>) -> Unit): PicturePicker =
     remember { PicturePicker(library = {}, files = {}, camera = null) }

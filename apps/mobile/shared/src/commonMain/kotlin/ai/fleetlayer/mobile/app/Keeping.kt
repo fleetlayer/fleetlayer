@@ -46,9 +46,9 @@ class MemoryStore : PhoneStore {
 }
 
 /**
- * Pictures picked for a message: made small enough to send, and kept on the phone until the message is delivered
- * (the iPhone app's `Outgoing`). The names it gives out are what the outbox holds; the sender reads a message's
- * pictures by them as it goes.
+ * Pictures picked for a message, made small enough to send, and files, kept as they are: on the phone until the
+ * message is delivered (the iPhone app's `Outgoing`). The names it gives out are what the outbox holds; the sender
+ * reads a message's pictures and files by them as it goes.
  *
  * [FilePictures] keeps them in the phone's storage (a folder per fleet, readable only once the phone has been
  * unlocked); [MemoryPictures] holds them while the app runs.
@@ -56,6 +56,12 @@ class MemoryStore : PhoneStore {
 interface PictureStore {
     /** Keeps a picked picture, made at most `most` bytes; the name it's kept under, or null when it isn't a picture. */
     suspend fun keep(bytes: ByteArray, most: Int): String?
+
+    /**
+     * Keeps a picked file exactly as it is, never opened: the name it's kept under (never the file's own), or null
+     * when it couldn't be kept.
+     */
+    fun keepFile(bytes: ByteArray): String?
 
     fun read(name: String): ByteArray?
 
@@ -82,6 +88,13 @@ class MemoryPictures(
         val small = shrink(bytes, most) ?: return null
         val name = Uuid.random().toString().lowercase() + ".jpg"
         held[name] = Kept(small, now())
+        return name
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    override fun keepFile(bytes: ByteArray): String? {
+        val name = Uuid.random().toString().lowercase() + ".file"
+        held[name] = Kept(bytes.copyOf(), now())
         return name
     }
 
