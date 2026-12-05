@@ -56,7 +56,7 @@
 .arch .a-zone { fill: none; stroke: var(--a-ink); stroke-width: 1; }
 .arch .a-zone-tag, .arch .a-num { fill: var(--a-ink); }
 .arch .a-rule { stroke: var(--a-line); stroke-width: 1; }
-.arch .a-rule-strong { stroke: var(--a-ink); stroke-width: 2; }
+.arch .a-rule-strong { stroke: var(--a-strong); stroke-width: 2; }
 .arch .a-ring-guide { fill: none; stroke: var(--a-line); stroke-width: 1.5; stroke-dasharray: 3 5; }
 .arch .a-pip { fill: var(--a-mute); }
 .arch .a-pip.a-agents { fill: var(--a-agents); }
