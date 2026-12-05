@@ -1,0 +1,8 @@
+# actionlint (https://github.com/rhysd/actionlint), with ShellCheck on every run: block. An exception says why.
+paths:
+  .github/workflows/{release,main-macos}.yml:
+    ignore:
+      - 'SC2086:info:1:\d+: Double quote'  # $BINARIES is a space-separated list, split into arguments on purpose
+  .github/workflows/images.yml:
+    ignore:
+      - 'SC2016:'                          # $TARGETARCH is for docker build to expand, written into a Dockerfile

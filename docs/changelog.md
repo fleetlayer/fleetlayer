@@ -47,6 +47,15 @@ Most releases need only the installer or a node's own update. These need more, o
   each with its own platform's Litestream, checked against its SHA-256) is built, signed and attested with the other
   images and listed in `IMAGES`; `fleetlayer-cells` is in the release tarballs. `scripts/release/verify` expects the
   three images.
+- **Images are scanned before they're signed, and their base images are pinned by digest.** The control plane, node
+  binaries, cell manager, push relay and demo images fail their workflow on a fixable HIGH or CRITICAL vulnerability (Trivy), and
+  every Dockerfile names its base image by digest, so a rebuild can't pick up a changed base unnoticed.
+- **For contributors:** CI no longer fails on formatting; `mise install && lefthook install` sets up a git hook that
+  formats each commit's Rust files, fixes typos and scans for secrets. A new Lint workflow (`scripts/lint`) checks the
+  workflows (actionlint, zizmor; every action pinned to a commit), spelling, the whole history for secrets
+  (Betterleaks), shell scripts, Dockerfiles, JavaScript (oxlint) and dependencies (cargo-deny, which replaced
+  cargo-audit and also enforces the licence rules). `scripts/on-dev fmt` now formats, as `format` does.
+
 - **Every prompt answered from the phone app.** A form of several questions gets a card per question, answered
   together once each has an answer; a multiple choice has checkboxes and Done; "Type something" is a field on any
   single-choice question; options show their previews; a plan's "Tell Claude what to change" and a permission

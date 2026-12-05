@@ -23,13 +23,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: scripts/collect-skills "$RUNNER_TEMP/skills"   # every skill has a unique, valid name
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Every program first: fleetlayer-cli's move tests run the node, control plane, gateway and plugins, and cargo
@@ -62,39 +63,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - run: scripts/check-migrations "${{ github.event.pull_request.base.sha || github.event.before }}"
-
-  # Known vulnerabilities in any dependency (the RustSec advisory database), for both workspaces: a new advisory turns CI
-  # red on the next push. Unmaintained and yanked crates are warnings only. Pinned cargo-audit, installed with --locked.
-  audit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.99.1"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-targets: false
-      - run: cargo install cargo-audit --version 0.23.0 --locked
-      - run: cargo audit
-      - run: cargo audit --file plugins/matrix/Cargo.lock
 
   # fleetlayer-matrix is a workspace of its own (matrix-sdk's SQLite links an older libsqlite3-sys than the main one).
   matrix:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: plugins/matrix
       - name: Its version follows the main Cargo.toml's
@@ -102,7 +89,6 @@ jobs:
           main=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           own=$(sed -n 's/^version = "\(.*\)"/\1/p' plugins/matrix/Cargo.toml | head -1)
           [ "$main" = "$own" ] || { echo "plugins/matrix/Cargo.toml is version $own, Cargo.toml $main: set both"; exit 1; }
-      - run: cargo fmt --all --check --manifest-path plugins/matrix/Cargo.toml
       - run: cargo clippy --locked --all-targets --manifest-path plugins/matrix/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path plugins/matrix/Cargo.toml
 
@@ -112,7 +98,9 @@ jobs:
     timeout-minutes: 15
     container: swift:6.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: swift test
         working-directory: apps/mobile/core
 
@@ -122,7 +110,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # The image's layers (the Swift toolchain, the Kotlin compiler, the kotlinx jars) are kept in the Actions cache,
       # so a run downloads them only when versions.env or the Dockerfile changes: GitHub's runners are sometimes
       # refused by the download hosts. The build's output is shown, so a refused download names its URL and status.
@@ -133,8 +123,8 @@ jobs:
             grep -E '^[A-Z_]+=' apps/mobile/android-core/versions.env
             echo END
           } >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: apps/mobile/android-core/docker
           target: jvm

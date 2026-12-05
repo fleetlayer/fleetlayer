@@ -55,13 +55,12 @@ same architecture instead and copy the binaries back. The repository's own `scri
 developers: it copies the checkout to a build server over SSH and runs cargo there ([Notes for agents that build
 software](agents-building-software.md#big-builds-go-to-a-build-server)).
 
-Before installing, run the checks CI runs:
+Before installing, run the checks CI runs (`scripts/lint` runs the rest: workflows, spelling, secrets, shell scripts,
+Dockerfiles and dependencies, with the tools in `mise.toml`):
 
 ```sh
-cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo fmt --all --check --manifest-path plugins/matrix/Cargo.toml
 cargo clippy --all-targets --manifest-path plugins/matrix/Cargo.toml -- -D warnings
 cargo test --manifest-path plugins/matrix/Cargo.toml
 ```

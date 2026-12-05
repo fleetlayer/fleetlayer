@@ -1,0 +1,11 @@
+# Trivy (https://trivy.dev) exceptions for scripts/scan-image, which every image workflow runs before it signs an
+# image. Each names the package, says why it's safe, and expires within 6 months: an expired entry stops applying, so
+# the scan fails again and someone looks.
+vulnerabilities:
+  - id: CVE-2026-84782
+    purls:
+      - pkg:deb/debian/libssl3
+    statement: >-
+      distroless/cc-debian12 still ships libssl3 3.0.20 (Debian has 3.0.22); none of these images' programs link
+      OpenSSL (they use rustls), and the fix arrives when distroless rebuilds and the base image's digest is bumped
+    expired_at: 2027-01-05

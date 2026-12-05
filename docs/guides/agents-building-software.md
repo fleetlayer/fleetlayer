@@ -16,12 +16,11 @@ copies the checkout to the build server over SSH, then runs cargo there:
 
 ```sh
 scripts/on-dev check            # cargo check on the build server
-scripts/on-dev fmt              # cargo fmt --check
 scripts/on-dev clippy           # clippy --all-targets -D warnings
 scripts/on-dev test -p fleetlayer-node    # anything after the command goes to cargo
 scripts/on-dev build            # cargo build
 scripts/on-dev lock -p <crate>  # after changing that crate's dependencies: its lock entries only, copied back
-scripts/on-dev format           # cargo fmt there, the formatted .rs files copied back
+scripts/on-dev format           # cargo fmt there, the formatted .rs files copied back (the git hook does it per commit)
 scripts/on-dev sync             # only copy the checkout there
 scripts/on-dev clean            # delete this checkout's copy and its target/ there
 ```
@@ -37,7 +36,7 @@ What makes it work:
 3. **Only the source is copied.** `rsync --filter=':- .gitignore' --exclude=.git --delete-after` skips everything
    gitignored (the local `target/` included) and removes files you deleted locally.
 4. **It leaves room for others.** Cargo runs under `nice -n 10`, pinned to 8 cores, inside a memory scope (by default
-   12 GB with `-j 8` for build and test, 6 GB with `-j 4` for fmt, check and clippy, both settable per host), after
+   12 GB with `-j 8` for build and test, 6 GB with `-j 4` for format, check and clippy, both settable per host), after
    taking a build slot, so many agents share the build server without overloading it ([Many agents, a few build
    machines](shared-build-machines.md)). Pick numbers that suit your server.
 5. **The exit code comes back.** The script returns cargo's status (it reads `PIPESTATUS` past the output filter), so
@@ -65,6 +64,30 @@ rsync -rlpD --checksum --delete-after --filter=':- .gitignore' --exclude=.git ./
 which is always newer than the last build. `--checksum` makes rsync compare files by content. Without it, the
 modification times would never match and rsync would rewrite every file on every sync, which gives each one a new time
 and makes cargo rebuild the whole workspace.
+
+## Format in a git hook, and never fail CI on formatting
+
+A formatter's complaint finds no bugs, yet a `cargo fmt --check` gate in CI costs an agent a whole round trip: push,
+wait a quarter of an hour, read "Diff in src/lib.rs", format, push again. Agents loop on it, and some have pushed past
+it through a pipe that hid the exit code. Format in the pre-commit hook instead, with Lefthook's `stage_fixed: true`,
+so the formatted file is what gets committed, and drop the check from CI. A commit made with `--no-verify` lands
+unformatted; the next commit that touches the file formats it.
+
+The hook mustn't need a Rust toolchain on a small agents VM. Fleetlayer's [`scripts/format-rust`](../../scripts/format-rust)
+uses the machine's `rustfmt` when there is one, and otherwise sends the staged files through `rustfmt` on the build
+server in one SSH connection, reading stdin and writing stdout: nothing is copied, no build slot is taken, and it
+takes half a second. Two details matter:
+
+- **Each file's own settings.** `rustfmt` on stdin doesn't look for a `rustfmt.toml` or know the crate's edition, so
+  the script finds the nearest `rustfmt.toml` (a forked crate may keep its own) and the crate's `edition`, and passes
+  both. Without them, a crate kept at an older edition gets reformatted from top to bottom.
+- **Never block a commit.** If neither `rustfmt` nor the build server answers, the hook says so and lets the commit
+  through: nothing checks formatting later, so a skipped run costs only a noisier diff next time.
+
+The rest of the hook ([`lefthook.yml`](../../lefthook.yml)) fixes spelling in the staged files (`typos -w`), scans
+them for secrets (Betterleaks) and lints changed workflows (actionlint); the pre-push hook runs
+[`scripts/lint`](../../scripts/lint), the same command CI's Lint workflow runs, with the tools pinned in `mise.toml`.
+Run fixers one after another (`parallel: false`): two of them rewriting the same file at once lose one's changes.
 
 ## A GitHub organization can't be created from the CLI or the API
 

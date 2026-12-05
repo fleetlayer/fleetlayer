@@ -31,8 +31,10 @@ jobs:
     outputs:
       app: ${{ steps.filter.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           filters: |
@@ -51,15 +53,17 @@ jobs:
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Carry the last pictures forward
         if: env.VISUALCI_TOKEN != ''
         run: |
           curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
-          export VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name ios --subset)
+          VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name ios --subset)
+          export VISUALCI_BUILD_ID
           "$RUNNER_TEMP/visualci" build finalize --allow-empty
 
   iphone:
@@ -70,14 +74,15 @@ jobs:
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
+          persist-credentials: false
       # The runner's newest Xcode. Its simulator draws a little differently from another's, so the iOS version is
       # part of VisualCI's platform below: a new one starts its own baselines.
       - run: |
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -1)"
           xcodebuild -version
       - name: The project
         working-directory: apps/mobile/ios
@@ -117,7 +122,7 @@ jobs:
           visualci build finalize
       - name: Keep them with the run
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: iphone-screenshots
           path: screenshots/ios

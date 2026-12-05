@@ -67,7 +67,7 @@
       } else {
         state("on", "Live");
       }
-    } catch (e) {
+    } catch {
       state("off", "Reconnecting");
     } finally {
       busy = false;
@@ -116,7 +116,7 @@
       a.download = `fleet-architecture-${u.searchParams.get("layout")}-${u.searchParams.get("theme")}.png`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    } catch (err) {
+    } catch {
       btn.textContent = "Export failed";
     } finally {
       btn.classList.remove("is-loading");

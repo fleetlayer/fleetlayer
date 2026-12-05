@@ -10,7 +10,7 @@ sed -i 's/^import Foundation$/import FoundationEssentials\nimport Glibc/' "$copy
 # FoundationNetworking brings all of Foundation with it, for every file of the module: out too (URLRequest goes with it).
 sed -i '/canImport(FoundationNetworking)/,/#endif/d' "$copy"/Sources/FleetlayerCore/API.swift
 sed -i '/public func urlRequest/,/^    }$/d' "$copy"/Sources/FleetlayerCore/API.swift
-cd "$copy"
+cd "$copy" || exit 1
 swift build --target FleetlayerCore -Xswiftc -enable-upcoming-feature -Xswiftc MemberImportVisibility 2>&1 | sed -E 's/\x1b\[[0-9;]*m//g' | grep -E '\.swift:[0-9]+:[0-9]+: error:' |
   sed -E 's|^.*/Sources/FleetlayerCore/||' | sort -u > errors.txt
 echo "$(wc -l < errors.txt) errors"

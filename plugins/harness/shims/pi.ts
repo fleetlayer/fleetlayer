@@ -86,7 +86,8 @@ export default function (pi: any) {
         const i = dialogs.indexOf(entry);
         if (i >= 0) dialogs.splice(i, 1);
         tell();
-        ok ? resolve(v) : reject(v);
+        if (ok) resolve(v);
+        else reject(v);
       };
       // The value first, then pi's dialog dismissed: what the dismissal returns is ignored.
       entry.answerWith = (v: any) => {
@@ -96,7 +97,7 @@ export default function (pi: any) {
       dialogs.push(entry);
       tell();
       try {
-        run({ ...(opts || {}), signal }).then(
+        run({ ...opts, signal }).then(
           (v: any) => finish(true, v),
           (e: any) => finish(false, e),
         );

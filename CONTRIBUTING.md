@@ -8,8 +8,10 @@ both.
   rules for borrowed code.
 - **A plugin before a core change.** A plugin needs no fork and no pull request: see [the plugin
   protocol](docs/protocol.md). Change the core when a plugin can't do it.
-- **One change per pull request,** saying what problem it solves and how it was tested. CI runs `cargo fmt --all
-  --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`.
+- **One change per pull request,** saying what problem it solves and how it was tested. CI runs `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo test --workspace` and `scripts/lint` (workflows, spelling, secrets, shell
+  scripts, Dockerfiles, JavaScript and dependencies, with the tools in `mise.toml`). It doesn't check formatting: `mise install &&
+  lefthook install` sets up the git hook that formats what you commit.
 - **Docs in the same change.** `docs/` is the website (fleetlayer.ai). A new doc starts with a `# Title` line and gets
   an entry in `site/site.config.mjs`. A setup step or footgun others will hit goes into `docs/guides-to-write.md`.
 - **Public-safe.** No hostnames, tokens, private repository names, customer data or anything from private notes.

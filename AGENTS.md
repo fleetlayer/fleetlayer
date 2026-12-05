@@ -75,12 +75,36 @@ a policy allows `font-src 'self'`, and `check_page` fails a page that names a sy
 ## Builds and tests run on a build server
 
 Rust builds, tests and clippy run on a build server, never on a laptop or the small agents VM. Use
-`scripts/on-dev check|clippy|test|build|fmt` (cargo arguments after the command), and `scripts/on-dev lock -p <crate>` after
+`scripts/on-dev check|clippy|test|build|format` (cargo arguments after the command), and `scripts/on-dev lock -p <crate>` after
 changing dependencies. The mobile app's core Swift package (`apps/mobile/core`, no Apple UI) tests there too, in a
 container: `scripts/on-dev swift-test`. The server's SSH host goes in `.dev-host` (gitignored) or `$FLEETLAYER_DEV_HOST`. The CLI's end-to-end tests start the real
 binaries, which `cargo test` doesn't rebuild: `scripts/on-dev test` (which always tests the whole workspace) builds them
 all first. Run with cargo directly, build them yourself (`cargo build --workspace --bins`), or the tests stop with
 "isn't built next to fleetlayer" or "is older than its sources"; `--exclude fleetlayer-cli` skips them for a quick run.
+
+## Formatting, lints and the git hook
+
+Run `mise install && lefthook install` once per clone. The pre-commit hook formats each commit's Rust files
+(`scripts/format-rust`: this machine's rustfmt, or the build server's over SSH), fixes typos and scans for secrets,
+and stages its fixes. **CI never fails on formatting** (Nathan, 5 Dec 2026): don't add a `fmt --check` gate anywhere,
+and don't spend a push on formatting. `scripts/on-dev format` still formats everything when you want it.
+
+`scripts/lint` runs every lint CI's Lint workflow runs, with the same tools at the versions in `mise.toml`; the
+pre-push hook runs it (all but the history-wide secret scan). The tools and why each:
+
+- **actionlint** and **zizmor** (workflow mistakes and workflow security; every action is pinned to a commit SHA, and
+  `pinact run` pins a new one). **typos** (spelling). **Betterleaks** (secrets, the whole history in CI; GitHub's
+  push protection is on too). **ShellCheck** at warning level. **hadolint** (Dockerfiles; base images pinned by
+  digest). **oxlint** (the JavaScript and TypeScript: pages served to browsers, the site, scripts). **cargo-deny** (RustSec advisories, licences per the rules above, crate sources; it replaced cargo-audit).
+  **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
+  cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
+- Each has a config at the root (`_typos.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,
+  `.trivyignore.yaml`, `.github/zizmor.yml`, `.github/actionlint.yaml`). Fix what a check finds; an exception goes in
+  its config with the reason beside it, and a Trivy or cargo-deny exception with a date to look again (cargo-deny
+  fails on an exception that no longer matches, Trivy's expire). A new check gates only once it passes on main.
+- Not used here: **Squawk** (it checks PostgreSQL migrations; the control plane's are SQLite, checked by
+  `scripts/check-migrations`) and **oxfmt** (no JavaScript formatter yet: when one comes, it goes in the hook,
+  never in CI).
 
 ## Screenshots in CI (VisualCI)
 

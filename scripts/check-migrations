@@ -16,6 +16,7 @@ names() { grep -E '^[0-9]{4}_[a-z0-9_]+\.sql$' | sort; }
 num() { echo $((10#${1:0:4})); }
 
 now=$(ls "$dir" | names)
+# shellcheck disable=SC2010 # a migration's name has no spaces or newlines, or this very check fails
 bad=$(ls "$dir" | grep -vE '^[0-9]{4}_[a-z0-9_]+\.sql$' || true)
 if [ -n "$bad" ]; then
   echo "check-migrations: not named NNNN_snake_case.sql: $bad" >&2
@@ -26,6 +27,7 @@ expect=1
 for f in $now; do
   n=$(num "$f")
   if [ "$n" -lt "$expect" ]; then
+    # shellcheck disable=SC2010 # names checked above
     echo "check-migrations: $(printf '%04d' "$n") is used twice ($(ls "$dir" | grep "^$(printf '%04d' "$n")_" | tr '\n' ' ')): give the newer one the next free number" >&2
     exit 1
   fi

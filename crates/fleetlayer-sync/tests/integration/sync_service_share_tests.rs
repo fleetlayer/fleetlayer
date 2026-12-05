@@ -506,7 +506,7 @@ async fn move_file_out_of_shared_folder_and_delete() {
     cores[1].sync().await.unwrap();
 
     assert_stuff(&cores[0], &cores[1]).await;
-    assert::all_paths(&cores[1], &["/", "/link/"]).await; // originally, failed here; deletion wasn't synced because file was no longer in user's tre.awaite
+    assert::all_paths(&cores[1], &["/", "/link/"]).await; // originally, failed here; deletion wasn't synced because file was no longer in user's tree.awaite
 }
 
 #[tokio::test]
@@ -559,7 +559,7 @@ async fn move_file_out_of_shared_folder_and_create_path_conflict() {
 
         cores[1].sync().await.unwrap();
 
-        assert_stuff(&cores[0], &cores[1]).await; // originally, if the test did make it here, validation would fail with a path conflic.awaitt
+        assert_stuff(&cores[0], &cores[1]).await; // originally, if the test did make it here, validation would fail with a path conflict.
     }
 }
 

@@ -14,7 +14,8 @@ on:
   # /screenshots/ reads VisualCI's gallery manifest at build time (site/src/gallery.ts). Rebuild when main's screenshots
   # are taken, and daily for changes approved later in VisualCI; the images themselves update without a build. A new
   # workflow that sends screenshots to the gallery joins this list.
-  workflow_run:
+  # Safe here: the build checks out main itself and reads nothing from the run that triggered it.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [Screenshots, iPhone screenshots, Android screenshots, Approve (macOS)]
     types: [completed]
     branches: [main]
@@ -39,8 +40,10 @@ jobs:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "24"
           cache: npm

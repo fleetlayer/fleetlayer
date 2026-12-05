@@ -48,18 +48,19 @@ jobs:
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
-      - uses: dtolnay/rust-toolchain@master
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "1.99.1"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: screenshots
       - run: cargo build --locked -p fleetlayer-dashboard -p fleetlayer-pages -p fleetlayer-ai-auth -p fleetlayer-gateway -p fleetlayer-signin
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
       - name: Playwright's Chromium
@@ -77,20 +78,20 @@ jobs:
       - name: Take the screenshots
         run: |
           target/debug/fleetlayer-dashboard demo --frozen --listen 127.0.0.1:7690 &
-          for i in $(seq 1 50); do curl -sf http://127.0.0.1:7690/healthz >/dev/null && break; sleep 0.2; done
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7690/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7690 screenshots
           target/debug/fleetlayer-pages demo --listen 127.0.0.1:7695 2> "$RUNNER_TEMP/pages-demo.log" &
-          for i in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
           vault=$(sed -n 's/.*made-up pages in \(.*\)): .*/\1/p' "$RUNNER_TEMP/pages-demo.log")/vault
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/pages.mjs http://127.0.0.1:7695 screenshots "$vault"
           target/debug/fleetlayer-ai-auth demo --listen 127.0.0.1:7697 &
-          for i in $(seq 1 50); do curl -sf http://127.0.0.1:7697/healthz >/dev/null && break; sleep 0.2; done
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7697/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/hub.mjs http://127.0.0.1:7697 screenshots
           target/debug/fleetlayer-gateway demo --listen 127.0.0.1:7698 &
-          for i in $(seq 1 50); do curl -sf -H 'Host: fleetlayer.localhost' http://127.0.0.1:7698/healthz >/dev/null && break; sleep 0.2; done
+          for _ in $(seq 1 50); do curl -sf -H 'Host: fleetlayer.localhost' http://127.0.0.1:7698/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/status.mjs 7698 screenshots
           target/debug/fleetlayer-signin demo --listen 127.0.0.1:7699 &
-          for i in $(seq 1 50); do curl -sf http://127.0.0.1:7699/healthz >/dev/null && break; sleep 0.2; done
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7699/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/signin.mjs http://localhost:7699 screenshots
       - name: Send them to VisualCI
         if: always() && env.VISUALCI_TOKEN != ''

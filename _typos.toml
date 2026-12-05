@@ -1,0 +1,45 @@
+# typos (https://github.com/crate-ci/typos): the git hook fixes what it finds in staged files (`typos -w`), and CI's
+# lint job fails on anything left. A word here is a real word in its context, not a typo: say why.
+[files]
+extend-exclude = [
+  "**/fixtures/**",          # recorded sessions, sealed keys and other captured bytes, kept exactly as captured
+  "*.age",                   # ciphertext
+  "plugins/pages/web/editor.js",  # bundled and minified CodeMirror (plugins/pages/editor/build.mjs)
+  "**/PhosphorFill.json",    # the Phosphor icon set's own metadata, copied unchanged
+  "**/phosphor_fill.json",
+  "Cargo.lock",
+  "**/Cargo.lock",
+  "**/package-lock.json",
+]
+
+[default]
+extend-ignore-re = [
+  "age1[02-9ac-hj-np-z]{58}",  # age public keys (bech32)
+]
+
+[default.extend-words]
+harnesss = "harnesss"        # "harness's" in test names
+childs = "childs"            # "child's" in a test name
+theyre = "theyre"            # "they're" in a test name
+wronly = "wronly"            # O_WRONLY
+mergable = "mergable"        # Lockbook's test names (crates/fleetlayer-sync), kept as forked
+unmergable = "unmergable"
+inital = "inital"            # a Lockbook method name (inital_sync_state), kept as forked
+parth = "parth"              # a Lockbook developer's name
+nd = "nd"                    # a node, in short closures and loops
+ba = "ba"                    # paired short names (ba, bb) and glob test strings
+pn = "pn"                    # a pattern's node name
+fo = "fo"                    # base64 test vector
+abd = "abd"                  # "abc" with one letter changed, in tests
+hande = "hande"              # a deliberately misspelt flag, in tests of the flag check
+stauts = "stauts"            # a deliberately misspelt subcommand, in tests of the command check
+summar = "summar"            # a prefix search in tests
+hel = "hel"                  # Hetzner's Helsinki location (hel1)
+iif = "iif"                  # nftables: input interface
+oif = "oif"                  # nftables: output interface
+cose = "cose"                # COSE (RFC 9052)
+flate = "flate"              # flate2
+ot = "ot"                    # operational transform
+companys = "companys"        # the anchor GitHub-style slugs make of "company's"
+writeable = "writeable"      # an accepted spelling, and Lockbook's identifiers
+alikes = "alikes"            # "look-alikes"

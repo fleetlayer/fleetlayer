@@ -1,0 +1,29 @@
+# Betterleaks (https://github.com/betterleaks/betterleaks) findings that are not secrets, by fingerprint
+# (commit:file:rule:line). The git hook scans staged changes; CI's lint job scans the whole history. A new entry
+# says what the value really is.
+# apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift: a public Ed25519 key in a shared test vector
+0247c6b10fd2c51497ac387a47ce41399fdbf2d5:apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift:generic-api-key:122
+# apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift: a public Ed25519 key in a shared test vector
+beb8004aa7bdf4023ee7dc282fa7b8181576a83c:apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift:generic-api-key:67
+# apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift: a public Ed25519 key in a shared test vector
+beb8004aa7bdf4023ee7dc282fa7b8181576a83c:apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift:generic-api-key:99
+# scripts/android-release: a 1Password reference (op://...), not a password
+dc5e6e194fb8c2550e85c8f9ed1d63fa81f149bf:scripts/android-release:generic-password:15
+# crates/fleetlayer-control/src/provision.rs: an age public key in a test
+e59902354c6cbe5f9afa5e952d611aca3d1b736c:crates/fleetlayer-control/src/provision.rs:generic-api-key:755
+# docs/protocol.md: a made-up token in a protocol example
+1dfd0394dd986bac2046c6baea9a6992701d89c9:docs/protocol.md:generic-api-key:1073
+# docs/protocol.md: a made-up token in a protocol example
+698b1a62c4e019728d78b620ec1e343922464b31:docs/protocol.md:generic-api-key:1057
+# apps/mobile/shared/build.gradle.kts: a SHA-256 checksum of the Sentry Cocoa download
+c53dc75c59ba914e2e49a5fede94ec37ac82759f:apps/mobile/shared/build.gradle.kts:sentry-access-token:101
+# crates/fleetlayer-node/tests/fixtures/pq/go-pq-test.key: a test key made for the tests and public on purpose (the file says so)
+1a6739b6c71e803c9e3acc265698777ea46cb033:crates/fleetlayer-node/tests/fixtures/pq/go-pq-test.key:generic-api-key:3
+# plugins/claude-auth-manager/src/hub.rs: a made-up JWT in a test
+aacb5862a571c14caeafd89e0f88c894f1d3557c:plugins/claude-auth-manager/src/hub.rs:generic-api-key:1940
+# crates/fleetlayer-node/src/transcripts.rs: a made-up token in a redaction test
+cc7e4100c62f8987111d7c5a988dccbb291fa643:crates/fleetlayer-node/src/transcripts.rs:generic-api-key:1258
+# crates/fleetlayer-control/src/handoffs.rs: a made-up GitHub token in a redaction test
+63f8613d111dbac6e810443d29f29bd9b9a60a6a:crates/fleetlayer-control/src/handoffs.rs:github-pat:285
+# plugins/egress/src/tests.rs: a made-up /etc/passwd in a test
+9e4b441f671529bd6bc4352a0ceb0d82006f3a96:plugins/egress/src/tests.rs:generic-password:103

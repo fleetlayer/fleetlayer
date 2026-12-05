@@ -1,0 +1,12 @@
+# zizmor (https://docs.zizmor.sh): CI's lint job and scripts/lint fail on any finding. An exception names the file and
+# says why it's safe.
+rules:
+  cache-poisoning:
+    ignore:
+      - mobile.yml          # Gradle's caches on pushes and pull requests; no release is built from this workflow
+      - android-screenshots.yml  # Gradle's caches for screenshots; nothing it builds is published
+  adhoc-packages:
+    ignore:
+      - screenshots.yml     # one pinned Playwright, installed to take screenshots; nothing it installs ships
+  self-repository:
+    disable: true           # `./` for a reusable workflow in the same repository is GitHub's documented form

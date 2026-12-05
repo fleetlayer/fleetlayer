@@ -3,10 +3,11 @@
 # folders grow to tens of GB. Each command copies the checkout there first (/opt/code/fleetlayer/checkouts/<name>, with
 # its own target/), takes a build slot, then runs cargo pinned to CPUs 0-7 under nice, inside a memory scope.
 #
-#   scripts/on-dev fmt | check [args] | clippy [args] | test [args] | build [args]
-#       cargo fmt --check; cargo check; clippy --all-targets -D warnings; cargo test (after building every binary,
-#       which the CLI's end-to-end tests start); cargo build.
-#   scripts/on-dev format   run cargo fmt there and copy the formatted sources back
+#   scripts/on-dev check [args] | clippy [args] | test [args] | build [args]
+#       cargo check; clippy --all-targets -D warnings; cargo test (after building every binary, which the CLI's
+#       end-to-end tests start); cargo build.
+#   scripts/on-dev format   (or fmt) run cargo fmt there and copy the formatted sources back. Rarely needed: the git
+#       hook formats each commit's Rust files (lefthook.yml), and nothing checks formatting.
 #   scripts/on-dev lock -p <crate>   after changing that crate's dependencies: only its lock entries change, copied back
 #   scripts/on-dev lock     a full `cargo update` of every lockfile (on purpose only: it bumps every dependency)
 #   plugins/matrix is a workspace of its own: pass --manifest-path plugins/matrix/Cargo.toml to check, clippy, test
@@ -48,7 +49,7 @@ pool=${FLEETLAYER_DEV_POOL:-$(printf '%s\n' "$hosts" | awk '$1 == "pool" {print 
 hosts=$(printf '%s\n' "$hosts" | awk '$1 != "pool"')
 
 die() { echo "scripts/on-dev: $*" >&2; exit 1; }
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 [ $# -gt 0 ] || usage
 cmd=$1; shift
 
@@ -80,7 +81,7 @@ fi
 read -r host slot_name heavy_mem light_mem extra <<<"$line"
 # Optional words after the memory: slice=<unit> runs the build's scope inside that slice (the host's own cap on all
 # builds, which keeps room for sshd), cpus=<list|all> the cores it may use (0-7 by default; all: no pinning).
-slice= cpus=0-7
+slice='' cpus=0-7
 for word in ${extra:-}; do
   case $word in
     slice=*) slice=${word#slice=} ;;
@@ -204,7 +205,6 @@ run() {
 
 case $cmd in
   sync) sync ;;
-  fmt) sync; run cargo fmt --all --check; run cargo fmt --all --check --manifest-path plugins/matrix/Cargo.toml ;;
   check) sync; run cargo check -q --locked -j 4 --workspace --all-targets "$@" ;;
   clippy) sync; run cargo clippy -q --locked -j 4 --workspace --all-targets "$@" -- -D warnings ;;
   build) sync; run cargo build -q --locked -j 8 "$@" ;;
@@ -214,9 +214,10 @@ case $cmd in
     case " $* " in *" --manifest-path "*) ;; *) run cargo build -q --locked -j 8 --workspace --bins ;; esac
     run cargo test -q --locked -j 8 --workspace "$@" ;;
   # Never .git: a worktree's .git is a file, and a .git folder on the host (empty or not) would be copied over it.
-  format) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --exclude=.git --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
+  format | fmt) sync; run cargo fmt --all; run cargo fmt --all --manifest-path plugins/matrix/Cargo.toml; rsync -a --no-owner --no-group --exclude=target --exclude=.git --include='*/' --include='*.rs' --exclude='*' "$host:$remote/" "$dir/" ;;
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
     # The workspaces of their own (plugins/matrix): their lockfiles too.
+    # shellcheck disable=SC2043 # one such workspace today; the next joins this list
     for m in plugins/matrix; do
       # The same arguments: `-p <crate>` touches only that crate here too (and does nothing where it isn't one).
       if run cargo update -q --manifest-path "$m/Cargo.toml" "$@" 2> /dev/null || [ $# -eq 0 ]; then

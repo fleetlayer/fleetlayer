@@ -142,9 +142,9 @@
       if (src && src !== frame.getAttribute("src")) {
         let x = 0;
         let y = 0;
-        try { x = frame.contentWindow.scrollX; y = frame.contentWindow.scrollY; } catch (_) { /* not readable */ }
+        try { x = frame.contentWindow.scrollX; y = frame.contentWindow.scrollY; } catch { /* not readable */ }
         frame.addEventListener("load", () => {
-          try { frame.contentWindow.scrollTo(x, y); } catch (_) { /* not readable */ }
+          try { frame.contentWindow.scrollTo(x, y); } catch { /* not readable */ }
         }, { once: true });
         frame.setAttribute("src", src);
       } else {
@@ -249,12 +249,12 @@
       seenAgent = agentCount();
       msgs.scrollTop = msgs.scrollHeight;
       if (focus) box.focus();
-      try { sessionStorage.setItem(`chat:${page}`, "open"); } catch (_) { /* private mode */ }
+      try { sessionStorage.setItem(`chat:${page}`, "open"); } catch { /* private mode */ }
     }
     function closeChat() {
       document.body.classList.remove("chat-open");
       toggle.setAttribute("aria-pressed", "false");
-      try { sessionStorage.removeItem(`chat:${page}`); } catch (_) { /* private mode */ }
+      try { sessionStorage.removeItem(`chat:${page}`); } catch { /* private mode */ }
     }
     toggle.addEventListener("click", () => (isOpen() ? closeChat() : openChat(true)));
     side.querySelector(".chat-close").addEventListener("click", closeChat);
@@ -374,7 +374,7 @@
               });
               const v = await res.json().catch(() => ({}));
               b.textContent = res.ok ? (v.pending ? "Waiting for approval" : `Shared with ${who}`) : (v.error || "Couldn't share it");
-            } catch (_) { b.textContent = "Couldn't share it"; b.disabled = false; }
+            } catch { b.textContent = "Couldn't share it"; b.disabled = false; }
           });
           line.append(b);
         }
@@ -399,7 +399,7 @@
         body: JSON.stringify(body),
       });
       let v = {};
-      try { v = await res.json(); } catch (_) { /* empty */ }
+      try { v = await res.json(); } catch { /* empty */ }
       if (!res.ok) throw new Error(v.error || `Couldn't send it (${res.status})`);
       return v;
     }
@@ -495,7 +495,7 @@
         before.setStart(block, 0);
         before.setEnd(range.startContainer, range.startOffset);
         offset = before.toString().length;
-      } catch (_) { /* outside the block */ }
+      } catch { /* outside the block */ }
       return { src: block.dataset.src, text, offset, range };
     }
 
@@ -542,7 +542,7 @@
         const m = document.createElement("mark");
         m.className = "q";
         q.range.surroundContents(m);
-      } catch (_) { /* spans several elements: no mark */ }
+      } catch { /* spans several elements: no mark */ }
       window.getSelection()?.removeAllRanges();
       const t = inline.querySelector("textarea");
       const err = inline.querySelector(".composer-error");
@@ -606,7 +606,7 @@
     } else {
       load().catch(() => {});
     }
-    try { if (sessionStorage.getItem(`chat:${page}`) === "open") openChat(false); } catch (_) { /* private mode */ }
+    try { if (sessionStorage.getItem(`chat:${page}`) === "open") openChat(false); } catch { /* private mode */ }
   }
 
   // ---------------------------------------------------------------- sharing a page with people and with a link
@@ -807,7 +807,7 @@
           if (p.name) o.label = p.name;
           return o;
         }));
-      } catch (_) { suggested = false; }
+      } catch { suggested = false; }
     }
     function fail(msg) {
       error.textContent = msg;
@@ -862,7 +862,7 @@
       call("", d > 0 ? { days: Math.min(d, state.maxDays || 365) } : {});
     });
     copy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(urlBox.value); } catch (_) { urlBox.select(); document.execCommand("copy"); }
+      try { await navigator.clipboard.writeText(urlBox.value); } catch { urlBox.select(); document.execCommand("copy"); }
       copy.textContent = "Copied";
       setTimeout(() => { copy.textContent = "Copy"; }, 1500);
     });
@@ -884,7 +884,7 @@
       sent.hidden = false;
     });
     personCopy.addEventListener("click", async () => {
-      try { await navigator.clipboard.writeText(pageUrl.value); } catch (_) { pageUrl.select(); document.execCommand("copy"); }
+      try { await navigator.clipboard.writeText(pageUrl.value); } catch { pageUrl.select(); document.execCommand("copy"); }
       personCopy.textContent = "Copied";
       setTimeout(() => { personCopy.textContent = "Copy"; }, 1500);
     });
@@ -1016,7 +1016,7 @@
       root = el("div", "editor");
       root.dataset.view = "source";
       let split = 50;
-      try { split = Number(localStorage.getItem("pages-editor-split")) || 50; } catch (_) { /* no storage */ }
+      try { split = Number(localStorage.getItem("pages-editor-split")) || 50; } catch { /* no storage */ }
       root.style.setProperty("--split", `${split}%`);
       root.innerHTML = `
         <div class="editor-bar">
@@ -1066,7 +1066,7 @@
         split = Math.max(20, Math.min(80, v));
         root.style.setProperty("--split", `${split}%`);
         handle.setAttribute("aria-valuenow", String(Math.round(split)));
-        try { localStorage.setItem("pages-editor-split", String(Math.round(split))); } catch (_) { /* no storage */ }
+        try { localStorage.setItem("pages-editor-split", String(Math.round(split))); } catch { /* no storage */ }
       };
       handle.addEventListener("pointerdown", (e) => {
         handle.setPointerCapture(e.pointerId);

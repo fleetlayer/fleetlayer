@@ -805,7 +805,7 @@ impl<S: Server, D: LocalDocuments> Lb<S, D> {
                                     DocumentType::from_file_name_using_extension(&merge_name);
 
                                 // todo these accesses are potentially problematic
-                                // maybe not if service/docs is the persion doing network io
+                                // maybe not if service/docs is the person doing network io
                                 let base_document =
                                     self.read_document_helper(id, &mut base).await?;
                                 let remote_document =

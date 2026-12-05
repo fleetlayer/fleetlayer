@@ -51,7 +51,7 @@ function problems(e, names) {
   for (const r of e.roles ?? []) if (!ROLES.includes(r)) p.push(`unknown role ${r}`);
   if (e.status && !STATUSES.includes(e.status)) p.push(`status must be one of ${STATUSES.join(", ")}`);
   if (typeof e.ships_with_fleetlayer !== "boolean") p.push("ships_with_fleetlayer must be true or false");
-  if (e.source && !/^https:\/\//.test(e.source)) p.push("source must be an https:// URL");
+  if (e.source && !e.source.startsWith("https://")) p.push("source must be an https:// URL");
   if (e.install && e.install !== "bundled") {
     const keys = typeof e.install === "object" ? Object.keys(e.install) : [];
     if (keys.length !== 1 || !["archive", "cargo", "npm", "command"].includes(keys[0])) {

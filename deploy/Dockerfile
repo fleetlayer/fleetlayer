@@ -2,7 +2,7 @@
 # Build from the repository root:
 #   docker build -f deploy/Dockerfile --build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD) -t fleetlayer-control .
 
-FROM rust:1.99.1-bookworm AS build
+FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS build
 # The commit it's built from, reported by `--version`, `/healthz` and `/version`: the build arg when given, else the
 # context's own (a `git archive` of a commit carries it in crates/fleetlayer-protocol/COMMIT; a clone, in .git).
 ARG FLEETLAYER_COMMIT=
@@ -16,7 +16,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && /fleetlayer-control --version
 
 # The image itself: keep it alike with deploy/Dockerfile.prebuilt (scripts/build-images builds the binary first).
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=build /fleetlayer-control /usr/local/bin/fleetlayer-control
 USER 65532:65532
 ENV FLEETLAYER_CONTROL_DB=/data/control.db \

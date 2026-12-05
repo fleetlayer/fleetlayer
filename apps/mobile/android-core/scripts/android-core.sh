@@ -9,6 +9,7 @@
 #   SYMBOLIZE=0xe97b4,0x6b114   also name these addresses of the arm64 library (the `pc` values of a crash report's
 #       frames in libFleetlayerCoreAndroid.so), from the copy that still has its debug information
 set -euo pipefail
+# shellcheck disable=SC2163 # each argument is NAME=value: export it as written
 for arg in "$@"; do case $arg in ANDROID_API=* | LINKING=* | CRASHTEST=* | SYMBOLIZE=*) export "$arg" ;; *) echo "unknown argument $arg"; exit 2 ;; esac; done
 sdk=$(swift sdk list | grep -m1 android)
 api=${ANDROID_API:-28}

@@ -36,15 +36,16 @@ jobs:
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
+          persist-credentials: false
       # The Xcode the app is built with on a Mac (27.2), or the runner's newest when it doesn't have that one. The
       # code says its actor isolation itself, so an older compiler reads it the same way.
       - run: |
           xcode=/Applications/Xcode_27.2.app
-          [ -d "$xcode" ] || xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          [ -d "$xcode" ] || xcode=$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -1)
           sudo xcode-select -s "$xcode"
           xcodebuild -version
       # The signed bytes against the control plane's test vector, with the platform's SHA-256.
@@ -71,12 +72,13 @@ jobs:
         timeout-minutes: 5
         run: |
           curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
-          export VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name mac)
+          VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name mac)
+          export VISUALCI_BUILD_ID
           "$RUNNER_TEMP/visualci" upload --platform "$PLATFORM" --prefix mac/ screenshots/mac
           "$RUNNER_TEMP/visualci" build finalize
       - name: Keep them with the run
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mac-screenshots
           path: screenshots/mac

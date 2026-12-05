@@ -29,8 +29,10 @@ jobs:
     outputs:
       app: ${{ steps.filter.outputs.app }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
         id: filter
         with:
           filters: |
@@ -54,15 +56,17 @@ jobs:
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Carry the last pictures forward
         if: env.VISUALCI_TOKEN != ''
         run: |
           curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.22 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
-          export VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name android --subset)
+          VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name android --subset)
+          export VISUALCI_BUILD_ID
           "$RUNNER_TEMP/visualci" build finalize --allow-empty
 
   android:
@@ -73,10 +77,11 @@ jobs:
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0 # VisualCI finds the baseline through the commit's ancestors
+          persist-credentials: false
       - name: Toolchain versions
         id: versions
         run: |
@@ -85,8 +90,8 @@ jobs:
             grep -E '^[A-Z_]+=' apps/mobile/kmp-versions.env
             echo EOF
           } >> "$GITHUB_OUTPUT"
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         timeout-minutes: 15
         with:
           context: apps/mobile/docker
@@ -97,7 +102,8 @@ jobs:
       # Gradle's downloads, kept by this workflow under its own key: mobile.yml's cache lacks the screenshot tests'
       # libraries (Robolectric, Roborazzi), and fetching them from Maven Central on every run got HTTP 429. A first
       # run starts from mobile.yml's cache.
-      - uses: actions/cache@v4
+      # Gradle's caches for screenshots only: nothing this job builds is published.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             apps/mobile/.gradle-home/caches
@@ -138,7 +144,7 @@ jobs:
           visualci build finalize
       - name: Keep them with the run
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-screenshots
           path: apps/mobile/out/screenshots

@@ -2899,3 +2899,26 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   value to the browser's node only after a strong approval.
 - **Where it lives now:** `crates/fleetlayer-node/src/browser_bridge.rs` (fill markers), `crates/fleetlayer-node/src/tools.rs`
   (`browser_fill_secret`), `plugins/1password/src/fill.rs`; `docs/plugins/1password.md` ("Fill a sign-in form").
+
+## Formatting in a git hook from a machine with no Rust toolchain
+
+- **What it is:** dropping `cargo fmt --check` from CI (it finds no bugs and costs an agent a CI round trip) means the
+  pre-commit hook must format instead, but agents on a small VM have no rustfmt, and sending the checkout to a build
+  server waits for a build slot. Two footguns on the way: rustfmt reading stdin ignores `rustfmt.toml` and the crate's
+  edition, so a crate with its own settings (a fork kept at its upstream's style) gets reformatted from top to bottom;
+  and two fixers in a parallel hook rewriting the same file lose one's changes. `lefthook run` also installs the hooks
+  into the git directory every worktree shares (harmless: a checkout without `lefthook.yml` commits as before).
+- **How it was solved:** `scripts/format-rust` uses the local rustfmt, or streams the staged files through the build
+  server's rustfmt over one SSH connection with each file's nearest `rustfmt.toml` and edition, and never blocks a
+  commit. Lefthook runs the fixers one at a time with `stage_fixed: true`, every tool through mise at a pinned version.
+- **Where it lives now:** `docs/guides/agents-building-software.md` ("Format in a git hook"), `lefthook.yml`,
+  `scripts/format-rust`, `scripts/hook-tool`, `scripts/lint`.
+
+## A container base image's CVE fixed in the distribution but not yet in the image
+
+- **What it is:** Trivy flags a HIGH CVE in a distroless image's libssl that Debian has already fixed; `--ignore-unfixed`
+  doesn't skip it (a fix exists), and the newest digest of the base still has the old package until distroless
+  rebuilds.
+- **How it was solved:** an entry in `.trivyignore.yaml` naming the package's purl, with a statement (none of the
+  images' programs link OpenSSL) and an `expired_at` a month out, so the scan fails again if the base isn't bumped.
+- **Where it lives now:** `.trivyignore.yaml`, `scripts/scan-image`, AGENTS.md ("Formatting, lints and the git hook").

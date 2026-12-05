@@ -15,7 +15,8 @@
 set -euo pipefail
 fleetlayer=${1:-fleetlayer}
 bao=$(command -v "${2:-bao}" || realpath "${2:-bao}")
-export PATH="$(dirname "$bao"):$PATH"   # the printed commands call `bao`
+PATH="$(dirname "$bao"):$PATH"   # the printed commands call `bao`
+export PATH
 work=$(mktemp -d)
 port=18200
 jwks_port=18250   # not 18201: the dev server's cluster listener takes the port after its own

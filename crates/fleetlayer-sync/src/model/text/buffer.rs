@@ -536,7 +536,7 @@ struct OpMeta {
 
 impl Buffer {
     /// Push a series of operations onto the buffer's input queue; operations will be undone/redone atomically. Useful
-    /// for batches of internal operations produced from a single input event e.g. multi-line list identation. `now`
+    /// for batches of internal operations produced from a single input event e.g. multi-line list indentation. `now`
     /// is the caller's clock, which groups typing into undo units.
     pub fn queue(&mut self, mut ops: Vec<Operation>, now: Duration) {
         let timestamp = now;

@@ -5,6 +5,7 @@
 # here, so a build without them fails instead of using something else.
 ARG SWIFT
 FROM swift:${SWIFT}-noble AS jvm
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl unzip binutils openjdk-17-jdk-headless \
@@ -17,12 +18,13 @@ ARG KOTLINX_SERIALIZATION
 ARG KOTLINX_COROUTINES
 RUN test -n "$KOTLIN" && test -n "$KOTLINX_SERIALIZATION" && test -n "$KOTLINX_COROUTINES" \
     && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v${KOTLIN}/kotlin-compiler-${KOTLIN}.zip \
-    && unzip -q /tmp/kotlin.zip -d /opt && rm /tmp/kotlin.zip \
-    && mkdir -p /opt/jars && cd /opt/jars \
-    && m=https://repo1.maven.org/maven2/org/jetbrains/kotlinx \
+    && unzip -q /tmp/kotlin.zip -d /opt && rm /tmp/kotlin.zip
+WORKDIR /opt/jars
+RUN m=https://repo1.maven.org/maven2/org/jetbrains/kotlinx \
     && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -O $m/kotlinx-serialization-json-jvm/${KOTLINX_SERIALIZATION}/kotlinx-serialization-json-jvm-${KOTLINX_SERIALIZATION}.jar \
     && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -O $m/kotlinx-serialization-core-jvm/${KOTLINX_SERIALIZATION}/kotlinx-serialization-core-jvm-${KOTLINX_SERIALIZATION}.jar \
     && curl -fSL --retry 5 --retry-all-errors --retry-delay 5 -O $m/kotlinx-coroutines-core-jvm/${KOTLINX_COROUTINES}/kotlinx-coroutines-core-jvm-${KOTLINX_COROUTINES}.jar
+WORKDIR /
 ENV PATH=/opt/kotlinc/bin:$PATH
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
@@ -43,6 +45,7 @@ ENV ANDROID_NDK_HOME=/opt/android-ndk-${NDK}
 
 # The Android app: the SDK's platform and build tools, and Gradle.
 FROM android AS app
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG ANDROID_CMDLINE_TOOLS
 ARG ANDROID_PLATFORM
 ARG ANDROID_BUILD_TOOLS

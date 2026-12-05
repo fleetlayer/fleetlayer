@@ -46,7 +46,7 @@ impl Display for LbErr {
 /// The purpose of this Display implementation is to provide uniformity for the
 /// description of errors that a customer may see. And to provide a productivity
 /// boost for the UI developer processing (and ultimately showing) these errors.
-/// If an error is not expected to be propegated outside of this crate the
+/// If an error is not expected to be propagated outside of this crate the
 /// the language associated with the error will reflect that (and may use an
 /// uglier debug impl for details).
 impl Display for LbErrKind {

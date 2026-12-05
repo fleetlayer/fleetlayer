@@ -2,7 +2,7 @@
 # container with a memory cap, beside the node's binaries, instead of inside BuildKit, which has none). The same image
 # as deploy/Dockerfile's last stage: keep the two alike. Build from a folder holding the binary:
 #   docker build -f deploy/Dockerfile.prebuilt -t fleetlayer-control <folder with fleetlayer-control>
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY fleetlayer-control /usr/local/bin/fleetlayer-control
 USER 65532:65532
 ENV FLEETLAYER_CONTROL_DB=/data/control.db \
