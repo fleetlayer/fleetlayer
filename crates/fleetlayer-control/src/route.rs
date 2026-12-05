@@ -236,6 +236,39 @@ pub async fn resume_as_person(
     start_checked(app, tenant, person, t, "resume", None).await
 }
 
+/// A signed-in person starts a new session from a device (`POST /v1/sessions/start`): checked as their `start` on
+/// `<tab>@<node>` with the start's spec bound to any approval, like `fleetlayer session start`, and audited as them.
+/// Its first prompt is the person's own words. Nobody is told when it's done: the person's app watches its status.
+pub async fn start_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    node: &str,
+    spec: l::StartSpec,
+) -> Result<l::SessionStarted, RpcError> {
+    if node.is_empty() || node.len() > 128 || node.contains('@') || node.chars().any(char::is_control) {
+        return Err(RpcError::invalid_params("say which node"));
+    }
+    let shown =
+        |n: &str| n.len() <= 128 && !n.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
+    match spec.tab.as_deref() {
+        Some(tab) if !tab.is_empty() && shown(tab) && !tab.contains('@') && !tab.contains(':') => {}
+        _ => {
+            return Err(RpcError::invalid_params(
+                "a session needs a name: at most 128 characters, with no @, :, control or hidden characters",
+            ));
+        }
+    }
+    if spec.cwd.as_deref().is_none_or(|c| !c.starts_with('/')) {
+        return Err(RpcError::invalid_params("say which folder it works in, as a full path"));
+    }
+    if spec.resume.is_some() || spec.profile.is_some() {
+        return Err(RpcError::invalid_params("a new session doesn't resume one or take a profile"));
+    }
+    let t = l::SessionStart { node: node.to_string(), spec, caller: String::new(), justification: None };
+    start_checked(app, tenant, person, t, "start", None).await
+}
+
 /// Start or resume for `caller` (`<tab>@<node>`, `plugin:<name>@<node>` or `person:<handle>`), once its name is known
 /// good: limits, the policy's `start`, then the node.
 async fn start_checked(
@@ -2483,6 +2516,48 @@ mod tests {
             app.links.nodes.lock().await.remove(&("default".into(), "home".into()));
             let e = start_session(&app, "default", "laptop", req("planning", "review")).await.unwrap_err();
             assert!(e.message.contains("node home is offline"), "{}", e.message);
+        }
+
+        /// A person starts a new session from their phone (sc-9584): checked as their `start` on `<tab>@<node>`, as
+        /// the CLI's are, served with their words as its first prompt; a name, folder or resume that isn't a new
+        /// session's is refused before anything is asked.
+        #[tokio::test]
+        async fn a_person_starts_a_session_on_their_own_node_and_nobody_elses() {
+            let (app, home) = fleet().await;
+            let mut ids = vec![];
+            for handle in ["nathan", "dana"] {
+                let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+                let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+                let who = crate::people::Redeemer::New { display_name: handle };
+                ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            }
+            let owner = crate::people::Owner::Person(ids[0].clone());
+            crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let spec = |tab: &str, cwd: &str| l::StartSpec {
+                tab: Some(tab.into()),
+                cwd: Some(cwd.into()),
+                harness: Some("claude".into()),
+                prompt: Some("fix the build".into()),
+                notify: Some(l::Notify::Off),
+                ..Default::default()
+            };
+            let e = start_as_person(&app, "default", "person:dana", "home", spec("review", "/srv/app")).await.unwrap_err();
+            assert!(e.message.contains("person:dana may not start"), "{}", e.message);
+            for (tab, cwd) in [("", "/srv/app"), ("a@b", "/srv/app"), ("review", "srv/app"), ("review", "~/app")] {
+                let e = start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd)).await.unwrap_err();
+                assert_eq!(e.code, fleetlayer_protocol::rpc::code::INVALID_PARAMS, "{tab} {cwd}: {}", e.message);
+            }
+            let resume = l::StartSpec { resume: Some("s0".into()), ..spec("review", "/srv/app") };
+            assert!(start_as_person(&app, "default", "person:nathan", "home", resume).await.is_err());
+            assert!(home.served.lock().await.is_empty());
+
+            let started =
+                start_as_person(&app, "default", "person:nathan", "home", spec("review", "/srv/app")).await.unwrap();
+            assert_eq!((started.tab.as_str(), started.session_id.as_deref()), ("review", Some("s1")));
+            let served = home.served.lock().await.clone();
+            assert_eq!(served[0]["caller"], "person:nathan");
+            assert_eq!((served[0]["cwd"].as_str(), served[0]["prompt"].as_str()), (Some("/srv/app"), Some("fix the build")));
         }
 
         fn act(caller: &str, action: l::SessionAction) -> l::SessionActRequest {

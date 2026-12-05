@@ -27,6 +27,7 @@ mod link;
 mod me;
 mod memory;
 mod mentions;
+mod new_session;
 mod node_tokens;
 mod notifications;
 mod pages;
@@ -2701,6 +2702,7 @@ async fn serve(
         .route("/v1/sessions/send-now", axum::routing::post(api::post_send_now))
         .route("/v1/sessions/withdraw", axum::routing::post(api::post_withdraw))
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
+        .route("/v1/sessions/start", get(new_session::get).post(new_session::post))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
         .route("/v1/sessions/mark", axum::routing::post(devices::post_mark))
         .route("/v1/me/view", get(devices::get_view).put(devices::put_view))

@@ -671,6 +671,34 @@ pub async fn set_tier(
     Ok(l::SessionTiered { node, session_id: id, tab, tier: tier.map(|t| t as u8), paused })
 }
 
+/// A tier for a session its starter just started (`POST /v1/sessions/start`'s `tier`): their start was checked
+/// already, so no `close` is asked for.
+pub async fn tier_new_session(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    session_id: &str,
+    tier: u8,
+    set_by: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!((1..=9).contains(&tier), "a tier is 1 (pauses first) to 9");
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO session_tiers (tenant, node, session_id, tier, unpaused, set_by, at) VALUES (?, ?, ?, ?, 0, ?, ?)
+         ON CONFLICT (tenant, node, session_id) DO UPDATE SET tier = excluded.tier, set_by = excluded.set_by,
+         at = excluded.at",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(session_id)
+    .bind(i64::from(tier))
+    .bind(set_by)
+    .bind(now)
+    .execute(&app.db)
+    .await?;
+    check(app, tenant, now).await
+}
+
 /// Each session's tier and pause, for `/v1/fleet`: `usageTier`, and `pausedForUsage` `{since, until, why}`.
 pub async fn mark_sessions(app: &App, tenant: &str, sessions: &mut [Value]) -> anyhow::Result<()> {
     let tiers: BTreeMap<(String, String), i64> =

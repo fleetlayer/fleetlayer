@@ -1,0 +1,186 @@
+//! A person starts a new session from their phone or another device (sc-9584): `GET /v1/sessions/start` says where
+//! they may start one and with what (each node's harnesses, session managers, recent folders and room, and the node
+//! with the most room), and `POST /v1/sessions/start` starts it through the same checks as `fleetlayer session start`
+//! (start limits, room, the policy's `start` on `<tab>@<node>`), audited as the person.
+
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use fleetlayer_protocol::link as l;
+use serde_json::{Value, json};
+
+use crate::App;
+use crate::authz::Dry;
+use crate::db::DEFAULT_TENANT;
+
+type ApiResult = Result<Json<Value>, (StatusCode, String)>;
+
+/// Recent folders listed for a node: its sessions' working folders, newest first.
+const FOLDERS: i64 = 12;
+
+/// `GET /v1/sessions/start` (a device token): `{suggested, nodes: [{node, harnesses, managers, folders, full, room,
+/// sessions, maxSessions, memAvailable, memTotal, ask}]}`. Only online nodes with a harness that the person isn't
+/// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of those with
+/// room, as a refusal's suggestions are ordered; null when none has room.
+pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
+    let device = crate::devices::of(&app, &headers)
+        .await?
+        .ok_or((StatusCode::UNAUTHORIZED, "a device token is needed".to_string()))?;
+    let who = device.who();
+    options(&app, DEFAULT_TENANT, &who).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value> {
+    let table = crate::room::table(app, tenant).await?;
+    let harnesses = app.links.harnesses.lock().await.clone();
+    let statuses = crate::readings::latest(&app.db, tenant, &["node.status".to_string()]).await?;
+    let suggested = crate::room::with_room(app, tenant, who, &table, "").await.first().map(|r| r.node.clone());
+    let mut nodes = vec![];
+    for r in table.iter().filter(|r| r.has_harness) {
+        let ask = match crate::authz::dry(app, tenant, who, "start", &format!("-@{}", r.node)).await {
+            Dry::Denied => continue,
+            Dry::Allowed { .. } => false,
+            _ => true,
+        };
+        let names: Vec<&str> = harnesses
+            .get(&(tenant.to_string(), r.node.clone()))
+            .map(|h| h.iter().map(|h| h.name.as_str()).collect())
+            .unwrap_or_default();
+        let words = fleetlayer_protocol::room::room_words(&r.node, &r.limits, r.sessions, r.host.as_ref());
+        let room = words.strip_prefix(&format!("{} (", r.node)).and_then(|w| w.strip_suffix(')')).unwrap_or(&words);
+        nodes.push(json!({
+            "node": r.node,
+            "harnesses": names,
+            "managers": managers(&statuses, &r.node),
+            "folders": folders(app, tenant, &r.node).await?,
+            "full": r.full(),
+            "room": room,
+            "sessions": r.sessions,
+            "maxSessions": r.limits.max_sessions,
+            "memAvailable": r.host.as_ref().and_then(|h| h["memAvailable"].as_u64()),
+            "memTotal": r.host.as_ref().and_then(|h| h["memTotal"].as_u64()),
+            "ask": ask,
+        }));
+    }
+    Ok(json!({"suggested": suggested, "nodes": nodes}))
+}
+
+/// The session managers a node runs (its `node.status` reading's plugins with that role, enabled and running), in the
+/// node's order: the first is the one it uses when none is named.
+fn managers(statuses: &[Value], node: &str) -> Vec<String> {
+    let Some(status) = statuses.iter().find(|r| r["key"].as_str() == Some(node)) else { return vec![] };
+    status["data"]["plugins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| {
+            p["enabled"].as_bool() != Some(false)
+                && p["state"].as_str() == Some("running")
+                && p["roles"].as_array().is_some_and(|r| r.iter().any(|r| r == "session_manager"))
+        })
+        .filter_map(|p| p["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The folders a node's sessions worked in, most recently seen first.
+async fn folders(app: &App, tenant: &str, node: &str) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT cwd FROM session_names WHERE tenant = ? AND node = ? AND cwd IS NOT NULL AND cwd != ''
+         GROUP BY cwd ORDER BY MAX(seen_at) DESC LIMIT ?",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(FOLDERS)
+    .fetch_all(&app.db)
+    .await?)
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostStart {
+    /// None: the node `GET` suggests (the emptiest with room).
+    node: Option<String>,
+    tab: String,
+    cwd: String,
+    harness: Option<String>,
+    model: Option<String>,
+    manager: Option<String>,
+    /// Typed in once it's open, as the person's own message. None or empty: it starts idle.
+    prompt: Option<String>,
+    /// Its usage tier, 1 (pauses first) to 9.
+    tier: Option<u8>,
+}
+
+/// `POST /v1/sessions/start` (a device token) `{node?, tab, cwd, harness?, model?, manager?, prompt?, tier?}`: starts
+/// a session as the person, through the same checks as `fleetlayer session start`. Answers what the node started
+/// (`{node, tab, address, sessionId, …}`); a refusal says why (a full node names those with room).
+pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PostStart>) -> ApiResult {
+    let device = crate::devices::of(&app, &headers)
+        .await?
+        .ok_or((StatusCode::UNAUTHORIZED, "a device token is needed".to_string()))?;
+    let who = device.who();
+    if r.tier.is_some_and(|t| !(1..=9).contains(&t)) {
+        return Err((StatusCode::BAD_REQUEST, "a tier is 1 (pauses first) to 9".into()));
+    }
+    let node = match r.node.filter(|n| !n.is_empty()) {
+        Some(n) => n,
+        None => {
+            let table = crate::room::table(&app, DEFAULT_TENANT).await.map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            crate::room::with_room(&app, DEFAULT_TENANT, &who, &table, "")
+                .await
+                .first()
+                .map(|r| r.node.clone())
+                .ok_or((StatusCode::CONFLICT, "no node you may start on has room: choose one".to_string()))?
+        }
+    };
+    crate::authz::act_rate(&app, &who, &format!("{}@{node}", r.tab)).map_err(crate::api::rpc_status)?;
+    let some = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let spec = l::StartSpec {
+        tab: Some(r.tab.trim().to_string()),
+        cwd: Some(r.cwd.trim().to_string()),
+        harness: some(r.harness),
+        model: some(r.model),
+        manager: some(r.manager),
+        prompt: r.prompt.filter(|p| !p.trim().is_empty()),
+        notify: Some(l::Notify::Off),
+        ..Default::default()
+    };
+    tracing::info!(person = %device.handle, device = %device.id, node = %node, tab = %r.tab, "a person starts a session");
+    let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec)
+        .await
+        .map_err(crate::api::rpc_status)?;
+    if let (Some(tier), Some(id)) = (r.tier, started.session_id.as_deref())
+        && let Err(e) = crate::pausing::tier_new_session(&app, DEFAULT_TENANT, &node, id, tier, &who).await
+    {
+        tracing::warn!(node = %node, session = %id, "setting a new session's tier: {e}");
+    }
+    Ok(Json(serde_json::to_value(started).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A node's session managers are its running, enabled plugins with that role, in its order; others aren't.
+    #[test]
+    fn a_nodes_managers_are_its_running_session_manager_plugins_in_order() {
+        let status = |node: &str, plugins: Value| json!({"kind": "node.status", "key": node, "data": {"plugins": plugins}});
+        let statuses = vec![
+            status("other", json!([{"name": "tmux", "enabled": true, "state": "running", "roles": ["session_manager"]}])),
+            status(
+                "home",
+                json!([
+                    {"name": "herdr", "enabled": true, "state": "running", "roles": ["session_manager"]},
+                    {"name": "claude-code", "enabled": true, "state": "running", "roles": ["harness"]},
+                    {"name": "rex", "enabled": true, "state": "broken", "roles": ["session_manager"]},
+                    {"name": "tmux", "enabled": false, "state": "running", "roles": ["session_manager"]},
+                    {"name": "zellij", "state": "running", "roles": ["session_manager", "harness"]},
+                ]),
+            ),
+        ];
+        assert_eq!(managers(&statuses, "home"), vec!["herdr", "zellij"]);
+        assert!(managers(&statuses, "gone").is_empty());
+    }
+}
