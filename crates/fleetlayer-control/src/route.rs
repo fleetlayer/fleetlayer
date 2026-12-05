@@ -387,7 +387,8 @@ pub fn start_spec(t: &l::SessionStart) -> (String, String) {
 /// A JSON object of `fields` in the order given, each value already JSON: what an approval's hash is taken over. Written
 /// out by hand so the text, and the hash, never depend on how `serde_json::Value` orders an object's keys, which changes
 /// with its `preserve_order` feature (on whenever another crate in the build turns it on, sc-9656). The order is the one
-/// a whole-workspace build gave these objects.
+/// every release and image build gave these objects (each also builds a crate that turns the feature on), so approvals
+/// given before keep matching.
 pub(crate) fn canonical(fields: &[(&str, String)]) -> String {
     let body: Vec<String> = fields.iter().map(|(k, v)| format!("{}:{v}", serde_json::Value::from(*k))).collect();
     format!("{{{}}}", body.join(","))
