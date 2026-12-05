@@ -39,8 +39,29 @@ update:
   every_hours: 6
 ```
 
-Set `mode: notify` on a machine where you want to choose the moment. Upgrading by hand, going back to the previous
-release, and where the files live are in [Set up a node that keeps running](guides/node-services.md#5-updates).
+Set `mode: notify` on a machine where you want to choose the moment. An update that fails two checks in a row (a
+missing file in the release, a checksum that doesn't match, a full disk) shows as a problem in the node's heartbeat and
+status until one succeeds or no newer release is out. Upgrading by hand, going back to the previous release, and where
+the files live are in [Set up a node that keeps running](guides/node-services.md#5-updates).
+
+### Install only signed releases
+
+With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on the machine, a node can also refuse any
+release whose `SHA256SUMS` doesn't carry the release workflow's signature for its tag ([Check a
+release](#check-a-release)):
+
+```yaml
+update:
+  verify_signature: true
+  cosign: /usr/local/bin/cosign   # optional: else it's looked for on PATH, ~/.local/bin, /usr/local/bin, /opt/homebrew/bin
+```
+
+The node checks the signature before it downloads the tarball, so a refused update changes nothing: the node keeps
+running the version it has and tries again at its next check. It says so in its log, and as a problem in its heartbeat
+and its status on the fleet (the dashboard shows it), so a missing signature or a missing cosign (or one that isn't
+executable) raises the node's alert instead of quietly leaving it behind; installing cosign clears it at the next
+check. It's off by default. Releases before v0.4.28 have no signature, so a node
+with the check on won't install them.
 
 ## Which build is running
 
@@ -109,7 +130,7 @@ gh attestation verify oci://ghcr.io/fleetlayer/fleetlayer-control@sha256:… --r
 With `cosign` on the path, the installer checks the `SHA256SUMS` signature itself, and refuses any release after
 v0.4.27 whose signature is missing or doesn't match; v0.4.27 and older were released before signing began, and
 install on their checksum alone, with a note. The node's
-own updates don't check the signature yet.
+own updates check it too when you turn that on ([Install only signed releases](#install-only-signed-releases)).
 
 On a Mac, also check the signature of the installed binaries:
 

@@ -139,6 +139,10 @@ logs that a release is out, even with `mode: auto`.
 Releases are tagged once per set of features, and each one can need a backup or a look at the release notes first.
 Set `mode: notify` on a machine where you want to choose the moment.
 
+**Only signed releases.** With cosign installed, `verify_signature: true` under `update:` makes the node install only a
+release signed by Fleetlayer's release workflow; a refused update leaves the node as it was and shows as a problem in
+its heartbeat ([Install only signed releases](../releasing.md#install-only-signed-releases)).
+
 **Upgrading by hand.** Rerun the installer, then `fleetlayer-node install`. Steps for old installs are in the
 [changelog](../changelog.md#upgrading-from-an-older-release).
 

@@ -57,6 +57,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.tool_connections.problems(Duration::from_secs(3600)));
     // Too many files open: a leak, well before the node can't start a plugin or a tool (`fds.rs`).
     problems.extend(crate::fds::problem());
+    // An update refused for its signature (`update.verify_signature`): the node stays on its version.
+    problems.extend(crate::update::problem());
     if has_control && node.link.peer().await.is_none() {
         problems.push("not linked to the control plane".into());
     }

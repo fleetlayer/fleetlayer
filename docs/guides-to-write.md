@@ -2718,8 +2718,16 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
     workflow and ref, not which release an image belongs to, so an image built by hand from main for an old release
     could otherwise pass for a new one.
   - Pin every action in a job holding `id-token: write` to a commit SHA: a moved tag could sign as your workflow.
-- **Where it lives now:** `docs/releasing.md` ("Container images", "Check a release"), `.github/workflows/images.yml`,
-  `.github/workflows/release.yml`, `scripts/release/verify`, `install.sh`.
+  - A self-updating program that checks the signature (the node's `update.verify_signature`) must check it before
+    downloading or unpacking anything, so a refusal leaves the install as it was, and must say so where someone
+    looks (the heartbeat), not only in a log. Look for cosign as an executable file on PATH and the usual install
+    folders (a service's PATH is short, and an empty or half-downloaded `cosign` earlier on PATH mustn't hide a
+    working one), and look again each round so installing it clears the alert.
+  - A machine that follows a branch by its own means (a CI artifact every few minutes) must turn the release
+    self-update off (`update: {mode: notify}`), or the first release installs itself over the branch's build.
+- **Where it lives now:** `docs/releasing.md` ("Container images", "Check a release", "Install only signed releases"),
+  `.github/workflows/images.yml`, `.github/workflows/release.yml`, `scripts/release/verify`, `install.sh`,
+  `crates/fleetlayer-node/src/update.rs`.
 
 ## Push notifications for a self-hosted app, without the server holding Apple's or Google's keys (sc-9545)
 
