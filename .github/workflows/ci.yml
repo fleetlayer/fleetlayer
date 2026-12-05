@@ -31,6 +31,10 @@ jobs:
           toolchain: "1.99.1"
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests read main's cache but never save their own: a cache per PR filled the repo's 10 GB and
+          # evicted the Gradle cache the Android screenshots need (5 Dec 2026).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: scripts/collect-skills "$RUNNER_TEMP/skills"   # every skill has a unique, valid name
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Every program first: fleetlayer-cli's move tests run the node, control plane, gateway and plugins, and cargo
@@ -83,6 +87,9 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Pull requests read main's cache but never save their own: a cache per PR filled the repo's 10 GB and
+          # evicted the Gradle cache the Android screenshots need (5 Dec 2026).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: plugins/matrix
       - name: Its version follows the main Cargo.toml's
         run: |
