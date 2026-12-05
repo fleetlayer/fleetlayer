@@ -529,7 +529,7 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detai
             empty(
                 "server",
                 "No machines yet",
-                "Add one with <code>fleetlayer up --join</code>: “Add a machine” in the guides."
+                "Add one with <code>fleetlayer up --join</code>: <a href=\"https://fleetlayer.ai/docs/guides/node-services/\">Add a machine</a>."
             )
         );
     }
@@ -1261,7 +1261,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
         o.push_str(&empty(
             "lock-open",
             "No windowed roles",
-            "A role can stay switched off until you open a window for it: “An admin role that's off until you open it” in the guides.",
+            "A role can stay switched off until you <a href=\"https://fleetlayer.ai/docs/guides/admin-window/\">open a timed window for it</a>.",
         ));
     }
     for w in &s.windows {

@@ -88,7 +88,7 @@ pub fn page(s: &Snapshot, c: &Ctx) -> String {
         o.push_str(&empty(
             "folders",
             "No folders sync yet",
-            "Keep skills, notes or instructions the same on every machine with the file-sync plugin: “Keep notes, skills and instructions the same on every machine” in the guides.",
+            "Keep skills, notes or instructions the same on every machine with <a href=\"https://fleetlayer.ai/docs/guides/sync/\">the file-sync plugin</a>.",
         ));
     }
     for r in &sets {
