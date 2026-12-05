@@ -240,6 +240,10 @@ Most releases need only the installer or a node's own update. These need more, o
   pool's request, not only the first.
 
 - **An agent's start is approved with its usage tier, and a session can't raise its own.** `fleetlayer session start --on <node> --tier N` sends the tier with the start: the approval shows and binds it (another tier is asked again), and the control plane sets it, where before the tier was set afterwards, outside what was approved. A session may still lower its own tier, but raising it, taking it away or unpausing itself is now checked as `close` on it, like a change to another session's tier (sc-9655).
+- **A node finds a control plane starting beside it within seconds.** For two minutes after it starts, a node tries
+  to link at least every 3 seconds, as it already did after a link closed; its backoff used to double from the
+  start, so a control plane that took 16 seconds to listen was found only at the node's try 31 seconds in. The leases
+  end-to-end tests now print the node's status and both services' logs when a link times out (sc-9551).
 - **A lease pool can be one of the kinds in `--or`.** `fleetlayer lease run my-laptop --or build -- …` takes this
   machine's own kind if it's free, and otherwise any member of the `build` pool by the pool's tiers (it was refused
   with "no kind of lease is called 'build'"). A pool counts as one of the five `--or` kinds; two pools, or a pool

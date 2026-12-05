@@ -21,9 +21,11 @@ use crate::config::ControlConfig;
 use crate::sessions::Change;
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// The longest wait between tries for [`RELINK_WAIT`] after a link that worked closed: the control plane is most
-/// likely restarting for a deploy, and callers are waiting on it ([`Link::ask_through_restart`]), so the node finds it
-/// within seconds of its return instead of after a backoff grown to half a minute.
+/// The longest wait between tries for [`RELINK_WAIT`] after a link that worked closed, and after the node starts: the
+/// control plane is most likely restarting for a deploy, or starting beside the node (a boot, a test's fleet), and
+/// callers are waiting on it ([`Link::ask_through_restart`]), so the node finds it within seconds of its return
+/// instead of after a backoff grown to half a minute (sc-9551: a node started with a control plane that took 16 s to
+/// listen linked only at its sixth try, 31 s in).
 const RESTART_BACKOFF: Duration = Duration::from_secs(3);
 
 /// How long a caller waits for the control plane through a restart (the link down, or the control plane not answering)
@@ -306,8 +308,8 @@ impl Link {
 /// until the move is confirmed: a move that's undone costs nothing.
 pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
     let mut backoff = Duration::from_secs(1);
-    // When a link that worked last closed: for RELINK_WAIT after it, tries stay close together.
-    let mut closed_at: Option<tokio::time::Instant> = None;
+    // When the node started or a link that worked last closed: for RELINK_WAIT after it, tries stay close together.
+    let mut quiet_since = tokio::time::Instant::now();
     loop {
         if let Some(u) = node.link.url().await {
             cfg.url = u;
@@ -328,7 +330,7 @@ pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
             match connect_once(&node, &attempt).await {
                 Ok(()) => {
                     backoff = Duration::from_secs(1);
-                    closed_at = Some(tokio::time::Instant::now());
+                    quiet_since = tokio::time::Instant::now();
                     tracing::warn!("the control plane link closed; reconnecting");
                     break;
                 }
@@ -339,11 +341,14 @@ pub async fn run(node: Arc<Node>, mut cfg: ControlConfig) {
             }
         }
         *node.link.peer.lock().await = None;
-        backoff = wait_to_relink(&node.link, backoff).await;
-        if closed_at.is_some_and(|t| t.elapsed() < RELINK_WAIT) {
-            backoff = backoff.min(RESTART_BACKOFF);
-        }
+        backoff = next_backoff(wait_to_relink(&node.link, backoff).await, quiet_since.elapsed());
     }
+}
+
+/// The wait before the next try: kept to [`RESTART_BACKOFF`] for [`RELINK_WAIT`] after the node started or a link that
+/// worked closed, and the plain doubling backoff after that.
+fn next_backoff(backoff: Duration, since_quiet: Duration) -> Duration {
+    if since_quiet < RELINK_WAIT { backoff.min(RESTART_BACKOFF) } else { backoff }
 }
 
 /// What a caller is told when [`Link::ask_through_restart`] fails: the control plane's own words for an answer it gave,
@@ -841,6 +846,22 @@ mod tests {
         ] {
             assert!(!signer_node_allows(m), "{m}");
         }
+    }
+
+    /// For two minutes after the node starts (or a link that worked closes), tries stay at most 3 s apart: a control
+    /// plane starting beside the node is found within seconds of listening, not at a doubled try half a minute in
+    /// (sc-9551). After that the backoff doubles to its cap as before.
+    #[test]
+    fn tries_stay_close_together_after_the_node_starts() {
+        let mut backoff = Duration::from_secs(1);
+        let mut waited = Duration::ZERO;
+        let listening = Duration::from_secs(16);
+        while waited < listening {
+            waited += backoff;
+            backoff = next_backoff((backoff * 2).min(MAX_BACKOFF), waited);
+        }
+        assert!(waited < listening + RESTART_BACKOFF, "linked {waited:?} in, {listening:?} after it listened");
+        assert_eq!(next_backoff(Duration::from_secs(16), RELINK_WAIT), Duration::from_secs(16));
     }
 
     /// After a control plane came back (a move rolled back), the node links at once when asked, not after the rest
