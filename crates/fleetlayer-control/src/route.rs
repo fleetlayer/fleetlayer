@@ -4743,6 +4743,47 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_sealed_sender_named_by_its_session_id_is_decided_and_answered_by_it() {
+            let (app, home) = fleet().await;
+            // Names are sealed, so rules name nodes: the whole laptop reads untrusted input.
+            let policy = "version: 2\ndefault: allow\nask: []\nuntrusted: [\"*@laptop\"]\n";
+            crate::authz::store(&app.db, "default", policy).await.unwrap();
+            let live = |id: &str, tab: &str| json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+            crate::db::replace_sessions(&app.db, "default", "laptop", &[live("p1", "planning")]).await.unwrap();
+            crate::db::replace_sessions(&app.db, "default", "home", &[live("s1", "review")]).await.unwrap();
+            let msg = SendRequest {
+                to: "@home".into(),
+                delivery_id: "d-1".into(),
+                from: From {
+                    label: "p1 (laptop)".into(),
+                    name: Some("p1".into()),
+                    session_id: Some("p1".into()),
+                    ..Default::default()
+                },
+                text: "green".into(),
+                justification: None,
+                untrusted: false,
+                subkind: None,
+                queue: false,
+                repeat_key: None,
+                address: Some(json!({"fake": "review"})),
+                deadline_ms: None,
+            };
+            send(&app, "default", "laptop", msg).await.unwrap();
+            let got = deliveries(&home).await;
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0]["from"]["name"], "p1", "the plane passes the ID on; the receiving node names the sender");
+            // The policy's mark goes after the placeholder, where the receiving node keeps it.
+            assert_eq!(got[0]["from"]["label"], "p1 (laptop) (reads untrusted input)");
+            assert!(crate::acl::replying(&app.db, "default", "s1@home", "p1@laptop").await.unwrap());
+            let labels: Vec<String> = sqlx::query_scalar("SELECT subject FROM audit_log WHERE verb = 'message'")
+                .fetch_all(&app.db)
+                .await
+                .unwrap();
+            assert!(!labels.is_empty() && labels.iter().all(|a| a == "p1@laptop"), "{labels:?}");
+        }
+
+        #[tokio::test]
         async fn a_sealed_session_is_resolved_for_an_action_and_a_transcript_read() {
             let (app, home) = fleet().await;
             let policy = |extra: &str| format!("version: 2\ndefault: allow\nask: []\n{extra}");

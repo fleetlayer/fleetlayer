@@ -496,6 +496,8 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     if let Some(m) = moving.filter(|m| m.url == cfg.url) {
         watch_confirmation(node.clone(), m);
     }
+    // A new link may be to a control plane started with other settings (`sealed_names`): ask it afresh.
+    crate::sealed::forget_fleet();
     *node.link.peer.lock().await = Some(peer.clone());
     *node.link.last_error.lock().await = None;
     node.link.linked.notify_waiters();
@@ -657,8 +659,14 @@ impl Handler for FromControl {
             l::method::DELIVER => {
                 let mut r: DeliverRequest = params(p)?;
                 // A message by sealed address: only if the address was sealed for this very message (sc-9581).
-                if let Some(raw) = r.address.take() {
-                    crate::sealed_names::check_delivery(&self.node, &raw, &r).await?;
+                if let Some(raw) = r.address.take()
+                    && let Some((name, label)) = crate::sealed_names::check_delivery(&self.node, &raw, &r).await?
+                {
+                    // The sender as its node sealed it: the plane saw only its session ID (step 2b-ii C2).
+                    let sender_node = r.from.node.clone().unwrap_or_default();
+                    let id = r.from.session_id.clone().unwrap_or_default();
+                    r.from.label = crate::sealed_names::restore_label(&r.from.label, &id, &sender_node, &label);
+                    r.from.name = Some(name);
                 }
                 // the control plane says how long it still waits: nothing here outlasts it (sc-9944)
                 let deadline = r.deadline_ms.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));

@@ -2808,20 +2808,20 @@ const CALLER_WAIT: Duration = Duration::from_secs(10);
 /// The calling session's tab, or `-` for a shell. A session starts its MCP servers at launch, often before this node's
 /// plugins have listed it (a session herdr resumes after a restart): wait a little for its tab name, which names its
 /// tab group on the other machine.
-pub(crate) async fn caller_name(node: &Node, session_id: Option<&str>, address: Option<&str>) -> String {
+pub(crate) async fn caller_name(node: &Node, session_id: Option<&str>, address: Option<&str>) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + CALLER_WAIT;
     loop {
         let tab = caller_tab(node, session_id, address).await;
         let named = session_id.is_some() || address.is_some();
         if tab.is_some() || !named || tokio::time::Instant::now() >= deadline {
-            return tab.unwrap_or_else(|| "-".into());
+            return tab.unwrap_or_else(|| Ok("-".into()));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
 /// The calling session's tab, if this node knows the session by its ID or its address.
-async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>) -> Option<String> {
+async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>) -> Option<Result<String, String>> {
     let caller = match session_id {
         Some(id) => node.registry.get(id).await,
         None => None,
@@ -2831,7 +2831,11 @@ async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>
         (None, Some(a)) => node.registry.by_address(a).await,
         (None, None) => None,
     };
-    caller.as_ref().and_then(|c| c.tab().map(|_| c.name().to_string()))
+    match caller.as_ref().filter(|c| c.tab().is_some()) {
+        // A session that can't be named while names are sealed gets no tool: never the shell's (`-`).
+        Some(c) => Some(crate::sessions::Session::wire_name(node, Some(c)).await.map_err(|e| e.message)),
+        None => None,
+    }
 }
 
 pub(crate) async fn open(
@@ -2839,7 +2843,7 @@ pub(crate) async fn open(
     line: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
     let req: OpenRequest = serde_json::from_str(line).map_err(|e| format!("unreadable request: {e}"))?;
-    let caller_name = caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await;
+    let caller_name = caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await?;
     let opened: ToolOpened = node
         .link
         .ask_through_restart(

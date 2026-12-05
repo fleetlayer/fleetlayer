@@ -50,6 +50,11 @@ pub struct Seen {
 
 static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
 
+/// Forget the control plane's last fleet answer, so the next [`fleet`] asks again.
+pub(crate) fn forget_fleet() {
+    *FLEET.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 pub(crate) async fn fleet(node: &Node) -> Option<Value> {
     if let Some((at, v)) = FLEET.lock().unwrap_or_else(|e| e.into_inner()).clone()
         && at.elapsed() < Duration::from_secs(60)

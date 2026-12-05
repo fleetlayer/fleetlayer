@@ -427,7 +427,7 @@ async fn send_as(
     node: &Node,
     to: &str,
     text: &str,
-    from: From,
+    mut from: From,
     why: Option<String>,
     marks: Marks,
     deadline: Instant,
@@ -441,22 +441,41 @@ async fn send_as(
         && n != node.name
         && within(deadline, crate::sealed_names::sealing(node)).await?
     {
-        // Names are sealed: the plane never reads the target's name (sc-9581). The sender is named as before; it's
-        // sealed with step 4 of sc-9581, once the policy can't hold name rules the plane would check.
+        // Names are sealed: the plane never reads the target's name (sc-9581), nor the sender's: a session sends as
+        // its ID, its name and label sealed to the target node beside the address (the policy can't name sessions
+        // while names are sealed, so nothing the plane checks needs them).
         if name.contains('@') {
             return Err(RpcError::refused(
                 "session names are sealed on this fleet, and a connected fleet's sessions can't be named by sealed \
                  address yet, so nothing was sent",
             ));
         }
+        let sealed_from = match (&from.name, from.session_id.as_deref().and_then(crate::sealed_names::wire_id)) {
+            (Some(n), Some(id)) if n != "-" => Some((n.clone(), from.label.clone(), id.to_string())),
+            // A named session with no ID that can stand for it: refused, never sent under its tab.
+            // (A plugin, `plugin:<name>`, isn't a session and is named as before.)
+            (Some(n), None) if n != "-" && !fleetlayer_protocol::ext::reserved_tab(n) => {
+                return Err(RpcError::refused(
+                    "session names are sealed on this fleet, and this session has no session ID yet that the \
+                     control plane can know it by: try again once its agent has started",
+                ));
+            }
+            _ => None,
+        };
         let a = crate::sealed_names::Address {
             to: name.to_string(),
             from_session: from.session_id.clone(),
             delivery: Some(delivery_id.clone()),
             purpose: None,
+            from_name: sealed_from.as_ref().map(|(n, _, _)| n.clone()),
+            from_label: sealed_from.as_ref().map(|(_, l, _)| l.clone()),
         };
         address = Some(within(deadline, crate::sealed_names::seal(node, n, &a)).await?);
         to = format!("@{n}");
+        if let Some((_, _, id)) = sealed_from {
+            from.label = crate::sealed_names::wire_label(&id, &node.name);
+            from.name = Some(id);
+        }
     }
     if let Some(n) = target_node
         && n != node.name

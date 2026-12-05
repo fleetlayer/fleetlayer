@@ -343,7 +343,7 @@ impl Local {
                 // As the calling session, or the node's shell when it isn't one.
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let caller = format!("{caller}@{}", node.name);
                 if method == "node/endpoints" {
                     return node.link.ask_again(&node.name, l::method::ENDPOINTS, &json!({"caller": caller})).await;
@@ -378,7 +378,7 @@ impl Local {
                     .await
                     .ok_or_else(|| RpcError::refused("run this from a session: a proposal is a session's"))?;
                 let r = l::InstructionsPropose {
-                    caller: c.name().to_string(),
+                    caller: crate::sessions::Session::wire_name(node, Some(&c)).await?,
                     part: p["part"].as_str().unwrap_or("everyone").to_string(),
                     text: p["text"].as_str().ok_or_else(|| RpcError::invalid_params("text"))?.to_string(),
                     why: p["why"].as_str().unwrap_or("").to_string(),
@@ -514,12 +514,18 @@ impl Local {
             "node/me" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                // Shown here by its own name; the plane is asked about it by the name it knows it by (its session ID
+                // while names are sealed).
                 let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
                 let mut local = json!({"node": node.name, "caller": caller, "address": format!("{caller}@{}", node.name),
                     "harness": c.as_ref().and_then(|s| s.meta.harness.clone())});
                 // Through a control-plane restart it waits for the link (sc-9875): `fleetlayer lease` finds the leases
                 // authority here.
-                match node.link.ask_again::<_, Value>(&node.name, l::method::ME, &l::MeRequest { caller }).await {
+                let me = match crate::sessions::Session::wire_name(node, c.as_ref()).await {
+                    Ok(caller) => node.link.ask_again::<_, Value>(&node.name, l::method::ME, &l::MeRequest { caller }).await,
+                    Err(e) => Err(e),
+                };
+                match me {
                     Ok(me) => local["me"] = me,
                     Err(e) if e.code == fleetlayer_protocol::rpc::code::NOT_HERE => local["offline"] = json!(true),
                     Err(e) => return Err(e),
@@ -555,12 +561,17 @@ impl Local {
                 if let (Some(within), Some(id), Some(true)) =
                     (wait, started.session_id.as_deref(), started.prompt_delivered)
                 {
-                    let name = caller.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
-                    let r = crate::start::await_reply(node, id, &started.node, within, name).await;
-                    v["reply"] = r["reply"].clone();
-                    v["replyStatus"] = r["replyStatus"].clone();
-                    if !r["replyError"].is_null() {
-                        v["replyError"] = r["replyError"].clone();
+                    // The start worked: a reply it can't wait for says why, never undoes it.
+                    match crate::sessions::Session::wire_name(node, caller.as_ref()).await {
+                        Ok(name) => {
+                            let r = crate::start::await_reply(node, id, &started.node, within, name).await;
+                            v["reply"] = r["reply"].clone();
+                            v["replyStatus"] = r["replyStatus"].clone();
+                            if !r["replyError"].is_null() {
+                                v["replyError"] = r["replyError"].clone();
+                            }
+                        }
+                        Err(e) => v["replyError"] = json!(e.message),
                     }
                 }
                 // Its tier, once it's running: kept by the control plane. A start on another node carried it, bound
@@ -569,14 +580,19 @@ impl Local {
                 // says so.
                 let set_already = started.tier.is_some() || started.tier_error.is_some();
                 if let Some(tier) = o.tier.filter(|_| !set_already) {
-                    let name = caller.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                    let named = crate::sessions::Session::wire_name(node, caller.as_ref()).await;
+                    let name = named.clone().unwrap_or_default();
                     let to = format!(
                         "{}@{}",
                         v["sessionId"].as_str().or(v["tab"].as_str()).unwrap_or_default(),
                         v["node"].as_str().unwrap_or(&node.name)
                     );
                     let caller_session_id = caller.as_ref().map(|s| s.session_id.clone());
-                    let set = match (node.link.peer().await, crate::sealed_names::address_of(node, &to).await) {
+                    let addressed = match &named {
+                        Err(e) => Err(e.clone()),
+                        Ok(_) => crate::sealed_names::address_of(node, &to).await,
+                    };
+                    let set = match (node.link.peer().await, addressed) {
                         (_, Err(e)) => Err(e),
                         (Some(peer), Ok((to, address))) => {
                             let req = l::SessionTier {
@@ -621,7 +637,7 @@ impl Local {
             "node/transcript_search" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let query: l::TranscriptQuery = serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
                 if p["all"].as_bool() == Some(true) {
                     return answer(&crate::transcripts::search_all(node, query, caller).await?);
@@ -631,7 +647,7 @@ impl Local {
             "node/transcript_read" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let caller_id = c.as_ref().map(|s| s.session_id.clone());
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("say which session"))?.to_string();
                 let why = p["why"].as_str().map(str::to_string);
@@ -645,7 +661,7 @@ impl Local {
             | "node/session_send_now" => {
                 let a: SessionAct = params(p)?;
                 let caller = self.caller(a.caller.as_ref()).await;
-                let name = crate::sessions::Session::caller(caller.as_ref()).to_string();
+                let name = crate::sessions::Session::caller_on(node, caller.as_ref()).await?;
                 let caller_id = caller.as_ref().filter(|_| name != "-").map(|c| c.session_id.clone());
                 let action = match method {
                     "node/session_close" => l::SessionAction::Close { discard_draft: a.discard_draft },
@@ -667,7 +683,7 @@ impl Local {
                 let caller: Option<Caller> = serde_json::from_value(p["caller"].clone()).ok();
                 let ask: crate::drain::Ask = params(p)?;
                 let caller = self.caller(caller.as_ref()).await;
-                let name = crate::sessions::Session::caller(caller.as_ref()).to_string();
+                let name = crate::sessions::Session::caller_on(node, caller.as_ref()).await?;
                 // Its messages come from the session that drains, or the shell, as any message from here would.
                 let from = match &caller {
                     Some(c) => From {
@@ -715,7 +731,7 @@ impl Local {
             "node/session_tier" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let peer = node.link.peer_or_wait(&node.name).await?;
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?;
                 let (to, address) = crate::sealed_names::address_of(node, to).await?;
@@ -733,7 +749,7 @@ impl Local {
             "node/role_activate" | "node/role_deactivate" | "node/role_list" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = c.as_ref().map(|s| s.name().to_string()).unwrap_or("-".into());
+                let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let peer = node.link.peer_or_wait(&node.name).await?;
                 let role = || p["role"].as_str().map(str::to_string).ok_or_else(|| RpcError::invalid_params("role"));
                 match method {
@@ -773,7 +789,7 @@ impl Local {
             "node/share" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = crate::sessions::Session::caller(c.as_ref()).to_string();
+                let caller = crate::sessions::Session::caller_on(node, c.as_ref()).await?;
                 crate::pages::share(node, p, caller).await
             }
             // An interviewer's answer or note (sc-9183): only from a session this node runs, on an interviewer node,
@@ -802,7 +818,7 @@ impl Local {
             "node/pages_chat" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
-                let caller = crate::sessions::Session::caller(c.as_ref()).to_string();
+                let caller = crate::sessions::Session::caller_on(node, c.as_ref()).await?;
                 let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
                 let text = p["text"].as_str().map(str::to_string);
                 let why = p["why"].as_str().map(str::to_string);

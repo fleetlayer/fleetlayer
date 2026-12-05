@@ -249,7 +249,7 @@ async fn open_remote(
         (None, None) => None,
     };
     let caller_session_id = caller.as_ref().map(|c| c.session_id.clone());
-    let caller = crate::sessions::Session::caller(caller.as_ref()).to_string();
+    let caller = crate::sessions::Session::caller_on(node, caller.as_ref()).await.map_err(|e| e.message)?;
     let caller_session_id = caller_session_id.filter(|_| caller != "-");
     let (session, address) = crate::sealed_names::name_on(node, target_node, session).await.map_err(|e| e.message)?;
     let opened: ToolOpened = node

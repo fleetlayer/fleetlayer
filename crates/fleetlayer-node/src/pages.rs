@@ -231,7 +231,7 @@ async fn open(
         (None, Some(a)) => node.registry.by_address(a).await,
         (None, None) => None,
     };
-    let caller = crate::sessions::Session::caller(caller.as_ref()).to_string();
+    let caller = crate::sessions::Session::caller_on(node, caller.as_ref()).await.map_err(|e| e.message)?;
     let open =
         PagesOpen { space: req.pages, name: req.name, caller, new: req.new, date: req.date, justification: req.why };
     let opened: ToolOpened = node

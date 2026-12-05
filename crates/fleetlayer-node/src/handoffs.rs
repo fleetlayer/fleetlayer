@@ -66,7 +66,7 @@ pub async fn start(node: &Node, ask: Ask, caller: Option<&Session>) -> Result<Ha
     let cwd = ask.cwd.clone().or_else(|| local.as_ref().and_then(|s| s.cwd.clone())).ok_or_else(|| {
         RpcError::invalid_params(format!("say where the new session works (--cwd): {from} isn't on this node"))
     })?;
-    send(node, from, tab, cwd, ask, caller, false).await
+    send(node, from, local.as_ref(), tab, cwd, ask, caller, false).await
 }
 
 /// Hand `from`'s work to a new session in `tab` and `cwd` on `ask.to`: the control plane keeps the note, starts the
@@ -75,6 +75,7 @@ pub async fn start(node: &Node, ask: Ask, caller: Option<&Session>) -> Result<Ha
 pub async fn send(
     node: &Node,
     from: String,
+    from_session: Option<&Session>,
     tab: String,
     cwd: String,
     ask: Ask,
@@ -82,8 +83,14 @@ pub async fn send(
     switch: bool,
 ) -> Result<HandoffStarted, RpcError> {
     let id = new_id();
+    // The session handing off, when it's on this node, and the caller's line: by session ID while names are sealed,
+    // since the request, its prompt and its audit statement reach the plane (sc-9581).
+    let from = match from_session {
+        Some(s) => format!("{}@{}", Session::wire_name(node, Some(s)).await?, node.name),
+        None => from,
+    };
     let text = prompt(&id, &from, ask.note.as_deref(), ask.prompt.as_deref());
-    let sender = crate::start::sender(node, caller);
+    let sender = crate::start::wire_sender(node, caller).await?;
     let spec = StartSpec {
         tab: Some(tab),
         cwd: Some(cwd),
@@ -106,7 +113,7 @@ pub async fn send(
         start: SessionStart {
             node: ask.to,
             spec,
-            caller: Session::caller(caller).to_string(),
+            caller: Session::caller_on(node, caller).await?,
             caller_session_id: caller.map(|c| c.session_id.clone()),
             justification: ask.why,
             tier: None,
@@ -151,7 +158,7 @@ pub async fn get(node: &Node, id: &str, caller: Option<&Session>, why: Option<St
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
     let req = l::HandoffGet {
         id: id.to_string(),
-        caller: Session::caller(caller).to_string(),
+        caller: Session::caller_on(node, caller).await?,
         caller_session_id: caller.map(|c| c.session_id.clone()),
         justification: why,
     };

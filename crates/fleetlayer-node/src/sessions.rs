@@ -8,6 +8,7 @@ use fleetlayer_protocol::ext::{
     self, BlockedPrompt, How, PromptKind, SessionEnded, SessionMeta, Status, Turn, TurnCause, meta_key,
 };
 use jiff::{SignedDuration, Timestamp};
+use fleetlayer_protocol::rpc::RpcError;
 use serde::Serialize;
 use tokio::sync::{RwLock, broadcast};
 
@@ -47,6 +48,14 @@ pub struct Ended {
     pub how: How,
 }
 
+/// Whether `node` seals names, as the control plane says (asked at most once a minute, and again on each new link), or
+/// as this node last heard when it can't ask: work that stays on this node needs no plane, so it isn't held up.
+/// Narrow gap: a name worked out while the link is down, sent once it's back to a plane that started sealing meanwhile,
+/// is the clear one (a node that has once heard names are sealed always seals them).
+async fn sealed(node: &crate::Node) -> Result<bool, RpcError> {
+    Ok(crate::sealed_names::sealing(node).await.unwrap_or_else(|_| crate::sealed_names::on(node)))
+}
+
 impl Session {
     /// The ID to send its session manager.
     pub fn manager_session_id(&self) -> &str {
@@ -75,6 +84,35 @@ impl Session {
             Some(s) if s.tab().is_some() && !fleetlayer_protocol::ext::reserved_tab(s.name()) => s.name(),
             _ => "-",
         }
+    }
+    /// [`Session::caller`] as sent to the control plane by `node`: while names are sealed, a named caller goes as its
+    /// session ID, so the plane never reads its tab (sc-9581, step 2b-ii C2). Asks the plane whether names are sealed
+    /// first (its answer is kept a minute), so a node that hasn't sealed anything yet doesn't send a tab.
+    pub async fn caller_on(node: &crate::Node, session: Option<&Session>) -> Result<String, RpcError> {
+        let name = Self::caller(session);
+        match session {
+            Some(s) if name != "-" && sealed(node).await? => Self::sealed_id(s),
+            _ => Ok(name.to_string()),
+        }
+    }
+    /// The calling session's name as sent to the control plane by `node`, `-` for none: its [`Session::name`], or its
+    /// session ID while names are sealed (as [`Session::caller_on`]).
+    pub async fn wire_name(node: &crate::Node, session: Option<&Session>) -> Result<String, RpcError> {
+        match session {
+            Some(s) if sealed(node).await? => Self::sealed_id(s),
+            Some(s) => Ok(s.name().to_string()),
+            None => Ok("-".into()),
+        }
+    }
+    /// A session's ID, to stand for it while names are sealed. One that can't (a pane's `@…`, before its harness has
+    /// an ID) is refused: never sent as its tab, which the plane mustn't read, nor as `-`, the node's own user.
+    fn sealed_id(s: &Session) -> Result<String, RpcError> {
+        crate::sealed_names::wire_id(&s.session_id).map(str::to_string).ok_or_else(|| {
+            RpcError::refused(
+                "session names are sealed on this fleet, and this session has no session ID yet that the control \
+                 plane can know it by: try again once its agent has started",
+            )
+        })
     }
     /// What the node can do with it now, as the registry worked it out (nothing for a session that didn't come from
     /// the registry).

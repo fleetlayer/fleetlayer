@@ -5,8 +5,8 @@
 //! The address is tied to the one message it was sealed for (the sending session and the delivery ID), and the node
 //! checks that when the message arrives, so an address can't be reused for another message or another session. It
 //! doesn't stop a plane delivering by name without one: the plane's own notices still do that, and session lists still
-//! carry names, until clear names are switched off (step 4 of sc-9581). The sender is still named
-//! as before: sealing it waits for step 4 of sc-9581, when the policy can't hold name rules the plane would check.
+//! carry names, until clear names are switched off (step 4 of sc-9581). The sender is sealed too: a session sends as
+//! its session ID, with its name and label in the address, and the receiving node shows them once it has checked it.
 //! A refusal names nothing: the plane passes it on, and must not read the name in it.
 //!
 //! The control plane chooses nothing here, as for sealed summaries ([`crate::sealed`]):
@@ -51,7 +51,45 @@ pub struct Address {
     /// `started` (that tab sealed back, [`seal_started`]). Each is opened only where it's meant to be, so one can't
     /// be passed off as another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub purpose: Option<String>,
+    pub purpose: Option<String>,    /// The sending session's name and label, sealed so the plane sees only its ID (sc-9581, step 2b-ii C2): the
+    /// receiving node shows the message as from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_label: Option<String>,
+}
+
+/// The label a sealed sender carries on the wire in place of its own: its session ID and node. The receiving node puts
+/// the sealed label back in its place, keeping what the plane added after it (" (reads untrusted input)").
+pub fn wire_label(session_id: &str, node: &str) -> String {
+    format!("{session_id} ({node})")
+}
+
+/// The sender's label as the recipient should see it: `wire` (what the plane passed on) with the sealing node's
+/// placeholder swapped for the sealed label. A label the plane changed some other way gives way to the sealed one.
+///
+/// Only the marks the control plane adds are kept after it, so a plane can't add words of its own to a label the
+/// sending node vouched for.
+pub fn restore_label(wire: &str, session_id: &str, node: &str, sealed: &str) -> String {
+    const MARKS: [&str; 3] = [" (talks to other fleets)", " (reads untrusted input)", " (not one of the tenant's own agents)"];
+    match wire.strip_prefix(&wire_label(session_id, node)) {
+        Some(rest) if rest.is_empty() || MARKS.contains(&rest) => format!("{sealed}{rest}"),
+        _ => sealed.to_string(),
+    }
+}
+
+/// The sealed sender's name and label, held to what the plane holds a clear sender to (`route::send`): one line each
+/// of a sane length, and never a name the policy keeps for people, teams, roles or plugins.
+pub fn sealed_sender_ok(name: &str, label: &str) -> bool {
+    use fleetlayer_protocol::ext::{check_name, reserved_tab};
+    check_name("the sender's name", name).is_ok() && check_name("the sender's label", label).is_ok() && !reserved_tab(name)
+}
+
+/// A session ID that can stand for its session on the wire: what a named caller is sent as while names are sealed.
+/// At most 64 characters, so its wire label (`<id> (<node>)`) stays within a name's limit.
+pub fn wire_id(id: &str) -> Option<&str> {
+    let plain = !id.contains(['@', ':']) && !id.chars().any(char::is_control);
+    (!id.is_empty() && id.len() <= 64 && id != "-" && plain && !fleetlayer_protocol::ext::reserved_tab(id)).then_some(id)
 }
 
 fn flag_file(node: &Node) -> std::path::PathBuf {
@@ -110,7 +148,7 @@ pub async fn name_on(node: &Node, target: &str, name: &str) -> Result<(String, O
              yet, so nothing was sent",
         ));
     }
-    let a = Address { to: name.to_string(), from_session: None, delivery: None, purpose: None };
+    let a = Address { to: name.to_string(), from_session: None, delivery: None, purpose: None, from_name: None, from_label: None };
     Ok((String::new(), Some(seal(node, target, &a).await?)))
 }
 
@@ -206,7 +244,7 @@ pub async fn seal_start(node: &Node, req: &mut l::SessionStart) -> Result<Option
     let mut b = [0u8; 8];
     getrandom::fill(&mut b).map_err(|e| RpcError::internal(format!("no randomness for a start ID: {e}")))?;
     let id = format!("s{}", hex::encode(b));
-    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()) };
+    let a = Address { to: tab, from_session: None, delivery: Some(id.clone()), purpose: Some("start".into()), from_name: None, from_label: None };
     req.address = Some(seal(node, &req.node, &a).await?);
     req.spec.tab = None;
     Ok(Some(id))
@@ -289,7 +327,7 @@ fn take_start(
 pub async fn seal_started(node: &Node, caller_node: &str, id: &str, started: &mut l::SessionStarted) {
     let tab = std::mem::take(&mut started.tab);
     let a =
-        Address { to: tab.clone(), from_session: None, delivery: Some(id.to_string()), purpose: Some("started".into()) };
+        Address { to: tab.clone(), from_session: None, delivery: Some(id.to_string()), purpose: Some("started".into()), from_name: None, from_label: None };
     match seal(node, caller_node, &a).await {
         Ok(sealed) => started.sealed_tab = Some(sealed),
         Err(e) => tracing::warn!(caller = %caller_node, "sealing a started session's tab back: {}", e.message),
@@ -345,11 +383,13 @@ fn sealed_for(sealer: &str, a: &Address, r: &fleetlayer_protocol::link::DeliverR
 
 /// A message by sealed address, as it arrives: refused unless the address was sealed by the node the plane says sent
 /// it, for this sending session and this delivery, and names the session `name` (what the plane resolved it to).
+///
+/// Answers with the sender's name and label as its node sealed them, when it sealed them (the plane saw only its ID).
 pub async fn check_delivery(
     node: &Node,
     raw: &Value,
     r: &fleetlayer_protocol::link::DeliverRequest,
-) -> Result<(), RpcError> {
+) -> Result<Option<(String, String)>, RpcError> {
     let moved = || RpcError::refused("a message whose sealed address wasn't sealed for it: not delivered");
     let (sealer, a) = open(node, raw).await?;
     if a.purpose.is_some() || !sealed_for(&sealer, &a, r) {
@@ -362,7 +402,10 @@ pub async fn check_delivery(
     if target.tab() != Some(a.to.as_str()) && target.session_id != a.to {
         return Err(moved());
     }
-    Ok(())
+    match a.from_name.zip(a.from_label) {
+        Some((name, label)) if !sealed_sender_ok(&name, &label) => Err(moved()),
+        sender => Ok(sender),
+    }
 }
 
 #[cfg(test)]
@@ -385,7 +428,7 @@ mod tests {
         let server = age::pq::Identity::generate();
         let other = age::pq::Identity::generate();
         let now = jiff::Timestamp::now();
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None };
+        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None };
         let sealed = seal_with(&laptop, "server", &server.to_public().to_string(), &a, now).unwrap();
         // The plane sees no name.
         let text = sealed.to_string();
@@ -413,7 +456,7 @@ mod tests {
 
     #[test]
     fn an_address_is_good_only_for_the_message_it_was_sealed_for() {
-        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None };
+        let a = Address { to: "deploy".into(), from_session: Some("p1".into()), delivery: Some("laptop-7".into()), purpose: None, from_name: None, from_label: None };
         let r = |node: &str, session: &str, delivery: &str| {
             let mut r: fleetlayer_protocol::link::DeliverRequest = serde_json::from_value(json!({
                 "name": "s1", "deliveryId": delivery, "kind": "message", "untrusted": false, "text": "hi",
@@ -432,12 +475,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_sender_gets_its_label_back_with_the_planes_marks_after_it() {
+        let wire = format!("{} (reads untrusted input)", wire_label("p1", "laptop"));
+        assert_eq!(restore_label(&wire, "p1", "laptop", "planning (laptop)"), "planning (laptop) (reads untrusted input)");
+        assert_eq!(restore_label("p1 (laptop)", "p1", "laptop", "planning (laptop)"), "planning (laptop)");
+        // A label the plane put in place of the sender's gives way to the sealed one.
+        assert_eq!(restore_label("Fleetlayer", "p1", "laptop", "planning (laptop)"), "planning (laptop)");
+        // Words the plane adds of its own after the placeholder are dropped.
+        assert_eq!(restore_label("p1 (laptop) says hi", "p1", "laptop", "planning (laptop)"), "planning (laptop)");
+        assert!(sealed_sender_ok("planning", "planning (laptop)"));
+        assert!(!sealed_sender_ok("person:nathan", "nathan (laptop)"));
+        assert!(!sealed_sender_ok("planning", "two\nlines"));
+        assert_eq!(wire_id("4f0c-9a"), Some("4f0c-9a"));
+        for bad in ["", "-", "a@b", "plugin:x", "person:dana", "a\u{7}b", &"x".repeat(65)] {
+            assert_eq!(wire_id(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn a_sealed_start_is_served_once_for_the_node_that_sealed_it() {
         let a = |delivery: &str| Address {
             to: "review".into(),
             from_session: None,
             delivery: Some(delivery.into()),
             purpose: Some("start".into()),
+            from_name: None,
+            from_label: None,
         };
         let mut used = std::collections::HashMap::new();
         assert_eq!(take_start("laptop", a("s01"), "laptop", 0, &mut used).unwrap(), ("review".into(), "s01".into()));

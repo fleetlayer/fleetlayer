@@ -54,21 +54,25 @@ pub async fn open(
     if (caller.is_some() || target.is_some())
         && let Some(text) = spec.prompt.take()
     {
-        spec.prompt = Some(crate::deliver::render_message(&sender(node, caller), &text));
+        // Onto another node, the prompt passes through the plane: with names sealed, its caller's line names it by its
+        // session ID (sc-9581).
+        let from = if target.is_some() { wire_sender(node, caller).await? } else { sender(node, caller) };
+        spec.prompt = Some(crate::deliver::render_message(&from, &text));
     }
     let Some(target) = target else {
         let (notify, prompted, via) =
             (spec.notify, spec.prompt.is_some(), if spec.resume.is_some() { "resume" } else { "start" });
         let from = caller.map(|c| format!("{}@{}", c.name(), node.name));
-        room_here(node, Session::caller(caller)).await?;
+        let wire_caller = Session::caller_on(node, caller).await?;
+        room_here(node, &wire_caller).await?;
         let started = here(node, spec, from.as_deref()).await?;
         // Who started it, for the control plane to record (starts through it are recorded there).
         if let Some(peer) = node.link.peer().await {
             let p = l::SessionParent {
                 tab: started.tab.clone(),
                 session_id: started.session_id.clone(),
-                caller: Session::caller(caller).to_string(),
-                caller_session_id: caller.filter(|_| Session::caller(caller) != "-").map(|c| c.session_id.clone()),
+                caller_session_id: caller.filter(|_| wire_caller != "-").map(|c| c.session_id.clone()),
+                caller: wire_caller,
                 via: via.into(),
                 notify,
                 prompted,
@@ -82,7 +86,7 @@ pub async fn open(
     let mut req = SessionStart {
         node: target.clone(),
         spec,
-        caller: Session::caller(caller).to_string(),
+        caller: Session::caller_on(node, caller).await?,
         caller_session_id: caller.map(|c| c.session_id.clone()),
         justification: why,
         // Bound to the start's approval and set by the control plane (sc-9655).
@@ -153,6 +157,20 @@ pub fn sender(node: &Node, caller: Option<&Session>) -> From {
         }
         None => From { label: format!("a shell on {}", node.name), ..Default::default() },
     }
+}
+
+/// [`sender`] for words that pass through the control plane: while names are sealed, a session is named by its
+/// session ID there (sc-9581, step 2b-ii C2).
+pub async fn wire_sender(node: &Node, caller: Option<&Session>) -> Result<From, RpcError> {
+    let mut from = sender(node, caller);
+    if let Some(c) = caller {
+        let id = Session::wire_name(node, Some(c)).await?;
+        if id != c.name() {
+            from.label = crate::sealed_names::wire_label(&id, &node.name);
+            from.name = from.name.map(|_| id);
+        }
+    }
+    Ok(from)
 }
 
 /// Control plane → node: a start for a caller on another node, already allowed there.

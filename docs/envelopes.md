@@ -74,8 +74,15 @@ With `sealed_names: true` in control.yaml, a message to a session on another nod
 session it's for by name. The sending node seals the session's name (its tab) to the target node's key alone, and
 sends the message to `@<node>` with that sealed address. The plane can't read the address, so it asks the target node
 which session it names (`link/resolve`), and goes on with the session ID it answers: access control, the reply window,
-the audit log and delivery all work by `<session id>@<node>`. The sender is named as before, by its tab, because
-access rules are written by tab; it's sealed too once the policy can no longer hold name rules the plane would check.
+the audit log and delivery all work by `<session id>@<node>`. The sender's name is sealed too: a session sends as its
+session ID (its label on the wire is `<id> (<node>)`), with its tab and label in the same sealed address, and the
+receiving node shows the message as from them once it has checked the address. Every other request a session makes
+of the plane (session actions, transcript reads and searches, terminals, starts, handoffs, tiers, pages, roles,
+endpoints, shared tools) names the caller by its session ID the same way, so the plane decides and logs callers by
+`<session id>@<node>`, and a start's prompt onto another node says it's from that ID. A tab group a shared browser
+opens for a session is named by that ID while names are sealed. A session whose agent has no session ID yet (a pane
+that's still starting) is refused until it has one, rather than named by its tab. The receiving node holds a sealed
+sender's name and label to what the plane holds a clear one to, and keeps only the plane's own marks after the label.
 
 - **Only the target node reads it.** The address is sealed to the key the sender anchored at the sign-in service for
   that node. A node whose keys aren't anchored there can't be sent to by name while names are sealed: the send is
@@ -129,8 +136,9 @@ work is still known by its session ID.
 - **The node checks the tab** as the plane does a clear one (at most 128 characters, no `@`, `:`, control or hidden
   characters), and opens each kind of sealed address only where it belongs: a start's tab can't be resolved or
   delivered to as a message's address, nor the other way round.
-- **Not sealed yet:** a handoff's first prompt still names the session it takes over, and its new tab defaults to that
-  session's name; both reach the plane in the prompt until the sealed directory lands.
+- **A handoff's prompt** names the session it takes over, and the session that asked, by session ID while names are
+  sealed. Not sealed yet: a handoff onto the same node sends its new tab (by default the old session's name) in the
+  clear, and handing off a session on another node names it in the prompt.
 
 Each node also puts its sessions' names (tab, title and folder) in its session reports as a **sealed directory
 entry** (kind `session.directory`, subject `<node> <session id>`), sealed to itself and the nodes it anchored, as

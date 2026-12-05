@@ -1502,7 +1502,7 @@ async fn open(
     let Some((command, on)) = req.command.rsplit_once('@') else {
         return Err(format!("{}: name the command and its node, <command>@<node>", req.command));
     };
-    let caller = crate::tools::caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await;
+    let caller = crate::tools::caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await?;
     let opened: ToolOpened = node
         .link
         .ask_through_restart(

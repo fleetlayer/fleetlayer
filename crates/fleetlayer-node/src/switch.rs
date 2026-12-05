@@ -63,7 +63,7 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
     })?;
     let cwd =
         old.cwd.clone().ok_or_else(|| RpcError::invalid_params("its folder isn't known, so it can't be switched"))?;
-    let caller_name = Session::caller(caller).to_string();
+    let caller_name = Session::caller_on(node, caller).await?;
     let answer = json!({"switching": format!("{tab}@{}", node.name), "to": ask.harness,
         "when": "once it's idle: if it's you, end your turn now"});
     tokio::spawn(run(node.clone(), old, tab, cwd, from_harness, ask, caller_name));
@@ -127,7 +127,7 @@ async fn run(node: Arc<Node>, old: Session, tab: String, cwd: String, from: Stri
         manager: manager.clone(),
         ..Default::default()
     };
-    match crate::handoffs::send(&node, who.clone(), tab.clone(), cwd.clone(), handoff, None, true).await {
+    match crate::handoffs::send(&node, who.clone(), Some(&old), tab.clone(), cwd.clone(), handoff, None, true).await {
         Ok(h) => tracing::info!(session = %who, handoff = %h.handoff, to = %ask.harness, "switched"),
         Err(e) => {
             tracing::warn!(session = %who, to = %ask.harness, "the switch's new session didn't start: {}", e.message);
