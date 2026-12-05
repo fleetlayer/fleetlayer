@@ -1143,28 +1143,47 @@ impl Authority {
             pool: None,
         };
         let settings = self.settings.lock().await.clone();
-        // A pool: a place in each member's line; the first free one that's up starts it, the lowest tier first
-        // (`Engine::eligible`).
-        if let Some(pool) = settings.pools.get(&req.kind) {
-            if !alternatives.is_empty() {
-                return Err(format!("{} is a pool: its members are the alternatives, so it takes no --or", pool.name));
+        // A pool, as the kind or one of the --or: a place in each member's line, the first free one that's up
+        // starting it, the lowest tier first (`Engine::eligible`). The caller's own kinds come first, in the order
+        // given, then the pool's members (sc-9946: this machine's own kind if it's free, else any member).
+        let names: Vec<String> = std::iter::once(req.kind.clone()).chain(alternatives).collect();
+        let pools: Vec<&settings::Pool> = names.iter().filter_map(|n| settings.pools.get(n)).collect();
+        if names.len() > 1 || !pools.is_empty() {
+            if let [a, b, ..] = pools.as_slice() {
+                return Err(format!("--or takes one pool at most, and {} and {} are both pools", a.name, b.name));
             }
-            let exclude: Vec<&str> =
-                args["exclude"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            // A name that isn't a member is left out of nothing: one list can serve a heavy pool and its light twin.
-            let places: Vec<String> =
-                pool.members.iter().filter(|m| !exclude.contains(&m.kind.as_str())).map(|m| m.kind.clone()).collect();
-            if places.is_empty() {
-                return Err(format!("every member of the {} pool is left out", pool.name));
+            let mut own: Vec<String> = vec![];
+            for n in names.iter().filter(|n| !settings.pools.contains_key(*n)) {
+                if !own.contains(n) {
+                    own.push(n.clone());
+                }
             }
-            let req = Request { pool: Some(pool.name.clone()), ..req };
-            return self.acquire_any(req, places, progress, closed).await;
-        }
-        if !alternatives.is_empty() {
-            let places: Vec<String> = std::iter::once(req.kind.clone()).chain(alternatives).collect();
-            // Five for a caller's own --or; a pool's members are the operator's, up to its MAX_POOL.
-            if places.iter().collect::<HashSet<_>>().len() > 5 {
-                return Err("--or: at most five kinds in all".into());
+            // Five for a caller's own kinds; a pool's members are the operator's, up to its MAX_POOL.
+            if own.len() > 5 {
+                return Err("--or: at most five kinds in all (a pool counts as one, whatever its members)".into());
+            }
+            let mut places: Vec<(String, Option<String>)> = own.iter().map(|k| (k.clone(), None)).collect();
+            if let Some(pool) = pools.first() {
+                if let Some(k) = own.iter().find(|k| pool.members.iter().any(|m| &m.kind == *k)) {
+                    return Err(format!(
+                        "{k} is a member of the {} pool: name the pool or the kind, not both",
+                        pool.name
+                    ));
+                }
+                let exclude: Vec<&str> =
+                    args["exclude"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                // A name that isn't a member is left out of nothing: one list can serve a heavy pool and its light
+                // twin.
+                let members: Vec<(String, Option<String>)> = pool
+                    .members
+                    .iter()
+                    .filter(|m| !exclude.contains(&m.kind.as_str()))
+                    .map(|m| (m.kind.clone(), Some(pool.name.clone())))
+                    .collect();
+                if members.is_empty() {
+                    return Err(format!("every member of the {} pool is left out", pool.name));
+                }
+                places.extend(members);
             }
             return self.acquire_any(req, places, progress, closed).await;
         }
@@ -1396,17 +1415,21 @@ impl Authority {
 
     /// `acquire` with `--or`: the first of the kinds that can start now; with `--wait`, a place in each kind's queue
     /// and whichever starts first.
+    /// A place in each kind's line, `(kind, pool)`: the pool the place is taken for, if any, so the pool's tiers
+    /// decide when it may start.
     async fn acquire_any(
         self: &Arc<Self>,
         req: Request,
-        places: Vec<String>,
+        places: Vec<(String, Option<String>)>,
         progress: tokio::sync::mpsc::UnboundedSender<Progress>,
         closed: watch::Receiver<bool>,
     ) -> Result<Value, String> {
         let settings = self.settings.lock().await.clone();
         let mut kinds: Vec<String> = vec![];
-        for k in places {
+        let mut pool_of: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
+        for (k, pool) in places {
             if !kinds.contains(&k) {
+                pool_of.insert(k.clone(), pool);
                 kinds.push(k);
             }
         }
@@ -1422,7 +1445,7 @@ impl Authority {
         {
             let mut engine = self.engine.lock().await;
             for k in &kinds {
-                let r = Request { kind: k.clone(), ..req.clone() };
+                let r = Request { kind: k.clone(), pool: pool_of.get(k).cloned().flatten(), ..req.clone() };
                 let next = engine.state.next_id;
                 match engine.acquire(&settings, r, Timestamp::now()) {
                     Ok((id, changes)) => {

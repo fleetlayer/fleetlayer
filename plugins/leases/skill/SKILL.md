@@ -74,7 +74,8 @@ your own leases.
   takes any free slot on a member that's up, the cheapest tier first, at once (a box that's down is started for you
   when the others stay full). Inside `lease run`, `$FLEETLAYER_LEASE_KIND` says which member you got: build on that
   member's machine; `--exclude <member>` leaves out one you can't use. `scripts/on-dev` with a `pool` line in
-  `.dev-host` does this for you.
+  `.dev-host` does this for you. A pool can go in `--or` too: `fleetlayer lease run my-kind --or build -- …` takes
+  your own kind if it's free, otherwise any member of the pool (one pool per request, never beside one of its members).
 - Asking for a pool's member by name while it's down (`lease list` says "down since …"): a member nothing starts on
   request is refused at once ("… is down since …: ask for its pool instead"), so ask for the pool. One with
   `alert_wait_after` waits instead: its owner hears that you want it, starts the box and marks it up.

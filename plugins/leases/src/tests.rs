@@ -1946,6 +1946,56 @@ async fn a_by_name_request_for_a_down_pool_member_trips_its_queue_signal() {
     );
 }
 
+/// A pool in --or (sc-9946): the caller's own kind first, then the pool's members by its tiers, each place taken for the
+/// pool; the pool counts as one of the five; two pools, or a pool beside its own member, are refused.
+#[tokio::test]
+async fn a_pool_can_be_one_of_the_kinds_in_or() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}], "sessions": []});
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed")];
+    let a = authority(dir.path(), fake.clone()).await;
+    let mut yaml = String::from("kinds:\n  own:\n    slots: 1\n");
+    for k in ["box1", "box2", "k1", "k2", "k3", "k4"] {
+        yaml.push_str(&format!("  {k}:\n    slots: 1\n"));
+    }
+    yaml.push_str("pools:\n  build:\n    members:\n      - {kind: box2, tier: 2}\n      - {kind: box1, tier: 1}\n");
+    yaml.push_str("    overflow_after: 5m\n  other:\n    members: [{kind: k4}]\n    overflow_after: 5m\n");
+    std::fs::write(dir.path().join("leases.yaml"), yaml).unwrap();
+    a.round().await;
+    let sock = a.paths.socket();
+    let ask = |who: &'static str, args: Value| {
+        let sock = sock.clone();
+        async move { crate::serve::ask(&sock, "acquire", Some(who), args, |_| {}).await }
+    };
+    let got = ask("a@laptop", json!({"kind": "own", "or": ["build"], "reason": "cargo build"})).await.unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("own"), None));
+    // Own kind full: the pool's lowest tier, taken for the pool.
+    let got = ask("b@laptop", json!({"kind": "own", "or": ["build"], "reason": "cargo build"})).await.unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("box1"), Some("build")));
+    // The pool as the kind with --or beside it: the own kinds still come first.
+    let got = ask("c@laptop", json!({"kind": "build", "or": ["k1"], "reason": "cargo build"})).await.unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("k1"), None));
+    let got = ask("d@laptop", json!({"kind": "build", "or": ["k1"], "reason": "cargo build"})).await.unwrap();
+    assert_eq!((got["lease"]["kind"].as_str(), got["lease"]["pool"].as_str()), (Some("box2"), Some("build")));
+    // Everything full: busy, and nothing left queued.
+    let e = ask("e@laptop", json!({"kind": "own", "or": ["build"], "reason": "cargo build"})).await.unwrap_err();
+    assert!(e.to_string().contains("busy"), "{e}");
+    assert_eq!(a.engine.lock().await.state.leases.values().filter(|l| l.holder == "e@laptop").count(), 0);
+    // Five own kinds and a pool are allowed (the pool counts as one); six own kinds aren't.
+    let five = json!({"kind": "own", "or": ["k1", "k2", "k3", "box1", "other"], "reason": "cargo build"});
+    let got = ask("f@laptop", five).await.unwrap();
+    assert_eq!(got["lease"]["kind"].as_str(), Some("k2"));
+    let six = json!({"kind": "own", "or": ["k1", "k2", "k3", "box1", "box2"], "reason": "cargo build"});
+    let e = ask("f@laptop", six).await.unwrap_err();
+    assert!(e.to_string().contains("at most five"), "{e}");
+    let refused = |args: Value| ask("g@laptop", args);
+    let e = refused(json!({"kind": "own", "or": ["build", "other"], "reason": "cargo build"})).await.unwrap_err();
+    assert!(e.to_string().contains("one pool at most"), "{e}");
+    let e = refused(json!({"kind": "box1", "or": ["build"], "reason": "cargo build"})).await.unwrap_err();
+    assert!(e.to_string().contains("box1 is a member of the build pool"), "{e}");
+}
+
 /// A pool's members are the operator's, up to MAX_POOL: a pool of seven takes leases (the five-kind cap of a caller's
 /// own --or refused every pooled build once the pool reached six, 5 Dec 2026), and --or itself still stops at five.
 #[tokio::test]

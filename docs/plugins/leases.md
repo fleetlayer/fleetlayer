@@ -437,6 +437,11 @@ pools:
   a pool and its light twin. Leaving out every member is refused.
 - Members keep everything of their own: slots, `admit`, `idle`, alerts and signals. Members can't need approval or
   take a payload, and a pool has at most sixteen.
+- A pool can be one of the kinds of an `--or`, or the kind with `--or` beside it: `fleetlayer lease run my-laptop
+  --or build -- …` takes this machine's own kind if it's free, and otherwise any member of the pool, by the pool's
+  tiers, as a request for the pool would. The caller's own kinds are tried first, in the order given. A pool counts as
+  one of the five kinds an `--or` may name, whatever its members. One pool at most, and not beside one of its own
+  members (name the pool or the kind): both are refused.
 - The lease says which member it got (`kind`) and which pool (`pool`). `lease run` passes both to its command, with
   the lease's ID and fencing number, as `FLEETLAYER_LEASE_KIND`, `FLEETLAYER_LEASE_POOL`, `FLEETLAYER_LEASE_ID` and
   `FLEETLAYER_LEASE_FENCE`.
