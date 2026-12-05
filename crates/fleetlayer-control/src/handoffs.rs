@@ -236,7 +236,8 @@ pub async fn move_listeners(
     if olds.is_empty() {
         return Ok(out);
     }
-    let olds = serde_json::to_string(&olds)?;
+    let old_names = olds;
+    let olds = serde_json::to_string(&old_names)?;
     let may = async |channel: &str| -> Result<(), String> {
         crate::mentions::may_subscribe(app, tenant, to, channel).await.map_err(|e| e.message)?;
         crate::authz::check(app, tenant, to, "subscribe", &format!("channel:{channel}")).await.map_err(|e| e.message)
@@ -249,7 +250,7 @@ pub async fn move_listeners(
     // old session, and the moved watches are its own.
     let to_session = db::session_subject(&app.db, tenant, to).await;
     let subs = sqlx::query(
-        "SELECT id, channel, subject, start FROM subscriptions WHERE tenant = ?1
+        "SELECT id, channel, subject, start, session FROM subscriptions WHERE tenant = ?1
          AND (target IN (SELECT value FROM json_each(?2)) OR session IN (SELECT value FROM json_each(?2))) ORDER BY id",
     )
     .bind(tenant)
@@ -258,6 +259,15 @@ pub async fn move_listeners(
     .await?;
     for r in subs {
         let (id, channel, subject): (i64, String, Option<String>) = (r.get("id"), r.get("channel"), r.get("subject"));
+        // Held by another session that runs now (one sharing the old session's tab), it's that session's and stays
+        // (sc-9894). Events go to the session holding a subscription while it runs, and to the tab otherwise, so one
+        // held by a session that has ended belongs to the tab and moves. Watches name no session: they go by target.
+        if let Some(holder) = r.get::<Option<String>, _>("session")
+            && !old_names.iter().any(|o| **o == holder)
+            && db::running_name(&app.db, tenant, &holder).await.is_some()
+        {
+            continue;
+        }
         if let Err(why) = may(&channel).await {
             out.kept.push(format!("{}: {why}", name(&channel, subject.as_deref())));
             continue;
@@ -520,10 +530,34 @@ mod tests {
             address: None,
         };
         crate::watches::add(&app, "default", &w).await.unwrap();
+        // Two sessions share the tab api on laptop: the old one (1a2b3c4d) and another, whose subscription stays with
+        // it, while the old one's goes, named by its session ID (sc-9894).
+        db::subscribe(&app.db, "default", &sub("ci", "o/api@theirs", "api@laptop")).await.unwrap();
+        let held_by = async |subject: &str, session: &str| {
+            sqlx::query("UPDATE subscriptions SET session = ? WHERE subject = ? AND target = 'api@laptop'")
+                .bind(session)
+                .bind(subject)
+                .execute(&app.db)
+                .await
+                .unwrap();
+        };
+        held_by("o/api@theirs", "9f8e7d6c-0000-0000-0000-000000000000@laptop").await;
+        held_by("o/api", "1a2b3c4d-0000-0000-0000-000000000000@laptop").await;
+        // One held by a session in the same tab that has since ended belongs to the tab: it moves.
+        db::subscribe(&app.db, "default", &sub("ci", "o/api@ended", "api@laptop")).await.unwrap();
+        held_by("o/api@ended", "0e0d0c0b-0000-0000-0000-000000000000@laptop").await;
+        db::replace_sessions(
+            &app.db,
+            "default",
+            "laptop",
+            &[serde_json::json!({"sessionId": "9f8e7d6c-0000-0000-0000-000000000000", "meta": {"tab": "api", "running": true}})],
+        )
+        .await
+        .unwrap();
 
         let olds = ["api@laptop".to_string(), "1a2b3c4d-0000-0000-0000-000000000000@laptop".to_string()];
         let m = move_listeners(&app, "default", &olds, "api@server", Some("/srv/api")).await.unwrap();
-        assert_eq!((m.subscriptions, m.watches), (3, 1), "{m:?}");
+        assert_eq!((m.subscriptions, m.watches), (4, 1), "{m:?}");
         assert_eq!(m.kept.len(), 1, "{m:?}");
         assert!(m.kept[0].starts_with("errors api: "), "{m:?}");
 
@@ -537,8 +571,12 @@ mod tests {
             v.sort();
             v
         };
-        assert_eq!(of("api@server"), ["ci o/api", "ci o/api#12", "ci o/api@fix"]);
-        assert_eq!(of("api@laptop"), ["errors api"], "what it may not hold stays");
+        assert_eq!(of("api@server"), ["ci o/api", "ci o/api#12", "ci o/api@ended", "ci o/api@fix"]);
+        assert_eq!(
+            of("api@laptop"),
+            ["ci o/api@theirs", "errors api"],
+            "what it may not hold stays, and so does what the other session sharing its tab holds"
+        );
         assert_eq!(of("web@laptop"), ["ci o/other"], "another session's are untouched");
         let fix = all.iter().find(|s| s.subject.as_deref() == Some("o/api@fix")).unwrap();
         assert!(fix.failures && fix.actions == ["opened"], "filters move with it: {fix:?}");

@@ -152,6 +152,10 @@ Most releases need only the installer or a node's own update. These need more, o
   pool's request, not only the first.
 
 - **An agent's start is approved with its usage tier, and a session can't raise its own.** `fleetlayer session start --on <node> --tier N` sends the tier with the start: the approval shows and binds it (another tier is asked again), and the control plane sets it, where before the tier was set afterwards, outside what was approved. A session may still lower its own tier, but raising it, taking it away or unpausing itself is now checked as `close` on it, like a change to another session's tier (sc-9655).
+- **A handoff leaves alone what another session sharing the old session's tab listens for.** It moved every
+  subscription made under the old session's tab, so a second running session in the same tab lost its CI results to
+  the new session. Now a subscription held by another running session stays with it; one held by a session that has
+  ended still moves with the tab, as do watches, which name no session (sc-9894).
 - **A session acting on itself is known by its session ID, not its tab.** Two sessions on one node can share a tab
   name, and the control plane took either for the other: one could lower the other's usage tier as if it were its own,
   or read the other's handoff note. Nodes now send the calling session's ID with `link/session_tier`,
