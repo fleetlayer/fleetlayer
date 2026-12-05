@@ -150,17 +150,20 @@ pub fn draw(f: &Fleet, title: &str) -> (String, f64, f64) {
             s.logo(o.brand.logo, ox + 22.0, y + 12.0, 22.0, false);
             s.text(ox + 52.0, y + 27.0, "a-name", &clip(&o.brand.name, 16));
             s.text(ox + 22.0, y + 50.0, "a-meta", &clip(&o.why, 26));
-            for (j, (_, x, my, _)) in placed.iter().enumerate() {
+            for (j, (c, x, my, _)) in placed.iter().enumerate() {
                 if f.machines[j].nodes.iter().any(|n| o.from.contains(&n.name)) {
                     let gx = ox - 14.0 + (i % 4) as f64 * 3.0;
+                    let from_y = my + 30.0 + i as f64 * 6.0;
+                    // A machine in the left column goes up the gap between the columns and over the top, never
+                    // across the machines on its right.
+                    let route = if *c == 0 {
+                        let lane = TOP - 26.0 - (i % 4) as f64 * 4.0;
+                        format!("H{:.1}V{lane:.1}H{gx:.1}", x + mw + 4.0 + (i % 4) as f64 * 2.0)
+                    } else {
+                        format!("H{gx:.1}")
+                    };
                     lines.path(
-                        &format!(
-                            "M{:.1} {:.1}H{gx:.1}V{:.1}H{:.1}",
-                            x + mw,
-                            my + 30.0 + i as f64 * 6.0,
-                            y + 30.0,
-                            ox + 12.0
-                        ),
+                        &format!("M{:.1} {from_y:.1}{route}V{:.1}H{:.1}", x + mw, y + 30.0, ox + 12.0),
                         "e e-out",
                     );
                 }
