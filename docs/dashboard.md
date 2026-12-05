@@ -358,7 +358,7 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 
 | Call | For |
 |---|---|
-| `GET /v1/fleet` | Nodes (linked or not, version, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
+| `GET /v1/fleet` | Nodes (linked or not, version, `versionProblem` when it's older than the control plane supports, last seen) and sessions with their summaries, and the handoffs that link them (`handoffFrom`, `handoffTo`). |
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |

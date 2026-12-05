@@ -24,6 +24,9 @@ pub struct Node {
     pub machine: Option<String>,
     pub user: Option<String>,
     pub version: Option<String>,
+    /// Why its version breaks features with the control plane (older than the oldest node version it supports), from
+    /// the control plane's node list, when it does.
+    pub version_problem: Option<String>,
     pub created_at: i64,
     pub last_seen_at: Option<i64>,
     pub online: bool,

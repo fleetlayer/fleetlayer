@@ -47,6 +47,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`/healthz` names linked nodes too old for the control plane.** It knows the oldest node version it fully supports
+  (now 0.4.28, raised with each "Upgrading" note that needs it) and lists linked nodes below it under `degraded`, by
+  name and version, so an uptime check goes red when the control plane runs ahead of its nodes into a combination where
+  features break (a control plane ran 11 hours that way, every check green). Nodes merely older than the control plane
+  are `warnings`. The node list says why (`versionProblem`), and the dashboard shows "too old" beside the version
+  (sc-10084).
 - **Nothing a sender names gets a message past a usage hold.** A node let a delivery past the hold for a session paused
   for usage when its subkind started with `usage.`, which senders choose: another node's session, a service token, or
   an event's kind, so the usage channel's own events also reached a paused session subscribed to them. Now only the

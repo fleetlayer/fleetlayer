@@ -2193,7 +2193,9 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
 /// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
 /// seconds, a webhook parser failed within the hour or dropped every delivery for a day, or a subscription couldn't
-/// start its session within the hour, or its memory passed 80% of its cgroup's limit). `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
+/// start its session within the hour, its memory passed 80% of its cgroup's limit, or a linked node runs a version
+/// older than [`crate::node_floor::NODE_FLOOR`], which this control plane no longer fully supports). `warnings` also
+/// lists linked nodes older than the control plane itself. `?strict` answers 503 then, for an uptime check that only reads the status. A database busy for over a
 /// minute is an outage: 503 for every check.
 pub async fn healthz(
     State(app): State<Arc<App>>,
@@ -2245,6 +2247,8 @@ pub async fn healthz(
         degraded.extend(crate::peer_link::problems(&app).await);
         degraded.extend(crate::interviews::problems(&app.db).await);
     }
+    let (too_old, older) = if db_free { crate::node_floor::problems(&app).await } else { (vec![], vec![]) };
+    degraded.extend(too_old);
     degraded.extend(crate::plane::problem(jiff::Timestamp::now().as_second()));
     degraded.extend(crate::room::problem(&app, jiff::Timestamp::now().as_millisecond()));
     let (memory, near_limit) = crate::memory::now();
@@ -2259,8 +2263,10 @@ pub async fn healthz(
     let ok = degraded.is_empty();
     // What applied policy files grant that needs a second look (sensitive tools for someone else's agents): shown, but
     // not a problem, since the operator wrote it.
-    let warnings: Vec<String> =
+    let mut warnings: Vec<String> =
         app.authz.file_warnings.lock().unwrap_or_else(|e| e.into_inner()).values().flatten().cloned().collect();
+    // Linked nodes older than this control plane but still supported: worth knowing, not a problem.
+    warnings.extend(older);
     let status = if !ok && q.contains_key("strict") { StatusCode::SERVICE_UNAVAILABLE } else { StatusCode::OK };
     // The plane's ID (public anyway, on its card) and whether its owner made the root: what a hosted cell's manager
     // reports to the account service, which can't reach the cell itself.

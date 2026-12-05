@@ -77,6 +77,19 @@ builds of main set the commit (`FLEETLAYER_COMMIT` at build time). A build from 
 `crates/fleetlayer-protocol/COMMIT` by git, and `deploy/Dockerfile` also takes it from a clone's `.git`. A build of your
 own from a working copy says `unknown` unless you set it.
 
+### Nodes too old for the control plane
+
+The control plane knows the oldest node version it fully supports (`NODE_FLOOR` in
+`crates/fleetlayer-control/src/node_floor.rs`, now 0.4.28) and each linked node's version. Its `/healthz` lists linked
+nodes below that floor under `degraded`, naming each node and its version, so `ok` turns false and `?strict` answers
+503 while one is linked: an uptime check catches a control plane upgraded ahead of its nodes into a combination where
+features break. Nodes older than the control plane itself, but at or above the floor, go under `warnings` (a rollout
+in progress). The node lists (`GET /v1/fleet` and `GET /v1/nodes`, the dashboard's Machines) say why for each node below it
+(`versionProblem`, "too old" beside its version).
+
+A release that stops supporting older nodes raises `NODE_FLOOR` in the same change as the changelog's "Upgrading from
+an older release" note that says so.
+
 A control plane started on a database that a newer build has migrated (an image rolled back past a migration) refuses
 to start, and says which migration the database has and what to do: run the newer build again, or restore the backup
 taken before that upgrade. Roll a control plane back only together with its database.

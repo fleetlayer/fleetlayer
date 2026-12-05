@@ -310,6 +310,9 @@ pub struct NodeRow {
     /// Its signing key (Ed25519, base64url), once it has presented one: what sealed summaries are signed with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sign_key: Option<String>,
+    /// Why its version breaks features with this control plane (below [`crate::node_floor::NODE_FLOOR`]), if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_problem: Option<String>,
 }
 
 pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
@@ -324,6 +327,7 @@ pub async fn nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<NodeRow>> {
     Ok(rows
         .into_iter()
         .map(|r| NodeRow {
+            version_problem: crate::node_floor::version_problem(r.get::<Option<String>, _>(3).as_deref()),
             name: r.get(0),
             machine: r.get(1),
             user: r.get(2),

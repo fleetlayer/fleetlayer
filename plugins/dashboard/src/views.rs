@@ -643,10 +643,18 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         esc(&n.name),
         esc(&n.user.as_deref().map(|u| format!("as {u}")).unwrap_or_default())
     );
-    let version = format!(
-        r#"<div class="n-ver">{}</div>"#,
-        esc(&n.version.as_deref().map(|v| format!("v{v}")).unwrap_or_default())
-    );
+    let version = match &n.version_problem {
+        // Too old for the control plane: marked, with why as its title.
+        Some(why) => format!(
+            r#"<div class="n-ver too-old" title="{}">{} · too old</div>"#,
+            esc(why),
+            esc(&n.version.as_deref().map(|v| format!("v{v}")).unwrap_or_default())
+        ),
+        None => format!(
+            r#"<div class="n-ver">{}</div>"#,
+            esc(&n.version.as_deref().map(|v| format!("v{v}")).unwrap_or_default())
+        ),
+    };
     if !n.online {
         let words = if paused_rental(s, n) {
             "Paused to a snapshot; it starts again when it's needed".to_string()
@@ -1682,6 +1690,18 @@ fn w_base(w: &crate::chat::Where) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node too old for the control plane shows it beside its version, why in the title, escaped (sc-10084).
+    #[test]
+    fn a_node_too_old_for_the_control_plane_is_marked() {
+        let s = Snapshot::default();
+        let mut n = Node { name: "old-box".into(), version: Some("0.4.27".into()), ..Default::default() };
+        let plain = node_row(&s, &n, 0, false);
+        assert!(plain.contains(r#"<div class="n-ver">v0.4.27</div>"#) && !plain.contains("too old"), "{plain}");
+        n.version_problem = Some("v0.4.27 is older than <v0.4.28>".into());
+        let marked = node_row(&s, &n, 0, false);
+        assert!(marked.contains(r#"class="n-ver too-old" title="v0.4.27 is older than &lt;v0.4.28&gt;">v0.4.27 · too old"#), "{marked}");
+    }
 
     /// A multi-line detail keeps its lines; only a diff hunk's + and - lines are marked, never a list's "- item".
     #[test]

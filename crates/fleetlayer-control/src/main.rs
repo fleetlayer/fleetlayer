@@ -31,6 +31,7 @@ mod me;
 mod memory;
 mod mentions;
 mod new_session;
+mod node_floor;
 mod node_statements;
 mod node_tokens;
 mod notifications;
