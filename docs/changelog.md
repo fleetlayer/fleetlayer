@@ -42,6 +42,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A smoke test for a control plane you've just deployed**: `scripts/smoke <api-url> [--hooks <url>] [--commit <sha>]`
+  waits for `/healthz` to answer healthy, checks `/version` names the commit you deployed and the webhooks port answers,
+  and fails with the reason. Each release's control image passes it before it's signed
+  ([Run the control plane in a container](guides/control-plane-container.md#restarts-and-upgrades)).
 - **rand 0.10 and getrandom 0.4 everywhere.** The control plane, cells, push relay, sign-in, Claude Code plugin, sync
   engine and their tests move to the current rand and getrandom. The sync engine makes account keys itself (32 random
   bytes until they're a valid key, as libsecp256k1 does) instead of through rand 0.8, and its seeded test generator

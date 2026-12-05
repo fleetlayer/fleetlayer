@@ -140,6 +140,19 @@ jobs:
             n=$(docker buildx imagetools inspect --raw "${NODEBIN%@*}@$m" | jq '.layers | length')
             [ "$n" = 2 ] || { echo "node-bin for $p has $n layers, not 2" >&2; exit 1; }
           done
+      # The control image started as a deployer starts it, and checked as after a rollout: it serves, healthy, and
+      # reports this release's commit.
+      - name: Smoke test the control image
+        env:
+          CONTROL: ghcr.io/fleetlayer/fleetlayer-control@${{ steps.control.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # /data is the volume a deployer mounts; here an empty one the image's user (65532) can write.
+          docker run -d --name smoke --platform linux/amd64 --tmpfs /data:uid=65532,gid=65532 \
+            -p 127.0.0.1:7600:7600 -p 127.0.0.1:7601:7601 "$CONTROL"
+          scripts/smoke http://127.0.0.1:7600 --hooks http://127.0.0.1:7601 --commit "$(git rev-parse HEAD)" ||
+            { docker logs smoke >&2; exit 1; }
+          docker rm -f smoke
       # Trivy, at mise.toml's version, for scripts/scan-image. No cache: this job publishes.
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:

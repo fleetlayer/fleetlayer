@@ -203,6 +203,12 @@ On `SIGTERM` the control plane stops within a few seconds: it stops taking reque
 "restarting" (WebSocket close code 1012), so the nodes reconnect as soon as the new pod listens, and closes the
 database cleanly. Upgrades then cost nodes a few seconds of reconnecting.
 
+After an upgrade, check it from outside before you call it done, and roll back if the check fails:
+`scripts/smoke https://fleet.example.com --hooks https://hooks.example.com --commit <sha>` (from the Fleetlayer repo;
+it needs curl and jq) waits up to a minute for `/healthz` to answer healthy, checks that `/version` reports the commit
+you deployed and that the webhooks port answers, and exits non-zero with the reason when any of that fails. Each
+release's image passes the same check before it's signed.
+
 The same matters for any service you write for your fleet. A process running as PID 1 in a container gets no default
 action for `SIGTERM`: without its own handler, it keeps running until Kubernetes kills it at the end of the grace
 period (30 seconds by default), and everything that depends on it gets errors while the new pod waits. Handle

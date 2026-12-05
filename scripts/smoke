@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Checks a control plane that's just been deployed works, from outside (sc-9703): run it after a rollout, and roll back
+# when it fails. The Images workflow runs it against each release's control image before signing it.
+#
+#   scripts/smoke <api-url> [--commit <sha>] [--hooks <webhooks-url>] [--wait <seconds>]
+#
+# - /healthz answers 200 with ok true within --wait seconds (default 60), so a restart in progress is waited out;
+#   anything it reports as degraded or a warning is printed, and doesn't fail it;
+# - /version names the build: with --commit, the deployed commit is that one (a short hash matches its long form);
+# - with --hooks, the webhooks listener's /healthz answers 200, so the port the senders reach is up.
+# Needs curl and jq.
+set -euo pipefail
+usage() { echo "usage: scripts/smoke <api-url> [--commit <sha>] [--hooks <webhooks-url>] [--wait <seconds>]" >&2; exit 2; }
+api=${1:-}
+[ -n "$api" ] || usage
+shift
+api=${api%/}
+commit="" hooks="" wait=60
+while [ $# -gt 0 ]; do
+  case $1 in
+    --commit) commit=${2:?}; shift 2 ;;
+    --hooks) hooks=${2%/}; shift 2 ;;
+    --wait) wait=${2:?}; shift 2 ;;
+    *) usage ;;
+  esac
+done
+for c in curl jq; do command -v "$c" > /dev/null || { echo "smoke: needs $c" >&2; exit 2; }; done
+fail() { echo "smoke: $api: $*" >&2; exit 1; }
+
+deadline=$((SECONDS + wait))
+health="" code=""
+while :; do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$api/healthz" || true)
+  if [ "$code" = 200 ]; then
+    health=$(curl -sf --max-time 5 "$api/healthz") && [ "$(jq -r .ok <<< "$health")" = true ] && break
+  fi
+  [ $SECONDS -lt $deadline ] || fail "/healthz didn't answer 200 with ok true within ${wait}s (last status: ${code:-none})"
+  sleep 2
+done
+jq -r '(.degraded // [])[] | "smoke: note: degraded: \(.)"' <<< "$health" >&2
+jq -r '(.warnings // [])[] | "smoke: note: warning: \(.)"' <<< "$health" >&2
+
+version=$(curl -sf --max-time 5 "$api/version") || fail "/version didn't answer"
+v=$(jq -r '.version // empty' <<< "$version")
+c=$(jq -r '.commit // empty' <<< "$version")
+[ -n "$v" ] || fail "/version names no version: $version"
+if [ -n "$commit" ]; then
+  [ -n "$c" ] || fail "/version names no commit, and $commit was expected"
+  case $commit in "$c"*) ;; *) case $c in "$commit"*) ;; *) fail "runs commit $c, not $commit" ;; esac ;; esac
+fi
+
+if [ -n "$hooks" ]; then
+  h=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$hooks/healthz" || true)
+  [ "$h" = 200 ] || fail "the webhooks listener's $hooks/healthz answered ${h:-nothing}, not 200"
+fi
+
+echo "smoke: $api is up: version $v, commit ${c:-unknown}, $(jq -r '.linkedNodes // 0' <<< "$health") nodes linked"
