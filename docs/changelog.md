@@ -94,6 +94,10 @@ Most releases need only the installer or a node's own update. These need more, o
   start a session through the same checks as `fleetlayer session start`: the person's own `start` permission, start
   limits and room. The first message is checked as anything the person says is, and only a harness the machine
   offers can be named.
+- **Every session start names only a harness the target node offers.** An agent's `fleetlayer session start
+  --harness`, a subscription's start and a handoff are now checked as a person's start from the apps already was:
+  tmux and Rex ran the harness's name as a program, and node.yaml's arguments for it (the permission mode) are found
+  by that name, so another name could run any program without the mode you set. A refusal lists what the node offers.
 - **Nodes sign what they run into the audit log.** Before a node runs a shared command, it signs a statement saying
   so with its own key (made on every node) and puts it in the audit log, then checks and keeps the receipt: its
   statement in the entry, the log's signed checkpoint, and proof that the tree still contains every tree it saw before.

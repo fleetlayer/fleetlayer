@@ -592,6 +592,21 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
             (tab, cwd, harness)
         }
     };
+    // A harness named by the caller must be one this node's plugins speak for, here as on the control plane (which
+    // checks every start it routes, but a start on the caller's own node never reaches it): a session manager runs the
+    // harness's name as a program, and node.yaml's arguments for it (its permission mode) are found by that name, so
+    // another name would run any program, without the mode the person set. An interview is checked above.
+    if !interview && let Some(h) = &spec.harness {
+        let offered = node.registry.harnesses();
+        if !offered.iter().any(|o| &o.name == h) {
+            let names: Vec<&str> = offered.iter().map(|o| o.name.as_str()).collect();
+            let offers = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+            return Err(RpcError::refused(format!(
+                "{} doesn't offer the harness {h:?} (it offers: {offers})",
+                node.name
+            )));
+        }
+    }
     check_tab(&tab)?;
     if running.iter().any(|s| s.tab() == Some(&tab)) {
         return Err(RpcError::refused(format!("a session is already running in a tab named {tab} on {}", node.name)));
@@ -1272,6 +1287,40 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    /// A start on this node, an agent's own (`fleetlayer session start` with no --on, the MCP tool), never reaches the
+    /// control plane: the node itself refuses a harness its plugins don't speak for (sc-9588).
+    #[tokio::test]
+    async fn a_start_here_names_only_a_harness_this_node_offers() {
+        use fleetlayer_protocol::{ext, link::StartSpec};
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("app")).unwrap();
+        let node = crate::Node::for_test(d.path());
+        let spec = |h: Option<&str>| StartSpec {
+            tab: Some("review".into()),
+            cwd: Some(d.path().join("app").to_string_lossy().into_owned()),
+            harness: h.map(Into::into),
+            ..Default::default()
+        };
+        let e = super::plan(&node, &spec(Some("claude"))).await.err().unwrap();
+        assert!(e.message.contains("doesn't offer the harness \"claude\" (it offers: none)"), "{e:?}");
+        let role = ext::HarnessRole { harnesses: vec!["claude".into()], ..Default::default() };
+        node.registry.set_roles("claude-code", ext::Roles { harness: Some(role), ..Default::default() });
+        for h in ["/bin/sh", "bash", "codex", "claude --dangerously-skip-permissions"] {
+            let e = super::plan(&node, &spec(Some(h))).await.err().unwrap();
+            assert!(
+                e.message.contains("doesn't offer the harness") && e.message.contains("it offers: claude"),
+                "{h}: {e:?}"
+            );
+        }
+        assert_eq!(super::plan(&node, &spec(Some("claude"))).await.unwrap().harness, "claude");
+        assert_eq!(
+            super::plan(&node, &spec(None)).await.unwrap().harness,
+            "claude",
+            "none named: the default, as before"
+        );
+    }
 
     /// An interviewer node starts only fresh interviews in Claude Code, built from the profile alone: node.yaml's own
     /// arguments (bypass on a trusting fleet) never reach one, and nothing else starts there.

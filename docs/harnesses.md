@@ -132,6 +132,10 @@ fleetlayer session start --tab notes --cwd ~/src/app --harness pi --model sonnet
 fleetlayer session resume <session-id>      # finds the harness and folder itself
 ```
 
+A start may name only a harness the target node offers (`fleetlayer me` lists them); any other name is refused with
+the list, whoever asks (an agent, a subscription, a handoff or a person's app), since a session manager runs the
+harness's name as a program and the node finds its arguments by that name.
+
 The node adds the arguments you give each harness in `harnesses:` in `node.yaml` (a permission mode, say), then the
 session's name and the session to resume. With herdr, the agent must be one herdr can start (`herdr tab create --agent
 <harness>`).

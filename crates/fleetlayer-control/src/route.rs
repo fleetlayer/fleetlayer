@@ -267,19 +267,7 @@ pub async fn start_as_person(
     if spec.resume.is_some() || spec.profile.is_some() {
         return Err(RpcError::invalid_params("a new session doesn't resume one or take a profile"));
     }
-    // Only a harness the node offers: a session manager runs the harness's name as a program, and node.yaml's
-    // arguments for it (its permission mode among them) are found by that name.
-    let offered =
-        app.links.harnesses.lock().await.get(&(tenant.to_string(), node.to_string())).cloned().unwrap_or_default();
-    if let Some(h) = &spec.harness
-        && !offered.iter().any(|o| &o.name == h)
-    {
-        let names: Vec<&str> = offered.iter().map(|o| o.name.as_str()).collect();
-        return Err(RpcError::refused(format!(
-            "{node} doesn't offer the harness {h:?} (it offers: {})",
-            names.join(", ")
-        )));
-    }
+    harness_offered(app, tenant, node, &spec).await?;
     // The first prompt is what the person says, checked as a say is (no control characters, no line that's a command
     // or a shell line, within its length), with the line naming them in front on a node they don't own.
     if let Some(p) = spec.prompt.take().filter(|p| !p.trim().is_empty()) {
@@ -299,6 +287,21 @@ pub async fn start_as_person(
     start_checked(app, tenant, person, t, "start", None).await
 }
 
+/// Only a harness the node offers, on every start (an agent's, a subscription's, a handoff, a person's): a session
+/// manager (tmux, Rex) runs the harness's name as a program, and node.yaml's arguments for it (its permission mode
+/// among them) are found by that name, so any other name would run any program, without the mode the person set.
+async fn harness_offered(app: &App, tenant: &str, node: &str, spec: &l::StartSpec) -> Result<(), RpcError> {
+    let Some(h) = &spec.harness else { return Ok(()) };
+    let offered =
+        app.links.harnesses.lock().await.get(&(tenant.to_string(), node.to_string())).cloned().unwrap_or_default();
+    if offered.iter().any(|o| &o.name == h) {
+        return Ok(());
+    }
+    let names: Vec<&str> = offered.iter().map(|o| o.name.as_str()).collect();
+    let offers = if names.is_empty() { "none, or it isn't linked".to_string() } else { names.join(", ") };
+    Err(RpcError::refused(format!("{node} doesn't offer the harness {h:?} (it offers: {offers})")))
+}
+
 /// Start or resume for `caller` (`<tab>@<node>`, `plugin:<name>@<node>` or `person:<handle>`), once its name is known
 /// good: limits, the policy's `start`, then the node.
 async fn start_checked(
@@ -310,6 +313,7 @@ async fn start_checked(
     bound: Option<(String, String)>,
 ) -> Result<l::SessionStarted, RpcError> {
     let caller = caller.to_string();
+    harness_offered(app, tenant, &t.node, &t.spec).await?;
     // A resume may not name its tab: the policy sees the session ID in its place.
     let name = t.spec.tab.clone().or(t.spec.resume.clone()).unwrap_or_default();
     let target = format!("{name}@{}", t.node);
@@ -2052,6 +2056,40 @@ mod tests {
             let r = publish(&app, "default", e, "fleetlayer session status").await.unwrap();
             let targets: Vec<_> = r.deliveries.iter().map(|d| d.target.as_str()).collect();
             assert_eq!(targets, vec!["other@home"]);
+        }
+
+        /// An agent's start (sc-9588), a handoff or a subscription's, like a person's: only a harness the node
+        /// offers, since tmux and Rex run its name as a program and node.yaml's arguments for it are found by name.
+        #[tokio::test]
+        async fn an_agents_start_names_only_a_harness_the_node_offers() {
+            let (app, _home) = fleet().await;
+            crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+            let with = |h: &str| {
+                let mut r = req("planning", "review");
+                r.spec.harness = Some(h.into());
+                r
+            };
+            let e = start_session(&app, "default", "laptop", with("claude")).await.unwrap_err();
+            assert!(
+                e.message.contains("doesn't offer the harness \"claude\" (it offers: none, or it isn't linked)"),
+                "{}",
+                e.message
+            );
+            app.links.harnesses.lock().await.insert(
+                ("default".into(), "home".into()),
+                vec![l::HarnessInfo { name: "claude".into(), no_terminal: false }],
+            );
+            for h in ["/bin/sh", "bash", "claude --dangerously-skip-permissions", "Claude"] {
+                let e = start_session(&app, "default", "laptop", with(h)).await.unwrap_err();
+                assert!(
+                    e.message.contains("doesn't offer the harness") && e.message.contains("it offers: claude"),
+                    "{h}: {}",
+                    e.message
+                );
+            }
+            start_session(&app, "default", "laptop", with("claude")).await.unwrap();
+            // No harness named: the node's default, as before.
+            start_session(&app, "default", "laptop", req("planning", "second")).await.unwrap();
         }
 
         #[tokio::test]
