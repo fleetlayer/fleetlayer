@@ -33,6 +33,7 @@ mod managers;
 mod model;
 mod services;
 mod share;
+mod sync;
 mod trend;
 mod usage;
 mod views;

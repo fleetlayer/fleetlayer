@@ -329,7 +329,8 @@ server at its price until the month ends (and against `limits.machines`), a snap
   `machine.orphaned` (its node hasn't been linked for 15 minutes; at 30 it counts as idle and is paused, before its next billed hour),
   `machine.limit`, `machine.recovered` (a failed machine tried again, paused back or destroyed), `machine.traffic` (80% of its included traffic), `machine.unknown` (a server labelled as this
   fleet's with no record here: left alone unless `unknown: delete`) and `machine.unknown_deleted`.
-- **Readings**: `machine.status` per machine, `spend.month` per account.
+- **Readings**: `machine.status` per machine, `spend.month` per account. The [dashboard](../dashboard.md) reads
+  `machine.status` to mark each rented machine with a purple pill and to show a paused one as paused, not offline.
 - **The plugin's status** shows a problem once a running machine's node hasn't been linked for 15 minutes, when the provider has failed for 10 minutes, the token is refused, the
   settings don't load, no reconcile has completed in 15 minutes, sessions run on the provisioner's node, or servers or
   snapshots with the fleet's label that no machine owns are billing.

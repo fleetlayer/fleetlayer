@@ -196,6 +196,8 @@ section { margin-top: 2.5rem; }
   font-size: var(--text-xs); font-weight: 550; line-height: 1.35rem;
 }
 .tag.is-warn { color: var(--color-warn-ink); }
+.pill { display: inline-block; padding: 0 var(--space-2xs); border-radius: 999px; font-size: var(--text-xs); font-weight: 550; line-height: 1.35rem; white-space: nowrap; }
+.pill-rented { background: var(--color-rent-soft); color: var(--color-rent-ink); }
 
 /* Empty: the hub's, an icon in a soft square, a line, and what puts something here. */
 .empty { display: grid; justify-items: center; gap: var(--space-3xs); padding: var(--space-lg) var(--space-md); text-align: center; }
@@ -212,6 +214,7 @@ section { margin-top: 2.5rem; }
 .mmeta { font-size: var(--text-xs); color: var(--color-ink-3); }
 .mstate { margin-left: auto; font-size: var(--text-xs); color: var(--color-ink-3); }
 .mgroup.is-off .mstate { color: var(--color-bad); }
+.mgroup.is-paused .mstate { color: var(--color-ink-3); }
 .mhead .dot { margin-inline: 0.125rem 0.0625rem; }
 .noderow {
   display: grid; align-items: start; gap: var(--space-3xs) var(--space-md);

@@ -412,7 +412,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/_/search", post(search))
         .route("/events", get(page_events))
+        .route("/approvals", get(page_approvals))
         .route("/access", get(page_access))
+        .route("/sync", get(page_sync))
         .route("/architecture", get(page_architecture))
         .route("/architecture.svg", get(architecture_svg))
         // The page was called Graph until v0.4.28: old links land on its replacement.
@@ -525,7 +527,9 @@ enum Page {
     Sessions,
     Managers,
     Events,
+    Approvals,
     Access,
+    Sync,
     Architecture,
     Readings,
     People,
@@ -539,11 +543,13 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::Sessions, "/sessions", "Sessions"),
     (Page::Managers, "/managers", "Managers"),
     (Page::Events, "/events", "Events"),
+    (Page::Approvals, "/approvals", "Approvals"),
     (Page::Access, "/access", "Access"),
     (Page::Machines, "/machines", "Machines"),
     (Page::Capacity, "/capacity", "Capacity"),
     (Page::Usage, "/usage", "Usage"),
     (Page::Services, "/services", "Services"),
+    (Page::Sync, "/sync", "Sync"),
     (Page::Architecture, "/architecture", "Architecture"),
     (Page::Readings, "/readings", "Readings"),
     (Page::People, "/people", "People"),
@@ -559,9 +565,9 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
         &[
             (Page::Overview, "layout-dashboard"),
             (Page::Sessions, "list-details"),
+            (Page::Approvals, "hand-stop"),
             (Page::Managers, "terminal-2"),
             (Page::Events, "webhook"),
-            (Page::Access, "shield-check"),
         ],
     ),
     (
@@ -571,6 +577,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
             (Page::Capacity, "gauge"),
             (Page::Usage, "chart-bar"),
             (Page::Services, "world"),
+            (Page::Sync, "refresh"),
             (Page::Architecture, "topology-star-3"),
             (Page::Readings, "database"),
         ],
@@ -581,6 +588,7 @@ const SIDEBAR: &[(&str, &[(Page, &str)])] = &[
             (Page::People, "users"),
             (Page::Teams, "users-group"),
             (Page::Rules, "scale"),
+            (Page::Access, "shield-check"),
             (Page::Guests, "message-question"),
         ],
     ),
@@ -763,8 +771,16 @@ async fn page_events(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Events).await
 }
 
+async fn page_approvals(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Approvals).await
+}
+
 async fn page_access(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Access).await
+}
+
+async fn page_sync(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Sync).await
 }
 
 async fn page_architecture(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
@@ -899,7 +915,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         ),
         Page::Managers => crate::managers::page(&snap, &c),
         Page::Events => views::events(&snap, &c),
+        Page::Approvals => views::approvals(&snap, &c),
         Page::Access => views::access(&snap, &c),
+        Page::Sync => crate::sync::page(&snap, &c),
         Page::Architecture => crate::arch::page(
             &snap,
             crate::arch::layout(q.layout.as_deref()),
@@ -1271,8 +1289,8 @@ async fn approver_key_remove(
     };
     app.cache.forget().await;
     match done {
-        Ok(_) => back(&headers, Some("/access"), "Removed that device: it approves nothing from now on."),
-        Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
+        Ok(_) => back(&headers, Some("/approvals"), "Removed that device: it approves nothing from now on."),
+        Err(e) => back(&headers, Some("/approvals"), &failed_words(&e)),
     }
 }
 
@@ -1615,9 +1633,9 @@ struct CsrfForm {
     back: Option<String>,
 }
 
-/// Where to go back to after an action: the page the form was on, when that's a page here, else Access.
+/// Where to go back to after an action: the page the form was on, when that's a page here, else Approvals.
 fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
-    let from = from.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h)).unwrap_or("/access");
+    let from = from.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h)).unwrap_or("/approvals");
     Redirect::to(&format!("{from}?{}", flash_qs(headers, "msg", msg))).into_response()
 }
 
@@ -1682,7 +1700,7 @@ fn notice_ok(headers: &HeaderMap, msg: &str, t: Option<&str>) -> bool {
 /// The viewer, when they may act and the form is theirs.
 #[allow(clippy::result_large_err)]
 async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
-    let v = viewer(app, headers, "/access").await?;
+    let v = viewer(app, headers, "/approvals").await?;
     if !auth_eq(&v.csrf, csrf) {
         return Err(simple(
             StatusCode::FORBIDDEN,
@@ -1846,14 +1864,14 @@ async fn confirm(
         return simple(
             StatusCode::NOT_FOUND,
             "Nothing to approve",
-            r#"<p>That request isn't waiting any more: it was decided, or it expired.</p><a class="btn btn-block" href="/access">Back to Access</a>"#,
+            r#"<p>That request isn't waiting any more: it was decided, or it expired.</p><a class="btn btn-block" href="/approvals">Back to Approvals</a>"#,
         );
     };
     if !app.powers(&v).await.windows {
         return simple(
             StatusCode::FORBIDDEN,
             "Not from here",
-            r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/access">Back to Access</a>"#,
+            r#"<p>Approving this from the dashboard needs you signed in as yourself, and the dashboard's delegate token.</p><a class="btn btn-block" href="/approvals">Back to Approvals</a>"#,
         );
     }
     // Anything but a window: the request as access control words it, with the agent's own text.
@@ -1862,7 +1880,7 @@ async fn confirm(
             StatusCode::OK,
             "Approve this request?",
             &format!(
-                r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/access"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/access">Not now</a>"#,
+                r#"<p>{}</p>{}<p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/approvals"><button class="btn btn-primary btn-block" name="decision" value="approve">Approve</button></form><a class="btn btn-ghost btn-block" href="/approvals">Not now</a>"#,
                 esc(&a.line),
                 a.detail.as_deref().map(|d| format!(r#"<p class="why">{}</p>"#, esc(d))).unwrap_or_default(),
                 esc(&form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>()),
@@ -1875,7 +1893,7 @@ async fn confirm(
         StatusCode::OK,
         "Open the window?",
         &format!(
-            r#"<p>{} asks to open the <span class="addr">{}</span> window.{}</p><p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/access"><button class="btn btn-primary btn-block" name="decision" value="approve">Open the window</button></form><a class="btn btn-ghost btn-block" href="/access">Not now</a>"#,
+            r#"<p>{} asks to open the <span class="addr">{}</span> window.{}</p><p>Your passkey confirmed it. Approve within five minutes.</p><form class="login-form" method="post" action="/_/approvals/{}"><input type="hidden" name="csrf" value="{}"><input type="hidden" name="back" value="/approvals"><button class="btn btn-primary btn-block" name="decision" value="approve">Open the window</button></form><a class="btn btn-ghost btn-block" href="/approvals">Not now</a>"#,
             views::addr(&a.from),
             esc(what),
             a.detail.as_deref().map(|d| format!(" {}", esc(d))).unwrap_or_default(),
@@ -2698,7 +2716,7 @@ mod tests {
         let body: &'static str = Box::leak(format!("csrf={csrf}&decision=approve").into_boxed_str());
         let r = router(app.clone()).oneshot(post(body)).await.unwrap();
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
-        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/access?msg=Demo"));
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/approvals?msg=Demo"));
     }
 
     /// What reached the fake control plane: each decision or close, and who it was for.
@@ -3126,13 +3144,13 @@ mod tests {
             sid: None,
         };
         let kim = format!("{}={}", auth::COOKIE, app.auth.start(Some(kim)).await);
-        let page = get_page(&app, "/access", &kim).await;
+        let page = get_page(&app, "/approvals", &kim).await;
         assert!(!page.contains("tool:b@n"), "{page}");
         assert!(page.contains("tool:kim@n") && page.contains("An admin decides"), "{page}");
         assert!(!page.contains("/_/approvals/ap_kim"), "no buttons on it: {page}");
         // An admin sees them.
         let (admin_app, sam, _, _) = signed_in_person("delegate").await;
-        let page = get_page(&admin_app, "/access", &sam).await;
+        let page = get_page(&admin_app, "/approvals", &sam).await;
         assert!(page.contains("tool:b@n"), "{page}");
     }
 
@@ -3224,7 +3242,7 @@ mod tests {
             [("ap_tool".to_string(), Some("p_sam".to_string())), ("close ops".to_string(), Some("p_sam".to_string()))]
         );
         // A window request: Access offers the passkey page, which comes back to the confirm page here.
-        let (_, _, page) = get(&app, "/access", Some(&cookie)).await;
+        let (_, _, page) = get(&app, "/approvals", Some(&cookie)).await;
         let want = "https://signin.example/stepup?tenant=home&amp;approval=ap_win&amp;return=https%3A%2F%2Fd.example%2F_%2Fapprovals%2Fap_win%2Fconfirm";
         assert!(page.contains(want), "{page}");
         let (status, _, page) = get(&app, "/_/approvals/ap_win/confirm", Some(&cookie)).await;
@@ -3242,7 +3260,7 @@ mod tests {
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "the admin token would record 'admin token', not the person");
         let r = post_form(&app, "/_/approvals/ap_win", &cookie, format!("csrf={csrf}&decision=approve")).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        let (_, _, page) = get(&app, "/access", Some(&cookie)).await;
+        let (_, _, page) = get(&app, "/approvals", Some(&cookie)).await;
         assert!(!page.contains("stepup") && !page.contains(r#"value="approve""#), "{page}");
         assert!(seen.lock().unwrap().is_empty(), "nothing reached the control plane");
     }

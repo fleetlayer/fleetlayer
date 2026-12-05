@@ -14,12 +14,14 @@ look around, not the only way in. The same dashboard works with a control plane 
 ## The pages
 
 The pages are down the left (on a phone, behind the Menu button), in three groups: what's happening (Overview,
-Sessions, Managers, Events, Access), the fleet (Machines, Capacity, Usage, Services, Architecture, Readings) and its admin (People,
-Teams, Rules, Guests).
+Sessions, Approvals, Managers, Events), the fleet (Machines, Capacity, Usage, Services, Sync, Architecture, Readings) and its
+admin (People, Teams, Rules, Access, Guests).
 
-- **Overview**: four numbers (machines online, sessions, what's waiting on you, problems), a list of what needs you
-  (an agent waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin),
-  every machine with its nodes, sessions and plugins, the newest events and the sessions working now.
+- **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
+  offline machine, a failing plugin), then four numbers (machines online, sessions, what's waiting on you, problems),
+  every machine with its nodes, sessions and plugins, the newest events and the sessions working now. A machine the
+  [machines plugin](plugins/machines.md) rented carries a purple **rented** pill (its profile, type and place on
+  hover); one it paused to a snapshot shows as paused, not offline, and isn't a problem.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
   plugins and their state, its problems, and the tools it shares and with whom. Each machine's swap in use, and each
   node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
@@ -66,9 +68,16 @@ Teams, Rules, Guests).
   and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)
   get their own list.
 - **Events**: the newest hundred events (webhooks, CI results, schedules) and which sessions each reached.
-- **Access**: requests waiting for a person's approval, with Approve and Deny, and the windowed roles (`docs/access-control.md`,
-  "Windows"): which are open and until when, with Close now, and the recent windows; and the signed-in person's
-  [Notifications](#notifications): Slack, email or both for shares and mentions.
+- **Approvals**: requests waiting for a person's approval, with Approve and Deny ([Approvals](approvals.md)), and the
+  devices that approve with Touch ID or Face ID, a new one removable while its first ten minutes run.
+- **Access**: the signed-in person's [Notifications](#notifications) (Slack, email or both for shares and mentions),
+  and the windowed roles (`docs/access-control.md`, "Windows"): which are open and until when, with Close now, and the
+  recent windows.
+- **Sync**: each folder the [file-sync plugin](guides/sync.md) keeps the same on other nodes, from the node that sends
+  it: how many files, the version sent and when, files it left out, and each target's state (up to date, offline and
+  waiting, waiting for an approval, refused by the access policy or failing, with what to do), from the `file-sync.set`
+  and `sync.status` readings. Other deliveries sealed the same way (the cookies plugin's sets, the 1Password plugin's
+  items) follow, by name, never their contents.
 - **Architecture**: the fleet as an architecture diagram, to understand it or to put in a report (a SOC 2 audit, a
   security review). It shows each machine with its nodes (one per Unix user) and their plugins, the services that send
   the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
@@ -112,7 +121,7 @@ most 20 invites an hour.
 
 ## Notifications
 
-At the end of the Access page's requests and approving devices, each signed-in person has a **Notifications** section:
+At the top of the Access page, each signed-in person has a **Notifications** section:
 for shares (a page or session shared with them) and for mentions, a box for Slack and one for email. Saving sends their
 choice to the control plane as them (`PUT /v1/me/notifications`, with the delegate token and `Fleetlayer-Person`); it
 changes nothing but how they're told, so anyone signed in may. Until a person chooses a kind, it says so, and they're

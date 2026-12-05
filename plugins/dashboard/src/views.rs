@@ -323,7 +323,8 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     let blocked: Vec<&&Session> = live.iter().filter(|x| x.status() == "blocked").collect();
     let approvals = s.pending_approvals();
     let waiting = blocked.len() + approvals.len();
-    let offline: Vec<&Node> = s.nodes.iter().filter(|n| !n.online).collect();
+    // A rented machine paused to a snapshot is off on purpose: not a problem.
+    let offline: Vec<&Node> = s.nodes.iter().filter(|n| !n.online && !paused_rental(s, n)).collect();
     let plugin_problems = s.plugin_problems();
     let problems = offline.len() + plugin_problems.len();
     let windows = s.open_windows();
@@ -354,47 +355,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     };
     o.push_str(&page_head("Fleet", &summary));
 
-    // The four numbers, as one strip.
-    let cell = |href: &str, label: &str, value: usize, rest: String, tone: &str| {
-        format!(
-            r#"<div class="cell{}"><dt><a href="{href}">{}</a></dt><dd><span class="big">{value}</span> <span class="rest">{}</span></dd></div>"#,
-            if tone.is_empty() { String::new() } else { format!(" is-{tone}") },
-            esc(label),
-            esc(&rest)
-        )
-    };
-    let _ = write!(
-        o,
-        r#"<dl class="strip" aria-label="At a glance">{}{}{}{}</dl>"#,
-        cell("/machines", "Machines online", online_machines, format!("of {}", machines.len()), ""),
-        cell("/sessions", "Sessions", live.len(), format!("{working} working"), ""),
-        cell(
-            "/access",
-            "Waiting on you",
-            waiting,
-            format!(
-                "{}, {}",
-                plural(blocked.len(), "prompt", "prompts"),
-                plural(approvals.len(), "request", "requests")
-            ),
-            if waiting > 0 { "warn" } else { "" }
-        ),
-        cell(
-            "/machines",
-            "Problems",
-            problems,
-            if problems == 0 {
-                "all healthy".into()
-            } else {
-                format!("{} offline, {} failing", offline.len(), plugin_problems.len())
-            },
-            if problems > 0 { "bad" } else { "" }
-        ),
-    );
-
-    o.push_str(r#"<div class="split"><div class="split-main">"#);
-
-    // What needs the person, most urgent first.
+    // What needs the person, most urgent first, above everything else on the page.
     if waiting + problems + windows.len() > 0 {
         o.push_str(r#"<section aria-labelledby="needs">"#);
         o.push_str(&sec_head("needs", "Needs you", Some(waiting + problems + windows.len()), None));
@@ -453,6 +414,46 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         }
         o.push_str("</div></section>");
     }
+
+    // The four numbers, as one strip.
+    let cell = |href: &str, label: &str, value: usize, rest: String, tone: &str| {
+        format!(
+            r#"<div class="cell{}"><dt><a href="{href}">{}</a></dt><dd><span class="big">{value}</span> <span class="rest">{}</span></dd></div>"#,
+            if tone.is_empty() { String::new() } else { format!(" is-{tone}") },
+            esc(label),
+            esc(&rest)
+        )
+    };
+    let _ = write!(
+        o,
+        r#"<dl class="strip" aria-label="At a glance">{}{}{}{}</dl>"#,
+        cell("/machines", "Machines online", online_machines, format!("of {}", machines.len()), ""),
+        cell("/sessions", "Sessions", live.len(), format!("{working} working"), ""),
+        cell(
+            "/approvals",
+            "Waiting on you",
+            waiting,
+            format!(
+                "{}, {}",
+                plural(blocked.len(), "prompt", "prompts"),
+                plural(approvals.len(), "request", "requests")
+            ),
+            if waiting > 0 { "warn" } else { "" }
+        ),
+        cell(
+            "/machines",
+            "Problems",
+            problems,
+            if problems == 0 {
+                "all healthy".into()
+            } else {
+                format!("{} offline, {} failing", offline.len(), plugin_problems.len())
+            },
+            if problems > 0 { "bad" } else { "" }
+        ),
+    );
+
+    o.push_str(r#"<div class="split"><div class="split-main">"#);
 
     // Machines.
     o.push_str(r#"<section aria-labelledby="machines-h">"#);
@@ -537,7 +538,11 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detai
         let online = nodes.iter().any(|n| n.online);
         let os = nodes.iter().find_map(|n| n.status.as_ref().and_then(|x| x.os.as_deref()));
         let healthy = nodes.iter().all(|n| n.problem().is_none());
-        let (d, word) = if !online {
+        let rental = rental(s, machine, nodes);
+        let paused = !online && rental.is_some_and(is_paused);
+        let (d, word) = if paused {
+            (dot("", "Paused"), "Paused")
+        } else if !online {
             (dot("bad", "Offline"), "Offline")
         } else if healthy {
             (dot("ok", "Healthy"), "Healthy")
@@ -554,9 +559,16 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, detai
         }
         let _ = write!(
             o,
-            r#"<div class="mgroup{}"><div class="mhead">{d}<h3>{}</h3><span class="mmeta">{}</span><span class="mstate">{word}</span></div>"#,
-            if online { "" } else { " is-off" },
+            r#"<div class="mgroup{}"><div class="mhead">{d}<h3>{}</h3>{}<span class="mmeta">{}</span><span class="mstate">{word}</span></div>"#,
+            if paused {
+                " is-paused"
+            } else if online {
+                ""
+            } else {
+                " is-off"
+            },
             esc(machine),
+            rental.map(rented_pill).unwrap_or_default(),
             esc(&meta.join(" · ")),
         );
         for n in nodes {
@@ -596,6 +608,35 @@ fn cap_words(n: &Node, count: usize) -> (String, String) {
     (words, full)
 }
 
+/// The machine, if the machines plugin rented it: its newest `machine.status` reading, keyed by the machine's name or
+/// naming one of its nodes. A box being destroyed isn't one any more.
+fn rental<'a>(s: &'a Snapshot, machine: &str, nodes: &[&Node]) -> Option<&'a crate::model::Reading> {
+    crate::capacity::newest(s, "machine.status").into_iter().find(|r| {
+        let node = r.data["node"].as_str().unwrap_or(&r.key);
+        (r.key == machine || nodes.iter().any(|n| n.name == node)) && r.data["state"].as_str() != Some("destroying")
+    })
+}
+
+fn is_paused(r: &crate::model::Reading) -> bool {
+    matches!(r.data["state"].as_str(), Some("paused" | "pausing"))
+}
+
+/// A node on a rented machine that's paused (or pausing): offline on purpose.
+fn paused_rental(s: &Snapshot, n: &Node) -> bool {
+    rental(s, n.machine(), &[n]).is_some_and(is_paused)
+}
+
+/// The purple pill on a rented machine, with what it is on hover.
+fn rented_pill(r: &crate::model::Reading) -> String {
+    let what: Vec<&str> = ["profile", "type", "location"].iter().filter_map(|k| r.data[*k].as_str()).collect();
+    let title = if what.is_empty() {
+        "Rented by the machines plugin".to_string()
+    } else {
+        format!("Rented by the machines plugin: {}", what.join(" · "))
+    };
+    format!(r#"<span class="pill pill-rented" title="{}">rented</span>"#, esc(&title))
+}
+
 fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
     let id = format!(
         r#"<div class="n-id"><span class="addr">{}</span><span class="sub">{}</span></div>"#,
@@ -607,10 +648,15 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         esc(&n.version.as_deref().map(|v| format!("v{v}")).unwrap_or_default())
     );
     if !n.online {
-        return format!(
-            r#"<div class="noderow">{id}<div class="n-sess sub">Offline, last heard from {}.</div>{version}</div>"#,
-            esc(&n.last_seen_at.map(|t| ago(t, now)).unwrap_or_else(|| "never".into()))
-        );
+        let words = if paused_rental(s, n) {
+            "Paused to a snapshot; it starts again when it's needed".to_string()
+        } else {
+            format!(
+                "Offline, last heard from {}",
+                n.last_seen_at.map(|t| ago(t, now)).unwrap_or_else(|| "never".into())
+            )
+        };
+        return format!(r#"<div class="noderow">{id}<div class="n-sess sub">{}.</div>{version}</div>"#, esc(&words));
     }
     // Sessions: a bar of one segment each, waiting first, then working.
     let sessions = s.sessions_on(&n.name);
@@ -1109,12 +1155,12 @@ fn notifications(n: &crate::model::Notifications, c: &Ctx) -> String {
     o
 }
 
-pub fn access(s: &Snapshot, c: &Ctx) -> String {
+pub fn approvals(s: &Snapshot, c: &Ctx) -> String {
     let now = c.now;
     let mut o = errors(s);
     o.push_str(&page_head(
-        "Access",
-        "Requests waiting for your approval, and roles that stay off until someone opens a window for them.",
+        "Approvals",
+        "Requests waiting for a person's answer, and the devices that approve with Touch ID or Face ID.",
     ));
     let pending = s.pending_approvals();
     o.push_str(r#"<section aria-labelledby="req-h">"#);
@@ -1187,6 +1233,16 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
         o.push_str("</div></section>");
     }
 
+    o
+}
+
+pub fn access(s: &Snapshot, c: &Ctx) -> String {
+    let now = c.now;
+    let mut o = errors(s);
+    o.push_str(&page_head(
+        "Access",
+        "Roles that stay off until someone opens a window for them, and how you're told of shares and mentions.",
+    ));
     if let Some(n) = &s.notifications {
         o.push_str(&notifications(n, c));
     }
@@ -1207,7 +1263,7 @@ pub fn access(s: &Snapshot, c: &Ctx) -> String {
                 tile("lock-open", "accent"),
                 format!("Open, closes {}.", w.ends_at.map(|e| until(e, now)).unwrap_or_default()),
             ),
-            "pending" => (tile("key", "warn"), "Asked for: approve it in Requests.".to_string()),
+            "pending" => (tile("key", "warn"), "Asked for: approve it under Approvals.".to_string()),
             _ => (tile("lock-open", ""), format!("Off. Opens for up to {} at a time.", duration_words(w.longest_ms))),
         };
         let _ = write!(
@@ -1599,6 +1655,53 @@ mod tests {
         assert!(by_state.contains(r#"href="/sessions?node=build&amp;by=status""#), "{by_state}");
     }
 
+    /// What needs the person comes first on the overview; a rented machine carries its pill, and one paused to a
+    /// snapshot is paused, not offline, and never a problem (sc-9537).
+    #[test]
+    fn the_overview_puts_needs_you_first_and_marks_rented_machines() {
+        let s = crate::demo::Demo::new().snapshot();
+        let o = overview(&s, &ctx());
+        let needs = o.find(r#"id="needs""#).expect("a Needs you section");
+        assert!(needs < o.find(r#"class="strip""#).unwrap() && needs < o.find(r#"id="machines-h""#).unwrap(), "{o}");
+        assert_eq!(o.matches(r#"class="pill pill-rented""#).count(), 2, "rented-1 and rented-2: {o}");
+        assert!(o.contains(r#"title="Rented by the machines plugin: build · cx42 · fsn1">rented</span>"#), "{o}");
+        assert!(o.contains(r#"<div class="mgroup is-paused">"#) && o.contains("Paused to a snapshot"), "{o}");
+        assert!(!o.contains("rented-2\u{201D}</span> is offline"), "a paused box isn't a problem: {o}");
+        assert!(o.contains("old-mini\u{201D}</span> is offline"), "a machine that's really offline still is: {o}");
+        assert!(o.contains(r#"<a href="/approvals">Waiting on you</a>"#), "{o}");
+    }
+
+    /// Approvals has the requests and the approving devices; Access keeps the windows and nothing to decide.
+    #[test]
+    fn approvals_and_access_are_separate_pages() {
+        let s = crate::demo::Demo::new().snapshot();
+        let a = approvals(&s, &ctx());
+        assert!(a.contains("<h1>Approvals</h1>") && a.contains(r#"action="/_/approvals/ap_7d21""#), "{a}");
+        let x = access(&s, &ctx());
+        assert!(!x.contains("/_/approvals/ap_7d21") && x.contains(r#"id="win-h""#), "{x}");
+    }
+
+    /// The Sync page: each folder with its source and every target's state, the refusal with what to do; other
+    /// deliveries by bundle; an empty fleet says how to start.
+    #[test]
+    fn the_sync_page_shows_folders_and_their_targets() {
+        let s = crate::demo::Demo::new().snapshot();
+        let o = crate::sync::page(&s, &ctx());
+        assert!(
+            o.contains(r#"<p class="row-title">skills <span class="row-meta">from <span class="addr">laptop</span>"#),
+            "{o}"
+        );
+        assert!(o.contains("41 files · version 18, sent 2 h ago") && o.contains("4 targets"), "{o}");
+        assert!(o.contains("Offline: version 18 goes when it&#39;s back"), "{o}");
+        assert!(o.contains("Refused by the access policy: the access policy has no sync rule from studio to reviewer. Add a sync rule"), "{o}");
+        assert!(o.contains("1 file left out"), "{o}");
+        assert!(o.contains(r#"id="other-h""#) && o.contains("cookies/x"), "{o}");
+        let mut empty = s.clone();
+        empty.readings.retain(|r| r.kind != "file-sync.set" && r.kind != "sync.status");
+        let o = crate::sync::page(&empty, &ctx());
+        assert!(o.contains("No folders sync yet") && !o.contains(r#"id="other-h""#), "{o}");
+    }
+
     #[test]
     fn the_sessions_page_filters_by_manager() {
         let s = crate::demo::Demo::new().snapshot();
@@ -1626,7 +1729,7 @@ mod tests {
     fn a_window_request_is_not_approved_here() {
         let mut s = crate::demo::Demo::new().snapshot();
         s.approvals[0].verb = "activate".into();
-        let o = access(&s, &ctx());
+        let o = approvals(&s, &ctx());
         assert!(
             o.contains(r#"href="https://signin.test/stepup?approval=ap_7d21""#),
             "approved through the passkey page: {o}"

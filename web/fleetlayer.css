@@ -34,6 +34,9 @@
   --color-bad-hover: oklch(48% 0.19 27);
   --color-bad-soft: oklch(96.5% 0.022 27);
   --color-off: oklch(80% 0.01 257);
+  /* A rented machine's pill: purple, apart from every state colour. */
+  --color-rent-ink: oklch(47% 0.17 300);
+  --color-rent-soft: oklch(95.5% 0.03 300);
   --color-backdrop: oklch(20% 0.02 258 / 0.42);
   --shadow-pop: 0 1px 2px oklch(20% 0.04 256 / 0.06), 0 12px 32px -8px oklch(20% 0.04 256 / 0.18);
   --shadow-card: 0 1px 2px oklch(20% 0.04 256 / 0.04);
@@ -93,6 +96,8 @@
     --color-bad-hover: oklch(75% 0.14 25);
     --color-bad-soft: oklch(27% 0.05 25);
     --color-off: oklch(44% 0.016 258);
+    --color-rent-ink: oklch(80% 0.11 300);
+    --color-rent-soft: oklch(29% 0.06 300);
     --color-backdrop: oklch(5% 0.01 260 / 0.6);
     --shadow-pop: 0 1px 2px oklch(0% 0 0 / 0.3), 0 12px 32px oklch(0% 0 0 / 0.45);
     --shadow-card: none;

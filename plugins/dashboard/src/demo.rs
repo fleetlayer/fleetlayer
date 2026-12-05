@@ -133,6 +133,9 @@ impl Demo {
             node("build", "build-server", "ci", true, 3_000),
             node("edge", "vps", "fleet", true, 5_000),
             node("old-mini", "old-mini", "alex", false, 3 * day),
+            // Rented by the machines plugin on edge: one running, one paused to a snapshot while idle.
+            node("rented-1", "rented-1", "agent", true, 7_000),
+            node("rented-2", "rented-2", "agent", false, 50 * min),
             // A teammate's node: only its name, because a session on it is shared with the viewer.
             {"name": "dana-mac", "shared": true},
         ]);
@@ -570,6 +573,34 @@ impl Demo {
                 "power": {"onBattery": false, "batteryPct": null},
                 "state": "strained", "reasons": ["/ 89% full (9.0 GB free)"], "boundaries": [], "sampledEvery": 15,
                 "forecast": {"disks": [{"mount": "/", "daysToFull": 6.4}], "weekPeakMemPct": 41.0, "samples": 168}}}),
+            // The machines plugin's boxes, as it reports them.
+            json!({"kind": "machine.status", "key": "rented-1", "node": "edge", "at": iso(now - 45_000), "data": {
+                "name": "rented-1", "node": "rented-1", "profile": "build", "state": "ready", "type": "cx42", "location": "fsn1",
+                "requestedBy": "api-refactor@workers", "reason": "the test suite needs more memory"}}),
+            json!({"kind": "machine.status", "key": "rented-2", "node": "edge", "at": iso(now - 45_000), "data": {
+                "name": "rented-2", "node": "rented-2", "profile": "build", "state": "paused", "type": "cx42", "location": "fsn1",
+                "pausedAt": iso(now - 50 * min)}}),
+            // Folders the file-sync plugin keeps the same, and where each version got to.
+            json!({"kind": "file-sync.set", "key": "skills", "node": "laptop", "at": iso(now - 3 * min), "data": {
+                "set": "skills", "files": 41, "skipped": [], "version": 18, "publishedAt": iso(now - 2 * hour)}}),
+            json!({"kind": "file-sync.set", "key": "instructions", "node": "studio", "at": iso(now - 4 * min), "data": {
+                "set": "instructions", "files": 7, "skipped": ["notes/diagram.png"], "version": 5, "publishedAt": iso(now - day)}}),
+            json!({"kind": "sync.status", "key": "file-sync/skills@workers", "node": "laptop", "at": iso(now - 2 * hour), "data": {
+                "bundle": "file-sync/skills", "target": "workers", "version": 18, "ok": true, "state": "applied", "since": iso(now - 2 * hour)}}),
+            json!({"kind": "sync.status", "key": "file-sync/skills@build", "node": "laptop", "at": iso(now - 2 * hour), "data": {
+                "bundle": "file-sync/skills", "target": "build", "version": 18, "ok": true, "state": "applied", "since": iso(now - 2 * hour)}}),
+            json!({"kind": "sync.status", "key": "file-sync/skills@rented-1", "node": "laptop", "at": iso(now - 40 * min), "data": {
+                "bundle": "file-sync/skills", "target": "rented-1", "version": 18, "ok": true, "state": "applied", "since": iso(now - 40 * min)}}),
+            json!({"kind": "sync.status", "key": "file-sync/skills@old-mini", "node": "laptop", "at": iso(now - 2 * hour), "data": {
+                "bundle": "file-sync/skills", "target": "old-mini", "version": 18, "ok": false, "state": "offline", "since": iso(now - 2 * hour)}}),
+            json!({"kind": "sync.status", "key": "file-sync/instructions@workers", "node": "studio", "at": iso(now - day), "data": {
+                "bundle": "file-sync/instructions", "target": "workers", "version": 5, "ok": true, "state": "applied", "since": iso(now - day)}}),
+            json!({"kind": "sync.status", "key": "file-sync/instructions@reviewer", "node": "studio", "at": iso(now - day), "data": {
+                "bundle": "file-sync/instructions", "target": "reviewer", "version": 5, "ok": false, "state": "refused", "since": iso(now - day),
+                "error": "the access policy has no sync rule from studio to reviewer",
+                "action": "Add a sync rule for it to the access policy"}}),
+            json!({"kind": "sync.status", "key": "cookies/x@workers", "node": "laptop", "at": iso(now - 120_000), "data": {
+                "bundle": "cookies/x", "target": "workers", "version": 3, "ok": true, "state": "applied", "since": iso(now - 120_000)}}),
         ];
         let mut readings = json!({"readings": [
             status("laptop", "macos", vec![plugin("herdr", "running", None, &[], sm), plugin("rex", "running", None, &[], sm),
@@ -583,6 +614,8 @@ impl Demo {
             status("reviewer", "linux", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),
                 plugin("egress", "running", None, &[], &[])]),
             status("build", "linux", vec![older(plugin("herdr", "running", None, &[], sm), "0.3.8"), plugin("codex", "running", None, &[], h),
+                plugin("file-sync", "running", None, &[], &["sync_target"])]),
+            status("rented-1", "linux", vec![plugin("herdr", "running", None, &[], sm), plugin("claude-code", "running", None, &[], h),
                 plugin("file-sync", "running", None, &[], &["sync_target"])]),
             status("edge", "linux", vec![plugin("tmux", "running", None, &[], sm), plugin("signin", "running", None, &["signin"], &[]),
                 plugin("ai-auth", "running", None, &["hub"], &[]), plugin("dashboard", "running", None, &["dashboard"], &[])]),
@@ -704,6 +737,8 @@ fn demo_access() -> crate::model::AccessMap {
             row("edge", "edge", 1, false,
                 cols(&all(5), &all(5), &none(5), &cell("ask", 0, 6, 6), &no, &no, &no, &yes)),
             row("old-mini", "-", 0, false, cols(&all(5), &all(5), &all(5), &all(6), &ask, &ask, &yes, &yes)),
+            row("rented-1", "build", 0, false, cols(&all(5), &all(5), &none(5), &all(6), &no, &no, &yes, &yes)),
+            row("rented-2", "build", 0, false, cols(&all(5), &all(5), &none(5), &all(6), &no, &no, &yes, &yes)),
         ],
     }))
     .expect("demo access map")
@@ -855,7 +890,7 @@ mod tests {
     fn the_demo_fleet_reads_cleanly() {
         let s = super::Demo::new().snapshot();
         assert!(s.errors.is_empty(), "{:?}", s.errors);
-        assert_eq!(s.machines().len(), 6);
+        assert_eq!(s.machines().len(), 8);
         assert!(s.nodes.iter().filter(|n| n.online).all(|n| n.status.is_some()));
         assert_eq!(s.pending_approvals().len(), 1);
         assert!(s.live_sessions().any(|x| x.status() == "blocked"));

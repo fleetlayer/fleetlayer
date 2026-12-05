@@ -51,6 +51,12 @@ Most releases need only the installer or a node's own update. These need more, o
   build attestations and their digests in the release's `IMAGES` file. The demo image is signed too. The installer
   checks the signature when `cosign` is installed, and `scripts/release/verify <tag>` checks a whole release
   ([Releases and updates](releasing.md#check-a-release)).
+- **The dashboard puts what needs you first**: the overview opens with its "Needs you" list, above the numbers,
+  machines and sessions. A machine the machines plugin rented carries a purple **rented** pill, and one paused to a
+  snapshot shows as paused instead of offline, so it's no longer counted as a problem. Requests and approving devices
+  have a page of their own, **Approvals**, beside Sessions; Access (admin windows and notifications) moves to the
+  admin group. A new **Sync** page shows each folder the file-sync plugin keeps the same on other nodes, with every
+  target's state and what to do when one is refused or failing.
 - **The dashboard's answers say `no-transform`**, so a proxy in front can't change its pages. On the public demo,
   Cloudflare's analytics beacon was injected and refused by the page's policy, with an error in the console.
 - **[What's open source, and what stays private](open-source.md):** all of Fleetlayer is Apache-2.0, with no paid
