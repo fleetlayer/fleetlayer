@@ -295,7 +295,7 @@ impl Handler for Shared {
 /// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
 const FROZEN_AT: i64 = 1_796_126_400_000;
 
-const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen]]";
+const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--public]]";
 
 #[tokio::main]
 async fn main() {
@@ -339,17 +339,23 @@ async fn main() {
             if args.iter().any(|a| a == "--frozen") {
                 views::freeze(FROZEN_AT);
             }
-            if !listen.ip().is_loopback() {
-                eprintln!("fleetlayer-dashboard demo serves without sign-in, so only on loopback (127.0.0.1)");
+            // The public demo (demo.fleetlayer.ai): any address, behind HTTPS (a proxy in front), with a banner, a
+            // per-address limit and notices only for the visitor who caused them. Without it, loopback only.
+            let public = args.iter().any(|a| a == "--public");
+            if !public && !listen.ip().is_loopback() {
+                eprintln!(
+                    "fleetlayer-dashboard demo serves without sign-in, so only on loopback (127.0.0.1); --public serves a public demo"
+                );
                 std::process::exit(2);
             }
-            let app = Arc::new(web::App::new(
-                model::Source::Demo(demo::Demo::new()),
-                auth::Auth::open(),
-                Some(format!("http://{listen}")),
-                vec![],
-            ));
-            println!("A made-up fleet at http://{listen}/");
+            // The public demo's cookies are Secure (it's served over HTTPS); the local one's aren't.
+            let base_url = (!public).then(|| format!("http://{listen}"));
+            let mut app = web::App::new(model::Source::Demo(demo::Demo::new()), auth::Auth::open(), base_url, vec![]);
+            if public {
+                app.public = Some(web::Public::default());
+            }
+            let app = Arc::new(app);
+            println!("A made-up fleet at http://{listen}/{}", if public { " (public)" } else { "" });
             run(app, listen, None, None).await
         }
         Some("--version") => {

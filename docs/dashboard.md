@@ -121,10 +121,29 @@ the default** returns a kind to that. The login key's holder has no settings, an
 
 ## Try it
 
+**[demo.fleetlayer.ai](https://demo.fleetlayer.ai/)** is the dashboard with a made-up fleet, live and moving, that
+anyone can click around: no sign-in, and nothing you do there is kept or seen by anyone else.
+
 `fleetlayer-dashboard demo` serves a made-up fleet at `http://127.0.0.1:7690/`, with no sign-in (so only on this
 machine). Nothing you click changes anything. `--listen 127.0.0.1:<port>` serves it on another port, and `--frozen`
 stops its clock (1 December 2026, 12:00 UTC), so every page looks the same on every run: for screenshots compared
 between versions.
+
+`--public` serves the same demo to the internet, as demo.fleetlayer.ai does (behind an HTTPS proxy, which it
+assumes: its cookies are Secure). It may then listen on any address, and adds:
+
+- a banner on every page saying it's a demo;
+- a visitor cookie, so a notice after an action ("Demo: the request would be approved") shows only in the browser
+  that caused it. A link with a notice someone else wrote shows nothing. A real dashboard ties its notices to the
+  signed-in session the same way;
+- a limit of 240 requests a minute per address (the visitor's from Cloudflare's `CF-Connecting-IP`, else the
+  connection's), with a polite 429.
+
+Every action is answered with a demo notice and changes nothing, the search answers from made-up hits, and nothing
+calls out. The image is `ghcr.io/fleetlayer/fleetlayer-demo` (`deploy/Dockerfile.demo`), built by the Demo workflow
+on every push to main that touches the dashboard. It runs as uid 65532 on a read-only root filesystem, listening on
+7690, with `/healthz` for probes. An uptime check that loads `/machines` and looks for `workers` and "This is a demo"
+proves the right mode is running.
 
 ## Set it up
 

@@ -35,6 +35,8 @@ pub struct App {
     trends: tokio::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// Invites each person made in the last hour (`admin::INVITES_PER_HOUR`).
     invites_made: tokio::sync::Mutex<std::collections::HashMap<String, Vec<std::time::Instant>>>,
+    /// The public demo (`demo --public`): a banner on every page, a visitor cookie for notices, a per-address limit.
+    pub public: Option<Public>,
 }
 
 /// The dashboard's control plane token: its scope, and the tenant it shows (people signed in to another are turned
@@ -57,6 +59,64 @@ pub struct Powers {
 
 type St = State<Arc<App>>;
 
+/// The public demo's visitor cookie: a random ID that binds notices to the browser that caused them.
+const VISITOR_COOKIE: &str = "demo_visitor";
+
+/// Requests one address may make per minute to the public demo (a page is about four: the page, its stylesheet,
+/// script and icons). Cloudflare limits it first; this holds without it.
+const PUBLIC_PER_MINUTE: usize = 240;
+
+/// The public demo's state: requests per address in the current minute, cleared each minute.
+#[derive(Default)]
+pub struct Public {
+    window: std::sync::Mutex<(Option<std::time::Instant>, std::collections::HashMap<IpAddr, usize>)>,
+}
+
+impl Public {
+    /// Count a request from `ip`; false once it's over the limit for this minute.
+    fn allow(&self, ip: IpAddr) -> bool {
+        let mut w = self.window.lock().unwrap_or_else(|e| e.into_inner());
+        if w.0.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(60)) {
+            *w = (Some(std::time::Instant::now()), Default::default());
+        }
+        let n = w.1.entry(ip).or_default();
+        *n += 1;
+        *n <= PUBLIC_PER_MINUTE
+    }
+}
+
+/// The public demo's layer: the per-address limit (the visitor's address from Cloudflare's `CF-Connecting-IP`, else
+/// the connection's), and a visitor cookie for a browser that has none.
+async fn public_layer(State(app): St, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let Some(p) = &app.public else { return next.run(req).await };
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    let ip = req
+        .headers()
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .or(peer)
+        .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+    if req.uri().path() != "/healthz" && !p.allow(ip) {
+        let mut r = simple(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Slow down",
+            "<p>That's a lot of pages in a minute. Wait a moment, then reload.</p>",
+        );
+        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return r;
+    }
+    let has = cookie(req.headers(), VISITOR_COOKIE).is_some();
+    let mut res = next.run(req).await;
+    if !has {
+        let c = format!("{VISITOR_COOKIE}={}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400", auth::new_id());
+        if let Ok(v) = HeaderValue::from_str(&c) {
+            res.headers_mut().append(header::SET_COOKIE, v);
+        }
+    }
+    res
+}
+
 /// How long a usage trend is reused.
 const TREND_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -73,6 +133,7 @@ impl App {
             invites_made: Default::default(),
             flashes: Default::default(),
             trends: Default::default(),
+            public: None,
         }
     }
 
@@ -367,6 +428,7 @@ pub fn router(app: Arc<App>) -> Router {
         .fallback(not_found)
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), public_layer))
         .with_state(app)
 }
 
@@ -525,6 +587,9 @@ struct PageQuery {
     node: Option<String>,
     #[serde(default)]
     msg: Option<String>,
+    /// The notice's tag (`notice_tag`).
+    #[serde(default)]
+    t: Option<String>,
     /// The Usage page's spend, for one tag only (`agents`, `ci`, `production`...).
     #[serde(default)]
     tag: Option<String>,
@@ -596,14 +661,18 @@ fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> S
 <div class="side-foot"><span class="live" data-state="on" aria-live="polite"><span class="live-dot"></span><span class="live-label">Live</span></span>{who}</div>
 </aside>
 <div class="scrim" hidden></div>
-<main id="main" class="wrap" data-refresh="{}">{main}</main>
+<main id="main" class="wrap" data-refresh="{}">{banner}{main}</main>
 </body>
 </html>"#,
         esc(refresh),
         menu = crate::icons::icon("menu-2"),
         head = fleetlayer_web::HEAD,
+        banner = if app.public.is_some() { DEMO_BANNER } else { "" },
     )
 }
+
+/// Above every page of the public demo.
+const DEMO_BANNER: &str = r#"<div class="demo-banner" role="note"><p><strong>This is a demo:</strong> a made-up fleet, live and moving. Click anything: what you do changes only your own view, and nobody else sees it.</p><a class="btn btn-sm" href="https://fleetlayer.ai/">About Fleetlayer</a></div>"#;
 
 fn simple(status: StatusCode, title: &str, body: &str) -> Response {
     // The sign-in page and the few full-page messages share the hub's login layout.
@@ -827,7 +896,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     if let Some(h) = hidden {
         main.insert_str(0, &format!(r#"<p class="hint cap-hidden" role="note">{}</p>"#, esc(&h)));
     }
-    if let Some(m) = q.msg.as_deref().filter(|_| q.fragment.is_none()) {
+    if let Some(m) = q.msg.as_deref().filter(|m| q.fragment.is_none() && notice_ok(&headers, m, q.t.as_deref())) {
         main.insert_str(
             0,
             &format!(
@@ -838,6 +907,10 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         );
     }
     if q.fragment.is_some() {
+        // The live view replaces the whole of <main>, so the public demo's banner comes with it.
+        if app.public.is_some() {
+            main.insert_str(0, DEMO_BANNER);
+        }
         return Html(main).into_response();
     }
     Html(shell(which, &v, &app, &refresh, &main)).into_response()
@@ -896,6 +969,8 @@ struct SessionQuery {
     share: Option<String>,
     /// What a share or Stop sharing did.
     msg: Option<String>,
+    /// The notice's tag (`notice_tag`).
+    t: Option<String>,
     /// Why a share or Stop sharing didn't go through.
     err: Option<String>,
 }
@@ -958,7 +1033,8 @@ async fn page_session(
     // Before the context below, which can't be held over an await.
     let sharing = match app.sharing(&v, x).await {
         Some(mut s) => {
-            s.note = match (&q.msg, &q.err) {
+            let ok = |m: &String| notice_ok(&headers, m, q.t.as_deref());
+            s.note = match (q.msg.as_ref().filter(|m| ok(m)), q.err.as_ref().filter(|m| ok(m))) {
                 (_, Some(e)) => Some((false, e.clone())),
                 (Some(m), None) => Some((true, m.clone())),
                 _ => None,
@@ -979,12 +1055,13 @@ async fn page_session(
 // ------------------------------------------------------------------ sharing a session (sc-9063)
 
 /// Back to a session's page, its Share pane open, saying what happened (`msg`) or why not (`err`).
-fn back_to_session(node: &str, id: &str, done: Result<String, String>) -> Response {
+fn back_to_session(headers: &HeaderMap, node: &str, id: &str, done: Result<String, String>) -> Response {
     let (k, m) = match &done {
         Ok(m) => ("msg", m),
         Err(e) => ("err", e),
     };
-    Redirect::to(&format!("/sessions/{}/{}?share=1&{k}={}#share", enc(node), enc(id), enc(m))).into_response()
+    Redirect::to(&format!("/sessions/{}/{}?share=1&{}#share", enc(node), enc(id), flash_qs(headers, k, m)))
+        .into_response()
 }
 
 /// The person a share is made as: the signed-in person, through the delegate token, from a form that's theirs, for a
@@ -1020,13 +1097,14 @@ async fn sharer(
         (Source::Control(_), Some(p)) => Some(p.to_string()),
         (Source::Control(_), None) if v.person.is_none() => {
             return Err(back_to_session(
+                headers,
                 node,
                 id,
                 Err("A session is shared by a person: sign in with your passkey rather than the login key.".into()),
             ));
         }
         (Source::Control(_), None) => {
-            return Err(back_to_session(
+            return Err(back_to_session(headers,
                 node,
                 id,
                 Err("Sharing needs the dashboard's token to act as you: give it a delegate token (fleetlayer-control token add dashboard --scope delegate).".into()),
@@ -1063,7 +1141,7 @@ async fn session_share(
     }
     let body = match crate::share::body(&node, &id, &f, views::now_ms()) {
         Ok(b) => b,
-        Err(e) => return back_to_session(&node, &id, Err(e)),
+        Err(e) => return back_to_session(&headers, &node, &id, Err(e)),
     };
     let done = match &app.source {
         Source::Demo(d) => d.share(&body),
@@ -1073,9 +1151,9 @@ async fn session_share(
     match done {
         Ok(answer) => {
             tracing::info!(who = %v.label(), session = %format!("{id}@{node}"), to = %f.to, verb = %body["verb"], "shared a session from the dashboard");
-            back_to_session(&node, &id, Ok(crate::share::done_words(&answer)))
+            back_to_session(&headers, &node, &id, Ok(crate::share::done_words(&answer)))
         }
-        Err(e) => back_to_session(&node, &id, Err(failed_words(&e))),
+        Err(e) => back_to_session(&headers, &node, &id, Err(failed_words(&e))),
     }
 }
 
@@ -1102,9 +1180,14 @@ async fn session_share_end(
     match done {
         Ok(_) => {
             tracing::info!(who = %v.label(), share = %share, "stopped sharing a session from the dashboard");
-            back_to_session(&node, &id, Ok("Stopped sharing: they can't see it through that share any more.".into()))
+            back_to_session(
+                &headers,
+                &node,
+                &id,
+                Ok("Stopped sharing: they can't see it through that share any more.".into()),
+            )
         }
-        Err(e) => back_to_session(&node, &id, Err(failed_words(&e))),
+        Err(e) => back_to_session(&headers, &node, &id, Err(failed_words(&e))),
     }
 }
 
@@ -1142,9 +1225,9 @@ async fn link_add(State(app): St, headers: HeaderMap, Form(f): Form<LinkForm>) -
     match done {
         Ok(_) => {
             tracing::info!(who = %v.label(), name = %f.name, "added a link from the dashboard");
-            back(Some("/services"), &format!("Added {}.", f.name.trim()))
+            back(&headers, Some("/services"), &format!("Added {}.", f.name.trim()))
         }
-        Err(e) => back(Some("/services"), &failed_words(&e)),
+        Err(e) => back(&headers, Some("/services"), &failed_words(&e)),
     }
 }
 
@@ -1166,8 +1249,8 @@ async fn approver_key_remove(
     };
     app.cache.forget().await;
     match done {
-        Ok(_) => back(Some("/access"), "Removed that device: it approves nothing from now on."),
-        Err(e) => back(Some("/access"), &failed_words(&e)),
+        Ok(_) => back(&headers, Some("/access"), "Removed that device: it approves nothing from now on."),
+        Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
     }
 }
 
@@ -1234,6 +1317,7 @@ async fn notifications_save(State(app): St, headers: HeaderMap, Form(f): Form<No
         (Source::Control(c), Some(person)) => c.put_for("/v1/me/notifications", &body, Some(person)).await,
         (Source::Control(_), None) => {
             return back(
+                &headers,
                 Some("/access"),
                 "Notification settings are a person's own: sign in with your passkey, and give the dashboard a delegate token.",
             );
@@ -1243,9 +1327,9 @@ async fn notifications_save(State(app): St, headers: HeaderMap, Form(f): Form<No
     match done {
         Ok(_) => {
             tracing::info!(who = %v.label(), "saved their notification settings from the dashboard");
-            back(Some("/access"), "Saved how you're told of shares and mentions.")
+            back(&headers, Some("/access"), "Saved how you're told of shares and mentions.")
         }
-        Err(e) => back(Some("/access"), &failed_words(&e)),
+        Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
     }
 }
 
@@ -1267,8 +1351,8 @@ async fn link_remove(
     };
     app.cache.forget().await;
     match done {
-        Ok(_) => back(Some("/services"), &format!("Removed {name}.")),
-        Err(e) => back(Some("/services"), &failed_words(&e)),
+        Ok(_) => back(&headers, Some("/services"), &format!("Removed {name}.")),
+        Err(e) => back(&headers, Some("/services"), &failed_words(&e)),
     }
 }
 
@@ -1382,8 +1466,11 @@ async fn people_change(
         let enc: String = form_urlencoded::byte_serialize(next.as_bytes()).collect();
         return Redirect::to(&format!("/_/login/start?fresh=1&next={enc}")).into_response();
     }
+    if action == "invite" && matches!(app.source, Source::Demo(_)) {
+        return back(&headers, to, "Demo: an invite code would be made, shown once here for you to send.");
+    }
     if action == "invite" && !app.invite_allowed(&v).await {
-        return back(to, "That's 20 invites in the last hour, the limit. Try again later.");
+        return back(&headers, to, "That's 20 invites in the last hour, the limit. Try again later.");
     }
     let change = serde_json::json!({"handle": f.handle, "role": f.role, "team": f.team,
         "parent": f.parent.filter(|p| !p.is_empty()), "add": add});
@@ -1402,9 +1489,9 @@ async fn people_change(
         }
         Ok(_) => {
             tracing::info!(who = %v.label(), action, handle = ?f.handle, team = ?f.team, "changed people from the dashboard");
-            back(to, "Done.")
+            back(&headers, to, "Done.")
         }
-        Err(e) => back(to, &failed_words(&e)),
+        Err(e) => back(&headers, to, &failed_words(&e)),
     }
 }
 
@@ -1440,11 +1527,12 @@ async fn guest_decline(
         Ok(_) => {
             tracing::info!(who = %v.label(), guest = %name, "declined a guest from the dashboard");
             back(
+                &headers,
                 Some("/guests"),
                 &format!("{name} is declined: it's told, and its interview ends within a few seconds."),
             )
         }
-        Err(e) => back(Some("/guests"), &failed_words(&e)),
+        Err(e) => back(&headers, Some("/guests"), &failed_words(&e)),
     }
 }
 
@@ -1484,7 +1572,7 @@ async fn guest_promote(
         ),
         Err(e) => failed_words(&e),
     };
-    back(Some("/guests"), &words)
+    back(&headers, Some("/guests"), &words)
 }
 
 // ------------------------------------------------------------------ actions
@@ -1506,10 +1594,67 @@ struct CsrfForm {
 }
 
 /// Where to go back to after an action: the page the form was on, when that's a page here, else Access.
-fn back(from: Option<&str>, msg: &str) -> Response {
+fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
     let from = from.and_then(|f| NAV.iter().find(|(_, h, _)| *h == f).map(|(_, h, _)| *h)).unwrap_or("/access");
-    let m: String = form_urlencoded::byte_serialize(msg.as_bytes()).collect();
-    Redirect::to(&format!("{from}?msg={m}")).into_response()
+    Redirect::to(&format!("{from}?{}", flash_qs(headers, "msg", msg))).into_response()
+}
+
+// ------------------------------------------------------------------ notices after an action
+
+/// The notices a page may show without a tag: the ones sent through the sign-in service's passkey page, which comes
+/// back with a new session.
+const PLAIN_NOTICES: &[&str] = &[
+    "Signed in again with your passkey. Now choose Chat and share it.",
+    "Signed in again with your passkey. Now make the change.",
+];
+
+/// What a notice is bound to: the visitor's session cookie, or the public demo's visitor cookie.
+fn notice_binding(headers: &HeaderMap) -> Option<String> {
+    auth::session_id(headers).or_else(|| cookie(headers, VISITOR_COOKIE))
+}
+
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// A notice's tag: a keyed hash of the notice and the visitor it's for, under a key made at start. A link someone
+/// else made (`?msg=Your account is locked, call…`) shows nothing, nor does one carried to another browser, so the
+/// page never shows text a stranger chose.
+fn notice_tag(binding: &str, msg: &str) -> String {
+    use sha2::{Digest, Sha256};
+    static KEY: std::sync::LazyLock<String> = std::sync::LazyLock::new(auth::new_id);
+    let inner = Sha256::new()
+        .chain_update(KEY.as_bytes())
+        .chain_update([0])
+        .chain_update(binding)
+        .chain_update([0])
+        .chain_update(msg)
+        .finalize();
+    let outer = Sha256::new().chain_update(KEY.as_bytes()).chain_update(inner).finalize();
+    hex::encode(&outer[..12])
+}
+
+/// `<k>=<notice>&t=<tag>`, for a redirect back to a page here.
+fn flash_qs(headers: &HeaderMap, k: &str, msg: &str) -> String {
+    let t = notice_binding(headers).map(|b| notice_tag(&b, msg)).unwrap_or_default();
+    format!("{k}={}&t={t}", enc(msg))
+}
+
+/// Whether a page shows notice `msg` that came with tag `t`.
+fn notice_ok(headers: &HeaderMap, msg: &str, t: Option<&str>) -> bool {
+    if PLAIN_NOTICES.contains(&msg) {
+        return true;
+    }
+    let (Some(b), Some(t)) = (notice_binding(headers), t) else { return false };
+    auth_eq(&notice_tag(&b, msg), t)
 }
 
 /// The viewer, when they may act and the form is theirs.
@@ -1595,15 +1740,17 @@ async fn decide(
         };
         let Some(list) = fresh else {
             return back(
+                &headers,
                 to,
                 "The request can't be read from the control plane right now, so nothing was approved. Try again.",
             );
         };
         let Some(a) = list.iter().find(|a| a.id == id && a.status == "pending") else {
-            return back(to, "That request isn't waiting any more.");
+            return back(&headers, to, "That request isn't waiting any more.");
         };
         if a.verb == "activate" && !app.powers(&v).await.windows {
             return back(
+                &headers,
                 to,
                 "Opening a role window is approved with your passkey: sign in to the dashboard as yourself, or approve it from your deck.",
             );
@@ -1620,7 +1767,7 @@ async fn decide(
         },
     };
     app.cache.forget().await;
-    back(to, &msg)
+    back(&headers, to, &msg)
 }
 
 async fn close_window(
@@ -1645,7 +1792,7 @@ async fn close_window(
         },
     };
     app.cache.forget().await;
-    back(f.back.as_deref(), &msg)
+    back(&headers, f.back.as_deref(), &msg)
 }
 
 /// `/_/approvals/<id>/confirm`: where the sign-in service's passkey page sends the person back. The step-up is
@@ -1994,6 +2141,130 @@ mod tests {
         let (status, headers) = (r.status(), r.headers().clone());
         let b = axum::body::to_bytes(r.into_body(), 1 << 22).await.unwrap();
         (status, headers, String::from_utf8_lossy(&b).into())
+    }
+
+    fn public() -> Arc<App> {
+        let mut app = App::new(Source::Demo(crate::demo::Demo::new()), Auth::open(), None, vec![]);
+        app.public = Some(Public::default());
+        Arc::new(app)
+    }
+
+    async fn post_public(app: &Arc<App>, path: &str, body: &str, cookie: Option<&str>) -> Response {
+        let mut req = Request::post(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if let Some(c) = cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        router(app.clone()).oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap()
+    }
+
+    /// The public demo: a banner on every page and in the live view, and a visitor cookie for a browser without one.
+    #[tokio::test]
+    async fn the_public_demo_says_it_is_a_demo_and_gives_each_browser_its_own_cookie() {
+        let app = public();
+        let (status, h, b) = get(&app, "/machines", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(b.contains("This is a demo") && b.contains("workers"), "{b}");
+        let c = h[header::SET_COOKIE].to_str().unwrap();
+        assert!(c.starts_with("demo_visitor=") && c.contains("Secure") && c.contains("HttpOnly"), "{c}");
+        let (_, h, b) = get(&app, "/machines?fragment=1", Some("demo_visitor=abc")).await;
+        assert!(b.starts_with(DEMO_BANNER), "{b}");
+        assert!(!h.contains_key(header::SET_COOKIE));
+        // The local demo has neither.
+        let (_, h, b) = get(&demo(), "/machines", None).await;
+        assert!(!b.contains("This is a demo") && !h.contains_key(header::SET_COOKIE));
+    }
+
+    /// A notice shows only in the browser whose action caused it: a link with text someone else chose shows nothing,
+    /// in the public demo and in a real dashboard alike.
+    #[tokio::test]
+    async fn a_notice_shows_only_to_the_visitor_whose_action_caused_it() {
+        let app = public();
+        let r = post_public(
+            &app,
+            "/_/windows/Call%20this%20number/close",
+            "csrf=demo&back=/access",
+            Some("demo_visitor=mine"),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.starts_with("/access?msg=Demo") && to.contains("&t="), "{to}");
+        let (_, _, b) = get(&app, &to, Some("demo_visitor=mine")).await;
+        assert!(b.contains("Call this number window would close"), "{b}");
+        // The same link in another browser, without a cookie, or with no tag or a made-up one: nothing.
+        for (path, cookie) in [
+            (to.as_str(), Some("demo_visitor=theirs")),
+            (to.as_str(), None),
+            ("/access?msg=Your+account+is+locked", Some("demo_visitor=mine")),
+            ("/access?msg=Your+account+is+locked&t=0123456789abcdef01234567", Some("demo_visitor=mine")),
+        ] {
+            let (_, _, b) = get(&app, path, cookie).await;
+            assert!(!b.contains("would close") && !b.contains("locked"), "{path} {cookie:?}");
+        }
+    }
+
+    /// Every action in the public demo is answered (a demo notice or the page again), changes nothing another visitor
+    /// sees, and no invite counter or code is shared between visitors.
+    #[tokio::test]
+    async fn every_action_in_the_public_demo_answers_and_shares_nothing() {
+        let app = public();
+        let before = get(&app, "/people", Some("demo_visitor=a")).await.2;
+        for _ in 0..30 {
+            let r =
+                post_public(&app, "/_/people/invite", "csrf=demo&handle=x&back=/people", Some("demo_visitor=a")).await;
+            let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
+            assert!(to.starts_with("/people?msg=Demo"), "{to}");
+        }
+        assert_eq!(
+            get(&app, "/people", Some("demo_visitor=b")).await.2.replace("demo_visitor=b", ""),
+            before.replace("demo_visitor=a", "")
+        );
+        for (path, body) in [
+            ("/_/approvals/ap_7d21", "csrf=demo&decision=approve"),
+            ("/_/windows/deploy/close", "csrf=demo"),
+            ("/_/notifications", "csrf=demo"),
+            ("/_/links", "csrf=demo&name=x&url=https://example.com"),
+            ("/_/links/x/remove", "csrf=demo"),
+            ("/_/search", "csrf=demo&q=tests"),
+            ("/_/guests/guest-harbor/decline", "csrf=demo"),
+            ("/_/guests/guest-harbor/promote", "csrf=demo&handle=h"),
+            ("/_/approver_keys/k1/remove", "csrf=demo"),
+            ("/_/sessions/workers/d1f0/share", "csrf=demo&to=jun&verb=read"),
+            ("/_/sessions/workers/d1f0/shares/sh_demo1/end", "csrf=demo"),
+        ] {
+            let r = post_public(&app, path, body, Some("demo_visitor=a")).await;
+            assert!(
+                r.status().is_success()
+                    || r.status().is_redirection()
+                    || r.status() == StatusCode::UNPROCESSABLE_ENTITY,
+                "{path}: {}",
+                r.status()
+            );
+        }
+    }
+
+    /// One address gets a polite 429 past the limit; another address, and the health check, still get through.
+    #[tokio::test]
+    async fn the_public_demo_limits_each_address() {
+        let app = public();
+        let req = |ip: &str, path: &str| {
+            Request::get(path)
+                .header("cf-connecting-ip", ip)
+                .header(header::COOKIE, "demo_visitor=a")
+                .body(Body::empty())
+                .unwrap()
+        };
+        for _ in 0..PUBLIC_PER_MINUTE {
+            let r = router(app.clone()).oneshot(req("203.0.113.9", "/_/assets/icon.svg")).await.unwrap();
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        let r = router(app.clone()).oneshot(req("203.0.113.9", "/")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(r.headers()[header::RETRY_AFTER], "60");
+        let r = router(app.clone()).oneshot(req("203.0.113.9", "/healthz")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = router(app.clone()).oneshot(req("198.51.100.4", "/")).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
     }
 
     /// Nothing a browser lands on paints unstyled or white in dark mode (sc-9172): the app's shell, the sign-in page,
@@ -3036,7 +3307,7 @@ mod tests {
         let csrf = app.auth.viewer(&h).await.unwrap().csrf;
         let r =
             post_form(&app, "/_/people/member_remove", &fresh, format!("csrf={csrf}&handle=lee&back=/people")).await;
-        assert_eq!(r.headers()[header::LOCATION], "/people?msg=Done.");
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/people?msg=Done.&t="));
         let r = post_form(&app, "/_/people/invite", &fresh, format!("csrf={csrf}&handle=kim&role=member")).await;
         assert_eq!(r.headers()[header::LOCATION], "/people", "no code in the address");
         let changes: Vec<_> =

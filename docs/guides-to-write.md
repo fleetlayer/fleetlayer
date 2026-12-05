@@ -2680,3 +2680,17 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   in with a service account token, got 500s from 1Password (`failed to auth.SRPVerifyWithHeaders`) when it read several
   items at once; `-parallelism=1` fixed it (found on a DocSpring infrastructure session, 5 Dec 2026). Now in
   `docs/plugins/1password.md`, under Using the items.
+
+## Putting a demo of a signed-in app on the internet
+
+- **What it is:** a public demo of an app that normally sits behind sign-in (the dashboard) has footguns that a
+  local demo hides. Any notice the page shows from its address (`?msg=…`) becomes a way for a stranger to put their
+  own text on your domain and send the link around. Any state the app keeps per "viewer" is shared by every visitor
+  when there's no sign-in (one invite counter for everyone, one flash code everyone sees). And a container with no
+  rate limit takes whatever the internet sends.
+- **How it was solved:** `demo --public` binds each notice to the visitor with a keyed hash of the notice and a
+  visitor cookie (a session cookie in the real app), skips the per-viewer state in the demo, limits requests per
+  address (from `CF-Connecting-IP`, which only Cloudflare can set when the origin is reachable only through its
+  tunnel), and runs with no egress at all (a default-deny NetworkPolicy) on a read-only root filesystem. The uptime
+  check looks for the demo's banner, so it fails if the wrong mode is running.
+- **Where it lives now:** `docs/dashboard.md` ("Try it"), `deploy/Dockerfile.demo`, `.github/workflows/demo.yml`.

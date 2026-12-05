@@ -43,6 +43,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A public demo at [demo.fleetlayer.ai](https://demo.fleetlayer.ai/)**: the dashboard with a made-up fleet, live
+  and moving, to click around with no sign-in. `fleetlayer-dashboard demo --public` serves it: a banner on every
+  page, a limit per address, and every action answered with a demo notice that only its own visitor sees. The image
+  is `ghcr.io/fleetlayer/fleetlayer-demo`, built on every push to main that touches the dashboard.
+- **The dashboard's notices after an action** ("Shared with kim to read.") are tied to the browser session that
+  caused them, so a link carrying a notice someone else wrote shows nothing.
+
 - **A Secrets layout on the Architecture page** (sc-9416): where each secret is kept, the node (its own Unix user) that
   sends it, and the nodes that receive it, every delivery sealed to one node's key through the control plane. From the
   readings the secrets plugins already publish: the 1Password plugin's grants per role (items delivered ahead, and

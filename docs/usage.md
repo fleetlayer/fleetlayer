@@ -25,7 +25,7 @@ account with token totals and no limits (an API key) shows its spend alone.
 - **The dashboard's Usage page** starts with each harness's pool: how much of the week is left, how fast it's going,
   when it runs dry and for how long, tokens and their API cost an hour, and charts of the last week (the rate solid,
   the day's average dashed). Each account's row adds a line of its week and when it runs out.
-  `fleetlayer-dashboard demo` shows a made-up week.
+  `fleetlayer-dashboard demo` shows a made-up week, as does [demo.fleetlayer.ai](https://demo.fleetlayer.ai/).
 - **The phone app's Usage tab** shows the same for your accounts together.
 - **`GET /v1/usage/trend`** on the control plane (below) has it all for anything else, and the `usage` channel's
   events warn you.

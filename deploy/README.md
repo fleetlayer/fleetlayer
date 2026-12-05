@@ -130,3 +130,11 @@ user credentials.
 - Local socket: `$XDG_RUNTIME_DIR/fleetlayer/node.sock` (Linux) or `~/.local/state/fleetlayer/node.sock`.
 - Monitoring: the `heartbeat:` section pushes `success=true|false&error=…` every 60 s (Gatus external-endpoint style).
   Alert on `success=false` and on a missing heartbeat.
+
+## The public demo
+
+`deploy/Dockerfile.demo`: `fleetlayer-dashboard demo --public` on distroless `nonroot` (uid and gid 65532), the
+image `ghcr.io/fleetlayer/fleetlayer-demo:<commit>` from the Demo workflow. Port 7690 (HTTP, behind an HTTPS proxy),
+`GET /healthz` for probes. No volumes, no environment, no secrets, no egress: the root filesystem can be read-only.
+It reads the visitor's address from `CF-Connecting-IP`, so put it only behind a proxy that sets that header and that
+nothing else can reach. See [the dashboard's Try it section](../docs/dashboard.md#try-it).

@@ -1,0 +1,27 @@
+# The public demo's image (demo.fleetlayer.ai): fleetlayer-dashboard serving its made-up fleet with `demo --public`. No
+# sign-in, no control plane, no secrets, no outbound calls and nothing written: its only state is a few in-memory maps
+# that expire. Built by the Demo workflow (.github/workflows/demo.yml) and pushed to ghcr.io/fleetlayer/fleetlayer-demo.
+# Build from the repository root:
+#   docker build -f deploy/Dockerfile.demo --build-arg FLEETLAYER_COMMIT=$(git rev-parse HEAD) -t fleetlayer-demo .
+
+FROM rust:1.99.1-bookworm AS build
+ARG FLEETLAYER_COMMIT=
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=fleetlayer-demo-target,target=/src/target \
+    export FLEETLAYER_COMMIT="${FLEETLAYER_COMMIT:-$(git -C /src rev-parse HEAD 2>/dev/null || true)}" \
+    && cargo build --release --locked -p fleetlayer-dashboard \
+    && cp target/release/fleetlayer-dashboard /fleetlayer-dashboard \
+    && /fleetlayer-dashboard --version
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+LABEL org.opencontainers.image.source="https://github.com/fleetlayer/fleetlayer" \
+      org.opencontainers.image.description="Fleetlayer's public demo: the dashboard with a made-up fleet" \
+      org.opencontainers.image.licenses="Apache-2.0"
+COPY --from=build /fleetlayer-dashboard /usr/local/bin/fleetlayer-dashboard
+USER 65532:65532
+# A read-only root filesystem is fine: it writes nothing.
+EXPOSE 7690
+ENTRYPOINT ["/usr/local/bin/fleetlayer-dashboard"]
+CMD ["demo", "--public", "--listen", "0.0.0.0:7690"]

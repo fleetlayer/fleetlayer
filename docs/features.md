@@ -34,6 +34,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 ## Your phone and the dashboard
 
 - [The dashboard: machines, sessions, events and approvals, live](dashboard.md)
+- [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
 - [A page for each session on the dashboard: its conversation, read as you, and its handoffs](dashboard.md#the-pages)
 - [Sessions grouped under project headings, from their folders, on the dashboard and in herdr's sidebar](guides/project-groups.md)
 - [A Managers page: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
