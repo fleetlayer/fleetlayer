@@ -36,7 +36,7 @@ jobs:
       BINARIES: >-
         fleetlayer fleetlayer-node fleetlayer-control fleetlayer-herdr fleetlayer-rex fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries
         fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-gateway
-        fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac fleetlayer-cells
+        fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac fleetlayer-cells fleetlayer-sync-server
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,7 +49,7 @@ jobs:
         run: >
           cargo build --release --locked --target ${{ matrix.target }}
           -p fleetlayer-cli -p fleetlayer-node -p fleetlayer-control
-          -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-acp -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-ai-auth -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-gateway -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-machines -p fleetlayer-presence -p fleetlayer-mail -p fleetlayer-plane-signer -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-slack -p fleetlayer-approve-mac -p fleetlayer-cells
+          -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-acp -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-ai-auth -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-gateway -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-machines -p fleetlayer-presence -p fleetlayer-mail -p fleetlayer-plane-signer -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-slack -p fleetlayer-approve-mac -p fleetlayer-cells -p fleetlayer-sync-server
       # A workspace of its own, built into the same target folder.
       - name: Build fleetlayer-matrix
         run: >

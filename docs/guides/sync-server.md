@@ -29,9 +29,10 @@ stores now, not its history, so the disk has to allow for how much your agents r
 
 ## Install and start
 
-The server is one program, `fleetlayer-sync-server`, with one settings file. It isn't in the release downloads yet
-(it joins them with the folder sync plugin): build it from a checkout with
-`cargo build --release -p fleetlayer-sync-server`, which leaves it in `target/release/`.
+The server is one program, `fleetlayer-sync-server`, with one settings file. It comes with every release, for Linux
+and macOS: the installer puts it in `~/.local/bin` beside `fleetlayer`, or take it from the release's tarball for your
+machine. There's no image of its own yet: in a container, copy the binary into a small image with glibc (such as
+`gcr.io/distroless/cc-debian12`).
 
 Its settings:
 

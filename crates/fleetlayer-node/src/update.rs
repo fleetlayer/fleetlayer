@@ -76,6 +76,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-matrix",
     "fleetlayer-slack",
     "fleetlayer-approve-mac",
+    "fleetlayer-sync-server",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
