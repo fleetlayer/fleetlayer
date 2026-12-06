@@ -113,7 +113,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 ## Coming soon
 
-- Fleetlayer's own phone app: every agent, every machine and your usage, a search of everything they said, pictures and files sent with a message or shared from any app, and new sessions started on the machine with the most room, built for patchy connections
+- Fleetlayer's own phone app: every agent, every machine and your usage, a search of everything they said, pictures and files sent with a message or shared from any app, and new sessions started on the machine with the most room, every agent's waiting questions in one list (answers sent with no signal go once there is one), built for patchy connections
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers
