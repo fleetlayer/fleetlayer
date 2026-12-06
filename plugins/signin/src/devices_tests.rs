@@ -294,3 +294,39 @@ async fn a_device_whose_approver_key_was_removed_is_dropped() {
     assert_eq!(devices[0]["recipient"], json!(recipient('q')));
     assert_eq!(r.body["version"], json!(3), "the drop is a change: {}", r.text);
 }
+
+/// Her passkey used a few minutes before the phone signed (at /stepup, just before the app offers the add): the page
+/// asks for it again, never "too old" with no way on (hosted audit, sc-10321).
+#[tokio::test]
+async fn a_passkey_used_before_the_phone_signed_is_asked_for_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let mut app = app(dir.path(), &control);
+    Arc::get_mut(&mut app).unwrap().workload = Some(crate::workload::Workload::open(dir.path(), vec![]).unwrap());
+    let w = app.workload.as_ref().unwrap();
+    let phone = Phone::new();
+    w.pin_approver("key1", "t_acme", "p_a", &phone.public).await.unwrap();
+    let mut passkey = SoftPasskey::new(true);
+    let session = register(&app, &mut passkey).await;
+    // Used five minutes ago: still fresh for other pages, but before the phone signed.
+    for s in app.store.sessions.lock().await.sessions.values_mut() {
+        s.verified_at -= 5 * 60_000;
+    }
+    let a = SealKeyAdd {
+        v: 1,
+        issuer: app.settings.issuer.clone(),
+        tenant: "t_acme".into(),
+        person: "p_a".into(),
+        approver_key: "key1".into(),
+        recipient: recipient('q'),
+        name: "A's phone".into(),
+        at: crate::store::now_ms(),
+    };
+    let q = phone.add(&a);
+    let page = call(&app, "GET", &format!("/account/devices/add?{q}"), Some(&session), None, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    assert!(page.text.contains("Sign in with your passkey") && !page.text.contains("too old"), "{}", page.text);
+    let r = call(&app, "POST", "/account/devices/add", Some(&session), Some(Body::from(json_of(&q))), "application/json").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+}

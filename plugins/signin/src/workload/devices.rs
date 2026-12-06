@@ -144,6 +144,18 @@ pub struct AddForm {
     callback: String,
 }
 
+/// The earliest passkey use that may confirm this add: a little before the phone signed it (its clock may be ahead),
+/// so an older sign-in is asked for the passkey again rather than refused. 0 when the body doesn't decode (`check`
+/// refuses it then).
+fn confirm_after(f: &AddForm) -> i64 {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(f.body.trim_end_matches('='))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["at"].as_i64())
+        .map_or(0, |at| at - CLOCK_SKEW_MS)
+}
+
 /// The add, read and checked: well formed, for this service, signed by the approver key she confirmed here (still
 /// current), and confirmed by her own passkey within ten minutes of the phone signing it.
 async fn check(app: &App, w: &Workload, f: &AddForm, session: &crate::store::Session) -> Result<SealKeyAdd, String> {
@@ -182,7 +194,7 @@ pub async fn add_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(f):
         return page(StatusCode::BAD_REQUEST, "Not from the app", "<p>This link doesn't come from the Fleetlayer app.</p>");
     };
     let cancel_link = format!("<a class=\"btn btn-block\" href=\"{}\">Cancel</a>", esc(&cancel));
-    let Some((session, _)) = vouching(&app, &headers, 0).await else {
+    let Some((session, _)) = vouching(&app, &headers, confirm_after(&f)).await else {
         if let Some(why) = held_note(&app, &headers).await {
             return page(StatusCode::FORBIDDEN, "Your passkey isn't approved yet", &format!("<p>{}</p>{cancel_link}", esc(&why)));
         }
@@ -250,7 +262,7 @@ pub async fn add(State(app): State<Arc<App>>, headers: HeaderMap, Json(f): Json<
     let Some(done) = callback(w, &f.callback, "added") else {
         return bad(StatusCode::BAD_REQUEST, "not a callback the app uses");
     };
-    let Some((session, _)) = vouching(&app, &headers, 0).await else {
+    let Some((session, _)) = vouching(&app, &headers, confirm_after(&f)).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in with your passkey again first");
     };
     let a = match check(&app, w, &f, &session).await {
