@@ -64,6 +64,10 @@ Most releases need only the installer or a node's own update. These need more, o
   `reconnect_minutes` (in `control.yaml`, 5 by default; after that they're listed unmarked under an offline node, as
   before), and those a node leaves out within a minute of linking stay listed the same way until it lists them again.
   [Dashboard](dashboard.md)
+- **The phone's "it wasn't sent" notice goes once the session moves on.** A message whose text was left in a
+  session's input line and then sent or cleared there stopped with the node's reason under it, and stayed there
+  until deleted, long after the box was empty. It now leaves by itself once the session takes a turn after it
+  stopped, or a later message to that session goes through.
 - **The phone's chat never blanks while its session reconnects.** The app showed a conversation only while its
   session was in the plane's latest list, so a node restart or a deploy flashed "This session has ended" and took the
   message box with it. A chat now keeps the session as last heard and shows "Reconnecting…" at the top while it's

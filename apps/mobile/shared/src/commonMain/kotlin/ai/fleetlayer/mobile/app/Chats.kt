@@ -790,6 +790,18 @@ class Chats(
         change { it.discard(id) }
     }
 
+    /**
+     * Messages stopped because their text left in the input line was gone from there leave once their session has
+     * moved on: the notice followed what the terminal said then, not what it says now.
+     */
+    fun settle(sessions: List<Session>) {
+        val changed = sessions.mapNotNull { s -> s.changedAt?.let { s.address to it } }.toMap()
+        val done = outbox.settled(changed)
+        if (done.isEmpty()) return
+        keepSent(sent.filter { it.id !in done })
+        change { o -> done.forEach(o::discard) }
+    }
+
     /** Sends a stopped message again: under a new ID when its old one is never typed again. */
     fun sendAgain(id: String) {
         val fresh = OutboxMessage.newID()

@@ -516,6 +516,7 @@ class AppModel(
         fleet = next
         rearrange()
         handOff()
+        chats?.settle(next.sessions)
     }
 
     private fun rearrange() {

@@ -1126,6 +1126,38 @@ class DeliveryContractTest {
     }
 
     @Test
+    fun oneWhoseTextIsGoneLeavesOnceTheSessionMovesOn() {
+        val t0 = Instant.parse("2026-12-06T01:00:00Z")
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.LeftGone("gone from the input line"), now = t0)
+        assertEquals(t0, box.messages.single().heldAt)
+        // Kept through a save.
+        assertEquals(t0, OutboxMessage.fromJson(box.messages.single().toJson()).heldAt)
+        // Not before the session has taken a turn since, nor for another session's.
+        assertEquals(emptyList(), box.settled(mapOf("api@laptop" to t0 - 1.seconds, "web@laptop" to t0 + 5.seconds)))
+        assertEquals(listOf("m1"), box.settled(mapOf("api@laptop" to t0 + 5.seconds)))
+    }
+
+    @Test
+    fun aLaterMessageThatGoesThroughSettlesOneWhoseTextIsGone() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.enqueue(message("m2"))
+        box.enqueue(message("w1", to = "web@laptop"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.LeftGone("gone"))
+        box.sending("w1")
+        box.record("w1", SendOutcome.Sent)
+        assertEquals(listOf("m1", "m2"), box.messages.map { it.id })
+        box.skipAhead("m2")
+        box.sending("m2")
+        box.record("m2", SendOutcome.Sent)
+        assertTrue(box.messages.isEmpty())
+    }
+
+    @Test
     fun aMessageBehindAStoppedOneCanGoFirst() {
         val box = Outbox()
         for (id in listOf("m1", "m2", "m3")) box.enqueue(message(id))

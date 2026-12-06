@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.core
 
+import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -57,7 +58,14 @@ data class OutboxMessage(
     val inputLine: Boolean? = null,
     /** Its files: the names they go under and are kept under on the phone. Their bytes are read when it's sent. */
     val files: List<OutboxFile>? = null,
+    /**
+     * When it stopped because its text left in the input line was gone from there (sent or cleared in the terminal):
+     * once the session takes a turn after this, or a later message to it goes through, it's settled and leaves.
+     */
+    val heldAt: Instant? = null,
 ) {
+    val isLeftGone: Boolean get() = state == State.Held(Held.LEFT_GONE)
+
     enum class Held(val raw: String) {
         /**
          * The session took a turn after this was written. From before says stopped carrying that condition: one saved
@@ -119,6 +127,7 @@ data class OutboxMessage(
         "ifStatusChangedAt" to ifStatusChangedAt.json, "state" to state.toJson(), "unanswered" to unanswered.json,
         "waiting" to waiting.json, "left" to left.json, "images" to images.json, "inputLine" to inputLine.json,
         "files" to files?.let { list -> JsonArray(list.map { it.toJson() }) },
+        "heldAt" to heldAt?.toSavedJson(),
     )
 
     companion object {
@@ -141,6 +150,7 @@ data class OutboxMessage(
                 images = o.optional("images") { list -> list.asList { it.asString() } },
                 inputLine = o.optional("inputLine") { it.asBoolean() },
                 files = o.optional("files") { list -> list.asList { OutboxFile.fromJson(it) } },
+                heldAt = o.optional("heldAt") { it.asSavedTime() },
             )
         }
     }
@@ -305,9 +315,13 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
         update(id) { it.copy(state = OutboxMessage.State.Sending, unanswered = true) }
     }
 
-    fun record(id: String, outcome: SendOutcome) {
+    fun record(id: String, outcome: SendOutcome, now: Instant = Clock.System.now()) {
         when (outcome) {
-            SendOutcome.Sent -> messages = messages.filter { it.id != id }
+            SendOutcome.Sent -> {
+                // A later message went through: whatever was left in the input line before it is behind the session.
+                val to = messages.firstOrNull { it.id == id }?.to
+                messages = messages.filter { it.id != id && !(it.to == to && it.isLeftGone) }
+            }
             SendOutcome.MovedOn -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) }
             SendOutcome.OutcomeUnknown -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)) }
             is SendOutcome.TryLater -> update(id) {
@@ -317,7 +331,7 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
                 )
             }
             is SendOutcome.LeftGone -> update(id) {
-                it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), waiting = outcome.why, left = false)
+                it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), waiting = outcome.why, left = false, heldAt = now)
             }
             SendOutcome.NoAnswer -> update(id) { it.copy(state = OutboxMessage.State.Queued) }
             is SendOutcome.Refused -> update(id) { it.copy(state = OutboxMessage.State.Failed(outcome.why)) }
@@ -337,6 +351,16 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
             }
         }
     }
+
+    /**
+     * The messages stopped as left and gone that their session has moved past: it took a turn after they stopped
+     * (`changedAt`, by session address), so what was in its input line was dealt with there.
+     */
+    fun settled(changedAt: Map<String, Instant>): List<String> = messages.filter { m ->
+        val held = m.heldAt
+        val changed = changedAt[m.to]
+        m.isLeftGone && held != null && changed != null && changed > held
+    }.map { it.id }
 
     /** The input line that held this message up was cleared: it goes on the next try, with nothing more said. */
     fun clearInputLine(id: String) {
