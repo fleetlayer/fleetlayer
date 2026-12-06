@@ -2140,6 +2140,18 @@ pub enum SessionAction {
     /// while a prompt or menu shows. `done`: `sent` (with `with`, the other messages that were in the box with it),
     /// `gone` (the box was empty: sent or cleared there) or `nothing` (no say of that message left anything there).
     SendLeft { id: String },
+    /// Answer one of the forms a plugin put on it (`meta.forms`: a question its agent asked, `crate::forms`); the
+    /// form's plugin takes the first answer to its current version. Only from the control plane, for a signed-in person
+    /// (`POST /v1/sessions/form-answer`), checked as their `answer`, with `by` set by the control plane. `done`:
+    /// `taken` or `refused`, and `form` says why and who answered first.
+    FormAnswer {
+        #[serde(rename = "formId")]
+        form_id: String,
+        version: u32,
+        answers: Vec<crate::forms::QuestionAnswer>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<crate::forms::AnsweredBy>,
+    },
 }
 
 /// The longest text a person says in a session.
@@ -2277,7 +2289,7 @@ impl SessionAction {
     pub fn verb(&self) -> &'static str {
         match self {
             SessionAction::Close { .. } => "close",
-            SessionAction::Answer { .. } => "answer",
+            SessionAction::Answer { .. } | SessionAction::FormAnswer { .. } => "answer",
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
@@ -2363,6 +2375,9 @@ pub struct SessionActed {
     /// an event comes, and how to stop that. Show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A form's answer (`FormAnswer`): what its plugin decided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<crate::forms::FormAnswered>,
 }
 
 /// One of a person's messages handed back to them: the ID their device gave it, and its text.

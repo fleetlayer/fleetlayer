@@ -944,6 +944,36 @@ other token is refused (401), and a delegate token naming nobody too:
 The model, harness and session manager are what the node takes for `fleetlayer session start`; its permission mode is
 the node's own (`harnesses:` in node.yaml), never the caller's.
 
+### Questions for a person: forms on a session
+
+A plugin can put questions to a person on one of its node's sessions without the session stopping: an agent asks
+(`fleetlayer ask`, through the questions plugin) and carries on, and the person answers from their phone, the dashboard
+or a desktop app. The plugin keeps each question; the node only shows it and passes answers on.
+
+- **Putting forms on a session.** `_fleetlayer.dev/session/forms` `{sessionId, forms}` (grant `session.forms`) replaces
+  every form that plugin has on the session (an empty list takes them all off). A plugin sends them each time they
+  change and again when it starts. The session's meta then carries `forms`, every plugin's, oldest first, and apps
+  show them on the session with a mark of their own. At most 8 forms per plugin per session. Each form:
+  `{id, version, title?, topic?, priority?, to?, questions, askedAt, expiresAt?}`, where `to` is the handle of the one
+  person who may answer it (none: anyone who may answer the session), `version` goes up when the agent replaces the
+  question, and `plugin` is filled in by the node. Up to 4 questions, each `{header, question, kind, options,
+  recommended?, other}`: `kind` is `one`, `many`, `yesNo` (options `Yes` and `No`) or `text`; up to 8 options
+  `{label, description?, preview?}`; `other` (true by default) lets the person write their own answer. A form is at
+  most 24 KB. There's no secret field: a question never asks for a password or a key. A form ID another plugin
+  already uses on the session is refused, and a plugin's forms go when it stops.
+- **Answering.** A person answers with `POST /v1/sessions/form-answer` `{to, formId, version, answers}`, from their own
+  device or an app's delegate token naming them (a page's chat can't). One answer per question,
+  `{chosen?: [option indexes], text?}`. It's checked as their `answer` on the session (shares included); the node
+  refuses it when the form has a `to` naming someone else. Only a signed-in person answers: an agent, a node or a
+  service sending a form's answer by any other route is refused, whatever it says about who answered. The plane names the person
+  (`by: {person, from, at}`, `from` their device's name or the app's token name) and sends it to the session's node
+  (`SessionAction` `form_answer`), which asks the form's plugin with `_fleetlayer.dev/form/answer`
+  `{sessionId, formId, version, answers, by}` (20 seconds to answer).
+- **The plugin decides.** It answers `{taken, reason?, answeredBy?}`: the first answer to the version that's open is
+  taken; an answer to an older version, a form already answered (`answeredBy` says by whom) or one withdrawn is
+  refused with its reason, and the device shows that. The route answers `done: "taken"` or `"refused"` with `form`
+  holding the plugin's answer.
+
 ### Starting sessions
 
 `fleetlayer session start|resume` asks its node on the local socket: `node/session_open` `{tab?, cwd?, harness?,
@@ -1736,6 +1766,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/pages/spaces` `{spaces}` | A notification: the pages spaces this plugin hosts, so `fleetlayer pages push` from other machines reaches them. The node runs the plugin's command as `<command> receive …` for each push ([`plugins/pages.md`](plugins/pages.md)) |
 | `_fleetlayer.dev/plugin/status` `{problem, detail}` | A notification: whether this plugin does its job (below) |
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
+| `_fleetlayer.dev/session/forms` `{sessionId, forms}` | Put this plugin's questions for a person on one of this node's sessions, replacing its earlier ones (grant `session.forms`; [Questions for a person](#questions-for-a-person-forms-on-a-session)). The node then asks the plugin `_fleetlayer.dev/form/answer` with each answer a person gives |
 | `_fleetlayer.dev/session/close` `{to, discardDraft?, why?}` | Close a session, here or on another node (grant `session.close`) |
 | `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |

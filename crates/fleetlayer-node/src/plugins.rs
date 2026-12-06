@@ -759,6 +759,12 @@ impl Handler for FromPlugin {
                     let caller = format!("plugin:{}", self.plugin.name());
                     answer(&crate::act::act(&self.node, &to, action, why, caller, None).await?)
                 }
+                ext::method::SESSION_FORMS => {
+                    self.grant("session.forms")?;
+                    let forms = serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
+                    crate::forms::put(&self.node, self.plugin.name(), forms).await?;
+                    answer(&json!({}))
+                }
                 ext::method::SESSION_START => {
                     self.grant("session.start")?;
                     answer(&plugin_start(&self.node, self.plugin.name(), p).await?)

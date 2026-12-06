@@ -1203,6 +1203,20 @@ pub async fn answer_as_person(
     act_as(app, tenant, person, session, node, l::SessionAction::Answer { prompt, answers }, None, true).await
 }
 
+/// A signed-in person's action on `to` (`<tab or session ID>@<node>`), through one of the control plane's own routes:
+/// a form's answer (`crate::forms`).
+pub async fn act_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    to: &str,
+    action: l::SessionAction,
+) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, action, None, true).await
+}
+
 /// `person`: the caller is a signed-in person, through one of the control plane's own routes (never a name a node
 /// or a service gave).
 async fn act_as(
@@ -1231,6 +1245,13 @@ async fn act_as_with(
     person: bool,
     grant: Option<String>,
 ) -> Result<l::SessionActed, RpcError> {
+    // A form's answer is a person's, named by the plane from their sign-in: never an agent's, a node's or a service's,
+    // whatever `by` it sends (sc-10149).
+    if matches!(action, l::SessionAction::FormAnswer { .. }) && !person {
+        return Err(RpcError::refused(
+            "only a signed-in person can answer a question (POST /v1/sessions/form-answer): it's theirs to answer",
+        ));
+    }
     let target = format!("{session}@{node}");
     let verb = if person { action.person_verb() } else { action.verb() };
     crate::authz::act_rate(app, caller, &target)?;
@@ -1327,6 +1348,10 @@ async fn act_as_with(
         l::SessionAction::SendLeft { .. } => {
             Some("press Enter on what a say left in its input box (send anyway)".to_string())
         }
+        l::SessionAction::FormAnswer { form_id, version, answers, .. } => Some(format!(
+            "answer form {form_id} (version {version}) with {}",
+            serde_json::to_string(answers).unwrap_or_default()
+        )),
     };
     // What's about to be typed is on record before the node types it, so a node that fails halfway leaves a trace.
     let record = |reason: String| crate::audit::Entry {

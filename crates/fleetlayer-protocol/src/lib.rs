@@ -5,6 +5,7 @@
 //! - [`acp`]: the part of the Agent Client Protocol (v1) Fleetlayer uses.
 //! - [`ext`]: Fleetlayer's extensions: method names, `_meta` keys and their payloads.
 //! - [`link`]: the node's link to the control plane.
+//! - [`forms`]: questions a plugin puts to a person on a session, and their answers.
 //! - [`summary`]: session summaries.
 //! - [`local`]: where a machine's own pieces find each other.
 //! - [`mcp`]: Fleetlayer's own MCP tools, shared by every Fleetlayer MCP server.
@@ -14,14 +15,15 @@ pub mod acp;
 pub mod build;
 pub mod contract;
 pub mod ext;
+pub mod forms;
 pub mod link;
-pub mod secret_put;
 pub mod local;
 pub mod mcp;
 pub mod names;
 pub mod plain;
 pub mod room;
 pub mod rpc;
+pub mod secret_put;
 pub mod session_list;
 pub mod summary;
 pub mod yaml_text;

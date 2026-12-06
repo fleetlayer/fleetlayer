@@ -1809,6 +1809,31 @@ mod start {
         assert_eq!(e.message, "you can't take over twice@home's browser tab");
     }
 
+    /// A question's answer is a person's: a service's (or a node's) is refused whatever `by` it names, and a person's
+    /// reaches the node with the `by` the plane set (sc-10149).
+    #[tokio::test]
+    async fn only_a_person_answers_a_form() {
+        let (app, home) = fleet().await;
+        let by = fleetlayer_protocol::forms::AnsweredBy {
+            person: "nathan".into(),
+            from: "phone".into(),
+            at: jiff::Timestamp::now(),
+        };
+        let form = |by| l::SessionAction::FormAnswer { form_id: "q_1".into(), version: 1, answers: vec![], by };
+        let e = act_as_service(&app, "default", "quietdeck", "review@home", form(Some(by.clone())), None).await;
+        assert!(e.unwrap_err().message.contains("only a signed-in person can answer"));
+        let i = crate::people::NewInvite { handle: "nathan", role: "member", teams: &[], person: None };
+        let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+        let who = crate::people::Redeemer::New { display_name: "nathan" };
+        let owner =
+            crate::people::Owner::Person(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+        crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
+        act_as_person(&app, "default", "person:nathan", "review@home", form(Some(by))).await.unwrap();
+        let served = home.served.lock().await.clone();
+        assert_eq!((served.len(), served[0]["action"].as_str()), (1, Some("form_answer")), "{served:?}");
+        assert_eq!(served[0]["by"]["person"], "nathan");
+    }
+
     #[tokio::test]
     async fn only_a_person_says_something_checked_as_their_attach() {
         let (app, home) = fleet().await;

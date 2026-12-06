@@ -131,6 +131,11 @@ pub mod method {
     /// Plugin → node: answer a session's blocked prompt, here or on another node (grant `session.answer`).
     /// `{to, prompt, answers, why?}` → `link::SessionActed`.
     pub const SESSION_ANSWER: &str = "_fleetlayer.dev/session/answer";
+    /// Plugin → node: its forms for one of this node's sessions, all at once (grant `session.forms`).
+    /// `forms::SessionForms` → `{}`; the node shows them on the session's `meta.forms` (`crate::forms`).
+    pub const SESSION_FORMS: &str = "_fleetlayer.dev/session/forms";
+    /// Node → plugin: a person's answer to one of its forms. `forms::FormAnswer` → `forms::FormAnswered`.
+    pub const FORM_ANSWER: &str = "_fleetlayer.dev/form/answer";
     /// Plugin → node: close a session, here or on another node (grant `session.close`). `{to, why?}` →
     /// `link::SessionActed`.
     pub const SESSION_CLOSE: &str = "_fleetlayer.dev/session/close";
@@ -884,6 +889,11 @@ pub struct SessionMeta {
     /// showing one as held updates by itself. Set by the node alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_says: Option<Vec<ResolvedSay>>,
+    /// Questions for a person that plugins put on it (`crate::forms`): the questions its agent asked with
+    /// `fleetlayer ask`, waiting for an answer. Set by the node from its plugins: whatever a session manager or harness
+    /// puts here is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forms: Option<Vec<crate::forms::Form>>,
 }
 
 /// A person's message held in a session's input box (`SessionMeta::left_says`).

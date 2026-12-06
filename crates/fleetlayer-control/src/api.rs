@@ -3022,7 +3022,7 @@ pub async fn post_resume(State(app): State<Arc<App>>, headers: HeaderMap, Json(r
     Ok(Json(serde_json::to_value(started).unwrap_or_default()))
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ")
 }
 

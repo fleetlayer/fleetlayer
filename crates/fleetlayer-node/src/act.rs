@@ -39,6 +39,11 @@ pub async fn act(
     caller: String,
     caller_session_id: Option<String>,
 ) -> Result<SessionActed, RpcError> {
+    if matches!(action, SessionAction::FormAnswer { .. }) {
+        return Err(RpcError::refused(
+            "only a signed-in person can answer a question, through the control plane: nothing on a node can",
+        ));
+    }
     if matches!(
         action,
         SessionAction::Say { .. }
@@ -68,7 +73,8 @@ pub async fn act(
                 SessionAction::Say { .. }
                 | SessionAction::Withdraw { .. }
                 | SessionAction::ClearInput
-                | SessionAction::SendLeft { .. } => {
+                | SessionAction::SendLeft { .. }
+                | SessionAction::FormAnswer { .. } => {
                     unreachable!("refused above")
                 }
             };
@@ -104,6 +110,10 @@ pub(crate) async fn here(
     // pressed for them.
     let deadline = std::time::Instant::now() + ACT_DEADLINE;
     let session = crate::deliver::resolve(node, name).await?;
+    // A form's answer goes to the plugin that put the form there, never into the terminal.
+    if let SessionAction::FormAnswer { form_id, version, answers, by } = action {
+        return crate::forms::answer(node, &session, form_id, version, answers, by, caller).await;
+    }
     // Whatever presses keys holds the session's lock, and then reads the session again: another act may have changed
     // it (an interrupt that stopped it) while this one waited.
     let _keys = match action {
@@ -166,7 +176,8 @@ pub(crate) async fn here(
         | SessionAction::Interrupt
         | SessionAction::SendNow
         | SessionAction::Withdraw { .. }
-        | SessionAction::ClearInput => None,
+        | SessionAction::ClearInput
+        | SessionAction::FormAnswer { .. } => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
         SessionAction::Say { .. } | SessionAction::SendLeft { .. } => Some("typed"),
@@ -318,6 +329,7 @@ pub(crate) async fn here(
             if cleared { "cleared" } else { "nothing" }
         }
         // Only from the control plane, for the person whose message it was.
+        SessionAction::FormAnswer { .. } => unreachable!("a form's answer went to its plugin above"),
         SessionAction::Withdraw { id } => {
             let (done, with) = withdraw(node, &peer, &session, &id).await?;
             crate::input::publish_says(node, &session.session_id).await;
@@ -335,6 +347,7 @@ pub(crate) async fn here(
                     with,
                     sent_first: vec![],
                     note: None,
+                    form: None,
                 });
             }
             let done = match done {
@@ -361,6 +374,7 @@ pub(crate) async fn here(
                                 with: vec![],
                                 sent_first: vec![],
                                 note: None,
+                                form: None,
                             });
                         }
                         None => "nothing",
@@ -384,6 +398,7 @@ pub(crate) async fn here(
         with: sent_with,
         sent_first,
         note: None,
+        form: None,
     })
 }
 
@@ -420,6 +435,7 @@ fn acted(node: &Node, session: &Session, done: &str) -> SessionActed {
         with: vec![],
         sent_first: vec![],
         note: None,
+        form: None,
     }
 }
 

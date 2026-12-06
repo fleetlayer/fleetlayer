@@ -1,0 +1,345 @@
+//! Forms: questions a plugin puts to a person on one of its node's sessions, answered from any of their devices
+//! (sc-10149, `docs/asking.md`). The questions plugin puts the questions agents ask with `fleetlayer ask` here; any
+//! plugin can do the same.
+//!
+//! - The plugin puts its forms on a session with [`method::SESSION_FORMS`](crate::ext::method::SESSION_FORMS) (all of
+//!   its forms for that session at once). The node shows them on the session's state, `meta.forms`, with the
+//!   plugin's name, so every app sees them.
+//! - A person answers from an app (`POST /v1/sessions/form-answer`). The control plane checks they may and passes the
+//!   answer to the session's node ([`crate::link::method::FORM_ANSWER`]), which asks the plugin that owns the form
+//!   ([`method::FORM_ANSWER`](crate::ext::method::FORM_ANSWER)). The plugin decides: the first answer to the form's
+//!   current version is taken, and every later one is told who answered.
+
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+
+/// The most questions in one form, as Claude Code's AskUserQuestion takes.
+pub const MAX_QUESTIONS: usize = 4;
+/// The most options in one question.
+pub const MAX_OPTIONS: usize = 8;
+/// The most a form may hold, in bytes of JSON: it travels in a session's state to every app.
+pub const MAX_BYTES: usize = 24 * 1024;
+
+/// One form on a session (`SessionMeta::forms`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Form {
+    /// The form's ID (`q_7k2m`), unique on its node.
+    pub id: String,
+    /// Raised each time the form is replaced: an answer names the version it answers, and only the current one is
+    /// taken.
+    pub version: u32,
+    /// The plugin that put it there, which takes its answers. Set by the node: whatever a plugin says is replaced.
+    #[serde(default)]
+    pub plugin: String,
+    /// A line over the questions (what it's about), when there's more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// A short topic, so the apps can group questions ("notifications", "release").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// `high` puts it first in the lists; absent is normal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    /// The person it's for, by handle. Absent: the session's owner (and the people its chat is shared with).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    pub questions: Vec<FormQuestion>,
+    pub asked_at: Timestamp,
+    /// After this it shows as old; what happens then is the plugin's (the questions plugin does nothing by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FormKind {
+    /// One of the options.
+    One,
+    /// Any number of the options.
+    Many,
+    /// Yes or no: the options are `Yes` and `No`, in that order.
+    YesNo,
+    /// The person's own words.
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormQuestion {
+    /// A short label for the question (a chip in the apps, at most 24 characters).
+    #[serde(default)]
+    pub header: String,
+    pub question: String,
+    pub kind: FormKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<FormOption>,
+    /// The option the asker recommends, by its index: the apps choose it to start with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<u32>,
+    /// Whether the person may answer in their own words instead of an option. On for every choice unless the asker
+    /// turned it off.
+    #[serde(default = "yes")]
+    pub other: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// What choosing it would look like (a mock-up, a snippet): Markdown shown in a fixed-width box.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// One question's answer: the options chosen, by index, and the person's own words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnswer {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chosen: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+/// Who answered: the person, and the device or app they answered from, as the control plane checked them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnsweredBy {
+    /// The person's handle.
+    pub person: String,
+    /// The device's name ("Nathan's iPhone"), or `dashboard`, `web chat` or `terminal`.
+    pub from: String,
+    pub at: Timestamp,
+}
+
+/// A person's answer to a form, as the session's node passes it to the form's plugin
+/// ([`FORM_ANSWER`](crate::ext::method::FORM_ANSWER)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormAnswer {
+    /// The session it's on.
+    pub session_id: String,
+    pub form_id: String,
+    /// The version the person answered.
+    pub version: u32,
+    /// One per question, in order.
+    pub answers: Vec<QuestionAnswer>,
+    pub by: AnsweredBy,
+}
+
+/// What became of an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormAnswered {
+    /// It's the form's answer.
+    pub taken: bool,
+    /// When it wasn't taken: `answered` (someone answered first: `answeredBy` says who), `changed` (the asker
+    /// replaced the form: load it again), `withdrawn`, or `gone` (no such form).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Who answered first, when someone did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<AnsweredBy>,
+}
+
+/// A plugin's forms for one of its node's sessions ([`SESSION_FORMS`](crate::ext::method::SESSION_FORMS)): all of
+/// them, replacing what it put there before (an empty list takes them all away).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionForms {
+    pub session_id: String,
+    pub forms: Vec<Form>,
+}
+
+impl Form {
+    /// What's wrong with this form, if anything: the node refuses a form that breaks these, so every app can show
+    /// what it gets.
+    pub fn problem(&self) -> Option<String> {
+        let long = |what: &str, s: &str, max: usize| {
+            (s.chars().count() > max).then(|| format!("{what} over {max} characters"))
+        };
+        if self.id.is_empty()
+            || self.id.len() > 64
+            || !self.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return Some("its id must be 1-64 letters, digits, _ or -".into());
+        }
+        if self.questions.is_empty() || self.questions.len() > MAX_QUESTIONS {
+            return Some(format!("it must ask 1 to {MAX_QUESTIONS} questions"));
+        }
+        if let Some(p) = [("the title", self.title.as_deref(), 200), ("the topic", self.topic.as_deref(), 40)]
+            .into_iter()
+            .find_map(|(what, s, max)| long(what, s?, max))
+        {
+            return Some(p);
+        }
+        for (i, q) in self.questions.iter().enumerate() {
+            let n = i + 1;
+            if q.question.trim().is_empty() {
+                return Some(format!("question {n} asks nothing"));
+            }
+            if let Some(p) = long(&format!("question {n}'s header"), &q.header, 24)
+                .or_else(|| long(&format!("question {n}"), &q.question, 2000))
+            {
+                return Some(p);
+            }
+            let options = q.options.len();
+            match q.kind {
+                FormKind::Text if options > 0 => return Some(format!("question {n} takes text: it has no options")),
+                FormKind::YesNo if options != 2 => return Some(format!("question {n} is yes or no: two options")),
+                FormKind::One | FormKind::Many if !(2..=MAX_OPTIONS).contains(&options) => {
+                    return Some(format!("question {n} needs 2 to {MAX_OPTIONS} options"));
+                }
+                _ => {}
+            }
+            if q.recommended.is_some_and(|r| r as usize >= options) {
+                return Some(format!("question {n} recommends an option it doesn't have"));
+            }
+            for o in &q.options {
+                if let Some(p) = long("an option's label", &o.label, 80)
+                    .or_else(|| long("an option's description", o.description.as_deref().unwrap_or(""), 500))
+                    .or_else(|| long("an option's preview", o.preview.as_deref().unwrap_or(""), 4000))
+                {
+                    return Some(format!("question {n}: {p}"));
+                }
+            }
+        }
+        let bytes = serde_json::to_vec(self).map_or(usize::MAX, |b| b.len());
+        (bytes > MAX_BYTES).then(|| format!("it's {bytes} bytes, over {MAX_BYTES}"))
+    }
+
+    /// What's wrong with `answers` as an answer to this form, if anything.
+    pub fn answer_problem(&self, answers: &[QuestionAnswer]) -> Option<String> {
+        if let Some(problem) = answers_problem(answers) {
+            return Some(problem);
+        }
+        if answers.len() != self.questions.len() {
+            return Some(format!("it answers {} of {} questions", answers.len(), self.questions.len()));
+        }
+        for (i, (q, a)) in self.questions.iter().zip(answers).enumerate() {
+            let n = i + 1;
+            let text = a.text.as_deref().is_some_and(|t| !t.trim().is_empty());
+            if a.chosen.iter().any(|c| *c as usize >= q.options.len()) {
+                return Some(format!("answer {n} chooses an option the question doesn't have"));
+            }
+            let ok = match q.kind {
+                FormKind::Text => text && a.chosen.is_empty(),
+                FormKind::One | FormKind::YesNo => {
+                    (a.chosen.len() == 1 && !text) || (a.chosen.is_empty() && text && q.other)
+                }
+                FormKind::Many => (!a.chosen.is_empty() || (text && q.other)) && (!text || q.other),
+            };
+            if !ok {
+                return Some(format!("answer {n} doesn't fit its question"));
+            }
+        }
+        None
+    }
+}
+
+/// What's wrong with `answers` whatever form they answer: more than a form can ask, an option chosen twice, text
+/// past its limit. What the control plane checks before it records an answer, without the form.
+pub fn answers_problem(answers: &[QuestionAnswer]) -> Option<String> {
+    if answers.len() > MAX_QUESTIONS {
+        return Some(format!("at most {MAX_QUESTIONS} answers"));
+    }
+    for (i, a) in answers.iter().enumerate() {
+        let n = i + 1;
+        if a.chosen.len() > MAX_OPTIONS {
+            return Some(format!("answer {n} chooses more than {MAX_OPTIONS} options"));
+        }
+        if a.chosen.iter().enumerate().any(|(j, c)| a.chosen[..j].contains(c)) {
+            return Some(format!("answer {n} chooses an option twice"));
+        }
+        if a.text.as_deref().is_some_and(|t| t.chars().count() > 8000) {
+            return Some(format!("answer {n} is over 8000 characters"));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_answer_chooses_each_option_once_and_fits_its_bounds() {
+        let one = |chosen: Vec<u32>| QuestionAnswer { chosen, text: None };
+        assert_eq!(answers_problem(&[one(vec![0, 1])]), None);
+        assert!(answers_problem(&[one(vec![1, 1])]).unwrap().contains("twice"));
+        assert!(answers_problem(&vec![one(vec![0]); 5]).unwrap().contains("at most 4"));
+        assert!(answers_problem(&[one((0..9).collect())]).unwrap().contains("more than 8"));
+    }
+
+    use super::*;
+
+    fn form() -> Form {
+        Form {
+            id: "q_1".into(),
+            version: 1,
+            plugin: String::new(),
+            title: None,
+            topic: None,
+            priority: None,
+            to: None,
+            questions: vec![FormQuestion {
+                header: "Route".into(),
+                question: "Where should notifications go?".into(),
+                kind: FormKind::One,
+                options: vec![
+                    FormOption { label: "Slack".into(), description: None, preview: None },
+                    FormOption { label: "Email".into(), description: None, preview: None },
+                ],
+                recommended: Some(0),
+                other: true,
+            }],
+            asked_at: Timestamp::UNIX_EPOCH,
+            expires_at: None,
+        }
+    }
+
+    #[test]
+    fn a_form_is_checked_before_any_app_shows_it() {
+        assert_eq!(form().problem(), None);
+        let mut f = form();
+        f.questions[0].recommended = Some(2);
+        assert!(f.problem().unwrap().contains("recommends an option it doesn't have"));
+        let mut f = form();
+        f.questions[0].options.truncate(1);
+        assert!(f.problem().unwrap().contains("2 to 8 options"));
+        let mut f = form();
+        f.questions = vec![f.questions[0].clone(); 5];
+        assert!(f.problem().unwrap().contains("1 to 4 questions"));
+        let mut f = form();
+        f.id = "q 1".into();
+        assert!(f.problem().is_some());
+    }
+
+    #[test]
+    fn an_answer_fits_its_questions() {
+        let f = form();
+        let one = |chosen: Vec<u32>, text: Option<&str>| vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }];
+        assert_eq!(f.answer_problem(&one(vec![1], None)), None);
+        assert_eq!(f.answer_problem(&one(vec![], Some("only weekends"))), None, "their own words");
+        assert!(f.answer_problem(&one(vec![0, 1], None)).is_some(), "one choice");
+        assert!(f.answer_problem(&one(vec![2], None)).is_some(), "no such option");
+        assert!(f.answer_problem(&[]).is_some(), "every question answered");
+        let mut closed = form();
+        closed.questions[0].other = false;
+        assert!(closed.answer_problem(&one(vec![], Some("mine"))).is_some(), "no own words when turned off");
+    }
+
+    #[test]
+    fn other_is_on_unless_turned_off() {
+        let q: FormQuestion = serde_json::from_value(serde_json::json!({
+            "question": "Which?", "kind": "one", "options": [{"label": "a"}, {"label": "b"}]
+        }))
+        .unwrap();
+        assert!(q.other);
+    }
+}

@@ -73,6 +73,12 @@ Most releases need only the installer or a node's own update. These need more, o
   claim kind's payload as columns (a mail filter's account and query) and, for a kind whose claims a service applies,
   whether each one is in place; and the leases that ended in the last day, with how. The `lease.kind` reading carries
   each lease for it (`leases`, `ended`). Releasing or cancelling a lease from the page comes next.
+- **Questions on a session, answered from any device (sc-10149, first part).** A plugin can put questions for a person
+  on a session (`_fleetlayer.dev/session/forms`, grant `session.forms`); they show on the session's `meta.forms`, and a
+  person answers with `POST /v1/sessions/form-answer`, checked as their `answer` on the session. The plane names who
+  answered and the form's plugin takes the first answer to the version that's open. Only a signed-in person answers:
+  nodes, agents and services are refused. The questions plugin and `fleetlayer ask`, built on this, come next
+  ([Questions for a person](protocol.md#questions-for-a-person-forms-on-a-session)).
 - **Select Text on the iPhone (sc-10159).** A long press on a message offers Copy (the whole message) and Select Text,
   which opens it in iOS's own text view: press and drag to select, handles, scrolling at the edge, iOS's Copy, Look Up
   and Translate. Android keeps selecting in place.

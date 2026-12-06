@@ -21,6 +21,7 @@ mod devices;
 mod directory;
 mod endpoint_config;
 mod find;
+mod forms;
 mod guests;
 mod handoffs;
 mod handover;
@@ -2837,6 +2838,7 @@ async fn serve(
         .route("/v1/sessions/resume", axum::routing::post(api::post_resume))
         .route("/v1/sessions/start", get(new_session::get).post(new_session::post))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
+        .route("/v1/sessions/form-answer", axum::routing::post(forms::post_form_answer))
         .route("/v1/sessions/mark", axum::routing::post(devices::post_mark))
         .route("/v1/me/view", get(devices::get_view).put(devices::put_view))
         .route("/v1/me/notifications", get(notifications::get).put(notifications::put))

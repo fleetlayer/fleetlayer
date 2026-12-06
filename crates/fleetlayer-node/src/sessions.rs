@@ -310,7 +310,9 @@ fn merge_unnamed(to: &mut Session, mut from: Session, manager_id: Option<String>
         to.meta.harness.take(),
         to.meta.queued.take(),
     );
+    let forms = to.meta.forms.take();
     to.meta = from.meta;
+    to.meta.forms = to.meta.forms.take().or(forms);
     take_turn(&mut to.meta.turn, turn);
     if to.harness_plugin.is_some() {
         (to.meta.prompt, to.meta.background, to.meta.deliverable) = (prompt, background, deliverable);
@@ -659,7 +661,10 @@ impl Registry {
                     // The input line is the node's own reading (`crate::input`), never the manager's.
                     let input = entry.meta.input.take();
                     let (left_says, resolved_says) = (entry.meta.left_says.take(), entry.meta.resolved_says.take());
+                    // Forms are the node's plugins' (`crate::forms`), never the manager's.
+                    let forms = entry.meta.forms.take();
                     entry.meta = meta;
+                    entry.meta.forms = forms;
                     entry.meta.turn = turn;
                     entry.meta.input = input;
                     (entry.meta.left_says, entry.meta.resolved_says) = (left_says, resolved_says);
@@ -815,6 +820,8 @@ impl Registry {
             if s.manager.as_deref() == Some(plugin) {
                 s.manager = None;
             }
+            // Its questions go with it: an answer would have nobody to take it.
+            s.meta.forms = crate::forms::merged(s.meta.forms.take(), plugin, vec![]);
             if s.harness_plugin.as_deref() == Some(plugin) {
                 s.harness_plugin = None;
                 s.meta.deliverable = None;
@@ -953,6 +960,34 @@ impl Registry {
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });
+    }
+
+    /// Session `session_id`'s forms from plugin `plugin`, replacing what it put there before (`crate::forms`). False
+    /// when there's no such session.
+    pub async fn set_forms(
+        &self,
+        session_id: &str,
+        plugin: &str,
+        forms: Vec<fleetlayer_protocol::forms::Form>,
+    ) -> Result<(), String> {
+        let session_id = &self.named(session_id);
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return Err(format!("no session {session_id} here")) };
+        // A form's ID is its own plugin's: another plugin's form of the same ID would take its answers.
+        if let Some(f) =
+            s.meta.forms.iter().flatten().find(|f| f.plugin != plugin && forms.iter().any(|n| n.id == f.id))
+        {
+            return Err(format!("form {} is plugin {}'s", f.id, f.plugin));
+        }
+        let forms = crate::forms::merged(s.meta.forms.clone(), plugin, forms);
+        if s.meta.forms == forms {
+            return Ok(());
+        }
+        s.meta.forms = forms;
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+        Ok(())
     }
 
     /// The lock for pressing keys in session `session_id`.
