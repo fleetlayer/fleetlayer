@@ -95,10 +95,12 @@ transcripts:
 - **No clear pages from a sealing node.** Once a node has sent a sealed page or hit that opened, the reader refuses
   one from it in the clear from then on (`sealed-transcripts-seen.json` in its state folder), so the plane can't answer
   for it in its own words.
-- **Only nodes open sealed pages so far.** The person routes pass a sealed page on as `{sessionId, format, sealed}`,
-  but no app opens one yet, so a sealing machine's conversations show as sealed in the apps. Turn it on for a machine
-  once its owner's app opens them. An app that opens them makes the same checks, and believes a node's sign key only
-  as the sign-in service vouches for it, never as the plane lists it.
+- **The phone app opens them.** The person routes pass a sealed page on as `{sessionId, format, sealed}`, and the
+  phone app (once it's a reader: its key added at the sign-in service, [summaries](plugins/summaries.md#sealed-summaries))
+  opens it with the same checks a node makes. It believes a node's sign key only as the sign-in service vouches for it
+  (`workload/node_keys/<tenant>/<node>`, for the tenant the service pins the phone's approver key to), never as the
+  plane lists it; holds the range to the one the plane builds from its own query; and refuses a clear page from a node
+  that sealed one before. A page it can't open says it's sealed to the devices of the machine's owner.
 - **Older readers are refused with what to update:** a node or app that sends no nonce, and a read through a share
   (the person it's shared with has no devices this node can seal to yet).
 - **The dashboard** reads through the control plane with a delegate token, so it can't open what's sealed to a

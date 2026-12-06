@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.core
 
 import kotlin.time.Instant
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 
 /**
  * A search of what every session the person may read said (`POST /v1/search`): the hits, best first, and the nodes
@@ -157,8 +159,10 @@ val TimelineRow.start: Long
     }
 
 /** The text goes in the body, never the address, so no access log keeps it. */
-fun APIRequest.Companion.search(text: String, limit: Int? = null, perSession: Int? = null): APIRequest {
-    val body = jsonObjectOf("q" to text.trimSpacesAndLineEnds().json, "limit" to limit.json, "perSession" to perSession.json)
+fun APIRequest.Companion.search(text: String, limit: Int? = null, perSession: Int? = null, nonce: String? = null): APIRequest {
+    val body = jsonObjectOf(
+        "q" to text.trimSpacesAndLineEnds().json, "limit" to limit.json, "perSession" to perSession.json, "nonce" to nonce.json,
+    )
     return APIRequest(method = "POST", path = "v1/search", body = requestBody(body))
 }
 
@@ -166,5 +170,17 @@ fun APIRequest.Companion.search(text: String, limit: Int? = null, perSession: In
  * Searches every transcript the person may read. A control plane from before search answers `NotFound`; one asked
  * more than 10 times a minute, `TooManyRequests`.
  */
-suspend fun <T : Transport> Client<T>.search(text: String, limit: Int? = null, perSession: Int? = null): TranscriptSearch =
-    get(APIRequest.search(text, limit, perSession)) { TranscriptSearch.fromJson(it) }
+suspend fun <T : Transport> Client<T>.search(text: String, limit: Int? = null, perSession: Int? = null): TranscriptSearch {
+    val opener = sealed ?: return get(APIRequest.search(text, limit, perSession)) { TranscriptSearch.fromJson(it) }
+    // Each hit a node sealed is opened for this search's text and nonce; one that doesn't open is left out (sc-10392).
+    val nonce = opener.nonce()
+    val json = get(APIRequest.search(text, limit, perSession, nonce)) { it }
+    val o = json as? JsonObject ?: throw APIError.Unreadable
+    val hits = (o["hits"] as? JsonArray)?.mapNotNull { it as? JsonObject } ?: throw APIError.Unreadable
+    val opened = opener.hits(text.trimSpacesAndLineEnds(), nonce, hits)
+    return try {
+        TranscriptSearch.fromJson(JsonObject(o + ("hits" to JsonArray(opened))))
+    } catch (_: JsonShapeException) {
+        throw APIError.Unreadable
+    }
+}

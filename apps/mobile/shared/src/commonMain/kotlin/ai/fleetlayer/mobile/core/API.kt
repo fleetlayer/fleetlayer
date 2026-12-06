@@ -76,7 +76,7 @@ class APIRequest(
          * bytes of the transcript (for the newest page and for an older one): a small one makes a small, fast answer;
          * without it the server looks back 2 MiB.
          */
-        fun timeline(to: String, request: Timeline.Request, tail: Long? = null, agentId: String? = null): APIRequest {
+        fun timeline(to: String, request: Timeline.Request, tail: Long? = null, agentId: String? = null, nonce: String? = null): APIRequest {
             val query = mutableListOf(QueryItem("to", to))
             when (request) {
                 Timeline.Request.Newest -> {}
@@ -85,23 +85,27 @@ class APIRequest(
             }
             if (tail != null && request.takesTail) query.add(QueryItem("tail", tail.toString()))
             if (agentId != null) query.add(QueryItem("agentId", agentId))
+            if (nonce != null) query.add(QueryItem("nonce", nonce))
             return APIRequest(path = "v1/sessions/timeline", query = query)
         }
 
         /** The agents a session started that have conversations of their own. */
-        fun subagents(to: String): APIRequest = APIRequest(path = "v1/sessions/subagents", query = listOf(QueryItem("to", to)))
+        fun subagents(to: String, nonce: String? = null): APIRequest =
+            APIRequest(path = "v1/sessions/subagents", query = listOfNotNull(QueryItem("to", to), nonce?.let { QueryItem("nonce", it) }))
 
         /** The whole record an item came from (a tool call's input, a result's output, text an item cut). */
-        fun record(to: String, of: ItemID, agentId: String? = null): APIRequest {
+        fun record(to: String, of: ItemID, agentId: String? = null, nonce: String? = null): APIRequest {
             val query = mutableListOf(QueryItem("to", to), QueryItem("at", of.offset.toString()))
             if (agentId != null) query.add(QueryItem("agentId", agentId))
+            if (nonce != null) query.add(QueryItem("nonce", nonce))
             return APIRequest(path = "v1/sessions/record", query = query)
         }
 
-        fun image(to: String, image: ShownImage, item: ItemID, agentId: String? = null, offset: Int = 0): APIRequest {
+        fun image(to: String, image: ShownImage, item: ItemID, agentId: String? = null, offset: Int = 0, nonce: String? = null): APIRequest {
             val query = mutableListOf(QueryItem("to", to), QueryItem("at", item.offset.toString()), QueryItem("path", image.path))
             if (agentId != null) query.add(QueryItem("agentId", agentId))
             if (offset > 0) query.add(QueryItem("offset", offset.toString()))
+            if (nonce != null) query.add(QueryItem("nonce", nonce))
             return APIRequest(path = "v1/sessions/image", query = query)
         }
 
@@ -301,6 +305,46 @@ interface Transport {
 
 /** The control plane, as one of this person's devices. */
 class Client<T : Transport>(val transport: T) {
+    /**
+     * Opens transcript pages and search hits sealed to this device (sc-10392); null where the device can't (the demo,
+     * no sealing key, no sign-in service). Every read carries a fresh nonce when it's set.
+     */
+    var sealed: SealedTranscripts? = null
+
+    /**
+     * A transcript read through `request(nonce)`, its answer read by `read`: a sealed page is opened and made into the
+     * answer the route gives (`answer`); one this device can't open says so.
+     */
+    private suspend fun <V> transcript(
+        to: String,
+        request: (String?) -> APIRequest,
+        range: (String) -> JsonObject,
+        answer: (JsonObject) -> JsonElement,
+        read: (JsonElement) -> V,
+    ): V {
+        val opener = sealed
+        val nonce = opener?.nonce()
+        val json = get(request(nonce)) { it }
+        val o = json as? JsonObject
+        val sealedPage = o?.get("sealed")?.let { it !is kotlinx.serialization.json.JsonNull } == true
+        if (opener == null || nonce == null) {
+            if (sealedPage) throw APIError.Refused(SealedTranscripts.sealedTo(runCatching { SealedTranscripts.split(to).second }.getOrDefault(to)))
+            return wrapRead(json, read)
+        }
+        val chunk = try {
+            opener.page(to, range(nonce), o ?: return wrapRead(json, read))
+        } catch (e: SealedPageProblem) {
+            throw APIError.Refused(e.message ?: "Sealed.")
+        } ?: return wrapRead(json, read)
+        return wrapRead(answer(chunk), read)
+    }
+
+    private fun <V> wrapRead(json: JsonElement, read: (JsonElement) -> V): V = try {
+        read(json)
+    } catch (_: JsonShapeException) {
+        throw APIError.Unreadable
+    }
+
     /** The answer, or no answer at all as `Unreachable`. Cancelling the caller still cancels. */
     private suspend fun answer(request: APIRequest): TransportResponse = try {
         transport.send(request)
@@ -359,14 +403,29 @@ class Client<T : Transport>(val transport: T) {
     }
 
     suspend fun timeline(to: String, request: Timeline.Request, tail: Long? = null, agentId: String? = null): TimelinePage =
-        get(APIRequest.timeline(to, request, tail, agentId)) { TimelinePage.fromJson(it) }
+        transcript(
+            to,
+            { nonce -> APIRequest.timeline(to, request, tail, agentId, nonce) },
+            { nonce -> SealedReads.timeline(request, tail, agentId, nonce) },
+            SealedReads::timelineAnswer,
+        ) { TimelinePage.fromJson(it) }
 
     /** A session's subagents, newest first. `Conflict` from a node too old to list them. */
     suspend fun subagents(to: String): List<Subagent> =
-        get(APIRequest.subagents(to)) { json -> json.asObject().required("subagents") { list -> list.asList { Subagent.fromJson(it) } } }
+        transcript(to, { APIRequest.subagents(to, it) }, SealedReads::subagents, SealedReads::subagentsAnswer) { json ->
+            json.asObject().required("subagents") { list -> list.asList { Subagent.fromJson(it) } }
+        }
 
     /** The record an item came from, as its harness wrote it (JSON). */
-    suspend fun record(to: String, of: ItemID, agentId: String? = null): ByteArray = raw(APIRequest.record(to, of, agentId))
+    suspend fun record(to: String, of: ItemID, agentId: String? = null): ByteArray {
+        if (sealed == null) return raw(APIRequest.record(to, of, agentId))
+        return transcript(
+            to,
+            { APIRequest.record(to, of, agentId, it) },
+            { SealedReads.record(of.offset, agentId, it) },
+            { SealedReads.recordAnswer(it, of.offset) },
+        ) { it.toString().encodeToByteArray() }
+    }
 
     /** An image a message shows, read a piece at a time. */
     suspend fun image(to: String, image: ShownImage, item: ItemID, agentId: String? = null): LoadedImage {
@@ -374,7 +433,13 @@ class Client<T : Transport>(val transport: T) {
         var count = 0
         var size: Int? = null
         while (true) {
-            val piece = get(APIRequest.image(to, image, item, agentId, offset = count)) { ImagePiece.fromJson(it) }
+            val at = count
+            val piece = transcript(
+                to,
+                { APIRequest.image(to, image, item, agentId, offset = at, nonce = it) },
+                { SealedReads.image(item.offset, image.path, at, agentId, it) },
+                { SealedReads.imageAnswer(it, at) },
+            ) { ImagePiece.fromJson(it) }
             // One image from start to end: the same length and type in every piece, each where the last one ended.
             val bytes = try {
                 Base64.Default.decode(piece.data)

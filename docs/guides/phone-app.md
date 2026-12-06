@@ -374,6 +374,24 @@ never from the control plane (sc-10382):
 
 `core/SealKeyAdd.kt`, `app/SummaryReading.kt`, `ui/ApprovalsScreen.kt`.
 
+## Sealed conversations: every read carries a nonce
+
+A machine with `transcripts: {sealed: true}` seals each page of a conversation, each subagent list, record and piece
+of an image, and each search hit to the person's own devices, for that one request
+([envelopes](../envelopes.md#sealed-transcripts), sc-10392). Once the phone is a reader (above), every read it makes
+carries a fresh nonce, and a sealed answer is opened and turned into the answer the route would have given in the
+clear, so the screens don't know the difference:
+
+- **The sender's key comes from the sign-in service**, never the plane: `workload/node_keys/<tenant>/<node>`, signed
+  by the key it names, for the tenant the service pins this phone's approver key to (`IssuerSenderKeys`).
+- **The range is rebuilt as the plane builds it** from the app's own query (`SealedReads`: the timeline's default
+  2 MiB tail and its 16 MiB limit included), and the page must answer exactly that, for a name the session goes by.
+- **A clear page from a machine that sealed one before is refused** (`sealed-transcripts-seen` in the fleet's store),
+  so the plane can't answer for it in its own words. A hit that doesn't open is left out of a search.
+- **No speaker** is named in a sealed timeline: the plane can't read it to add one.
+
+`core/SealedTranscripts.kt`, `core/SealedReads.kt`, `app/SealedSenders.kt`.
+
 ## Approving with Touch ID or Face ID: what's read is what's signed
 
 A prompt that shows text handed to it by whoever launched it can be made to show one thing and approve another. So

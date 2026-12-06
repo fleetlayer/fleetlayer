@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.SealedTranscripts
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.AccountUsage
 import ai.fleetlayer.mobile.core.Backoff
@@ -473,6 +474,18 @@ class AppModel(
             SummaryReading(reads, sealingKey, signIn, store, deviceName) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
         }
         approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading)
+        // Transcript pages and hits a node sealed to this phone open here, with node keys from the sign-in service.
+        val reads = issuerReads?.takeIf { reading != null }
+        client.sealed = summaryCrypto?.takeIf { reads != null }?.let { crypto ->
+            val approvals = approvals
+            SealedTranscripts(
+                recipient = sealingKey::recipient,
+                open = sealingKey::open,
+                keys = IssuerSenderKeys(reads!!, { approvals?.approver?.takeIf { approvals.enrolment?.active == true } }, crypto),
+                seen = StoreSealedSeen(store),
+                crypto = crypto,
+            )
+        }
         link = Link.CONNECTING
         mismatch = null
         capabilities = emptySet()

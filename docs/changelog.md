@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone app opens sealed conversations (sc-10392).** A machine that seals its transcripts to its owner's devices
+  (`transcripts: {sealed: true}`) can now be read from her phone once the phone is a reader: conversations, subagents,
+  records, images and search hits open with the same checks a node makes, the machine's key taken from the sign-in
+  service. Turn sealing on for a machine once its owner's phone is a reader.
 - **`ask` is an MCP tool (sc-10149).** Fleetlayer's MCP server offers `ask`, which does what `fleetlayer ask` does: one
   question from its fields, or up to four as a form, answered with the question's ID, the answer arriving as a
   message. Agents without a shell can ask without stopping too ([MCP](mcp.md), [questions](plugins/questions.md)).

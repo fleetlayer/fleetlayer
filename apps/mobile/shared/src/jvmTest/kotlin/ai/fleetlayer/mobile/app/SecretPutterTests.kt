@@ -218,4 +218,18 @@ class SecretPutterTests {
         assertFailsWith<SignerProblem.Cancelled> { putter.put("mac", "github", "v", null, null) }
         assertNull(node.plain)
     }
+
+    @Test
+    fun aNodesSigningKeyIsTheSignInServicesForThePinnedTenant() = runTest {
+        // The fleet the control plane named ("default") isn't asked: the tenant is the one the service pins the key to.
+        val approver = Approver(Client<Transport>(Node(approverKeys.public)), P256Signer(approverKeys.private), "apk_1", ApproverFleet("default", "Fleet", "https://signin.example/"))
+        val issuer = Issuer(binding())
+        val keys = IssuerSenderKeys(issuer, { approver }, crypto)
+        kotlin.test.assertContentEquals(workloadPublic, keys.of("mac"))
+        assertEquals(listOf("https://signin.example/workload/approver_keys/apk_1", "https://signin.example/workload/node_keys/t_acme/mac"), issuer.asked)
+        assertNull(keys.of("pi"), "no binding there")
+        assertNull(keys.of("../mac"), "not a node's name")
+        assertNull(IssuerSenderKeys(Issuer(binding(seed = ByteArray(32).also(random::nextBytes))), { approver }, crypto).of("mac"), "signed by another key")
+        assertNull(IssuerSenderKeys(issuer, { null }, crypto).of("mac"), "no approver key that counts")
+    }
 }

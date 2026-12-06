@@ -20,7 +20,13 @@ interface NodeSealer {
 expect fun platformNodeSealer(): NodeSealer?
 
 /** A node's sealing keys, from a binding its workload key signed. */
-data class NodeKeys(val x25519: String, val pq: String, val kid: String)
+data class NodeKeys(
+    val x25519: String,
+    val pq: String,
+    val kid: String,
+    /** The node's workload key (Ed25519, base64url), which its binding is signed with and which signs its envelopes. */
+    val publicKey: String = "",
+)
 
 /** The tenant and person the sign-in service pins this phone's approver key for. */
 data class ApproverPin(val tenant: String, val person: String)
@@ -139,7 +145,7 @@ object SecretPuts {
         val (bTenant, bNode, kid, x25519, pq) = binding
         if (kid != fingerprint(public)) throw SecretPutProblem("$node's keys at the sign-in service name another key.")
         if (bTenant != tenant || bNode != node) throw SecretPutProblem("The sign-in service answered with another node's keys.")
-        return NodeKeys(x25519, pq, kid)
+        return NodeKeys(x25519, pq, kid, publicKey)
     }
 
     private fun answerSaysNone(answer: String): Boolean =
