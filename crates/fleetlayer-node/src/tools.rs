@@ -2869,7 +2869,15 @@ async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>
     }
 }
 
+/// In a request of its own: the caller's name it works out isn't sent once the node began sealing names (sc-10145).
 pub(crate) async fn open(
+    node: &Node,
+    line: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
+    crate::link::one_request(open_now(node, line)).await
+}
+
+async fn open_now(
     node: &Node,
     line: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {

@@ -229,13 +229,13 @@ impl Local {
 /// One local-socket request without a connection: what the node's MCP server (`crate::mcp_server`) calls, with the
 /// caller its connection named, so a tool call is answered exactly as the same CLI command is.
 pub(crate) async fn call(node: Arc<Node>, method: &str, p: Value) -> Result<Value, RpcError> {
-    Local { node }.handle(method, p).await
+    crate::link::one_request(Local { node }.handle(method, p)).await
 }
 
 #[async_trait]
 impl Handler for Local {
     async fn request(&self, _peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
-        self.handle(method, p).await
+        crate::link::one_request(self.handle(method, p)).await
     }
 }
 
@@ -918,7 +918,7 @@ async fn wire_target(node: &Node, target: String) -> Result<String, RpcError> {
             "{n} isn't this node: subscribe for its sessions, or read their events, on {n} itself"
         )));
     }
-    if !crate::sealed_names::on(node) {
+    if !crate::sealed_names::on_for_request(node) {
         return Ok(target);
     }
     let s = crate::deliver::resolve(node, name).await?;

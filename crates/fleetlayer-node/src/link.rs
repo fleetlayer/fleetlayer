@@ -53,7 +53,9 @@ pub struct Link {
     /// The control plane's commit, as its last welcome named it (an older plane doesn't).
     plane_commit: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
-    held: Mutex<std::collections::VecDeque<(String, Value)>>,
+    /// Each with the sealing generation it was made under: one made before the node began sealing isn't sent
+    /// (sc-10145).
+    held: Mutex<std::collections::VecDeque<(String, Value, u64)>>,
     /// The local address the link goes out from, while linked: which network this machine is on now.
     local_ip: Mutex<Option<std::net::IpAddr>>,
     /// The control plane's link URL in use now, when it differs from node.yaml's (it moved, and saving failed).
@@ -68,6 +70,9 @@ pub struct Link {
     linked: tokio::sync::Notify,
     /// Goes up each time the node begins sealing session names ([`Link::began_sealing`]).
     sealed_generation: std::sync::atomic::AtomicU64,
+    /// Set with the first bump of `sealed_generation`: names are sealed from then on, in memory, even before (or
+    /// without) the flag file.
+    sealing: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +117,33 @@ async fn check_proof(m: &Moving) -> Option<bool> {
     r.json::<Value>().await.ok()?["confirmed"].as_bool()
 }
 
+tokio::task_local! {
+    /// The oldest sealing generation a request worked out a session's name clear under (sc-10145): set by
+    /// [`named_clear`] inside [`one_request`], read by [`Link::peer`] and the waits.
+    static NAMED_CLEAR: std::cell::Cell<Option<u64>>;
+}
+
+/// Runs `f` as one request: a session's name it works out clear holds what it sends to the generation of that moment,
+/// so a node that began sealing in between sends none of it (sc-10145). Every entry point that works out names (the
+/// local socket, the MCP server, plugins, pages, terminals) runs its requests in one.
+pub async fn one_request<F: std::future::Future>(f: F) -> F::Output {
+    // Boxed: a request's future (the local socket's) is large, and a scope around it inline overflows the stack.
+    NAMED_CLEAR.scope(std::cell::Cell::new(None), Box::pin(f)).await
+}
+
+/// `f`, to spawn from a request, held to what the request worked out: a task it hands a name to sends it under the
+/// same rule, however much later.
+pub fn carry<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
+    let held = NAMED_CLEAR.try_with(std::cell::Cell::get).ok().flatten();
+    NAMED_CLEAR.scope(std::cell::Cell::new(held), Box::pin(f))
+}
+
+/// The request in hand worked out a session's name clear under `generation` (read before it asked whether names are
+/// sealed). Outside [`one_request`], nothing is held.
+pub(crate) fn named_clear(generation: u64) {
+    let _ = NAMED_CLEAR.try_with(|c| c.set(Some(c.get().map_or(generation, |g| g.min(generation)))));
+}
+
 impl Link {
     /// The name the control plane last welcomed this node by.
     pub async fn welcomed(&self) -> Option<String> {
@@ -141,14 +173,34 @@ impl Link {
     /// The node began sealing session names: a request waiting for the link may name a session as it was named
     /// before, so it isn't sent ([`Link::peer_within`], sc-10036).
     pub fn began_sealing(&self) {
+        self.sealing.store(true, std::sync::atomic::Ordering::SeqCst);
         self.sealed_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn sealed_generation(&self) -> u64 {
+    /// Whether the node began sealing names in this run ([`Link::began_sealing`]).
+    pub fn sealing(&self) -> bool {
+        self.sealing.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn sealed_generation(&self) -> u64 {
         self.sealed_generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// The generation a request is held to: the one it worked out a session's name clear under, if it did and that's
+    /// older ([`named_clear`]), else `now`.
+    fn held_to(now: u64) -> u64 {
+        NAMED_CLEAR.try_with(std::cell::Cell::get).ok().flatten().map_or(now, |g| g.min(now))
+    }
+
+    /// The link, if it's up. None, as if it weren't, for a request that worked out a session's name clear before the
+    /// node began sealing names (sc-10145): it mustn't send that name; asked again, it's worked out sealed.
     pub async fn peer(&self) -> Option<Peer> {
+        let p = self.linked_peer().await?;
+        let now = self.sealed_generation();
+        (Self::held_to(now) == now).then_some(p)
+    }
+
+    async fn linked_peer(&self) -> Option<Peer> {
         self.peer.lock().await.clone().filter(|p| !p.is_closed())
     }
 
@@ -158,7 +210,7 @@ impl Link {
     /// sc-10036): what's waiting may name a session by the tab it was worked out with, before, which the plane
     /// mustn't read. Asked again, it's worked out sealed.
     pub async fn peer_within(&self, until: tokio::time::Instant) -> Result<Option<Peer>, RpcError> {
-        self.peer_within_since(until, self.sealed_generation()).await
+        self.peer_within_since(until, Self::held_to(self.sealed_generation())).await
     }
 
     /// [`Link::peer_within`], refused if the node began sealing names since `sealed_before` (a request asked again
@@ -168,7 +220,7 @@ impl Link {
             let linked = self.linked.notified();
             tokio::pin!(linked);
             linked.as_mut().enable();
-            if let Some(p) = self.peer().await {
+            if let Some(p) = self.linked_peer().await {
                 if self.sealed_generation() != sealed_before {
                     return Err(RpcError::not_here(
                         "session names became sealed on this fleet while this waited for the control plane, so it \
@@ -223,7 +275,7 @@ impl Link {
         params: &P,
     ) -> Result<R, RpcError> {
         let until = tokio::time::Instant::now() + CALL_WAIT;
-        let sealed_before = self.sealed_generation();
+        let sealed_before = Self::held_to(self.sealed_generation());
         loop {
             let Some(peer) = self.peer_within_since(until, sealed_before).await? else {
                 return Err(self.unreachable(node).await);
@@ -256,7 +308,7 @@ impl Link {
         plane_only: bool,
     ) -> Result<R, RpcError> {
         let until = tokio::time::Instant::now() + RELINK_WAIT;
-        let sealed_before = self.sealed_generation();
+        let sealed_before = Self::held_to(self.sealed_generation());
         loop {
             let Some(peer) = self.peer_within_since(until, sealed_before).await? else {
                 return Err(RpcError::new(
@@ -288,18 +340,29 @@ impl Link {
         {
             return;
         }
+        let generation = Self::held_to(self.sealed_generation());
         let mut held = self.held.lock().await;
         if held.len() == HOLD_LIMIT {
             held.pop_front();
         }
-        held.push_back((method.to_string(), params));
+        held.push_back((method.to_string(), params, generation));
     }
 
     async fn flush(&self, peer: &Peer) {
+        let now = self.sealed_generation();
         let mut held = self.held.lock().await;
-        while let Some((m, p)) = held.pop_front() {
+        let before = held.len();
+        held.retain(|(_, _, g)| *g == now);
+        if held.len() < before {
+            tracing::info!(
+                dropped = before - held.len(),
+                "the node began sealing session names while these waited for the control plane: not sent, as they \
+                 may name sessions in the clear"
+            );
+        }
+        while let Some((m, p, g)) = held.pop_front() {
             if !peer.notify(&m, &p) {
-                held.push_front((m, p));
+                held.push_front((m, p, g));
                 return;
             }
         }
@@ -1097,6 +1160,73 @@ mod tests {
         drop(old);
         let e = tokio::time::timeout(Duration::from_secs(5), asking).await.unwrap().unwrap().unwrap_err();
         assert!(e.message.contains("became sealed"), "{}", e.message);
+    }
+
+    /// sc-10145, the gap hosted sync's model found in sc-10036: a request worked out a session's name clear while the
+    /// link was down, and the welcome (which began sealing) came before the request reached the link, so it never
+    /// waited. It isn't sent, by `peer()`, any wait, or a task it handed the name to; held notifications made before
+    /// aren't flushed; a new request goes.
+    #[tokio::test]
+    async fn a_name_worked_out_before_the_node_began_sealing_isnt_sent() {
+        crate::test_watchdog::watch();
+        let link = Arc::new(Link::default());
+        link.send_or_hold("fleetlayer/test", json!({"tab": "review"})).await;
+        one_request(async {
+            named_clear(link.sealed_generation());
+            link.began_sealing();
+            link.set_peer_for_test(Some(plane(Allows))).await;
+            assert!(link.peer().await.is_none(), "as if there were no link");
+            let e = link.ask_again::<_, Value>("home", l::method::COMMAND_CALL, &json!({})).await.unwrap_err();
+            assert!(e.message.contains("became sealed"), "{}", e.message);
+            let later = tokio::spawn(carry({
+                let link = link.clone();
+                async move { link.peer().await.is_none() }
+            }));
+            assert!(later.await.unwrap(), "a task it handed the name to doesn't send it either");
+        })
+        .await;
+        assert!(link.peer().await.is_some(), "outside that request, the link is there");
+        let got = one_request(link.ask_again::<_, Value>("home", l::method::COMMAND_CALL, &json!({}))).await.unwrap();
+        assert_eq!(got["decision"], "allowed", "asked again, it goes");
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (ar, aw) = tokio::io::split(a);
+        let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+        link.flush(&peer).await;
+        assert!(link.held.lock().await.is_empty());
+        let mut far = tokio::io::BufReader::new(b);
+        let mut line = String::new();
+        use tokio::io::AsyncBufReadExt;
+        let read = tokio::time::timeout(Duration::from_millis(300), far.read_line(&mut line)).await;
+        assert!(read.is_err(), "the held notification from before sealing is dropped, not sent: {line}");
+        // A name worked out after sealing began holds nothing back, and what's held now is flushed.
+        one_request(async {
+            named_clear(link.sealed_generation());
+            assert!(link.peer().await.is_some());
+        })
+        .await;
+        link.held.lock().await.push_back(("fleetlayer/test".into(), json!({"n": 2}), link.sealed_generation()));
+        link.flush(&peer).await;
+        let read = tokio::time::timeout(Duration::from_secs(5), far.read_line(&mut line)).await;
+        assert!(read.is_ok() && line.contains("\"n\":2"), "{line}");
+    }
+
+    /// sc-10145: from the moment the node begins sealing, it seals, before and without the flag file; and a request
+    /// that worked out a session's name clear (by the real naming code) isn't sent after.
+    #[tokio::test]
+    async fn sealing_holds_from_the_moment_it_begins() {
+        crate::test_watchdog::watch();
+        let home = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(home.path());
+        assert!(!crate::sealed_names::on(&node));
+        one_request(async {
+            assert!(!crate::sealed_names::on_for_request(&node), "names in the clear: held to now");
+            node.link.began_sealing();
+            assert!(crate::sealed_names::on(&node), "sealed in memory, no flag file written");
+            node.link.set_peer_for_test(Some(plane(Allows))).await;
+            assert!(node.link.peer().await.is_none(), "what it named before isn't sent");
+        })
+        .await;
+        assert!(one_request(node.link.peer()).await.is_some(), "a new request goes");
     }
 
     /// sc-9348: a check asked while the control plane restarts (it took the request and went away, then the link was

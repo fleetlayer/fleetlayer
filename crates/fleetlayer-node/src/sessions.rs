@@ -102,17 +102,26 @@ impl Session {
     /// first (its answer is kept a minute), so a node that hasn't sealed anything yet doesn't send a tab.
     pub async fn caller_on(node: &crate::Node, session: Option<&Session>) -> Result<String, RpcError> {
         let name = Self::caller(session);
+        let generation = node.link.sealed_generation();
         match session {
             Some(s) if name != "-" && sealed(node).await? => Self::sealed_id(s),
+            Some(_) if name != "-" => {
+                crate::link::named_clear(generation);
+                Ok(name.to_string())
+            }
             _ => Ok(name.to_string()),
         }
     }
     /// The calling session's name as sent to the control plane by `node`, `-` for none: its [`Session::name`], or its
     /// session ID while names are sealed (as [`Session::caller_on`]).
     pub async fn wire_name(node: &crate::Node, session: Option<&Session>) -> Result<String, RpcError> {
+        let generation = node.link.sealed_generation();
         match session {
             Some(s) if sealed(node).await? => Self::sealed_id(s),
-            Some(s) => Ok(s.name().to_string()),
+            Some(s) => {
+                crate::link::named_clear(generation);
+                Ok(s.name().to_string())
+            }
             None => Ok("-".into()),
         }
     }

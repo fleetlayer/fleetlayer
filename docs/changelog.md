@@ -47,6 +47,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
+  began waiting for the link; one that worked out a session's tab while the link was down and found the link already
+  back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear
+  name: the link refuses it ("try again") if the node began sealing since, for a task it hands the name to as well, and
+  notifications held from before sealing are dropped. Found by a model of sealed names.
 - **The push relay's `/healthz` reports real failures** (sc-10203). It used to answer "ok" whenever the process was
   up. It now answers JSON with each platform's sends over the last hour (`sent`, `gone`, `failedPhone`,
   `failedProvider`, `refused`, `lastError`). It answers 503 when Apple or Google refuses the relay's own key or

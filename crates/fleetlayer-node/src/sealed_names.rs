@@ -99,7 +99,18 @@ fn flag_file(node: &Node) -> std::path::PathBuf {
 /// Whether this node seals names: once it has heard the control plane say so, always (the file being there counts),
 /// and whenever node.yaml says so.
 pub fn on(node: &Node) -> bool {
-    BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) || flag_file(node).exists()
+    BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) || node.link.sealing() || flag_file(node).exists()
+}
+
+/// [`on`], for a request about to send what it works out: when names aren't sealed, the clear names it sends are held
+/// to this moment's generation, so they don't go once the node begins sealing (sc-10145, [`crate::link::one_request`]).
+pub fn on_for_request(node: &Node) -> bool {
+    let generation = node.link.sealed_generation();
+    let on = on(node);
+    if !on {
+        crate::link::named_clear(generation);
+    }
+    on
 }
 
 /// node.yaml's `names: {sealed: true}`, for this run: sealed even if the flag file can't be written.
@@ -113,11 +124,15 @@ pub fn seal_by_config(node: &Node) {
 
 /// Seal names from now on: the control plane said it seals them (its welcome, or its fleet).
 pub fn start(node: &Node) {
+    if node.link.sealing() {
+        return;
+    }
+    // A request may have worked out a session's name in the clear (sc-10036, sc-10145). From here `on` is true, before
+    // and whether or not the flag file is written.
+    node.link.began_sealing();
     if flag_file(node).exists() {
         return;
     }
-    // A request waiting for the link may have worked out a session's name in the clear (sc-10036).
-    node.link.began_sealing();
     let why = if BY_CONFIG.load(std::sync::atomic::Ordering::Relaxed) {
         "names: sealed in node.yaml"
     } else {
@@ -138,6 +153,7 @@ pub fn start(node: &Node) {
 /// Whether a send from here must seal its address: this node seals names already, or the control plane says it does
 /// now. Refused when the plane can't be asked, rather than sending a name it may expect sealed.
 pub async fn sealing(node: &Node) -> Result<bool, RpcError> {
+    let generation = node.link.sealed_generation();
     if on(node) {
         return Ok(true);
     }
@@ -150,6 +166,9 @@ pub async fn sealing(node: &Node) -> Result<bool, RpcError> {
         start(node);
         return Ok(true);
     }
+    // Whatever the request names in the clear now is held to this moment (sc-10145): its own caller, or a session on
+    // another node.
+    crate::link::named_clear(generation);
     Ok(false)
 }
 

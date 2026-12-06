@@ -66,18 +66,20 @@ pub async fn open(
         let wire_caller = Session::caller_on(node, caller).await?;
         room_here(node, &wire_caller).await?;
         let started = here(node, spec, from.as_deref()).await?;
-        // Who started it, for the control plane to record (starts through it are recorded there).
-        if let Some(peer) = node.link.peer().await {
+        // Who started it, for the control plane to record (starts through it are recorded there). A request of its
+        // own, named now and sent only if nothing became sealed since (sc-10036, sc-10145).
+        crate::link::one_request(async {
+            let generation = node.link.sealed_generation();
+            let Ok(wire_caller) = Session::caller_on(node, caller).await else { return };
             // While names are sealed the child goes by its session ID, never its tab (sc-9581); one whose ID isn't known
             // yet can't be found later by its tab either (reports carry none), so it goes as `-`.
             let tab = if crate::sealed_names::on(node) {
                 started.session_id.clone().filter(|id| crate::sealed_names::wire_id(id).is_some()).unwrap_or("-".into())
             } else {
+                crate::link::named_clear(generation);
                 started.tab.clone()
             };
-            // Worked out again now the link is up: the one from before the start may be the clear tab, from while the
-            // link was down, and the plane may seal names now (sc-10036).
-            let Ok(wire_caller) = Session::caller_on(node, caller).await else { return Ok(started) };
+            let Some(peer) = node.link.peer().await else { return };
             let p = l::SessionParent {
                 tab,
                 session_id: started.session_id.clone(),
@@ -88,7 +90,8 @@ pub async fn open(
                 prompted,
             };
             peer.notify(l::method::SESSION_PARENT, &p);
-        }
+        })
+        .await;
         return Ok(started);
     };
     // Through a control-plane restart it waits for the link (sc-9875).

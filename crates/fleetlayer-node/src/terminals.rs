@@ -233,7 +233,17 @@ where
     }
 }
 
+/// In a request of its own: the caller's name it works out isn't sent once the node began sealing names (sc-10145).
 async fn open_remote(
+    node: &Node,
+    req: &OpenRequest,
+    session: &str,
+    target_node: &str,
+) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
+    crate::link::one_request(open_remote_now(node, req, session, target_node)).await
+}
+
+async fn open_remote_now(
     node: &Node,
     req: &OpenRequest,
     session: &str,

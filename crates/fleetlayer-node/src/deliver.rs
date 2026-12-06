@@ -809,9 +809,13 @@ pub async fn release(node: &Node, session_id: String) {
 }
 
 /// Says how many held messages were dropped, and from whom: the control plane publishes it as `usage.dropped`.
-async fn tell_dropped(node: &Node, session_id: &str, count: usize, mut senders: Vec<String>, reason: &str) {
+async fn tell_dropped(node: &Node, session_id: &str, count: usize, senders: Vec<String>, reason: &str) {
+    crate::link::one_request(tell_dropped_now(node, session_id, count, senders, reason)).await;
+}
+
+async fn tell_dropped_now(node: &Node, session_id: &str, count: usize, mut senders: Vec<String>, reason: &str) {
     // A sender's label is the one its sealed address carried: with names sealed, the plane gets the count alone.
-    if crate::sealed_names::on(node) {
+    if crate::sealed_names::on_for_request(node) {
         senders.clear();
     }
     senders.sort();

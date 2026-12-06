@@ -663,196 +663,200 @@ impl FromPlugin {
 #[async_trait]
 impl Handler for FromPlugin {
     async fn request(&self, peer: &Peer, method: &str, p: Value) -> Result<Value, RpcError> {
-        match method {
-            ext::method::PING => Ok(json!({})),
-            ext::method::READING_SUBSCRIBE => {
-                self.grant("reading.subscribe")?;
-                crate::readings::subscribe(&self.node, self.plugin.name(), &p).await
-            }
-            ext::method::READING_PUBLISH => {
-                // Accepted as a request too.
-                self.grant("reading.publish")?;
-                crate::readings::publish(&self.node, &p).await;
-                Ok(json!({}))
-            }
-            ext::method::SESSIONS_SUBSCRIBE => {
-                self.grant("sessions.watch")?;
-                let mut changes = self.node.registry.subscribe();
-                let (node, peer) = (self.node.clone(), peer.clone());
-                tokio::spawn(async move {
-                    use tokio::sync::broadcast::error::RecvError;
-                    while !peer.is_closed() {
-                        let update = match changes.recv().await {
-                            Ok(crate::sessions::Change::Reset) | Err(RecvError::Lagged(_)) => {
-                                json!({"change": "reset", "sessions": node.registry.all().await})
-                            }
-                            Ok(c) => serde_json::to_value(&c).unwrap_or_default(),
-                            Err(RecvError::Closed) => return,
-                        };
-                        peer.notify(ext::method::SESSIONS_UPDATE, &update);
-                    }
-                });
-                // Messages session managers type in by themselves (herdr's auto-continue), which aren't the person's.
-                let mut own = vec![];
-                for p in &self.node.plugins {
-                    if let Some(sm) = p.roles().await.session_manager {
-                        own.extend(sm.own_messages);
-                    }
+        // One request: a session's name worked out clear in it isn't sent once the node began sealing (sc-10145).
+        crate::link::one_request(async {
+            match method {
+                ext::method::PING => Ok(json!({})),
+                ext::method::READING_SUBSCRIBE => {
+                    self.grant("reading.subscribe")?;
+                    crate::readings::subscribe(&self.node, self.plugin.name(), &p).await
                 }
-                answer(&json!({"sessions": self.node.registry.all().await, "ownMessages": own}))
-            }
-            ext::method::TRANSCRIPT_READ => {
-                self.grant("transcript.read")?;
-                let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string();
-                let why = p["why"].as_str().map(str::to_string);
-                let range: fleetlayer_protocol::link::TranscriptRange =
-                    serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
-                let caller = format!("plugin:{}", self.plugin.name());
-                answer(&crate::transcripts::read(&self.node, &to, range, caller, None, why).await?)
-            }
-            ext::method::FLEET_QUERY => {
-                self.grant("fleet.query")?;
-                let mut v: Value = self
-                    .node
-                    .link
-                    .ask_again::<_, Value>(
-                        &self.node.name,
-                        fleetlayer_protocol::link::method::FLEET,
-                        &json!({"summaries": false}),
-                    )
-                    .await?;
-                // Its sessions' names, from the sealed directory where the plane has only that (sc-9581, 2b).
-                crate::sealed_directory::open_in(&self.node, &mut v).await;
-                Ok(v)
-            }
-            ext::method::SESSION_ANSWER | ext::method::SESSION_CLOSE | ext::method::SESSION_COMMAND => {
-                use fleetlayer_protocol::link::SessionAction;
-                self.grant(match method {
-                    ext::method::SESSION_CLOSE => "session.close",
-                    ext::method::SESSION_COMMAND => "session.command",
-                    _ => "session.answer",
-                })?;
-                let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string();
-                let why = p["why"].as_str().map(str::to_string);
-                let action = match method {
-                    ext::method::SESSION_CLOSE => {
-                        SessionAction::Close { discard_draft: p["discardDraft"].as_bool().unwrap_or(false) }
-                    }
-                    ext::method::SESSION_COMMAND => SessionAction::Command {
-                        command: p["command"].as_str().ok_or_else(|| RpcError::invalid_params("command"))?.to_string(),
-                    },
-                    _ => {
-                        let prompt =
-                            p["prompt"].as_str().ok_or_else(|| RpcError::invalid_params("prompt"))?.to_string();
-                        let answers = serde_json::from_value(p["answers"].clone()).map_err(RpcError::invalid_params)?;
-                        SessionAction::Answer { prompt, answers }
-                    }
-                };
-                let caller = format!("plugin:{}", self.plugin.name());
-                answer(&crate::act::act(&self.node, &to, action, why, caller, None).await?)
-            }
-            ext::method::SESSION_START => {
-                self.grant("session.start")?;
-                answer(&plugin_start(&self.node, self.plugin.name(), p).await?)
-            }
-            ext::method::LOG => {
-                tracing::info!(
-                    plugin = self.plugin.name(),
-                    "{}",
-                    p.get("message").and_then(serde_json::Value::as_str).unwrap_or("")
-                );
-                Ok(json!({}))
-            }
-            ext::method::MESSAGE_SEND => {
-                self.grant("message.send")?;
-                let m: MessageSend = params(p)?;
-                // A plugin is its own sender, `plugin:<name>@<node>` to access control: rules can give a plugin that
-                // runs only approved actions (a runner) more reach than the agent on the same node.
-                let from = ext::From {
-                    label: format!("plugin {} ({})", self.plugin.name(), self.node.name),
-                    name: Some(format!("plugin:{}", self.plugin.name())),
-                    node: Some(self.node.name.clone()),
-                    session_id: None,
-                };
-                let marks = crate::deliver::Marks {
-                    untrusted: m.untrusted,
-                    subkind: m.subkind.clone(),
-                    queue: !m.refuse_if_blocked,
-                    repeat_key: m.repeat_key.clone(),
-                };
-                // plugins wait 20 to 30 seconds for this answer: nothing here outlasts that (sc-9944)
-                let budget = crate::deliver::SHORT_SEND_BUDGET;
-                let d = crate::deliver::send_within(&self.node, &m.to, &m.text, from, None, marks, budget).await?;
-                answer(&d)
-            }
-            ext::method::SYNC_PUBLISH => {
-                self.grant("sync.publish")?;
-                crate::sync::publish(&self.node, self.plugin.name(), params(p)?).await
-            }
-            ext::method::SYNC_SEAL => {
-                self.grant("sync.publish")?;
-                crate::sync::seal_for(&self.node, self.plugin.name(), params(p)?).await
-            }
-            ext::method::ACCESS_CHECK => {
-                // A service (pages, the hub) asking whether someone may do something; the control plane decides.
-                self.grant("access.check")?;
-                let req: fleetlayer_protocol::link::AccessCheck = params(p)?;
-                let peer = self.node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here("this node isn't linked to a control plane now, so nothing can be checked")
-                })?;
-                peer.request_within(fleetlayer_protocol::link::method::ACCESS_CHECK, &req, Duration::from_secs(10))
-                    .await
-            }
-            ext::method::NODE_PROVISION | ext::method::NODE_SUSPEND | ext::method::NODE_DEPROVISION => {
-                // Making nodes for machines: the control plane decides it by the policy's provisioners: (and refuses
-                // a node with agent sessions or a harness), so only a provisioner on a Unix user of its own gets far.
-                self.grant("node.provision")?;
-                let to = match method {
-                    ext::method::NODE_PROVISION => fleetlayer_protocol::link::method::NODE_PROVISION,
-                    ext::method::NODE_SUSPEND => fleetlayer_protocol::link::method::NODE_SUSPEND,
-                    _ => fleetlayer_protocol::link::method::NODE_DEPROVISION,
-                };
-                let peer = self.node.link.peer().await.ok_or_else(|| {
-                    RpcError::not_here(format!("{} isn't linked to a control plane now", self.node.name))
-                })?;
-                peer.request_within::<_, Value>(to, &p, Duration::from_secs(20)).await
-            }
-            ext::method::NODE_DRAIN => {
-                // Asks other sessions to leave a node, as this plugin: its own grant, and decided as
-                // plugin:<name>@<node> (`close` on the drained node's sessions) at the control plane.
-                self.grant("node.drain")?;
-                let ask: crate::drain::Ask = params(p)?;
-                let from = ext::From {
-                    label: format!("plugin {} ({})", self.plugin.name(), self.node.name),
-                    name: Some(format!("plugin:{}", self.plugin.name())),
-                    node: Some(self.node.name.clone()),
-                    session_id: None,
-                };
-                crate::drain::run(&self.node, &format!("plugin:{}", self.plugin.name()), from, ask).await
-            }
-            ext::method::EVENT_PUBLISH => {
-                self.grant("event.publish")?;
-                answer(&publish_event(&self.node, self.plugin.name(), p).await?)
-            }
-            ext::method::EVENT_SUBSCRIBE | ext::method::EVENT_UNSUBSCRIBE | ext::method::EVENT_MISSED => {
-                self.grant("event.subscribe")?;
-                // Mentions carry people's addresses and words meant for them: only a notifier the operator named
-                // hears them, by this grant here and a rule naming it at the control plane.
-                if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "people" {
-                    self.grant("event.subscribe.people")?;
+                ext::method::READING_PUBLISH => {
+                    // Accepted as a request too.
+                    self.grant("reading.publish")?;
+                    crate::readings::publish(&self.node, &p).await;
+                    Ok(json!({}))
                 }
-                // Security events carry people's addresses, client addresses and devices: the mail plugin's alone.
-                if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "security" {
-                    self.grant("event.subscribe.security")?;
+                ext::method::SESSIONS_SUBSCRIBE => {
+                    self.grant("sessions.watch")?;
+                    let mut changes = self.node.registry.subscribe();
+                    let (node, peer) = (self.node.clone(), peer.clone());
+                    tokio::spawn(async move {
+                        use tokio::sync::broadcast::error::RecvError;
+                        while !peer.is_closed() {
+                            let update = match changes.recv().await {
+                                Ok(crate::sessions::Change::Reset) | Err(RecvError::Lagged(_)) => {
+                                    json!({"change": "reset", "sessions": node.registry.all().await})
+                                }
+                                Ok(c) => serde_json::to_value(&c).unwrap_or_default(),
+                                Err(RecvError::Closed) => return,
+                            };
+                            peer.notify(ext::method::SESSIONS_UPDATE, &update);
+                        }
+                    });
+                    // Messages session managers type in by themselves (herdr's auto-continue), which aren't the person's.
+                    let mut own = vec![];
+                    for p in &self.node.plugins {
+                        if let Some(sm) = p.roles().await.session_manager {
+                            own.extend(sm.own_messages);
+                        }
+                    }
+                    answer(&json!({"sessions": self.node.registry.all().await, "ownMessages": own}))
                 }
-                plugin_events(&self.node, self.plugin.name(), method, p).await
+                ext::method::TRANSCRIPT_READ => {
+                    self.grant("transcript.read")?;
+                    let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string();
+                    let why = p["why"].as_str().map(str::to_string);
+                    let range: fleetlayer_protocol::link::TranscriptRange =
+                        serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
+                    let caller = format!("plugin:{}", self.plugin.name());
+                    answer(&crate::transcripts::read(&self.node, &to, range, caller, None, why).await?)
+                }
+                ext::method::FLEET_QUERY => {
+                    self.grant("fleet.query")?;
+                    let mut v: Value = self
+                        .node
+                        .link
+                        .ask_again::<_, Value>(
+                            &self.node.name,
+                            fleetlayer_protocol::link::method::FLEET,
+                            &json!({"summaries": false}),
+                        )
+                        .await?;
+                    // Its sessions' names, from the sealed directory where the plane has only that (sc-9581, 2b).
+                    crate::sealed_directory::open_in(&self.node, &mut v).await;
+                    Ok(v)
+                }
+                ext::method::SESSION_ANSWER | ext::method::SESSION_CLOSE | ext::method::SESSION_COMMAND => {
+                    use fleetlayer_protocol::link::SessionAction;
+                    self.grant(match method {
+                        ext::method::SESSION_CLOSE => "session.close",
+                        ext::method::SESSION_COMMAND => "session.command",
+                        _ => "session.answer",
+                    })?;
+                    let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?.to_string();
+                    let why = p["why"].as_str().map(str::to_string);
+                    let action = match method {
+                        ext::method::SESSION_CLOSE => {
+                            SessionAction::Close { discard_draft: p["discardDraft"].as_bool().unwrap_or(false) }
+                        }
+                        ext::method::SESSION_COMMAND => SessionAction::Command {
+                            command: p["command"].as_str().ok_or_else(|| RpcError::invalid_params("command"))?.to_string(),
+                        },
+                        _ => {
+                            let prompt =
+                                p["prompt"].as_str().ok_or_else(|| RpcError::invalid_params("prompt"))?.to_string();
+                            let answers = serde_json::from_value(p["answers"].clone()).map_err(RpcError::invalid_params)?;
+                            SessionAction::Answer { prompt, answers }
+                        }
+                    };
+                    let caller = format!("plugin:{}", self.plugin.name());
+                    answer(&crate::act::act(&self.node, &to, action, why, caller, None).await?)
+                }
+                ext::method::SESSION_START => {
+                    self.grant("session.start")?;
+                    answer(&plugin_start(&self.node, self.plugin.name(), p).await?)
+                }
+                ext::method::LOG => {
+                    tracing::info!(
+                        plugin = self.plugin.name(),
+                        "{}",
+                        p.get("message").and_then(serde_json::Value::as_str).unwrap_or("")
+                    );
+                    Ok(json!({}))
+                }
+                ext::method::MESSAGE_SEND => {
+                    self.grant("message.send")?;
+                    let m: MessageSend = params(p)?;
+                    // A plugin is its own sender, `plugin:<name>@<node>` to access control: rules can give a plugin that
+                    // runs only approved actions (a runner) more reach than the agent on the same node.
+                    let from = ext::From {
+                        label: format!("plugin {} ({})", self.plugin.name(), self.node.name),
+                        name: Some(format!("plugin:{}", self.plugin.name())),
+                        node: Some(self.node.name.clone()),
+                        session_id: None,
+                    };
+                    let marks = crate::deliver::Marks {
+                        untrusted: m.untrusted,
+                        subkind: m.subkind.clone(),
+                        queue: !m.refuse_if_blocked,
+                        repeat_key: m.repeat_key.clone(),
+                    };
+                    // plugins wait 20 to 30 seconds for this answer: nothing here outlasts that (sc-9944)
+                    let budget = crate::deliver::SHORT_SEND_BUDGET;
+                    let d = crate::deliver::send_within(&self.node, &m.to, &m.text, from, None, marks, budget).await?;
+                    answer(&d)
+                }
+                ext::method::SYNC_PUBLISH => {
+                    self.grant("sync.publish")?;
+                    crate::sync::publish(&self.node, self.plugin.name(), params(p)?).await
+                }
+                ext::method::SYNC_SEAL => {
+                    self.grant("sync.publish")?;
+                    crate::sync::seal_for(&self.node, self.plugin.name(), params(p)?).await
+                }
+                ext::method::ACCESS_CHECK => {
+                    // A service (pages, the hub) asking whether someone may do something; the control plane decides.
+                    self.grant("access.check")?;
+                    let req: fleetlayer_protocol::link::AccessCheck = params(p)?;
+                    let peer = self.node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here("this node isn't linked to a control plane now, so nothing can be checked")
+                    })?;
+                    peer.request_within(fleetlayer_protocol::link::method::ACCESS_CHECK, &req, Duration::from_secs(10))
+                        .await
+                }
+                ext::method::NODE_PROVISION | ext::method::NODE_SUSPEND | ext::method::NODE_DEPROVISION => {
+                    // Making nodes for machines: the control plane decides it by the policy's provisioners: (and refuses
+                    // a node with agent sessions or a harness), so only a provisioner on a Unix user of its own gets far.
+                    self.grant("node.provision")?;
+                    let to = match method {
+                        ext::method::NODE_PROVISION => fleetlayer_protocol::link::method::NODE_PROVISION,
+                        ext::method::NODE_SUSPEND => fleetlayer_protocol::link::method::NODE_SUSPEND,
+                        _ => fleetlayer_protocol::link::method::NODE_DEPROVISION,
+                    };
+                    let peer = self.node.link.peer().await.ok_or_else(|| {
+                        RpcError::not_here(format!("{} isn't linked to a control plane now", self.node.name))
+                    })?;
+                    peer.request_within::<_, Value>(to, &p, Duration::from_secs(20)).await
+                }
+                ext::method::NODE_DRAIN => {
+                    // Asks other sessions to leave a node, as this plugin: its own grant, and decided as
+                    // plugin:<name>@<node> (`close` on the drained node's sessions) at the control plane.
+                    self.grant("node.drain")?;
+                    let ask: crate::drain::Ask = params(p)?;
+                    let from = ext::From {
+                        label: format!("plugin {} ({})", self.plugin.name(), self.node.name),
+                        name: Some(format!("plugin:{}", self.plugin.name())),
+                        node: Some(self.node.name.clone()),
+                        session_id: None,
+                    };
+                    crate::drain::run(&self.node, &format!("plugin:{}", self.plugin.name()), from, ask).await
+                }
+                ext::method::EVENT_PUBLISH => {
+                    self.grant("event.publish")?;
+                    answer(&publish_event(&self.node, self.plugin.name(), p).await?)
+                }
+                ext::method::EVENT_SUBSCRIBE | ext::method::EVENT_UNSUBSCRIBE | ext::method::EVENT_MISSED => {
+                    self.grant("event.subscribe")?;
+                    // Mentions carry people's addresses and words meant for them: only a notifier the operator named
+                    // hears them, by this grant here and a rule naming it at the control plane.
+                    if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "people" {
+                        self.grant("event.subscribe.people")?;
+                    }
+                    // Security events carry people's addresses, client addresses and devices: the mail plugin's alone.
+                    if method == ext::method::EVENT_SUBSCRIBE && p["channel"] == "security" {
+                        self.grant("event.subscribe.security")?;
+                    }
+                    plugin_events(&self.node, self.plugin.name(), method, p).await
+                }
+                ext::method::SESSIONS_QUERY => {
+                    self.grant("sessions.query")?;
+                    answer(&json!({"sessions": self.node.registry.all().await}))
+                }
+                _ => Err(RpcError::method_not_found(method)),
             }
-            ext::method::SESSIONS_QUERY => {
-                self.grant("sessions.query")?;
-                answer(&json!({"sessions": self.node.registry.all().await}))
-            }
-            _ => Err(RpcError::method_not_found(method)),
-        }
+        })
+        .await
     }
 
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {

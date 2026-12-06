@@ -181,7 +181,8 @@ pub async fn start(node: &Arc<Node>, ask: Ask, caller: Option<&Session>) -> Resu
         "when": "once it's idle: if it's you, end your turn now"});
     let hold = Switches::hold(node, &old.session_id)
         .ok_or_else(|| RpcError::refused(format!("{tab}@{} is being switched already", node.name)))?;
-    tokio::spawn(run(node.clone(), old, tab, cwd, from_harness, ask, caller_name, hold));
+    // It sends the caller's name later: under the rule its request worked it out under (sc-10145).
+    tokio::spawn(crate::link::carry(run(node.clone(), old, tab, cwd, from_harness, ask, caller_name, hold)));
     Ok(answer)
 }
 

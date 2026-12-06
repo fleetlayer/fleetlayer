@@ -107,12 +107,15 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   one up across the fleet any more, so a name no session here has is refused: name its node too.
 - **The switch is one-way on each node:** once a node has heard that names are sealed, it seals them from then on, and
   records it in `sealed-names` in its state folder. Deleting that file is how a person turns it back off there.
-- **Turned on during an outage:** a request a node worked out while its link was down, naming a session by its tab, and
-  that waited for the link, isn't sent if the plane it links to seals names (it was restarted with `sealed_names` on
-  meanwhile): the caller is told to try again, and the second try is sealed. That holds for every request still waiting
-  when the node began sealing (one that names nobody fails once too), and a start's report of who started it is worked
-  out again once the start is done. Only a request whose link came back in the moment between working out the name
-  and sending it can slip through. A node with `names: {sealed: true}` never names a session in the clear.
+- **Turned on during an outage:** a request that worked out a session's name in the clear (its tab) isn't sent once
+  the node has begun sealing names since, as it does when it links to a plane restarted with `sealed_names` on: the
+  caller is told to try again, and the second try is sealed. The node notes when each request worked out a clear name
+  (its caller's, or a session's on another node), and the link checks that before sending, whether the request waited for the link or not, and for a task the request
+  handed the name to (a switch that sends it once the session is idle). Notifications held while the link was down, made
+  before the node began sealing, are dropped, not sent. A start's report of who started it is worked out again once the
+  start is done. From the moment the node begins sealing it seals, even if it can't write the file that records it. A
+  node with `names: {sealed: true}` never names a session in the clear. (Checked with a model of the
+  link, the welcome and two requests: no clear name reaches a sealing plane.)
 - **Messages dropped from a paused session's hold** are reported to the plane by count alone, without their senders'
   labels.
 - **A node can seal its names itself.** `names: {sealed: true}` in node.yaml seals them from that node's start on,
