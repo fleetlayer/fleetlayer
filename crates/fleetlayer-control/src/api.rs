@@ -3061,7 +3061,6 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub mod restart;
-
 #[cfg(test)]
 #[path = "api_view_tests.rs"]
 mod view_tests;
