@@ -104,8 +104,9 @@ talk the two down to an older handshake, or out of a protection, without it show
   If you rolled a control plane back past either on purpose, take its entry out of the file. The pin is keyed by the
   plane's address, so a plane that moves starts unpinned.
 - **Rollbacks still link.** A version or protection is enforced only once it has held for a day, so rolling a control
-  plane back from a bad build that first brought one (a failed health check) still links, and the pin follows it
-  down. And a node is held only to what its own build speaks, so a node rolled back to an older build keeps linking;
+  plane back from a bad build that first brought one (a failed health check) still links, and the pin follows it down.
+  The day counts from when the version was first agreed, so rolling back again and again never keeps a pin from
+  settling. And a node is held only to what its own build speaks, so a node rolled back to an older build keeps linking;
   its pin stays for when it's upgraded again.
 - **A protection** is a capability marked `pinned = true` in `contracts.toml` (`sealed-names` today). An ordinary
   feature isn't pinned: a plane rolled back to a build without one still links, and the feature is simply off.
@@ -124,8 +125,10 @@ them back to an older handshake:
   control plane (the version, when it was first agreed, and the protections), and refuses a plain hello (one with no
   offer), or one that agrees a lower version or drops a protection, from that peer. The same rollback rules hold: the
   pin is enforced only once it has held for a day, so a peer rolled back from a bad build soon after an upgrade still
-  links and the pin follows it down (or goes, for a plain hello), and a plane is held only to what its own build
-  speaks. Each refusal is logged as a warning and sent as `peer.downgrade` on `access`.
+  links and the pin follows it down (a plain hello within the day leaves it as it was), and a plane is held only to what
+  its own build speaks. Each refusal is logged as a warning and sent as `peer.downgrade` on `access`. A peer
+  rolled back on purpose after its pin settled links again once an admin runs `fleetlayer-control peer unpin <name>`
+  on the plane that refuses it (logged as `peer.unpin`); the next handshake pins again from then.
 
 Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it
 has agreed a version with that peer before), so a plane from before contracts still links in the old way the first

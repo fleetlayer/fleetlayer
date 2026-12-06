@@ -415,6 +415,10 @@ enum PeerCommand {
     Resume {
         name: String,
     },
+    /// Forget a peer's link pin, after rolling it back on purpose: its next handshake links and pins again.
+    Unpin {
+        name: String,
+    },
     /// Remove a peer: its link ends and its pins go; its row stays in the history.
     Remove {
         name: String,
@@ -2500,6 +2504,7 @@ async fn main() -> anyhow::Result<()> {
                     peers::set_state(&db, &t, &name, "suspended", reason.as_deref(), &cli.actor).await?
                 }
                 PeerCommand::Resume { name } => peers::set_state(&db, &t, &name, "active", None, &cli.actor).await?,
+                PeerCommand::Unpin { name } => peer_link::unpin(&db, &t, &name, &cli.actor).await?,
                 PeerCommand::Remove { name } => {
                     peers::set_state(&db, &t, &name, "removed", None, &cli.actor).await?;
                     println!(

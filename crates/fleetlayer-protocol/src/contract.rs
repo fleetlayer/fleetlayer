@@ -342,10 +342,14 @@ impl Contract {
                 lost.join(", ")
             ));
         }
-        // Higher, or the other side rolled back before the pin settled: the pin follows. Otherwise it stays, for when
-        // this side is upgraded again.
-        let (version, version_since) = if agreed.version > pin.version || agreed.version < floor {
+        // Higher: the pin follows, and the new version settles a day from now. The other side rolled back before the pin
+        // settled: the pin follows it down, but the day still counts from when the version was first agreed, so rolling
+        // back again and again never keeps a pin from settling (sc-10394). Otherwise it stays, for when this side is
+        // upgraded again.
+        let (version, version_since) = if agreed.version > pin.version {
             (agreed.version, now)
+        } else if agreed.version < floor {
+            (agreed.version, pin.version_since)
         } else {
             (pin.version, pin.version_since)
         };
@@ -475,9 +479,14 @@ mod tests {
         assert!(e.contains("mid") && e.contains("downgrade"), "{e}");
         let e = c.check_pin(Some(&pin), &agreed(2, &["mid"]), "plane", later).unwrap_err();
         assert!(e.contains("test 3") && e.contains("only 2"), "{e}");
-        // Within a day the other side may roll back, and the pin follows it down.
+        // Within a day the other side may roll back, and the pin follows it down, its day counted from the first
+        // agreement: a day after that, a further step down is refused however often it rolled back (sc-10394).
         let back = c.check_pin(Some(&pin), &agreed(2, &[]), "plane", t0 + 60).unwrap();
-        assert_eq!((back.version, back.pinned.len()), (2, 0));
+        assert_eq!((back.version, back.pinned.len(), back.version_since), (2, 0, t0));
+        let again = c.check_pin(Some(&back), &agreed(1, &[]), "plane", t0 + 120).unwrap();
+        assert_eq!((again.version, again.version_since), (1, t0));
+        let up = c.check_pin(Some(&again), &agreed(2, &[]), "plane", t0 + 180).unwrap();
+        assert_eq!((up.version, up.version_since), (2, t0 + 180), "a higher version settles from when it came");
         // A build that speaks only up to 2 is held to 2, and isn't asked for a protection it doesn't know.
         let older = contract(1, 2);
         let mut odd = pin.clone();

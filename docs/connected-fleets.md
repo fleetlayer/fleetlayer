@@ -169,7 +169,8 @@ a message nobody waits for the answer to. Each plane answers at most eight at on
   common is told which side to upgrade ([Versions and compatibility](compatibility.md)). Once two planes have agreed a
   version, each pins it and, once the pin has held for a day, refuses a handshake from the other that comes without one
   or agrees a lower one, so nobody in between can quietly take the link back to the older handshake, while a peer
-  rolled back within the day still links; each such refusal sends `peer.downgrade` on `access`. A plane from before this is dialled as before, with a warning in the log when the first
+  rolled back within the day still links; each such refusal sends `peer.downgrade` on `access`. A peer rolled back on
+  purpose later links again after `fleetlayer-control peer unpin <name>` on the refusing plane. A plane from before this is dialled as before, with a warning in the log when the first
   dial finds no contract.
 - **Kept up.** A ping every 30 seconds; 75 seconds without a word closes it. The joining plane links again on a new
   socket every hour, with new keys and new proofs, and reconnects after a failure with backoff (from a second, doubling

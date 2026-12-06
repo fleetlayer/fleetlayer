@@ -583,7 +583,8 @@ async fn contract_pinned(db: &Db, plane: &str) -> Option<Pin> {
 /// What a handshake agreed (None: the plain one), checked against the pin kept for the peer, as the node checks its link
 /// to the control plane (`Contract::check_pin`): a lower version, a lost protection or the plain handshake is refused
 /// only once the pin has held for a day, so a peer rolled back soon after an upgrade still links and the pin follows it
-/// down. `Ok` is the pin to keep once the proofs check out (None: no contract, so none).
+/// down. A plain handshake within the day keeps the pin as it was, so the day counts from the first agreement however
+/// often it's repeated (sc-10394). `Ok` is the pin to keep once the proofs check out (None: none yet).
 fn check_pin(pin: Option<&Pin>, agreed: Option<&Agreed>, name: &str, now: i64) -> Result<Option<Pin>, String> {
     let them = format!("peer {name}");
     match agreed {
@@ -595,7 +596,7 @@ fn check_pin(pin: Option<&Pin>, agreed: Option<&Agreed>, name: &str, now: i64) -
             Some(p) if now.saturating_sub(p.version_since) >= PIN_SETTLES => {
                 Err(format!("{name} dialled without a contract after agreeing one before"))
             }
-            _ => Ok(None),
+            other => Ok(other.cloned()),
         },
     }
 }
@@ -605,7 +606,10 @@ fn check_pin(pin: Option<&Pin>, agreed: Option<&Agreed>, name: &str, now: i64) -
 /// look like.
 async fn downgrade(app: &App, peer: &Peer, what: String) -> String {
     tracing::warn!(peer = %peer.name, "refused a peer link as a downgrade: {what}");
-    let why = format!("{what}: refused, as a downgrade");
+    let why = format!(
+        "{what}: refused, as a downgrade (rolled back on purpose? `fleetlayer-control peer unpin {}` lets it link again)",
+        peer.name
+    );
     alert(app, peer, "peer.downgrade", &why).await;
     why
 }
@@ -621,6 +625,21 @@ async fn pin_contract(db: &Db, plane: &str, pin: Option<&Pin>) -> Result<(), Str
         .await
         .map(|_| ())
         .map_err(|e| format!("recording the peer's link contract: {e}"))
+}
+
+/// Forgets the pin kept for a peer (`peer unpin`), for an admin who rolled the peer back on purpose after its pin
+/// settled: its next handshake links at whatever it speaks and pins again from then. Logged.
+pub async fn unpin(db: &Db, tenant: &str, name: &str, by: &str) -> anyhow::Result<()> {
+    let done = sqlx::query(
+        "UPDATE peers SET link_pin = NULL, link_contract = NULL WHERE tenant = ? AND name = ? AND state = 'active'",
+    )
+    .bind(tenant)
+    .bind(name)
+    .execute(db)
+    .await?;
+    anyhow::ensure!(done.rows_affected() == 1, "no active peer called {name}");
+    crate::peers::log(db, tenant, by, "changed", "peer.unpin", &format!("peer:{name}"), "its link pin was forgotten").await;
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1215,7 +1234,10 @@ mod tests {
         // Rolled back within the day: links, the pin follows.
         let down = check_pin(Some(&first), Some(&agreed(1)), "b", t0 + PIN_SETTLES - 1).unwrap().unwrap();
         assert_eq!(down.version, 1);
-        assert_eq!(check_pin(Some(&first), None, "b", t0 + 60).unwrap(), None, "the plain handshake clears it");
+        // A plain handshake within the day links, keeping the pin and when it was first agreed (sc-10394).
+        let plain = check_pin(Some(&first), None, "b", t0 + 60).unwrap().unwrap();
+        assert_eq!((plain.version, plain.version_since), (2, t0));
+        assert_eq!(down.version_since, t0, "a rollback doesn't restart the day either");
         // After the day: refused, naming the peer.
         let e = check_pin(Some(&first), Some(&agreed(1)), "b", t0 + PIN_SETTLES).unwrap_err();
         assert!(e.contains("peer b") && e.contains("now only 1") && !e.ends_with("downgrade"), "{e}");
@@ -1226,6 +1248,29 @@ mod tests {
         // The same version keeps when it was first agreed; no contract and no pin stays none.
         assert_eq!(check_pin(Some(&first), Some(&agreed(2)), "b", t0 + 99).unwrap().unwrap().version_since, t0);
         assert_eq!(check_pin(None, None, "b", t0).unwrap(), None);
+    }
+
+    /// `peer unpin` forgets an active peer's pin, so it's dialled as a new one; another peer's stays.
+    #[tokio::test]
+    async fn unpin_forgets_a_peers_pin() {
+        let db = crate::db::open_memory().await.unwrap();
+        for (name, plane) in [("b", "fp_b"), ("c", "fp_c")] {
+            sqlx::query(
+                "INSERT INTO peers (tenant, name, plane_id, role, state, history, card, transcript, created_by,
+                                    created_at, updated_at, link_contract)
+                 VALUES ('default', ?, ?, 'inviter', 'active', '[]', '{}', '', 'x', 0, 0, 2)",
+            )
+            .bind(name)
+            .bind(plane)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        assert!(contract_pinned(&db, "fp_b").await.is_some());
+        unpin(&db, "default", "b", "admin").await.unwrap();
+        assert!(contract_pinned(&db, "fp_b").await.is_none());
+        assert!(contract_pinned(&db, "fp_c").await.is_some());
+        assert!(unpin(&db, "default", "nobody", "admin").await.is_err());
     }
 
     #[tokio::test]
