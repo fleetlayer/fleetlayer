@@ -52,6 +52,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The phone shows Send anyway and Retry only where the node has them.** A message held in a session's input box gets
   them when its node's link agreed `send-left` (`link.capabilities` in `GET /v1/fleet`); an older node's gets Send
   again and Delete.
+- **A plane can't deliver one sealed message twice (sc-10148).** A node remembered at most 512 delivery IDs, for ten
+  minutes by its own clock, while a sealed address stays usable for up to eleven, and the plane picks the IDs of its own
+  deliveries: it could push a message's ID out with deliveries of its own, or wait out the window, and hand the same
+  address over again. A delivery by sealed address is now remembered until its address can't be used, never pushed out
+  by others, kept across a restart; past 4,096 at once a new one is refused. A sealed start's ID is kept on disk too
+  (`sealed-starts.json`), so a restart can't serve it twice. Found by a model of sealed addresses.
 - **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
   began waiting for the link; one that worked out a session's tab while the link was down and found the link already
   back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear

@@ -29,6 +29,12 @@ use crate::Node;
 use crate::sessions::Session;
 
 const SEEN_LIMIT: usize = 512;
+/// How many deliveries by sealed address a node remembers at once, each until its address can't be used again
+/// ([`Deliveries::claim`]); past that, a new one is refused rather than one forgotten early (sc-10148).
+const SEALED_LIMIT: usize = 4096;
+/// How long a delivery by sealed address is remembered from its claim, by this node's clock: the address is accepted
+/// up to [`crate::sealed_names::MAX_AGE_MS`] after it was sealed, by a clock up to a minute ahead of this one.
+const SEALED_KEEP_MS: i64 = crate::sealed_names::MAX_AGE_MS + 60_000 + 60_000;
 /// A delivery is cut off after this; the plugin's own tools time out sooner.
 const DELIVER_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the same text sent again to the same session keeps its delivery ID, and how long a node remembers one.
@@ -59,6 +65,16 @@ struct SeenAt {
     #[serde(flatten)]
     seen: Seen,
     at: jiff::Timestamp,
+    /// A delivery by sealed address: kept until then, past [`RESEND_WINDOW`] and never pushed out by others, so the
+    /// plane can't hand the same address over again once it's forgotten (sc-10148).
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "keepUntil")]
+    keep_until: Option<jiff::Timestamp>,
+}
+
+impl SeenAt {
+    fn kept(&self, now: jiff::Timestamp) -> bool {
+        self.keep_until.is_some_and(|k| k > now)
+    }
 }
 
 #[derive(Default)]
@@ -69,21 +85,28 @@ pub struct Deliveries {
     counter: AtomicU64,
     /// `delivery-ids.json` in the state directory; none in tests.
     path: Option<PathBuf>,
+    /// The file was there but couldn't be read: what it remembered is lost, so nothing by sealed address is taken until
+    /// every address it could have held is too old to use (sc-10148).
+    sealed_from: Option<jiff::Timestamp>,
 }
 
 impl Deliveries {
     /// The IDs remembered in `dir` (a file that can't be read starts empty).
     pub fn new(dir: PathBuf) -> Deliveries {
         let path = dir.join("delivery-ids.json");
-        let mut seen: BTreeMap<String, SeenAt> =
-            std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let read = std::fs::read(&path).ok().map(|b| serde_json::from_slice::<BTreeMap<String, SeenAt>>(&b));
+        let sealed_from = matches!(read, Some(Err(_))).then(|| {
+            tracing::warn!("{} couldn't be read: no message by sealed address is taken for 12 minutes", path.display());
+            jiff::Timestamp::now() + jiff::SignedDuration::from_millis(SEALED_KEEP_MS)
+        });
+        let mut seen = read.and_then(Result::ok).unwrap_or_default();
         // a handover the restart cut short may have gone in
         for s in seen.values_mut() {
             if s.seen == Seen::Pending {
                 s.seen = Seen::Unsure;
             }
         }
-        Deliveries { seen: Arc::new(Mutex::new(seen)), path: Some(path), ..Default::default() }
+        Deliveries { seen: Arc::new(Mutex::new(seen)), path: Some(path), sealed_from, ..Default::default() }
     }
 
     pub fn new_id(&self, node: &str) -> String {
@@ -119,22 +142,50 @@ impl Deliveries {
         self.seen.lock().await.get(id).map(|s| s.seen)
     }
 
-    /// Claims `id` for a handover: None when it's new (now [`Seen::Pending`]), or what was known of it.
-    pub async fn claim(&self, id: &str) -> Option<Seen> {
+    /// Claims `id` for a handover: None when it's new (now [`Seen::Pending`]), or what was known of it. A delivery by
+    /// sealed address (`sealed`) is remembered until its address can't be used again; refused when too many are.
+    pub async fn claim(&self, id: &str, sealed: bool) -> Result<Option<Seen>, RpcError> {
         let mut seen = self.seen.clone().lock_owned().await;
         let now = jiff::Timestamp::now();
         let window = jiff::SignedDuration::try_from(RESEND_WINDOW).unwrap_or_default();
-        seen.retain(|_, s| now.duration_since(s.at) < window);
+        seen.retain(|_, s| s.kept(now) || now.duration_since(s.at) < window);
         if let Some(s) = seen.get(id) {
-            return Some(s.seen);
+            return Ok(Some(s.seen));
         }
-        while seen.len() >= SEEN_LIMIT {
-            let Some(oldest) = seen.iter().min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone()) else { break };
+        if sealed && self.sealed_from.is_some_and(|t| t > now) {
+            return Err(RpcError::new(
+                code::BUSY,
+                "this node lost its record of the messages it took (its file couldn't be read), so it takes none by \
+                 sealed address for a few minutes: try again then",
+            ));
+        }
+        let kept = seen.values().filter(|s| s.kept(now)).count();
+        if sealed && kept >= SEALED_LIMIT {
+            return Err(RpcError::new(
+                code::BUSY,
+                format!(
+                    "this node has taken {kept} messages by sealed address in the last ten minutes, as many as it \
+                     remembers: try again in a few minutes"
+                ),
+            ));
+        }
+        // Only the others make room: a sealed delivery's ID is never forgotten early.
+        while seen.len() - kept >= SEEN_LIMIT {
+            let oldest = seen.iter().filter(|(_, s)| !s.kept(now)).min_by_key(|(_, s)| s.at).map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { break };
             seen.remove(&oldest);
         }
-        seen.insert(id.into(), SeenAt { seen: Seen::Pending, at: now });
-        self.save(seen).await;
-        None
+        let keep_until = sealed.then(|| now + jiff::SignedDuration::from_millis(SEALED_KEEP_MS));
+        seen.insert(id.into(), SeenAt { seen: Seen::Pending, at: now, keep_until });
+        if !self.save(seen).await && sealed {
+            // Not taken unless it's remembered: a restart would forget it while its address can still be used.
+            self.seen.lock().await.remove(id);
+            return Err(RpcError::new(
+                code::BUSY,
+                "this node couldn't record taking a message by sealed address, so it didn't take it: try again",
+            ));
+        }
+        Ok(None)
     }
 
     /// What became of a claimed ID: delivered, maybe, or (None) not, for certain, so a resend goes in.
@@ -156,8 +207,8 @@ impl Deliveries {
     /// Writes `seen` to `delivery-ids.json`, holding its lock until the write is done: saves stay in order and a claim
     /// is on disk before its handover. The write runs on the blocking pool, so a slow disk stalls no other task on this
     /// thread, and it owns the lock, so a caller that stops waiting can't let a second write overlap it (sc-9944).
-    async fn save(&self, seen: tokio::sync::OwnedMutexGuard<BTreeMap<String, SeenAt>>) {
-        let Some(path) = self.path.clone() else { return };
+    async fn save(&self, seen: tokio::sync::OwnedMutexGuard<BTreeMap<String, SeenAt>>) -> bool {
+        let Some(path) = self.path.clone() else { return true };
         let saved = tokio::task::spawn_blocking(move || {
             let bytes = serde_json::to_vec(&*seen).map_err(std::io::Error::other)?;
             if let Some(dir) = path.parent() {
@@ -170,8 +221,9 @@ impl Deliveries {
         match saved {
             Ok(Err(e)) => tracing::warn!("couldn't save the delivery IDs: {e}"),
             Err(e) => tracing::warn!("saving the delivery IDs: {e}"),
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => return true,
         }
+        false
     }
 }
 
@@ -383,6 +435,8 @@ pub struct Marks {
 pub struct Hold {
     /// The control plane's own usage notice, arrived over its link: never held. Nothing sent on this node sets it.
     pub pass: bool,
+    /// A message by sealed address: its delivery ID is remembered until the address can't be used again (sc-10148).
+    pub sealed: bool,
     pub repeat_key: Option<String>,
     /// When the sender stops waiting: a delivery isn't handed over unless it can be answered by then. None: no sender
     /// waits (an event, a release), and the harness gets its usual time.
@@ -551,7 +605,7 @@ async fn send_as(
     let body = ext::message_body(text, w, &token);
     let meta = marks.untrusted.then(|| ext::outside_meta(&token));
     let queue = marks.queue;
-    let hold = Hold { pass: false, repeat_key: marks.repeat_key.clone(), deadline };
+    let hold = Hold { pass: false, sealed: false, repeat_key: marks.repeat_key.clone(), deadline };
     let d = build(&session, delivery_id, DeliveryKind::Message, marks, from, body, meta);
     deliver(node, &session, &d, queue, hold).await
 }
@@ -660,7 +714,7 @@ pub async fn deliver(
     // A session paused for usage gets nothing automatic until it carries on: held, and the sender told. One that
     // carried on but is still being handed what was held gets it after those, in the order it was sent.
     if !hold.pass
-        && let Some((why, n)) = node.holds.hold_if_waiting(&session.session_id, d.clone(), hold.repeat_key).await
+        && let Some((why, n)) = node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await
     {
         return Err(match why {
             crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n),
@@ -683,7 +737,7 @@ pub async fn deliver(
             )));
         }
     };
-    match node.deliveries.claim(&d.delivery_id).await {
+    match node.deliveries.claim(&d.delivery_id, hold.sealed).await? {
         None => {}
         // the same message sent again: answered as the first was, never delivered twice
         Some(Seen::Delivered { via }) => return Ok(Delivered { via }),
@@ -775,7 +829,7 @@ pub async fn release(node: &Node, session_id: String) {
         }
         return;
     };
-    let pass = Hold { pass: true, repeat_key: None, deadline: None };
+    let pass = Hold { pass: true, sealed: false, repeat_key: None, deadline: None };
     tell_capped(node, &session, &pass).await;
     loop {
         let (h, again) = match node.holds.next(&session_id).await {
@@ -797,7 +851,7 @@ pub async fn release(node: &Node, session_id: String) {
                 h.deliver.from.label
             );
             notice(node, &session, text, &pass).await;
-        } else if let Err(e) = deliver(node, &session, &h.deliver, true, pass.clone()).await
+        } else if let Err(e) = deliver(node, &session, &h.deliver, true, Hold { sealed: h.sealed, ..pass.clone() }).await
             && not_delivered(&e)
         {
             // a certain refusal is reported; one that may have arrived counts as handed over
@@ -1292,15 +1346,15 @@ mod tests {
     async fn a_delivery_id_is_claimed_once_and_freed_only_by_a_certain_failure() {
         crate::test_watchdog::watch();
         let d = Deliveries::default();
-        assert_eq!(d.claim("a").await, None);
-        assert_eq!(d.claim("a").await, Some(Seen::Pending), "being handed over");
+        assert_eq!(d.claim("a", false).await.unwrap(), None);
+        assert_eq!(d.claim("a", false).await.unwrap(), Some(Seen::Pending), "being handed over");
         d.settle("a", None).await;
-        assert_eq!(d.claim("a").await, None, "nothing went in: a resend goes in");
+        assert_eq!(d.claim("a", false).await.unwrap(), None, "nothing went in: a resend goes in");
         d.settle("a", Some(Seen::Unsure)).await;
-        assert_eq!(d.claim("a").await, Some(Seen::Unsure));
-        assert_eq!(d.claim("b").await, None);
+        assert_eq!(d.claim("a", false).await.unwrap(), Some(Seen::Unsure));
+        assert_eq!(d.claim("b", false).await.unwrap(), None);
         d.settle("b", Some(Seen::Delivered { via: Via::Typed })).await;
-        assert_eq!(d.claim("b").await, Some(Seen::Delivered { via: Via::Typed }));
+        assert_eq!(d.claim("b", false).await.unwrap(), Some(Seen::Delivered { via: Via::Typed }));
         assert_ne!(d.new_id("n"), d.new_id("n"));
     }
 
@@ -1322,12 +1376,63 @@ mod tests {
         crate::test_watchdog::watch();
         let dir = tempfile::tempdir().unwrap();
         let d = Deliveries::new(dir.path().into());
-        assert_eq!(d.claim("a").await, None);
+        assert_eq!(d.claim("a", false).await.unwrap(), None);
         d.settle("a", Some(Seen::Delivered { via: Via::HarnessChannel })).await;
-        assert_eq!(d.claim("b").await, None);
+        assert_eq!(d.claim("b", false).await.unwrap(), None);
         let again = Deliveries::new(dir.path().into());
-        assert_eq!(again.claim("a").await, Some(Seen::Delivered { via: Via::HarnessChannel }));
-        assert_eq!(again.claim("b").await, Some(Seen::Unsure), "its handover was cut short");
+        assert_eq!(again.claim("a", false).await.unwrap(), Some(Seen::Delivered { via: Via::HarnessChannel }));
+        assert_eq!(again.claim("b", false).await.unwrap(), Some(Seen::Unsure), "its handover was cut short");
+    }
+
+    /// sc-10148: a hostile plane can't hand one sealed address over twice, by pushing its ID out with deliveries of its
+    /// own, by waiting past the resend window while the address is still fresh, or across a restart; and when as many
+    /// as a node remembers are waiting, a new one is refused, not one forgotten.
+    #[tokio::test]
+    async fn a_sealed_delivery_is_remembered_as_long_as_its_address_can_be_used() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let d = Deliveries::new(dir.path().into());
+        assert_eq!(d.claim("sealed", true).await.unwrap(), None);
+        d.settle("sealed", Some(Seen::Delivered { via: Via::Typed })).await;
+        for n in 0..SEEN_LIMIT + 10 {
+            assert_eq!(d.claim(&format!("plane-{n}"), false).await.unwrap(), None);
+        }
+        assert_eq!(d.claim("sealed", true).await.unwrap(), Some(Seen::Delivered { via: Via::Typed }), "not pushed out");
+        assert!(d.seen.lock().await.len() <= SEEN_LIMIT + 1, "the others still make room");
+        // Past the resend window by this node's clock, the address may still be fresh by the sealer's.
+        let eleven_minutes_ago = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(11);
+        d.seen.lock().await.get_mut("sealed").unwrap().at = eleven_minutes_ago;
+        assert_eq!(d.claim("sealed", true).await.unwrap(), Some(Seen::Delivered { via: Via::Typed }), "still known");
+        let again = Deliveries::new(dir.path().into());
+        assert_eq!(again.claim("sealed", true).await.unwrap(), Some(Seen::Delivered { via: Via::Typed }), "restarted");
+        // Once its address can't be used, it's forgotten like any other.
+        let gone = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+        {
+            let mut seen = again.seen.lock().await;
+            let s = seen.get_mut("sealed").unwrap();
+            (s.at, s.keep_until) = (eleven_minutes_ago, Some(gone));
+        }
+        assert_eq!(again.claim("sealed", true).await.unwrap(), None);
+        // A sealed message that certainly didn't go in can be sent again.
+        again.settle("sealed", None).await;
+        assert_eq!(again.claim("sealed", true).await.unwrap(), None);
+
+        // A record that can't be read: nothing by sealed address for a while, everything else as usual.
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("delivery-ids.json"), b"{not json").unwrap();
+        let lost = Deliveries::new(broken.path().into());
+        let e = lost.claim("s", true).await.unwrap_err();
+        assert!(e.message.contains("lost its record"), "{}", e.message);
+        assert_eq!(lost.claim("p", false).await.unwrap(), None);
+
+        let full = Deliveries::default();
+        for n in 0..SEALED_LIMIT {
+            assert_eq!(full.claim(&format!("s{n}"), true).await.unwrap(), None);
+        }
+        let e = full.claim("one-more", true).await.unwrap_err();
+        assert!(e.message.contains("try again"), "{}", e.message);
+        assert_eq!(full.claim("s0", true).await.unwrap(), Some(Seen::Pending), "none was forgotten");
+        assert_eq!(full.claim("not-sealed", false).await.unwrap(), None, "other deliveries still go in");
     }
 
     #[test]

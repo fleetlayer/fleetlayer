@@ -775,6 +775,7 @@ impl Handler for FromControl {
             l::method::RESOLVE => crate::sealed_names::resolve(&self.node, params(p)?).await,
             l::method::DELIVER => {
                 let mut r: DeliverRequest = params(p)?;
+                let sealed = r.address.is_some();
                 // A message by sealed address: only if the address was sealed for this very message (sc-9581).
                 if let Some(raw) = r.address.take()
                     && let Some((name, label)) = crate::sealed_names::check_delivery(&self.node, &raw, &r).await?
@@ -804,7 +805,7 @@ impl Handler for FromControl {
                 let body = ext::message_body(&text, w, &token);
                 let meta = (r.outside_token.is_some() || r.outside_data || r.untrusted_sender)
                     .then(|| ext::outside_meta(&token));
-                let hold = hold_for(&r, deadline);
+                let hold = crate::deliver::Hold { sealed, ..hold_for(&r, deadline) };
                 let marks = crate::deliver::Marks {
                     untrusted: r.untrusted,
                     subkind: r.subkind,
@@ -935,7 +936,7 @@ fn remote_action(method: &str, p: &Value) -> Option<(String, String)> {
 /// over this link, never from anything on this node, and carry a mark no sender can choose. A subkind is the sender's
 /// (a session on another node, a service, an event's kind), so it never decides (sc-10032).
 fn hold_for(r: &DeliverRequest, deadline: Option<tokio::time::Instant>) -> crate::deliver::Hold {
-    crate::deliver::Hold { pass: r.usage_notice, repeat_key: r.repeat_key.clone(), deadline }
+    crate::deliver::Hold { pass: r.usage_notice, sealed: false, repeat_key: r.repeat_key.clone(), deadline }
 }
 
 /// Checks the `link` version the control plane settled on. One from before contracts answers without one: that's link

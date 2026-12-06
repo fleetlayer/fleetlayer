@@ -28,6 +28,10 @@ pub struct Held {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_key: Option<String>,
     pub at: jiff::Timestamp,
+    /// It came by sealed address: handed over, its delivery ID is remembered as long as the address can be used
+    /// (sc-10148).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -112,7 +116,7 @@ impl Holds {
         &self,
         session_id: &str,
         deliver: Deliver,
-        repeat_key: Option<String>,
+        (repeat_key, sealed): (Option<String>, bool),
     ) -> Option<(Waiting, usize)> {
         let mut st = self.state.lock().await;
         let why = match st.paused.get(session_id) {
@@ -120,7 +124,7 @@ impl Holds {
             None if st.draining.contains(session_id) => Waiting::Draining,
             None => return None,
         };
-        let n = Self::push(&mut st, session_id, deliver, repeat_key);
+        let n = Self::push(&mut st, session_id, deliver, (repeat_key, sealed));
         self.save(&st);
         Some((why, n))
     }
@@ -130,19 +134,19 @@ impl Holds {
     #[cfg(test)]
     pub async fn hold(&self, session_id: &str, deliver: Deliver, repeat_key: Option<String>) -> usize {
         let mut st = self.state.lock().await;
-        let n = Self::push(&mut st, session_id, deliver, repeat_key);
+        let n = Self::push(&mut st, session_id, deliver, (repeat_key, false));
         self.save(&st);
         n
     }
 
-    fn push(st: &mut State, session_id: &str, deliver: Deliver, repeat_key: Option<String>) -> usize {
+    fn push(st: &mut State, session_id: &str, deliver: Deliver, (repeat_key, sealed): (Option<String>, bool)) -> usize {
         let list = st.held.entry(session_id.to_string()).or_default();
         if let Some(k) = &repeat_key {
             list.retain(|h| h.repeat_key.as_ref() != Some(k));
         }
         // a resend of the same message (its delivery ID) is held once, in its newest place
         list.retain(|h| h.deliver.delivery_id != deliver.delivery_id);
-        list.push(Held { deliver, repeat_key, at: jiff::Timestamp::now() });
+        list.push(Held { deliver, repeat_key, at: jiff::Timestamp::now(), sealed });
         // past the cap the oldest go, never the one a release is handing over now
         let handing = st.handing.get(session_id);
         let over = list.len().saturating_sub(HELD_MAX);
@@ -346,20 +350,39 @@ mod tests {
 
     /// A release drains one message at a time, each on disk until it's handed over: a restart mid-release resumes it,
     /// and a message sent meanwhile waits behind the held ones.
+    /// sc-10148: a message by sealed address keeps saying so while it's held, across a restart, so its handover
+    /// remembers its delivery ID as long as its address can be used.
+    #[tokio::test]
+    async fn a_held_message_keeps_its_sealed_mark() {
+        crate::test_watchdog::watch();
+        let dir = tempfile::tempdir().unwrap();
+        let h = Holds::new(dir.path().into());
+        h.set(vec![paused("s1")]).await;
+        h.hold_if_waiting("s1", d("sealed"), (None, true)).await;
+        h.hold_if_waiting("s1", d("plain"), (None, false)).await;
+        let again = Holds::new(dir.path().into());
+        assert_eq!(again.set(vec![]).await, ["s1"]);
+        for (want, sealed) in [("sealed", true), ("plain", false)] {
+            let Next::Hand { held, .. } = again.next("s1").await else { panic!("{want} is next") };
+            assert_eq!((held.deliver.delivery_id.as_str(), held.sealed), (want, sealed));
+            again.done("s1", want).await;
+        }
+    }
+
     #[tokio::test]
     async fn a_release_drains_from_disk_and_new_messages_wait_behind_it() {
         crate::test_watchdog::watch();
         let dir = tempfile::tempdir().unwrap();
         let h = Holds::new(dir.path().into());
         h.set(vec![paused("s1")]).await;
-        assert!(matches!(h.hold_if_waiting("s1", d("a"), None).await, Some((Waiting::Paused(_), 1))));
-        h.hold_if_waiting("s1", d("b"), None).await;
+        assert!(matches!(h.hold_if_waiting("s1", d("a"), (None, false)).await, Some((Waiting::Paused(_), 1))));
+        h.hold_if_waiting("s1", d("b"), (None, false)).await;
         assert_eq!(h.set(vec![]).await, ["s1"]);
         assert_eq!(h.set(vec![]).await, Vec::<String>::new(), "already running");
         let Next::Hand { held: first, again } = h.next("s1").await else { panic!("a is next") };
         assert_eq!((first.deliver.delivery_id.as_str(), again), ("a", false));
         // sent while the release runs: behind the held ones
-        assert_eq!(h.hold_if_waiting("s1", d("c"), None).await, Some((Waiting::Draining, 3)));
+        assert_eq!(h.hold_if_waiting("s1", d("c"), (None, false)).await, Some((Waiting::Draining, 3)));
         h.done("s1", "a").await;
         let Next::Hand { .. } = h.next("s1").await else { panic!("b is next") };
         // the node restarts while b is being handed over: b and c are still there, the next set resumes the release,
@@ -372,7 +395,7 @@ mod tests {
             again.done("s1", want).await;
         }
         assert_eq!(again.next("s1").await, Next::Done);
-        assert_eq!(again.hold_if_waiting("s1", d("e"), None).await, None, "drained: it goes in at once");
+        assert_eq!(again.hold_if_waiting("s1", d("e"), (None, false)).await, None, "drained: it goes in at once");
     }
 
     #[tokio::test]
@@ -380,11 +403,11 @@ mod tests {
         crate::test_watchdog::watch();
         let h = Holds::in_memory();
         h.set(vec![paused("s1")]).await;
-        h.hold_if_waiting("s1", d("first"), None).await;
+        h.hold_if_waiting("s1", d("first"), (None, false)).await;
         h.set(vec![]).await;
         let Next::Hand { .. } = h.next("s1").await else { panic!("first is next") };
         for i in 0..HELD_MAX {
-            h.hold_if_waiting("s1", d(&format!("m{i}")), None).await;
+            h.hold_if_waiting("s1", d(&format!("m{i}")), (None, false)).await;
         }
         let held = h.held_for("s1").await;
         assert_eq!(held[0].deliver.delivery_id, "first", "kept while it's handed over");
@@ -397,7 +420,7 @@ mod tests {
         crate::test_watchdog::watch();
         let h = Holds::in_memory();
         h.set(vec![paused("s1")]).await;
-        h.hold_if_waiting("s1", d("a"), None).await;
+        h.hold_if_waiting("s1", d("a"), (None, false)).await;
         h.set(vec![]).await;
         h.set(vec![paused("s1")]).await;
         assert_eq!(h.next("s1").await, Next::Paused);

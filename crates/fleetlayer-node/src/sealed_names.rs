@@ -318,18 +318,41 @@ pub async fn open_started(node: &Node, target: &str, id: Option<&str>, started: 
     }
 }
 
-/// Start IDs already used here, with when: a sealed start is served once.
-static USED_STARTS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> =
-    std::sync::LazyLock::new(Default::default);
+/// Held while the start IDs used here are read, checked and written back, so two starts can't both take one.
+static USED_STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The tab and start ID a start by sealed tab names, for a caller on `caller_node`: sealed by that node, and only
-/// once (an ID is remembered for as long as its address is fresh; a restart forgets them, so within those ten minutes
-/// the plane could ask for the same start again, which the caller's limits and approvals still count).
+/// once. An ID is remembered for as long as its address could still be used, in `sealed-starts.json` in the state
+/// directory, so a restart doesn't let the plane ask for the same start again (sc-10148).
 pub async fn open_start(node: &Node, raw: &Value, caller_node: &str) -> Result<(String, String), RpcError> {
     let (sealer, a) = open(node, raw).await?;
     let now = jiff::Timestamp::now().as_millisecond();
-    let mut used = USED_STARTS.lock().unwrap_or_else(|p| p.into_inner());
-    take_start(&sealer, a, caller_node, now, &mut used)
+    take_start_saved(&crate::sync::state_dir(node).join("sealed-starts.json"), &sealer, a, caller_node, now)
+}
+
+/// [`take_start`] against the IDs recorded in `path`, recording this one before it's served.
+fn take_start_saved(
+    path: &std::path::Path,
+    sealer: &str,
+    a: Address,
+    caller_node: &str,
+    now: i64,
+) -> Result<(String, String), RpcError> {
+    let _held = USED_STARTS.lock().unwrap_or_else(|p| p.into_inner());
+    let mut used: std::collections::HashMap<String, i64> =
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let taken = take_start(sealer, a, caller_node, now, &mut used)?;
+    // Not served unless it's remembered: a start that can't be recorded could be asked for again.
+    let staged = path.with_extension("json.tmp");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    serde_json::to_vec(&used)
+        .map_err(std::io::Error::other)
+        .and_then(|b| std::fs::write(&staged, b))
+        .and_then(|()| std::fs::rename(&staged, path))
+        .map_err(|e| RpcError::internal(format!("recording a sealed start, so it can't be served twice: {e}")))?;
+    Ok(taken)
 }
 
 fn take_start(
@@ -356,10 +379,12 @@ fn take_start(
     if sealer != caller_node {
         return Err(RpcError::refused("a start whose sealed tab another node sealed: nothing started"));
     }
-    used.retain(|_, at| now - *at <= MAX_AGE_MS + 60_000);
-    if used.insert(id.clone(), now).is_some() {
+    // An address is used up to MAX_AGE_MS after it was sealed, by a clock up to a minute ahead; a minute more spare.
+    used.retain(|_, at| now - *at < MAX_AGE_MS + 120_000);
+    if used.contains_key(&id) {
         return Err(RpcError::refused("that start was served already: nothing started"));
     }
+    used.insert(id.clone(), now);
     Ok((a.to, id))
 }
 
@@ -549,6 +574,13 @@ mod tests {
         assert!(e.message.contains("served already"), "{}", e.message);
         // Long after: forgotten, as the address is too old to open by then.
         assert!(take_start("laptop", a("s01"), "laptop", MAX_AGE_MS + 120_000, &mut used).is_ok());
+        // Remembered across a restart (sc-10148): the IDs are read back from the file each time.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("state").join("sealed-starts.json");
+        assert!(take_start_saved(&file, "laptop", a("s09"), "laptop", 0).is_ok());
+        let e = take_start_saved(&file, "laptop", a("s09"), "laptop", 1).unwrap_err();
+        assert!(e.message.contains("served already"), "{}", e.message);
+        assert!(take_start_saved(&file, "laptop", a("s09"), "laptop", MAX_AGE_MS + 120_000).is_ok(), "once stale");
         // Sealed by another node than the caller's, or for a message.
         let e = take_start("server", a("s02"), "laptop", 0, &mut used).unwrap_err();
         assert!(e.message.contains("another node"), "{}", e.message);

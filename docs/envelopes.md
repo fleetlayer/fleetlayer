@@ -93,7 +93,13 @@ sender's name and label to what the plane holds a clear one to, and keeps only t
   resolved.
 - **An address belongs to one message.** It's sealed for the sending session and the delivery's ID, and the
   receiving node checks both, and that it names the session the plane delivered to, before delivering, so an
-  address can't be reused for another message or another session. Until names stop reaching the plane in the clear
+  address can't be reused for another message or another session. It's delivered at most once: the node remembers
+  the delivery's ID, on disk, for as long as the address could still be accepted (ten minutes, plus a minute for a
+  sender's clock running ahead), however many other deliveries arrive meanwhile, while the message is held for a
+  paused session, and across a restart. A message it can't record isn't taken, and a node whose record can't be read
+  takes none by sealed address until every address it could have held is too old to use. When it already
+  remembers as many as it keeps (4,096), it refuses a new one ("try again") rather than forget one early. A start by
+  sealed tab is served once in the same way. Until names stop reaching the plane in the clear
   (session lists, the plane's own notices), a plane could still deliver to a session by name without one.
 - **An offline node** gets the same refusal as without sealed names: the message isn't held for it.
 - **A name that matches no session there, or several,** gets that node's refusal, in words that don't repeat the
