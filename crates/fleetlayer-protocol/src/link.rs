@@ -825,6 +825,10 @@ pub struct ToolOpen {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
+    /// While names are sealed, when `caller` is the session's ID: its tab sealed to `node`, which names the caller's
+    /// tab group after it (sc-10037). The control plane passes it on in [`ToolServe`] unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -873,8 +877,11 @@ pub struct TerminalServe {
 pub struct ToolServe {
     pub stream_id: String,
     pub tool: String,
-    /// `<tab>@<node>` of the caller.
+    /// `<tab>@<node>` of the caller (`<session ID>@<node>` while names are sealed).
     pub caller: String,
+    /// [`ToolOpen::label`], as the caller's node sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<Value>,
 }
 
 /// A person takes over a session's browser tab from their device (sc-9817): the node serving the browser connects to

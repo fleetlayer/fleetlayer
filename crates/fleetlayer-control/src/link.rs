@@ -1113,6 +1113,10 @@ impl Handler for FromNode {
                         "a caller's name has no line breaks, control or hidden characters, and is at most 200 long",
                     ));
                 }
+                // A sealed tab for the tool's node (sc-10037), passed on unread: no larger than a sealed address.
+                if t.label.as_ref().is_some_and(|v| v.to_string().len() > 16 * 1024) {
+                    return Err(RpcError::invalid_params("a tool caller's sealed label is at most 16 KiB"));
+                }
                 let target = format!("tool:{}@{}", t.tool, t.node);
                 crate::authz::check_why(app, tenant, &caller, "use_tool", &target, t.justification.as_deref()).await?;
                 // Opened under a sensitive tool's strong approval for a while: the stream closes when it ends, and a
@@ -1140,7 +1144,7 @@ impl Handler for FromNode {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     app2.streams.forget(&id2).await;
                 });
-                let serve = l::ToolServe { stream_id: id.clone(), tool: t.tool.clone(), caller };
+                let serve = l::ToolServe { stream_id: id.clone(), tool: t.tool.clone(), caller, label: t.label.clone() };
                 if let Err(e) =
                     server.request_within::<_, Value>(l::method::TOOL_SERVE, &serve, Duration::from_secs(20)).await
                 {

@@ -47,6 +47,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A shared browser's tab groups show the session's tab while names are sealed (sc-10037).** A session using a shared
+  tool is named to the control plane by its session ID, so its tab group showed that ID. Its node now seals the tab to
+  the tool's node beside the request (`label` in `link/tool_open` and `link/tool_serve`, passed on unread); the tool's node names
+  a new server's tab group after it when the caller's own node sealed it for that session, and the plane still sees
+  only the ID. A tab used as a tool's argument (`{session}`) no longer starts with `-`.
 - **A claim lease its service can't apply is refused, or ends saying why** (sc-10264). A `gmail-filter` lease for an
   account the filter service doesn't have was accepted, approved and sat held with no filter. A kind can now name its
   `applier:`, which says which values it takes (`fleetlayer lease values`), so an acquire naming another is refused

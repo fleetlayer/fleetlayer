@@ -47,8 +47,8 @@ pub struct Address {
     /// The ID of the one delivery it was sealed for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<String>,
-    /// What it's for when it isn't a message's or a request's address: `start` (a start's new tab, [`seal_start`]) or
-    /// `started` (that tab sealed back, [`seal_started`]). Each is opened only where it's meant to be, so one can't
+    /// What it's for when it isn't a message's or a request's address: `start` (a start's new tab, [`seal_start`]),
+    /// `started` (that tab sealed back, [`seal_started`]) or `label` (a tool caller's tab, [`seal_label`]). Each is opened only where it's meant to be, so one can't
     /// be passed off as another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<String>,    /// The sending session's name and label, sealed so the plane sees only its ID (sc-9581, step 2b-ii C2): the
@@ -407,6 +407,39 @@ pub async fn seal_started(node: &Node, caller_node: &str, id: &str, started: &mu
     }
 }
 
+/// A shared tool's caller, named to the plane by its session ID while names are sealed, shows its tab where the tool
+/// runs (sc-10037): the tab sealed to the tool's node for that ID, which the plane passes on unread.
+pub async fn seal_label(node: &Node, target: &str, session_id: &str, tab: &str) -> Result<Value, RpcError> {
+    seal(node, target, &label_address(session_id, tab)).await
+}
+
+fn label_address(session_id: &str, tab: &str) -> Address {
+    Address {
+        to: tab.to_string(),
+        from_session: Some(session_id.to_string()),
+        delivery: None,
+        purpose: Some("label".into()),
+        from_name: None,
+        from_label: None,
+    }
+}
+
+/// The tab a tool's caller (`<session ID>@<node>`) sealed for itself ([`seal_label`]): only one its own node sealed,
+/// as a label, for that session. Anything else is ignored, and the tab group shows the ID.
+pub async fn open_label(node: &Node, raw: &Value, caller: &str) -> Option<String> {
+    let (from, a) = open(node, raw).await.ok()?;
+    label_for(&from, a, caller)
+}
+
+fn label_for(from: &str, a: Address, caller: &str) -> Option<String> {
+    let (id, caller_node) = caller.rsplit_once('@')?;
+    let ours = from == caller_node
+        && a.purpose.as_deref() == Some("label")
+        && a.from_session.as_deref() == Some(id)
+        && a.delivery.is_none();
+    ours.then_some(a.to)
+}
+
 /// `text` (a refusal, a prompt's error) with the tab a sealed start named taken out, for the plane to read.
 pub fn without_tab(text: &str, tab: &str) -> String {
     if tab.is_empty() {
@@ -622,5 +655,52 @@ mod tests {
                 assert_eq!(n.code, *c);
             }
         }
+    }
+
+    #[test]
+    fn a_tool_label_is_used_only_from_its_callers_node_for_that_session() {
+        let label = |purpose: Option<&str>, from: Option<&str>| Address {
+            to: "billing tests".into(),
+            from_session: from.map(str::to_string),
+            delivery: None,
+            purpose: purpose.map(str::to_string),
+            from_name: None,
+            from_label: None,
+        };
+        assert_eq!(label_address("abc123", "billing tests"), label(Some("label"), Some("abc123")));
+        let good = label(Some("label"), Some("abc123"));
+        assert_eq!(label_for("laptop", good.clone(), "abc123@laptop").as_deref(), Some("billing tests"));
+        // Sealed by another node, or for another session: ignored.
+        assert_eq!(label_for("desk", good.clone(), "abc123@laptop"), None);
+        assert_eq!(label_for("laptop", good.clone(), "def456@laptop"), None);
+        // A message's address, a start's: not a label.
+        assert_eq!(label_for("laptop", label(None, Some("abc123")), "abc123@laptop"), None);
+        assert_eq!(label_for("laptop", label(Some("start"), Some("abc123")), "abc123@laptop"), None);
+        assert_eq!(label_for("laptop", label(Some("started"), Some("abc123")), "abc123@laptop"), None);
+        assert_eq!(label_for("laptop", label(Some("label"), None), "abc123@laptop"), None);
+        let mut delivery = good;
+        delivery.delivery = Some("laptop-7".into());
+        assert_eq!(label_for("laptop", delivery, "abc123@laptop"), None);
+    }
+
+    #[test]
+    fn a_tool_label_opens_on_the_tool_node_from_the_callers_node_while_fresh() {
+        let (laptop, desk) = (signer(1), signer(2));
+        let server = age::pq::Identity::generate();
+        let now = jiff::Timestamp::now();
+        let ms = now.as_millisecond();
+        let a = label_address("abc123", "billing tests");
+        let sealed = seal_with(&laptop, "server", &server.to_public().to_string(), &a, now).unwrap();
+        let mut both = trusting(&laptop, "laptop");
+        both.extend(trusting(&desk, "desk"));
+        let (from, got) = open_with("server", &server, &both, &sealed, ms).unwrap();
+        assert_eq!(label_for(&from, got, "abc123@laptop").as_deref(), Some("billing tests"));
+        // Another node's label for the laptop's session: ignored.
+        let forged = seal_with(&desk, "server", &server.to_public().to_string(), &a, now).unwrap();
+        let (from, got) = open_with("server", &server, &both, &forged, ms).unwrap();
+        assert_eq!(label_for(&from, got, "abc123@laptop"), None);
+        // Stale, or sealed to another node: not opened.
+        assert!(open_with("server", &server, &both, &sealed, ms + MAX_AGE_MS + 1).is_err());
+        assert!(open_with("elsewhere", &server, &both, &sealed, ms).is_err());
     }
 }

@@ -1564,6 +1564,25 @@ pub fn outbound(filter: Option<&ToolFilter>, line: &str) -> String {
 /// A tool's arguments for one caller: `{session}` is the caller's tab made safe as a name ([`session_name`]), and
 /// `{caller}` is the caller as the control plane recorded it, `<tab>@<node>` (`-@<node>` for a script), for a tool that
 /// decides by who calls (the leases authority's shim). Each stays one argument: no shell reads them.
+/// The name a new server for `req`'s caller gets (`{session}`, its tab group): its tab, or while names are sealed the
+/// tab its node sealed to this one (sc-10037), else its session ID. Opening the label may ask the plane who the fleet's
+/// nodes are: a few seconds at most, then the ID.
+async fn group_name(node: &Node, req: &ToolServe) -> String {
+    let label = match &req.label {
+        Some(raw) => tokio::time::timeout(LABEL_WAIT, crate::sealed_names::open_label(node, raw, &req.caller))
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+    match label {
+        Some(tab) => session_name(&format!("{tab}@")),
+        None => session_name(&req.caller),
+    }
+}
+
+const LABEL_WAIT: Duration = Duration::from_secs(5);
+
 pub fn substitute(args: &[String], session: &str, caller: &str) -> Vec<String> {
     args.iter().map(|a| a.replace("{session}", session).replace("{caller}", caller)).collect()
 }
@@ -1580,8 +1599,9 @@ pub fn session_name(caller: &str) -> String {
     let tab = caller.split('@').next().unwrap_or("session");
     let s: String =
         tab.chars().filter(|c| c.is_ascii_alphanumeric() || " -_".contains(*c)).take(40).collect::<String>();
-    let s = s.trim().to_string();
-    if s.is_empty() || s == "-" { "session".into() } else { s }
+    // Never a leading `-`, which a tool's argument parser could take for an option.
+    let s = s.trim().trim_start_matches(['-', ' ']).to_string();
+    if s.is_empty() { "session".into() } else { s }
 }
 
 /// `*` matches any run of characters.
@@ -2636,7 +2656,6 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         tracing::warn!(tool = %tool.name, caller = %req.caller, "refused a tool connection: not in its allow list");
         return Err(RpcError::refused(format!("{} may not use {} on {}", req.caller, tool.name, node.name)));
     }
-    let name = session_name(&req.caller);
     if tool.url.is_some() {
         let up = upstream(&node, &tool).map_err(RpcError::refused)?;
         let ws = connect_stream(&node, &req.stream_id, "serve").await.map_err(|e| RpcError::refused(e.to_string()))?;
@@ -2675,6 +2694,7 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
         }
         // Its server stopped meanwhile: a new one, as for any connection.
     }
+    let name = group_name(&node, &req).await;
     let args: Vec<String> = substitute(&tool.args, &name, &req.caller);
     let mut env = tool.env.clone();
     // A browser that opens through Fleetlayer's opener gets the bridge: its tabs work in the background, and
@@ -2840,19 +2860,37 @@ const CALLER_WAIT: Duration = Duration::from_secs(10);
 /// plugins have listed it (a session herdr resumes after a restart): wait a little for its tab name, which names its
 /// tab group on the other machine.
 pub(crate) async fn caller_name(node: &Node, session_id: Option<&str>, address: Option<&str>) -> Result<String, String> {
+    caller(node, session_id, address).await.map(|(name, _)| name)
+}
+
+/// [`caller_name`], with the session it named (None for a shell).
+async fn caller(
+    node: &Node,
+    session_id: Option<&str>,
+    address: Option<&str>,
+) -> Result<(String, Option<crate::sessions::Session>), String> {
     let deadline = tokio::time::Instant::now() + CALLER_WAIT;
     loop {
-        let tab = caller_tab(node, session_id, address).await;
+        let found = caller_session(node, session_id, address).await;
         let named = session_id.is_some() || address.is_some();
-        if tab.is_some() || !named || tokio::time::Instant::now() >= deadline {
-            return tab.unwrap_or_else(|| Ok("-".into()));
+        if let Some(c) = found {
+            // A session that can't be named while names are sealed gets no tool: never the shell's (`-`).
+            let name = crate::sessions::Session::wire_name(node, Some(&c)).await.map_err(|e| e.message)?;
+            return Ok((name, Some(c)));
+        }
+        if !named || tokio::time::Instant::now() >= deadline {
+            return Ok(("-".into(), None));
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
-/// The calling session's tab, if this node knows the session by its ID or its address.
-async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>) -> Option<Result<String, String>> {
+/// The calling session, with a tab, if this node knows it by its ID or its address.
+async fn caller_session(
+    node: &Node,
+    session_id: Option<&str>,
+    address: Option<&str>,
+) -> Option<crate::sessions::Session> {
     let caller = match session_id {
         Some(id) => node.registry.get(id).await,
         None => None,
@@ -2862,10 +2900,24 @@ async fn caller_tab(node: &Node, session_id: Option<&str>, address: Option<&str>
         (None, Some(a)) => node.registry.by_address(a).await,
         (None, None) => None,
     };
-    match caller.as_ref().filter(|c| c.tab().is_some()) {
-        // A session that can't be named while names are sealed gets no tool: never the shell's (`-`).
-        Some(c) => Some(crate::sessions::Session::wire_name(node, Some(c)).await.map_err(|e| e.message)),
-        None => None,
+    caller.filter(|c| c.tab().is_some())
+}
+
+/// The caller's tab sealed to the tool's node when the plane knows it by its session ID (`wire`, names sealed): the
+/// tool's machine names the caller's tab group after it, and the plane still sees only the ID (sc-10037). None when
+/// it's named by its own name (names not sealed, or a tab that can't be a name), or its tab can't be sealed there
+/// (the tab group shows the ID).
+async fn caller_label(node: &Node, caller: &crate::sessions::Session, wire: &str, target: &str) -> Option<Value> {
+    let tab = caller.tab()?;
+    if wire == caller.name() || fleetlayer_protocol::ext::reserved_tab(tab) {
+        return None;
+    }
+    match crate::sealed_names::seal_label(node, target, wire, tab).await {
+        Ok(v) => Some(v),
+        Err(e) => {
+            tracing::debug!(target, "a tool caller's tab isn't sealed for its tab group: {}", e.message);
+            None
+        }
     }
 }
 
@@ -2882,7 +2934,11 @@ async fn open_now(
     line: &str,
 ) -> Result<tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, String> {
     let req: OpenRequest = serde_json::from_str(line).map_err(|e| format!("unreadable request: {e}"))?;
-    let caller_name = caller_name(node, req.session_id.as_deref(), req.address.as_deref()).await?;
+    let (caller_name, session) = caller(node, req.session_id.as_deref(), req.address.as_deref()).await?;
+    let label = match &session {
+        Some(c) => caller_label(node, c, &caller_name, &req.node).await,
+        None => None,
+    };
     let opened: ToolOpened = node
         .link
         .ask_through_restart(
@@ -2892,6 +2948,7 @@ async fn open_now(
                 node: req.node.clone(),
                 caller: caller_name,
                 justification: req.why.clone(),
+                label,
             },
             Duration::from_secs(30),
             false,
@@ -2919,6 +2976,8 @@ mod tests {
     fn session_names_are_safe_arguments() {
         assert_eq!(session_name("esign cert@laptop"), "esign cert");
         assert_eq!(session_name("-@laptop"), "session");
+        assert_eq!(session_name("--headless@laptop"), "headless");
+        assert_eq!(session_name("- x@laptop"), "x");
         assert_eq!(session_name("rm -rf /;$(x)@n"), "rm -rf x");
         assert_eq!(session_name(&format!("{}@n", "a".repeat(60))).len(), 40);
     }

@@ -2912,8 +2912,8 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   whose keys aren't anchored can't be sent to by name; a node's refusals must name nothing (the plane relays them),
   and resolving must come after the checks a sender would meet anyway, or asking becomes a way to probe names; a
   connected fleet's sessions can't be reached by sealed address yet; once on, a node keeps sealing until
-  `~/.local/state/fleetlayer/sealed-names` is deleted; senders go as their session IDs, so a shared browser's tab
-  groups are named by ID, and any marks the plane adds to a sender's label must come after the label, where the
+  `~/.local/state/fleetlayer/sealed-names` is deleted; senders go as their session IDs, so anything the far side shows
+  a person (a shared browser's tab group) needs the tab sealed to it beside the ID (sc-10037), and any marks the plane adds to a sender's label must come after the label, where the
   receiving node keeps them when it puts the sealed label back. Knowledge: `docs/envelopes.md#sealed-session-names`,
   `crates/fleetlayer-node/src/sealed_names.rs`, `crates/fleetlayer-control/src/route.rs` (`resolve_sealed`).
 

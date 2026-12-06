@@ -80,8 +80,11 @@ session ID (its label on the wire is `<id> (<node>)`), with its tab and label in
 receiving node shows the message as from them once it has checked the address. Every other request a session makes
 of the plane (session actions, transcript reads and searches, terminals, starts, handoffs, tiers, pages, roles,
 endpoints, shared tools) names the caller by its session ID the same way, so the plane decides and logs callers by
-`<session id>@<node>`, and a start's prompt onto another node says it's from that ID. A tab group a shared browser
-opens for a session is named by that ID while names are sealed. A session whose agent has no session ID yet (a pane
+`<session id>@<node>`, and a start's prompt onto another node says it's from that ID. A shared tool is opened the
+same way, with the caller's tab sealed beside it to the tool's node (purpose `label`), so the tab group a shared
+browser opens for a session still shows its tab; the tool's node uses a label only if the caller's own node sealed it
+for that session ID, and while it's fresh like any sealed address, and shows the ID when it has none (a kept
+server a session comes back to keeps the name it had). A session whose agent has no session ID yet (a pane
 that's still starting) is refused until it has one, rather than named by its tab. The receiving node holds a sealed
 sender's name and label to what the plane holds a clear one to, and keeps only the plane's own marks after the label.
 
