@@ -1430,6 +1430,19 @@ impl Compiled {
             .map(|(p, o)| (p.clone(), o.clone()))
     }
 
+    /// Whether a message from `who` into the session `target` arrives as outside data because `who` is on a team's
+    /// machine and `target` on a person's own (sc-10256): everyone in the team can steer the team's agent, so its words
+    /// in her private session would be anyone's words passing as trusted ones, and her session's reply could go back to
+    /// the shared transcript. Only once the tenant has more than one person; never without a scope.
+    pub fn team_to_person(&self, scope: Option<Scope>, who: &str, target: &str) -> bool {
+        let Some(s) = scope else { return false };
+        let Some((name, _)) = target.rsplit_once('@') else { return false };
+        if name.is_empty() || name == "-" || name.contains(':') || Compiled::one_person(s) {
+            return false;
+        }
+        self.owner_of(scope, who).starts_with("team:") && self.owner_of(scope, target).starts_with("person:")
+    }
+
     /// Whether an agent of a team's node is reaching something a member of that team owns: the built-in
     /// `default_team_message` lets it message them (a 'ci' session telling whoever pushed), never more.
     pub fn team_agent_to_member(scope: Option<Scope>, who_owner: &str, target_owner: &str) -> bool {
@@ -2424,6 +2437,22 @@ owners:
         assert!(!deny.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
         let none = Compiled::parse("version: 2\ndefault: allow\ndefault_people: deny\n").unwrap();
         assert!(!none.decide_in(s, "person:a", "sign_in", "service:hub", false).unwrap().allowed);
+    }
+
+    /// sc-10256: a team's agent writing into a person's own session is outside data there; the other way round, and
+    /// between a person's own sessions, it isn't.
+    #[test]
+    fn a_teams_session_writes_into_a_persons_own_as_outside_data() {
+        let f = crate::directory::tests::example();
+        let s = Some(acme(&f));
+        let p = Compiled::parse("version: 2\ndefault: allow\n").unwrap();
+        // build-vm is engineering's, laptop is A's (in engineering), c-vm is C's.
+        assert!(p.team_to_person(s, "app@build-vm", "work@laptop"));
+        assert!(p.team_to_person(s, "app@build-vm", "work@c-vm"));
+        assert!(!p.team_to_person(s, "work@laptop", "app@build-vm"), "into the team's: the team's own words");
+        assert!(!p.team_to_person(s, "work@laptop", "other@laptop"));
+        assert!(!p.team_to_person(s, "app@build-vm", "person:a"), "a message to the person themselves");
+        assert!(!p.team_to_person(None, "app@build-vm", "work@laptop"));
     }
 
     /// sc-10253: once a tenant has more than one person, what's on a machine nobody owns is the admins' alone: a

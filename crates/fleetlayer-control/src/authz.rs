@@ -1634,6 +1634,19 @@ pub async fn outside_to_tenant(app: &App, home: &str, who: &str, target: &str) -
     false
 }
 
+/// Whether a message from `who`, an agent on a team's machine, into `target`, a session on a person's own machine,
+/// arrives as outside data (sc-10256): any tenant that decides it says so. Not knowing counts as yes.
+pub async fn team_to_person(app: &App, home: &str, who: &str, target: &str) -> bool {
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return true };
+    for t in fleet.deciders_from(Some(home), who, target) {
+        let Ok(p) = app.authz.policy(&app.db, &t.id).await else { return true };
+        if p.team_to_person(Some(Scope::from_home(&fleet, t, Some(home))), who, target) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether messages from `who` are delivered as outside data: any of its tenants says so.
 pub async fn untrusted(app: &App, home: &str, who: &str) -> bool {
     match policies_of(app, home, who).await {

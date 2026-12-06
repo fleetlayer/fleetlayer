@@ -137,6 +137,11 @@ Most releases need only the installer or a node's own update. These need more, o
   tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
   to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
   (their events are filtered per subscriber), and a plane of one person is unchanged.
+- **A shared session's messages into someone's own session are outside data** (security, sc-10256). Anyone in a team
+  can chat in its sessions, and those sessions may message their members' sessions, so one person could have the
+  shared agent ask the other's private session something and read the answer in the shared transcript. Once a tenant
+  has more than one person, such a message arrives as outside data, labelled "a team's session: anyone in the team can
+  steer it", so the private session treats it as a request to weigh, not its person's words.
 
 - **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
   began waiting for the link; one that worked out a session's tab while the link was down and found the link already

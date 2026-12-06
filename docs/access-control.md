@@ -235,10 +235,15 @@ until a rule allows it or the session is shared:
 | The agent's node is owned by | It reaches |
 |---|---|
 | a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in, or when the person is an admin (below) |
-| a team | that team's nodes and things; the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed) |
+| a team | that team's nodes and things; the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed), and once the tenant has more than one person each such message arrives as outside data, its sender labelled "a team's session: anyone in the team can steer it" |
 | the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the AI auth hub, a secrets source) |
 | nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's, never a channel nobody owns |
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
+
+**A team's message into someone's own session is marked, not stopped.** The receiving agent reads it as outside data
+and is told who can steer its sender, but it can still answer, and the team's session can read the reply. Even a
+person's own agent on the team's machine counts as the team's: anyone in the team can steer it. To keep a private
+session out of reach, deny `message` to it from the team's machine in the policy.
 
 **A service is its token's tenant's alone.** `service:<name>` is a member only of the tenant whose send token it
 used. Another tenant's token of the same name is refused here, even towards an agent, and never counts as this

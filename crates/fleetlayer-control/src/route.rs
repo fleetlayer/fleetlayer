@@ -1791,8 +1791,10 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     // the tenant's own node by an agent that isn't the tenant's (it would steer a session that reaches everything).
     let by_policy = crate::authz::untrusted(app, tenant, &from).await;
     let to_tenant = crate::authz::outside_to_tenant(app, tenant, &from, &s.to).await;
+    // A team's session writing into one person's own: anyone in the team may have steered it (sc-10256).
+    let from_team = !to_tenant && crate::authz::team_to_person(app, tenant, &from, &s.to).await;
     // The sending node already marked text its sender called outside data; the policy's mark is added here.
-    let untrusted = by_policy || to_tenant || s.untrusted || from_opened;
+    let untrusted = by_policy || to_tenant || from_team || s.untrusted || from_opened;
     let mut sender = From { node: Some(from_node.into()), ..s.from };
     if from_opened {
         sender.label = format!("{} (talks to other fleets)", sender.label);
@@ -1800,6 +1802,8 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         sender.label = format!("{} (reads untrusted input)", sender.label);
     } else if to_tenant {
         sender.label = format!("{} (not one of the tenant's own agents)", sender.label);
+    } else if from_team {
+        sender.label = format!("{} (a team's session: anyone in the team can steer it)", sender.label);
     }
     // too little left to hand it over before the sender stops waiting: refused for certain, never sent on with nothing
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1816,7 +1820,7 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         from: sender,
         text: s.text,
         outside_data: s.untrusted || from_opened,
-        untrusted_sender: by_policy || to_tenant,
+        untrusted_sender: by_policy || to_tenant || from_team,
         queue: s.queue,
         repeat_key: s.repeat_key,
         outside_token: None,

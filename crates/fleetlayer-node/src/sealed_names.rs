@@ -71,7 +71,12 @@ pub fn wire_label(session_id: &str, node: &str) -> String {
 /// Only the marks the control plane adds are kept after it, so a plane can't add words of its own to a label the
 /// sending node vouched for.
 pub fn restore_label(wire: &str, session_id: &str, node: &str, sealed: &str) -> String {
-    const MARKS: [&str; 3] = [" (talks to other fleets)", " (reads untrusted input)", " (not one of the tenant's own agents)"];
+    const MARKS: [&str; 4] = [
+        " (talks to other fleets)",
+        " (reads untrusted input)",
+        " (not one of the tenant's own agents)",
+        " (a team's session: anyone in the team can steer it)",
+    ];
     match wire.strip_prefix(&wire_label(session_id, node)) {
         Some(rest) if rest.is_empty() || MARKS.contains(&rest) => format!("{sealed}{rest}"),
         _ => sealed.to_string(),
@@ -582,6 +587,12 @@ mod tests {
         let wire = format!("{} (reads untrusted input)", wire_label("p1", "laptop"));
         assert_eq!(restore_label(&wire, "p1", "laptop", "planning (laptop)"), "planning (laptop) (reads untrusted input)");
         assert_eq!(restore_label("p1 (laptop)", "p1", "laptop", "planning (laptop)"), "planning (laptop)");
+        let team = "p1 (laptop) (a team's session: anyone in the team can steer it)";
+        assert_eq!(
+            restore_label(team, "p1", "laptop", "planning (laptop)"),
+            "planning (laptop) (a team's session: anyone in the team can steer it)",
+            "the team mark (sc-10256) survives sealing"
+        );
         // A label the plane put in place of the sender's gives way to the sealed one.
         assert_eq!(restore_label("Fleetlayer", "p1", "laptop", "planning (laptop)"), "planning (laptop)");
         // Words the plane adds of its own after the placeholder are dropped.
