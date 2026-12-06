@@ -859,6 +859,20 @@ pub async fn dial_peer(address: &str, allow_private: bool) -> Result<Ws, String>
 /// `peer_private_addresses` allows them), then the connection made to that checked address, so a name that resolves
 /// differently a moment later can't redirect it. Frames are capped at 256 KiB.
 async fn dial(address: &str, allow_private: bool) -> Result<Ws, String> {
+    let (_, _, first) = resolve_checked(address, allow_private).await?;
+    let tcp = tokio::net::TcpStream::connect(first).await.map_err(|e| format!("dialling {address}: {e}"))?;
+    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(256 * 1024))
+        .max_frame_size(Some(256 * 1024));
+    let (ws, _) = tokio_tungstenite::client_async_tls_with_config(address, tcp, Some(config), None)
+        .await
+        .map_err(|e| format!("dialling {address}: {e}"))?;
+    Ok(ws)
+}
+
+/// Another plane's address resolved once and checked: its URL's host, and the one address to connect to (private ones
+/// only when `peer_private_addresses` allows them).
+async fn resolve_checked(address: &str, allow_private: bool) -> Result<(String, u16, std::net::SocketAddr), String> {
     let url = url::Url::parse(address).map_err(|e| format!("{address}: {e}"))?;
     let host = url.host_str().ok_or_else(|| format!("{address} has no host"))?.trim_matches(['[', ']']).to_string();
     let port = url.port_or_known_default().ok_or_else(|| format!("{address} has no port"))?;
@@ -870,14 +884,40 @@ async fn dial(address: &str, allow_private: bool) -> Result<Ws, String> {
             "{host} is on loopback or a private network: set peer_private_addresses: true in control.yaml to allow it"
         ));
     }
-    let tcp = tokio::net::TcpStream::connect(first).await.map_err(|e| format!("dialling {address}: {e}"))?;
-    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(256 * 1024))
-        .max_frame_size(Some(256 * 1024));
-    let (ws, _) = tokio_tungstenite::client_async_tls_with_config(address, tcp, Some(config), None)
-        .await
-        .map_err(|e| format!("dialling {address}: {e}"))?;
-    Ok(ws)
+    Ok((host, port, first))
+}
+
+/// The versions of the peer link another plane speaks, from its public `GET /v1/contracts` (docs/compatibility.md),
+/// asked of the address its `/v1/peer` is dialled at, checked the same way. `None` when it doesn't say (a plane from
+/// before contracts answers 404) or can't be asked: the link is then dialled without a contract, as before.
+pub async fn peer_link_versions(address: &str, allow_private: bool) -> Option<[u32; 2]> {
+    let mut url = url::Url::parse(address).ok()?;
+    let scheme = match url.scheme() {
+        "wss" => "https",
+        "ws" => "http",
+        _ => return None,
+    };
+    url.set_scheme(scheme).ok()?;
+    url.set_path("/v1/contracts");
+    url.set_query(None);
+    let (host, _, first) = resolve_checked(address, allow_private).await.ok()?;
+    let client = reqwest::Client::builder()
+        .resolve(&host, first)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?;
+    let r = client.get(url).send().await.ok()?;
+    if !r.status().is_success() {
+        return None;
+    }
+    if r.content_length().is_some_and(|n| n > 64 * 1024) {
+        return None;
+    }
+    let body = r.bytes().await.ok().filter(|b| b.len() <= 64 * 1024)?;
+    let v: serde_json::Value = serde_json::from_slice(&body).ok()?;
+    let c = v["contracts"].as_array()?.iter().find(|c| c["name"] == "peer-link")?;
+    serde_json::from_value(c["versions"].clone()).ok()
 }
 
 // ---------------------------------------------------------------- the server's side
@@ -1262,13 +1302,24 @@ pub(crate) mod tests {
 
     /// An inviting plane listening at `/v1/peer` on a loopback port, with its own keys.
     async fn listen(app: Arc<App>, keys: Arc<TestKeys>) -> String {
-        let router = axum::Router::new().route(
+        serve_peer(app, keys, false).await
+    }
+
+    /// `/v1/peer`, and `/v1/contracts` when `contracts`: a plane from before contracts doesn't answer it.
+    async fn serve_peer(app: Arc<App>, keys: Arc<TestKeys>, contracts: bool) -> String {
+        let mut router = axum::Router::new().route(
             "/v1/peer",
             axum::routing::get(move |ws: WebSocketUpgrade| {
                 let (app, keys) = (app.clone(), keys.clone() as Arc<dyn PlaneKeys>);
                 async move { ws.on_upgrade(move |s| accept(app, keys, s)) }
             }),
         );
+        if contracts {
+            router = router.route(
+                "/v1/contracts",
+                axum::routing::get(|| async { axum::Json(fleetlayer_protocol::contract::registry_json()) }),
+            );
+        }
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         tokio::spawn(async move { axum::serve(l, router).await });
@@ -1616,6 +1667,68 @@ pub(crate) mod tests {
         assert!(!a.links.peers.up(&kb.id()).await && !b.links.peers.up(&ka.id()).await);
     }
 
+    /// Two planes that both speak contracts link with the contract handshake (docs/compatibility.md) and record it on
+    /// both sides; from then on a plain hello from that peer is refused (a man in the middle can't take the link back
+    /// to the plain handshake), and an offer with no version in common is told which side to upgrade.
+    #[tokio::test]
+    async fn planes_that_speak_contracts_agree_one_and_never_go_back_to_the_plain_handshake() {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as M;
+        let (a, b) = (app().await, app().await);
+        let (ka, kb) = (TestKeys::new(), TestKeys::new());
+        let t = crate::db::DEFAULT_TENANT;
+        let address = serve_peer(a.clone(), ka.clone(), true).await;
+        let text = invite(&a.db, t, &ka.id(), &address, "beta", 3600, "admin").await.unwrap();
+        join_plane(&b, kb.as_ref(), t, &text, "alpha", None, true, "admin").await.unwrap();
+        activate_confirmed(&a.db, &ka.confirmed(&kb.id()), now()).await.unwrap();
+        activate_confirmed(&b.db, &kb.confirmed(&ka.id()), now()).await.unwrap();
+        configure(None, true);
+        assert_eq!(
+            peer_link_versions(&address, true).await,
+            Some(fleetlayer_protocol::contract::get("peer-link").range())
+        );
+        tokio::spawn(crate::peer_link::dialler(b.clone(), kb.clone(), Duration::from_millis(50)));
+        eventually("a link on both sides", async || {
+            a.links.peers.up(&kb.id()).await && b.links.peers.up(&ka.id()).await
+        })
+        .await;
+        let pinned = async |db: &Db, plane: &str| -> Option<i64> {
+            sqlx::query_scalar("SELECT link_contract FROM peers WHERE plane_id = ?")
+                .bind(plane)
+                .fetch_one(db)
+                .await
+                .unwrap()
+        };
+        let version = i64::from(fleetlayer_protocol::contract::get("peer-link").version);
+        assert_eq!(pinned(&a.db, &kb.id()).await, Some(version), "the acceptor recorded it");
+        assert_eq!(pinned(&b.db, &ka.id()).await, Some(version), "the dialler recorded it");
+        assert_eq!(
+            b.links.peers.request(&ka.id(), "ping", json!({}), Duration::from_secs(5)).await.unwrap(),
+            json!({})
+        );
+
+        let hello = |contract: Option<Value>| {
+            let mut p = json!({"protocol": fleetlayer_plane::link::PROTOCOL, "suite": fleetlayer_plane::link::SUITE,
+                "plane": kb.id(), "nonce": b64(&[1u8; 32]), "eph": b64(&[2u8; 32]), "kem": ""});
+            if let Some(c) = contract {
+                p["contract"] = c;
+            }
+            json!({"jsonrpc": "2.0", "id": 1, "method": "peer/hello", "params": p}).to_string()
+        };
+        // A plain hello from a peer that agreed a contract before: one generic refusal, before anything is signed.
+        let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
+        ws.send(M::Text(hello(None).into())).await.unwrap();
+        let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };
+        assert!(r.contains(crate::peer_link::REFUSED), "{r}");
+        // An offer with no version in common: told this side must upgrade.
+        let (mut ws, _) = tokio_tungstenite::connect_async(address.as_str()).await.unwrap();
+        ws.send(M::Text(hello(Some(json!({"name": "peer-link", "versions": [90, 91]}))).into())).await.unwrap();
+        let M::Text(r) = ws.next().await.unwrap().unwrap() else { panic!() };
+        assert!(r.contains("Upgrade this control plane"), "{r}");
+        // A plane from before contracts (no /v1/contracts) is dialled as before.
+        assert_eq!(peer_link_versions(&listen(a.clone(), ka.clone()).await, true).await, None);
+    }
+
     /// A linked node standing in for a plane's machine: it takes every delivery, keeping each.
     #[derive(Default)]
     pub(crate) struct Sessions {
@@ -1832,7 +1945,10 @@ pub(crate) mod tests {
         assert!((1000..=6500).contains(&told), "{told}");
         let hurried = json!({"fx": "fx_00000000000000ee", "from": "pitch@laptop", "to": "desk@home", "text": "now",
             "deadlineMs": 500});
-        assert_eq!(b.links.peers.request(&ka.id(), "peer/send", hurried, within).await.unwrap()["result"], "not delivered");
+        assert_eq!(
+            b.links.peers.request(&ka.id(), "peer/send", hurried, within).await.unwrap()["result"],
+            "not delivered"
+        );
         let claimed: Option<String> = sqlx::query_scalar("SELECT result FROM peer_fx WHERE fx = 'fx_00000000000000ee'")
             .fetch_optional(&a.db)
             .await

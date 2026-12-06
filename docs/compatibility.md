@@ -81,7 +81,23 @@ is the one to upgrade, and the message says so:
 
 > This control plane speaks link 3; the node speaks 1–2. Upgrade the node to Fleetlayer 0.5.0 or later.
 
-A build from before versioned contracts sends no offer, and is refused the same way, as the older side.
+A build from before versioned contracts sends no offer. The node link and the plugin contract take that as version 1
+(a plugin's `protocol`), so builds from just before contracts keep working; anything newer refuses it as the older
+side.
+
+### Between control planes
+
+The peer link has two more rules, because an attacker between two planes could otherwise strip the offer and push
+them back to an older handshake:
+
+- **The offer and the answer are bound into the link's proof.** Both sides hash them, with the handshake's
+  transcript, before signing it, so a link whose offer or answer was changed on the way fails its proof.
+- **Once two planes have agreed a version, neither goes back.** Each plane records the version it agreed with each
+  peer, and refuses a plain hello (one with no offer) from a peer it has a version for.
+
+Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it
+has agreed a version with that peer before), so a plane from before contracts still links in the old way the first
+time.
 
 ## Stages
 

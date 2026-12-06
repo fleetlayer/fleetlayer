@@ -174,6 +174,15 @@ pub fn transcript(
     ])
 }
 
+/// The transcript of a handshake that agreed the peer-link contract (docs/compatibility.md): the plain transcript with
+/// the dialler's offer and the acceptor's answer (each as canonical JSON: keys sorted, no whitespace, UTF-8, no floats)
+/// folded in under their own label, every part length-prefixed. A man in the middle who strips or changes either one
+/// makes the two sides' transcripts differ, so the proofs fail; a handshake without a contract keeps the plain
+/// transcript, unchanged.
+pub fn bind_contract(transcript: &[u8; 32], offer: &Value, answer: &Value) -> [u8; 32] {
+    h(&[b"fleetlayer-peer-link contract", transcript, canonical(offer).as_bytes(), canonical(answer).as_bytes()])
+}
+
 /// What a link proof signs. Unknown fields are refused when it's checked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -332,6 +341,16 @@ mod tests {
         assert_ne!(session_keys(&sd, &[0u8; 32], &t).0, d2a);
         // Another ciphertext is another transcript, and another secret on the dialler's side (implicit rejection).
         let (ct2, _) = encapsulate(&ek).unwrap();
+        // A contract folded in changes it, and so does a different offer or answer.
+        let offer = json!({"name": "peer-link", "versions": [2, 2], "capabilities": []});
+        let answer = json!({"name": "peer-link", "version": 2, "capabilities": []});
+        let bound = bind_contract(&t, &offer, &answer);
+        assert_ne!(bound, t);
+        assert_eq!(bound, bind_contract(&t, &offer, &answer));
+        assert_ne!(
+            bound,
+            bind_contract(&t, &json!({"name": "peer-link", "versions": [1, 2], "capabilities": []}), &answer)
+        );
         let t3 = transcript(&card_d.id, &card_a.id, &nd, &na, &ed.public(), &ea.public(), &ek, &ct2, &cd, &ca);
         assert_ne!(t3, t);
         let mut bad_ct = ct.clone();

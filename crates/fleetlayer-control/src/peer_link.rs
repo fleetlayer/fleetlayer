@@ -11,6 +11,13 @@
 //! 4. acceptor → `{proof}`: only once the dialler's card and proof check out against an active peer's pinned history,
 //!    so a stranger never gets a signature from this plane's signer.
 //!
+//! **Its version** (the `peer-link` contract, docs/compatibility.md): the dialler sends `contract` (its offer) in the
+//! hello when the acceptor's public `GET /v1/contracts` lists the peer link, or when the two agreed one before; the
+//! acceptor answers with `contract` (the version and capabilities) only to a hello that had one, since a plane from
+//! before contracts refuses fields it doesn't know. Both are folded into the transcript (`bind_contract`), so a change
+//! to either fails the proofs. Each side records the version agreed (`peers.link_contract`) and from then on refuses a
+//! handshake with that peer that comes without one: stripping the listing or the offer can't quietly downgrade it.
+//!
 //! Then every frame is binary, sealed one way each with the session keys (`fleetlayer_plane::link::Sealer`), carrying
 //! JSON-RPC. The link takes only `ping`, `peer/card`, `peer/suspended` and `peer/send` (stage 3's messages, refused
 //! until they're switched on) and closes on anything else, on a frame that doesn't open, and on a text frame.
@@ -550,6 +557,30 @@ impl Wire {
 
 // ---------------------------------------------------------------- the handshake
 
+/// Whether this plane has agreed a peer-link contract with this peer before (`peers.link_contract`): from then on, a
+/// handshake with it must carry one.
+async fn contract_pinned(db: &Db, plane: &str) -> bool {
+    sqlx::query_scalar::<_, Option<i64>>("SELECT link_contract FROM peers WHERE plane_id = ? AND state = 'active'")
+        .bind(plane)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .is_some()
+}
+
+/// Records the peer-link version a handshake with this peer agreed.
+async fn pin_contract(db: &Db, plane: &str, version: u32) -> Result<(), String> {
+    sqlx::query("UPDATE peers SET link_contract = ? WHERE plane_id = ? AND state = 'active'")
+        .bind(i64::from(version))
+        .bind(plane)
+        .execute(db)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("recording the peer's link contract: {e}"))
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
@@ -560,6 +591,11 @@ pub struct Hello {
     pub nonce: String,
     pub eph: String,
     pub kem: String,
+    /// The dialler's offer for the peer-link contract (docs/compatibility.md), sent only to a plane whose
+    /// `/v1/contracts` lists it, or one this side has agreed a contract with before. Folded into the transcript with
+    /// the answer (`bind_contract`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<fleetlayer_protocol::contract::Offer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -569,6 +605,10 @@ struct HelloAnswer {
     eph: String,
     ct: String,
     card: Signed,
+    /// The acceptor's answer to the hello's `contract`, only when it had one: a plane from before contracts refuses
+    /// fields it doesn't know.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contract: Option<fleetlayer_protocol::contract::Answer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -629,6 +669,14 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     let kem = pl::KemSecret::generate()?;
     let nonce = random32()?;
     let kem_key = kem.public();
+    // The contract handshake with a plane that has said it speaks it, or that agreed one before (then always: a missing
+    // listing is no reason to go back to the plain one).
+    let pinned = contract_pinned(&app.db, &peer.plane).await;
+    let offer = if pinned || crate::peers::peer_link_versions(address, crate::peers::allow_private()).await.is_some() {
+        Some(fleetlayer_protocol::contract::get("peer-link").offer())
+    } else {
+        None
+    };
     let hello = Hello {
         protocol: pl::PROTOCOL.into(),
         suite: pl::SUITE.into(),
@@ -636,6 +684,7 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
         nonce: b64(&nonce),
         eph: b64(&eph.public()),
         kem: b64(&kem_key),
+        contract: offer.clone(),
     };
     let a = wire.ask(1, "peer/hello", serde_json::to_value(&hello).map_err(|e| e.to_string())?).await?;
     let a: HelloAnswer = serde_json::from_value(a).map_err(|e| format!("the other plane's answer: {e}"))?;
@@ -653,6 +702,17 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
         &own_signed,
         &a.card,
     );
+    let (t, agreed) = match (&offer, &a.contract) {
+        (None, None) => (t, None),
+        (Some(o), Some(answer)) => {
+            let agreed = fleetlayer_protocol::contract::get("peer-link")
+                .accept(answer)
+                .map_err(|m| m.message("control plane", "peer's control plane"))?;
+            (pl::bind_contract(&t, &json!(o), &json!(answer)), Some(agreed))
+        }
+        (Some(_), None) => return Err("the other plane answered the contract handshake without a contract".into()),
+        (None, Some(_)) => return Err("the other plane answered with a contract it wasn't offered".into()),
+    };
     let (d2a, a2d) = {
         let x = eph.agree(&eph_a)?;
         let k = kem.decapsulate(&ct)?;
@@ -669,6 +729,9 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     let b: ProveAnswer = serde_json::from_value(b).map_err(|e| after(format!("the other plane's proof: {e}")))?;
     let kid = pl::check_proof(&theirs, &b.proof, &own.id, Role::Acceptor, &t, now()).map_err(after)?;
     keep_card(&app.db, peer, &a.card, &theirs, now()).await.map_err(after)?;
+    if let Some(agreed) = &agreed {
+        pin_contract(&app.db, &peer.plane, agreed.version).await.map_err(after)?;
+    }
     let (sealer, opener) = (pl::Sealer::new(&d2a), pl::Opener::new(&a2d));
     match run(app.clone(), keys.clone(), peer.clone(), Role::Dialler, kid, wire, sealer, opener).await {
         End::Rehandshake => Ok(()),
@@ -739,6 +802,21 @@ async fn handshake_accept(
         if app.links.peers.held(&peer.plane).await {
             return Err(tell(format!("{} is held off after too many links", peer.name), None));
         }
+        // A peer that agreed a contract before never goes back to the plain handshake (a man in the middle stripping
+        // it); one with no version in common is told which side to upgrade.
+        let contract = match &h.contract {
+            None if contract_pinned(&app.db, &peer.plane).await => {
+                return Err(tell(format!("{} dialled without a contract after agreeing one before", peer.name), None));
+            }
+            None => None,
+            Some(o) => {
+                let (a, agreed) = fleetlayer_protocol::contract::get("peer-link").answer(Some(o)).map_err(|m| {
+                    let msg = m.message("control plane", "dialling control plane");
+                    tell(msg.clone(), Some(msg))
+                })?;
+                Some((o.clone(), a, agreed))
+            }
+        };
         let (nonce_d, eph_d, kem_d) = (
             unb64_32(&h.nonce, "nonce").map_err(|e| tell(e, None))?,
             unb64_32(&h.eph, "eph").map_err(|e| tell(e, None))?,
@@ -749,17 +827,20 @@ async fn handshake_accept(
         let (ct, k) = pl::encapsulate(&kem_d).map_err(|e| tell(e, None))?;
         let eph_a = pl::Ephemeral::generate().map_err(|e| tell(e, None))?;
         let nonce_a = random32().map_err(|e| tell(e, None))?;
-        Ok((peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a))
+        Ok((peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a, contract))
     }
     .await;
-    let (peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a) = match first {
+    let (peer, nonce_d, eph_d, kem_d, own_signed, own, ct, k, eph_a, nonce_a, contract) = match first {
         Ok(v) => v,
         Err((detail, public)) => {
             let _ = wire.send_text(answer(id, Err(public))).await;
             return Err(detail);
         }
     };
-    let reply = json!({"nonce": b64(&nonce_a), "eph": b64(&eph_a.public()), "ct": b64(&ct), "card": own_signed});
+    let mut reply = json!({"nonce": b64(&nonce_a), "eph": b64(&eph_a.public()), "ct": b64(&ct), "card": own_signed});
+    if let Some((_, answer, _)) = &contract {
+        reply["contract"] = json!(answer);
+    }
     wire.send_text(answer(id, Ok(reply))).await?;
 
     let Frame::Text(t) =
@@ -790,8 +871,15 @@ async fn handshake_accept(
             &p.card,
             &own_signed,
         );
+        let t = match &contract {
+            Some((offer, answer, _)) => pl::bind_contract(&t, &json!(offer), &json!(answer)),
+            None => t,
+        };
         let kid = pl::check_proof(&theirs, &p.proof, &own.id, Role::Dialler, &t, at)?;
         keep_card(&app.db, &peer, &p.card, &theirs, at).await?;
+        if let Some((_, _, agreed)) = &contract {
+            pin_contract(&app.db, &peer.plane, agreed.version).await?;
+        }
         let (d2a, a2d) = {
             let x = eph_a.agree(&eph_d)?;
             pl::session_keys(&x, &k, &t)
