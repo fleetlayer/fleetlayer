@@ -94,10 +94,10 @@ jobs:
           - { target: aarch64-apple-darwin, os: macos-15 }
           - { target: x86_64-apple-darwin, os: macos-15-intel }
     runs-on: ${{ matrix.os }}
+    # No id-token here: this job runs build code (every dependency's build script and proc macro), which must never be
+    # able to mint a certificate in this workflow's name. Signing and attestation happen in `draft`, which runs none.
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     timeout-minutes: 90
     env:
       TAG: ${{ needs.gate.outputs.tag }}
@@ -161,21 +161,20 @@ jobs:
       - name: Check the tarball
         shell: bash
         run: scripts/release/check-tarball "dist/fleetlayer-$TAG-${{ matrix.target }}.tar.gz" "${{ matrix.target }}"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: dist/*.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target }}
           path: dist/*.tar.gz
           retention-days: 3
 
+  # Runs no code from the commit built: it signs and attests the tarballs the build jobs uploaded.
   draft:
     needs: [gate, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
+      attestations: write
     env:
       TAG: ${{ needs.gate.outputs.tag }}
       COMMIT: ${{ needs.gate.outputs.commit }}
@@ -197,6 +196,9 @@ jobs:
             '{tag: $tag, commit: $commit, version: $version, height: $height, migrations: $migrations, builtAt: $at}' > build.json
           sha256sum -- *.tar.gz build.json > SHA256SUMS
           [ "$(grep -c '\.tar\.gz$' SHA256SUMS)" = 4 ] || { echo "not four tarballs" >&2; cat SHA256SUMS >&2; exit 1; }
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # The certificate names this workflow at refs/heads/main: what a node and a deployer pin for the main channel.
       - name: Sign the checksums
