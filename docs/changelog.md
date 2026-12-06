@@ -53,12 +53,12 @@ Most releases need only the installer or a node's own update. These need more, o
 - **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
   has finished its work to wrap up (file every loose end from its transcript), hand over its subscriptions, report and
   close, leaving new unrelated work to a fresh session, rather than answering every incoming notice with "nothing to do".
-- **The Android app reads sealed summaries (sc-9683, the app's part).** In the plane root settings, an admin's phone
+- **The phone apps read sealed summaries (sc-9683, the app's part).** Android, and the iPhone from iOS 26. In the plane root settings, an admin's phone
   can **Read sealed summaries here**: it makes its own sealing key, binds it with the admin key (face or fingerprint)
   and sends the binding to the plane, and the admins' machines seal each new summary to it too. The phone opens one
   only when it's sealed to it, for the session it's shown under, and signed by that node's key as the fleet lists it
   and the phone pinned the first time. The app also now shows the control plane's summary sentence, which it skipped
-  before. The iPhone app follows.
+  before.
 - **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
   to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
   for when they truly can't go on without the answer.

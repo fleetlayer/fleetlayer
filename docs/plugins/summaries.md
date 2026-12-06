@@ -58,8 +58,9 @@ binding with the admin key (asking for your face or fingerprint) and sends it to
 the admins' machines seal each new summary to the phone too, and the phone shows its sentence. The phone believes a
 summary only when it's sealed to it, it's for the node and session it's shown under, and that node's signing key
 signed it, the key the fleet lists for the node and that the phone pinned the first time it opened one from it (a
-changed key isn't believed). Summaries it can't open show no line. Android has it now; the iPhone app follows, and
-the Mac app and a member's own devices come later (sc-10321).
+changed key isn't believed). Summaries it can't open show no line. The Android app has it, and the iPhone app from
+iOS 26 (its key in the phone's own Keychain, never synced); the Mac app and a member's own devices come later
+(sc-10321).
 
 **Once on, it stays on.** The first time a node hears that summaries are sealed, it records when
 (`~/.local/state/fleetlayer/sealed-summaries`) and seals from then on, whatever the control plane says later. While
