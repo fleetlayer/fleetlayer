@@ -78,6 +78,9 @@ Most releases need only the installer or a node's own update. These need more, o
   status stay at the top of the window as the conversation scrolls (under the bar on a phone), with Details at their
   right; Details opens as a panel over the conversation. The message box stays at the bottom of the window all the way
   to the newest message, and the page opens at the newest message even when pictures in it load late.
+- **Session titles start with the work.** The dashboard drops a leading "The session" or "This session" from a
+  session's one-line summary, and the summaries plugin no longer writes one: the line is the session's title in a list of
+  sessions.
 - **Same-owner sealing starts by itself (sc-10378).** Without `same_owner` in node.yaml, a node starts sealing summaries
   and session names only to machines with its own owner the first time the owners the sign-in service shows (its own and
   its anchored nodes') include two different people or teams, and stays on (`same-owner` in its state folder): a plane

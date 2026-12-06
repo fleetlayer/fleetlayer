@@ -23,8 +23,8 @@ fn capabilities() -> Value {
         "prompts": {"answer": {"multiQuestion": true, "multiSelect": true, "other": true, "multiSelectOther": true}}})
 }
 
-/// The Leases page's rows (sc-10266): the build server's two holders and three in line, and a mail-filter claim
-/// kind with filters agents asked for while they watch CI, one that the mail service couldn't make.
+/// The Leases page's rows (sc-10266): the build server's two holders and three in line, a merge queue for main, and a
+/// mail-filter claim kind with filters agents asked for while they watch CI, one that the mail service couldn't make.
 fn lease_rows(readings: &mut Vec<Value>, now: i64) {
     let min = 60_000;
     let row = |id: u64, phase: &str, holder: &str, reason: &str, since: i64| {
@@ -44,6 +44,20 @@ fn lease_rows(readings: &mut Vec<Value>, now: i64) {
         b["data"]["ended"] = json!([{"id": 409, "phase": "held", "holder": "billing@workers", "reason": "cargo test",
             "startedAt": iso(now - 80 * min), "endedAt": iso(now - 52 * min), "why": "released", "whyWords": "released"}]);
     }
+    // A merge queue for main: one session at a time rebases, runs the tests and pushes, so two pushes never race.
+    readings.push(json!({"kind": "lease.kind", "key": "main-merge", "node": "edge", "at": iso(now - 20_000), "data": {
+        "description": "One merge to main at a time: rebase onto main, run the tests, push.",
+        "slots": 1, "held": 1, "waiting": 2, "asking": 0, "oldestWaitingSince": iso(now - 5 * min),
+        "holders": [{"holder": "billing@workers"}],
+        "waits": {"day": {"count": 14, "p50Secs": 300, "p95Secs": 840, "longestSecs": 1020, "agentHoursLost": 0.9}},
+        "leases": [
+            row(620, "held", "billing@workers", "merge the invoice export branch", 3 * min),
+            row(622, "waiting", "api-refactor@workers", "merge the token refresh change once CI is green", 5 * min),
+            row(623, "waiting", "docs-site@workers", "merge the search index rebuild", 2 * min),
+        ],
+        "ended": [{"id": 617, "phase": "held", "holder": "release-notes@workers", "reason": "merge the changelog for 0.9",
+            "startedAt": iso(now - 31 * min), "endedAt": iso(now - 19 * min), "why": "released", "whyWords": "released"}],
+    }}));
     let filter = |id: u64, holder: &str, query: &str, reason: &str, since: i64, applied: Option<i64>| {
         json!({"id": id, "phase": "held", "holder": holder, "reason": reason,
                "payload": {"account": "work", "query": query},
@@ -51,7 +65,7 @@ fn lease_rows(readings: &mut Vec<Value>, now: i64) {
                "expiresAt": iso(now - since + 4 * 60 * min), "appliedAt": applied.map(|a| iso(now - a))})
     };
     readings.push(json!({"kind": "lease.kind", "key": "mail-filter", "node": "edge", "at": iso(now - 20_000), "data": {
-        "description": "A mail filter that keeps CI emails out of the inbox while an agent fixes the build.",
+        "description": "A Gmail filter that keeps CI emails out of the inbox while an agent fixes the build.",
         "approval": true, "applier": true, "held": 3, "waiting": 0, "asking": 1, "holders": [],
         "leases": [
             filter(511, "api-refactor@workers", "from:ci@example.com subject:api", "fixing the API tests' CI runs", 25 * min, Some(24 * min)),

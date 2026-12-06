@@ -193,8 +193,11 @@ impl Session {
         self.meta.status.as_deref().unwrap_or("unknown")
     }
 
-    pub fn sentence(&self) -> Option<&str> {
-        self.summary.as_ref()?.get("sentence")?.as_str()
+    /// The summary's one sentence, without a leading "The session" or "This session": every line on the page is
+    /// about a session, so the words are noise (older summaries were told to say "the session").
+    pub fn sentence(&self) -> Option<String> {
+        let s = self.summary.as_ref()?.get("sentence")?.as_str()?;
+        Some(without_session_prefix(s))
     }
 
     /// `started by planning@laptop` (or resumed, handed off), when it has a recorded parent.
@@ -1016,5 +1019,42 @@ mod tests {
             "parent": {"subject": "planning@laptop", "via": "switch"}}))
         .unwrap();
         assert_eq!(s.parent_line().as_deref(), Some("switched to codex for planning@laptop"));
+    }
+}
+
+/// `s` without a leading "The session" or "This session" (and an "is" or a comma after it), its first letter
+/// capitalised.
+pub fn without_session_prefix(s: &str) -> String {
+    let t = s.trim_start();
+    let lower = t.to_lowercase();
+    let Some(rest) = ["the session", "this session"].iter().find_map(|p| {
+        let rest = lower.starts_with(p).then(|| &t[p.len()..])?;
+        let rest = rest.strip_prefix("'s").unwrap_or(rest);
+        rest.starts_with([' ', ':', ',']).then_some(rest)
+    }) else {
+        return s.to_string();
+    };
+    let rest = rest.trim_start_matches([',', ':', ' ']);
+    let rest = rest.strip_prefix("is ").unwrap_or(rest);
+    let mut c = rest.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => s.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod session_prefix_tests {
+    use super::without_session_prefix as w;
+
+    #[test]
+    fn drops_the_session_prefix() {
+        assert_eq!(w("The session fixed the sticky header (sc-1)."), "Fixed the sticky header (sc-1).");
+        assert_eq!(w("This session is waiting on CI."), "Waiting on CI.");
+        assert_eq!(w("The session's PR is merged."), "PR is merged.");
+        assert_eq!(w("the session: done."), "Done.");
+        assert_eq!(w("Session view bugs fixed."), "Session view bugs fixed.");
+        assert_eq!(w("The sessions list was redesigned."), "The sessions list was redesigned.");
+        assert_eq!(w("The session"), "The session");
     }
 }

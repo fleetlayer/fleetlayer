@@ -368,7 +368,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 tile("message-question", "warn"),
                 addr(&b.address()),
                 esc(&b.prompt_line().unwrap_or_default()),
-                esc(b.sentence().unwrap_or("")),
+                esc(&b.sentence().unwrap_or_default()),
                 esc(&ago_iso(b.meta.status_changed_at.as_deref(), now)),
             );
         }
@@ -476,7 +476,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
                 esc(&enc(&x.node)),
                 esc(&enc(&x.session_id)),
                 addr(&x.address()),
-                esc(&[x.share_line(), x.sentence().map(str::to_string)]
+                esc(&[x.share_line(), x.sentence()]
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>()
@@ -512,7 +512,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub clamp">{}</p></div></div>"#,
             session_dot(x),
             addr(&x.address()),
-            esc(x.sentence().unwrap_or("")),
+            esc(&x.sentence().unwrap_or_default()),
         );
     }
     if active.is_empty() {
@@ -966,7 +966,7 @@ fn session_row(x: &Session, now: i64) -> String {
         esc(x.harness()),
         x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
             + &usage_tag(x),
-        esc(&[x.share_line(), x.parent_line(), x.sentence().map(str::to_string)]
+        esc(&[x.share_line(), x.parent_line(), x.sentence()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -1477,7 +1477,7 @@ pub fn session_page(
     // What it is, folded: the chat is what the page is for.
     let mut facts = String::new();
     if let Some(s) = x.sentence() {
-        let _ = write!(facts, r#"<p class="session-sentence">{}</p>"#, esc(s));
+        let _ = write!(facts, r#"<p class="session-sentence">{}</p>"#, esc(&s));
     }
     let _ = write!(facts, r#"<dl class="facts"><dt>Session</dt><dd class="mono">{}</dd>"#, esc(&x.session_id));
     if let Some(cwd) = &x.cwd {
