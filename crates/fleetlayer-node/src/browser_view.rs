@@ -62,7 +62,8 @@ pub struct BridgeAt {
 
 impl PartialEq for BridgeAt {
     fn eq(&self, o: &Self) -> bool {
-        (&self.key, &self.path, &self.reads) == (&o.key, &o.path, &o.reads) && std::sync::Arc::ptr_eq(&self.typed, &o.typed)
+        (&self.key, &self.path, &self.reads) == (&o.key, &o.path, &o.reads)
+            && std::sync::Arc::ptr_eq(&self.typed, &o.typed)
     }
 }
 
@@ -154,7 +155,10 @@ pub async fn serve(node: Arc<Node>, req: l::BrowserViewServe) -> Result<Value, R
     })?;
     let view = check(&node, &req, now_ms())?;
     if !crate::openbao::key_path(&node).exists() {
-        return Err(RpcError::refused(format!("{} has no workload key yet, so it shows no browser tab to a phone", node.name)));
+        return Err(RpcError::refused(format!(
+            "{} has no workload key yet, so it shows no browser tab to a phone",
+            node.name
+        )));
     }
     let shaking = node
         .browser_views
@@ -247,9 +251,7 @@ fn check(node: &Node, req: &l::BrowserViewServe, now: i64) -> Result<View, RpcEr
 /// service at `issuer` pins in this node's `tenant` there. Answers the pin's person once the view is sealed.
 async fn accept<S>(node: &Node, (issuer, tenant): (&str, &str), view: View, ws: &mut S) -> Result<Sealed, String>
 where
-    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + futures::Sink<Message>
-        + Unpin,
+    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + futures::Sink<Message> + Unpin,
 {
     let hello: Hello = read_json(ws).await?;
     // Everything checkable here first: the sign-in service is asked only about a well-formed hello.
@@ -499,7 +501,11 @@ mod tests {
         let tool = |name: &str, command: &str| -> crate::tools::ToolConfig {
             serde_json::from_value(json!({"name": name, "command": command})).unwrap()
         };
-        let node = Node::for_test_tools(d.path(), vec![], vec![tool("browser", "npx @playwright/mcp"), tool("notes", "notes-mcp")]);
+        let node = Node::for_test_tools(
+            d.path(),
+            vec![],
+            vec![tool("browser", "npx @playwright/mcp"), tool("notes", "notes-mcp")],
+        );
         let now = 1_800_000_000_000;
         let req = |stream: &str, tool: &str, caller: &str, until: i64| l::BrowserViewServe {
             stream_id: "view-1".into(),
@@ -517,7 +523,10 @@ mod tests {
         let held = node.browser_views.add("s1", "browser", "review@agents", None);
         let _notes = node.browser_views.add("s2", "notes", "review@agents", None);
         let ok = check(&node, &req("s1", "browser", "review@agents", soon), now).unwrap();
-        assert_eq!((ok.node.as_str(), ok.session.as_str(), ok.stream_id.as_str()), (node.name.as_str(), "review@agents", "view-1"));
+        assert_eq!(
+            (ok.node.as_str(), ok.session.as_str(), ok.stream_id.as_str()),
+            (node.name.as_str(), "review@agents", "view-1")
+        );
         assert!(check(&node, &req("s1", "browser", "other@agents", soon), now).is_err(), "another session");
         assert!(check(&node, &req("s2", "notes", "review@agents", soon), now).is_err(), "not a browser");
         assert!(check(&node, &req("s1", "browser", "review@agents", now - 1), now).is_err(), "ended");
@@ -537,19 +546,18 @@ mod tests {
         use tokio_tungstenite::tungstenite::protocol::Role as WsRole;
         let p = phone();
         let public = base64::engine::general_purpose::STANDARD.encode(p.key.public_key().as_ref());
-        let app = axum::Router::new()
-            .route(
-                "/workload/approver_keys/{key}",
-                axum::routing::get(move |axum::extract::Path(key): axum::extract::Path<String>| {
-                    let public = public.clone();
-                    async move {
-                        if key != "apk_phone" {
-                            return Err(axum::http::StatusCode::NOT_FOUND);
-                        }
-                        Ok(axum::Json(json!({"key": key, "tenant": "t_home", "person": "p_nathan", "signKey": public})))
+        let app = axum::Router::new().route(
+            "/workload/approver_keys/{key}",
+            axum::routing::get(move |axum::extract::Path(key): axum::extract::Path<String>| {
+                let public = public.clone();
+                async move {
+                    if key != "apk_phone" {
+                        return Err(axum::http::StatusCode::NOT_FOUND);
                     }
-                }),
-            );
+                    Ok(axum::Json(json!({"key": key, "tenant": "t_home", "person": "p_nathan", "signKey": public})))
+                }
+            }),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let issuer = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -604,9 +612,13 @@ mod tests {
     fn only_a_key_the_sign_in_service_pins_here_proves() {
         let node_key = fleetlayer_secrets::workload::NodeKey::from_seed([8; 32]);
         let (p, other) = (phone(), phone());
-        let refused = |hello: &Hello, pin: &crate::openbao::Pin| answer(&view(), &node_key, hello, (pin, "t_home")).err();
+        let refused =
+            |hello: &Hello, pin: &crate::openbao::Pin| answer(&view(), &node_key, hello, (pin, "t_home")).err();
         assert!(refused(&p.hello(), &p.pin("t_other")).unwrap().contains("isn't the one the sign-in service pins"));
-        assert!(refused(&p.hello(), &other.pin("t_home")).unwrap().contains("isn't the one"), "a key the plane swapped in");
+        assert!(
+            refused(&p.hello(), &other.pin("t_home")).unwrap().contains("isn't the one"),
+            "a key the plane swapped in"
+        );
         let mut dana = p.pin("t_home");
         dana.person = "p_dana".into();
         assert!(refused(&p.hello(), &dana).unwrap().contains("someone other than"), "another person's phone");

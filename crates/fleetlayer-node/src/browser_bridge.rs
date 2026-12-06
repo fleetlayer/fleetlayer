@@ -41,11 +41,11 @@ use std::io::Write as _;
 
 #[path = "browser_bridge_view.rs"]
 mod view;
-pub use view::{VIEW_ENV, answer as view_answer};
-#[cfg(test)]
-pub(crate) use view::{FromNode as ViewFromNode, bind as view_bind, listen as view_listen};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
+#[cfg(test)]
+pub(crate) use view::{FromNode as ViewFromNode, bind as view_bind, listen as view_listen};
+pub use view::{VIEW_ENV, answer as view_answer};
 
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -796,6 +796,17 @@ impl Bridge {
     /// A message from Playwright's relay, on its way to the extension.
     pub fn on_relay(&mut self, text: String) -> Out {
         let mut out = Out::default();
+        // Every check below reads the message as JSON, so one the bridge can't read (a lone surrogate, nesting too
+        // deep), which Chrome's own parser might still take, never goes on unread: refused, answered by its ID when
+        // that leads the message as Playwright writes it (sc-10114).
+        if serde_json::from_str::<Value>(&text).is_err() {
+            self.events
+                .push("refused a message from the agent's browser driver that isn't JSON the bridge can read".into());
+            if let Some(id) = leading_id(&text) {
+                out.relay.push(json!({"id": id, "error": "the browser bridge couldn't read this command"}).to_string());
+            }
+            return out;
+        }
         // A tab being got back: its commands wait until it's attached again, and are read only then (by the guard too).
         if self.tabs.values().any(|t| t.back.is_some())
             && text.contains("chrome.debugger.")
@@ -1669,14 +1680,30 @@ fn write_notes(to: Option<&std::path::Path>, notes: impl Iterator<Item = Note>) 
     }
 }
 
+/// The ID a relay message starts with (`{"id":12,…`), read without parsing the rest.
+fn leading_id(text: &str) -> Option<u64> {
+    let digits = text
+        .trim_start()
+        .strip_prefix('{')?
+        .trim_start()
+        .strip_prefix("\"id\"")?
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let end = digits.find(|c: char| !c.is_ascii_digit()).unwrap_or(digits.len());
+    digits[..end].parse().ok()
+}
+
 fn spawn(cmd: &[String]) -> std::io::Result<()> {
-    std::process::Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+    let mut c = std::process::Command::new(&cmd[0]);
+    // The browser and what it starts (native messaging hosts, helpers) never see the node's own settings and keys
+    // (the bridge's focus key among them, sc-10114).
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("FLEETLAYER_") {
+            c.env_remove(k);
+        }
+    }
+    c.args(&cmd[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|_| ())
 }
 
 fn limits() -> WebSocketConfig {
@@ -1745,7 +1772,8 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill, view: view_path } = settings;
+    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill, view: view_path } =
+        settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -1964,6 +1992,19 @@ mod tests {
         let answer: Value = serde_json::from_str(&out.relay[0]).unwrap();
         assert_eq!(answer["id"], 2);
         assert!(answer["error"].as_str().unwrap().contains("Fleetlayer refused this"));
+        // Written with JSON escapes, it's read as what it is; and what the bridge can't parse at all (a lone surrogate,
+        // which Chrome's own parser takes) is refused, never passed on unread (sc-10114).
+        let escaped =
+            command(3, 7, "Runtime.callFunctionOn", json!({})).replace("callFunctionOn", "callFunction\\u004fn");
+        let out = b.on_relay(escaped);
+        assert!(out.extension.is_empty() && out.relay[0].contains("Fleetlayer refused this"), "{out:?}");
+        let mut unreadable = command(4, 7, "Runtime.callFunctionOn", json!({}));
+        unreadable.insert_str(unreadable.len() - 1, r#","x":"\udead""#);
+        let out = b.on_relay(unreadable);
+        assert!(out.extension.is_empty(), "{out:?}");
+        assert_eq!(serde_json::from_str::<Value>(&out.relay[0]).unwrap()["id"], 4);
+        assert_eq!(leading_id(r#" { "id" : 12 , "method": 1}"#), Some(12));
+        assert_eq!(leading_id(r#"{"method":"x","id":3}"#), None);
         // A request to it from anywhere fails, and Playwright never hears of it.
         let paused = json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Fetch.requestPaused",
             {"requestId": "r", "request": {"url": "https://dash.example/_/approvals/ap_1"}}]});
@@ -2873,11 +2914,12 @@ mod tests {
         // A later marker counts even when an unusable one comes first in the same message.
         let both = format!("{} {}", marker("secret", 5, PENDING), marker("secret", 6, PENDING));
         assert_eq!(sent(&b.on_relay(eval(2, &both)))[0]["params"][1], "Page.bringToFront");
-        // With no key nothing is a marker, and text that isn't JSON passes untouched.
+        // With no key nothing is a marker, and text that isn't JSON goes nowhere: the bridge reads before it forwards
+        // (sc-10114).
         let mut none = Bridge::new(None);
         passes(&mut none, marker("secret", 1, PENDING));
         let odd = marker("secret", 7, PENDING);
-        assert_eq!(b.on_relay(odd.clone()), Out { extension: vec![odd], relay: vec![], view: vec![] });
+        assert_eq!(b.on_relay(odd), Out::default());
     }
 
     #[test]

@@ -61,6 +61,17 @@ Most releases need only the installer or a node's own update. These need more, o
   first in line joined or from the last time a slot changed hands, whichever is later, so a merge queue eight deep
   that hands over every few minutes no longer turns its node's health check red; a slot that stops changing hands
   still does.
+- **A held browser keeps more of the person's sign-in to themselves** (sc-10114). While a person holds a browser from
+  their phone, the agent may switch on only the domains a page needs, no longer WebAuthn (which could route a passkey
+  they create to the agent's virtual authenticator), FedCm, DeviceAccess, Autofill or Debugger, and what WebAuthn or
+  Autofill report from the held tab never reaches it (an authenticator added before the hold still isn't covered). A
+  message from the agent's browser driver the bridge can't parse (a lone surrogate, nesting too deep) is refused,
+  where it used to go on unchecked past the bridge's and the guard's refusals. An HTTP sign-in's
+  `Fetch.authRequired` reaches the agent bare; a page that floods a hold with requests can't push the sign-in POST out
+  of what the bridge remembers (past 4,096, no posted data is the agent's at all); a method name written with JSON
+  escapes is read like any other, in the bridge and the browser guard. The phone hears when its input is dropped for
+  coming too fast, the node gives up on a bridge that stops reading after five seconds, and Chrome starts without the
+  node's `FLEETLAYER_*` variables (the bridge's focus key among them).
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

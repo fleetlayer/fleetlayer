@@ -42,6 +42,9 @@ const SEALED_MAX: usize = (1 << 20) - 1024;
 const FROM_BRIDGE_MAX: usize = 2 << 20;
 /// How long the bridge has to answer.
 const BRIDGE_WAIT: Duration = Duration::from_secs(5);
+/// The longest a line to the bridge may take to write: a bridge that stops reading ends the view, so the loop still
+/// hears the time limit and the phone going (sc-10114).
+const WRITE_WAIT: Duration = Duration::from_secs(5);
 
 /// How a view ended: why, in words the phone may hear, and whether the phone has been told already.
 struct Ended {
@@ -57,9 +60,7 @@ fn ended(why: &str) -> Ended {
 /// the audit log what happened.
 pub async fn run<S>(node: &Arc<Node>, view: &View, target: Option<Target>, mut ws: S, mut sealed: Sealed)
 where
-    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + futures::Sink<Message>
-        + Unpin,
+    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + futures::Sink<Message> + Unpin,
 {
     let who = person_name(view);
     let started = Instant::now();
@@ -71,7 +72,8 @@ where
         let _ = ws.send(Message::Binary(f.into())).await;
     }
     let _ = ws.close().await;
-    let (tool, caller) = target.as_ref().map_or(("browser", view.session.as_str()), |t| (t.tool.as_str(), t.caller.as_str()));
+    let (tool, caller) =
+        target.as_ref().map_or(("browser", view.session.as_str()), |t| (t.tool.as_str(), t.caller.as_str()));
     if held {
         tell(node, caller, format!("{who} handed your browser tab back: you can carry on with it."));
     }
@@ -144,9 +146,21 @@ fn zeroize_value(mut v: Value) {
 struct Bucket {
     since: Instant,
     used: u32,
+    /// When the phone was last told its input was dropped.
+    told: Option<Instant>,
 }
 
 impl Bucket {
+    /// Whether to tell the phone about a dropped message now: at most once a second.
+    fn tell(&mut self) -> bool {
+        let now = Instant::now();
+        if self.told.is_some_and(|t| now.duration_since(t) < Duration::from_secs(1)) {
+            return false;
+        }
+        self.told = Some(now);
+        true
+    }
+
     fn take(&mut self) -> bool {
         if self.since.elapsed() >= Duration::from_secs(1) {
             self.since = Instant::now();
@@ -167,13 +181,13 @@ async fn live<S>(
     held: &mut bool,
 ) -> Ended
 where
-    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
-        + futures::Sink<Message>
-        + Unpin,
+    S: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + futures::Sink<Message> + Unpin,
 {
     let Some(t) = target else { return ended("that browser connection has closed") };
     let Some(b) = &t.bridge else {
-        return ended("this browser connection can't show its tabs to a phone: it doesn't go through Fleetlayer's bridge");
+        return ended(
+            "this browser connection can't show its tabs to a phone: it doesn't go through Fleetlayer's bridge",
+        );
     };
     let Ok(Ok(stream)) = tokio::time::timeout(BRIDGE_WAIT, tokio::net::UnixStream::connect(&b.path)).await else {
         return ended("the computer's browser bridge didn't answer");
@@ -210,7 +224,7 @@ where
     let left = view.until - jiff::Timestamp::now().as_millisecond();
     let time_up = tokio::time::sleep(Duration::from_millis(left.max(0) as u64));
     tokio::pin!(time_up);
-    let mut bucket = Bucket { since: Instant::now(), used: 0 };
+    let mut bucket = Bucket { since: Instant::now(), used: 0, told: None };
     let end = loop {
         tokio::select! {
             m = ws.next() => match m {
@@ -218,6 +232,14 @@ where
                     let Ok(plain) = sealed.open.open(&f) else { break ended("a message from the phone didn't open") };
                     let plain = zeroize::Zeroizing::new(plain);
                     if plain.len() > INPUT_MAX || !bucket.take() {
+                        // Lost typing is a wrong password with no warning: the phone hears it, once a second at most.
+                        if bucket.tell() {
+                            let why = json!({"dropped": {"why": "typed too fast or too much at once: type the rest again"}});
+                            let Ok(f) = sealed.seal.seal(why.to_string().as_bytes()) else { break ended("the view couldn't be sealed") };
+                            if ws.send(Message::Binary(f.into())).await.is_err() {
+                                break Ended { why: "the phone's connection ended".into(), told: true };
+                            }
+                        }
                         continue;
                     }
                     let Ok(v) = serde_json::from_slice::<Value>(&plain) else { continue };
@@ -227,7 +249,7 @@ where
                     remember(b, &v);
                     let l = zeroize::Zeroizing::new(format!("{v}\n"));
                     zeroize_value(v);
-                    if write.write_all(l.as_bytes()).await.is_err() {
+                    if !matches!(tokio::time::timeout(WRITE_WAIT, write.write_all(l.as_bytes())).await, Ok(Ok(()))) {
                         break ended("the computer's browser stopped showing the tab");
                     }
                 }
@@ -248,7 +270,10 @@ where
                 if l.len() > SEALED_MAX {
                     // Too big for the control plane to relay: acked, so the bridge sends the next.
                     if let Some(n) = serde_json::from_str::<Value>(&l).ok().and_then(|v| v["frame"]["n"].as_u64()) {
-                        let _ = write.write_all(format!("{}\n", json!({"ack": {"frame": n}})).as_bytes()).await;
+                        let ack = format!("{}\n", json!({"ack": {"frame": n}}));
+                        if !matches!(tokio::time::timeout(WRITE_WAIT, write.write_all(ack.as_bytes())).await, Ok(Ok(()))) {
+                            break ended("the computer's browser stopped showing the tab");
+                        }
                     }
                     continue;
                 }
@@ -286,12 +311,15 @@ mod tests {
         assert!(input_ok(&json!({"tap": {"frame": 1, "x": 0.5, "y": 0.5}})));
         assert!(input_ok(&json!({"ping": {}})));
         assert!(!input_ok(&json!({"start": {"who": "someone else"}})), "only the node starts a hold");
-        assert!(input_ok(&json!({"probe": {}})) && input_ok(&json!({"fill": {"password": "p", "origin": "https://a"}})));
+        assert!(
+            input_ok(&json!({"probe": {}})) && input_ok(&json!({"fill": {"password": "p", "origin": "https://a"}}))
+        );
         assert!(!input_ok(&json!({"tap": {}, "text": {}})));
         assert!(!input_ok(&json!({"text": "hi"})));
         assert!(!input_ok(&json!([1])));
-        let mut b = Bucket { since: Instant::now(), used: 0 };
+        let mut b = Bucket { since: Instant::now(), used: 0, told: None };
         assert_eq!((0..50).filter(|_| b.take()).count(), PER_SECOND as usize);
+        assert!(b.tell() && !b.tell(), "the phone hears about dropped input once a second at most");
     }
 
     /// The whole live view against the bridge's real socket: the node proves the key and starts the hold as the
@@ -306,7 +334,11 @@ mod tests {
         let node = Node::for_test(dir.path());
         let path = dir.path().join("view.sock");
         let (tx, mut bridge) = tokio::sync::mpsc::channel(8);
-        tokio::spawn(crate::browser_bridge::view_listen(crate::browser_bridge::view_bind(&path).unwrap(), "k".into(), tx));
+        tokio::spawn(crate::browser_bridge::view_listen(
+            crate::browser_bridge::view_bind(&path).unwrap(),
+            "k".into(),
+            tx,
+        ));
         let typed = crate::tools::Typed::default();
         let target = Target {
             tool: "browser".into(),
@@ -347,7 +379,10 @@ mod tests {
             heard.push(String::from_utf8(phone_open.open(&f).unwrap()).unwrap());
         }
         assert!(heard[0].contains("started") && heard[2].contains("\"frame\""), "{heard:?}");
-        assert_eq!(heard[1], r#"{"agent":{"reads":["browser_evaluate"]}}"#, "the phone hears what the agent could read back");
+        assert_eq!(
+            heard[1], r#"{"agent":{"reads":["browser_evaluate"]}}"#,
+            "the phone hears what the agent could read back"
+        );
 
         let mut say = |v: Value| Message::Binary(phone_seal.seal(v.to_string().as_bytes()).unwrap().into());
         phone.send(say(json!({"tap": {"frame": 1, "x": 0.5, "y": 0.5}}))).await.unwrap();

@@ -1242,19 +1242,27 @@ still being built).
   the person types (text of 6 characters or more, and any password they fill) is masked in everything the browser
   sends the agent from then on, as a filled secret is; the username isn't. While the person holds the tab, the bridge refuses
   every command of the agent's in every tab of that browser connection, in words saying so, except what keeps the tabs
-  alive (requests let through unchanged or failed, domains switched on): no input, navigation, scripts, snapshots or
+  alive (requests let through unchanged or failed, and only the domains a page needs switched on: Page, Runtime,
+  Network, Fetch, Log, Target, Inspector, Security and Performance, never WebAuthn, FedCm, DeviceAccess, Autofill or
+  Debugger, and what those report from the held tab never reaches it): no input, navigation, scripts, snapshots or
   screenshots, and none of the extension's own tab and window calls (a new tab is fine; its commands are refused too).
   Scripts in the other tabs the agent's browser has attached are paused meanwhile, tabs attached during the hold
   included. What the held page logs or throws while they hold it (and for two seconds after) never reaches the agent's
   records, and its requests reach them only bare (no query, headers or body, and for anything but a page only its
-  origin; the events carrying headers or WebSocket frames not at all); the agent can't ask for what was posted later.
+  origin; the events carrying headers or WebSocket frames not at all; an HTTP sign-in's `Fetch.authRequired` bare as
+  well); the agent can't ask for what was posted later, nor, once a page sent more than 4,096 requests during holds, for
+  any request's posted data. Commands are read as parsed JSON, so a name written with escapes is no way round this, and
+  one the bridge can't parse is refused, never passed on.
   The person's input goes in, in order, once the agent's commands already sent are answered (those sent before the
-  hold are waited for at most ten seconds in the held tab and three in others), and the person's input never lets the computer's password manager
+  hold are waited for at most ten seconds in the held tab and three in others). Input past 40 messages a second is
+  dropped, and the phone is told (`dropped`, once a second at most) so typing is never lost unseen; a bridge that
+  stops reading the node's lines for five seconds ends the view. The person's input never lets the computer's password manager
   into the tab (Chrome's own password manager isn't affected by the marks).
   This doesn't hold against code the agent ran on that site before the hold: timers and listeners in the held page
   (`reload` clears those, and the phone offers it), a page it opened from the held tab that it never attached (which
-  can reach the held page through `window.opener`, even after a reload), or a service worker it registered (which sees
-  the site's requests and survives a reload). Snapshots and screenshots after the hand-back show what was typed into
+  can reach the held page through `window.opener`, even after a reload), a service worker it registered (which sees
+  the site's requests and survives a reload), or a virtual authenticator it added before the hold (a passkey the
+  person creates there is the agent's: create passkeys on the person's own device instead). Snapshots and screenshots after the hand-back show what was typed into
   fields other than passwords. What the person typed stays in the
   page after they hand it back, where the agent can read it like anything else on the page. The session is told when the person takes the tab and when they hand it back. The hold ends when the
   phone ends it, when nothing comes from the phone for 10 seconds, when either connection or the tab goes, when the

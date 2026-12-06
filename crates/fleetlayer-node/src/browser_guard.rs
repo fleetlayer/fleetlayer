@@ -408,7 +408,9 @@ impl Guard {
                 || text.contains("Page.navigate")
                 || text.contains("Fetch.")
                 || text.contains("Network.continueInterceptedRequest")
-                || (!self.blocked_tabs.is_empty() && text.contains("chrome.debugger.sendCommand")))
+                || (!self.blocked_tabs.is_empty() && text.contains("chrome.debugger.sendCommand"))
+                // A name written with JSON escapes is read too: what isn't picked here passes unread (sc-10114).
+                || text.contains("\\u"))
     }
 
     fn refusal(id: &Value, what: &str) -> FromRelay {

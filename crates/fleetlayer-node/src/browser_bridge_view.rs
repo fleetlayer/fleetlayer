@@ -68,10 +68,17 @@ fn held_allows(method: &str, params: &Value) -> bool {
             matches!(params["authChallengeResponse"]["response"].as_str(), Some("Default" | "CancelAuth"))
         }
         // Switching a domain off would stop the events the bridge follows the tab with (where it is, its pictures).
-        // A debugger switched on would stop the page at a `debugger;` statement for the whole hold.
-        m => m.ends_with(".enable") && !m.starts_with("Debugger."),
+        // Only the domains a page (or a new target) needs to run are switched on: a debugger would stop the page at a
+        // `debugger;` statement for the whole hold, WebAuthn would route the person's passkeys to the agent's virtual
+        // authenticators, FedCm and DeviceAccess would send their prompts where nobody answers them, and Autofill
+        // would report what Chrome fills in (sc-10114).
+        m => m.strip_suffix(".enable").is_some_and(|d| HELD_DOMAINS.contains(&d)),
     }
 }
+
+/// The domains the agent may switch on while a person holds its browser.
+const HELD_DOMAINS: &[&str] =
+    &["Page", "Runtime", "Network", "Fetch", "Log", "Target", "Inspector", "Security", "Performance"];
 
 /// The most requests a hold keeps the agent from asking the posted data of.
 const POSTED_MAX: usize = 4096;
@@ -120,6 +127,9 @@ pub struct Views {
     /// posted data.
     posted: std::collections::HashSet<String>,
     posted_order: VecDeque<String>,
+    /// More requests than [`POSTED_MAX`] came during holds, so some the person's page sent are no longer known: from
+    /// then on the agent gets no request's posted data at all (sc-10114).
+    posted_overflowed: bool,
 }
 
 impl Views {
@@ -129,6 +139,7 @@ impl Views {
             while self.posted_order.len() > POSTED_MAX {
                 if let Some(old) = self.posted_order.pop_front() {
                     self.posted.remove(&old);
+                    self.posted_overflowed = true;
                 }
             }
         }
@@ -191,7 +202,9 @@ impl Bridge {
             out.view.push(line(json!({"dropped": {"why": "not a message the bridge reads"}})));
             return out;
         };
-        let Some((kind, body)) = v.as_object().and_then(|o| o.iter().next()).filter(|_| v.as_object().is_some_and(|o| o.len() == 1)) else {
+        let Some((kind, body)) =
+            v.as_object().and_then(|o| o.iter().next()).filter(|_| v.as_object().is_some_and(|o| o.len() == 1))
+        else {
             out.view.push(line(json!({"dropped": {"why": "not a message the bridge reads"}})));
             return out;
         };
@@ -297,12 +310,14 @@ impl Bridge {
             }
             let Some(tab) = v["params"][0]["tabId"].as_i64() else {
                 // A debuggee that isn't a tab (an extension's, a target's): nothing the hold can check, so refused.
-                let busy = (method == "chrome.debugger.sendCommand").then(|| json!({"id": v["id"], "error": BUSY}).to_string());
+                let busy = (method == "chrome.debugger.sendCommand")
+                    .then(|| json!({"id": v["id"], "error": BUSY}).to_string());
                 return busy.map(|b| Out { relay: vec![b], ..Default::default() });
             };
             return self.view_on_relay(tab, &v);
         }
-        if !text.contains("Screencast") && !text.contains("getRequestPostData") {
+        // A method name written with JSON escapes (`\u0061`) is read like any other: a message with one is parsed.
+        if !text.contains("Screencast") && !text.contains("getRequestPostData") && !text.contains("\\u") {
             return None;
         }
         let v = serde_json::from_str::<Value>(text).ok()?;
@@ -326,7 +341,8 @@ impl Bridge {
         }
         if v["method"] == "chrome.debugger.sendCommand"
             && method == "Network.getRequestPostData"
-            && v["params"][2]["requestId"].as_str().is_some_and(|r| self.view.posted.contains(r))
+            && (self.view.posted_overflowed
+                || v["params"][2]["requestId"].as_str().is_none_or(|r| self.view.posted.contains(r)))
         {
             self.events.push("refused the agent the data a person's page posted while they held it".into());
             return Some(Out { relay: vec![json!({"id": v["id"], "error": BUSY}).to_string()], ..Default::default() });
@@ -338,7 +354,8 @@ impl Bridge {
         let mut out = Out::default();
         match v["method"].as_str() {
             Some("chrome.debugger.sendCommand") if !held_allows(method, &v["params"][2]) => {
-                self.events.push(format!("refused the agent's {method} in tab {tab}: a person holds a tab of this browser"));
+                self.events
+                    .push(format!("refused the agent's {method} in tab {tab}: a person holds a tab of this browser"));
                 out.relay.push(json!({"id": v["id"], "error": BUSY}).to_string());
                 Some(out)
             }
@@ -368,7 +385,8 @@ impl Bridge {
     pub(super) fn view_event(&mut self, text: &str, out: &mut Out) -> bool {
         let Some(tab) = self.view.held.as_ref().map(|h| h.tab) else { return false };
         let Some(p) = event(text, ON_EVENT) else { return false };
-        if p.first().and_then(|t| t["tabId"].as_i64()) != Some(tab) || !p[0].get("sessionId").is_none_or(Value::is_null) {
+        if p.first().and_then(|t| t["tabId"].as_i64()) != Some(tab) || !p[0].get("sessionId").is_none_or(Value::is_null)
+        {
             return false;
         }
         match p.get(1).and_then(Value::as_str).unwrap_or_default() {
@@ -436,6 +454,10 @@ impl Bridge {
         }
         let worth = text.contains("Network.")
             || text.contains("Fetch.requestPaused")
+            || text.contains("Fetch.authRequired")
+            || text.contains("WebAuthn.")
+            || text.contains("Autofill.")
+            || text.contains("\\u")
             || text.contains("Runtime.consoleAPICalled")
             || text.contains("Runtime.exceptionThrown")
             || text.contains("Log.entryAdded");
@@ -458,6 +480,8 @@ impl Bridge {
             // What the page logs, throws or requests while the person uses it (an address with what they typed in a
             // GET form, an OAuth code) never reaches Playwright's records, which the agent reads without a command.
             "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => return None,
+            // A passkey made, or a value Chrome filled, in the held page (from a domain switched on before the hold).
+            m if m.starts_with("WebAuthn.") || m.starts_with("Autofill.") => return None,
             // Playwright pairs requests it lets through with these, so they pass, bare: no query, headers, body or
             // where they came from. The rest (headers, frames, server events) never reaches it.
             "Network.requestWillBeSent" | "Network.responseReceived" => {
@@ -485,13 +509,16 @@ impl Bridge {
                     o.insert("initiator".into(), json!({"type": "other"}));
                 }
             }
-            "Network.loadingFinished" | "Network.loadingFailed" | "Network.dataReceived" | "Network.requestServedFromCache" => {
+            "Network.loadingFinished"
+            | "Network.loadingFailed"
+            | "Network.dataReceived"
+            | "Network.requestServedFromCache" => {
                 return Some(text);
             }
             m if m.starts_with("Network.") => return None,
             // A paused request has to reach Playwright (it lets it through), but without what it carries: the
             // address's query and fragment, its headers and its body.
-            "Fetch.requestPaused" => {
+            "Fetch.requestPaused" | "Fetch.authRequired" => {
                 if let Some(req) = p["request"].as_object_mut() {
                     bare(req);
                 }
@@ -516,7 +543,13 @@ impl Bridge {
 
     /// An answer to one of the view's own commands: where the tab is (then, unless it's one of the fleet's own pages,
     /// the phone hears where and the screencast starts), or a screencast that wouldn't start (the view ends).
-    pub(super) fn view_answered(&mut self, (what, hold, ask): (&'static str, u64, u64), answer: &Value, failed: bool, out: &mut Out) {
+    pub(super) fn view_answered(
+        &mut self,
+        (what, hold, ask): (&'static str, u64, u64),
+        answer: &Value,
+        failed: bool,
+        out: &mut Out,
+    ) {
         let this_hold = self.view.held.as_ref().is_some_and(|h| h.n == hold);
         match what {
             "where" if this_hold && self.view.held.as_ref().is_some_and(|h| h.url.is_none()) => {
@@ -532,23 +565,38 @@ impl Bridge {
                 // Another page opened it and can still reach it (`window.opener`): code there, which may be the
                 // agent's, could read what the person types.
                 if info["canAccessOpener"] == true {
-                    return self.view_end("another page opened this tab and can still reach it, so it can't be held safely", out);
+                    return self.view_end(
+                        "another page opened this tab and can still reach it, so it can't be held safely",
+                        out,
+                    );
                 }
                 let held = self.view.held.as_mut().expect("held");
                 held.url = Some(url.to_string());
                 held.main = info["targetId"].as_str().unwrap_or_default().to_string();
                 let tab = held.tab;
-                let others: Vec<i64> = self.attached.iter().copied().filter(|t| *t != tab && self.tabs.contains_key(t)).collect();
+                let others: Vec<i64> =
+                    self.attached.iter().copied().filter(|t| *t != tab && self.tabs.contains_key(t)).collect();
                 for &t in &others {
-                    let still = self.own(Own::View { what: "still", hold, ask: 0 }, t, "Emulation.setScriptExecutionDisabled", json!({"value": true}));
+                    let still = self.own(
+                        Own::View { what: "still", hold, ask: 0 },
+                        t,
+                        "Emulation.setScriptExecutionDisabled",
+                        json!({"value": true}),
+                    );
                     out.extension.push(still);
                 }
                 if let Some(held) = self.view.held.as_mut() {
                     held.stilled = others;
                 }
                 out.view.push(line(json!({"started": {"tab": tab, "url": url}})));
-                let params = json!({"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 1280, "everyNthFrame": 1});
-                out.extension.push(self.own(Own::View { what: "start", hold, ask: 0 }, tab, "Page.startScreencast", params));
+                let params =
+                    json!({"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 1280, "everyNthFrame": 1});
+                out.extension.push(self.own(
+                    Own::View { what: "start", hold, ask: 0 },
+                    tab,
+                    "Page.startScreencast",
+                    params,
+                ));
             }
             "start" if failed && this_hold => {
                 self.view_end("the browser wouldn't show the tab", out);
@@ -576,7 +624,8 @@ impl Bridge {
             out.view.push(line(json!({"ended": {"why": "the agent is recording this tab's screen"}})));
             return;
         }
-        let who: String = body["who"].as_str().unwrap_or("a person").chars().filter(|c| !c.is_control()).take(80).collect();
+        let who: String =
+            body["who"].as_str().unwrap_or("a person").chars().filter(|c| !c.is_control()).take(80).collect();
         self.view.holds += 1;
         let n = self.view.holds;
         self.view.held = Some(Held {
@@ -597,7 +646,12 @@ impl Bridge {
         });
         self.events.push(format!("{who} holds tab {tab} from their phone"));
         // Where it is first: nothing is shown before the phone can say which page it is.
-        out.extension.push(self.own(Own::View { what: "where", hold: n, ask: 0 }, tab, "Target.getTargetInfo", json!({})));
+        out.extension.push(self.own(
+            Own::View { what: "where", hold: n, ask: 0 },
+            tab,
+            "Target.getTargetInfo",
+            json!({}),
+        ));
     }
 
     fn view_end(&mut self, why: &str, out: &mut Out) {
@@ -605,7 +659,12 @@ impl Bridge {
         self.view.released = Some((held.tab, Instant::now()));
         self.events.push(format!("{} handed tab {} back to the agent: {why}", held.who, held.tab));
         if held.url.is_some() {
-            out.extension.push(self.own(Own::View { what: "stop", hold: held.n, ask: 0 }, held.tab, "Page.stopScreencast", json!({})));
+            out.extension.push(self.own(
+                Own::View { what: "stop", hold: held.n, ask: 0 },
+                held.tab,
+                "Page.stopScreencast",
+                json!({}),
+            ));
         }
         self.view_unstill(&held, out);
         out.view.push(line(json!({"ended": {"why": why}})));
@@ -615,7 +674,12 @@ impl Bridge {
     pub(super) fn view_still(&mut self, tab: i64) -> Option<String> {
         let held = self.view.held.as_ref().filter(|h| h.tab != tab && h.url.is_some())?;
         let hold = held.n;
-        let still = self.own(Own::View { what: "still", hold, ask: 0 }, tab, "Emulation.setScriptExecutionDisabled", json!({"value": true}));
+        let still = self.own(
+            Own::View { what: "still", hold, ask: 0 },
+            tab,
+            "Emulation.setScriptExecutionDisabled",
+            json!({"value": true}),
+        );
         let held = self.view.held.as_mut()?;
         if !held.stilled.contains(&tab) {
             held.stilled.push(tab);
@@ -628,7 +692,12 @@ impl Bridge {
         let back: Vec<i64> = held.stilled.iter().copied().filter(|t| self.attached.contains(t)).collect();
         for t in back {
             let params = json!({"value": false});
-            out.extension.push(self.own(Own::View { what: "unstill", hold: held.n, ask: 0 }, t, "Emulation.setScriptExecutionDisabled", params));
+            out.extension.push(self.own(
+                Own::View { what: "unstill", hold: held.n, ask: 0 },
+                t,
+                "Emulation.setScriptExecutionDisabled",
+                params,
+            ));
         }
     }
 
@@ -640,7 +709,8 @@ impl Bridge {
         let (Some(w), Some(h)) = (f("deviceWidth"), f("deviceHeight")) else { return };
         let n = held.next_frame;
         held.next_frame += 1;
-        let at = (f("scrollOffsetX").unwrap_or(0.0), f("scrollOffsetY").unwrap_or(0.0), f("pageScaleFactor").unwrap_or(1.0));
+        let at =
+            (f("scrollOffsetX").unwrap_or(0.0), f("scrollOffsetY").unwrap_or(0.0), f("pageScaleFactor").unwrap_or(1.0));
         held.frames.push_back(Shown { n, ack, acked: false, w, h, top: f("offsetTop").unwrap_or(0.0), at });
         while held.frames.len() > FRAMES_KEPT {
             held.frames.pop_front();
@@ -654,7 +724,12 @@ impl Bridge {
         let Some(shown) = held.frames.iter_mut().find(|s| Some(s.n) == n && !s.acked) else { return };
         shown.acked = true;
         let (tab, ack, hold) = (held.tab, shown.ack, held.n);
-        out.extension.push(self.own(Own::View { what: "ack", hold, ask: 0 }, tab, "Page.screencastFrameAck", json!({"sessionId": ack})));
+        out.extension.push(self.own(
+            Own::View { what: "ack", hold, ask: 0 },
+            tab,
+            "Page.screencastFrameAck",
+            json!({"sessionId": ack}),
+        ));
     }
 
     /// The commands for one input, or why it's dropped.
@@ -692,7 +767,11 @@ impl Bridge {
             })
         } else if let Some(b) = input.get("text") {
             match b["s"].as_str() {
-                Some(s) if !s.is_empty() && s.chars().count() <= TEXT_MAX && !s.chars().any(|c| c.is_control() && c != '\n') => {
+                Some(s)
+                    if !s.is_empty()
+                        && s.chars().count() <= TEXT_MAX
+                        && !s.chars().any(|c| c.is_control() && c != '\n') =>
+                {
                     Ok(vec![("Input.insertText", json!({"text": s}))])
                 }
                 _ => Err("text the bridge can't type"),
@@ -739,7 +818,15 @@ fn bare(o: &mut serde_json::Map<String, Value>) {
         let url = url.split(['?', '#']).next().unwrap_or_default().to_string();
         o.insert("url".into(), Value::String(url));
     }
-    for k in ["urlFragment", "postData", "postDataEntries", "requestHeaders", "headersText", "requestHeadersText", "securityDetails"] {
+    for k in [
+        "urlFragment",
+        "postData",
+        "postDataEntries",
+        "requestHeaders",
+        "headersText",
+        "requestHeadersText",
+        "securityDetails",
+    ] {
         o.remove(k);
     }
     if o.contains_key("headers") {
@@ -859,7 +946,8 @@ impl Bridge {
         let probe = input.get("probe").is_some();
         let contexts: Vec<i64> = self.tabs.get(&tab).map(|t| t.worlds.keys().copied().collect()).unwrap_or_default();
         if contexts.is_empty() {
-            let answer = if probe { json!({"login": {"why": NO_WORLD}}) } else { json!({"filled": {"state": FILL_NO_FIELD}}) };
+            let answer =
+                if probe { json!({"login": {"why": NO_WORLD}}) } else { json!({"filled": {"state": FILL_NO_FIELD}}) };
             out.view.push(line(answer));
             return;
         }
@@ -952,11 +1040,7 @@ pub enum FromNode {
 /// Listen on the view socket at `path` (only the owner may open it), serving one node connection at a time: the
 /// connection must answer the bridge's challenge with [`answer`] under `key` within 5 seconds before anything it says
 /// is read. Runs until the bridge ends; the socket file is removed by the caller.
-pub async fn listen(
-    listener: tokio::net::UnixListener,
-    key: String,
-    to_bridge: tokio::sync::mpsc::Sender<FromNode>,
-) {
+pub async fn listen(listener: tokio::net::UnixListener, key: String, to_bridge: tokio::sync::mpsc::Sender<FromNode>) {
     use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _};
     loop {
         let Ok((stream, _)) = listener.accept().await else { return };
@@ -1074,10 +1158,17 @@ pub(super) mod tests {
     /// The bridge's end-to-end test's part (`browser_bridge.rs`): with tab 7 attached through the real bridge, the
     /// node proves the key, holds the agent's tab, sees a frame Playwright never does, and the agent gets the tab back
     /// when the node's connection goes.
-    pub(in crate::browser_bridge) async fn hold_through_the_socket<E, R>(path: &std::path::Path, ext: &mut E, relay_ws: &mut R)
-    where
-        E: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + futures::Sink<Message> + Unpin,
-        R: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + futures::Sink<Message> + Unpin,
+    pub(in crate::browser_bridge) async fn hold_through_the_socket<E, R>(
+        path: &std::path::Path,
+        ext: &mut E,
+        relay_ws: &mut R,
+    ) where
+        E: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+            + futures::Sink<Message>
+            + Unpin,
+        R: futures::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
+            + futures::Sink<Message>
+            + Unpin,
         <E as futures::Sink<Message>>::Error: std::fmt::Debug,
         <R as futures::Sink<Message>>::Error: std::fmt::Debug,
     {
@@ -1100,7 +1191,8 @@ pub(super) mod tests {
             w.write_all(format!("{proof}\n{{\"start\":{{\"who\":\"Nathan\"}}}}\n").as_bytes()).await.unwrap();
             let look = text(ext.next().await);
             assert_eq!(look["params"][1], "Target.getTargetInfo", "where the tab is, first");
-            let info = json!({"id": look["id"], "result": {"targetInfo": {"url": "https://example.com/", "targetId": "M"}}});
+            let info =
+                json!({"id": look["id"], "result": {"targetInfo": {"url": "https://example.com/", "targetId": "M"}}});
             ext.send(Message::Text(info.to_string().into())).await.unwrap();
             let start = text(ext.next().await);
             assert_eq!(start["params"][1], "Page.startScreencast");
@@ -1158,7 +1250,10 @@ pub(super) mod tests {
         b.on_view(r#"{"text":{"s":"hi"}}"#, now);
         b.on_extension(json!({"id": 8, "result": {}}).to_string());
         assert!(b.on_view(r#"{"key":{"name":"Enter"}}"#, now).extension.is_empty(), "the Enter never jumps the text");
-        assert_eq!(methods(&b.view_flush_at(now)), ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]);
+        assert_eq!(
+            methods(&b.view_flush_at(now)),
+            ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]
+        );
 
         // A command the agent sent to the held tab before the hold is waited for at most HELD_WAIT.
         let mut b = bridge();
@@ -1180,9 +1275,15 @@ pub(super) mod tests {
         b.on_relay(command(6, 7, "Page.getFrameTree", json!({})));
         b.on_extension(json!({"id": 6, "result": {}}).to_string());
         let started = hold(&mut b, "https://example.com/", now);
-        let still: Vec<Value> = sent(&started.extension).into_iter().filter(|m| m["params"][1] == "Emulation.setScriptExecutionDisabled").collect();
+        let still: Vec<Value> = sent(&started.extension)
+            .into_iter()
+            .filter(|m| m["params"][1] == "Emulation.setScriptExecutionDisabled")
+            .collect();
         assert_eq!(still.len(), 1, "{still:?}");
-        assert_eq!((still[0]["params"][0]["tabId"].clone(), still[0]["params"][2]["value"].clone()), (json!(8), json!(true)));
+        assert_eq!(
+            (still[0]["params"][0]["tabId"].clone(), still[0]["params"][2]["value"].clone()),
+            (json!(8), json!(true))
+        );
 
         let reload = b.on_view(r#"{"reload":{}}"#, now);
         assert_eq!(methods(&reload), ["Page.reload"]);
@@ -1192,7 +1293,8 @@ pub(super) mod tests {
         let attached = b.on_relay(attach(20, 9));
         let mut setup = b.on_extension(json!({"id": 20, "result": {}}).to_string());
         if setup.extension.iter().all(|m| !m.contains("setScriptExecutionDisabled")) {
-            setup = b.on_extension(json!({"id": sent(&attached.extension).last().unwrap()["id"], "result": {}}).to_string());
+            setup = b
+                .on_extension(json!({"id": sent(&attached.extension).last().unwrap()["id"], "result": {}}).to_string());
         }
         assert!(b.view.held.as_ref().unwrap().stilled.contains(&9), "{:?}", setup.extension);
         assert_eq!(sent(&b.on_relay(command(21, 8, "Debugger.enable", json!({}))).relay)[0]["error"], BUSY);
@@ -1200,8 +1302,14 @@ pub(super) mod tests {
         assert_eq!(sent(&b.on_relay(no_tab.to_string()).relay)[0]["error"], BUSY);
 
         let ended = b.on_view(r#"{"end":{}}"#, now);
-        let back: Vec<Value> = sent(&ended.extension).into_iter().filter(|m| m["params"][1] == "Emulation.setScriptExecutionDisabled").collect();
-        assert_eq!((back[0]["params"][0]["tabId"].clone(), back[0]["params"][2]["value"].clone()), (json!(8), json!(false)));
+        let back: Vec<Value> = sent(&ended.extension)
+            .into_iter()
+            .filter(|m| m["params"][1] == "Emulation.setScriptExecutionDisabled")
+            .collect();
+        assert_eq!(
+            (back[0]["params"][0]["tabId"].clone(), back[0]["params"][2]["value"].clone()),
+            (json!(8), json!(false))
+        );
 
         // The held tab closing ends the hold: the other tabs run again too.
         hold(&mut b, "https://example.com/", now);
@@ -1215,7 +1323,9 @@ pub(super) mod tests {
         let id = sent(&asked.extension)[0]["id"].clone();
         let info = json!({"url": "https://example.com/", "targetId": "MAIN", "openerId": "B", "canAccessOpener": true});
         let out = b.on_extension(json!({"id": id, "result": {"targetInfo": info}}).to_string());
-        assert!(b.view.held.is_none() && sent(&out.view)[0]["ended"]["why"].as_str().unwrap().contains("opened this tab"));
+        assert!(
+            b.view.held.is_none() && sent(&out.view)[0]["ended"]["why"].as_str().unwrap().contains("opened this tab")
+        );
     }
 
     /// The phone's look for a sign-in form and its fill run in the bridge's own world in each document, never the
@@ -1225,7 +1335,9 @@ pub(super) mod tests {
     fn the_phone_fills_a_sign_in_form_in_the_bridges_own_world() {
         let now = Instant::now();
         let mut b = bridge();
-        let world = |id: i64| page_event("Runtime.executionContextCreated", json!({"context": {"id": id, "name": "fleetlayer"}}));
+        let world = |id: i64| {
+            page_event("Runtime.executionContextCreated", json!({"context": {"id": id, "name": "fleetlayer"}}))
+        };
         b.on_extension(world(31));
         b.on_extension(world(32));
         hold(&mut b, "https://example.com/sign-in", now);
@@ -1247,7 +1359,11 @@ pub(super) mod tests {
         let asked = b.on_view(&fill.to_string(), now);
         let evals = sent(&asked.extension);
         let js = evals[0]["params"][2]["expression"].as_str().unwrap();
-        assert!(js.contains(r#""hun\"ter2""#) && js.contains(r#""https://login.example.com""#) && js.contains("requestSubmit"));
+        assert!(
+            js.contains(r#""hun\"ter2""#)
+                && js.contains(r#""https://login.example.com""#)
+                && js.contains("requestSubmit")
+        );
         b.on_extension(json!({"id": evals[0]["id"], "result": {"result": {"value": FILL_ORIGIN}}}).to_string());
         let out = b.on_extension(json!({"id": evals[1]["id"], "result": {"result": {"value": FILLED}}}).to_string());
         assert_eq!(sent(&out.view)[0], json!({"filled": {"state": FILLED}}));
@@ -1332,7 +1448,8 @@ pub(super) mod tests {
         let alive = b.on_relay(command(10, 7, "Fetch.continueRequest", json!({"requestId": "r"})));
         assert_eq!(alive.extension.len(), 1, "a request let through unchanged keeps the tab alive");
         b.on_extension(json!({"id": 10, "result": {}}).to_string());
-        let other = b.on_relay(command(11, 8, "Runtime.evaluate", json!({"expression": "w.document.forms[0].password.value"})));
+        let other =
+            b.on_relay(command(11, 8, "Runtime.evaluate", json!({"expression": "w.document.forms[0].password.value"})));
         assert_eq!(sent(&other.relay)[0]["error"], BUSY, "nor from another tab: window.open gives it the held page");
 
         let shown = b.on_extension(frame_at(7, 41, 0.0));
@@ -1349,17 +1466,25 @@ pub(super) mod tests {
         // Scrolled since: the older picture no longer shows what's under the point.
         b.on_extension(frame_at(7, 42, 300.0));
         let stale = b.on_view(r#"{"tap":{"frame":1,"x":0.5,"y":0.5}}"#, now);
-        assert!(stale.extension.is_empty() && sent(&stale.view)[0]["dropped"]["why"].as_str().unwrap().contains("changed"));
+        assert!(
+            stale.extension.is_empty() && sent(&stale.view)[0]["dropped"]["why"].as_str().unwrap().contains("changed")
+        );
         assert_eq!(b.on_view(r#"{"tap":{"frame":2,"x":0.5,"y":0.5}}"#, now).extension.len(), 2, "the newest");
         b.on_extension(frame_at(7, 43, 300.0));
         assert_eq!(b.on_view(r#"{"tap":{"frame":2,"x":0.5,"y":0.5}}"#, now).extension.len(), 2, "the page as it is");
         assert!(b.on_view(r#"{"tap":{"frame":3,"x":1.5,"y":0.5}}"#, now).extension.is_empty(), "off the screen");
 
         // Going somewhere: the phone hears where, and no picture from before can be aimed at.
-        let went = b.on_extension(page_event("Page.navigatedWithinDocument", json!({"frameId": "MAIN", "url": "https://example.com/next"})));
+        let went = b.on_extension(page_event(
+            "Page.navigatedWithinDocument",
+            json!({"frameId": "MAIN", "url": "https://example.com/next"}),
+        ));
         assert_eq!(sent(&went.view)[0]["at"]["url"], "https://example.com/next");
         assert!(b.on_view(r#"{"tap":{"frame":3,"x":0.5,"y":0.5}}"#, now).extension.is_empty());
-        let nav = b.on_extension(page_event("Page.frameNavigated", json!({"frame": {"id": "MAIN", "url": "https://example.com/done"}})));
+        let nav = b.on_extension(page_event(
+            "Page.frameNavigated",
+            json!({"frame": {"id": "MAIN", "url": "https://example.com/done"}}),
+        ));
         assert_eq!(sent(&nav.view)[0]["at"]["url"], "https://example.com/done");
         assert_eq!(nav.relay.len(), 1, "Playwright still hears its tab navigated");
 
@@ -1371,7 +1496,11 @@ pub(super) mod tests {
         let ended = b.on_view(r#"{"end":{}}"#, now);
         assert_eq!(methods(&ended), ["Page.stopScreencast"]);
         assert!(sent(&ended.view)[0]["ended"].is_object());
-        assert_eq!(b.on_relay(command(12, 7, "Input.dispatchMouseEvent", json!({}))).extension.len(), 1, "the agent's again");
+        assert_eq!(
+            b.on_relay(command(12, 7, "Input.dispatchMouseEvent", json!({}))).extension.len(),
+            1,
+            "the agent's again"
+        );
     }
 
     /// The person's input waits for the agent's commands already sent; the phone's trusted input never counts as the
@@ -1381,7 +1510,10 @@ pub(super) mod tests {
     fn a_hold_waits_for_the_agent_and_ends_on_its_own() {
         let mut b = bridge();
         let now = Instant::now();
-        b.on_extension(page_event("Runtime.executionContextCreated", json!({"context": {"id": 1, "name": "fleetlayer"}})));
+        b.on_extension(page_event(
+            "Runtime.executionContextCreated",
+            json!({"context": {"id": 1, "name": "fleetlayer"}}),
+        ));
         b.on_relay(command(3, 7, "Page.getNavigationHistory", json!({})));
         hold(&mut b, "https://example.com/", now);
         let waiting = b.on_view(r#"{"text":{"s":"hi"}}"#, now);
@@ -1391,9 +1523,15 @@ pub(super) mod tests {
         let flushed = b.view_flush();
         assert_eq!(methods(&flushed), ["Runtime.evaluate", "Input.insertText"]);
         let word = sent(&flushed.extension)[0]["params"][2]["expression"].as_str().unwrap().to_string();
-        assert!(word.contains(".agent("), "the page counts the phone's input as the agent's, so the marks stay on: {word}");
+        assert!(
+            word.contains(".agent("),
+            "the page counts the phone's input as the agent's, so the marks stay on: {word}"
+        );
 
-        let binding = page_event("Runtime.bindingCalled", json!({"name": super::super::PERSON_BINDING, "payload": "", "executionContextId": 1}));
+        let binding = page_event(
+            "Runtime.bindingCalled",
+            json!({"name": super::super::PERSON_BINDING, "payload": "", "executionContextId": 1}),
+        );
         let answered = b.on_extension(binding.clone());
         assert!(!b.tabs[&7].person, "the phone's trusted input isn't the person at the computer");
         let on = sent(&answered.extension);
@@ -1413,7 +1551,8 @@ pub(super) mod tests {
             assert!(b.view.held.is_none(), "{what}");
             sent(&out.view).last().unwrap()["ended"]["why"].as_str().unwrap().to_string()
         };
-        let closed = json!({"method": "chrome.debugger.onDetach", "params": [{"tabId": 7}, "canceled_by_user"]}).to_string();
+        let closed =
+            json!({"method": "chrome.debugger.onDetach", "params": [{"tabId": 7}, "canceled_by_user"]}).to_string();
         assert!(ends(&mut b, "closed", closed).contains("closed"));
         b = bridge();
         let dialog = page_event("Page.javascriptDialogOpening", json!({"type": "confirm", "message": "Leave?"}));
@@ -1422,7 +1561,8 @@ pub(super) mod tests {
         assert_eq!(answer.extension.len(), 1, "the agent's handler answers it");
         b.on_extension(json!({"id": 5, "result": {}}).to_string());
         b.guard = crate::browser_guard::Guard::from_env_value("https://dash.example");
-        let fleet = page_event("Page.frameNavigated", json!({"frame": {"id": "MAIN", "url": "https://dash.example/approve"}}));
+        let fleet =
+            page_event("Page.frameNavigated", json!({"frame": {"id": "MAIN", "url": "https://dash.example/approve"}}));
         assert!(ends(&mut b, "a fleet page", fleet).contains("fleet's own pages"));
 
         // The agent detaching the tab ends the hold too.
@@ -1433,7 +1573,12 @@ pub(super) mod tests {
         assert!(b.view.held.is_none() && out.extension.iter().any(|m| m.contains("chrome.debugger.detach")));
 
         let mut none = Bridge::new(None);
-        assert!(sent(&none.on_view(r#"{"start":{"who":"x"}}"#, now).view)[0]["ended"]["why"].as_str().unwrap().contains("no tab"));
+        assert!(
+            sent(&none.on_view(r#"{"start":{"who":"x"}}"#, now).view)[0]["ended"]["why"]
+                .as_str()
+                .unwrap()
+                .contains("no tab")
+        );
     }
 
     /// What the person's page posts while they hold it never reaches the agent's records, nor can it ask for it later;
@@ -1444,24 +1589,37 @@ pub(super) mod tests {
         let now = Instant::now();
         let mut b = bridge();
         hold(&mut b, "https://example.com/sign-in", now);
-        let posted = page_event("Network.requestWillBeSent", json!({"requestId": "r1",
+        let posted = page_event(
+            "Network.requestWillBeSent",
+            json!({"requestId": "r1",
             "request": {"url": "https://example.com/session", "method": "POST", "postData": "password=hunter2", "hasPostData": true,
-                "postDataEntries": [{"bytes": "cGFzc3dvcmQ="}]}}));
+                "postDataEntries": [{"bytes": "cGFzc3dvcmQ="}]}}),
+        );
         let out = b.on_extension(posted);
         let seen = &sent(&out.relay)[0]["params"][2]["request"];
-        assert!(seen.get("postData").is_none() && seen.get("postDataEntries").is_none() && seen["hasPostData"] == false, "{seen}");
+        assert!(
+            seen.get("postData").is_none() && seen.get("postDataEntries").is_none() && seen["hasPostData"] == false,
+            "{seen}"
+        );
         assert!(!out.relay[0].contains("hunter2"), "Playwright hears the request, bare");
-        let extra = page_event("Network.requestWillBeSentExtraInfo", json!({"requestId": "r1", "headers": {"Cookie": "s=1"}}));
+        let extra =
+            page_event("Network.requestWillBeSentExtraInfo", json!({"requestId": "r1", "headers": {"Cookie": "s=1"}}));
         assert!(b.on_extension(extra).relay.is_empty(), "the events that carry headers never reach it");
         for quiet in [
-            page_event("Runtime.consoleAPICalled", json!({"type": "log", "args": [{"type": "string", "value": "hunter2"}]})),
+            page_event(
+                "Runtime.consoleAPICalled",
+                json!({"type": "log", "args": [{"type": "string", "value": "hunter2"}]}),
+            ),
             page_event("Log.entryAdded", json!({"entry": {"text": "GET /cb?code=abc"}})),
             page_event("Runtime.exceptionThrown", json!({"exceptionDetails": {"text": "hunter2"}})),
         ] {
             assert!(b.on_extension(quiet).relay.is_empty(), "nor what it logs or throws");
         }
-        let paused = page_event("Fetch.requestPaused", json!({"requestId": "i1", "networkId": "r3",
-            "request": {"url": "https://example.com/cb?code=abc#t", "method": "GET", "headers": {"Referer": "https://example.com/?q=hunter2"}}}));
+        let paused = page_event(
+            "Fetch.requestPaused",
+            json!({"requestId": "i1", "networkId": "r3",
+            "request": {"url": "https://example.com/cb?code=abc#t", "method": "GET", "headers": {"Referer": "https://example.com/?q=hunter2"}}}),
+        );
         let out = b.on_extension(paused);
         let seen = &sent(&out.relay)[0]["params"][2]["request"];
         assert_eq!(seen["url"], "https://example.com/cb", "a paused request reaches Playwright bare: {seen}");
@@ -1477,15 +1635,55 @@ pub(super) mod tests {
         // A body Chrome left out of the event, and an interception: still never the agent's.
         let mut b = bridge();
         hold(&mut b, "https://example.com/sign-in", now);
-        b.on_extension(page_event("Network.requestWillBeSent", json!({"requestId": "big",
-            "request": {"url": "https://example.com/session", "method": "POST", "hasPostData": true}})));
-        b.on_extension(page_event("Fetch.requestPaused", json!({"requestId": "interception-1", "networkId": "net-1",
-            "request": {"url": "https://example.com/session", "method": "POST", "postData": "password=hunter2"}})));
+        b.on_extension(page_event(
+            "Network.requestWillBeSent",
+            json!({"requestId": "big",
+            "request": {"url": "https://example.com/session", "method": "POST", "hasPostData": true}}),
+        ));
+        b.on_extension(page_event(
+            "Fetch.requestPaused",
+            json!({"requestId": "interception-1", "networkId": "net-1",
+            "request": {"url": "https://example.com/session", "method": "POST", "postData": "password=hunter2"}}),
+        ));
         b.on_view(r#"{"end":{}}"#, now);
         for id in ["big", "net-1"] {
             let ask = b.on_relay(command(22, 7, "Network.getRequestPostData", json!({"requestId": id})));
             assert_eq!(sent(&ask.relay)[0]["error"], BUSY, "{id}");
         }
+        // The same command with its name written in JSON escapes is read as what it is (sc-10114).
+        let escaped = command(23, 7, "Network.getRequestPostData", json!({"requestId": "big"}))
+            .replace("getRequestPostData", "getRequestPost\\u0044ata");
+        assert_eq!(sent(&b.on_relay(escaped).relay)[0]["error"], BUSY);
+
+        // A sign-in that needs HTTP auth: what the request carries never reaches Playwright (sc-10114).
+        let mut b = bridge();
+        hold(&mut b, "https://example.com/", now);
+        let auth = page_event(
+            "Fetch.authRequired",
+            json!({"requestId": "a1", "authChallenge": {"origin": "https://example.com"},
+            "request": {"url": "https://example.com/login?u=me", "method": "POST", "postData": "password=hunter2", "headers": {"X": "y"}}}),
+        );
+        let out = b.on_extension(auth);
+        assert!(!out.relay[0].contains("hunter2") && !out.relay[0].contains("u=me"), "{}", out.relay[0]);
+        let passkey =
+            page_event("WebAuthn.credentialAdded", json!({"authenticatorId": "a", "credential": {"privateKey": "k"}}));
+        assert!(b.on_extension(passkey).relay.is_empty(), "a passkey made in the held tab never reaches the agent");
+
+        // A page that floods the hold with requests pushes the oldest out of what's remembered: from then on, no request's
+        // posted data is the agent's (sc-10114).
+        let mut b = bridge();
+        hold(&mut b, "https://example.com/", now);
+        for i in 0..=POSTED_MAX {
+            b.on_extension(page_event(
+                "Network.requestWillBeSent",
+                json!({"requestId": format!("f{i}"), "request": {"url": "https://example.com/", "method": "GET"}}),
+            ));
+        }
+        b.on_view(r#"{"end":{}}"#, now);
+        let ask = b.on_relay(command(24, 7, "Network.getRequestPostData", json!({"requestId": "f0"})));
+        assert_eq!(sent(&ask.relay)[0]["error"], BUSY, "the first request, pushed out");
+        let before = b.on_relay(command(25, 7, "Network.getRequestPostData", json!({"requestId": "from-before"})));
+        assert_eq!(sent(&before.relay)[0]["error"], BUSY, "nor any other, once something was pushed out");
 
         let mut b = bridge();
         hold(&mut b, "https://example.com/", now);
@@ -1494,6 +1692,10 @@ pub(super) mod tests {
         }
         assert_eq!(b.on_relay(command(31, 7, "Network.enable", json!({}))).extension.len(), 1);
         b.on_extension(json!({"id": 31, "result": {}}).to_string());
+        // Only the domains a page needs: not the ones that would take the person's passkeys, prompts or autofill (sc-10114).
+        for m in ["WebAuthn.enable", "FedCm.enable", "DeviceAccess.enable", "Autofill.enable", "Debugger.enable"] {
+            assert_eq!(sent(&b.on_relay(command(38, 7, m, json!({}))).relay)[0]["error"], BUSY, "{m}");
+        }
         let update = json!({"id": 32, "method": "chrome.tabs.update", "params": [7, {"url": "https://elsewhere"}]});
         assert_eq!(sent(&b.on_relay(update.to_string()).relay)[0]["error"], BUSY);
         let create = json!({"id": 33, "method": "chrome.tabs.create", "params": [{"url": "https://example.com/"}]});
@@ -1502,8 +1704,13 @@ pub(super) mod tests {
         assert_eq!(sent(&b.on_relay(active.to_string()).relay)[0]["error"], BUSY, "no tab named: maybe the held one");
         let both = json!({"id": 35, "method": "chrome.tabs.remove", "params": [[7, 8]]});
         assert_eq!(sent(&b.on_relay(both.to_string()).relay)[0]["error"], BUSY);
-        let elsewhere = json!({"id": 36, "method": "chrome.tabs.update", "params": [8, {"url": "https://example.com/"}]});
-        assert_eq!(sent(&b.on_relay(elsewhere.to_string()).relay)[0]["error"], BUSY, "nor another tab: the whole browser is held");
+        let elsewhere =
+            json!({"id": 36, "method": "chrome.tabs.update", "params": [8, {"url": "https://example.com/"}]});
+        assert_eq!(
+            sent(&b.on_relay(elsewhere.to_string()).relay)[0]["error"],
+            BUSY,
+            "nor another tab: the whole browser is held"
+        );
         let window = json!({"id": 37, "method": "chrome.windows.remove", "params": [3]});
         assert_eq!(sent(&b.on_relay(window.to_string()).relay)[0]["error"], BUSY, "a window ID isn't a tab ID");
 
@@ -1511,8 +1718,14 @@ pub(super) mod tests {
         let mut b = bridge();
         let asked = b.on_view(r#"{"start":{"who":"Nathan"}}"#, now);
         let id = sent(&asked.extension)[0]["id"].clone();
-        b.on_extension(page_event("Page.frameNavigated", json!({"frame": {"id": "MAIN", "url": "https://example.com/new"}})));
-        let out = b.on_extension(json!({"id": id, "result": {"targetInfo": {"url": "https://example.com/old", "targetId": "MAIN"}}}).to_string());
+        b.on_extension(page_event(
+            "Page.frameNavigated",
+            json!({"frame": {"id": "MAIN", "url": "https://example.com/new"}}),
+        ));
+        let out = b.on_extension(
+            json!({"id": id, "result": {"targetInfo": {"url": "https://example.com/old", "targetId": "MAIN"}}})
+                .to_string(),
+        );
         assert_eq!(sent(&out.view)[0]["started"]["url"], "https://example.com/new");
 
         // An answer for an earlier hold never starts a later one.
@@ -1521,7 +1734,10 @@ pub(super) mod tests {
         let old = sent(&first.extension)[0]["id"].clone();
         b.on_view(r#"{"end":{}}"#, now);
         b.on_view(r#"{"start":{"who":"Nathan"}}"#, now);
-        let out = b.on_extension(json!({"id": old, "result": {"targetInfo": {"url": "https://example.com/", "targetId": "MAIN"}}}).to_string());
+        let out = b.on_extension(
+            json!({"id": old, "result": {"targetInfo": {"url": "https://example.com/", "targetId": "MAIN"}}})
+                .to_string(),
+        );
         assert!(out.view.is_empty() && out.extension.is_empty(), "the second hold waits for its own answer");
     }
 
@@ -1553,9 +1769,17 @@ pub(super) mod tests {
         b.on_relay(command(2, 7, "Page.getFrameTree", json!({})));
         b.on_extension(json!({"id": 2, "result": {}}).to_string());
         hold(&mut b, "https://example.com/", now);
-        let marked = command(3, 7, "Runtime.evaluate", json!({"expression": format!("'{}'", super::super::marker("secret", 1, "pending"))}));
+        let marked = command(
+            3,
+            7,
+            "Runtime.evaluate",
+            json!({"expression": format!("'{}'", super::super::marker("secret", 1, "pending"))}),
+        );
         let out = b.on_relay(marked);
-        assert!(out.extension.is_empty() && sent(&out.relay)[0]["error"] == BUSY, "no bringing a held tab to the front");
+        assert!(
+            out.extension.is_empty() && sent(&out.relay)[0]["error"] == BUSY,
+            "no bringing a held tab to the front"
+        );
     }
 }
 
