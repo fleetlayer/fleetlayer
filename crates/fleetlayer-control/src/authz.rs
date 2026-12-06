@@ -1649,6 +1649,17 @@ pub async fn team_to_person(app: &App, home: &str, who: &str, target: &str) -> b
 
 /// Who owns `name` in `tenant`, as access decisions see it (`person:<handle>`, `team:<name>`, `tenant`, or empty):
 /// the directory's owners with the policy's `owners:` patterns over them. Empty when either can't be read.
+/// Whether a node's things are the admins' (sc-9683): while the tenant has one person who signs in, or when its owner
+/// is the tenant, nobody (the admins', sc-10253) or an admin. Its summaries are sealed to the admins' devices only then;
+/// a member's or a team's machine keeps them from the admins. Errors answer no.
+pub async fn admins_node(app: &App, tenant: &str, node: &str) -> bool {
+    let owner = owner_of(app, tenant, &format!("-@{node}")).await;
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return false };
+    let Some(t) = fleet.tenant(tenant) else { return false };
+    let s = Scope::new(&fleet, t);
+    Compiled::one_person(s) || owner.is_empty() || owner == "tenant" || Compiled::admin(s, &owner)
+}
+
 pub async fn owner_of(app: &App, tenant: &str, name: &str) -> String {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return String::new() };
     let Some(t) = fleet.tenant(tenant) else { return String::new() };

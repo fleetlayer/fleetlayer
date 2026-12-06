@@ -3656,3 +3656,18 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   must go when it stops.
 - **Where the knowledge lives now:** [fleetlayer-questions](plugins/questions.md), the `fleetlayer-questions` skill,
   and [Questions for a person](protocol.md#questions-for-a-person-forms-on-a-session) in the protocol.
+
+## Sealing to a person's devices: trust comes from a pinned root, never from the server's list
+
+- **What it is:** a node encrypting summaries for the plane's admins' phones and laptops gets their keys from the
+  control plane, the very party it's hiding them from. A key list served as-is lets the server add a key of its own.
+- **How it was solved:** each device's sealing key is bound to it by a signature from an admin key in the plane root;
+  the node checks the root's chain from version 1 against a root ID its own Unix user pinned (a person typed it) and
+  against how far it has checked the chain before (or a server hides an admin's removal by serving an older chain),
+  takes one binding per current admin, the newest, and remembers the newest time per admin so a replaced key can't be
+  served again. It picks the pin by the root it used, never by an address the server can move it to. No pin, no
+  devices: nodes only. Footguns: the pin is per Unix user and per config folder (a service may not see the shell's
+  `XDG_CONFIG_HOME`), so pin as the user the node runs as; in one reply a server can list an admin's old and new key,
+  so pick the newest per admin before trusting any (sc-9683, found in review).
+- **Where it lives:** `crates/fleetlayer-node/src/seal_devices.rs`, `fleetlayer_plane::root::check_pin`,
+  `docs/plugins/summaries.md` (Sealed summaries), `docs/plane-root.md`.

@@ -48,6 +48,7 @@ mod pq;
 mod projects;
 mod readings;
 mod says;
+mod seal_devices;
 mod sealed;
 mod sealed_directory;
 mod sealed_names;

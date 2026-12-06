@@ -1102,6 +1102,38 @@ mod start {
         assert!(e.message.contains("node home is offline"), "{}", e.message);
     }
 
+    /// A node seals its summaries to the admins' devices only when it's the admins' machine (sc-9683): every node while
+    /// one person signs in; then an admin's, the tenant's and nobody's, never a member's or a team's.
+    #[tokio::test]
+    async fn only_the_admins_machines_seal_summaries_to_their_devices() {
+        let (app, _home) = fleet().await;
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let mut ids = vec![];
+        for (handle, role) in [("nathan", "admin"), ("masha", "member")] {
+            let i = crate::people::NewInvite { handle, role, teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: handle };
+            ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+            if ids.len() == 1 {
+                assert!(crate::authz::admins_node(&app, "default", "hers").await, "one person: every machine");
+            }
+        }
+        crate::people::team_add(&app.db, "default", "app", None, "admin").await.unwrap();
+        let owners = [
+            ("mine", crate::people::Owner::Person(ids[0].clone())),
+            ("hers", crate::people::Owner::Person(ids[1].clone())),
+            ("build", crate::people::Owner::Team { tenant: "default".into(), team: "app".into() }),
+            ("infra", crate::people::Owner::Tenant("default".into())),
+        ];
+        for (node, owner) in &owners {
+            crate::db::enrol(&app.db, "default", node).await.unwrap();
+            crate::people::node_owner(&app.db, "default", node, Some(owner), "admin", "default").await.unwrap();
+        }
+        for (node, admins) in [("mine", true), ("infra", true), ("bare", true), ("hers", false), ("build", false)] {
+            assert_eq!(crate::authz::admins_node(&app, "default", node).await, admins, "{node}");
+        }
+    }
+
     /// New Session suggests the person's own machine, even when the team's is emptier, and says whose each one is
     /// (sc-10256): a private session must never land where the team reads it because that machine had more room.
     #[tokio::test]

@@ -234,6 +234,11 @@ pub(crate) async fn anchored(node: &Node) -> Vec<(String, crate::pq::Pin)> {
         .collect()
 }
 
+/// Whether the fleet answer says this node's summaries may be sealed to the admins' devices.
+fn admin_devices(fleet: Option<&Value>) -> bool {
+    fleet.is_some_and(|f| f["adminDevices"] == true)
+}
+
 async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, String> {
     let signer = node.audit.envelope_signer().ok_or("this node has no sign key")?;
     let mut readers = vec![Reader::trusted(&node.pq_public_key)?];
@@ -241,6 +246,12 @@ async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, Strin
         if let Some(pq) = &pin.pq {
             readers.push(Reader::trusted(pq)?);
         }
+    }
+    // The plane's admin devices, bound to the root this node's user pinned (sc-9683), only on a machine the plane says
+    // is the admins' (one person, or owned by an admin, the tenant or nobody): a member's sessions stay hers. A plane
+    // that doesn't say (`adminDevices` missing) gets none.
+    if admin_devices(fleet(node).await.as_ref()) {
+        readers.extend(crate::seal_devices::readers(node).await);
     }
     seal_record(&signer, &node.name, r, &readers)
 }
@@ -449,6 +460,15 @@ mod tests {
     use super::*;
     use fleetlayer_plane::envelope::{EdSigner, Signer};
     use fleetlayer_protocol::summary::{AgentKind, RecordOrigin};
+
+    /// Admin devices only when the plane says this machine is the admins' (sc-9683); a plane that doesn't say: none.
+    #[test]
+    fn admin_devices_only_when_the_plane_says_so() {
+        assert!(admin_devices(Some(&json!({"adminDevices": true}))));
+        assert!(!admin_devices(Some(&json!({"adminDevices": false}))));
+        assert!(!admin_devices(Some(&json!({"nodes": []}))));
+        assert!(!admin_devices(None));
+    }
 
     fn rec() -> SummaryRecord {
         let t: jiff::Timestamp = "2026-12-05T10:00:00Z".parse().unwrap();

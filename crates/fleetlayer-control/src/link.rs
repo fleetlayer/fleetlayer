@@ -1430,6 +1430,9 @@ impl Handler for FromNode {
                         }
                     }
                 }
+                // Whether this node may seal its summaries to the admins' devices (sc-9683): only a machine that's
+                // the admins'. A member's own sessions stay hers.
+                fleet["adminDevices"] = json!(crate::authz::admins_node(app, tenant, &self.node).await);
                 // Nodes too: one this node may read nothing of (not even `-@<node>`) isn't shown at all.
                 if let Some(nodes) = fleet["nodes"].as_array_mut() {
                     let all = std::mem::take(nodes);

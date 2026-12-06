@@ -33,6 +33,25 @@ signed by the node it names, with the key that node's anchor names, and only for
 node, session and hour), so the control plane can't move it. On a fleet without a sign-in service, each node
 reads only its own sealed summaries.
 
+**The plane's admin devices** are readers too, on the admins' machines only: every machine while one person signs
+in, then a machine an admin, the tenant or nobody owns. A member's machine and a team's never seal to the admins'
+devices, so a member's sessions stay hers (the control plane says which in its fleet answer, `adminDevices`; one that
+doesn't say gets no devices). On those machines, once the node knows which plane root to trust: pin it as the node's
+Unix user with `fleetlayer plane root show --url <control plane> --root fr_…` ([plane root](../plane-root.md)). The
+node then checks the root's chain against that pin and against how far it has checked the chain itself
+(`plane-root-seen.json` in its state folder, so a plane can't hide an admin's removal by serving an older chain),
+takes the sealing keys the control plane serves (`GET /v1/seal-keys`) only when one of the root's admins signed them,
+one per admin and never older than one it has already seen from that admin, and seals to them as well. It asks again
+every five minutes; when the plane can't be asked it keeps what it learnt for 15 minutes, then seals to nodes only.
+With no pin it seals to nodes only, and says once in its log where it looked: the pin is read from
+`$XDG_CONFIG_HOME/fleetlayer/plane-roots.json` or `~/.config/fleetlayer/plane-roots.json` as the node's service sees
+them, so pin as the node's Unix user. Once it has used a root, the node finds its pin by that root, never by an
+address the control plane moves it to. When the plane is replaced (a new root), re-pin node.yaml's address to the new
+root (`--repin`): the node follows that re-pin and starts its record (`plane-root-seen.json`) again. A chain that
+fails its checks (a rolled-back or forked chain, another root) is a warning in the node's log. A node with a fresh state folder
+trusts the chain the plane serves from the pin onwards, so keep the pin current (`plane root show` again after an
+admin is removed). The phone and Mac apps don't open sealed summaries yet: they show "Sealed" (sc-9683).
+
 **Once on, it stays on.** The first time a node hears that summaries are sealed, it records when
 (`~/.local/state/fleetlayer/sealed-summaries`) and seals from then on, whatever the control plane says later. While
 it does, a summary that isn't sealed and was written after that moment is shown as "Sealed" with a `sealedProblem`,

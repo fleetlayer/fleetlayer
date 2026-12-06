@@ -357,6 +357,37 @@ pub fn replay(versions: &[Version], pinned: Option<&str>, now: i64) -> Result<St
     Ok(state)
 }
 
+/// Check a chain against a device's or node's pin for the plane (`root`, the `version` it had seen and that version's
+/// `hash`): the same root, no fewer versions than seen before, and the version seen before still in it with the same
+/// hash, so the pinned chain is where the served one starts.
+pub fn check_pin((root, version, hash): (&str, u64, &str), versions: &[Version], s: &State) -> Result<(), String> {
+    if root != s.root {
+        return Err(format!(
+            "this plane now serves root {}, and this device pinned {root}: the control plane may have been taken over. \
+             Don't act on it; check with your plane's other admins",
+            s.root
+        ));
+    }
+    if s.version < version {
+        return Err(format!(
+            "this plane serves version {} of its root, and this device has seen version {version}: a rolled-back chain",
+            s.version
+        ));
+    }
+    let seen = usize::try_from(version).ok().and_then(|n| n.checked_sub(1)).and_then(|i| versions.get(i));
+    if seen.map(hash_of) != Some(hash.to_string()) {
+        return Err(format!(
+            "this plane's version {version} of its root isn't the one this device saw: a forked chain, which a removed \
+             admin key could sign. Don't act on it; check with your plane's other admins"
+        ));
+    }
+    Ok(())
+}
+
+fn hash_of(v: &Version) -> String {
+    hash(&v.draft.bytes())
+}
+
 /// The first version of a root: one device, a recovery key, signed by the device.
 pub fn first(plane: &str, device: &Admin, recovery: &[u8; 32], at: i64) -> Draft {
     Draft {

@@ -103,6 +103,14 @@ Most releases need only the installer or a node's own update. These need more, o
   question for you, Sessions has a Questions row with how many. It opens them all, high priority first, then the
   oldest, each under its session's name (which opens the conversation), and each can be answered there. Pushed
   screens' round Back button now has a name for VoiceOver and TalkBack.
+- **Sealed summaries are sealed to the plane's admin devices too (sc-9683, the node's part).** A node whose Unix user
+  pinned the plane root (`fleetlayer plane root show --root fr_…`) checks the root's chain against the pin and how far
+  it has checked it before, takes the sealing keys `GET /v1/seal-keys` serves only when one of the root's admins
+  signed them (one per admin, never older than seen), and adds them to each summary's readers, on the admins' machines
+  only (one person, or a machine an admin, the tenant or nobody owns: the fleet answer's `adminDevices`), so a
+  member's sessions never reach the admins' devices. The pin check is shared with the command line
+  (`root::check_pin`). The apps opening them comes next.
+
 - **The dashboard suggests a new session's folders while names are sealed (sc-10079).** The control plane records no
   folders when names are sealed, so the New session page's suggestions went stale, then empty. It now suggests each
   machine's folders from its sessions the person may read (the fleet the dashboard's node opens), most recently

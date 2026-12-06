@@ -134,34 +134,10 @@ fn write_pins(dir: &Path, pins: &std::collections::BTreeMap<String, Pin>) -> any
     Ok(())
 }
 
-/// Check a chain against this device's pin for the plane: the same root, no fewer versions than seen before, and the
-/// version seen before still in it with the same hash, so the pinned chain is where the served one starts.
+/// Check a chain against this device's pin for the plane ([`root::check_pin`]).
 pub fn check_pin(pin: Option<&Pin>, versions: &[Version], s: &root::State) -> anyhow::Result<()> {
     let Some(p) = pin else { return Ok(()) };
-    if p.root != s.root {
-        bail!(
-            "this plane now serves root {}, and this device pinned {}: the control plane may have been taken over. \
-             Don't act on it; check with your plane's other admins",
-            s.root,
-            p.root
-        );
-    }
-    if s.version < p.version {
-        bail!(
-            "this plane serves version {} of its root, and this device has seen version {}: a rolled-back chain",
-            s.version,
-            p.version
-        );
-    }
-    let seen = usize::try_from(p.version).ok().and_then(|n| n.checked_sub(1)).and_then(|i| versions.get(i));
-    if seen.map(|v| root::hash(&v.draft.bytes())) != Some(p.hash.clone()) {
-        bail!(
-            "this plane's version {} of its root isn't the one this device saw: a forked chain, which a removed admin \
-             key could sign. Don't act on it; check with your plane's other admins",
-            p.version
-        );
-    }
-    Ok(())
+    root::check_pin((&p.root, p.version, &p.hash), versions, s).map_err(|e| anyhow!(e))
 }
 
 /// An address as a pin compares it: the host in lower case, without the default port or a trailing slash.
