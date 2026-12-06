@@ -263,8 +263,21 @@ managers, machines that sleep.
   profile part is there).
 - **Proxies close idle WebSockets.** Traefik 3.4's default entrypoint idleTimeout is 180 s, and a shared tool's stream
   (a browser session between tasks) can sit idle much longer. Fleetlayer's nodes ping their stream sockets every 30 s,
-  and the control plane pings each node's link every 30 s. If you put another proxy in front of a control plane, check its idle timeout is longer than
-  30 s. Found when a 5-minute idle browser stream was dropped, 26 Nov 2026. Written: `docs/guides/monitoring.md`.
+  and the control plane pings each node's link every 15 s (and the node pings it back every 15 s). If you put another
+  proxy in front of a control plane, check its idle timeout is longer than 30 s. Found when a 5-minute idle browser stream was dropped, 26 Nov 2026. Written: `docs/guides/monitoring.md`.
+- **A Mac on AC that never sleeps can still fall asleep, and stay asleep.** macOS keeps separate sleep settings for
+  battery and AC. A Mac set never to sleep on AC, with its display off overnight, lost power for 16 seconds (a charger
+  or dock blip): on battery, whose setting was "sleep after 1 minute" and with nothing holding it awake, it slept at
+  once, and coming back to AC doesn't wake a sleeping Mac. It then only woke for a few seconds at a time (maintenance
+  timers, network packets: an SSH login wakes it, so "I can SSH in, it's awake" misleads), and each of those showed in
+  the node's log as a link that closed and came back. The phone said the machine was offline, and sends to it timed
+  out. How it was found: the node's whole log, plugins included, was silent in each gap, and `pmset -g log` showed
+  `Using Batt` at the moment it stopped, then `DarkWake`/`Entering Sleep` lines matching every relink. Fixes: never
+  sleep on battery either while agents must run there (`sudo pmset -b sleep 0`, or Battery settings), or hold a
+  keep-awake (`caffeinate -s` keeps it awake only on AC, `-i` on battery too); `caffeinate -u -t 5` over SSH during one
+  of its short wakes brings it fully awake. Fleetlayer's side (7 Dec 2026): a node that stops answering now shows
+  offline within seconds of an unanswered send (`docs/link.md`). Where it should live: the laptop guide and a
+  "machines that sleep" guide.
 - **Don't let a node summarise another user's sessions.** Archive or RAG syncs can mirror one Unix user's Claude
   transcripts into another's `~/.claude/projects`. The summaries plugin now skips sessions whose recorded cwd is
   outside its own user's home; any tool that reads transcripts needs the same check.

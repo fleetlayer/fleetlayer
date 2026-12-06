@@ -23,12 +23,18 @@ use tokio::sync::{Mutex, mpsc};
 use crate::App;
 use crate::db::{self, Subscription};
 
-const PING_EVERY: Duration = Duration::from_secs(30);
+/// How often the control plane pings each linked node, and how long it waits for an answer. A node that misses
+/// [`MISSED_PINGS`] running is gone (a laptop that went to sleep stops answering without closing its link): shown offline
+/// within a minute, rather than taking sends that can only time out.
+const PING_EVERY: Duration = Duration::from_secs(15);
+const PING_WAIT: Duration = Duration::from_secs(10);
 /// How often a linked node's "last seen" is written: whether it's linked now comes from the link itself.
 const LAST_SEEN_EVERY: Duration = Duration::from_secs(300);
 /// The most that may wait to be sent to one node, in bytes, before its readings are dropped (oldest first).
 const OUT_LIMIT: usize = 16 << 20;
-const MISSED_PINGS: u32 = 3;
+const MISSED_PINGS: u32 = 2;
+/// How many pings running a linked node's token may go unchecked (a database error) before its link closes.
+const UNCHECKED_PINGS: u32 = 3;
 /// How long a new link has to say a hello the control plane welcomes before it's closed (sc-10343).
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// How many of a node's links may wait for their hello at once (sc-10343): each holds a socket and its tasks for up
@@ -48,6 +54,8 @@ enum Ended {
     Unchecked,
     /// The node stopped answering pings.
     Silent,
+    /// A request to it went unanswered, and so did the ping sent at once after it.
+    Unanswered,
 }
 
 /// Each live link's connection number, and what closes it.
@@ -454,76 +462,14 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     // Its sessions paused for usage, which replace the set it kept while away.
     crate::pausing::send_set(&app, &tenant, &name).await;
 
-    // Ends when the node's token was withdrawn without a kick reaching this link (`node remove`, `rotate-token`, a
-    // person's removal: commands that run in another process), when it couldn't be checked several pings running, or
-    // when the node stopped answering.
-    let pinger = {
-        let peer = peer.clone();
-        let (app, tenant, name, token_hash) = (app.clone(), tenant.clone(), name.clone(), token_hash.clone());
-        tokio::spawn(async move {
-            let db = app.db.clone();
-            let mut missed = 0;
-            let mut db_errors = 0;
-            let mut recorded = std::time::Instant::now();
-            let mut dropped = 0;
-            loop {
-                tokio::time::sleep(PING_EVERY).await;
-                // A revocation takes effect on an open link within one ping (sc-9592's revocation target).
-                // A database error isn't a withdrawal: a slow disk mustn't drop every link (the next ping asks again).
-                // But a link whose token can't be checked several pings running closes: it fails closed.
-                let mut counts_as = app.links.link_tokens_of(conn);
-                if counts_as.is_empty() {
-                    counts_as.push(token_hash.clone());
-                }
-                let mut valid = Ok(false);
-                for h in &counts_as {
-                    match token_still_valid(&db, &tenant, &name, h).await {
-                        Ok(true) => {
-                            valid = Ok(true);
-                            break;
-                        }
-                        Ok(false) => {}
-                        Err(e) => valid = Err(e),
-                    }
-                }
-                match valid {
-                    Ok(true) => db_errors = 0,
-                    Ok(false) => return Ended::Withdrawn,
-                    Err(e) => {
-                        db_errors += 1;
-                        tracing::warn!(node = %name, "checking a linked node's token: {e}");
-                        if db_errors >= MISSED_PINGS {
-                            return Ended::Unchecked;
-                        }
-                    }
-                }
-                let now_dropped = peer.dropped_out();
-                if now_dropped > dropped {
-                    tracing::warn!(node = %name, dropped = now_dropped - dropped, "readings for a node that reads slowly were dropped to keep its queue under its cap");
-                    dropped = now_dropped;
-                }
-                match peer.request_within::<_, Value>(ext::method::PING, &json!({}), Duration::from_secs(10)).await {
-                    Ok(_) => {
-                        missed = 0;
-                        // "Last seen" follows a linked node, not only the moment it linked: written every few minutes,
-                        // not at every ping (a write for every node every 30 seconds queued up on a slow disk).
-                        if recorded.elapsed() >= LAST_SEEN_EVERY {
-                            match db::node_alive(&db, &tenant, &name).await {
-                                Ok(()) => recorded = std::time::Instant::now(),
-                                Err(e) => tracing::warn!(node = %name, "recording that a node answered: {e}"),
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        missed += 1;
-                        if missed >= MISSED_PINGS {
-                            return Ended::Silent;
-                        }
-                    }
-                }
-            }
-        })
-    };
+    let pinger = tokio::spawn(watch_node(
+        app.clone(),
+        (tenant.clone(), name.clone()),
+        conn,
+        token_hash.clone(),
+        peer.clone(),
+        PINGS,
+    ));
     let shutting_down = tokio::select! {
         _ = &mut task => false,
         ended = pinger => {
@@ -531,9 +477,13 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
                 Ended::Withdrawn => tracing::info!(node = %name, "closing the link of a node whose token was withdrawn"),
                 Ended::Unchecked => tracing::warn!(
                     node = %name,
-                    "closing the link of a node whose token couldn't be checked {MISSED_PINGS} pings running"
+                    "closing the link of a node whose token couldn't be checked {UNCHECKED_PINGS} pings running"
                 ),
                 Ended::Silent => tracing::warn!(node = %name, "node missed {MISSED_PINGS} pings; dropping its link"),
+                Ended::Unanswered => tracing::warn!(
+                    node = %name,
+                    "node left a request unanswered and then a ping; dropping its link (asleep, or its network gone)"
+                ),
             }
             false
         }
@@ -544,6 +494,11 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
         }
     };
     drop_link(&app, &tenant, &name, conn);
+    // "Last seen" is written every few minutes while linked: its end is written too, so a client tells a node that
+    // just unlinked (a deploy's restart, a relink) from one that's been gone a while.
+    if let Err(e) = db::node_alive(&app.db, &tenant, &name).await {
+        tracing::warn!(node = %name, "recording when a node's link ended: {e}");
+    }
     reader.abort();
     if shutting_down {
         // Let the close frame out, so the node knows to reconnect.
@@ -557,6 +512,10 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     crate::reconnecting::touch_at(&app, db::now_ms() + crate::reconnecting::grace());
     tracing::info!(node = %name, "node unlinked");
 }
+
+#[path = "link_watch.rs"]
+mod watch;
+use watch::{PINGS, watch_node};
 
 struct FromNode {
     app: Arc<App>,
@@ -1945,6 +1904,10 @@ mod act_tests;
 #[cfg(test)]
 #[path = "link_hello_tests.rs"]
 mod hello_tests;
+
+#[cfg(test)]
+#[path = "link_ping_tests.rs"]
+mod ping_tests;
 
 #[cfg(test)]
 #[path = "link_tool_open_tests.rs"]

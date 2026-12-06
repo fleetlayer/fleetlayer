@@ -74,6 +74,17 @@ Most releases need only the installer or a node's own update. These need more, o
   not), `fleetlayer identity status --fleet` shows every node's from the new `anchoring` part of its `node.status`
   reading, and a control plane started with `sealed_names` logs each node with gaps. Subscriptions and fallbacks an
   admin set by `<tab>@<node>` were checked: they still deliver with names sealed (docs/envelopes.md).
+- **A machine that goes to sleep shows offline within seconds of a send to it, not two minutes.** A Mac that slept
+  (a 16-second power cut moved it to battery, whose setting slept it, and it stayed asleep on AC) kept showing online
+  for up to two minutes after each sleep, while sends to its sessions timed out after 35 seconds with "may or may not
+  have been sent". The control plane now pings each node every 15 seconds and drops it after two missed pings (within
+  50 seconds), and when any request to a node goes unanswered it pings at once and drops the link if that goes
+  unanswered too, so the next send is told the machine is offline. The node sends its own WebSocket ping every
+  15 seconds and drops a link it has heard nothing on for 45 seconds (was 100), which also keeps a proxy's idle timeout
+  away from a quiet link. A node's `lastSeenAt` is now also written when its link ends, so a client can tell a node
+  that just unlinked (a deploy's restart) from one that's been gone a while. Either side works with the other's older
+  release.
+
 - **A corrupt transcript index rebuilds itself** (sc-10494). A node whose `transcript-index.db` SQLite found corrupt
   failed every round until someone moved the file by hand. Now the node moves it aside as `transcript-index.corrupt.db`
   (one copy, kept seven days), builds it again from the transcripts, says so once in its log and in the status

@@ -36,10 +36,13 @@ pub const RELINK_WAIT: Duration = Duration::from_secs(120);
 /// a deploy's restart is about 12 seconds, and the node links again within seconds of it. Shorter than the CLI's
 /// wait for the node's answer (90 s, `NODE_WAIT` in fleetlayer-cli), so the caller hears why rather than a timeout.
 pub const CALL_WAIT: Duration = Duration::from_secs(45);
-/// The control plane pings every linked node every 30 seconds. A link that hears nothing at all for this long (no
-/// ping, no other frame) died without saying so: a laptop that slept, a NAT that forgot the connection. The node then
-/// drops it and links again, with the usual backoff, instead of waiting for a close that never comes.
-pub const READ_DEADLINE: Duration = Duration::from_secs(100);
+/// How often the node pings its link (a WebSocket ping, which the control plane's WebSocket answers with a pong, any
+/// version of it), so it hears something at least this often from a control plane that's there.
+pub const PING_EVERY: Duration = Duration::from_secs(15);
+/// A link that hears nothing at all for this long (no pong, no ping, no other frame) died without saying so: a NAT or
+/// proxy that forgot the connection, a laptop that slept. The node then drops it and links again, with the usual
+/// backoff, instead of waiting for a close that never comes.
+pub const READ_DEADLINE: Duration = Duration::from_secs(45);
 
 /// Notifications held while the link is down (summaries), sent in order when it's back. The oldest go first when
 /// it's full: the plugin's files keep everything anyway.
@@ -561,18 +564,16 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
     let (out_tx, mut out_rx) = mpsc::channel::<String>(256);
     let scrub_node = node.clone();
     let writer = tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
-            // Everything this node sends the control plane passes here: no delivered secret leaves in it.
-            let frame = if scrub_node.secrets.scrubber().finds(&frame) {
+        // Everything this node sends the control plane passes here: no delivered secret leaves in it.
+        let scrub = |frame: String| {
+            if scrub_node.secrets.scrubber().finds(&frame) {
                 let context = crate::secrets::frame_context(&frame);
                 crate::secrets::scrub(&scrub_node, &frame, &context).into_owned()
             } else {
                 frame
-            };
-            if sink.send(Message::Text(frame.into())).await.is_err() {
-                break;
             }
-        }
+        };
+        write_frames(&mut sink, &mut out_rx, PING_EVERY, scrub).await;
     });
     let url = cfg.url.clone();
     let reader = tokio::spawn(async move {
@@ -704,6 +705,33 @@ where
             }
             Message::Close(_) => return ReadEnd::Closed,
             _ => {}
+        }
+    }
+}
+
+/// Send the link's frames as they come, each through `scrub`, and a WebSocket ping every `ping_every` between them,
+/// until the frames end or the link fails. The pings' pongs are what [`read_frames`] hears from a control plane that
+/// has nothing else to say, and they keep a proxy's idle timeout from closing the link.
+async fn write_frames<S>(
+    sink: &mut S,
+    frames: &mut mpsc::Receiver<String>,
+    ping_every: Duration,
+    scrub: impl Fn(String) -> String,
+) where
+    S: futures::Sink<Message> + Unpin,
+{
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + ping_every, ping_every);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let message = tokio::select! {
+            frame = frames.recv() => match frame {
+                Some(frame) => Message::Text(scrub(frame).into()),
+                None => return,
+            },
+            _ = ping.tick() => Message::Ping(Vec::new().into()),
+        };
+        if sink.send(message).await.is_err() {
+            return;
         }
     }
 }
@@ -1295,9 +1323,51 @@ mod tests {
     }
 
     #[test]
-    fn the_deadline_outlasts_three_missed_pings() {
-        // The control plane pings every 30 s: three gone by means the link is dead, not slow.
-        assert!(READ_DEADLINE > Duration::from_secs(90));
+    fn the_deadline_outlasts_two_missed_pongs() {
+        // The node pings every 15 s: three rounds gone without a word means the link is dead, not slow.
+        assert!(READ_DEADLINE >= PING_EVERY * 3);
+        assert!(READ_DEADLINE <= Duration::from_secs(60), "a dead link is noticed within a minute");
+    }
+
+    /// A control plane with nothing to say still answers the node's pings, which keeps the link past its read
+    /// deadline; one that stops answering is dropped at the deadline.
+    #[tokio::test]
+    async fn the_nodes_own_pings_keep_a_quiet_link_alive() {
+        crate::test_watchdog::watch();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            // Reading answers each ping with a pong, as the control plane's WebSocket does; it sends nothing else.
+            tokio::select! {
+                _ = async { while let Some(Ok(_)) = ws.next().await {} } => {}
+                _ = stop_rx => {}
+            }
+            // Then it stops reading, so pings go unanswered, without closing: a path that died.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(ws);
+        });
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/v1/link")).await.unwrap();
+        let (mut sink, mut stream) = ws.split();
+        let (_out_tx, mut out_rx) = mpsc::channel::<String>(8);
+        let pinging =
+            tokio::spawn(async move { write_frames(&mut sink, &mut out_rx, Duration::from_millis(100), |f| f).await });
+        let (tx, _rx) = mpsc::channel(8);
+        let started = std::time::Instant::now();
+        let stopping = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let _ = stop_tx.send(());
+        });
+        let end = read_frames(&mut stream, &tx, Duration::from_millis(400)).await;
+        assert_eq!(end, ReadEnd::Silent);
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(1500), "pongs kept it alive while the plane read: {took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        pinging.abort();
+        stopping.abort();
+        server.abort();
     }
 
     struct Nothing;

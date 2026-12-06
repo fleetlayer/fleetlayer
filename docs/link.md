@@ -4,9 +4,13 @@ Each node keeps **one outbound WebSocket** to the control plane at `/v1/link`, s
 port open on its machine. The node authenticates with its token as a bearer token (`Authorization: Bearer fln_…`);
 the control plane stores only the token's SHA-256 hash. The link carries **JSON-RPC 2.0**, one message per text frame,
 with requests in both directions (the same peer as plugins use, `fleetlayer-plugin`). The control plane pings each node
-with `_fleetlayer.dev/ping` every 30 seconds and drops the link after three missed pings. The node drops a link it
-has heard nothing on (no ping, no other frame) for 100 seconds, since a path that died without closing (a laptop that
-slept, a NAT that forgot the connection) never says so, and it reconnects with backoff from 1 second up to a minute.
+with `_fleetlayer.dev/ping` every 15 seconds, waits 10 for each answer, and drops the link after two missed pings, so
+a node that stops answering (a laptop that went to sleep) shows offline within 50 seconds. When any request to a node
+goes unanswered (a send, a transcript read), it pings the node at once, and drops the link if that ping goes
+unanswered too: the first send to a sleeping machine times out, and the next is told it's offline. The node sends a
+WebSocket ping every 15 seconds and drops a link it has heard nothing on (no pong, no ping, no other frame) for
+45 seconds, since a path that died without closing (a NAT or proxy that forgot the connection) never says so, and it
+reconnects with backoff from 1 second up to a minute.
 For two minutes after a link that worked closes (most likely the control plane restarting for a deploy), the tries stay
 at most 3 seconds apart, so the node is back within seconds of the control plane.
 

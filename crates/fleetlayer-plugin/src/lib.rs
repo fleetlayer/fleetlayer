@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -81,6 +81,16 @@ pub struct Peer {
     out: Arc<Senders>,
     pending: Pending,
     next_id: Arc<AtomicI64>,
+    unanswered: Arc<Unanswered>,
+}
+
+/// The requests a peer sent that went unanswered past their timeout, counted, and a wake-up for whoever watches: a
+/// request the other side never answers is the first sign it stopped (a laptop that went to sleep), well before a
+/// round of pings would say so.
+#[derive(Default)]
+struct Unanswered {
+    count: AtomicU64,
+    changed: tokio::sync::Notify,
 }
 
 /// How long [`Peer::request`] waits by default.
@@ -121,6 +131,8 @@ impl Peer {
             Ok(Err(_)) => Err(closed()),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
+                self.unanswered.count.fetch_add(1, Ordering::SeqCst);
+                self.unanswered.changed.notify_waiters();
                 Err(RpcError::new(
                     code::INTERNAL_ERROR,
                     format!("{method} didn't answer within {}s", timeout.as_secs()),
@@ -135,6 +147,24 @@ impl Peer {
         match serde_json::to_value(params) {
             Ok(params) => self.send(&Message::notification(method, params)),
             Err(_) => false,
+        }
+    }
+
+    /// How many requests sent on this connection went unanswered past their timeout so far.
+    pub fn unanswered(&self) -> u64 {
+        self.unanswered.count.load(Ordering::SeqCst)
+    }
+
+    /// Wait until more than `seen` requests have gone unanswered ([`Peer::unanswered`]): at once if more already have.
+    pub async fn unanswered_after(&self, seen: u64) {
+        loop {
+            let changed = self.unanswered.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.unanswered() > seen {
+                return;
+            }
+            changed.await;
         }
     }
 
@@ -236,8 +266,12 @@ where
     H: Handler,
 {
     let out = Arc::new(Out { q: std::sync::Mutex::new(OutQ::default()), ready: tokio::sync::Notify::new() });
-    let peer =
-        Peer { out: Arc::new(Senders(out.clone())), pending: Pending::default(), next_id: Arc::new(AtomicI64::new(1)) };
+    let peer = Peer {
+        out: Arc::new(Senders(out.clone())),
+        pending: Pending::default(),
+        next_id: Arc::new(AtomicI64::new(1)),
+        unanswered: Default::default(),
+    };
 
     let mut writer = writer;
     let write_task = tokio::spawn(async move {
@@ -450,6 +484,26 @@ mod tests {
         let (a, _b) = pair();
         let e = a.request_within::<_, Value>("slow", &json!({}), Duration::from_millis(20)).await.unwrap_err();
         assert!(e.message.contains("didn't answer"), "{e}");
+    }
+
+    /// A request that goes unanswered wakes whoever watches for one (the control plane, which then pings the node
+    /// at once); an answered one doesn't.
+    #[tokio::test]
+    async fn an_unanswered_request_wakes_its_watcher() {
+        let (a, _b) = pair();
+        let seen = a.unanswered();
+        let watching = tokio::spawn({
+            let a = a.clone();
+            async move { a.unanswered_after(seen).await }
+        });
+        let _: Value = a.request("echo", &json!({})).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!watching.is_finished(), "an answered request isn't one");
+        let _ = a.request_within::<_, Value>("slow", &json!({}), Duration::from_millis(20)).await.unwrap_err();
+        tokio::time::timeout(Duration::from_secs(2), watching).await.unwrap().unwrap();
+        assert_eq!(a.unanswered(), seen + 1);
+        // One that already happened is seen at once.
+        tokio::time::timeout(Duration::from_secs(2), a.unanswered_after(seen)).await.unwrap();
     }
 
     /// sc-8996: a reader that never reads can't make the queue grow past its cap with readings: the oldest go first,
