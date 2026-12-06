@@ -1,0 +1,303 @@
+//! Reading a say's text back off Claude Code's input box: whether the box shows exactly what was typed (however it
+//! wrapped, or as the pills Claude Code puts in place of a paste), and how many backspaces take it out again.
+
+/// An input box that reads `line`, split at its last `n` picture pills (`[Image #N]`, with whatever spaces and wraps
+/// between them): what comes before, the pills' numbers left to right, and how many spaces were between and before
+/// them. None when it doesn't end with `n` pills.
+pub(crate) fn split_pills(line: &str, n: usize) -> Option<(&str, Vec<u32>, usize)> {
+    let mut rest = line.trim_end();
+    let (mut numbers, mut spaces) = (vec![], 0);
+    for _ in 0..n {
+        let at = rest.rfind("[Image #")?;
+        let digits = rest[at + "[Image #".len()..].strip_suffix(']')?;
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        numbers.push(digits.parse().ok()?);
+        let before = &rest[..at];
+        let kept = before.trim_end_matches([' ', '\n']);
+        spaces += before[kept.len()..].chars().filter(|c| *c == ' ').count();
+        rest = kept;
+    }
+    numbers.reverse();
+    Some((rest, numbers, spaces))
+}
+
+/// What's left of `line` once its last `n` picture pills are taken off its end.
+pub(crate) fn strip_pills(line: &str, n: usize) -> Option<&str> {
+    split_pills(line, n).map(|(rest, _, _)| rest)
+}
+
+/// Whether the box holds exactly `text` (letter for letter) followed by exactly the picture pills `pills` (by number,
+/// as this say read them back), and nothing else.
+pub(crate) fn holds(line: &str, text: &str, pills: &[u32]) -> bool {
+    match split_pills(line, pills.len()) {
+        Some((_, seen, _)) if seen != pills => false,
+        Some((base, _, _)) if text.is_empty() => base.trim().is_empty(),
+        Some((base, _, _)) => wrapped_eq(base, text),
+        None => false,
+    }
+}
+
+/// How many backspaces empty an input box that reads `line` (as [`input_line`] gives it) when it holds exactly what
+/// typing `text` put there, or None when it holds anything else. A paste pill counts only with `pill_ok`.
+pub(crate) fn backspaces_for(line: &str, text: &str, pill_ok: bool, pills: &[u32]) -> Option<usize> {
+    // Picture pills after the text, exactly the ones this say read back: one backspace takes each pill and one each
+    // space seen around them (Claude Code 2.1.332), plus one per pill for a space a wrapped line hides. Extra ones on
+    // an emptied box do nothing; the box is read again to be sure it's empty.
+    if !pills.is_empty() {
+        let (base, seen, spaces) = split_pills(line, pills.len())?;
+        if seen != pills {
+            return None;
+        }
+        let typed = if text.is_empty() {
+            if !base.trim().is_empty() {
+                return None;
+            }
+            0
+        } else {
+            backspaces_for(base, text, pill_ok, &[])?
+        };
+        return Some(typed + pills.len() + spaces + pills.len());
+    }
+    if wrapped_eq(line, text) {
+        return backspaces(text);
+    }
+    if !pill_ok {
+        return None;
+    }
+    let pill = |p: &str| pasted_placeholder(p.trim());
+    match text.split_once('\n') {
+        // One long line, collapsed into a pill: one backspace.
+        None => (pill(line) && reads_as(line, text)).then_some(1),
+        Some((first, rest)) => {
+            let rest = format!("\n{rest}");
+            if !pasted_reads_as(line, first, &rest) {
+                return None;
+            }
+            // The first line collapsed into a pill (a long line Claude Code read in one go), then the rest: one for
+            // that pill, then one for the rest's pill or one per character of the rest shown in full.
+            if collapsible(first)
+                && let Some(end) = line.find(']').map(|i| i + 1)
+                && bare_pill(&line[..end])
+            {
+                let after = &line[end..];
+                return if pill(after) {
+                    Some(2)
+                } else if wrapped_eq(after.trim_start_matches(' '), &rest) {
+                    backspaces(&rest).map(|n| n + 1)
+                } else {
+                    None
+                };
+            }
+            // The first line typed, the rest pasted as a pill after it: one for the pill, one per character before it.
+            let at = line.rfind("[Pasted text #")?;
+            let (head, tail) = line.split_at(at);
+            (pill(tail) && wrapped_eq(head, first)).then(|| backspaces(first).map(|n| n + 1)).flatten()
+        }
+    }
+}
+
+/// Whether an input box that reads `line` (its screen lines trimmed and joined with `\n`) shows exactly `text`: every
+/// character the same, spaces included, except where the box wrapped or `text` has a line break, where any run of
+/// spaces and line breaks in `text` may stand for one break on screen.
+pub(crate) fn wrapped_eq(line: &str, text: &str) -> bool {
+    let mut rest = text;
+    for (i, part) in line.split('\n').enumerate() {
+        if i > 0 {
+            rest = rest.trim_start_matches([' ', '\n']);
+        }
+        match rest.strip_prefix(part) {
+            Some(r) => rest = r,
+            None => return false,
+        }
+    }
+    rest.is_empty()
+}
+
+/// Whether the input box shows `typed` and nothing else, however it wrapped, or the placeholder Claude Code puts in
+/// place of a long paste (`[Pasted text #1 +3 lines]`) and nothing else: the box was empty just before.
+pub(crate) fn reads_as(input: &str, typed: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    // Only text long enough to be collapsed counts: a short command never shows as a paste.
+    let long = typed.len() >= 200 || typed.lines().count() > 2;
+    squash(input) == squash(typed) || (long && pasted_placeholder(input.trim()))
+}
+
+pub(crate) fn squashed(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// Whether typing `line` (one line, no break) may show as Claude Code's pill for a paste. A busy Claude Code reads a
+/// typed line in one go, and takes anything that long arriving at once as a paste: `[Pasted text #N]` with no line
+/// count (seen on Claude Code 2.1.336 for lines of 815 characters and more, never for one under 200).
+pub(crate) fn collapsible(line: &str) -> bool {
+    line.chars().count() >= 200
+}
+
+/// Claude Code's pill for a paste with no line break in it: `[Pasted text #3]`.
+pub(crate) fn bare_pill(s: &str) -> bool {
+    pasted_placeholder(s) && !s.contains(" +")
+}
+
+/// Whether the box shows `first` (one line, just typed into an empty box): letter for letter however it wrapped, or,
+/// a long line, the bare pill Claude Code collapsed it into.
+pub(crate) fn first_reads(line: &str, first: &str) -> bool {
+    squashed(line) == squashed(first) || (collapsible(first) && bare_pill(line.trim()))
+}
+
+/// How many backspaces take `text` out again, one for each character, or None when a backspace may take more than
+/// one of its characters at once (an emoji made of several, a letter with a combining mark): counting those wrong
+/// would eat into someone else's text beside it, so such text is left for the person to clear.
+pub(crate) fn backspaces(text: &str) -> Option<usize> {
+    let joined = |c: char| {
+        fleetlayer_protocol::plain::is_hidden(c) || matches!(c as u32, 0x0300..=0x036F | 0x20D0..=0x20FF | 0x1F000..)
+    };
+    (!text.chars().any(joined)).then(|| text.chars().count())
+}
+
+/// Whether the input box shows `first` and then the pasted `rest` (which starts with a newline) and nothing else:
+/// the lines in full, however they wrapped, or `first` followed by the placeholder Claude Code puts in place of a
+/// paste of several lines, counting exactly the newlines pasted (`From the phone: one[Pasted text #1 +4 lines]`).
+pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let shown = squash(input);
+    if rest.is_empty() {
+        return false;
+    }
+    // The first line letter for letter, or (a long one) the bare pill it was collapsed into.
+    let after = shown.strip_prefix(&squash(first)).or_else(|| {
+        let p = shown.strip_prefix("[Pastedtext#")?;
+        let digits = p.find(|c: char| !c.is_ascii_digit())?;
+        (collapsible(first) && digits > 0).then(|| p[digits..].strip_prefix(']')).flatten()
+    });
+    let Some(after) = after else { return false };
+    if after == squash(rest) {
+        return true;
+    }
+    let newlines = rest.matches('\n').count();
+    Some(after)
+        .and_then(|p| p.strip_prefix("[Pastedtext#"))
+        .and_then(|p| p.strip_suffix(&format!("+{newlines}lines]")))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether the input box ends with `typed`, however it wrapped.
+pub(crate) fn ends_with(input: &str, typed: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let typed = squash(typed);
+    !typed.is_empty() && squash(input).ends_with(&typed)
+}
+
+pub(crate) fn pasted_placeholder(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("[Pasted text #").and_then(|r| r.strip_suffix(']')) else { return false };
+    let (n, lines) = rest.split_once(' ').unwrap_or((rest, ""));
+    let digits = |d: &str| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit());
+    digits(n)
+        && (lines.is_empty() || lines.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nathan's first paragraph, as long as the one that failed on 6 Dec 2026.
+    fn long_paragraph() -> String {
+        "damn it even the process of selecting a big block of text from a message is broken! ".repeat(10).trim().into()
+    }
+
+    #[test]
+    fn typed_text_reads_back_however_it_wrapped_or_as_the_paste_placeholder() {
+        assert!(reads_as("From the Work tab: a long\nanswer", "From the Work tab: a long answer"));
+        let long = "a very long answer ".repeat(20);
+        assert!(reads_as("[Pasted text #1]", &long));
+        assert!(reads_as("[Pasted text #12 +3 lines]", "one\ntwo\nthree"));
+        assert!(!reads_as("[Pasted text #1] and more", &long), "someone typed after it");
+        assert!(!reads_as("[Pasted text #1]", "/compact"), "someone else's paste");
+        assert!(!reads_as("h/compact", "/compact"));
+    }
+
+    #[test]
+    fn a_first_line_and_its_pasted_lines_read_back_in_full_or_as_a_counted_placeholder() {
+        let (first, rest) = ("From the phone: two things:", "\n  1. rebase\n2. push");
+        assert!(pasted_reads_as("From the phone: two things:\n1. rebase\n2. push", first, rest));
+        assert!(pasted_reads_as("From the phone: two\nthings:[Pasted text #3 +2 lines]", first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #3 +50 lines]", first, rest), "not ours");
+        assert!(!pasted_reads_as("[Pasted text #1 +2 lines]", first, rest), "the first line is gone");
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 +2 lines] and more", first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text # +2 lines]", first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:", first, rest), "the paste never landed");
+    }
+
+    #[test]
+    fn text_is_taken_back_only_when_each_backspace_takes_one_character() {
+        assert_eq!(backspaces("From the phone: ok, déjà vu\nnext"), Some(32));
+        assert_eq!(backspaces("From the phone: ok \u{2764}\u{fe0f}"), None, "a heart with its variation selector");
+        assert_eq!(backspaces("From the phone: \u{1f468}\u{200d}\u{1f469}"), None);
+        assert_eq!(backspaces("e\u{301}"), None, "a combining accent");
+    }
+
+    #[test]
+    fn only_text_at_the_end_of_the_line_is_taken_back() {
+        assert!(ends_with("half a thought/compact", "/compact"));
+        assert!(ends_with("half a\nthought /compact", "/compact"));
+        assert!(!ends_with("/compact half a thought", "/compact"), "their text is after it: leave the line alone");
+    }
+
+    #[test]
+    fn a_long_first_line_collapsed_into_a_pill_still_reads_as_ours() {
+        let first = long_paragraph();
+        let rest = "\n\ndoes every mobile app invent all these primitives from scratch?";
+        // The first line alone, as the pill Claude Code made of it: the box is live and held nothing else.
+        assert!(first_reads("[Pasted text #4]", &first));
+        assert!(first_reads(&first, &first));
+        assert!(!first_reads("[Pasted text #4 +2 lines]", &first), "a paste with lines isn't one line typed");
+        assert!(!first_reads("[Pasted text #4]", "look at the footer"), "a short line is never collapsed");
+        assert!(!first_reads("[Pasted text #4] and more", &first));
+        // Then the rest pasted after it: as its own counted pill, or in full (blank lines aren't rows on screen).
+        assert!(pasted_reads_as("[Pasted text #4][Pasted text #5 +3 lines]", &first, &format!("\n{rest}")));
+        assert!(pasted_reads_as(
+            "[Pasted text #4]\ndoes every mobile app invent all these primitives from scratch?",
+            &first,
+            rest
+        ));
+        assert!(!pasted_reads_as("[Pasted text #4][Pasted text #5 +9 lines]", &first, rest), "not our paste");
+        assert!(!pasted_reads_as("[Pasted text #4]hi[Pasted text #5 +2 lines]", &first, rest), "typed between");
+        assert!(!pasted_reads_as("[Pasted text #4][Pasted text #5 +2 lines]", "look", rest), "short line");
+        // And taken back with a backspace per pill, or per character of a rest shown in full.
+        let text = format!("{first}{rest}");
+        assert_eq!(backspaces_for("[Pasted text #4][Pasted text #5 +2 lines]", &text, true, &[]), Some(2));
+        let full = "[Pasted text #4]\ndoes every mobile app invent all these primitives from scratch?";
+        assert_eq!(backspaces_for(full, &text, true, &[]), Some(1 + rest.chars().count()));
+        assert_eq!(backspaces_for("[Pasted text #4][Pasted text #5 +2 lines]", &text, false, &[]), None);
+        assert_eq!(backspaces_for("x[Pasted text #4][Pasted text #5 +2 lines]", &text, true, &[]), None);
+    }
+
+    #[test]
+    fn what_a_say_left_in_the_box_is_known_exactly() {
+        // Its own text, however the box wrapped it.
+        assert_eq!(backspaces_for("look at the\nfooter", "look at the footer", true, &[]), Some(18));
+        // Not someone's text beside it, nor spaces that differ inside it.
+        assert_eq!(backspaces_for("look at the footer!", "look at the footer", true, &[]), None);
+        assert_eq!(backspaces_for("look at thefooter", "look at the footer", true, &[]), None);
+        assert_eq!(backspaces_for("look  at the footer", "look at the footer", true, &[]), None);
+        // A long line collapsed into a pill: one backspace takes it.
+        let long = "word ".repeat(60);
+        assert_eq!(backspaces_for("[Pasted text #1]", long.trim(), true, &[]), Some(1));
+        assert_eq!(
+            backspaces_for("[Pasted text #1]", long.trim(), false, &[]),
+            None,
+            "a pill counts only right after typing"
+        );
+        assert_eq!(backspaces_for("[Pasted text #1] and more", long.trim(), true, &[]), None);
+        // The first line typed, the rest a pill: the pill, then the first line.
+        let text = "From the phone: two things\n1. rebase\n2. push\n3. tag";
+        assert_eq!(backspaces_for("From the phone: two things[Pasted text #2 +3 lines]", text, true, &[]), Some(27));
+        assert_eq!(
+            backspaces_for("From the phone: two things[Pasted text #2 +9 lines]", text, true, &[]),
+            None,
+            "not our paste"
+        );
+        assert_eq!(backspaces_for("[Pasted text #2 +3 lines]", text, true, &[]), None, "the first line is gone");
+    }
+}
