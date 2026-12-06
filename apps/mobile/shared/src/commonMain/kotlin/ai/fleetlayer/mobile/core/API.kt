@@ -6,6 +6,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -141,6 +142,13 @@ class APIRequest(
         fun answer(to: String, prompt: String, answers: List<PromptAnswer>): APIRequest = APIRequest(
             method = "POST", path = "v1/sessions/answer",
             body = requestBody(jsonObjectOf("to" to to.json, "prompt" to prompt.json, "answers" to JsonArray(answers.map { it.toJson() }))),
+        )
+
+        fun answerForm(to: String, form: String, version: Int, answers: List<FormAnswer>): APIRequest = APIRequest(
+            method = "POST", path = "v1/sessions/form-answer",
+            body = requestBody(
+                jsonObjectOf("to" to to.json, "formId" to form.json, "version" to JsonPrimitive(version), "answers" to formAnswersJson(answers)),
+            ),
         )
 
         /** Replaces the person's view; `rev` is the one this change was made from. */
@@ -459,6 +467,10 @@ class Client<T : Transport>(val transport: T) {
     suspend fun answer(to: String, prompt: String, answers: List<PromptAnswer>) {
         raw(APIRequest.answer(to, prompt, answers))
     }
+
+    /** Answers a question on a session (sc-10149): whether it was taken, and why not. */
+    suspend fun answerForm(to: String, form: String, version: Int, answers: List<FormAnswer>): FormActed =
+        get(APIRequest.answerForm(to, form, version, answers)) { FormActed.fromJson(it) }
 
     suspend fun mark(session: Session, read: Boolean? = null, muted: Boolean? = null): SessionMark =
         get(APIRequest.mark(session, read, muted)) { json -> json.asObject().required("mark") { SessionMark.fromJson(it) } }

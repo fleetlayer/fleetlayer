@@ -394,7 +394,7 @@ class AppModel(
         val client = Client(transport(Endpoint(account.address, token)))
         this.client = client
         val store = stores(account)
-        chats = Chats(scope, client, store, pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter)
+        chats = Chats(scope, client, store, pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter, me = account.handle)
         approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName)
         link = Link.CONNECTING
         following = scope.launch { follow(client) }

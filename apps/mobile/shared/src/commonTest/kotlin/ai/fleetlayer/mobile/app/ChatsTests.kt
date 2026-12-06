@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.SessionForm
+import ai.fleetlayer.mobile.core.FormAnswer
 import ai.fleetlayer.mobile.core.DraftFiles
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.TimelineItem
@@ -54,7 +56,11 @@ class ChatsTests {
     }
 
     /** A model on the made-up fleet, with its fleet heard, keeping what it saves in [store]. */
-    private fun TestScope.model(store: PhoneStore = MemoryStore(), transport: ((Transport) -> Transport)? = null): AppModel {
+    private fun TestScope.model(
+        store: PhoneStore = MemoryStore(),
+        options: DemoOptions = this@ChatsTests.options,
+        transport: ((Transport) -> Transport)? = null,
+    ): AppModel {
         DisplayClock.fixed = options.launched
         val server = DemoServer(options, backgroundScope)
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
@@ -322,6 +328,32 @@ class ChatsTests {
         chats.draftFiles(other, DraftFiles())
         assertNull(chats.draftFiles[other])
         assertNull(store.read("draft-files"))
+    }
+
+    @Test
+    fun aQuestionAskedWithoutStoppingIsAnsweredOnceAndASecondAnswerIsToldWhoAnswered() = runTest {
+        val model = model(options = options.copy(extras = true))
+        val chats = model.chats()
+        val docs = model.tab("docs")
+        // The session keeps working while its question waits.
+        assertEquals(Status.WORKING, docs.status)
+        val form = chats.forms(docs).single()
+        assertEquals("Before I publish the install guide", form.title)
+        assertEquals(0, form.questions[0].recommended)
+        assertTrue(chats.entries(docs).any { (it.kind as? ChatEntry.Kind.Form)?.form?.id == "f-1" }, "the question's card in the chat")
+
+        val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
+        assertNull(chats.answerForm(docs, form, answers))
+        // Another device's answer, or a second one from here, is told who answered first.
+        assertEquals("Answered by dana from Dana's iPhone.", chats.answerForm(docs, form, answers))
+    }
+
+    @Test
+    fun aQuestionForSomeoneElseIsLeftOut() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val docs = model.tab("docs").copy(forms = listOf(SessionForm("f-9", 1, to = "dana"), SessionForm("f-8", 1)))
+        assertEquals(listOf("f-8"), chats.forms(docs).map { it.id })
     }
 
     @Test

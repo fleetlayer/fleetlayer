@@ -182,6 +182,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         obj("id" to "1000.0", "kind" to "assistant", "text" to "On it. Reading the current guide first.", "at" to "2026-11-29T09:00:20Z"),
     )
     private var docsQueue = mutableListOf<JsonObject>()
+
+    /** With `-demoExtras`: `docs` asked a question without stopping (sc-10287), until it's answered. */
+    private var formOpen = options.extras
     private var view: JsonObject = obj("groups" to JsonArray(emptyList()), "icons" to JsonObject(emptyMap()))
     private var viewRev = 0
     private var rev = 1
@@ -447,6 +450,18 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 asking = false
                 rev += 1
                 200 to obj("done" to "answered")
+            }
+            "POST" to "/v1/sessions/form-answer" -> lock.withLock {
+                val acted = obj("node" to "server", "sessionId" to "docs-1", "tab" to "docs")
+                if (!formOpen || body.str("formId") != "f-1") {
+                    // Already answered: by someone else, as a second device's answer is told.
+                    val by = obj("person" to "dana", "from" to "Dana's iPhone", "at" to time(Clock.System.now()))
+                    return@withLock 200 to JsonObject(acted + mapOf("done" to JsonPrimitive("refused"), "form" to obj("taken" to false, "reason" to "answered", "answeredBy" to by)))
+                }
+                formOpen = false
+                docs += obj("id" to "${docs.size.toLong() * STEP}.0", "kind" to "assistant", "text" to "Thanks. The quick start leads with the Mac.", "at" to time(Clock.System.now()))
+                rev += 1
+                200 to JsonObject(acted + mapOf("done" to JsonPrimitive("taken"), "form" to obj("taken" to true)))
             }
             "POST" to "/v1/sessions/clear-input" -> 200 to obj("done" to "nothing")
             "POST" to "/v1/sessions/send-now" -> lock.withLock {
@@ -768,6 +783,27 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         return obj("hits" to JsonArray(hits), "missing" to JsonArray(listOf(obj("node" to "laptop", "why" to "offline"))))
     }
 
+    /** What `docs` asks without stopping, with `-demoExtras`: a choice with a recommendation, and words. */
+    private fun docsForm(): JsonObject = obj(
+        "id" to "f-1", "version" to 1, "plugin" to "questions", "title" to "Before I publish the install guide", "topic" to "docs",
+        "askedAt" to time(launched - 300.seconds),
+        "questions" to JsonArray(
+            listOf(
+                obj(
+                    "header" to "Lead with", "question" to "Which setup should the quick start lead with?", "kind" to "one", "recommended" to 0, "other" to true,
+                    "options" to JsonArray(
+                        listOf(
+                            obj("label" to "Everything on a Mac", "description" to "Five minutes, nothing to rent"),
+                            obj("label" to "A home server", "description" to "Agents keep running when the laptop sleeps"),
+                            obj("label" to "A VPS", "description" to "Reachable from anywhere"),
+                        ),
+                    ),
+                ),
+                obj("header" to "Leave out", "question" to "Anything the guide should leave out?", "kind" to "text", "options" to JsonArray(emptyList())),
+            ),
+        ),
+    )
+
     /** The second fleet: one machine, two sessions, one of them waiting on the person. */
     private fun work(): JsonElement {
         fun session(tab: String, status: String, order: Int) = obj(
@@ -837,6 +873,12 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                         ),
                     ),
                 )
+            }
+        }
+        // With `-demoExtras`, one that asked a question without stopping: it's still working.
+        if (formOpen) {
+            sessions.firstOrNull { (it["title"] as? JsonPrimitive)?.content == "docs" }?.let {
+                it["meta"] = JsonObject(it.getValue("meta").jsonObject + mapOf("forms" to JsonArray(listOf(docsForm()))))
             }
         }
         // One the fleet paused while usage is low.

@@ -11,6 +11,7 @@ import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.PromptAnswer
 import ai.fleetlayer.mobile.core.SentMessage
+import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.ShownImage
 import ai.fleetlayer.mobile.core.Status
@@ -190,6 +191,7 @@ fun EntryView(entry: ChatEntry, session: Session, agent: String?, user: String?,
         // One sent from this phone can be taken back and changed.
         is ChatEntry.Kind.Queued -> QueuedView(session, kind.text, kind.last, kind.images, kind.files, entry.sentID, chats)
         is ChatEntry.Kind.Prompt -> PromptView(session, kind.prompt, chats)
+        is ChatEntry.Kind.Form -> FormView(session, kind.form, chats)
         ChatEntry.Kind.Working -> WorkingLine()
         is ChatEntry.Kind.Done -> DoneLine(kind.at)
         ChatEntry.Kind.Older -> Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) {
@@ -606,9 +608,68 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     }
 }
 
+/**
+ * A question the agent asked without stopping (sc-10287), on a card of its own colour: the session keeps working while
+ * it waits. Filled in as a blocked prompt's questions are, and sent with Send, never on a tap: nothing is waiting on
+ * it, so a slip shouldn't answer for the person. It goes from the chat once the agent has the answer.
+ */
+@Composable
+private fun FormView(session: Session, form: SessionForm, chats: Chats) {
+    var problem by remember(form.id, form.version) { mutableStateOf<String?>(null) }
+    var sending by remember(form.id, form.version) { mutableStateOf(false) }
+    var sent by remember(form.id, form.version) { mutableStateOf(false) }
+    val answers = remember(form) { PromptForm(form.asPrompt()) }
+    val scope = rememberCoroutineScope()
+    val open = !sending && !sent
+    Column(
+        Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        form.topic?.let { Txt(it.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.orange) }
+        form.title?.let { Txt(it, Type.headline) }
+        val several = form.questions.size > 1
+        form.questions.forEachIndexed { q, question ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (several && question.header != null) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
+                Txt(question.question, Type.subheadline.weight(FontWeight.SemiBold))
+                for (option in answers.options(q)) {
+                    OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = open, recommended = question.recommended == option.n) {
+                        answers.tap(q, option.n)
+                    }
+                }
+                if (question.takesWords) {
+                    val placeholder = if (question.kind == SessionForm.Kind.TEXT) "Your answer" else "Or write your own"
+                    WordsField(placeholder, answers.typed(q), answers.typing(q), open) { answers.type(q, it) }
+                }
+            }
+        }
+        if (sent) {
+            Txt("Sent", Type.caption, colours.secondary)
+        } else {
+            SendButton("Send", answers.complete && open) {
+                val given = answers.answers() ?: return@SendButton
+                sending = true
+                scope.launch {
+                    problem = chats.answerForm(session, form, form.answers(given))
+                    sent = problem == null
+                    sending = false
+                }
+            }
+        }
+        problem?.let { Txt(it, Type.caption, colours.red) }
+    }
+}
+
 /** One option of a prompt, a card of its own so a few lines of description stay left-aligned; its preview below. */
 @Composable
-private fun OptionCard(option: BlockedPrompt.Option, picked: Boolean, multi: Boolean, enabled: Boolean, tap: () -> Unit) {
+private fun OptionCard(
+    option: BlockedPrompt.Option,
+    picked: Boolean,
+    multi: Boolean,
+    enabled: Boolean,
+    recommended: Boolean = false,
+    tap: () -> Unit,
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -630,7 +691,10 @@ private fun OptionCard(option: BlockedPrompt.Option, picked: Boolean, multi: Boo
                 Spacer(Modifier.width(10.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Txt(option.label, Type.subheadline.weight(FontWeight.SemiBold))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Txt(option.label, Type.subheadline.weight(FontWeight.SemiBold), modifier = Modifier.weight(1f, fill = false))
+                    if (recommended) Txt("Recommended", Type.caption2.weight(FontWeight.SemiBold), colours.accent, maxLines = 1)
+                }
                 option.description?.let { Txt(it, Type.footnote, colours.secondary) }
             }
             if (picked && !multi) {

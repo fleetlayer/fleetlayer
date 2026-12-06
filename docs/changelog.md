@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone answers questions an agent asks without stopping (sc-10287, first part).** A session's questions for
+  the person (its `forms`, sc-10149) show as a card in its conversation, under what the agent last said: a topic, a
+  title, each question with its options (the agent's recommended one marked) and a field for their own words. Nothing
+  goes until Send, and the answer is sent with `POST /v1/sessions/form-answer`. If someone else answered first, the card
+  says who and from which device; a question the agent changed or took back says so. A session with a question waiting
+  has a "?" beside its name in the list. Questions addressed to someone else aren't shown.
 - **Pictures and files stay with a draft on the phone (sc-10161).** Before, a draft's words survived leaving the chat
   or closing the app, but the pictures and files attached to it were lost. They're now kept with the draft, for each
   session, until the message is sent or they're removed. They move with the draft when a session is followed or the

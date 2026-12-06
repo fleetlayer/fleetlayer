@@ -312,4 +312,33 @@ final class ChatTests: XCTestCase {
         shot("11-scrolled-up")
         XCTAssertLessThanOrEqual(line(of: "BACK", in: app), 3, "the box scrolled back up under the finger")
     }
+
+    /// 12. A question the agent asked without stopping: its own card in the chat, a badge on its row, answered with Send
+    /// while the session keeps working (sc-10287).
+    func test12AnswersAQuestionThatDoesntBlock() {
+        let list = XCUIApplication()
+        list.launchArguments = ["-demo", "-plain", "-demoExtras"]
+        list.launch()
+        XCTAssertTrue(element(list, containing: "Has a question for you").waitForExistence(timeout: 15), "the badge on docs' row")
+        shot("12-list")
+        list.terminate()
+
+        let app = launch("docs-1@server")
+        XCTAssertTrue(element(app, containing: "Before I publish the install guide").waitForExistence(timeout: 10), "the question's card")
+        XCTAssertTrue(element(app, containing: "Recommended").exists, "the recommended option marked")
+        shot("12-card")
+        element(app, containing: "Everything on a Mac").tap()
+        let words = element(app, containing: "Your answer")
+        XCTAssertTrue(words.waitForExistence(timeout: 5), "the field for words")
+        words.tap()
+        app.typeText("Pricing")
+        sleep(1)
+        shot("12-filled")
+        let send = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch
+        XCTAssertTrue(send.waitForExistence(timeout: 5), "Send")
+        send.tap()
+        XCTAssertTrue(element(app, containing: "The quick start leads with the Mac").waitForExistence(timeout: 15), "the agent has the answer")
+        XCTAssertTrue(element(app, containing: "Before I publish the install guide").waitForNonExistence(timeout: 15), "the card goes once it's answered")
+        shot("12-answered")
+    }
 }

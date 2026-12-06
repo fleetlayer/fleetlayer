@@ -170,6 +170,20 @@ The new session isn't in the fleet the moment the start answers: the pane waits 
 seconds at most) before opening its conversation, or the conversation would open on "This session is gone".
 `shared/.../app/NewSessionForm.kt`, `ui/NewSessionSheet.kt`.
 
+## Questions that don't stop the session
+
+An agent can ask the person something and keep working (a session's `forms`, [protocol](../protocol.md)). The phone
+shows each one as a card in the conversation, under the agent's last words, and marks the session's row with a "?".
+The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each
+option numbered by its place in the form, so what the card gathers maps straight back to the answer's `chosen`.
+
+Lessons from an earlier forms screen shaped it. Answers go back through the plane in the form's own shape, not as a
+comment the agent has to go and find. Nothing is sent on a tap: a question with several parts is filled in, then sent
+once. The answer names the version it was given to, so one the agent has since changed is refused rather than applied
+to a different question, and a second answer is told who answered first and from which device. A form addressed to
+one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.kt` (`forms`, `answerForm`),
+`ui/ChatList.kt` (`FormView`).
+
 ## A website's icon from its address
 
 Asking a site for `/favicon.ico` gets a 16-pixel icon or nothing. Read the front page's `<link rel="…icon…">` tags

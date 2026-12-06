@@ -5,6 +5,7 @@ import ai.fleetlayer.mobile.core.Backoff
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Fleet
+import ai.fleetlayer.mobile.core.FormAnswer
 import ai.fleetlayer.mobile.core.Interrupted
 import ai.fleetlayer.mobile.core.ItemID
 import ai.fleetlayer.mobile.core.DraftFiles
@@ -19,6 +20,7 @@ import ai.fleetlayer.mobile.core.Sayable
 import ai.fleetlayer.mobile.core.Sender
 import ai.fleetlayer.mobile.core.SentMessage
 import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.ShownImage
 import ai.fleetlayer.mobile.core.Status
 import ai.fleetlayer.mobile.core.Subagent
@@ -95,6 +97,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
 
         data class Prompt(val prompt: BlockedPrompt) : Kind
 
+        /** A question the agent asked without stopping, for this person to answer when they like. */
+        data class Form(val form: SessionForm) : Kind
+
         data object Working : Kind
 
         /** Under a finished turn: when it ended. */
@@ -126,6 +131,8 @@ class Chats(
     private val settings: () -> ViewSettings,
     private val jitter: () -> Double,
     private val clock: () -> Instant = { Clock.System.now() },
+    /** The signed-in person's handle: a question addressed to someone else isn't theirs to answer. */
+    private val me: String? = null,
 ) {
     /** What waits to be delivered, as the sender last had it. */
     var outbox: Outbox by mutableStateOf(Outbox())
@@ -458,6 +465,42 @@ class Chats(
         if (e is APIError.Conflict) "That prompt is gone." else if (e.isTemporary) "Couldn't reach the session. Try again." else "Not allowed."
     }
 
+    /** The questions on a session this person may answer, oldest first: one addressed to someone else is left out. */
+    fun forms(session: Session): List<SessionForm> = session.forms.orEmpty().filter { it.forPerson(me) }
+
+    /**
+     * Answers a question the agent asked without stopping: null once it's taken, else why not (someone answered first,
+     * the agent changed or withdrew it, or it couldn't be sent).
+     */
+    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? = try {
+        val acted = client.answerForm(session.address, form.id, form.version, answers)
+        when {
+            acted.taken -> null
+            acted.answeredBy != null -> "Answered by ${acted.answeredBy}" + (acted.answeredFrom?.let { " from $it" } ?: "") + "."
+            else -> formRefusal(acted.reason)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        when {
+            e is APIError.Conflict -> "The question changed. Look again and answer."
+            e is APIError.NotFound -> "That question is gone."
+            e.isTemporary -> "Couldn't reach the session. Try again."
+            // Not theirs to answer (403), or an answer that doesn't fit (400): the plane says which.
+            e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> e.reason
+            else -> "That answer wasn't taken."
+        }
+    }
+
+    /** Why the agent's side refused an answer, in a sentence. */
+    private fun formRefusal(reason: String?): String = when {
+        reason == null -> "That answer wasn't taken."
+        reason.contains("version", ignoreCase = true) -> "The question changed. Look again and answer."
+        reason.contains("withdrawn", ignoreCase = true) -> "The agent took that question back."
+        reason.contains("gone", ignoreCase = true) || reason.contains("expired", ignoreCase = true) -> "That question is gone."
+        else -> reason
+    }
+
     /** Stops a working session's turn, as Esc does. What was waiting to be said goes the moment it's idle. */
     suspend fun stop(session: Session): String? = try {
         if (client.interrupt(session.address) == Interrupted.STOPPED) {
@@ -653,6 +696,7 @@ class Chats(
             out += ChatEntry("sent-${message.id}", ChatEntry.Kind.Mine(stand, message.state))
         }
         session.prompt?.let { out += ChatEntry("prompt-${it.id}", ChatEntry.Kind.Prompt(it)) }
+        for (form in forms(session)) out += ChatEntry("form-${form.id}-${form.version}", ChatEntry.Kind.Form(form))
         if (session.status == Status.WORKING) out += ChatEntry("working", ChatEntry.Kind.Working)
         // Send now sits under the last waiting message only, and is there as soon as the message is.
         if (early.isNotEmpty()) {

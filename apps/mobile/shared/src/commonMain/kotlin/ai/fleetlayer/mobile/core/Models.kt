@@ -168,6 +168,8 @@ data class Session(
     val leftSays: List<String>? = null,
     /** Held messages resolved in the last 10 minutes, by ID: `sent`, or `gone` (cleared there without being sent). */
     val resolvedSays: Map<String, String>? = null,
+    /** Questions the agent asked without stopping, oldest first (sc-10149): it keeps working while they wait. */
+    val forms: List<SessionForm>? = null,
 ) {
     val hasPrompt: Boolean get() = prompt != null
 
@@ -323,6 +325,8 @@ data class Session(
                         list.asList { r -> r.asObject().let { o -> o.required("messageId") { it.asString() } to o.required("how") { it.asString() } } }.toMap()
                     }
                 },
+                // Each read on its own: one this version can't read doesn't hide the others.
+                forms = (m["forms"] as? JsonArray)?.mapNotNull { f -> lenient { SessionForm.fromJson(f) } }?.ifEmpty { null },
             )
         }
     }

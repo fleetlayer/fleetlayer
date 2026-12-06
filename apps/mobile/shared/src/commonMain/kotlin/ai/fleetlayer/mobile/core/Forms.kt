@@ -1,0 +1,149 @@
+package ai.fleetlayer.mobile.core
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+
+/**
+ * Questions an agent put to a person on its session without stopping (sc-10149, sc-10287): a session's meta carries
+ * them as `forms`, oldest first. The session keeps working while one waits; the person answers when they like, and the
+ * answer reaches the agent as a message.
+ */
+data class SessionForm(
+    val id: String,
+    /** Goes up when the agent replaces the question: an answer names the one it was given to. */
+    val version: Int,
+    val plugin: String? = null,
+    val title: String? = null,
+    val topic: String? = null,
+    val priority: String? = null,
+    /** The handle of the one person who may answer; null: anyone who may answer the session's prompts. */
+    val to: String? = null,
+    val askedAt: String? = null,
+    val expiresAt: String? = null,
+    val questions: List<Question> = emptyList(),
+) {
+    enum class Kind(val raw: String) {
+        ONE("one"), MANY("many"), YES_NO("yesNo"), TEXT("text");
+
+        companion object {
+            /** A kind this version doesn't know reads as a single choice, which every answer form can give. */
+            fun of(raw: String?): Kind = entries.firstOrNull { it.raw == raw } ?: ONE
+        }
+    }
+
+    data class Option(val label: String, val description: String? = null, val preview: String? = null)
+
+    data class Question(
+        val header: String? = null,
+        val question: String,
+        val kind: Kind = Kind.ONE,
+        val options: List<Option> = emptyList(),
+        /** The option the agent recommends, by its place in [options]. */
+        val recommended: Int? = null,
+        /** Whether the person may write their own words in place of choosing. */
+        val other: Boolean = true,
+    ) {
+        /** What's offered to choose from: a yes-or-no question's Yes and No when the form didn't list them. */
+        val choices: List<Option>
+            get() = when {
+                kind == Kind.TEXT -> emptyList()
+                kind == Kind.YES_NO && options.isEmpty() -> listOf(Option("Yes"), Option("No"))
+                else -> options
+            }
+
+        /** Whether it takes typed words: always for a text question, else when the form lets the person write their own. */
+        val takesWords: Boolean get() = kind == Kind.TEXT || other
+    }
+
+    /** Whether this person may answer it: it names nobody, or names them. */
+    fun forPerson(handle: String?): Boolean = to == null || handle == null || to == handle
+
+    /**
+     * The form as a question prompt, so the chat shows and fills it in as it does a blocked session's questions. Options
+     * keep their place in the form as their number; words come from the field beside them.
+     */
+    fun asPrompt(): BlockedPrompt = BlockedPrompt(
+        id = "form:$id",
+        kind = BlockedPrompt.Kind.QUESTION,
+        questions = questions.map { q ->
+            BlockedPrompt.Question(
+                header = q.header,
+                question = q.question,
+                multiSelect = q.kind == Kind.MANY,
+                options = q.choices.mapIndexed { i, o -> BlockedPrompt.Option(i, o.label, o.description, o.preview) },
+                other = if (q.takesWords) WORDS else null,
+            )
+        },
+    )
+
+    /** The answers to send, one per question in order, from what the prompt's card gathered. */
+    fun answers(given: List<PromptAnswer>): List<FormAnswer> = given.map { a ->
+        FormAnswer(chosen = a.picks ?: a.pick?.let { listOf(it) }, text = a.text?.trim()?.ifEmpty { null })
+    }
+
+    companion object {
+        /** The number the prompt shape gives "write your own": never one of the form's options. */
+        const val WORDS = -1
+
+        fun fromJson(json: JsonElement): SessionForm {
+            val o = json.asObject()
+            return SessionForm(
+                id = o.required("id") { it.asString() },
+                version = o.optional("version") { it.asInt() } ?: 0,
+                plugin = lenient { o.optional("plugin") { it.asString() } },
+                title = lenient { o.optional("title") { it.asString() } }?.takeIf { it.isNotBlank() },
+                topic = lenient { o.optional("topic") { it.asString() } }?.takeIf { it.isNotBlank() },
+                priority = lenient { o.optional("priority") { it.asString() } },
+                to = lenient { o.optional("to") { it.asString() } }?.takeIf { it.isNotBlank() },
+                askedAt = lenient { o.optional("askedAt") { it.asString() } },
+                expiresAt = lenient { o.optional("expiresAt") { it.asString() } },
+                questions = o.optional("questions") { list -> list.asList { questionFromJson(it) } } ?: emptyList(),
+            )
+        }
+
+        private fun questionFromJson(json: JsonElement): Question {
+            val o = json.asObject()
+            return Question(
+                header = lenient { o.optional("header") { it.asString() } }?.takeIf { it.isNotBlank() },
+                question = o.required("question") { it.asString() },
+                kind = Kind.of(lenient { o.optional("kind") { it.asString() } }),
+                options = o.optional("options") { list ->
+                    list.asList { op ->
+                        val p = op.asObject()
+                        Option(
+                            label = p.required("label") { it.asString() },
+                            description = lenient { p.optional("description") { it.asString() } }?.takeIf { it.isNotBlank() },
+                            preview = lenient { p.optional("preview") { it.asString() } }?.takeIf { it.isNotBlank() },
+                        )
+                    }
+                } ?: emptyList(),
+                recommended = lenient { o.optional("recommended") { it.asInt() } },
+                other = lenient { o.optional("other") { it.asBoolean() } } ?: true,
+            )
+        }
+    }
+}
+
+/** One question's answer: the options chosen, by their place in the form, and the person's own words. */
+data class FormAnswer(val chosen: List<Int>? = null, val text: String? = null) {
+    fun toJson(): JsonElement = jsonObjectOf("chosen" to chosen.jsonNumbers, "text" to text.json)
+}
+
+/** What became of an answer: taken, or refused with why (someone answered first, a newer version, withdrawn, gone). */
+data class FormActed(val taken: Boolean, val reason: String? = null, val answeredBy: String? = null, val answeredFrom: String? = null) {
+    companion object {
+        fun fromJson(json: JsonElement): FormActed {
+            val o = json.asObject()
+            val form = lenient { o.optional("form") { it.asObject() } }
+            val by = form?.let { f -> lenient { f.optional("answeredBy") { it.asObject() } } }
+            return FormActed(
+                taken = form?.let { f -> lenient { f.optional("taken") { it.asBoolean() } } } ?: (lenient { o.optional("done") { it.asString() } } == "taken"),
+                reason = form?.let { f -> lenient { f.optional("reason") { it.asString() } } },
+                answeredBy = by?.let { b -> lenient { b.optional("person") { it.asString() } } },
+                answeredFrom = by?.let { b -> lenient { b.optional("from") { it.asString() } } },
+            )
+        }
+    }
+}
+
+internal fun formAnswersJson(answers: List<FormAnswer>): JsonElement = JsonArray(answers.map { it.toJson() })

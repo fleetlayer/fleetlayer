@@ -98,6 +98,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
@@ -746,6 +749,11 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
                         Spacer(Modifier.width(6.dp))
                         Symbol(Symbols.bellSlashFill, colours.tertiary, 11.dp)
                     }
+                    // Questions the agent asked without stopping: it's still working, so this isn't its status mark.
+                    if (model.chats?.forms(session)?.isNotEmpty() == true) {
+                        Spacer(Modifier.width(6.dp))
+                        QuestionBadge()
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 session.changedAt?.let {
@@ -925,4 +933,13 @@ private fun Link(title: String, place: Place, go: () -> Unit) {
         Txt(title, Type.body, modifier = Modifier.weight(1f))
         Chevron()
     }
+}
+
+/** A session's questions waiting for the person (sc-10287): amber, beside its name. */
+@Composable
+internal fun QuestionBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(15.dp).background(colours.orange, CircleShape).semantics { contentDescription = "Has a question for you" },
+        contentAlignment = Alignment.Center,
+    ) { Txt("?", Type.caption2.weight(FontWeight.Bold), Color.White, maxLines = 1) }
 }
