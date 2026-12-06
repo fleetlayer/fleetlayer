@@ -216,7 +216,7 @@ address". Then each new session doesn't hand you a link that half works.
 - **"Failed to connect to bus"** from `systemctl --user` after `sudo -iu agents`: set
   `XDG_RUNTIME_DIR=/run/user/$(id -u)`.
 - **Sessions keep asking for `/login`.** Two machines share one sign-in. Sign this one in on its own, or
-  use setup tokens ([claude-accounts](ai-accounts.md)).
+  use setup tokens ([Many AI accounts on many machines](ai-accounts.md)).
 - **A session sits at "Do you trust this folder?"** It was started in the home folder or a folder never trusted. Start
   it in a project folder.
 - **Vite answers 403 "Blocked request"**, or **`crypto.randomUUID` is not a function**: see

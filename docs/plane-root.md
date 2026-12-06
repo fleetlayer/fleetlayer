@@ -117,7 +117,8 @@ renamed. Store the new kit as you did the first.
 
 ## In the Fleetlayer app
 
-On the phone app (iPhone and Android), **Settings, then Plane root**, for the fleet that's shown:
+On the phone app (the iPhone app, and the Android app, which is built but not released yet), **Settings, then Plane
+root**, for the fleet that's shown:
 
 - **A plane waiting for its owner** (a [hosted cell](cells.md), whose card answers `{"state": "waiting"}`): it takes
   the setup code from your account page and sets the plane up ([Plane identity](plane-identity.md#a-plane-set-up-by-its-owners-app)).
@@ -143,6 +144,9 @@ On the phone app (iPhone and Android), **Settings, then Plane root**, for the fl
   doesn't forget it) and refuses a swapped, rolled-back or forked chain, or a root the plane stopped serving. It also
   pins the plane ID the fleet's address showed first, and refuses a card with another ID there: a plane put in its
   place would otherwise come with a root no pin covers.
+- **Read sealed summaries here** (on an admin phone): the phone makes its own sealing key, binds it with its admin key
+  and your face or fingerprint, and sends the binding to the plane, so your machines seal each new summary
+  ([envelopes](envelopes.md)) to this phone too. On the iPhone it needs iOS 26.
 - **Recover:** type or paste the kit's code. This phone becomes the only admin, with a new key, and a new kit is shown.
   Any other phone that was an admin sees it's no longer one, and its key is removed.
 - **Browsers** (on an admin phone): the browsers paired with the plane's view-only dashboard, each with whose it is and
@@ -159,7 +163,7 @@ or a refusal (a plane can refuse a version and still keep it) shows it marked as
 The version and its new key are written down before it's sent, and the send isn't cancelled when the page goes.
 Later looks settle it by what the plane serves: the new key becomes this phone's once the plane serves that version,
 and is removed only once another version holds its number, never just because the version isn't served yet. The app doesn't yet pin a root
-ID you give it (`--root`) or make a sealing key for [envelopes](envelopes.md): do those from the command line.
+ID you give it (`--root`): do that from the command line.
 
 ## How it stays safe
 

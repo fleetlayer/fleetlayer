@@ -104,6 +104,7 @@ workspace. Run it on a machine that's always on.
 | `people` | Slack user ID → Fleetlayer person handle. It's how a message says who wrote it, and how the policy decides. |
 | `tenant` | Ask the access policy in this tenant before a person's mention or DM reaches a session (below). |
 | `tool` | The name of the `tools:` entry that runs `fleetlayer-slack mcp`, for the reply line in each event and message. |
+| `tell_people` | Default false: send people a direct message when they're mentioned or something is shared with them ([below](#telling-people-of-mentions-and-shares)). |
 | `state_dir` | Default `~/.local/state/fleetlayer/slack`. |
 
 The plugin checks its settings when it starts and reports every problem at once.

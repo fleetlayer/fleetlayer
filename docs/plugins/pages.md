@@ -226,8 +226,8 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
   asking; for anyone else the box says to tag someone instead. Saying something is checked again by the control plane
   as your `attach` and recorded in its audit log with the exact line; Resume is checked as your `start` on the session.
 - **Tagging a person.** A message that starts with `@handle` ("@david can you look at this line?") is for those
-  people: it stays in the chat, they're told (a Slack direct message, with the [Slack plugin](slack.md)'s `mentions:
-  true`), and the agent never gets it; its history shows only that there was a message between people. A mention
+  people: it stays in the chat, they're told (a Slack direct message, with the [Slack plugin](slack.md)'s
+  `tell_people: true`), and the agent never gets it; its history shows only that there was a message between people. A mention
   further in ("ask @david first") goes to the agent as usual, and the person is told too, as are people an agent names
   in its reply. Only someone who may read the page is told: for anyone else the chat says so, with **Share it with …**
   when you may share the page. Under each such message, the chat says who was told.

@@ -1,5 +1,12 @@
 # Every machine on your phone
 
+Fleetlayer has its own iPhone app, [Fleetlayer on the App Store](https://apps.apple.com/app/fleetlayer/id6841242922),
+free ([what it does](https://fleetlayer.ai/phone/)). It signs in to your control plane and reaches every session on
+every machine with no relay in between: their conversations, the questions and prompts waiting on you, and approvals
+with Face ID. An Android app is built but not released yet.
+
+This guide is for herdr's own phone app, if you use it and want it to reach every machine too.
+
 herdr has a phone app: [herdr-mobile-relay](https://github.com/0cv/herdr-mobile-relay) runs beside herdr, and your
 phone pairs with it to see your agents, read their screens, answer their questions and send prompts. One relay
 reaches one herdr. With agents on a laptop, a home server and a VPS, that's a relay to install, pair and keep running
@@ -70,7 +77,3 @@ private keeps it off the phone too: it isn't listed at all.
 
 The relay polls: it reads the history of every working agent about every seven seconds. For another machine's
 session that's one small terminal stream, kept open while it's used and closed after a minute and a half without.
-
-## Later
-
-Fleetlayer's own phone page, served behind your sign-in, reaching every session without a relay in between.

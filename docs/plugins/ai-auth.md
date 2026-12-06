@@ -150,7 +150,8 @@ node leaves that alone.
   else: the session's config, transcripts and settings stay in `~/.claude`, so it resumes on any account. Asked with
   `limited: true` (the session shows the usage-limit menu), it first counts the session's account spent, as the
   rotator's `POST /accounts/:id/spent` does, by the rotator's registration of that session, and names another.
-- It needs the rotator 0.7.6 or later; from 0.7.7 the rotator also hides Sign in, Add and Remove.
+- It needs the rotator 0.10.2 or later, the first that knows this coordinator by its name (`GET /hello` answers
+  `fleetlayer-ai-auth`) and leaves it alone; from 0.7.7 the rotator also hides Sign in, Add and Remove.
 - The hub polls each signed-in account's usage every five minutes and publishes it as `claude.usage` with
   `source: poll`. When an access token has expired it has Claude Code refresh it first (`claude -p /usage` from that
   sign-in), which revokes the old one: nothing but the hub may read its sign-ins.
@@ -390,5 +391,5 @@ claude-swap. It needs this machine's node running and linked, a control plane an
   `NoAccounts` (no hub readings this node may read), `Timeout` (10 seconds). `--switch-to` always fails with `SwitchingUnsupported`.
 - It's a short run on each refresh, nothing in the background: what keeps the figures fresh is the hub's poll, which
   has its own heartbeat.
-- Codex and Gemini get their own binary over the same code (`crates/fleetlayer-accounts`, a `Provider` naming the
-  reading kinds) once they're Fleetlayer plugins, and once CodexBar takes an external account list for them.
+- Codex and Gemini can get their own binary over the same code (`crates/fleetlayer-accounts`, a `Provider` naming the
+  reading kinds) once CodexBar takes an external account list for them.

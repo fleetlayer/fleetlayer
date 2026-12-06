@@ -307,7 +307,7 @@ Readings, which never hold values:
 
 | Kind | Key | Data |
 |---|---|---|
-| `secrets.grants` | `1password/<role>` | `{source, role, nodes, items: [{ref, access}]}`, where `access` is `read` or `ask` |
+| `secrets.grants` | `1password/<role>` | `{source, role, nodes, items: [{ref, access}]}`, where `access` is `read`, `ask` or `fill` |
 | `onepassword.source` | node | `{node, items: [{ref, updatedAt, delivered}], version, publishedAt, readAt}` |
 | `onepassword.receive` | node | `{version, appliedAt, readAt, items: [{ref, updatedAt}], files, missing, problem}` |
 

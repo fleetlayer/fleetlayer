@@ -24,8 +24,8 @@ v2026.11.10 release ([Releases](https://docs.openclaw.ai/releases)). Fleetlayer'
 
 | | OpenClaw | Fleetlayer |
 |---|---|---|
-| Chat channels | About 30: Telegram built in, WhatsApp, Discord, Slack, Signal, iMessage, Matrix, Teams and more as plugins, plus WebChat ([Channels](https://docs.openclaw.ai/channels)) | Matrix rooms as channels. Telegram is planned |
-| A persistent agent you talk to | Yes: the Gateway's agent, reached from any channel or the Control UI ([Architecture](https://docs.openclaw.ai/concepts/architecture)) | A Claude Code or Codex session in herdr, Rex or tmux that stays running, reached by message, terminal, phone or a Matrix room |
+| Chat channels | About 30: Telegram built in, WhatsApp, Discord, Slack, Signal, iMessage, Matrix, Teams and more as plugins, plus WebChat ([Channels](https://docs.openclaw.ai/channels)) | Matrix rooms and Slack channels, with the bot answering mentions and direct messages in Slack ([fleetlayer-matrix](plugins/matrix.md), [fleetlayer-slack](plugins/slack.md)). Telegram is planned |
+| A persistent agent you talk to | Yes: the Gateway's agent, reached from any channel or the Control UI ([Architecture](https://docs.openclaw.ai/concepts/architecture)) | A Claude Code or Codex session in herdr, Rex or tmux that stays running, reached by message, terminal, phone, a Matrix room or Slack |
 | Scheduled prompts | Built-in automations: one-shot, interval and cron jobs, with output to a chat or a webhook ([Automation](https://docs.openclaw.ai/automation)) | The scheduler plugin: every few hours, a cron expression or once at a set time, to any session ([fleetlayer-scheduler](plugins/scheduler.md)) |
 | Multiple agents, agent-to-agent messages | Isolated agents in one Gateway, routed by bindings; agent-to-agent access on by default, restrictable; sub-agents ([Multi-agent](https://docs.openclaw.ai/concepts/multi-agent)) | Any session messages any other across machines, `fleetlayer msg send --to api@laptop`, checked by the access policy ([Watch, steer and message](guides/day-to-day.md)) |
 | Skills and tools | Built-in tools (exec, browser, web search, messaging), plugins, `SKILL.md` skills and the ClawHub registry ([Tools](https://docs.openclaw.ai/tools), [Skills](https://docs.openclaw.ai/tools/skills)) | Your harness's own tools and skills; Fleetlayer installs its skills on every machine ([Tell your agents about Fleetlayer](guides/agents-know-fleetlayer.md)) |
@@ -35,13 +35,13 @@ v2026.11.10 release ([Releases](https://docs.openclaw.ai/releases)). Fleetlayer'
 | Running across several machines | One Gateway is the master; nodes and clients on other machines connect to it ([Remote access](https://docs.openclaw.ai/gateway/remote)) | Agents run on every machine; a node on each keeps one outbound connection to your control plane ([Add a machine](guides/node-services.md)) |
 | Per-agent permissions | Per-agent tool allow and deny lists and sandbox settings; one trust boundary per Gateway ([Multi-agent](https://docs.openclaw.ai/concepts/multi-agent), [Security](https://docs.openclaw.ai/gateway/security)) | An access policy per agent and role: whom it may message, which sessions it may start or type into, which tools it may call ([Access control](access-control.md)) |
 | Sandboxing | Optional tool sandboxes: Docker, Podman, SSH and remote backends, off by default ([Sandboxing](https://docs.openclaw.ai/gateway/sandboxing)) | A separate Unix user and node per role; Fleetlayer doesn't sandbox the harness itself ([An agent that reads strangers' text](guides/untrusted-input.md)) |
-| Approvals | Command approvals with allowlists, in the Control UI, the macOS app or some chats ([Exec approvals](https://docs.openclaw.ai/tools/exec-approvals)) | Anything the policy marks sensitive waits for a person, on by default, from the command line or the dashboard ([Approvals](access-control.md#asking-the-person-approval-and-justification)) |
+| Approvals | Command approvals with allowlists, in the Control UI, the macOS app or some chats ([Exec approvals](https://docs.openclaw.ai/tools/exec-approvals)) | Anything the policy marks sensitive waits for a person, on by default, from the command line, the dashboard, the phone app with Face ID or a Mac with Touch ID ([Approvals](access-control.md#asking-the-person-approval-and-justification)) |
 | Audit log | A metadata ledger of agent runs and tool actions, `openclaw audit` ([Audit](https://docs.openclaw.ai/gateway/audit)) | Every decision recorded before it takes effect, in a log you can check hasn't been altered ([The audit log](access-control.md#the-audit-log)) |
 | Secrets | SecretRefs from env, files, a store or a command (1Password and others), opt-in per credential; sentinels swapped for real values at egress ([Secrets](https://docs.openclaw.ai/gateway/secrets)) | Sealed to each machine's key, granted per role, 1Password items without an agent holding a token, `fleetlayer secrets run`, scrubbing of what leaves a machine ([Credentials](credentials.md)) |
 | Network egress control | An optional egress proxy for the Gateway's own exec commands, with a host allowlist; it terminates TLS to swap in secrets ([Secret store and egress](https://docs.openclaw.ai/gateway/secrets/secret-store-and-egress)) | A host list per role, through a proxy that reads host names and never decrypts, log mode first, new hosts approved by a person; Linux only for now ([Network access per role](egress.md)) |
 | Sign-in and SSO | Token or password, Tailscale identity, or a trusted reverse proxy that does the sign-in ([Trusted proxy auth](https://docs.openclaw.ai/gateway/trusted-proxy-auth)) | One sign-in for every service the fleet runs: passkeys, Google Workspace or another OpenID Connect provider ([Sign-in](plugins/signin.md)) |
 | Web dashboard | The Control UI: chat, sessions, automations, settings and approvals ([Control UI](https://docs.openclaw.ai/web/control-ui)) | Machines, sessions, events and approvals across the fleet ([The dashboard](dashboard.md)) |
-| Phone | Your chat apps, and iOS and Android companion nodes ([Platforms](https://docs.openclaw.ai/platforms)) | herdr's phone app showing every machine's sessions ([Every machine on your phone](guides/phone.md)); one pairing for everything is coming |
+| Phone | Your chat apps, and iOS and Android companion nodes ([Platforms](https://docs.openclaw.ai/platforms)) | Fleetlayer's iPhone app, free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922): every session on every machine, their conversations, answering them and approving requests with Face ID. An Android app is built but not released yet. herdr's phone app can also show every machine's sessions ([Every machine on your phone](guides/phone.md)) |
 | Harness and model | Many providers, local models included, a Claude subscription through the Claude CLI or a setup token ([Providers](https://docs.openclaw.ai/providers), [Anthropic](https://docs.openclaw.ai/providers/anthropic)); Claude Code, Codex and others as ACP harnesses ([ACP agents](https://docs.openclaw.ai/tools/acp-agents)) | The harness you already run (Claude Code, Codex, others in your session manager) with whatever model it uses; several Claude accounts shared across machines ([AI accounts](guides/ai-accounts.md)) |
 | Where it runs | macOS, Linux, WSL2 and Windows ([Platforms](https://docs.openclaw.ai/platforms)) | Linux and macOS, everything on one laptop or spread over several machines ([Getting started](getting-started.md)) |
 | Licence | MIT ([GitHub](https://github.com/openclaw/openclaw)) | Apache 2.0 |
@@ -56,10 +56,12 @@ separate piece you choose, and each one can run on a different machine. Here's h
   `fleetlayer session start --on server --tab assistant --cwd ~/assistant`
   ([Watch, steer and message](guides/day-to-day.md)), and set it up to keep working when nobody's watching
   ([Agents that run while you're away](guides/unattended-agents.md)).
-- **Talking to it.** `fleetlayer msg send --to assistant "..."` from any machine, herdr's phone app for every machine's
-  sessions ([Every machine on your phone](guides/phone.md)), and `fleetlayer attach` for its terminal. A chat room as
-  the way in comes with [fleetlayer-matrix](plugins/matrix.md): each message in the room reaches
-  the agents subscribed to it, marked as outside data, and they answer as the room's bot. A Telegram plugin is planned.
+- **Talking to it.** `fleetlayer msg send --to assistant "..."` from any machine, Fleetlayer's iPhone app (on the
+  [App Store](https://apps.apple.com/app/fleetlayer/id6841242922)) or herdr's phone app for every machine's sessions ([Every machine on your phone](guides/phone.md)), and
+  `fleetlayer attach` for its terminal. A chat room as the way in comes with [fleetlayer-matrix](plugins/matrix.md):
+  each message in the room reaches the agents subscribed to it, marked as outside data, and they answer as the room's
+  bot. [fleetlayer-slack](plugins/slack.md) does the same for a Slack channel, and passes on mentions of the bot and
+  direct messages to it. A Telegram plugin is planned.
 - **Recurring prompts.** One entry in the [scheduler's](plugins/scheduler.md) settings file ("plan the day from the
   open stories" at 9 on weekdays). It waits for a session that's blocked on a question and never sends a burst of
   catch-up messages after downtime.
@@ -90,7 +92,7 @@ Unix user. You can also start with everything on your laptop (`fleetlayer up`) a
 - **You want one thing to install.** OpenClaw is one Gateway with a guided setup. Fleetlayer is a node, a control
   plane and plugins, plus the harness and session manager you bring.
 - **You want to talk to it from your chat apps.** OpenClaw reaches about 30 of them today, Telegram and WhatsApp
-  included ([Channels](https://docs.openclaw.ai/channels)). Fleetlayer has Matrix and nothing else yet.
+  included ([Channels](https://docs.openclaw.ai/channels)). Fleetlayer has Matrix and Slack.
 - **You want a model of your choice, local ones included, behind one assistant.** OpenClaw talks to dozens of
   providers directly ([Providers](https://docs.openclaw.ai/providers)). With Fleetlayer the model is whatever your
   harness supports.

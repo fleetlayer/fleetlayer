@@ -1,9 +1,10 @@
 # fleetlayer-questions
 
 Questions an agent asks its person without stopping. The agent runs `fleetlayer ask "Ship it today?"` and carries on
-with whatever doesn't depend on the answer. The question shows on its session in the person's apps (the phone, the
-dashboard, the desktop app), with a mark of its own beside a session that's still working. The person answers from
-whichever device they have, and the answer comes back to the session as a message:
+with whatever doesn't depend on the answer. The question shows on its session in the person's phone app, with a mark
+of its own beside a session that's still working, and in the app's list of every question waiting for them. The
+dashboard doesn't show these questions yet. The person answers from whichever phone they have, and the answer comes
+back to the session as a message:
 
 ```
 Your question q_3 ("The release") was answered by alice from iPhone:

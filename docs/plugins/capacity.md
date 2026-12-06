@@ -38,8 +38,8 @@ It decides one **state** for the machine and for each thing inside it, with the 
 Swap is judged differently on a Mac. macOS creates swap files as it needs them and deletes them when it's done, so its
 swap total grows and shrinks with what's in use and swap stays nearly 100% used whenever there's any. Against physical
 memory it means something: over half of RAM in swap makes a Mac `busy`, more than all of it `strained` (`swap is 1.2×
-RAM`). How short memory really is comes from the kernel's own pressure level, the one Activity Monitor graphs: warn
-makes it `strained`, critical `critical`. The thresholds are `mac_swap_ram_busy` and `mac_swap_ram_strained`, in
+RAM`). How short memory really is comes from the kernel's own pressure level, the one Activity Monitor graphs: warn,
+which is ordinary on a Mac in daily use, makes it `busy`, critical `critical`. The thresholds are `mac_swap_ram_busy` and `mac_swap_ram_strained`, in
 percent of RAM. Swap counts only while the Mac is swapping out (at least 1 MB a second over the last minute,
 `mac_swap_out_rate` in bytes): macOS frees swap only as its pages are touched again, so what's left from earlier says
 nothing about now.

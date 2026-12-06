@@ -101,7 +101,7 @@ never in `node.yaml` itself.
 | `approver.activated` | A new approving device was added, with its signing key's fingerprint. |
 | `approver.removed` | An approving device was removed, and by whom. |
 | `signin.signed_in` | Only from a device or network (an IPv4 /24, an IPv6 /48) not seen for the person before. The first sign-in heard for a person is remembered without an email, so starting the plugin doesn't mail everyone. |
-| `signin.passkey_added`, `signin.passkey_removed` | A passkey was added or removed. |
+| `signin.passkey_added`, `signin.passkey_removed`, `signin.passkey_renamed` | A passkey was added, removed or renamed. |
 | `signin.upstream_linked`, `signin.upstream_unlinked` | An account at another provider (Google) was linked or unlinked. |
 | `signin.signed_out` | Only a sign-out everywhere. |
 | `member.recovered` | Their account was recovered with a recovery invite (a new passkey signs in as them). |

@@ -51,10 +51,15 @@ blocked_messages: queue    # refuse (the default) or queue: typed in to wait, as
 
 ## Stop agents asking blocking questions at all
 
-Most stuck chains start with a question the agent didn't need to ask. Take the tool away:
+Most stuck chains start with a question the agent didn't need to ask, or one it could have asked without stopping.
 
-- **Claude Code:** deny its question tool in the settings it loads (`~/.claude/settings.json` for everything, or a
-  project's `.claude/settings.json`):
+- **Questions that don't stop the session:** with the [questions plugin](../plugins/questions.md) on the node, an
+  agent asks with `fleetlayer ask` and carries on; the question waits on its session in your apps and the answer
+  comes back as a message. Fleetlayer's basics tell agents to ask this way. With `ask: true` in the Claude Code
+  plugin's config, Claude Code's own question tool is turned into `fleetlayer ask` wherever the questions plugin
+  serves the session ([Claude Code's AskUserQuestion](../plugins/questions.md#claude-codes-askuserquestion)).
+- **Claude Code without the questions plugin:** deny its question tool in the settings it loads
+  (`~/.claude/settings.json` for everything, or a project's `.claude/settings.json`):
 
   ```json
   { "permissions": { "deny": ["AskUserQuestion"] } }
@@ -70,6 +75,6 @@ Most stuck chains start with a question the agent didn't need to ask. Take the t
 - **pi and Codex:** their permission prompts follow their own settings (approval policies, allowed commands). If your
   version has a tool that stops a turn to ask you something, turn it off in its settings the same way; the
   instructions below work whatever the harness.
-- **Instructions:** tell your agents, in their CLAUDE.md or AGENTS.md, to make common-sense decisions themselves and
-  ask only what only you can decide, in their reply rather than with a question tool. It's softer than a deny rule, but
-  it works for every harness.
+- **Instructions:** tell your agents, in their CLAUDE.md or AGENTS.md, to make common-sense decisions themselves and ask
+  only what only you can decide, with `fleetlayer ask` or in their reply rather than with a question tool. It's softer
+  than a deny rule, but it works for every harness.

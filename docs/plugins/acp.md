@@ -25,7 +25,8 @@ plugins:
         claude-acp: { program: claude-code-acp, mode: default }
 ```
 
-Each name is a harness to start sessions with. `mode`, when set, is a session mode the agent offers that every session
+Each name is a harness to start sessions with: `program`, its `args`, and `env` for variables the agent needs.
+`mode`, when set, is a session mode the agent offers that every session
 of it starts in (the agent's own default otherwise). Then restart the node (`fleetlayer-node install` again): it sets up
 the agent host, below, as a user service.
 

@@ -75,6 +75,9 @@ machine](agent-instructions.md)), this block goes in the shared one: it's true e
 | `apps` | `plugins/pages/apps-skill/` | Small interactive apps behind your sign-in |
 | `fleetlayer-signin` | `plugins/signin/skill/` | Running the sign-in service: putting a service behind it, inviting people and taking their access away, adding Google Workspace or another OpenID Connect provider, rotating keys |
 | `fleetlayer-leases` | `plugins/leases/skill/` | `fleetlayer lease`: a slot on a shared build server before a heavy build or test run, or a claim you approve once, such as a mail filter while an agent watches CI |
+| `fleetlayer-questions` | `plugins/questions/skill/` | `fleetlayer ask`: asking you something without stopping, and reading your answer when it arrives as a message |
+| `fleetlayer-presence` | `plugins/presence/skill/` | `fleetlayer presence`: whether you're at your desk, away or asleep before background work nobody may read, and recording it when you say you're going out |
+| `fleetlayer-machines` | `plugins/machines/skill/` | `fleetlayer machines`: renting a bigger or a clean machine from a profile you set up, and pausing it when the work is done |
 | `fleetlayer-scheduler` | `plugins/scheduler/skill/` | Messages to a session on a schedule (every few hours, a cron expression) or once at a set time, and checking the entries |
 | `fleetlayer-matrix` | `plugins/matrix/skill/` | Hearing a Matrix room's messages (an alerts room, a team room) as events, and answering in the room as its bot |
 | `fleetlayer-slack` | `plugins/slack/skill/` | Answering people who mention the bot or message it in Slack, in the thread; hearing a Slack channel's messages as events |

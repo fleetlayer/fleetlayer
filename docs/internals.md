@@ -739,6 +739,24 @@ works):
 - **Which answers are certain** is one list (`RpcError::certainly_not_started`) that the node and the control plane
   both use, and a refusal keeps its mark through a node that seals tab names.
 
+## Questions: one answer wins, and the session gets it once
+
+**How it works.** An agent asks its person something with `fleetlayer ask` and carries on
+([Questions](plugins/questions.md)). The questions plugin on the asking session's node keeps the question: open, then
+answered, withdrawn or replaced by a new version. People answer from any of their devices, each showing the version it
+last loaded, and the control plane may pass the same answer on twice. The plugin takes the first answer to the open
+version, writes it to `questions.json` before it tells the device "taken", and sends it to the session with the
+question's ID as its delivery ID, so the node hands it over once.
+
+**The model** (`crates/fleetlayer-models/src/questions.rs`) has one question, two devices, an agent that may replace
+the question once or withdraw it, and a plugin that may restart once, keeping only what it wrote to disk. The rules:
+**at most one device is told its answer was taken**, **a question a device was told it answered never opens again**,
+**an answer is taken only for the version it answers**, and **the session receives the answer at most once**. Each of
+the three checks is needed: without the version check an answer to a replaced question is taken, without the write
+first a restart lets a second device's answer in, and without the question's ID as the delivery ID the session can get
+the answer twice. The model leaves out a question's several parts, who may answer it (`to`), and the notifications
+that tell people it's waiting.
+
 ## Sealed names: the control plane never reads a session's name
 
 **How it works.** With names sealed ([Envelopes](envelopes.md#sealed-session-names)), nodes name sessions to the
@@ -780,8 +798,8 @@ stateDiagram-v2
 <!-- end generated -->
 
 Without the count, the model finds a request that waited out the restart and went under its tab (sc-10036, fixed).
-With the count taken when a request starts waiting, as built, it still finds one. The request works out its name while
-the link is down, the link comes back sealed before the request asks for it, and the request takes the new count:
+With the count taken when a request starts waiting, as first built, it still found one. The request works out its name
+while the link is down, the link comes back sealed before the request asks for it, and the request takes the new count:
 
 <!-- generated: sealed-wire-gap -->
 ```mermaid
@@ -796,7 +814,8 @@ sequenceDiagram
 ```
 <!-- end generated -->
 
-That gap is open (sc-10145). The fix the model checks takes the count where the name is worked out.
+Now the count is taken where the name is worked out (sc-10145), for a task the request hands the name to as well, and
+with that the checker finds no clear name reaching a plane that seals.
 
 ### The directory: a reader shows only names the session's node sealed
 
@@ -867,10 +886,10 @@ stateDiagram-v2
 ```
 <!-- end generated -->
 
-It found that the node forgot a delivery ID sooner than the address stopped working, in two ways. It remembers at most
-512 IDs, and a plane picks the IDs of the deliveries it starts itself. It remembers each for ten minutes from its
+It found that the node forgot a delivery ID sooner than the address stopped working, in two ways. It remembered at most
+512 IDs, and a plane picks the IDs of the deliveries it starts itself. It remembered each for ten minutes from its
 claim by its own clock, while the address's age counts from the sealer's clock, which may be up to a minute ahead. So
-a plane that sends enough deliveries of its own, or waits out that minute, can deliver a sealed message twice:
+a plane that sent enough deliveries of its own, or waited out that minute, could deliver a sealed message twice:
 
 <!-- generated: sealed-address-replay -->
 ```mermaid
@@ -883,8 +902,9 @@ sequenceDiagram
 ```
 <!-- end generated -->
 
-That gap is open (sc-10148). The fix the model checks keeps each sealed message's delivery ID until its address can't
-be fresh any more, on disk, and never pushes one out early.
+Now the node keeps each sealed message's delivery ID until its address can't be fresh any more, on disk, and never
+pushes one out early (sc-10148); past 4,096 at once it refuses a new one. With that, the checker finds no message
+delivered twice.
 
 ### What they leave out
 

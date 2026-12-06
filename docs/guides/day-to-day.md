@@ -18,7 +18,10 @@ the same from any machine in the fleet:
 - **`fleetlayer session answer`** answers the prompt a session is blocked on without attaching to it. **`fleetlayer
   session close`** closes a session's tab, **`fleetlayer session command`** types an allowed slash command
   (`/compact`, `/clear`) into an idle session, and **`fleetlayer session handoff`** moves a session's work to a new
-  session, usually on another machine, with a note on where things stand.
+  session, usually on another machine, with a note on where things stand. **`fleetlayer session restart`** closes a
+  session and resumes it in place, so it picks up an upgrade or a new MCP server.
+- **`fleetlayer ask`** lets an agent ask you something and carry on working. The question waits on its session in the
+  dashboard and the phone app, and your answer comes back to the agent as a message.
 - **`fleetlayer summaries`** searches what every session has done, hour by hour. Ask your agent "what happened with the
   login bug yesterday" and this is what it runs.
 - **`fleetlayer subscribe`** routes webhooks (CI results, alerts) to the session that owns the work. The agent working
@@ -196,6 +199,21 @@ decision in the audit log. There are no `justify:` rules by default.
 A message from an agent that reads strangers' text (email, issue trackers) arrives marked as outside data. Setting
 that up is in [Run an agent that reads strangers' text](untrusted-input.md).
 
+### Questions an agent asks without stopping
+
+An agent that needs your decision but has other work to do asks with `fleetlayer ask` and carries on:
+
+```sh
+fleetlayer ask "Which region first?" --option eu --option us --recommend 1
+```
+
+The question shows on its session in the dashboard and the phone app (Sessions has a Questions row while any are
+waiting), and your phone is notified with the session's name, never the words. The first answer from any device is
+taken and comes back to the session as a message. Claude Code's own question tool, by contrast, stops the session until
+you answer, and meanwhile it hears no messages or CI results. The [questions plugin](../plugins/questions.md) has to
+run on the agent's node; with `ask: true` in the Claude Code plugin, Claude Code's own questions are turned into
+`fleetlayer ask` too.
+
 ### Give a session a key without pasting it
 
 A session asks for an API key. Pasting it into its chat sends it to the model's provider and leaves it in the
@@ -278,6 +296,24 @@ didn't go in, and `promptDelivered` is false when the prompt was typed in but no
 answer comes once its turn has started. `--wait` waits for the turn to finish too (five minutes, or `--wait <seconds>`
 up to ten) and prints the first lines of the reply, adding `reply` and `replyStatus` to `--json`.
 
+### Restart sessions to pick up a change
+
+A session keeps the agent version and the MCP tools it started with. When a newer Claude Code is installed, or
+Fleetlayer's MCP tools change, the session says it needs a restart (`restartNeeded` in `fleetlayer sessions --json`),
+and the dashboard marks it "Restart needed". A restart closes the agent and resumes it by its session ID in the same
+tab and folder, once it's idle with nothing typed, keeping its subscriptions, watches and parent:
+
+```sh
+fleetlayer session restart worker              # one session
+fleetlayer session restart --all --dry-run     # what a rolling restart of this machine would do
+fleetlayer session restart --needed            # only the sessions that say they need it, one at a time
+```
+
+`--on <node>` (a name, a pattern or a list) or `--fleet` rolls through other machines' sessions, each decided as
+`close` there. You can do the same from the dashboard (Restart in a session's Details, or "Restart sessions…" under a
+machine) and from the phone app (Restart in a session's menu). [Usage: restarting
+sessions](../usage.md#restarting-sessions) lists which changes need it.
+
 ### Keep a machine out of swap: a cap and a memory floor
 
 Every Claude Code session holds a few hundred MB, and a laptop running forty of them ends up in swap, where everything
@@ -308,10 +344,6 @@ server (12 of 40 sessions), agents (3 sessions, swapping out 2 MB a second). Sta
 --on <node> (as in --on server; a handoff takes --to server). Or close a finished session on laptop first (fleetlayer
 session close <tab>@laptop; it can be resumed later by its session ID).
 ```
-
-To have sessions pick up a new MCP server or an upgrade of their agent, restart them: `fleetlayer session restart
-worker`, or `--all --dry-run` and then `--all` for every session on the machine, one at a time ([Usage: restarting
-sessions](../usage.md#restarting-sessions) lists which changes need it).
 
 It names only nodes you may start on, emptiest first. Closing loses nothing: note the session ID (`fleetlayer
 sessions --json`), close it, and `fleetlayer session resume <session-id>` brings it back, here or `--on` another node.
@@ -401,9 +433,10 @@ git push && fleetlayer subscribe ci --commit
 ```
 
 With `--commit`, results are matched by the commit (`HEAD` by default), so a push to a branch others push to as well,
-such as `main`, reaches only the session that pushed it. The subscription ends by itself once every run of that commit
-has completed, or tells the session when no result has come within 45 minutes (`--within` changes it), so a lost result
-never leaves it waiting. [CI results](ci-results.md) walks through the whole path.
+such as `main`, reaches only the session that pushed it. A failure arrives at once, and the rest as one summary once
+every run of that commit has completed; then the subscription ends. It tells the session when no result has come within
+45 minutes (`--within` changes it), so a lost result never leaves it waiting. [CI results](ci-results.md) walks through
+the whole path.
 
 A session that has a branch to itself can subscribe to the branch instead, once:
 

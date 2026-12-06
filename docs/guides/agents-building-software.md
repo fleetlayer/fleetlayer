@@ -11,8 +11,8 @@ A Rust workspace's `target/` folder grows to tens of gigabytes, and a full build
 minutes. On a VM with four cores and 8 GB that means a full disk, swapping, and every other agent on the machine
 slowing to a crawl. Keep the agents where they are and send the builds somewhere bigger.
 
-Fleetlayer's own [`scripts/on-dev`](../../scripts/on-dev) is a worked example, about 100 lines of shell. Each command
-copies the checkout to the build server over SSH, then runs cargo there:
+Fleetlayer's own [`scripts/on-dev`](../../scripts/on-dev) is a worked example, a few hundred lines of shell. Each
+command copies the checkout to the build server over SSH, then runs cargo there:
 
 ```sh
 scripts/on-dev check            # cargo check on the build server
@@ -84,10 +84,11 @@ takes half a second. Two details matter:
 - **Never block a commit.** If neither `rustfmt` nor the build server answers, the hook says so and lets the commit
   through: nothing checks formatting later, so a skipped run costs only a noisier diff next time.
 
-The rest of the hook ([`lefthook.yml`](../../lefthook.yml)) fixes spelling in the staged files (`typos -w`), scans
-them for secrets (Betterleaks) and lints changed workflows (actionlint); the pre-push hook runs
-[`scripts/lint`](../../scripts/lint), the same command CI's Lint workflow runs, with the tools pinned in `mise.toml`.
-Run fixers one after another (`parallel: false`): two of them rewriting the same file at once lose one's changes.
+The rest of the hook ([`lefthook.yml`](../../lefthook.yml)) reports misspellings in the staged files (`typos`, which
+never rewrites them: a rewrite inside a string once broke a test literal), scans them for secrets (Betterleaks) and
+lints changed workflows (actionlint); the pre-push hook runs [`scripts/lint`](../../scripts/lint), the same command CI's
+Lint workflow runs, with the tools pinned in `mise.toml`. Run fixers one after another (`parallel: false`): two of them
+rewriting the same file at once lose one's changes.
 
 ## A GitHub organization can't be created from the CLI or the API
 

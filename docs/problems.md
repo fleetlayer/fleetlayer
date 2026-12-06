@@ -20,11 +20,9 @@ on machines you control.
 Three pieces, each solving its own set of problems:
 
 - **Fleetlayer**: connects the agent sessions you already run, on every machine, into one fleet you control.
-- **A server setup** (`fleetlayer/server-iac-example`, planned): the always-on machines that fleet runs on, as code
+- **A server setup** ([`fleetlayer/server-iac-example`](guides/server-setup.md)): the always-on machines that fleet runs on, as code
   agents can read and change.
 - **Quietdeck**: one person's control deck built on top. Mentioned here, not required.
-
-Marked **(planned)** where it isn't built yet.
 
 ## Fleetlayer
 
@@ -37,7 +35,7 @@ Marked **(planned)** where it isn't built yet.
 3. **You can't watch or step into a session on another machine.** Watch or drive any session's terminal from anywhere,
    whatever runs it (herdr, Rex or tmux now; T3 Code and others as plugins), under the access policy.
 4. **Every isolated agent needs its own phone pairing** (a relay, ports, firewall rules, an invite per Unix user).
-   One pairing reaches every session on every node, new ones included. **(planned)**
+   One pairing reaches every session on every node, new ones included.
 
 ### Agents working together
 
@@ -82,7 +80,7 @@ Marked **(planned)** where it isn't built yet.
 19a. **Every small service grows its own login** (a key here, a passkey there, a token for the next one), and none of
     them know your groups or spaces. One sign-in for every service you run, through Fleetlayer, with your company's
     provider (Google Workspace, Okta and others) or a simple built-in directory, and permissions from the same access
-    policy as your agents. **(planned)**
+    policy as your agents.
 19. **Your credentials end up on someone else's server.** The control plane holds no credentials; secrets cross it
     only as ciphertext for one machine.
 
@@ -90,13 +88,13 @@ Marked **(planned)** where it isn't built yet.
 
 - **Agents' pages for people (screenshots, reports, mock-ups) are locked to one vendor and one account.** Pages are
   plain folders in your synced vault, written by any agent or model; Fleetlayer hosts whatever is there, with access
-  per space. **(planned)**
+  per space.
 
 ### Many people
 
 - **Every person who joins needs their own servers and setup.** One deployment serves a team or a household: each
   person signs in separately, brings their own accounts and tools, and owns their agents, spaces and data, private by
-  default and shared on purpose. **(planned)**
+  default and shared on purpose.
 
 ### Running it
 
@@ -112,7 +110,7 @@ Marked **(planned)** where it isn't built yet.
     one with its keys and data, tested for each piece ([Moving a piece](guides/moving.md))
 22. **Keeping every machine up to date.** Releases with notes, signed builds and self-update.
 
-## The server setup (planned: `fleetlayer/server-iac-example`)
+## The server setup (`fleetlayer/server-iac-example`)
 
 1. **Agents that matter run on a laptop that sleeps.** A recipe for always-on machines: a Proxmox host with VMs and
    containers, from a Mac mini or a rented server up to a cluster, in the cloud or on premises.

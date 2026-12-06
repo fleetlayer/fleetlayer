@@ -53,7 +53,7 @@ delivers it to the session that pushed the commit, or to whoever subscribed to t
 one line in the agents' shared instructions:
 
 ```sh
-git push && fleetlayer subscribe ci --commit       # each workflow's result arrives as a message; ends by itself
+git push && fleetlayer subscribe ci --commit       # a failure at once, then one summary of the rest; ends by itself
 fleetlayer subscribe ci --branch                   # the branch's CI and its pull request's reviews, comments and merge
 fleetlayer watch ci --subject your-org/your-repo --kind github.release --for 2h   # tell me once, when it happens
 ```

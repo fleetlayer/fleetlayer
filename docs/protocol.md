@@ -47,8 +47,8 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   `meta.refusedWhileBlocked` counts the refusals: [When an agent is waiting on you](guides/blocked-sessions.md)),
   and `-32018` "held" (the session is paused for usage, so the message was held by its node and is delivered when it
   carries on; `data` is `{session, until, held}`: [Pausing optional sessions](usage.md#pausing-optional-sessions)).
-  A send's optional `repeatKey` (`MessageSend`, `SendRequest`, `DeliverRequest`) says which held messages a newer one
-  replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
+  A send's optional `repeatKey` (`SendRequest`, `DeliverRequest`; `repeat_key` in a plugin's `MessageSend`) says which
+  held messages a newer one replaces: the scheduler sets `scheduler:<entry>`, the control plane `event:<channel>:<subject>` and `watch:<id>`.
   A plugin's `MessageSend` may name its own `deliveryId` (1 to 100 letters, digits, `.`, `:`, `_`, `-`), the same on
   every retry: the node keeps it in the plugin's own space and hands a message whose ID it took in the last ten
   minutes over once, answering the retry as it answered the first (the questions plugin's answers).
@@ -140,6 +140,8 @@ The plugin's answer names the roles it takes:
 | `action` | Carries out typed actions for the runner, with no AI tokens spent (not built yet: [section 7](#7-actions-the-runner-role)) | a mail plugin that archives threads |
 | `sync_target` | Applies bundles another plugin published, on this machine | the node side of `ai-auth` |
 | `sync_source` | Publishes bundles (files, secrets) to other nodes | the hub side of `ai-auth` |
+| `observer` | Follows sessions and reports on them, with no other role | `fleetlayer-summaries` |
+| `accounts` | Chooses the account a session of the harnesses it names runs on (`{"harnesses": ["claude"]}`; `_fleetlayer.dev/harness/account`, [Starting sessions](#starting-sessions)) | the node side of `ai-auth` |
 | `people` | Takes calls from signed-in people, passed on by the control plane: the methods it lists (`{"methods": ["release", "show", "list"]}`) | the leases plugin, for the dashboard's Leases page |
 
 A harness plugin's role names the agents it speaks for, what it answers, and what its agent supports, which the node
@@ -176,7 +178,7 @@ a session's queue itself, so a person's queued message is taken back out through
 asks it instead of pressing a key, with the same checks (working, no prompt) and the same answers (`stopped` once it
 reads as idle, else `interrupted`), and the session can be stopped with no session manager at all.
 
-`send_now: true` means the plugin sends what waits in the agent's own queue into its turn through its API (Codex:
+`sendNow: true` means the plugin sends what waits in the agent's own queue into its turn through its API (Codex:
 each item taken out of its daemon's queue, then steered in): the node asks it, with the same checks as the key
 (working, no prompt, `meta.queued` not empty), answers `sent_now`, and needs no session manager. A plugin with it
 declares `queue.sendNow` in its capabilities.
@@ -831,7 +833,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   secret on a node from a person's own device, and only with a device token: sealed to the target's keys and signed
   with the device's approver key on the device ([credentials](credentials.md)). Checked as the person's `put_secret`
   on `secret:<name>@<target>` and relayed with `by` `person:<id>` to the target if it's online; answers what the target
-  said (`{ok, receipt}` or `{ok: false, error}`) and keeps nothing.
+  said (`{ok, receipt}` or `{ok: false, error}`) and keeps nothing. A put from a browser comes the same way from the
+  sign-in service's form, sealed there and signed with the person's passkey: `POST /v1/signin/secrets/put` `{tenant,
+  person, put}`, only with the sign-in service's token, and the target checks the passkey's assertion itself.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
   `answer` on it and audited with what they picked; 409 when the prompt is gone. As a person from their device, or
   the dashboard's `delegate` token naming them in `Fleetlayer-Person` (its session pages' prompt card); never the
@@ -981,11 +985,12 @@ session that ended, or by then; the apps show they're signed out) or removes the
 one browser leaves devices alone.
 
 **Finding the sign-in service.** `GET /.well-known/fleetlayer` on the control plane, without a token, answers
-`{"signin": "https://signin.example.com", "dashboard": "https://fleet.example.com"}`: the sign-in service's and the
-dashboard's addresses, from `signin:` and `dashboard:` in `control.yaml`. An app that knows only the control plane's
-address reads it, then signs in there. A node's shared browser refuses both, with the control plane's own origin
-([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits)). Each is left out when its setting is absent,
-and is never worked out from the request. It may be cached for five minutes.
+`{"signin": "https://signin.example.com", "dashboard": "https://fleet.example.com", "hosts": [...]}`: the sign-in
+service's and the dashboard's addresses, from `signin:` and `dashboard:` in `control.yaml`, and `hosts`, every name the
+fleet's own services answer to (theirs and `other_names:`). An app that knows only the control plane's address reads
+it, then signs in there. A node's shared browser refuses every one of `hosts`, with the control plane's own origin
+([browser guide](guides/browser.md#the-fleets-own-pages-are-off-limits)). `signin` and `dashboard` are left out when their setting is absent,
+and nothing is ever worked out from the request. It may be cached for five minutes.
 
 **Resuming, as the person.** `POST /v1/sessions/resume` `{node, sessionId}` resumes a stopped session by its ID for the
 person a delegate or `speak` token names (a `speak` token says, resumes and shares pages as a person and reads the fleet,
@@ -1059,7 +1064,7 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 ### Starting sessions
 
 `fleetlayer session start|resume` asks its node on the local socket: `node/session_open` `{tab?, cwd?, harness?,
-prompt?, resume?, model?, effort?, manager?, notify?, on?, why?, wait?, caller?}` → `{node, tab, address, sessionId, promptError,
+prompt?, resume?, resumeTab?, model?, effort?, preset?, manager?, notify?, tier?, on?, why?, wait?, caller?}` → `{node, tab, address, sessionId, promptError,
 promptDelivered}`, plus `{reply, replyStatus}` with `wait` (`true` or seconds): the caller's node waits for the turn
 to finish, from its registry or the control plane's fleet view, then reads the reply as a transcript read. For another node it goes
 through the control plane (`link/session_start` → `link/session_serve`, [link.md](link.md)), checked as `start` on
@@ -1141,7 +1146,7 @@ result, so a parent that was offline reads it with `fleetlayer events`; one that
 Knowing a parent grants nothing: reading the child's transcript is still up to the policy.
 
 **A plugin starts sessions** (a runner carrying out an approved "start a session for this" action) with
-`_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, notify?, why?}` → the
+`_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, preset?, manager?, notify?, why?}` → the
 same answer, with the grant `session.start`. It always goes through the control plane, even for its own node (`on` defaults
 to it), so the policy decides `start` for `plugin:<name>@<node>`, an `ask:` rule waits for the person's approval like
 any other (bound to the whole start: node, tab, folder, harness, model, effort, resumed session, prompt hash), the policy's start limits apply (`starts_per_hour`, `starts_per_day` in `limits:`), and it's audited. The
@@ -1786,7 +1791,7 @@ A `sync_source` plugin publishes through its node:
   that was offline gets the latest version when it's back and its source is online: whichever of the two links last,
   the control plane asks the source's node to seal a fresh copy (`link/sync_wanted`). While the source is offline, the
   target waits. (Bundles the control plane may keep, so a target catches up while the source sleeps, are an open
-  question, section 13.)
+  question, section 14.)
 - **The source's node delivers.** It keeps the latest version of each bundle for each target (a plugin may publish a
   bundle to each target on its own, with items for that target alone: one target's publication never replaces
   another's) and how it went for each target. A target
@@ -1879,7 +1884,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 
 | Request | What it does |
 |---|---|
-| `_fleetlayer.dev/message/send` `{to, text, untrusted?, subkind?}` | Send to a session anywhere: `to` is `<name>@<node>`, `<name>` (this node first) or a session ID; `untrusted` marks the text as outside data for the recipient; `subkind` is a finer kind for its harness (`forward`). Fails at once if it isn't running (grant `message.send`) |
+| `_fleetlayer.dev/message/send` `{to, text, untrusted?, subkind?, refuse_if_blocked?, repeat_key?, deliveryId?}` | Send to a session anywhere: `to` is `<name>@<node>`, `<name>` (this node first) or a session ID; `untrusted` marks the text as outside data for the recipient; `subkind` is a finer kind for its harness (`forward`); `refuse_if_blocked` refuses it (`-32017`) while the session waits on its person, as an agent's message is, where otherwise it waits in the session's queue; `repeat_key` and `deliveryId` as in [section 1](#1-transport-and-lifecycle). Fails at once if it isn't running (grant `message.send`) |
 | `_fleetlayer.dev/event/publish` | [Section 6](#6-events-the-event-source-role) (grant `event.publish`) |
 | `_fleetlayer.dev/event/subscribe`, `/unsubscribe`, `/missed` | [Section 6](#receiving-events-plugins-as-subscribers) (grant `event.subscribe`) |
 | `_fleetlayer.dev/sync/publish` | [Section 8](#8-sync-and-sealed-secrets) (grant `sync.publish`) |
@@ -1901,7 +1906,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
 | `_fleetlayer.dev/session/forms` `{sessionId, forms}` | Put this plugin's questions for a person on one of this node's sessions, replacing its earlier ones (grant `session.forms`; [Questions for a person](#questions-for-a-person-forms-on-a-session)). The node then asks the plugin `_fleetlayer.dev/form/answer` with each answer a person gives |
 | `_fleetlayer.dev/session/close` `{to, discardDraft?, why?}` | Close a session, here or on another node (grant `session.close`) |
-| `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, manager?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
+| `_fleetlayer.dev/session/start` `{on?, tab?, cwd?, harness?, prompt?, resume?, model?, effort?, preset?, manager?, notify?, why?}` | Start or resume a session, always decided by the control plane as the plugin, with the policy's start limits (grant `session.start`; [Starting sessions](#starting-sessions)). The plugin is its parent: it gets a `session.child_done` event when it's done unless `notify` is `off` ([Parents](#parents-who-started-a-session)) |
 | `_fleetlayer.dev/session/command` `{to, command, why?}` | Type an allowlisted slash command into an idle session, here or on another node (grant `session.command`) |
 
 Each is allowed only if the node's config grants it to that plugin (`grants:` in its plugin section), and the control
@@ -2052,8 +2057,8 @@ Not part of the plugin protocol either: how `fleetlayer mcp serve` reaches the n
   move to it and propose `humanAttached` upstream as an RFD.
 - **ACP v2** (in preview since 20 November 2026) replaces `session/load` with `replayFrom` on `session/resume` and
   changes `_meta` on updates to patch semantics. This protocol targets ACP v1; revisit when v2 is stable.
-- **The chat view.** Reading a session's turns live (for the phone app) could use ACP's message and tool-call updates
-  from a harness plugin. Not built yet.
+- **The chat view.** Apps read a session's turns from its transcript, as timeline items (`GET /v1/sessions/timeline`).
+  Reading them live could use ACP's message and tool-call updates from a harness plugin instead. Not built yet.
 - **Bundles the control plane may keep.** A bundle that isn't secret (skills, AGENTS.md files) could be kept by the
   control plane, so a target that comes online gets the latest version even while the source machine is asleep. Not
   built: every bundle is sealed today (section 8), and the file-sync plugin seals too.

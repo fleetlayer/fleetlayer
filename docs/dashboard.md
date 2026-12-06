@@ -26,6 +26,10 @@ admin (People, Teams, Rules, Access, Guests).
   plugins and their state, its problems, and the tools it shares and with whom. Each machine's swap in use, and each
   node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
   its limits refuse new ones ([Keep a machine out of swap](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
+  **Restart sessions…** under a node restarts its Claude Code and Codex sessions one at a time, all of them or only
+  those that need a restart, as you (each decided as your `close` on it), and the row says how far it has got. For a
+  signed-in person, a link leads to the sign-in service's form for putting a secret on one of your machines, sealed in
+  your browser and signed with your passkey ([credentials](credentials.md)).
 - **Capacity**: how much room the machines have. Each machine's CPU, memory, swap, fullest disk and pressure, in one
   state (room to spare, busy, strained, critical) with the reasons in words, and the VMs, containers and Unix users
   inside it (the `capacity.host` reading from [`fleetlayer-capacity`](plugins/capacity.md)); and each lease queue now:
@@ -81,7 +85,10 @@ admin (People, Teams, Rules, Access, Guests).
   shows above the box, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
   to approve or say what to change. The session's name and status stay at the top of the window, the message box at
-  the bottom. Its summary, folder, session ID, handoffs and Share are under Details, at the right of its name.
+  the bottom. Its summary, folder, session ID, handoffs, Share and Restart are under Details, at the right of its name.
+  Restart closes a Claude Code or Codex session and resumes it by its ID in the same tab, when its turn ends or at
+  once if you tick "Now, even mid-turn"; a session whose node says it needs one (a newer Claude Code installed,
+  Fleetlayer's MCP tools changed) is marked **Restart needed** in the lists, and Details names the reasons.
 - **Managers**: each session manager in use (herdr, Rex, tmux, any plugin with the session-manager
   role), the nodes that run it with its plugin's version and health on each (from the node's `node.status` reading),
   and how many sessions it holds on each node, linking to those sessions. Sessions no manager holds (a plain terminal)
@@ -159,7 +166,8 @@ anyone can click around: no sign-in, and nothing you do there is kept or seen by
 `fleetlayer-dashboard demo` serves a made-up fleet at `http://127.0.0.1:7690/`, with no sign-in (so only on this
 machine). Nothing you click changes anything. `--listen 127.0.0.1:<port>` serves it on another port, and `--frozen`
 stops its clock (1 December 2026, 12:00 UTC), so every page looks the same on every run: for screenshots compared
-between versions. `--view-only` shows it as a [view-only](#set-it-up) dashboard.
+between versions. `--view-only` shows it as a [view-only](#set-it-up) dashboard, and `--browser-keys` as a hosted
+plane's owner sees it, signed in with a [browser key](browser-keys.md).
 
 `--public` serves the same demo to the internet, as demo.fleetlayer.ai does (behind an HTTPS proxy, which it
 assumes: its cookies are Secure). It may then listen on any address, and adds:
@@ -412,11 +420,12 @@ each signed-in person on the Capacity or Readings page, `/v1/readings` as them, 
 | `POST /v1/search` | `{q, limit?, perSession?}`: every node's transcripts searched as the person named in `Fleetlayer-Person` (or a device's, or a scoped read token's), best first, with the nodes that couldn't answer in `missing` ([Transcript search](protocol.md#transcript-search)). |
 | `GET /v1/sessions/timeline` | A page of a session's conversation, read as the person named in `Fleetlayer-Person` (the phone app's timeline, in the [protocol](protocol.md)), for a session's page and its live updates (`after=`). |
 | `GET /v1/sessions/image` | A picture an agent showed in its conversation, a piece at a time, read as the person named in `Fleetlayer-Person`, for a session's page. |
-| `POST /v1/sessions/say`, `/interrupt`, `/send-now`, `/send-anyway` | A session's message box (words, pictures and files), Stop, Send now and Send anyway on a held message, as the person named in `Fleetlayer-Person`. |
+| `POST /v1/sessions/say`, `/interrupt`, `/send-now` | A session's message box (words, pictures and files), Stop and Send now, as the person named in `Fleetlayer-Person`. |
 | `POST /v1/sessions/restart` | Restart in a session's Details, as the person named in `Fleetlayer-Person` (their `close`). |
 | `POST /v1/nodes/restart` | Restart sessions on a node in Machines, as the person named in `Fleetlayer-Person` (each session decided as their `close`). |
 | `POST /v1/sessions/answer` | A session's prompt card: its blocked prompt answered as the person named in `Fleetlayer-Person`. |
-| `POST /v1/sessions/form-answer` | A question on a session (`meta.forms`, [Questions for a person](protocol.md#questions-for-a-person-forms-on-a-session)) answered as the person named in `Fleetlayer-Person`; refused when the question is for someone else. |
+| `GET /v1/sessions/start`, `POST /v1/sessions/start` | New session: the machines, folders, harnesses and models the person may start with, and the start itself, as the person named in `Fleetlayer-Person`. |
+| `POST /v1/plugins/call` | Leases: each lease's payload and reason, and Release or Cancel, asked of the leases plugin as the person named in `Fleetlayer-Person` (`call` on `plugin:leases@<node>`). |
 | `GET /v1/shares?target=session:<id>@<node>` | A session's shares and whether the person may share it (`may_share`), as the person named in `Fleetlayer-Person`, for a session's Share pane. `GET /v1/shares/people?to=` whom it may go to (people and teams); `POST /v1/shares` and `POST /v1/shares/<id>/end` share it and stop a share, as them. |
 | `GET /v1/handoffs` | The newest 200 handoffs (with `Fleetlayer-Person`, only those with an end that person may read); `?since=<cursor>` the feed after it, oldest first, with `nextCursor` (`?since=` from the start). `/v1/handoffs/<id>`: one; its note only with the admin token. Handoffs are kept 30 days (`handoff_days:`). |
 | `GET /v1/events` | The newest hundred events and their deliveries. `?after=<id>` is the cursor feed services read events with ([Events](events.md)). |

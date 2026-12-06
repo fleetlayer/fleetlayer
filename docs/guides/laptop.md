@@ -54,7 +54,7 @@ change an existing gateway.yaml, so set `alerts.session` there), `--no-hub`, `--
 |---|---|---|
 | Gateway and status page | `http://fleetlayer.localhost:7680` | `~/.config/fleetlayer/gateway.yaml`, `~/.local/state/fleetlayer/gateway/` |
 | Control plane | `http://control.localhost:7680` | `~/.config/fleetlayer/control.yaml`, `~/.local/state/fleetlayer/control/` |
-| Node | (no web page: `fleetlayer status`) | `~/.config/fleetlayer/node.yaml`, `node-key`, `node-token` |
+| Node | (no web page: `fleetlayer status`) | `~/.config/fleetlayer/node.yaml`, `node-token` and its keys (`node-key`, `node-pq-key`, `node-sign-key`) |
 | AI auth hub | `http://ai-auth-hub.localhost:7680` | `~/.local/state/fleetlayer/ai-auth-hub/` |
 | Pages and apps | `http://pages.localhost:7680`, apps at `<app>--<space>.apps.localhost:7680` | `~/Fleetlayer/personal/` |
 | Dashboard | `http://dashboard.localhost:7680` | its login key and control plane token in `~/.local/state/fleetlayer/dashboard/` |

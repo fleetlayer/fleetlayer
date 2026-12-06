@@ -144,9 +144,10 @@ audit log ([Confirming a request with a passkey](../plugins/signin.md#confirming
 always shows what you're approving, so you never confirm blind, and it sends your browser on only to addresses it
 knows, so its link can't be used to send someone to another site.
 
-To approve from your phone or a deck instead of the server's command line, give the deck an approve token
-(`fleetlayer-control token add deck --scope approve --owner <your handle>`): it approves requests as you, and opening a
-window asks for your passkey first, enforced by the control plane ([Approving from a deck or an
+The [phone app](phone.md) approves it with Face ID, which counts as that fresh check. To approve from a deck instead
+of the server's command line, give the deck an approve token (`fleetlayer-control token add deck --scope approve
+--owner <your handle>`): it approves requests as you, and opening a window asks for your passkey first, enforced by
+the control plane ([Approving from a deck or an
 inbox](../access-control.md#approving-from-a-deck-or-an-inbox)).
 
 ## Credentials that end with the window

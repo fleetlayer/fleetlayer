@@ -77,7 +77,7 @@ inviting plane's.
 ## Manage peers
 
 ```sh
-fleetlayer-control peer list           # name, state, plane ID, and each pending peer's code
+fleetlayer-control peer list           # name, state, plane ID, and each guest join's read-back code
 fleetlayer-control peer suspend acme --reason "investigating"
 fleetlayer-control peer resume acme
 fleetlayer-control peer remove acme    # forgets its keys; its row stays in the list with --all

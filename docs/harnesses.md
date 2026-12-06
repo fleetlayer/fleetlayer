@@ -25,8 +25,8 @@ two layers:
 
 "Status" is working, idle, done or blocked, from the session manager (herdr reads it off the screen or from the
 agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer session answer`) works for Claude
-Code, pi and Codex today; for the others you see what it waits on and answer in the terminal, or from anywhere with
-`fleetlayer attach`.
+Code, pi and Codex, and for OpenCode's permission prompts; for the others you see what it waits on and answer in the
+terminal, or from anywhere with `fleetlayer attach`.
 
 A start-up screen that waits for a person shows as blocked, with a `startup` prompt answered in the terminal: Claude
 Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted), its folder access

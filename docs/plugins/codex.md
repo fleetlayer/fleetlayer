@@ -13,6 +13,8 @@ plugins:
     grants: [reading.publish]   # its accounts' usage as readings (fleetlayer up writes it)
     config:                     # optional
       dir: ~/.codex             # Codex's own folder (default: $CODEX_HOME, else ~/.codex)
+      program: codex            # the command that starts Codex's daemon (default: codex)
+      install: true             # false takes back the folders it trusted
 ```
 
 ## What it installs
@@ -70,13 +72,13 @@ Search covers the newest 300 sessions.
   refuses a folder another user owns or can write in (a shared folder such as `/tmp`, anything with the sticky bit),
   since Codex would run what they put there.
 - Each folder it trusts is recorded in `trusted.json` in its state folder. A start that fails takes that folder's
-  entry back if that start added it (never one a running session relies on). A folder you had trusted yourself is
-  never touched. To remove one by hand, delete its table.
+  entry back if that start added it (never one a running session relies on), and `install: false` takes back every
+  entry it added. A folder you had trusted yourself is never touched. To remove one by hand, delete its table.
 - **Resuming by ID** opens the existing thread through the daemon, as above.
 
 Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`.
 
-## Limits
+## Answering its prompts
 
-- Answering a blocked prompt with `fleetlayer session answer` is Claude Code's only, for now; Codex's approvals and
-  questions are answered through the daemon as above.
+Codex's approvals and its questions (a form of one or more questions) are answered from the dashboard, the phone and
+`fleetlayer session answer`, through the daemon as above, with an answer of your own words where Codex takes one.

@@ -45,6 +45,9 @@ binary, `fleetlayer-harness`, run once per agent (`args: [pi]`); each process sp
    (`send_now`) without pressing keys, where the agent has an API for them.
 7. **Fleetlayer's own MCP tools** for each session (`create`), if the agent can be given an MCP server for one session
    without changing the person's config.
+8. **Say when a session needs a restart** (`meta.restartNeeded`, in words): a newer version of the agent installed
+   than the one the session runs, for example. The dashboard and the phone mark such sessions, and `fleetlayer session
+   restart --needed` rolls through them ([the protocol](../protocol.md#1-transport-and-lifecycle) has the details).
 
 Say what the agent can do in the role's `capabilities`. The node turns it into each session's
 [capabilities](../protocol.md#what-a-session-can-do-capabilities), which the dashboard and the phone app read instead

@@ -1,15 +1,18 @@
 # Building the phone app
 
-Fleetlayer's phone apps are native on both platforms: SwiftUI on the iPhone, Jetpack Compose on Android, with one
-Swift core underneath that holds the rules both share. Building them turned up the same kind of trap again and again:
-something an agent can't see without a phone in its hand, a SwiftUI default that looks right in a preview and breaks
-in use, or a step of Apple's publishing that nothing warns you about. This page collects them, each as the trap, why it
+Fleetlayer's phone app is one Kotlin Multiplatform project with shared Compose Multiplatform screens, for the iPhone
+and Android alike; it's the iPhone app on the App Store from version 0.2.0, and the Android app is built but not yet on
+Google Play. Before it, the apps were SwiftUI on the iPhone and Jetpack Compose on Android, with one Swift core
+underneath, and several of the traps below come from them. Building them turned up the same kind of trap again and
+again: something an agent can't see without a phone in its hand, a SwiftUI default that looks right in a preview and
+breaks in use, or a step of Apple's publishing that nothing warns you about. This page collects them, each as the trap, why it
 happens and the fix, with where the code lives. It's for anyone changing the apps, and for anyone building a native
 client of their own.
 
-The code: `apps/mobile/core` (the shared Swift package), `apps/mobile/ios` (the iPhone app), `apps/mobile/android`
-and `apps/mobile/android-core` (the Android app and the core's bridge), `apps/approve` (approving with Touch ID or
-Face ID, on the Mac and the phone).
+The code: `apps/mobile/shared` (the shared Kotlin core and screens), `apps/mobile/iosApp` and `apps/mobile/androidApp`
+(each platform's host), `apps/approve` (approving with Touch ID or Face ID, on the Mac and the phone). The earlier apps
+are beside them: `apps/mobile/core` (the shared Swift package), `apps/mobile/ios` (the SwiftUI iPhone app),
+`apps/mobile/android` and `apps/mobile/android-core` (the first Android app and the core's bridge).
 
 ## One Swift core for the iPhone and Android
 

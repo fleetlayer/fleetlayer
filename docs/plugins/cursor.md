@@ -55,5 +55,6 @@ the newest 300 sessions.
 
 - Cursor's transcript format isn't documented: lines that don't look like a user or assistant turn are left out of the
   copy.
-- Answering a blocked prompt from elsewhere (`fleetlayer session answer`) is Claude Code's only, for now.
+- Cursor's prompts are read from the screen and answered in its terminal (or with `fleetlayer attach`): answering
+  from elsewhere (`fleetlayer session answer`) works for Claude Code, Codex and pi, not Cursor.
 - Subagents' transcripts aren't listed for Cursor.

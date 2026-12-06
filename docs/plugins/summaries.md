@@ -143,7 +143,7 @@ to keep all summaries sealed.
 - A node that seals refuses catch-ups ("since your last message"): only the control plane would read their text.
 - Search and mentions (`fleetlayer summaries <words>`, `--mentions`, `fleetlayer find`) find nothing in sealed
   summaries. Searching on the reader's side comes later.
-- The dashboard and the phone app show "Sealed" until they have a sealing key of their own.
+- The dashboard shows "Sealed", and so does a phone that hasn't been made a reader (above).
 - Summaries written before it was turned on stay as they were.
 
 ## Reading them

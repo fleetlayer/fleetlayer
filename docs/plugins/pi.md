@@ -69,6 +69,7 @@ Search covers the newest 300 sessions.
 
 ## Limits
 
-- Answering a blocked prompt with `fleetlayer session answer` is Claude Code's only, for now; pi's dialogs are
-  answered through the extension as above.
+- A pi whose dialogs the extension couldn't take over (`"ui": "unwrappable"`) shows its prompts, but they're
+  answered only in its terminal. Wrapped dialogs are answered from the phone, a page or `fleetlayer session answer`,
+  through the extension as above; whichever answers first, Fleetlayer or the terminal, wins.
 - Subagents' transcripts aren't listed for pi.

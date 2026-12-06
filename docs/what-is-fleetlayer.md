@@ -86,8 +86,8 @@ source (Apache 2.0), and you run all of it yourself.
 - The **access policy** decides which person or agent may read, attach to, message or start which session, and which
   tool each agent may use. Approvals make risky steps wait for a person's Face ID or Touch ID.
 - **Secrets never touch the control plane.** Tokens are sealed to each node's own key and relayed as ciphertext. Session
-  summaries and the names of the sessions messages go to can be sealed too, so a plane someone else runs can route
-  them without reading them ([Sealed envelopes](envelopes.md)).
+  summaries, transcripts and the names of the sessions messages go to can be sealed too, so a plane someone else runs
+  can route them without reading them ([Sealed envelopes](envelopes.md)).
 - Admins are trusted. Privacy between people comes from who owns what, and whoever runs a machine can reach what's
   on it, so tell the people you invite how you've set things up for them.
 
@@ -98,8 +98,8 @@ fleetlayer-control --tenant home invite add --handle alex --role member
 ```
 
 The command prints a link that's good for seven days. They open it, make a passkey, and land on a page that links
-here. Give their devices or a machine an owner so their agents count as theirs, and set the policy for what they may
-do. [A household and a company](guides/household-and-company.md) walks through it, and [One sign-in for your
+here. Give their devices or a machine an owner so their agents count as theirs (`--node <machine>` on the invite
+hands a machine over when they join), and set the policy for what they may do. [A household and a company](guides/household-and-company.md) walks through it, and [One sign-in for your
 services](guides/sign-in.md) sets up the sign-in service.
 
 ### It fits what you already use

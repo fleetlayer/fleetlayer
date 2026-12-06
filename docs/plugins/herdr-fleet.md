@@ -40,7 +40,9 @@ out as Claude Code lays out its own, so pointing the client at `<state_dir>/clau
 status, one read per session every five seconds at most. Each read is checked as `read` on the session; the machine
 the transcript is on redacts every secret delivered to it from the text before it leaves (as everything a node sends
 the control plane is scrubbed, [credentials](../credentials.md#scrubbing-what-leaves-a-node)), and the control plane
-passes the bytes on without keeping them. Without the grant nothing is copied.
+passes the bytes on without keeping them. A machine whose transcripts are sealed seals each page to this plugin's node,
+which opens it, or refuses when it can't ([sealed transcripts](../envelopes.md#sealed-transcripts)). Without the grant
+nothing is copied.
 
 What's copied stays bounded, and goes when it should:
 
@@ -124,7 +126,8 @@ It needs the client's node for the fleet listing (`_fleetlayer.dev/fleet/query`)
 reads (a watcher's `terminal.scrollback`), typing (`input` mode) and transcripts (`link/transcript_serve`), and the
 control plane for the fleet listing and transcripts. herdr 0.9 or later on each machine.
 
-## Later
+## Fleetlayer's own phone app
 
-Fleetlayer's own phone page, served by the node's gateway behind its sign-in, reaching every session without a
-herdr client in between.
+Fleetlayer's iPhone app ([on the App Store](https://apps.apple.com/app/fleetlayer/id6841242922), free) reaches every
+session on every machine through the control plane, with no herdr client in between. This plugin is for people who
+use herdr's own phone app, or another herdr client, and want it to reach every machine too.

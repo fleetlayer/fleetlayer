@@ -357,10 +357,6 @@ with the host key pinned before the pause, that the box and its data came back. 
 guide for `drain_timeout` and lifetimes) and deletes everything it made, which costs a few cents. `--type` (default
 `cx33`, which has room for 60 GB) and `--location` (default `fsn1`) pick the server.
 
-## Not built yet
-
-Nothing listed here now: what's described above is built.
-
 ## Moving the provisioner
 
 Each provisioner on a provider account needs a fleet label of its own (`fleet:` in `machines.yaml`, or a different

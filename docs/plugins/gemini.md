@@ -59,8 +59,8 @@ Search covers the newest 300 sessions.
 
 ## Limits
 
-- Prompts are reported, and answered in Gemini CLI's terminal: answering from elsewhere (`fleetlayer session answer`)
-  is Claude Code's only, for now.
+- Prompts are reported, and answered in Gemini CLI's terminal (or with `fleetlayer attach`): answering from elsewhere
+  (`fleetlayer session answer`) works for Claude Code, Codex and pi, not Gemini CLI.
 - Where herdr doesn't recognise Gemini CLI (seen on Linux), messages to its sessions fail: the session is listed, with
   its status and prompts, but herdr won't type into it ([Harnesses](../harnesses.md#how-each-is-reached)).
 - Subagents' transcripts aren't listed for Gemini CLI.

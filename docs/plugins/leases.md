@@ -254,7 +254,8 @@ ask:
   message when it starts. A refusal ends it; nobody answering within a day ends it.
 - Without an `ask` rule, Fleetlayer's default asks first for `write` (30 days). A fleet whose policy has `ask: []`
   allows every payload at once unless a rule like the one above asks.
-- Revoke an approval with `fleetlayer-control approvals`; the next new lease of that payload asks again.
+- An approval lasts as long as its rule's `for:`, and there's no command to take one back sooner: a `deny:` rule on
+  its target refuses that payload from the next lease on.
 
 ## Events: for the service that acts on a lease
 

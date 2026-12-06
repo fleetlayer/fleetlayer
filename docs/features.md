@@ -11,10 +11,12 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session](mcp.md)
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
-- [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone](usage.md#restarting-sessions)
+- [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
 - [Text you typed and didn't send shows on each session, and a close never throws it away unasked](guides/day-to-day.md#unsent-text-in-a-sessions-input-line)
 - [A cap on each machine's sessions and a memory floor, so a laptop never swaps itself solid](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)
 - [Machines that come and go with the work: node full and idle events, and a drain that moves each session to a machine with room](guides/elastic-capacity.md)
+- [Invite your family or your team: each person's machines, sessions and pages stay their own, and an invite can hand machines over](guides/working-with-your-team.md#what-each-person-sees)
+- [A household and a company on one fleet, each with its own members, rules and audit log](guides/household-and-company.md)
 - [In a session your team shares, the agent knows which of you is speaking](guides/working-with-your-team.md)
 - [Connected fleets: link your fleet with another (your company's, a partner's), each side still in charge of its own](connected-fleets.md)
 - [Messages between agents of connected fleets, only between agents both admins paired, always as outside data](connected-fleets.md#messages-across)
@@ -22,13 +24,15 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A summary of each hour of every session](plugins/summaries.md)
 - [Prompts sent to a session on a schedule](plugins/scheduler.md)
 - [Presence: agents know whether you're at your desk, away or asleep](plugins/presence.md)
-- [Agents ask you questions without stopping: answer from any device, and the answer comes back to the session](plugins/questions.md)
+- [Agents ask you questions without stopping: answer from the phone app, and the answer comes back to the session as a message](plugins/questions.md)
+- [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
+- [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
 - [Watches: your session hears once when something happens](events.md)
 - [Any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
 
 ## Events from outside
 
-- [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md)
+- [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md): a failure the moment it happens, then one summary when every workflow for the commit has finished
 - [When GitHub says 5000/5000: agents that stop polling](guides/github-rate-limit.md)
 - [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
 - [Slack: alert channels your agents hear, and a bot that answers when mentioned and follows the thread after](plugins/slack.md)
@@ -47,6 +51,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
 - [What needs you first on the dashboard's overview, rented machines marked with a pill, and Approvals and Sync pages: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
 - [An Architecture page: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
+- [Fleetlayer's iPhone app, free on the App Store](https://fleetlayer.ai/phone/): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose and every question waiting for you in one list (an answer written with no signal goes once there is one)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
 ## Accounts and shared tools
@@ -84,7 +89,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
-- [Hand an agent a key without pasting it into the chat: sealed on your machine or your phone, kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
+- [Hand an agent a key without pasting it into the chat: sealed on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
 - [Passwords typed into a sign-in page for an agent that never sees them, approved with Face ID](plugins/1password.md#fill-a-sign-in-form)
 - [A secretspec provider: projects declare their secrets, Fleetlayer supplies them](guides/secretspec.md)
 - [OpenBao with no token on the machine: nodes prove who they are for a token that lasts minutes](guides/openbao.md)
@@ -94,6 +99,9 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Browsers signed in to a view-only dashboard by the plane's owner, from the phone app](browser-keys.md)
 - [Envelopes sealed to each reader's own post-quantum key, so a plane stores what it can't read](envelopes.md)
 - [Summaries sealed to your nodes, so the control plane neither reads nor forges them](plugins/summaries.md#sealed-summaries)
+- [Session names sealed, so the control plane routes messages without reading who they're for](envelopes.md#sealed-session-names)
+- [Transcripts sealed to the one reader who asked: a machine of yours, or your phone, which adds itself as a reader of your own machines](envelopes.md#sealed-transcripts)
+- [On a fleet shared by several people, each person's machines seal their summaries, names and transcripts only to that person's own machines and devices, starting by themselves when a second person joins](plugins/summaries.md#sealed-summaries)
 - [One passkey sign-in for your services, with single sign-on and teams](guides/sign-in.md)
 - [A page that explains Fleetlayer to someone you invite, linked from their invite and their welcome after it](what-is-fleetlayer.md)
 - [Emails when an account changes: a new approving device, a sign-in from somewhere new, a passkey added](guides/security-email.md)
@@ -115,7 +123,8 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 
 ## Coming soon
 
-- Fleetlayer's own phone app: every agent, every machine and your usage, a search of everything they said, pictures and files sent with a message or shared from any app, and new sessions started on the machine with the most room, every agent's waiting questions in one list (answers sent with no signal go once there is one), built for patchy connections
+- Fleetlayer's Android app (built, not yet on Google Play), and notifications from the phone apps
+- Answering agents' questions from the dashboard
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers

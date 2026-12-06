@@ -76,6 +76,11 @@ dashes, not by being only dashes.
   - `remove` with the text and a reason (`absorbed_mid_turn` when Claude takes it in at the next tool result).
 
   Replaying them gives the queue as it stands.
+- **A queued message can come back in the input box.** Esc puts the stopped turn's own message back there, and also
+  any queued behind it. Claude Code sometimes puts a queued message back unanswered by itself too, and the session sits
+  idle with it in the box. Recognise your own text there (letter for letter, or its first line and the pill of the
+  rest) only when you saw it in the queue moments before (not one recalled from the prompt history), and offer to send
+  it again rather than counting it delivered.
 
 **Taking one queued message back out** is harder: Up puts every queued message back in the input box, one per line,
 and writes a `popAll` line for each. Nothing takes out just one, and Up on an empty queue brings back history instead,

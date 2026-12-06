@@ -275,13 +275,13 @@ never delivered has no code yet; treat that as fine only until the first push.
 
 ## CircleCI
 
-CircleCI's own webhooks (`workflow-completed`, `job-completed`) are read the same way: put the CircleCI endpoint on
-the same channel as GitHub's (`fleetlayer-control endpoint add --label circleci --channel ci --secret-file …`), and
-the agent that pushed hears each workflow's result, success or failure, through the same `fleetlayer subscribe ci
---commit`. CircleCI says nothing when a workflow starts, so the subscription can't know how many are coming: after a
-workflow's result it waits 15 minutes for the pipeline's others, then ends quietly. A job is passed on only when it
-fails. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with the events **Workflow
-completed** and **Job completed**.
+CircleCI's own webhooks (`workflow-completed`, `job-completed`) are read the same way: put the CircleCI endpoint on the
+same channel as GitHub's (`fleetlayer-control endpoint add --label circleci --channel ci --secret-file …`), and the
+agent that pushed hears its workflows' results through the same `fleetlayer subscribe ci --commit`: a failure at once,
+the rest in the commit's summary. CircleCI says nothing when a workflow starts, so the subscription can't know how many
+are coming: after a workflow's result it waits 15 minutes for the pipeline's others, then sends the summary and ends. A
+job is passed on only when it fails. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
+the events **Workflow completed** and **Job completed**.
 
 ## The notification email, through a triage agent
 

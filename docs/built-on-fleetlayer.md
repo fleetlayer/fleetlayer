@@ -21,8 +21,10 @@ so two sessions don't apply over each other, and an apply and a deploy on the sa
 
 Everything about a project is in one settings file: its environments, the steps a branch goes through, which CI jobs
 mean what. The approvals stay in the deploy tool you trust: the queue shows "waiting for approval" and approves
-nothing. It runs on its own today, with an HTTP API and a token per client; using Fleetlayer's leases for its turns
-and claims, and its events for CI status, is being built. Open source under the Apache License 2.0.
+nothing. It runs on its own, with an HTTP API and a token per client, or as a Fleetlayer plugin: then agents use it
+through a shared tool under the access policy, an entry stays alive while its session holds a lease, CI events from
+Fleetlayer's hooks move it along within seconds, and its turn arrives as a message. Open source under the Apache
+License 2.0.
 [Its directory entry](directory/deploy-queue.md), and how it fits a team's deploys: [Deploying with
 agents](guides/deploying-with-agents.md).
 

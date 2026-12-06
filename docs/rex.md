@@ -6,7 +6,7 @@ and shows them on your Mac, phone and other machines, and Fleetlayer connects th
 running in those terminals so they can message each other, receive webhooks, and work under access rules you set.
 Neither replaces the other.
 
-This page says what Rex is, what Fleetlayer adds, what works today, and what's coming. Everything it says about Rex
+This page says what Rex is, what Fleetlayer adds and what works today. Everything it says about Rex
 comes from Superlogical's public documentation, linked beside each claim.
 
 ## What Rex is
@@ -70,7 +70,7 @@ start or on a server later.
 
 Fleetlayer works with your session manager. It attaches to the one you use through a **session-manager
 plugin**, a separate program the node starts ([the plugin protocol](protocol.md#4-sessions-the-session-manager-role)).
-herdr has one, and Rex has [`fleetlayer-rex`](plugins/rex.md), which uses only Rex's public command line and API:
+herdr and tmux have one, and Rex has [`fleetlayer-rex`](plugins/rex.md), which uses only Rex's public command line and API:
 
 | Fleetlayer needs | From Rex |
 |---|---|

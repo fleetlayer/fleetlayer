@@ -196,7 +196,7 @@ For Google, the service account, once:
 | `dashboard` | The [dashboard](../dashboard.md)'s address (`https://dashboard.example.com`): the signed-in page sends admins there to manage people, invites and teams. |
 | `fleet` | The fleet's address as people type it into the phone app: the control plane's public `https://` address. With a `device: true` client, the signed-in page (where someone lands after accepting an invite) tells them to install the app, type this address and sign in with the passkey they just made, with an **Open in the Fleetlayer app** button and a QR code that open the app (0.2.1 or later) on this fleet, filled in. Without it, the page says to ask whoever invited them for the address. |
 | `heartbeat` | Pushed every five minutes; it fails when `/healthz` would. |
-| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). Off when absent. An audience may not be a client's name. |
+| `workload` | `trusted_proxies`: how many proxies in front append to X-Forwarded-For (default 1; 0 when nothing is in front), for the per-address limit on enrolments. `audiences`, each a `name` and a `lifetime` in seconds (30 to 900, default 300): short-lived tokens about a node, for OpenBao's JWT login ([OpenBao with Fleetlayer](../guides/openbao.md)). `admins` (`[{tenant, person}]`) and `device_callbacks`, both below. Off when absent. An audience may not be a client's name. |
 
 ## For a service
 

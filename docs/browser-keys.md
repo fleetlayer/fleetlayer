@@ -32,7 +32,7 @@ A browser key is for viewing only. The dashboard it signs in to reads as its per
    `/.well-known/fleetlayer` (`dashboard`, its origin taken as a browser takes it: no path or default port). It shows the label as the browser's own claim, and the fingerprint to
    compare with the one on the pairing page.
 3. The owner picks who the browser is for: someone the plane already has, or a new person, whom the plane makes on first
-   use (a person who never signs in, as [`people add`](access-control.md) makes). The app signs an enrol statement
+   use (a person who never signs in, as [`fleetlayer-control person add`](access-control.md) makes). The app signs an enrol statement
    with the owner's admin key and sends it to the plane.
 4. The pairing page signs in with the key ([Signing in](#signing-in)).
 

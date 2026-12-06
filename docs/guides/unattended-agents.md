@@ -12,6 +12,8 @@ covers the ones the author has hit running a fleet of unattended sessions, and h
   your own takes over the check.
 - **A node started by launchd can't find `claude`**, because launchd's PATH is short.
 - **Sessions lose each other's names after a restart**, so they need a name that stays put.
+- **A question the agent asks you** (Claude Code's AskUserQuestion) stops the session until you answer, unless it
+  asks through Fleetlayer instead.
 
 Everything about Claude Code here was tested on Claude Code 2.1.332 on Linux. Two of the fixes rely on behaviour
 Anthropic doesn't document, and a later version can change or remove it. Check again after you upgrade.
@@ -253,6 +255,16 @@ running fails at once and isn't kept for later, so an agent learns straight away
 
 Put the tab names your agents use in your project's instructions (an `AGENTS.md`, for example), so a session started
 after a restart knows them too.
+
+## 6. Questions that don't stop the session
+
+Claude Code's AskUserQuestion stops the session until someone answers, and while it waits it hears no messages or CI
+results. With the node's [questions plugin](../plugins/questions.md), an agent asks with `fleetlayer ask "Ship it
+today?"` instead and carries on with whatever doesn't depend on the answer. The question shows on your phone and the
+dashboard, and your answer comes back to the session as a message. To catch agents that reach for AskUserQuestion out
+of habit, set `ask: true` in the Claude Code plugin's config: a hook refuses AskUserQuestion and hands the agent the
+`fleetlayer ask` command to run instead
+([Claude Code's AskUserQuestion](../plugins/questions.md#claude-codes-askuserquestion)).
 
 ## When it doesn't work
 

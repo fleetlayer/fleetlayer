@@ -92,7 +92,8 @@ but on its own the machine takes the control plane's word for who is asking, and
 `transcripts: {sealed: true}` to a machine's node.yaml to seal each page and search hit to the one reader that asked: her
 own machines, or her devices recorded at the sign-in service. The control plane then carries only ciphertext. Turn it
 on once her phone is a reader (Settings, Approve from this phone, Read sealed sessions here): until then the app shows
-that machine's conversations as sealed to her devices, and the dashboard always does
+that machine's conversations as sealed to her devices. The dashboard shows them as sealed too, unless its own node has
+the same owner as the machine and the policy names its plugin in `act_for_people`
 ([sealed transcripts](../envelopes.md#sealed-transcripts)).
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the

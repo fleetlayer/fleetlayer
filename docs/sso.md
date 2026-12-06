@@ -238,7 +238,7 @@ One deployment, its control plane run by person A on their home server. Two tena
 | B tries an Acme service | "You're not a member of Acme"; no token | Membership is per tenant. |
 | A, a Home admin, looks at Acme's settings | Allowed only because A is also an Acme admin; while signed in for Home, nothing of Acme shows | Roles are per tenant. |
 | C asks for Home's pages or B's inbox | No token, and no check can even name them | Data never crosses tenants. |
-| B shares a Home space with A | A rule in Home's policy (later, B's sharing page): `allow: {who: person:a, can: [read], to: ["page:recipes/*"]}` | Owner-scoped by default, sharing explicit. |
+| B shares a Home space with A | A rule in Home's policy (or, for one page, the page's Share pane): `allow: {who: person:a, can: [read], to: ["page:recipes/*"]}` | Owner-scoped by default, sharing explicit. |
 | C enrols a shared build VM for Acme's engineering team | `node add build-vm --owner team:engineering`, needing C to be a maintainer of the team; `enrolled_by` records C | A team's node belongs to Acme alone. |
 | C leaves Acme | C's own `c-vm` agents lose Acme (and keep C's other tenants); `build-vm` stays with the team and keeps working | Shared machines aren't tied to whoever started them. |
 | C makes a family tenant | C is its first admin; A sees nothing of it; `c-vm`'s agents join it only if C admits them there | Tenants are separate; one person, many memberships. |
@@ -366,11 +366,15 @@ tenant per request. No dynamic registration.
     sign-in sessions that ended (`sids`), whenever, or added by `before`, is removed with the approver keys it enrolled.
     The sign-in service keeps it in its outbox and retries until this answers. Audited (`device.remove_all`).
   - `/v1/signin/event {tenant, person, kind, client?, detail?, ip?, device?}`: `kind` is `signed_in`, `signed_out`,
-    `refused`, `passkey_added`, `passkey_removed`, `upstream_linked`, `upstream_unlinked`, `stepup`, `approver_enrolled`,
-    `workload_key_confirmed`, `workload_key_revoked`, `workload_admin_added` or `workload_admin_removed`, `detail` one
+    `refused`, `passkey_added`, `passkey_removed`, `passkey_renamed`, `upstream_linked`, `upstream_unlinked`, `stepup`,
+    `approver_enrolled`, `seal_key_added`, `seal_key_removed`, `workload_key_confirmed`, `workload_key_revoked`,
+    `workload_owner_recorded`, `workload_admin_added` or `workload_admin_removed`, `detail` one
     line (how, or why refused, never a credential), `ip` the browser's address and `device` a short label ("Safari on
     macOS"). Recorded in the tenant's audit log as `signin.<kind>`, with the token's name, and for a member also put on
     the [`security` channel](events.md#security-security) with their verified address.
+  - The others (`invite_check`, `join`, `teams_sync`, `workload_check`, `enrol_confirm`, `approver_key`,
+    `approval_view`, `stepup` and `secrets/put`) serve the sign-in service's invites, domain joins, upstream teams,
+    workload tokens, approvals, step-ups and secrets put from a browser ([sign-in plugin](plugins/signin.md)).
   - `fleetlayer-control signin token [--name signin]` makes (or replaces) the token and prints it once; `signin
     tokens` lists them; `signin revoke <name>` stops the service using it at once.
 
@@ -443,8 +447,8 @@ grafana.example.com, service: grafana, tenant: acme}]}`, as in [Sign-in](guides/
 - Membership changes are written by the control plane as they happen (above).
 - Sign-in attempts: `signin/event`, written to the tenant's audit log as `signin.signed_in`, `signin.signed_out`,
   `signin.refused`, `signin.passkey_added`, `signin.passkey_removed`, `signin.upstream_linked` or
-  `signin.upstream_unlinked`. They aren't
-  published on a channel.
+  `signin.upstream_unlinked` (and the other kinds above). A member's are also put on the
+  [`security` channel](events.md#security-security), for their security email.
 
 ## The plugin
 
@@ -548,7 +552,8 @@ Commands, with `--tenant <slug>` (default: the deployment's first tenant):
   without a sign-in service, `invite redeem <code> --new "<display name>" | --person <id>` uses one from the command
   line
 - `person list` (the operator's view: IDs, names, how many tenants), `person remove <id>` (from every tenant; their
-  own nodes go offline)
+  own nodes go offline), `person add <handle> [--name …]` (someone who never signs in, acted as only through a device
+  token, for a test rig or an automation), `person email <id> <address> | --clear`
 - `agent admit <pattern>`, `agent remove <pattern>`, `agent list` (each says whether another tenant may also admit
   it, never which)
 - `node add <name> [--owner <person>|team:<name>|tenant | --no-owner] [--no-admit]` (a person's node's agents are
@@ -587,6 +592,5 @@ A deployment starts with one tenant, `default`, which holds its nodes, policy, a
 ## Not built yet
 
 - SAML providers.
-- Sharing one page with someone, and pages where members share their own.
 - Access decisions cached on the node, for when the control plane is briefly away.
 - Forward-auth with a cookie per host, for services that don't share a domain.

@@ -1,6 +1,6 @@
 # Plane identity
 
-A control plane has an identity of its own, for joining other planes later (connected fleets) and for the phone to
+A control plane has an identity of its own, for joining other planes ([connected fleets](connected-fleets.md)) and for the phone to
 check it's talking to the right one: a key, an ID that comes from it, and a signed card. The control plane never holds
 the key. A small signer plugin does, on a node of its own Unix user, and signs the plane's card when the control plane
 asks. Who administers the plane is a separate thing, made on people's own devices: the [plane root](plane-root.md).
@@ -43,7 +43,9 @@ sudo cat ~plane-signer/recovery.json | jq '{title: "fleetlayer-plane-recovery-ke
   fields: [{label: "recovery_key", type: "CONCEALED", value: (. | tojson)},
            {label: "revocation", type: "CONCEALED", value: (.self_revocation | tojson)}]}' \
   | op item create --vault Private > /dev/null
-``` `init` refuses a `--recovery-out` that exists already or is a link, and a state
+```
+
+`init` refuses a `--recovery-out` that exists already or is a link, and a state
 directory that's a link.
 
 Then set up a node under that user (as in [Setting up a server](guides/server-setup.md)), with the signer as its only
@@ -150,8 +152,8 @@ Rotation is only ever a command on the signer's machine: the control plane can't
   user. Guest proofs (a plane joining by a [public door](connected-fleets.md#guests-a-public-door), no codes) have
   their own limits (60 answered an hour; 5 joins an hour, counted only once a guest's proof checks out) and add `guest`
   or `joined` entries that end after 48 hours on the signer's own clock. A guest join is answered only through a door
-open on the signer (`fleetlayer-plane-signer door open <door>`, `doors.json`): the control plane can close a door
-there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plane-signer promote <plane>`, run as the
+  open on the signer (`fleetlayer-plane-signer door open <door>`, `doors.json`): the control plane can close a door
+  there, never open one. A guest becomes a `collaborator` only by `fleetlayer-plane-signer promote <plane>`, run as the
   signer's user, or by an approval from one of the person's approver devices that the signer checks itself (at most 5
   at once; never expiring; never counted as confirmed); the control plane may demote or forget one, never promote it.
 - **A promotion from a device** ([how](connected-fleets.md#promoting-a-guest)) needs, checked on the signer: its own

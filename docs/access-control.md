@@ -138,8 +138,8 @@ their teams own, chat in and start sessions on their teams' machines (`attach`, 
 touches, membership first; between agents, in every tenant either one is a member of. The verbs `sign_in`, `admin`
 and `write` are for services and pages, and `admin` and `write` ask first by default. All of it, with
 `owners:` and `agents_elsewhere`: [`docs/sso.md`](sso.md). An agent can't take a
-person's name: a session whose tab is named like a person, a team or a role (`person:…`, `team:…`, `role:…`,
-`group:…`, `service:…`, `owned-by:…`) is listed as `tab-<name>` (an `access.reserved_name` event says so, once), so
+person's name: a session whose tab is named like a person, a team, a role or a plugin (`person:…`, `team:…`, `role:…`,
+`group:…`, `service:…`, `owned-by:…`, `plugin:…`) is listed as `tab-<name>` (an `access.reserved_name` event says so, once), so
 it's decided as the agent it is, and a node's request naming such a caller is refused.
 
 ## Plugins that read for people
@@ -177,7 +177,7 @@ page (`POST /v1/plugins/call`, [protocol](protocol.md#3-initialization-and-roles
 
 ## Provisioners: nodes made for machines
 
-A provisioner (the machines plugin, being built) rents servers and turns each into a node. It asks the control plane for
+A provisioner (the [machines plugin](plugins/machines.md)) rents servers and turns each into a node. It asks the control plane for
 those nodes, and the policy says what it may make:
 
 ```yaml
@@ -483,7 +483,8 @@ session), and
 before each agent's first `use_tool`, `sync`, `admin`, `write`, `connect` or `put_secret` to a target (it holds 30 days; one for
 `use_tool`, `sync` or `connect` renews while it's used, so it lapses only after 30 days unused), the safe start for a
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
-the person sees the program and the arguments it will run, and an approval holds for exactly those. Reading the person's signed-in browser for cookies (`sync` on `sync:cookies-from-browser/<set>@<target>`, asked by the
+the person sees the program and the arguments it will run, and an approval holds for exactly those. Each share an
+agent makes asks too (`share`, `for: once`, [below](#shares-one-page-opened-to-one-person)). Reading the person's signed-in browser for cookies (`sync` on `sync:cookies-from-browser/<set>@<target>`, asked by the
 [cookies plugin](plugins/cookies.md) before each read) asks every time (`for: once`); keep that rule in a policy of your
 own even where you turn other asks off. That holds with no policy applied too: a tenant with no policy is
 decided by the built-in default (`default: allow` and these asks), which `acl show` prints. A fleet of autonomous agents turns it off with `ask: []` (and
@@ -518,8 +519,8 @@ owned when they joined, so requests about those go to them alone, not to every a
 requests among the admins.
 
 Sealed summaries follow the same owners, as an admin confirmed them at the [sign-in service](plugins/signin.md): the
-admins' devices read the summaries of the admins' machines, a person's own devices read those of her machines, and with
-once the sign-in service shows machines of two people or teams a machine seals only to other machines with its owner
+admins' devices read the summaries of the admins' machines, a person's own devices read those of her machines, and
+once the sign-in service shows machines of two people or teams, a machine seals only to other machines with its owner
 ([summaries](plugins/summaries.md#sealed-summaries)).
 
 Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve
@@ -630,7 +631,7 @@ is shared: from the page's Share pane, or an agent with `fleetlayer pages share 
   can: share, to: [owner]}]`), and Fleetlayer's default `ask:` rules put each agent's share to its person (`for: once`, with the
   page and the person in front of them). A policy with its own `ask:` list decides that for itself.
 - **A share opens `read` of that one page, and nothing else:** not the space's list (`page:<space>/*`), not another
-  page, not writing.
+  page, not writing (unless it lets them change the page, below).
 - **It fills only the gap no rule decides.** A person's read that the policy refuses because no rule allows it is
   allowed while a share holds; a `deny`, an `only` list or a membership refusal still refuses, and `acl explain`
   names the share (`shared with them by person:nathan (share sh_…)`).
@@ -655,6 +656,11 @@ It fills only the gap no rule decides (a `deny`, an `only` or a `justify:` rule 
 holds while the
 sharer may still share the page and attach to that session themselves, so nobody hands over more than they have.
 Ending the `read` share ends it too.
+
+**Letting the person change the page.** The Share pane's "Can change the page themselves", or `fleetlayer pages
+share … --edit`, adds a `write` share of that one page beside the `read` one, so they can [edit](plugins/pages.md#editing)
+it from the browser. It holds only while the sharer may change the page themselves, and sharing again without it
+takes it away.
 
 ## Agents setting people's notifications
 
@@ -911,11 +917,11 @@ ask:
     for: 10m
   - who: "*"
     except: ["*@homelab", "*@ci"]
-    can: [command, run]
+    can: [command, interrupt, run, share]
     for: once
   - who: "*"
     except: ["*@homelab", "*@ci"]
-    can: [use_tool, sync, admin, write, connect]
+    can: [use_tool, sync, admin, write, connect, put_secret]
     for: 30d
   - who: "*"                            # every read of the browser's cookies, for every role
     can: sync

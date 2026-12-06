@@ -77,10 +77,10 @@ and doesn't store it. The hub gets only numbers back: usage, health and session 
 ## Start small, move pieces later
 
 Each piece keeps all its state in one folder and its settings in one file, and never assumes it shares a machine with
-another piece. So you can start with everything on your laptop (`fleetlayer up`), then move the control plane, pages
-or the sign-in hub to an always-on machine when you outgrow it with one command (`fleetlayer move pages server`): it
-stops the piece, copies its folder sealed and checked, starts it there and points the others at its new address
-([Moving a piece](guides/moving.md)). A node keeps its key through a move, so secrets sealed to it stay readable.
+another piece. So you can start with everything on your laptop (`fleetlayer up`), then move the control plane, pages,
+sign-in or the AI auth hub to an always-on machine when you outgrow it with one command (`fleetlayer move pages
+server`): it stops the piece, copies its folder sealed and checked, starts it there and points the others at its new
+address ([Moving a piece](guides/moving.md)). A node keeps its key through a move, so secrets sealed to it stay readable.
 
 ## Rules that shape the design
 
@@ -94,4 +94,5 @@ stops the piece, copies its folder sealed and checked, starts it there and point
 
 ## What's being built
 
-Reaching every session from your phone with one pairing.
+A hosted control plane ([What's open source](open-source.md#hosted-fleetlayer)), and the Android release of the
+phone app.
