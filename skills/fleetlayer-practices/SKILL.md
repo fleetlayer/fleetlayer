@@ -72,13 +72,15 @@ them where.
 - **Close sessions whose work is done** (`fleetlayer session close`), after noting their session IDs
   (`fleetlayer sessions --json`), so they can come back. Close only your own, or ones the person said may go; never
   another agent's to make room, and never a long-running role (it compacts instead).
-- **When your work is done, wrap up and end.** Once your stories are finished and nothing you own is in progress, don't
-  sit answering each incoming notice (a push, a CI result) with "nothing to do". Run your wrap-up (read back through
-  your whole transcript, file or comment on every loose end in the tracker, tidy what you left), hand your
-  subscriptions to whoever owns those repositories or channels from now on (tell them which), tell whoever gave you the
-  work what you finished, and close or ask to be closed. Fresh work goes to a fresh session with a clean context; take
-  on more only when it follows directly from what you just did. A long-running role (a coordinator, a triage desk)
-  isn't finished work: it keeps running.
+- **When your work is done, stop the noise; close only what was started for that work.** Don't sit answering each
+  incoming notice (a push, a CI result) with "nothing to do": unsubscribe from what you no longer need, or hand those
+  subscriptions to whoever owns those repositories or channels now (tell them which). Then:
+  - **A session another session started for a piece of work** (a coordinator's worker on a feature): run your wrap-up
+    (read back through your whole transcript, file or comment on every loose end in the tracker, tidy what you left),
+    tell whoever started you what you finished, and close or ask to be closed. Fresh work goes to a fresh session with
+    a clean context; take on more only when it follows directly from what you just did.
+  - **Any other session** (one the person started, a long-running role, a session kept for an event or a project they
+    come back to): never close it for being idle. Wrap up if there are loose ends, stop the pings, and wait quietly.
 - **Read what another session did from its transcript** (`fleetlayer transcript`), not from its status line, which
   may be stale.
 - **Before fixing something that breaks everyone** (a red main branch, a shared service down), check whether another

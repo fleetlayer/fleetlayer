@@ -51,8 +51,9 @@ Most releases need only the installer or a node's own update. These need more, o
 ## Unreleased
 
 - **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
-  has finished its work to wrap up (file every loose end from its transcript), hand over its subscriptions, report and
-  close, leaving new unrelated work to a fresh session, rather than answering every incoming notice with "nothing to do".
+  has finished its work to stop the pings (unsubscribe or hand its subscriptions over); a session another session
+  started for that work also wraps up and closes, leaving new unrelated work to a fresh session, while every other
+  session stays open, rather than answering every incoming notice with "nothing to do".
 - **The phone apps read sealed summaries (sc-9683, the app's part).** Android, and the iPhone from iOS 26. In the plane root settings, an admin's phone
   can **Read sealed summaries here**: it makes its own sealing key, binds it with the admin key (face or fingerprint)
   and sends the binding to the plane, and the admins' machines seal each new summary to it too. The phone opens one

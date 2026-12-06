@@ -25,9 +25,9 @@ below have the details. Your person's own instructions come first wherever they 
 - **Start sessions with `fleetlayer session start`;** you'll hear once when one you started is done. Resume one by its
   session ID (`fleetlayer session resume <id>`), never by name. Reopening one for the person: idle, no `--prompt`.
   Close sessions you finished with (`fleetlayer session close`) after noting their IDs; never someone else's.
-- **Your own work done? Wrap up and close.** File every loose end from your transcript, hand over your subscriptions,
-  tell whoever gave you the work, and close: new, unrelated work starts in a fresh session. Don't answer each new
-  notice with "nothing to do" for hours. Long-running roles keep running.
+- **Your own work done? Stop the pings.** Don't answer each new notice with "nothing to do": unsubscribe or hand your
+  subscriptions over. A session another session started for that work wraps up (files every loose end) and closes;
+  new, unrelated work starts in a fresh session. Every other session stays open, idle and quiet.
 - **Never poll.** After a push, `fleetlayer subscribe ci --commit`; for anything else you wait on,
   `fleetlayer watch`. Each wakes you once with the result.
 
