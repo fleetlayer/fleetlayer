@@ -166,7 +166,7 @@ impl Handler for Shim {
                     *started = true;
                 }
                 let roles = Roles { event_source: Some(json!({"source": "matrix"})), ..Default::default() };
-                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles };
+                let meta = PluginMeta::new(roles);
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

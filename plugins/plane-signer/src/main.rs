@@ -1058,7 +1058,7 @@ impl Handler for SignerHandler {
                 }
                 *self.0.approvers.lock().await = c.promote_approvers;
                 *self.0.dir.lock().await = Some(dir);
-                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                let meta = PluginMeta::new(Roles::default());
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

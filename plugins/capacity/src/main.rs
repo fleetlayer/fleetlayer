@@ -154,7 +154,7 @@ impl Handler for CapacityHandler {
                     let watches = watches::Watches::open(watches, machine.clone(), node.node.clone(), Some(&state_dir));
                     tokio::spawn(run(peer.clone(), machine, config, state_dir, watches));
                 }
-                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                let meta = PluginMeta::new(Roles::default());
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

@@ -184,7 +184,7 @@ impl Handler for Shared {
                         runner::run(Arc::new(runner), Arc::new(ToNode(peer2)), move || closed.is_closed()).await;
                     });
                 }
-                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                let meta = PluginMeta::new(Roles::default());
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

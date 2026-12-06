@@ -209,6 +209,10 @@ Most releases need only the installer or a node's own update. These need more, o
   and a capacity limit from a newer node that the control plane doesn't know is ignored instead of refusing the node.
   `GET /v1/fleet` lists what each linked node's link agreed (`link`), so the apps can show Send anyway and Retry only
   for nodes that have them (`send-left`).
+- **Plugins agree on their version with the node** (sc-10181, step 3). The node offers the plugin protocol versions it
+  speaks, each plugin answers with the one it speaks, and a plugin the node shares none with is reported broken with a
+  message saying whether to upgrade the node or the plugin. The node now also checks the plugin's ACP version. Plugins
+  from before this still start: they're taken as speaking the version they name in `protocol`.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

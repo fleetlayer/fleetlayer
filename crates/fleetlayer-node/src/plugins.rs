@@ -294,6 +294,7 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
                 meta_key::NODE,
                 &NodeMeta {
                     protocol: fleetlayer_protocol::PROTOCOL,
+                    contract: Some(fleetlayer_protocol::contract::get("plugin").offer()),
                     node: node.name.clone(),
                     machine: node.machine.clone(),
                     user: node.user.clone(),
@@ -322,13 +323,14 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
     let Some(meta) = meta else {
         return Err(Fatal("it's a plain ACP agent, which this node can't run yet".into()));
     };
-    if meta.protocol != fleetlayer_protocol::PROTOCOL {
+    if resp.protocol_version != fleetlayer_protocol::ACP_PROTOCOL {
         return Err(Fatal(format!(
-            "it speaks Fleetlayer protocol {}, and this node speaks {}",
-            meta.protocol,
-            fleetlayer_protocol::PROTOCOL
+            "it speaks ACP {}, and this node speaks ACP {}",
+            resp.protocol_version,
+            fleetlayer_protocol::ACP_PROTOCOL
         )));
     }
+    meta.agree().map_err(|m| Fatal(m.message("node", "plugin")))?;
     {
         let mut i = plugin.inner.lock().await;
         i.roles = meta.roles.clone();
@@ -741,12 +743,16 @@ impl Handler for FromPlugin {
                             SessionAction::Close { discard_draft: p["discardDraft"].as_bool().unwrap_or(false) }
                         }
                         ext::method::SESSION_COMMAND => SessionAction::Command {
-                            command: p["command"].as_str().ok_or_else(|| RpcError::invalid_params("command"))?.to_string(),
+                            command: p["command"]
+                                .as_str()
+                                .ok_or_else(|| RpcError::invalid_params("command"))?
+                                .to_string(),
                         },
                         _ => {
                             let prompt =
                                 p["prompt"].as_str().ok_or_else(|| RpcError::invalid_params("prompt"))?.to_string();
-                            let answers = serde_json::from_value(p["answers"].clone()).map_err(RpcError::invalid_params)?;
+                            let answers =
+                                serde_json::from_value(p["answers"].clone()).map_err(RpcError::invalid_params)?;
                             SessionAction::Answer { prompt, answers }
                         }
                     };

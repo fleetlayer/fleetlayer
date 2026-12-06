@@ -113,10 +113,7 @@ impl Handler for Shared {
                 *plugin.settings.lock().await =
                     Some(Arc::new(Settings { node: node.node.clone(), dir, publish: config.publish }));
                 *plugin.pending_start.lock().await = Some((engine, env));
-                let meta = PluginMeta {
-                    protocol: fleetlayer_protocol::PROTOCOL,
-                    roles: Roles { observer: Some(json!({})), ..Default::default() },
-                };
+                let meta = PluginMeta::new(Roles { observer: Some(json!({})), ..Default::default() });
                 // Start once the node has had our answer: ask for its sessions from a separate task.
                 let (plugin2, peer2) = (plugin.clone(), peer.clone());
                 tokio::spawn(async move {

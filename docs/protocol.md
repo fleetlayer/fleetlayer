@@ -85,6 +85,7 @@ The node's `initialize` request:
   "clientInfo":{"name":"fleetlayer-node","version":"0.1.0"},
   "clientCapabilities":{"_meta":{"fleetlayer.dev/node":{
     "protocol":1,
+    "contract":{"name":"plugin","versions":[1,1],"capabilities":[]},
     "node":"server-alice",
     "machine":"server",
     "user":"alice",
@@ -94,7 +95,9 @@ The node's `initialize` request:
 }}
 ```
 
-- `protocol` is the Fleetlayer extension's version (an integer, bumped only for breaking changes, like ACP's).
+- `contract` is what the node speaks of the `plugin` contract: the oldest and newest versions it accepts, and its
+  capabilities ([Versions and compatibility](compatibility.md)). `protocol` is the same version as a single number,
+  from before contracts.
 - `node` is the name the control plane knows this node by (one per machine, or per Unix user on a shared machine);
   `machine` is the host's name, the same for every node on it.
 - `config` is the plugin's own section of the node's config file, passed through untouched (`{}` when it has none).
@@ -107,6 +110,7 @@ The plugin's answer names the roles it takes:
   "agentInfo":{"name":"fleetlayer-herdr","version":"0.1.0"},
   "agentCapabilities":{"_meta":{"fleetlayer.dev/plugin":{
     "protocol":1,
+    "contract":{"name":"plugin","version":1,"capabilities":[]},
     "roles":{
       "session_manager":{"open":true,"close":true,"interrupt":true,"deliver":true,"events":true}
     }
@@ -189,10 +193,12 @@ One plugin may take several roles. A plugin whose answer has no `fleetlayer.dev/
 the node could start sessions with it through ACP's own `session/new` and `session/prompt`. Not built yet: the node
 starts no plain ACP agents.
 
-If the plugin's `protocol` is one the node doesn't support, the node logs it, reports the plugin as broken, and
-doesn't restart it until it's upgraded. The plugin protocol is the `plugin` contract in [Versions and
-compatibility](compatibility.md), which says how versions and capabilities will be agreed and what each change may
-break.
+The plugin answers with the version of the plugin contract it speaks, one within the node's `versions`, and the
+capabilities it supports of those the node listed. A plugin in Rust gets both from `PluginMeta::new`. One that sends no
+`contract` is taken as speaking `protocol`. If that version isn't one the node accepts, or the answer's ACP
+`protocolVersion` isn't the node's, the node logs it, reports the plugin as broken with a message that says whether the
+node or the plugin needs upgrading, and doesn't restart it until it's upgraded ([Versions and
+compatibility](compatibility.md)).
 
 ## 4. Sessions: the session-manager role
 

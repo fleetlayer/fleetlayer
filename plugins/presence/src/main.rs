@@ -141,7 +141,7 @@ impl authority::Node for ToNode {
 }
 
 fn initialized(name: &str, title: &str) -> Result<Value, RpcError> {
-    let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+    let meta = PluginMeta::new(Roles::default());
     answer(&InitializeResponse {
         protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
         agent_capabilities: Capabilities { meta: Some(ext::meta_with(meta_key::PLUGIN, &meta)), ..Default::default() },

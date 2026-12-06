@@ -347,10 +347,7 @@ impl Handler for Shared {
                     groups,
                     harnesses: herdr::agent_kinds(&settings_program).await,
                 };
-                let meta = PluginMeta {
-                    protocol: fleetlayer_protocol::PROTOCOL,
-                    roles: Roles { session_manager: Some(role), ..Default::default() },
-                };
+                let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

@@ -367,28 +367,25 @@ impl Handler for Shared {
                     *plugin.node.lock().expect("node") = Some(peer.clone());
                     tokio::spawn(keep_connected(plugin.clone(), peer.clone()));
                 }
-                let meta = PluginMeta {
-                    protocol: fleetlayer_protocol::PROTOCOL,
-                    roles: Roles {
-                        harness: Some(HarnessRole {
-                            harnesses: names,
-                            deliver: true,
-                            transcripts: true,
-                            prepare: false,
-                            locate: true,
-                            list: true,
-                            say: true,
-                            answer: true,
-                            create: true,
-                            interrupt: true,
-                            send_now: true,
-                            hosts: true,
-                            withdraw: true,
-                            capabilities: Some(capabilities()),
-                        }),
-                        ..Default::default()
-                    },
-                };
+                let meta = PluginMeta::new(Roles {
+                    harness: Some(HarnessRole {
+                        harnesses: names,
+                        deliver: true,
+                        transcripts: true,
+                        prepare: false,
+                        locate: true,
+                        list: true,
+                        say: true,
+                        answer: true,
+                        create: true,
+                        interrupt: true,
+                        send_now: true,
+                        hosts: true,
+                        withdraw: true,
+                        capabilities: Some(capabilities()),
+                    }),
+                    ..Default::default()
+                });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

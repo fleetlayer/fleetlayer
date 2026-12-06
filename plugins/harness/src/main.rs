@@ -1468,32 +1468,29 @@ impl Handler for Shared {
                         tokio::spawn(keep_installed(plugin.clone(), peer.clone()));
                     }
                 }
-                let meta = PluginMeta {
-                    protocol: fleetlayer_protocol::PROTOCOL,
-                    roles: Roles {
-                        harness: Some(HarnessRole {
-                            harnesses: vec![kind.name().into()],
-                            deliver: true,
-                            transcripts: true,
-                            prepare: true,
-                            locate: true,
-                            list: true,
-                            // pi's shim takes a person's words and answers its dialogs through pi's own API.
-                            say: matches!(kind, Kind::Pi | Kind::Codex),
-                            answer: matches!(kind, Kind::Pi | Kind::Codex | Kind::Opencode),
-                            // Codex: a start's thread is created through its daemon, then opened by its ID.
-                            create: kind == Kind::Codex,
-                            // Codex: a turn stops through its daemon (turn/interrupt), with or without a pane.
-                            interrupt: kind == Kind::Codex,
-                            // Codex: what waits in its daemon's queue is steered into the turn (send now).
-                            send_now: kind == Kind::Codex,
-                            hosts: false,
-                            withdraw: false,
-                            capabilities: Some(kind.capabilities()),
-                        }),
-                        ..Default::default()
-                    },
-                };
+                let meta = PluginMeta::new(Roles {
+                    harness: Some(HarnessRole {
+                        harnesses: vec![kind.name().into()],
+                        deliver: true,
+                        transcripts: true,
+                        prepare: true,
+                        locate: true,
+                        list: true,
+                        // pi's shim takes a person's words and answers its dialogs through pi's own API.
+                        say: matches!(kind, Kind::Pi | Kind::Codex),
+                        answer: matches!(kind, Kind::Pi | Kind::Codex | Kind::Opencode),
+                        // Codex: a start's thread is created through its daemon, then opened by its ID.
+                        create: kind == Kind::Codex,
+                        // Codex: a turn stops through its daemon (turn/interrupt), with or without a pane.
+                        interrupt: kind == Kind::Codex,
+                        // Codex: what waits in its daemon's queue is steered into the turn (send now).
+                        send_now: kind == Kind::Codex,
+                        hosts: false,
+                        withdraw: false,
+                        capabilities: Some(kind.capabilities()),
+                    }),
+                    ..Default::default()
+                });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

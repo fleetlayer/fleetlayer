@@ -193,7 +193,7 @@ impl Handler for Shared {
                     *started = true;
                     start(authority, listener, peer.clone());
                 }
-                let meta = PluginMeta { protocol: fleetlayer_protocol::PROTOCOL, roles: Roles::default() };
+                let meta = PluginMeta::new(Roles::default());
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

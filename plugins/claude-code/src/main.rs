@@ -113,28 +113,25 @@ impl Handler for Shared {
                     want_basics,
                 )
                 .await;
-                let meta = PluginMeta {
-                    protocol: fleetlayer_protocol::PROTOCOL,
-                    roles: Roles {
-                        harness: Some(HarnessRole {
-                            harnesses: vec!["claude".into()],
-                            deliver: true,
-                            transcripts: true,
-                            prepare: true,
-                            locate: true,
-                            list: true,
-                            say: false,
-                            answer: false,
-                            create: false,
-                            interrupt: false,
-                            send_now: false,
-                            hosts: false,
-                            withdraw: false,
-                            capabilities: Some(capabilities(want_hooks)),
-                        }),
-                        ..Default::default()
-                    },
-                };
+                let meta = PluginMeta::new(Roles {
+                    harness: Some(HarnessRole {
+                        harnesses: vec!["claude".into()],
+                        deliver: true,
+                        transcripts: true,
+                        prepare: true,
+                        locate: true,
+                        list: true,
+                        say: false,
+                        answer: false,
+                        create: false,
+                        interrupt: false,
+                        send_now: false,
+                        hosts: false,
+                        withdraw: false,
+                        capabilities: Some(capabilities(want_hooks)),
+                    }),
+                    ..Default::default()
+                });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {

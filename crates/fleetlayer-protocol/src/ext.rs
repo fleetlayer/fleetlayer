@@ -204,7 +204,11 @@ pub fn meta_with<T: Serialize>(key: &str, value: &T) -> Meta {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeMeta {
+    /// Plugin protocol 1's version number, from before contracts. `contract` is what counts.
     pub protocol: u32,
+    /// The `plugin` contract's versions and capabilities this node speaks (docs/compatibility.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<crate::contract::Offer>,
     /// The name the control plane knows this node by.
     pub node: String,
     /// The host's name, the same for every node on it.
@@ -225,8 +229,42 @@ pub struct NodeMeta {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginMeta {
+    /// The plugin protocol version it speaks, from before contracts: a plugin that sends no `contract` is taken as
+    /// speaking this one.
     pub protocol: u32,
     pub roles: Roles,
+    /// The `plugin` contract's version and capabilities it answers with (docs/compatibility.md). The node checks it's
+    /// one it speaks, and refuses the plugin, saying which side to upgrade, when it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<crate::contract::Answer>,
+}
+
+impl PluginMeta {
+    /// A plugin built with this crate: its roles, and the version and capabilities of the plugin contract it was built
+    /// with.
+    pub fn new(roles: Roles) -> PluginMeta {
+        let c = crate::contract::get("plugin");
+        let offer = c.offer();
+        let contract = crate::contract::Answer {
+            name: offer.name,
+            version: c.version,
+            capabilities: offer.capabilities,
+            deprecations: vec![],
+        };
+        PluginMeta { protocol: c.version, roles, contract: Some(contract) }
+    }
+
+    /// The plugin contract the node and this plugin agree on: its answer checked against what the node speaks. One from
+    /// before contracts is taken as speaking `protocol`.
+    pub fn agree(&self) -> Result<crate::contract::Agreed, crate::contract::Mismatch> {
+        let before = crate::contract::Answer {
+            name: "plugin".into(),
+            version: self.protocol,
+            capabilities: vec![],
+            deprecations: vec![],
+        };
+        crate::contract::get("plugin").accept(self.contract.as_ref().unwrap_or(&before))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1750,6 +1788,23 @@ mod tests {
             json!({"kind":"agent_exited","finalStatus":"done","terminalClosed":false})
         );
         assert_eq!(serde_json::to_value(How::TabClosed).unwrap(), json!({"kind":"tab_closed"}));
+    }
+
+    /// A plugin built with this crate answers with the plugin contract it was built with; one from before contracts is
+    /// taken as speaking `protocol`; one the node shares no version with is refused, saying which side to upgrade.
+    #[test]
+    fn a_plugins_answer_settles_the_plugin_contract() {
+        let c = crate::contract::get("plugin");
+        assert_eq!(PluginMeta::new(Roles::default()).agree().unwrap().version, c.version);
+        let before: PluginMeta = serde_json::from_value(json!({"protocol": c.version, "roles": {}})).unwrap();
+        assert_eq!(before.agree().unwrap().version, c.version);
+        let old: PluginMeta = serde_json::from_value(json!({"protocol": 0, "roles": {}})).unwrap();
+        assert!(old.agree().unwrap_err().message("node", "plugin").contains("Upgrade the plugin"));
+        let newer: PluginMeta = serde_json::from_value(
+            json!({"protocol": 90, "roles": {}, "contract": {"name": "plugin", "version": 90, "capabilities": []}}),
+        )
+        .unwrap();
+        assert!(newer.agree().unwrap_err().message("node", "plugin").contains("Upgrade this node"));
     }
 
     #[test]

@@ -282,10 +282,7 @@ impl Handler for Shared {
                     // It runs a harness's name as a program: it launches only what a harness plugin offers.
                     harnesses: vec![],
                 };
-                let meta = PluginMeta {
-                    protocol: fleetlayer_protocol::PROTOCOL,
-                    roles: Roles { session_manager: Some(role), ..Default::default() },
-                };
+                let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
