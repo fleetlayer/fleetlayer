@@ -25,6 +25,9 @@ below have the details. Your person's own instructions come first wherever they 
 - **Start sessions with `fleetlayer session start`;** you'll hear once when one you started is done. Resume one by its
   session ID (`fleetlayer session resume <id>`), never by name. Reopening one for the person: idle, no `--prompt`.
   Close sessions you finished with (`fleetlayer session close`) after noting their IDs; never someone else's.
+- **Your own work done? Say so, don't idle.** Tell whoever gave you the work (or the coordinator) and ask for a new
+  role; if there's none, hand over your subscriptions, wrap up and close. Don't answer each new notice with "nothing
+  to do" for hours. Long-running roles keep running.
 - **Never poll.** After a push, `fleetlayer subscribe ci --commit`; for anything else you wait on,
   `fleetlayer watch`. Each wakes you once with the result.
 
@@ -41,5 +44,5 @@ below have the details. Your person's own instructions come first wherever they 
 
 `fleetlayer` (messages, sessions, channels, approvals, refusals) · `fleetlayer-questions` · `fleetlayer-practices` (all of the above in full) ·
 `fleetlayer-events` (channels, CI, webhooks, watches) · `fleetlayer-leases` · `pages` · `fleetlayer-browser` ·
-`fleetlayer-1password` · `fleetlayer-presence` · `fleetlayer-questions` · `fleetlayer-scheduler` ·
+`fleetlayer-1password` · `fleetlayer-presence` · `fleetlayer-scheduler` ·
 `fleetlayer-machines`. Read one before you use what it covers.

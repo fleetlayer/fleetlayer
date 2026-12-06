@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
+  has finished its work to report to whoever gave it, ask for a new role, or hand over its subscriptions, wrap up and
+  close, rather than answering every incoming notice with "nothing to do".
 - **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
   to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
   for when they truly can't go on without the answer.

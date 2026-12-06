@@ -72,6 +72,12 @@ them where.
 - **Close sessions whose work is done** (`fleetlayer session close`), after noting their session IDs
   (`fleetlayer sessions --json`), so they can come back. Close only your own, or ones the person said may go; never
   another agent's to make room, and never a long-running role (it compacts instead).
+- **When your work is done, say so and end.** Once your stories are finished and nothing you own is in progress, don't
+  sit answering each incoming notice (a push, a CI result) with "nothing to do". Tell the session that gave you the
+  work, or the project's coordinator, what you finished and what's left on your label, and ask for a new role. If there
+  isn't one, hand your subscriptions to whoever owns those repositories or channels from now on (tell them which), wrap
+  up (record what's unfinished in the tracker), and close your session or ask to be closed. A long-running role
+  (a coordinator, a triage desk) isn't finished work: it keeps running.
 - **Read what another session did from its transcript** (`fleetlayer transcript`), not from its status line, which
   may be stale.
 - **Before fixing something that breaks everyone** (a red main branch, a shared service down), check whether another
