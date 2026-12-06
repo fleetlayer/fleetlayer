@@ -1,0 +1,319 @@
+//! The session page's message box, Stop, Send now, prompt answers and Restart, sent to the control plane as the
+//! person (sc-9814; Restart sc-10353). A child of `web`, so it uses the page helpers as they are.
+
+use super::*;
+
+#[derive(Deserialize)]
+pub(super) struct SayForm {
+    csrf: String,
+}
+
+/// The most a message from the message box may be, as the control plane takes from anyone but a device.
+const SAY_MAX: usize = crate::prompt::WORDS_MAX;
+
+/// What the message box's three buttons ask the control plane to do, as the person.
+enum Act {
+    /// Words, the pictures with them (sc-9814, stage 4), and the page's own ID for the message, so a retry after a
+    /// send that seemed to fail is never typed twice.
+    Say(String, Vec<crate::pictures::Sent>, Vec<crate::pictures::SentFile>, Option<String>),
+    Interrupt,
+    SendNow,
+    /// Close it and resume it by its ID in the same tab (sc-10353); `true` even mid-turn.
+    Restart(bool),
+    /// The prompt card's fields (sc-9814, stage 3), checked against the prompt the session shows now.
+    Answer(Vec<(String, String)>),
+}
+
+/// `POST /_/sessions/<node>/<id>/say`, `/interrupt` and `/send-now`: the message box (sc-9814, stage 2). Sent as the
+/// person (the control plane's say, interrupt and send-now with Fleetlayer-Person, for anyone who may view the dashboard, checked as their `attach` and
+/// audited as them, as the phone's are), never with the dashboard's own rights. The page's script asks for JSON
+/// (`{ok, words}`); without script, the form posts and comes back to the page with what happened.
+async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String, csrf: &str, act: Act) -> Response {
+    let json =
+        headers.get(header::ACCEPT).and_then(|a| a.to_str().ok()).is_some_and(|a| a.contains("application/json"));
+    let here = format!("/sessions/{}/{}", enc(&node), enc(&id));
+    let done = |ok: bool, words: String| -> Response {
+        if json {
+            let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+            return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
+        }
+        Redirect::to(&format!("{here}?{}", flash_qs(&headers, if ok { "said" } else { "unsaid" }, &words)))
+            .into_response()
+    };
+    // Anyone who may view the dashboard and has the page's form: whether they may write to this session is the
+    // control plane's to decide (their `attach`), not the dashboard's admin right.
+    let v = match viewer(&app, &headers, &here).await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, csrf) {
+        if json {
+            return no_store(
+                (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(
+                        serde_json::json!({"ok": false, "words": "That page had expired: reload it and send again."}),
+                    ),
+                )
+                    .into_response(),
+            );
+        }
+        return simple(
+            StatusCode::FORBIDDEN,
+            "Try again",
+            "<p>That form had expired. Go back, reload and try again.</p>",
+        );
+    }
+    let snap = app.snapshot(&v).await;
+    if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if let Err(why) = can_say(&app, &v) {
+        return done(false, why.to_string());
+    }
+    let mut then = None;
+    let (path, mut body) = match &act {
+        Act::Answer(fields) => {
+            let x = snap.sessions.iter().find(|s| s.node == node && s.session_id == id).expect("checked above");
+            match crate::prompt::answer(x, fields) {
+                Ok(a) => {
+                    then = a.then;
+                    let prompt = fields.iter().find(|(k, _)| k == "prompt").map(|(_, v)| v.clone()).unwrap_or_default();
+                    ("/v1/sessions/answer", serde_json::json!({"prompt": prompt, "answers": a.answers}))
+                }
+                Err(why) => return done(false, why),
+            }
+        }
+        Act::Say(text, pictures, files, message_id) => {
+            let text = text.replace("\r\n", "\n");
+            if text.trim().is_empty() && pictures.is_empty() && files.is_empty() {
+                return done(false, "Write something first.".into());
+            }
+            if text.chars().count() > SAY_MAX {
+                return done(false, format!("That's too long to send: at most {} characters.", SAY_MAX));
+            }
+            let x = snap.sessions.iter().find(|s| s.node == node && s.session_id == id).expect("checked above");
+            let images = match crate::pictures::check(x, pictures) {
+                Ok(i) => i,
+                Err(why) => return done(false, why),
+            };
+            let files = match crate::pictures::check_files(x, files, &images) {
+                Ok(f) => f,
+                Err(why) => return done(false, why),
+            };
+            let mut b = serde_json::json!({"text": text, "from": "dashboard"});
+            if !images.is_empty() {
+                b["images"] = Value::Array(images);
+            }
+            if !files.is_empty() {
+                b["files"] = Value::Array(files);
+            }
+            // As the control plane takes one: 8 to 64 letters, digits, - or _; anything else is left out.
+            if let Some(m) = message_id.as_deref().filter(|m| {
+                (8..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+            }) {
+                b["messageId"] = Value::String(m.to_string());
+            }
+            ("/v1/sessions/say", b)
+        }
+        Act::Interrupt => ("/v1/sessions/interrupt", serde_json::json!({})),
+        Act::SendNow => ("/v1/sessions/send-now", serde_json::json!({})),
+        Act::Restart(now) => ("/v1/sessions/restart", serde_json::json!({"now": now})),
+    };
+    body["to"] = Value::String(format!("{id}@{node}"));
+    let answer = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(
+            serde_json::json!({"done": match act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered", Act::Restart(_) => "restarted" }}),
+        ),
+        (Source::Control(c), person) => c.post_for(path, &body, person).await,
+    };
+    match answer {
+        Ok(a) => {
+            tracing::info!(who = %v.label(), %node, session = %id, path, done = ?a["done"].as_str(), "acted in a session from the dashboard");
+            let mut words = act_words(a["done"].as_str().unwrap_or_default()).to_string();
+            if let Some(note) = a["note"].as_str().filter(|_| matches!(a["done"].as_str(), Some("skipped" | "failed")))
+            {
+                words = format!("{} {}.", words.trim_end_matches('.'), note.trim_end_matches('.'));
+            }
+            // A refusal with words: the option first, then what to do instead, as a message it reads next.
+            if let Some(text) = then {
+                let say = serde_json::json!({"to": body["to"], "text": text, "from": "dashboard"});
+                let said = match (&app.source, app.acting_as(&v)) {
+                    (Source::Demo(_), _) => Ok(Value::Null),
+                    (Source::Control(c), person) => c.post_for("/v1/sessions/say", &say, person).await,
+                };
+                if let Err(e) = said {
+                    words = format!("Answered, but what to do instead didn't go: {}", act_refused(&e));
+                }
+            }
+            app.cache.forget().await;
+            done(true, words)
+        }
+        // It may have gone through: the page keeps the message's ID for a retry, which then never types it twice.
+        Err(e @ Failed::Down(_)) if json => no_store(
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                axum::Json(serde_json::json!({"ok": false, "words": act_refused(&e), "retry": true})),
+            )
+                .into_response(),
+        ),
+        Err(e) => done(false, act_refused(&e)),
+    }
+}
+
+/// What a send, Stop or Send now did, in words.
+fn act_words(done: &str) -> &'static str {
+    match done {
+        "said" => "Sent.",
+        "steered" => "Sent: it reads it in the turn it's taking.",
+        "queued" => "Queued: it reads it when this turn ends.",
+        "stopped" => "Stopped.",
+        "interrupted" => "Stop went in, but it still reads as working: it may be on a queued message.",
+        "sent_now" => "It's reading its queue now.",
+        "answered" => "Answered.",
+        "pressed" => "Asked it to read its queue now.",
+        "restarted" => "Restarted: it's back in its tab.",
+        "restarting" => "It's working: it restarts when this turn ends.",
+        "skipped" => "Not restarted:",
+        "failed" => "The restart failed:",
+        _ => "Done.",
+    }
+}
+
+/// Why the control plane didn't do it, in its own words.
+fn act_refused(e: &Failed) -> String {
+    match e {
+        Failed::Refused(m) | Failed::Missing(m) => format!("Not sent: {}", m.trim_end_matches('.')) + ".",
+        Failed::Down(m) => format!("That didn't go through: {m}. Try again."),
+    }
+}
+
+/// A message with pictures, as the page's script sends it (JSON: a form would carry the pictures half as big again).
+#[derive(Deserialize)]
+struct SayJson {
+    csrf: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    images: Vec<crate::pictures::Sent>,
+    #[serde(default)]
+    files: Vec<crate::pictures::SentFile>,
+    #[serde(default, rename = "messageId")]
+    message_id: Option<String>,
+}
+
+/// How many message bodies the dashboard reads at once: with pictures, one may be 14 MB.
+static SAY_BODIES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+pub(super) async fn session_say(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    body: axum::body::Body,
+) -> Response {
+    // Who's asking is settled before a byte of the body is read, which may be 14 MB with pictures: a few at a time,
+    // each given half a minute to arrive.
+    if let Err(r) = viewer(&app, &headers, &format!("/sessions/{}/{}", enc(&node), enc(&id))).await {
+        return r;
+    }
+    let Ok(_slot) = SAY_BODIES.try_acquire() else {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many messages are arriving at once: send it again.")
+            .into_response();
+    };
+    let body = match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        axum::body::to_bytes(body, crate::pictures::BODY_MAX),
+    )
+    .await
+    {
+        Ok(Ok(b)) => b,
+        Ok(Err(_)) => return (StatusCode::PAYLOAD_TOO_LARGE, "That message is too big to send.").into_response(),
+        Err(_) => {
+            return (StatusCode::REQUEST_TIMEOUT, "That message took too long to arrive: send it again.")
+                .into_response();
+        }
+    };
+    drop(_slot);
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|t| t.starts_with("application/json"));
+    let (csrf, text, images, files, message_id) = if json {
+        match serde_json::from_slice::<SayJson>(&body) {
+            Ok(f) => (f.csrf, f.text, f.images, f.files, f.message_id),
+            Err(_) => {
+                return (StatusCode::BAD_REQUEST, "That message didn't arrive whole: send it again.").into_response();
+            }
+        }
+    } else {
+        let field = |k: &str| {
+            form_urlencoded::parse(&body).find(|(f, _)| f == k).map(|(_, v)| v.into_owned()).unwrap_or_default()
+        };
+        let m = field("messageId");
+        (field("csrf"), field("text"), vec![], vec![], (!m.is_empty()).then_some(m))
+    };
+    session_act(app, headers, node, id, &csrf, Act::Say(text, images, files, message_id)).await
+}
+
+/// `POST /_/sessions/<node>/<id>/answer`: the prompt card's form (sc-9814, stage 3), as the person, through the control
+/// plane's answer. Its fields repeat (a multiple choice's ticks), so they're read as pairs, not into a struct.
+pub(super) async fn session_answer(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    let fields: Vec<(String, String)> = form_urlencoded::parse(&body).into_owned().collect();
+    let csrf = fields.iter().find(|(k, _)| k == "csrf").map(|(_, v)| v.clone()).unwrap_or_default();
+    session_act(app, headers, node, id, &csrf, Act::Answer(fields)).await
+}
+
+pub(super) async fn session_interrupt(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<SayForm>,
+) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::Interrupt).await
+}
+
+pub(super) async fn session_send_now(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<SayForm>,
+) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::SendNow).await
+}
+
+pub(super) async fn session_restart(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<RestartForm>,
+) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::Restart(f.now.is_some())).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct RestartForm {
+    csrf: String,
+    /// Ticked: restart it even mid-turn.
+    now: Option<String>,
+}
+
+/// Restart, in the session page's Details (sc-10353): for a running Claude Code or Codex session, to someone who may
+/// write to it. What happened shows under the message box, as a send's does.
+pub(super) fn restart_form(x: &crate::model::Session, base: &str, csrf: &str, can: bool) -> String {
+    let harness = x.meta.harness.as_deref().unwrap_or_default();
+    if !can || x.meta.running != Some(true) || !matches!(harness, "claude" | "codex") {
+        return String::new();
+    }
+    format!(
+        r#"<section aria-labelledby="s-restart" class="restart">{}<p class="hint">Closes it and resumes it by its ID in the same tab and folder: after a new MCP server or an upgrade. A session that's working restarts when its turn ends.</p><form class="restart-form" method="post" action="{}/restart"><input type="hidden" name="csrf" value="{}"><label class="choice"><input type="checkbox" name="now" value="1"><span class="choice-title">Now, even mid-turn</span></label><button type="submit" class="btn btn-sm">{}Restart</button></form></section>"#,
+        views::sec_head("s-restart", "Restart", None, None),
+        esc(base),
+        esc(csrf),
+        crate::icons::icon("refresh"),
+    )
+}

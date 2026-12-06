@@ -18,6 +18,8 @@ struct SessionView: View {
     @State private var barHeight: CGFloat = 0
     /// A search's hit to bring into view.
     @State private var reveal: (id: String, count: Int)?
+    /// What a Restart from the menu did, shown for a few seconds (sc-10353).
+    @State private var restartSaid: String?
 
     var body: some View {
         if let session = model.session(id) {
@@ -81,6 +83,17 @@ struct SessionView: View {
             }
         }
         .animation(.easeOut(duration: 0.15), value: away)
+        .overlay(alignment: .topTrailing) {
+            if let said = restartSaid {
+                Text(said).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(.bar, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.separator.opacity(0.6), lineWidth: 0.5))
+                    .padding(.top, 6)
+                    .padding(.trailing, 16)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 // Only while some are at work, or while one's conversation is open: the finished ones are in the menu.
@@ -115,6 +128,15 @@ struct SessionView: View {
                     Toggle("Expand tool calls", isOn: $model.settings.expandTools)
                     if !agents.isEmpty {
                         Button("Subagents (\(agents.count))", systemImage: "arrow.triangle.branch") { choosingAgent = true }
+                    }
+                    if session.running, ["claude", "codex"].contains(session.harness ?? "") {
+                        Button("Restart", systemImage: "arrow.clockwise") {
+                            Task {
+                                restartSaid = await model.restart(session)
+                                try? await Task.sleep(for: .seconds(4))
+                                restartSaid = nil
+                            }
+                        }
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")

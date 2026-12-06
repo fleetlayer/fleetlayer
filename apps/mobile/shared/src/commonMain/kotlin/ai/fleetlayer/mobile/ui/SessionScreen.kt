@@ -85,6 +85,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -146,6 +147,9 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     var sharingShown by remember { mutableStateOf(false) }
     val secrets = remember(session.id, model.client, model.approvals?.enrolment) { model.secretSender(session) }
     var secretShown by remember { mutableStateOf(false) }
+    // What a Restart from the menu did, shown for a few seconds (sc-10353).
+    var restartSaid by remember(session.id) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
     val startPage = LocalStartPage.current
     LaunchedEffect(sharing) {
         sharing?.load()
@@ -216,6 +220,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                     Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp),
                 )
             }
+            restartSaid?.let { ReconnectingBadge(it, Modifier.align(Alignment.TopEnd).padding(top = top - 2.dp, end = 16.dp), spinning = false) }
             if (menu) {
                 Box(Modifier.align(Alignment.TopEnd).padding(top = top - 6.dp, end = 16.dp)) {
                     Menu(
@@ -226,6 +231,21 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             if (agents.isNotEmpty()) add(MenuItem("Subagents (${agents.size})", Symbols.branch) { choosingAgent = true })
                             if (sharing?.mayShare == true) add(MenuItem("Share", Symbols.share) { sharingShown = true })
                             if (secrets != null) add(MenuItem("Send a secret", Symbols.lockFill) { secretShown = true })
+                            if (standing !is Standing.Ended && session.running && session.harness in setOf("claude", "codex")) {
+                                add(MenuItem("Restart", Symbols.arrowClockwise) {
+                                    scope.launch {
+                                        restartSaid = try {
+                                            model.client?.restart(session.address)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: APIError) {
+                                            "Not restarted: ${e.message ?: "it couldn't be reached"}"
+                                        }
+                                        delay(4.seconds)
+                                        restartSaid = null
+                                    }
+                                })
+                            }
                         },
                         dismiss = { menu = false },
                         place = MenuPlace.BELOW_END,
@@ -271,7 +291,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
 
 /** Says the session isn't heard right now; everything on screen stays as it was. */
 @Composable
-private fun ReconnectingBadge(text: String, modifier: Modifier) {
+private fun ReconnectingBadge(text: String, modifier: Modifier, spinning: Boolean = true) {
     Row(
         modifier
             .background(colours.bar, RoundedCornerShape(50))
@@ -280,7 +300,7 @@ private fun ReconnectingBadge(text: String, modifier: Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Spinner(Modifier.size(11.dp))
+        if (spinning) Spinner(Modifier.size(11.dp))
         Txt(text, Type.caption, colours.secondary, maxLines = 1)
     }
 }

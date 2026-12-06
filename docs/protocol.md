@@ -769,6 +769,11 @@ enrolled with its token) are removed with it, however it goes. With it:
   `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
   like a say and audited as them. 200 with `{node, sessionId, tab, done}`; 409 (a `-32012` error) when it can't be
   done now; 403 when it isn't allowed, or send-now for a harness without the key.
+- `POST /v1/sessions/restart` `{to, reason?, now?}` restarts the session (its Restart action, sc-10353): closed and
+  resumed by its ID in the same tab and folder, as `link/session_restart` above. Checked as the person's `close` and
+  audited as them; never from a page's speak token. 200 with `{node, sessionId, tab, done, note?}`: `done` is
+  `restarted`, `restarting` (it was working, and restarts when its turn ends), `skipped` or `failed`, with why in
+  `note`. A node without the `restart` capability is refused with what to do.
 - `POST /v1/sessions/clear-input` `{to}` empties a Claude Code session's input line, whatever is in it (the Clear
   beside "Unsent text in its input line is holding up your messages"): text Fleetlayer didn't type there holds up
   every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200

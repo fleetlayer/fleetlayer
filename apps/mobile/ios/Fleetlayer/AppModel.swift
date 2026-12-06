@@ -376,6 +376,17 @@ final class AppModel {
         }
     }
 
+    /// Restarts a session (sc-10353), or has it restart when its turn ends: what happened, in words.
+    func restart(_ session: Session) async -> String {
+        guard let client else { return "Not signed in." }
+        do {
+            return try await client.restart(session.address)
+        } catch {
+            if case .refused(let why) = error { return "Not restarted: \(why)" }
+            return error.isTemporary ? "Couldn't reach the session. Try again." : "Not restarted."
+        }
+    }
+
     /// Has a working session read what's queued in it now.
     func sendNow(_ session: Session) async -> String? {
         guard let client else { return nil }

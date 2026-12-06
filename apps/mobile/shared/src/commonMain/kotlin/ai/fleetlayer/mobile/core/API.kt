@@ -123,6 +123,10 @@ class APIRequest(
         fun interrupt(to: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/interrupt", body = requestBody(jsonObjectOf("to" to to.json)))
 
+        /** Restarts a session: closed and resumed by its ID in the same tab and folder, once its turn ends (sc-10353). */
+        fun restart(to: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/restart", body = requestBody(jsonObjectOf("to" to to.json)))
+
         /** Takes a message's own text back out of the session's input line, so the next one can go. */
         fun withdraw(to: String, messageId: String): APIRequest = APIRequest(
             method = "POST", path = "v1/sessions/withdraw",
@@ -414,6 +418,18 @@ class Client<T : Transport>(val transport: T) {
         } else {
             Interrupted.INTERRUPTED
         }
+
+    /** Restarts a session, or has it restart when its turn ends: what happened, in words. */
+    suspend fun restart(to: String): String = get(APIRequest.restart(to)) { json ->
+        val o = json.asObject()
+        val note = o.optional("note") { it.asString() }
+        when (o.required("done") { it.asString() }) {
+            "restarted" -> "Restarted"
+            "restarting" -> "Restarts when this turn ends"
+            "skipped" -> "Not restarted: ${note ?: "it was busy"}"
+            else -> "The restart failed${note?.let { ": $it" } ?: ""}"
+        }
+    }
 
     /**
      * Takes a message's text back out of its session's input line before the message is deleted. A control plane from

@@ -61,6 +61,7 @@ private func body(_ request: APIRequest) -> String {
                 == #"{"answers":[{"pick":2},{"picks":[1,3]},{"text":"later"}],"prompt":"p1","to":"planning@server"}"#)
         #expect(APIRequest.interrupt("planning@server").path == "v1/sessions/interrupt" && body(.interrupt("planning@server")) == #"{"to":"planning@server"}"#)
         #expect(APIRequest.sendNow("planning@server").path == "v1/sessions/send-now" && body(.sendNow("planning@server")) == #"{"to":"planning@server"}"#)
+        #expect(APIRequest.restart("planning@server").path == "v1/sessions/restart" && body(.restart("planning@server")) == #"{"to":"planning@server"}"#)
         let own = FleetView(icons: ["planning@server": SessionIcon(text: "$", colour: HexColour("#2dd4bf"))], groups: [ViewGroup(id: "g1", label: "Work")])
         #expect(
             body(.putView(own, rev: 3))

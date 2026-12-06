@@ -138,6 +138,12 @@ extension APIRequest {
         return APIRequest(method: "POST", path: "v1/sessions/interrupt", body: json(Body(to: to)))
     }
 
+    /// Restarts a session: closed and resumed by its ID in the same tab and folder, once its turn ends (sc-10353).
+    public static func restart(_ to: String) -> APIRequest {
+        struct Body: Encodable { var to: String }
+        return APIRequest(method: "POST", path: "v1/sessions/restart", body: json(Body(to: to)))
+    }
+
     /// Has a working session read what's queued in it now; its running work goes to the background.
     /// Takes a message's own text back out of the session's input line, so the next one can go.
     public static func withdraw(_ to: String, messageId: String) -> APIRequest {
@@ -356,6 +362,17 @@ public struct Client<T: Transport>: Sendable {
         return try await get(Acted.self, .interrupt(to)).done == "stopped" ? .stopped : .interrupted
     }
 
+    /// Restarts a session, or has it restart when its turn ends: what happened, in words.
+    public func restart(_ to: String) async throws(APIError) -> String {
+        let a = try await get(Restarted.self, .restart(to))
+        switch a.done {
+        case "restarted": return "Restarted"
+        case "restarting": return "Restarts when this turn ends"
+        case "skipped": return "Not restarted: \(a.note ?? "it was busy")"
+        default: return "The restart failed" + (a.note.map { ": \($0)" } ?? "")
+        }
+    }
+
     /// Has a working session read what's queued in it now. `.conflict` when it isn't working, nothing is queued, it
     /// waits on a prompt or someone is typing in it.
     /// Takes a message's text back out of its session's input line before the message is deleted. A control plane
@@ -481,6 +498,7 @@ private struct Refusal: Decodable {
 }
 
 private struct Acted: Decodable { var done: String }
+private struct Restarted: Decodable { var done: String; var note: String? }
 
 private struct Unqueued: Decodable {
     struct Other: Decodable { var text: String }

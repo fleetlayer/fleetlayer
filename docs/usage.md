@@ -138,6 +138,11 @@ control plane, decided as `close` on it (asked by default, like a close). `--on 
 sessions, and `--fleet` through every node's, each restarted where it runs; a node on an older Fleetlayer refuses
 with what to do.
 
+**From the dashboard or your phone.** A running Claude Code or Codex session's page on the dashboard has Restart in
+its Details (tick "Now, even mid-turn" to cut its turn short), and the phone app has Restart in its menu. Both ask the
+control plane's `POST /v1/sessions/restart` `{to, reason?, now?}` as you, decided as your `close` on the session, and
+show what happened: restarted, restarting when its turn ends, or not restarted and why.
+
 **Rolling.** `--all`, `--harness`, `--project` or `--tab` (`*` matches any run of characters) restart this node's
 sessions one at a time, each waited on until it's back (with `--on` or `--fleet`, until the fleet shows it back).
 On another node a working session is skipped unless `--now`. Sessions with someone's text in the input line or a prompt

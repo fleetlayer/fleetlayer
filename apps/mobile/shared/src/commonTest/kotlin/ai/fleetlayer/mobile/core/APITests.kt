@@ -86,6 +86,8 @@ class RequestsTest {
         assertEquals("""{"to":"planning@server"}""", body(APIRequest.interrupt("planning@server")))
         assertEquals("v1/sessions/send-now", APIRequest.sendNow("planning@server").path)
         assertEquals("""{"to":"planning@server"}""", body(APIRequest.sendNow("planning@server")))
+        assertEquals("v1/sessions/restart", APIRequest.restart("planning@server").path)
+        assertEquals("""{"to":"planning@server"}""", body(APIRequest.restart("planning@server")))
         val own = FleetView(
             icons = mapOf("planning@server" to SessionIcon(text = "$", colour = HexColour.parse("#2dd4bf"))),
             groups = listOf(ViewGroup(id = "g1", label = "Work")),
