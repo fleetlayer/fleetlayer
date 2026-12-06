@@ -655,14 +655,20 @@ mod tests {
     /// A copy of `cat` in `dir`, as a release would install a tool's program, and the request to start it.
     fn installed(dir: &Path, caller: &str) -> (PathBuf, SpawnRequest) {
         let bin = dir.join("srv");
-        std::fs::copy(program("cat", None).unwrap(), &bin).unwrap();
+        install(&program("cat", None).unwrap(), &bin);
         (bin.clone(), SpawnRequest { command: bin.display().to_string(), ..cat(caller, 60) })
+    }
+
+    /// Copied by a child process, never written by this one: a test thread forking while this process held the file
+    /// open for writing would leave that descriptor in its child, and running it fails with ETXTBSY.
+    fn install(from: &Path, to: &Path) {
+        assert!(std::process::Command::new("install").arg(from).arg(to).status().unwrap().success());
     }
 
     /// A release puts a new file where the program was.
     fn replace(bin: &Path) {
         let next = bin.with_extension("new");
-        std::fs::copy(bin, &next).unwrap();
+        install(bin, &next);
         std::fs::rename(&next, bin).unwrap();
     }
 
