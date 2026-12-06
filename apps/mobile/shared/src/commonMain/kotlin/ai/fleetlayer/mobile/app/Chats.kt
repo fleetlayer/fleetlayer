@@ -6,6 +6,8 @@ import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.FormAnswer
+import ai.fleetlayer.mobile.core.QueuedFormAnswer
+import ai.fleetlayer.mobile.core.formKey
 import ai.fleetlayer.mobile.core.Interrupted
 import ai.fleetlayer.mobile.core.ItemID
 import ai.fleetlayer.mobile.core.DraftFiles
@@ -171,6 +173,14 @@ class Chats(
     private var prefetching: Job? = null
     private var savingDrafts: Job? = null
 
+    /** Answers to questions kept on the phone until they reach their session: there was no connection to send them. */
+    var queuedFormAnswers: List<QueuedFormAnswer> by mutableStateOf(emptyList())
+        private set
+
+    /** Why kept answers weren't taken once they were sent, by their form's key ([formKey]). */
+    private var formProblems: Map<String, String> by mutableStateOf(emptyMap())
+    private var sendingForms: Job? = null
+
     /** Messages said to a session while it was working. */
     private val saidWhileWorking = HashSet<String>()
 
@@ -187,6 +197,10 @@ class Chats(
         draftFiles = store.read(DRAFT_FILES)?.let { text ->
             runCatching { (Json.parseToJsonElement(text) as JsonObject).mapValues { DraftFiles.fromJson(it.value) } }.getOrNull()
         } ?: emptyMap()
+        queuedFormAnswers = store.read(FORM_ANSWERS)?.let { text ->
+            runCatching { (Json.parseToJsonElement(text) as JsonArray).map { QueuedFormAnswer.fromJson(it) } }.getOrNull()
+        } ?: emptyList()
+        if (queuedFormAnswers.isNotEmpty()) sendQueuedForms()
         scope.launch {
             // What each try at sending was answered, kept on the phone for finding a delivery problem.
             sender.report { tries -> store.write(TRIES, JsonArray(tries.map(SayTry::toJson)).toString()) }
@@ -198,6 +212,7 @@ class Chats(
     /** Stops its work; what's typed is saved now, not after the pause. */
     fun close() {
         sending?.cancel()
+        sendingForms?.cancel()
         prefetching?.cancel()
         savingDrafts?.cancel()
         saveDrafts()
@@ -478,26 +493,86 @@ class Chats(
         )
 
     /**
-     * Answers a question the agent asked without stopping: null once it's taken, else why not (someone answered first,
-     * the agent changed or withdrew it, or it couldn't be sent).
+     * Answers a question the agent asked without stopping: null once it's taken or kept to send (no connection: see
+     * [queuedForm]), else why not (someone answered first, the agent changed or withdrew it).
      */
-    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? = try {
-        val acted = client.answerForm(session.address, form.id, form.version, answers)
+    suspend fun answerForm(session: Session, form: SessionForm, answers: List<FormAnswer>): String? =
+        when (val sent = sendForm(session.address, form.id, form.version, answers)) {
+            FormSent.Taken -> null
+            is FormSent.Refused -> sent.why
+            FormSent.NoConnection -> {
+                queueForm(QueuedFormAnswer(session.address, form.id, form.version, answers))
+                null
+            }
+        }
+
+    /** Whether this version of a question has an answer kept on the phone, waiting for a connection. */
+    fun queuedForm(session: Session, form: SessionForm): Boolean {
+        val key = formKey(session.address, form.id, form.version)
+        return queuedFormAnswers.any { it.key == key }
+    }
+
+    /** Why a kept answer to this version of a question wasn't taken once it was sent, if it wasn't. */
+    fun formProblem(session: Session, form: SessionForm): String? = formProblems[formKey(session.address, form.id, form.version)]
+
+    private sealed interface FormSent {
+        data object Taken : FormSent
+        data class Refused(val why: String) : FormSent
+        data object NoConnection : FormSent
+    }
+
+    private suspend fun sendForm(to: String, formId: String, version: Int, answers: List<FormAnswer>): FormSent = try {
+        val acted = client.answerForm(to, formId, version, answers)
         when {
-            acted.taken -> null
-            acted.answeredBy != null -> "Answered by ${acted.answeredBy}" + (acted.answeredFrom?.let { " from $it" } ?: "") + "."
-            else -> formRefusal(acted.reason)
+            acted.taken -> FormSent.Taken
+            // Its own answer, sent again after the first try's reply was lost.
+            acted.answeredBy != null && acted.answeredBy == me -> FormSent.Taken
+            acted.answeredBy != null -> FormSent.Refused("Answered by ${acted.answeredBy}" + (acted.answeredFrom?.let { " from $it" } ?: "") + ".")
+            else -> FormSent.Refused(formRefusal(acted.reason))
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: APIError) {
         when {
-            e is APIError.Conflict -> "The question changed. Look again and answer."
-            e is APIError.NotFound -> "That question is gone."
-            e.isTemporary -> "Couldn't reach the session. Try again."
+            e is APIError.Conflict -> FormSent.Refused("The question changed. Look again and answer.")
+            e is APIError.NotFound -> FormSent.Refused("That question is gone.")
+            e.isTemporary -> FormSent.NoConnection
             // Not theirs to answer (403), or an answer that doesn't fit (400): the plane says which.
-            e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> e.reason
-            else -> "That answer wasn't taken."
+            e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> FormSent.Refused(e.reason)
+            else -> FormSent.Refused("That answer wasn't taken.")
+        }
+    }
+
+    private fun queueForm(answer: QueuedFormAnswer) {
+        keepQueuedForms(queuedFormAnswers.filter { it.key != answer.key } + answer)
+        formProblems = formProblems - answer.key
+        sendQueuedForms()
+    }
+
+    private fun keepQueuedForms(answers: List<QueuedFormAnswer>) {
+        queuedFormAnswers = answers
+        store.write(FORM_ANSWERS, if (answers.isEmpty()) null else JsonArray(answers.map { it.toJson() }).toString())
+    }
+
+    /** Sends the kept answers, trying again after a wait (2, 5, 10, 30, then every 60 seconds) while any is left. */
+    private fun sendQueuedForms() {
+        if (sendingForms != null) return
+        sendingForms = scope.launch {
+            val backoff = SayBackoff()
+            while (queuedFormAnswers.isNotEmpty()) {
+                delay(backoff.next())
+                for (answer in queuedFormAnswers.toList()) {
+                    when (val sent = sendForm(answer.to, answer.formId, answer.version, answer.answers)) {
+                        FormSent.NoConnection -> {}
+                        FormSent.Taken -> keepQueuedForms(queuedFormAnswers.filter { it.key != answer.key })
+                        is FormSent.Refused -> {
+                            keepQueuedForms(queuedFormAnswers.filter { it.key != answer.key })
+                            formProblems = formProblems + (answer.key to sent.why)
+                        }
+                    }
+                }
+            }
+            sendingForms = null
         }
     }
 
@@ -955,6 +1030,7 @@ class Chats(
         const val SENT = "sent"
         const val DRAFTS = "drafts"
         const val DRAFT_FILES = "draft-files"
+        const val FORM_ANSWERS = "form-answers"
         const val TRIES = "say-tries"
 
         /** A record laid out as the iPhone app lays it out: two spaces, keys sorted, slashes as they are. */

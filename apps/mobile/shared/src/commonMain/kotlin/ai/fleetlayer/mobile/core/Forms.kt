@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.core
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Questions an agent put to a person on its session without stopping (sc-10149, sc-10287): a session's meta carries
@@ -127,7 +128,47 @@ data class SessionForm(
 /** One question's answer: the options chosen, by their place in the form, and the person's own words. */
 data class FormAnswer(val chosen: List<Int>? = null, val text: String? = null) {
     fun toJson(): JsonElement = jsonObjectOf("chosen" to chosen.jsonNumbers, "text" to text.json)
+
+    companion object {
+        fun fromJson(json: JsonElement): FormAnswer {
+            val o = json.asObject()
+            return FormAnswer(
+                chosen = lenient { o.optional("chosen") { list -> list.asList { it.asInt() } } },
+                text = lenient { o.optional("text") { it.asString() } },
+            )
+        }
+    }
 }
+
+/**
+ * An answer kept on the phone until it reaches its session: there was no connection when it was sent. It names the
+ * form's version, so sending it again can never answer a question the agent has since changed.
+ */
+data class QueuedFormAnswer(val to: String, val formId: String, val version: Int, val answers: List<FormAnswer>) {
+    val key: String get() = formKey(to, formId, version)
+
+    fun toJson(): JsonElement = jsonObjectOf(
+        "to" to to.json,
+        "formId" to formId.json,
+        "version" to JsonPrimitive(version),
+        "answers" to formAnswersJson(answers),
+    )
+
+    companion object {
+        fun fromJson(json: JsonElement): QueuedFormAnswer {
+            val o = json.asObject()
+            return QueuedFormAnswer(
+                to = o.required("to") { it.asString() },
+                formId = o.required("formId") { it.asString() },
+                version = o.required("version") { it.asInt() },
+                answers = o.required("answers") { list -> list.asList { FormAnswer.fromJson(it) } },
+            )
+        }
+    }
+}
+
+/** One version of one form on one session, as the phone keeps track of its answer. */
+fun formKey(to: String, formId: String, version: Int): String = "$to/$formId/$version"
 
 /** What became of an answer: taken, or refused with why (someone answered first, a newer version, withdrawn, gone). */
 data class FormActed(val taken: Boolean, val reason: String? = null, val answeredBy: String? = null, val answeredFrom: String? = null) {

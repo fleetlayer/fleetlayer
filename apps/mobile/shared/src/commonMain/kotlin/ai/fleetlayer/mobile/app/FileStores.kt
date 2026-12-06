@@ -58,7 +58,7 @@ class FileStore(private val folder: Folder, private val scope: String) : PhoneSt
 
     companion object {
         /** A fleet's own files, by the names the iPhone app gave them (`connection` was the first fleet's before there were several). */
-        val FLEET_FILES = setOf("connection", "outbox", "sent", "say-tries", "drafts", "draft-files", "approver")
+        val FLEET_FILES = setOf("connection", "outbox", "sent", "say-tries", "drafts", "draft-files", "form-answers", "approver")
 
         /** The phone's files, never a fleet's. */
         val PHONE_FILES = setOf("settings", "accounts", "preferences")

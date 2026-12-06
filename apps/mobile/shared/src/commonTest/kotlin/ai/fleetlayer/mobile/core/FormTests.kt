@@ -87,6 +87,13 @@ class FormTests {
     }
 
     @Test
+    fun aKeptAnswerIsSavedAndReadBack() {
+        val kept = QueuedFormAnswer("docs@server", "f-1", 3, listOf(FormAnswer(chosen = listOf(0, 2), text = "And docs"), FormAnswer(text = "No")))
+        assertEquals(kept, QueuedFormAnswer.fromJson(Json.parseToJsonElement(kept.toJson().toString())))
+        assertEquals("docs@server/f-1/3", kept.key)
+    }
+
+    @Test
     fun whatBecameOfAnAnswerIsRead() {
         fun acted(json: String) = FormActed.fromJson(Json.parseToJsonElement(json))
         assertTrue(acted("""{"node":"server","sessionId":"docs-1","done":"taken","form":{"taken":true}}""").taken)

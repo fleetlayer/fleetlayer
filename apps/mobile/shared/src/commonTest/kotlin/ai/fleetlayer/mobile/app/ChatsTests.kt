@@ -37,6 +37,16 @@ import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
+/** The made-up fleet, except that answers to questions don't get there while [cut]. */
+private class CutAnswers(private val inner: Transport) : Transport {
+    var cut = true
+
+    override suspend fun send(request: APIRequest): TransportResponse {
+        if (cut && request.path.endsWith("sessions/form-answer")) throw IllegalStateException("no connection")
+        return inner.send(request)
+    }
+}
+
 /** The made-up fleet, except that nothing said to a session gets there. */
 private class NoSaying(private val inner: Transport) : Transport {
     override suspend fun send(request: APIRequest): TransportResponse {
@@ -346,6 +356,59 @@ class ChatsTests {
         assertNull(chats.answerForm(docs, form, answers))
         // Another device's answer, or a second one from here, is told who answered first.
         assertEquals("Answered by dana from Dana's iPhone.", chats.answerForm(docs, form, answers))
+    }
+
+    @Test
+    fun anAnswerSentWithNoConnectionIsKeptThroughARestartAndGoesOnceTheConnectionIsBack() = runTest {
+        val store = MemoryStore()
+        var cutting: CutAnswers? = null
+        val first = model(store, options.copy(extras = true)) { inner -> CutAnswers(inner).also { cutting = it } }
+        val chats = first.chats()
+        val docs = first.tab("docs")
+        val form = chats.forms(docs).single()
+        val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
+        // No problem to show: it's kept, and the card says it's waiting.
+        assertNull(chats.answerForm(docs, form, answers))
+        assertTrue(chats.queuedForm(docs, form))
+        assertNotNull(store.read("form-answers"))
+        advanceTimeBy(20.seconds)
+        assertTrue(chats.queuedForm(docs, form), "still kept while there's no connection")
+        chats.close()
+
+        // The app opens again with the connection back: the kept answer goes by itself.
+        val again = model(store, options.copy(extras = true))
+        val reopened = again.chats()
+        assertEquals(1, reopened.queuedFormAnswers.size)
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertEquals(emptyList(), reopened.queuedFormAnswers)
+        assertNull(store.read("form-answers"))
+        assertNull(reopened.formProblem(docs, form))
+        // It was taken: another answer now is told it was answered.
+        assertEquals("Answered by dana from Dana's iPhone.", reopened.answerForm(again.tab("docs"), form, answers))
+        assertNotNull(cutting)
+    }
+
+    @Test
+    fun aKeptAnswerThatsRefusedOnceSentSaysWhy() = runTest {
+        val store = MemoryStore()
+        var cutting: CutAnswers? = null
+        val model = model(store, options.copy(extras = true)) { inner -> CutAnswers(inner).also { cutting = it } }
+        val chats = model.chats()
+        val docs = model.tab("docs")
+        val form = chats.forms(docs).single()
+        val answers = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = "Pricing"))
+        // Taken once already: the made-up fleet names someone else as having answered it.
+        cutting!!.cut = false
+        assertNull(chats.answerForm(docs, form, answers))
+        cutting!!.cut = true
+        assertNull(chats.answerForm(docs, form, answers))
+        assertTrue(chats.queuedForm(docs, form))
+        cutting!!.cut = false
+        advanceTimeBy(3.seconds)
+        runCurrent()
+        assertFalse(chats.queuedForm(docs, form))
+        assertEquals("Answered by dana from Dana's iPhone.", chats.formProblem(docs, form))
     }
 
     @Test

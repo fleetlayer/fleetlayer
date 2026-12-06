@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An answer to an agent's question sent with no connection is kept on the phone (sc-10287).** The card says it's
+  waiting to send, and the answer goes by itself once there's a connection, after a restart too. It names the
+  question's version, so it never answers a question the agent has changed since. If it's refused once sent (someone
+  answered first, the question changed or went), the card says why and can be answered again.
 - **Every question waiting for you across the fleet, in one place on the phone (sc-10287).** While any session has a
   question for you, Sessions has a Questions row with how many. It opens them all, high priority first, then the
   oldest, each under its session's name (which opens the conversation), and each can be answered there. Pushed

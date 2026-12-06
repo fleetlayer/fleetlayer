@@ -620,7 +620,10 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     var sent by remember(form.id, form.version) { mutableStateOf(false) }
     val answers = remember(form) { PromptForm(form.asPrompt()) }
     val scope = rememberCoroutineScope()
-    val open = !sending && !sent
+    // Kept on the phone until there's a connection; or sent from there and refused, so it can be answered again.
+    val queued = chats.queuedForm(session, form)
+    val later = chats.formProblem(session, form)
+    val open = !sending && !queued && (!sent || later != null)
     Column(
         Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -643,7 +646,9 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 }
             }
         }
-        if (sent) {
+        if (queued) {
+            Txt("Waiting to send", Type.caption, colours.secondary)
+        } else if (sent && later == null) {
             Txt("Sent", Type.caption, colours.secondary)
         } else {
             SendButton("Send", answers.complete && open) {
@@ -656,7 +661,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 }
             }
         }
-        problem?.let { Txt(it, Type.caption, colours.red) }
+        (problem ?: later)?.let { Txt(it, Type.caption, colours.red) }
     }
 }
 
