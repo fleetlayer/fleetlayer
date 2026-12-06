@@ -251,8 +251,13 @@ impl Links {
 
     /// Every node whose latest hello was refused: (tenant, node) and why.
     pub fn refused_all(&self) -> Vec<((String, String), Refused)> {
-        let mut out: Vec<_> =
-            self.refused.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut out: Vec<_> = self
+            .refused
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         out.sort();
         out
     }
@@ -1422,8 +1427,15 @@ impl Handler for FromNode {
             }
             l::method::TRANSCRIPT_SEARCH_ALL => {
                 let s: l::TranscriptSearchAll = params(p)?;
-                let who = format!("{}@{}", s.caller, self.node);
-                answer(&crate::route::search_fleet(app, tenant, s.query, &who).await?)
+                let caller = format!("{}@{}", s.caller, self.node);
+                match &s.for_person {
+                    Some(person) => {
+                        let who = crate::route::acting_for(app, tenant, &caller, person).await?;
+                        let via = crate::route::PersonVia::Plugin(&caller);
+                        answer(&crate::route::search_fleet_via(app, tenant, s.query, &who, via).await?)
+                    }
+                    None => answer(&crate::route::search_fleet(app, tenant, s.query, &caller).await?),
+                }
             }
             l::method::TRANSCRIPT_READ => {
                 let r: l::TranscriptRead = params(p)?;

@@ -50,6 +50,14 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The dashboard reads sealed conversations through its own node (sc-10439).** A machine that seals its transcripts
+  seals each page to the dashboard's node when the person signed in may read it and both machines have the same owner,
+  so its conversations and search hits show on the dashboard instead of as sealed. Give the dashboard plugin the
+  `transcript.read` grant and name it in the policy's new `act_for_people` (`["plugin:dashboard@<node>"]`, one plugin
+  on one node each). Each read is decided as the person's own and audited as the dashboard reading for them. A machine
+  that seals now refuses a delegate token's reads outright. Until both settings are there the dashboard reads with its
+  delegate token as before.
+
 - **Put a secret from any browser, signed with your passkey (sc-10117).** The dashboard's Machines page links to a
   form on your sign-in service that seals a secret in the browser to one of your machines' own keys and signs it with
   your passkey; the machine checks the passkey's assertion itself against the key the sign-in service serves, and the

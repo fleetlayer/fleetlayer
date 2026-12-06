@@ -142,6 +142,25 @@ person's name: a session whose tab is named like a person, a team or a role (`pe
 `group:…`, `service:…`, `owned-by:…`) is listed as `tab-<name>` (an `access.reserved_name` event says so, once), so
 it's decided as the agent it is, and a node's request naming such a caller is refused.
 
+## Plugins that read for people
+
+The dashboard shows each signed-in person the conversations they may read. A machine that seals its transcripts seals
+each page to the node that asks, so the dashboard reads through its own node, as `plugin:dashboard@<node>` for the
+person ([Reading sealed conversations](dashboard.md#reading-sealed-conversations)). The policy names each plugin that
+may do that:
+
+```yaml
+act_for_people: ["plugin:dashboard@gateway"]
+```
+
+- **One plugin on one node each,** never a pattern: no rule, default or `*` grants it.
+- **Decided as the person:** their `read` on the session, under every name it goes by, as on their phone. The plugin's
+  own rules don't widen it, and a person who isn't a member is refused.
+- **Audited** as `act_for` by the plugin on `person:<handle>`, and on the session's machine as a transcript read by
+  the plugin for that person's ID.
+- Every process of that node's Unix user can claim to be the plugin, and so read as anyone it serves: give the node a
+  Unix user of its own, with no agents.
+
 ## Provisioners: nodes made for machines
 
 A provisioner (the machines plugin, being built) rents servers and turns each into a node. It asks the control plane for

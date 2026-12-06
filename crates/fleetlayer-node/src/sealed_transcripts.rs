@@ -115,14 +115,22 @@ fn no_nonce(node: &Node, caller: &str) -> RpcError {
     ))
 }
 
-/// Before a transcript read or search for `caller` is served: who its answer is sealed to, or None when this node
+/// Who asks for a transcript page or a search, as the control plane passed it on.
+#[derive(Debug, Clone, Copy)]
+pub struct Asker<'a> {
+    pub caller: &'a str,
+    /// The person it's read for: a person's own read, or a plugin's for them (`plugin:dashboard@<node>`, sc-10439).
+    pub reader: Option<&'a l::TranscriptReader>,
+    pub shared: bool,
+    /// Through a delegate token, which nothing that seals can serve.
+    pub delegate: bool,
+}
+
+/// Before a transcript read or search for `a` is served: who its answer is sealed to, or None when this node
 /// doesn't seal. Refused when it can't be sealed to anyone the caller can be.
-pub async fn sealing(
-    node: &Node,
-    caller: &str,
-    shared: bool,
-    nonce: Option<&str>,
-) -> Result<Option<Sealing>, RpcError> {
+pub async fn sealing(node: &Node, a: Asker<'_>, nonce: Option<&str>) -> Result<Option<Sealing>, RpcError> {
+    let Asker { caller, reader, shared, delegate } = a;
+    no_delegate(on(), &node.name, delegate)?;
     if !on() {
         return Ok(None);
     }
@@ -170,9 +178,73 @@ pub async fn sealing(
                 node.name
             ))
         })?;
+        // A plugin reading for a person (the dashboard): sealed to its node only when that machine has this one's
+        // owner, so a member's conversations open only on a dashboard of hers.
+        if let Some(r) = reader {
+            let mine = crate::openbao::owner_of(node, &node.name, OWNER_MAX_AGE).await;
+            let theirs = match from == node.name {
+                true => mine.clone(),
+                false => crate::openbao::owner_of(node, from, OWNER_MAX_AGE).await,
+            };
+            same_owner_for_person(&node.name, from, &r.person_id, mine, theirs).map_err(|why| {
+                node.audit.note("transcript-refused", caller, &why);
+                RpcError::refused(why)
+            })?;
+        }
         vec![Reader::trusted(&key).map_err(RpcError::refused)?]
     };
     Ok(Some(Sealing { nonce: nonce.to_string(), readers }))
+}
+
+/// A person's read through a delegate token is refused by a node that seals (`sealing_on`): only the dashboard's own
+/// node opens what's sealed for it, and the plane can't. One that doesn't seal serves it as before.
+///
+/// `delegate` is the plane's word, and this refusal isn't what protects the conversation: a plane that leaves it
+/// false makes the read a person's own, sealed to her devices, which the plane can't open either.
+fn no_delegate(sealing_on: bool, node: &str, delegate: bool) -> Result<(), RpcError> {
+    if sealing_on && delegate {
+        return Err(RpcError::refused(format!(
+            "{node} seals its transcripts, so the dashboard reads them through its own node, not with a delegate token \
+             (docs: the dashboard, reading sealed conversations)"
+        )));
+    }
+    Ok(())
+}
+
+/// How old an owner from the sign-in service may be for a person's read through another machine (seconds), as for
+/// sealing summaries.
+const OWNER_MAX_AGE: i64 = 3600;
+
+/// Whether a plugin on `from` may be sealed a page of `this` for the person `person`: only when both machines' owners
+/// are known and the same (a person, a team, the tenant, or nobody's alike), and on a person's machine only for her.
+fn same_owner_for_person(
+    this: &str,
+    from: &str,
+    person: &str,
+    mine: Result<Option<String>, String>,
+    theirs: Result<Option<String>, String>,
+) -> Result<(), String> {
+    if let Ok(Some(owner)) = &mine
+        && owner.starts_with("p_")
+        && owner != person
+    {
+        return Err(format!("{this}'s conversations are sealed to its owner's devices, and are read only for them"));
+    }
+    match (mine, theirs) {
+        (Ok(a), Ok(b)) if a == b => Ok(()),
+        (Ok(a), Ok(_)) => Err(format!(
+            "{this}'s conversations are sealed to {}, and {from} isn't theirs: they open on a dashboard on one of \
+             {this}'s owner's own machines",
+            match a.as_deref() {
+                Some(o) => format!("{o}'s devices"),
+                None => "its owners' devices".into(),
+            }
+        )),
+        (Err(e), _) | (_, Err(e)) => Err(format!(
+            "{this} seals its conversations to its owner's machines, and who owns {this} or {from} can't be confirmed \
+             at the sign-in service now ({e})"
+        )),
+    }
 }
 
 /// The devices a person's read is sealed to: on a machine a person owns, her own devices only; otherwise the admins'

@@ -45,6 +45,8 @@ pub struct App {
     pub view_only: bool,
     /// `browser_keys` in the config: browsers sign in with their own keys (`crate::browser_keys`).
     pub browser: Option<crate::browser_keys::Browser>,
+    /// The node this dashboard runs under, when it does: transcripts are read through it (`crate::through_node`).
+    pub node: Option<fleetlayer_plugin::Peer>,
 }
 
 /// The dashboard's control plane token: its scope, and the tenant it shows (people signed in to another are turned
@@ -144,6 +146,7 @@ impl App {
             public: None,
             view_only: false,
             browser: None,
+            node: None,
         }
     }
 
@@ -1083,8 +1086,18 @@ async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -
         );
     }
     let q = f.q.trim().to_string();
+    let through_node = match (&app.source, &app.node, &v.person) {
+        (Source::Control(_), Some(peer), Some(p)) if q.chars().count() >= 3 => {
+            Some(crate::through_node::search(peer, &q, &p.sub).await)
+        }
+        _ => None,
+    };
     let answer = if q.chars().count() < 3 {
         Err("Search for at least 3 characters.".to_string())
+    } else if let Some(crate::through_node::Got::Answer(v)) = through_node {
+        Ok(v)
+    } else if let Some(crate::through_node::Got::Failed(e)) = through_node {
+        Err(e)
     } else {
         match (&app.source, app.acting_as(&v)) {
             (Source::Demo(d), _) => Ok(d.search(&q)),
@@ -1361,6 +1374,18 @@ async fn read_timeline(
     tab: &str,
     read: Option<Read>,
 ) -> Result<Value, String> {
+    if let (Source::Control(_), Some(peer), Some(p)) = (&app.source, &app.node, &v.person) {
+        let (before, after) = match read {
+            Some(Read::Before(b)) => (Some(b), None),
+            Some(Read::After(a)) => (None, Some(a)),
+            None => (None, None),
+        };
+        match crate::through_node::timeline(peer, &format!("{id}@{node}"), before, after, &p.sub).await {
+            crate::through_node::Got::Answer(v) => return Ok(v),
+            crate::through_node::Got::Failed(e) => return Err(e),
+            crate::through_node::Got::NotSetUp => {}
+        }
+    }
     match (&app.source, app.acting_as(v)) {
         (Source::Demo(d), _) => Ok(match read {
             Some(Read::Before(b)) => d.timeline(tab, Some(b), None),

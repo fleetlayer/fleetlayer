@@ -264,6 +264,16 @@ pub async fn resolve_person(db: &Db, tenant: &str, who: &str) -> anyhow::Result<
     row.map(|r| r.get(0)).ok_or_else(|| anyhow::anyhow!("no member with the handle {handle} here"))
 }
 
+/// The handle of the person `id` (`p_…`) in `tenant`, if they're a member there.
+pub async fn handle_of(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
+    let row = sqlx::query("SELECT handle FROM members WHERE tenant = ? AND person = ? AND removed_at IS NULL")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
 // ---------------------------------------------------------------- members
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]

@@ -787,9 +787,13 @@ impl Handler for FromControl {
                 tracing::info!(session = %r.session, caller = %r.caller, "transcript read");
                 crate::transcript_readers::check(&self.node, &r.caller, r.reader.as_ref(), r.shared).await?;
                 // Sealed to the reader who asked, for this one request (sc-10323 step 2), when this node seals.
-                let sealing =
-                    crate::sealed_transcripts::sealing(&self.node, &r.caller, r.shared, r.range.nonce.as_deref())
-                        .await?;
+                let asker = crate::sealed_transcripts::Asker {
+                    caller: &r.caller,
+                    reader: r.reader.as_ref(),
+                    shared: r.shared,
+                    delegate: r.delegate,
+                };
+                let sealing = crate::sealed_transcripts::sealing(&self.node, asker, r.range.nonce.as_deref()).await?;
                 let chunk = crate::transcripts::read_here(&self.node, &r.session, &r.range).await?;
                 match sealing {
                     Some(s) => answer(&crate::sealed_transcripts::seal_page(&self.node, &s, &r.range, chunk).await?),
@@ -800,8 +804,13 @@ impl Handler for FromControl {
                 let r: l::TranscriptSearchServe = params(p)?;
                 tracing::info!(caller = %r.caller, "transcript search");
                 crate::transcript_readers::check(&self.node, &r.caller, r.reader.as_ref(), false).await?;
-                let sealing =
-                    crate::sealed_transcripts::sealing(&self.node, &r.caller, false, r.query.nonce.as_deref()).await?;
+                let asker = crate::sealed_transcripts::Asker {
+                    caller: &r.caller,
+                    reader: r.reader.as_ref(),
+                    shared: false,
+                    delegate: r.delegate,
+                };
+                let sealing = crate::sealed_transcripts::sealing(&self.node, asker, r.query.nonce.as_deref()).await?;
                 let mut hits = crate::transcripts::search_here(&self.node, &r.query).await?;
                 if let Some(s) = sealing {
                     crate::sealed_transcripts::seal_hits(&self.node, &s, &r.query.text, &mut hits)?;

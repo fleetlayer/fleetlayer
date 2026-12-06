@@ -105,8 +105,14 @@ transcripts:
   secret: a plane that lied then could name a service of its own.
 - **Older readers are refused with what to update:** a node or app that sends no nonce, and a read through a share
   (the person it's shared with has no devices this node can seal to yet).
-- **The dashboard** reads through the control plane with a delegate token, so it can't open what's sealed to a
-  person's devices: a sealing machine's conversations show there as sealed.
+- **The dashboard** reads through its own node ([Reading sealed
+  conversations](dashboard.md#reading-sealed-conversations)): its node asks as `plugin:dashboard@<node>` for the
+  signed-in person (`forPerson`, their ID), the plane decides it as that person's `read`, only for a plugin its policy
+  names in `act_for_people`, and passes on who it's for (`reader`). The sealing machine holds it to its owner as for a
+  person's own read, and seals it to the dashboard's node only when both machines' owners are known at the sign-in
+  service and the same (a person, a team, the tenant, or nobody's alike), and on a person's machine only for her.
+  Otherwise it says the conversation is sealed to its owner's devices. A read with a delegate token (`delegate` on
+  `link/transcript_serve` and `link/transcript_search_serve`) is refused by a machine that seals.
 - **What the plane still sees:** who reads which session and when; each request's range (offsets, tail, kinds and
   types, a subagent's ID, an image's path and record); each page's format and size; a search's text, and of each hit
   its session, subagent, offset, tab and score, how many per session and the envelope's size (it holds hits to the

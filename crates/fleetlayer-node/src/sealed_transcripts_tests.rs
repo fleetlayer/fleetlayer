@@ -188,3 +188,29 @@ fn fixture_page_for_the_phone() {
     let sealed = seal_page_with(&signer(1), "laptop", &s, &range, &names, page, jiff::Timestamp::now()).unwrap();
     println!("{}", serde_json::to_string(&sealed).unwrap());
 }
+
+/// The dashboard reading for a person (sc-10439): sealed to its node only when that machine has this one's owner, and
+/// on a person's machine only for her; an owner that can't be confirmed refuses.
+#[test]
+fn a_page_for_a_person_goes_only_to_a_machine_of_the_same_owner() {
+    let p = |s: &str| Ok(Some(s.to_string()));
+    assert!(same_owner_for_person("masha-mac", "masha-box", "p_masha", p("p_masha"), p("p_masha")).is_ok());
+    let e = same_owner_for_person("masha-mac", "laptop", "p_masha", p("p_masha"), p("p_nathan")).unwrap_err();
+    assert!(e.contains("sealed to p_masha's devices") && e.contains("laptop isn't theirs"), "{e}");
+    let e = same_owner_for_person("masha-mac", "masha-box", "p_nathan", p("p_masha"), p("p_masha")).unwrap_err();
+    assert!(e.contains("read only for them"), "an admin isn't read for on her machine: {e}");
+    assert!(same_owner_for_person("ci", "build", "p_dana", p("team:infra"), p("team:infra")).is_ok());
+    assert!(same_owner_for_person("ci", "box", "p_dana", Ok(None), Ok(None)).is_ok(), "nobody's alike");
+    assert!(same_owner_for_person("ci", "box", "p_dana", p("team:infra"), Ok(None)).is_err());
+    let e = same_owner_for_person("mac", "box", "p_masha", Err("offline".into()), p("p_masha")).unwrap_err();
+    assert!(e.contains("can't be confirmed") && e.contains("offline"), "{e}");
+    assert!(same_owner_for_person("mac", "box", "p_masha", p("p_masha"), Err("offline".into())).is_err());
+}
+
+#[test]
+fn a_sealing_node_refuses_a_delegate_read_and_another_serves_it() {
+    let e = no_delegate(true, "masha-mac", true).unwrap_err();
+    assert!(e.message.contains("through its own node"), "{}", e.message);
+    assert!(no_delegate(false, "box", true).is_ok());
+    assert!(no_delegate(true, "masha-mac", false).is_ok());
+}

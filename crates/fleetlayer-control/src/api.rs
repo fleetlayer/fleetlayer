@@ -1066,7 +1066,8 @@ pub struct SearchBody {
 /// token scoped to one, or a delegate request naming one; any other token is refused, since a search reads into
 /// transcripts and has to be filtered for someone.
 pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<SearchBody>) -> ApiResult {
-    let who = match crate::devices::of(&app, &headers).await? {
+    let device = crate::devices::of(&app, &headers).await?;
+    let who = match &device {
         Some(d) => d.who(),
         None => {
             guard_reader(&app, &headers).await?;
@@ -1097,7 +1098,9 @@ pub async fn post_search(State(app): State<Arc<App>>, headers: HeaderMap, Json(b
     if let Some(why) = fleetlayer_protocol::link::transcript_query_problem(&q.text) {
         return Err((StatusCode::BAD_REQUEST, why));
     }
-    let v = crate::route::search_fleet(&app, DEFAULT_TENANT, q, &who).await.map_err(rpc_status)?;
+    // Only a device opens what a node seals to it; a token's search is refused by a node that seals.
+    let via = if device.is_some() { crate::route::PersonVia::Device } else { crate::route::PersonVia::Delegate };
+    let v = crate::route::search_fleet_via(&app, DEFAULT_TENANT, q, &who, via).await.map_err(rpc_status)?;
     Ok(Json(v))
 }
 

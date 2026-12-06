@@ -40,6 +40,7 @@ mod prompt;
 mod services;
 mod share;
 mod sync;
+mod through_node;
 mod trend;
 mod usage;
 mod view_only;
@@ -213,6 +214,7 @@ fn build(
     app.issuer = cfg.signin.as_ref().map(|s| s.issuer.trim_end_matches('/').to_string());
     app.view_only = cfg.view_only;
     app.browser = browser;
+    app.node = peer.cloned();
     let heartbeat = cfg.heartbeat.map(|h| Heartbeat { token_file: expand(home, &h.token_file), ..h });
     Ok((Arc::new(app), cfg.listen, heartbeat))
 }

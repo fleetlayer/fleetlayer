@@ -21,8 +21,11 @@ pub struct TranscriptSearch {
 pub struct TranscriptSearchAll {
     #[serde(flatten)]
     pub query: TranscriptQuery,
-    /// The calling session's name (its tab), or `-` for a shell.
+    /// The calling session's name (its tab), `plugin:<name>` for a plugin, or `-` for a shell.
     pub caller: String,
+    /// A plugin searching for a signed-in person ([`super::TranscriptRead::for_person`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_person: Option<String>,
 }
 
 /// `link/transcript_search_serve`
@@ -36,6 +39,9 @@ pub struct TranscriptSearchServe {
     /// For a person: who they are ([`TranscriptServe::reader`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader: Option<TranscriptReader>,
+    /// A person's search through a delegate token ([`TranscriptServe::delegate`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegate: bool,
 }
 
 /// What to look for: `text`, found whatever its case, in every transcript on the node (subagents' too), newest

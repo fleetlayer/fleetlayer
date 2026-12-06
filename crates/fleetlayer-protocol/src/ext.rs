@@ -25,8 +25,13 @@ pub mod method {
     /// them, without summaries (light enough to poll). `{}` → `{nodes, sessions}`; grant `fleet.query`.
     pub const FLEET_QUERY: &str = "_fleetlayer.dev/fleet/query";
     /// Plugin → node: part of a session's transcript, here or on another node (`read` on it). `{to, offset?, tail?,
-    /// max?, before?, lineMax?, types?}` (`link::TranscriptRange`) → `link::TranscriptChunk`; grant `transcript.read`.
+    /// max?, before?, lineMax?, types?, timeline?, forPerson?}` (`link::TranscriptRange`) → `link::TranscriptChunk`;
+    /// grant `transcript.read`. With `forPerson` (a person's ID), read as that person, always through the control plane,
+    /// for a plugin the policy names in `act_for_people` (the dashboard, sc-10439).
     pub const TRANSCRIPT_READ: &str = "_fleetlayer.dev/transcript/read";
+    /// Plugin → node: every node's transcripts searched (`link::TranscriptQuery`, plus `forPerson?`) → `{hits,
+    /// missing, partial?, indexing?}`, as `POST /v1/search` answers; grant `transcript.read`.
+    pub const TRANSCRIPT_SEARCH: &str = "_fleetlayer.dev/transcript/search";
     /// Plugin → node: a summary event (`crate::summary::SummaryEvent`), for the control plane.
     pub const SUMMARY_PUBLISH: &str = "_fleetlayer.dev/summary/publish";
     /// Node → summaries plugin: a session's catch-up. `{sessionId}` → `crate::summary::Catchup`.

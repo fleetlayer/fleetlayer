@@ -2094,7 +2094,7 @@ pub(super) mod start {
         let pick = fleetlayer_protocol::ext::PromptAnswer { pick: Some(1), ..Default::default() };
         answer_as_person(&app, "default", "person:dana", "review@home", "toolu_1".into(), vec![pick]).await.unwrap();
         let range = l::TranscriptRange::default();
-        read_transcript_as_person(&app, "default", "person:dana", "review@home", range).await.unwrap();
+        read_transcript_for(&app, "default", "person:dana", "review@home", range, PersonVia::Device).await.unwrap();
         say_as_person(&app, "default", "person:nathan", "review@home", "mine", None, vec![]).await.unwrap();
         let served = home.served.lock().await.clone();
         let sessions: Vec<&str> = served.iter().filter_map(|p| p["session"].as_str()).collect();
@@ -2161,12 +2161,10 @@ pub(super) mod start {
         }
     }
 
-    /// sc-10310: a team's agent handing its work to a session on a person's own machine has its note read there as
-    /// outside data, marked as the team's, however long it is.
-    #[tokio::test]
-    async fn a_teams_handoff_note_into_a_persons_session_is_outside_data() {
-        let (app, _home) = fleet().await;
-        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+    /// Laptop is team app's machine and home is Dana's own, with a rule letting laptop's agents start sessions on home.
+    async fn team_laptop_and_danas_home(app: &App) {
+        let policy =
+            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {
@@ -2180,6 +2178,14 @@ pub(super) mod start {
         crate::people::node_owner(&app.db, "default", "home", Some(&dana), "admin", "default").await.unwrap();
         let team = crate::people::Owner::Team { tenant: "default".into(), team: "app".into() };
         crate::people::node_owner(&app.db, "default", "laptop", Some(&team), "admin", "default").await.unwrap();
+    }
+
+    /// sc-10310: a team's agent handing its work to a session on a person's own machine has its note read there as
+    /// outside data, marked as the team's, however long it is.
+    #[tokio::test]
+    async fn a_teams_handoff_note_into_a_persons_session_is_outside_data() {
+        let (app, _home) = fleet().await;
+        team_laptop_and_danas_home(&app).await;
         crate::db::replace_sessions(
             &app.db,
             "default",
@@ -2583,20 +2589,7 @@ pub(super) mod start {
     #[tokio::test]
     async fn a_teams_agent_starting_on_a_persons_machine_sends_its_prompt_as_outside_data() {
         let (app, home) = fleet().await;
-        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
-        crate::authz::store(&app.db, "default", policy).await.unwrap();
-        let mut ids = vec![];
-        for handle in ["nathan", "dana"] {
-            let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
-            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
-            let who = crate::people::Redeemer::New { display_name: handle };
-            ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
-        }
-        crate::people::team_add(&app.db, "default", "app", None, "admin").await.unwrap();
-        let dana = crate::people::Owner::Person(ids[1].clone());
-        crate::people::node_owner(&app.db, "default", "home", Some(&dana), "admin", "default").await.unwrap();
-        let team = crate::people::Owner::Team { tenant: "default".into(), team: "app".into() };
-        crate::people::node_owner(&app.db, "default", "laptop", Some(&team), "admin", "default").await.unwrap();
+        team_laptop_and_danas_home(&app).await;
         start_session(&app, "default", "laptop", req("app", "y")).await.unwrap();
         let prompt = home.served.lock().await[0]["prompt"].as_str().unwrap().to_string();
         assert!(prompt.contains("This message comes from a sender that reads untrusted input"), "{prompt}");
@@ -2857,6 +2850,7 @@ pub(super) mod start {
             caller_session_id: None,
             justification: None,
             address: Some(json!({"fake": name})),
+            for_person: None,
         };
         act_session(&app, "default", "laptop", act("review")).await.unwrap();
         read_transcript(&app, "default", "laptop", read("review")).await.unwrap();
@@ -3142,7 +3136,8 @@ pub(super) mod start {
     async fn a_team_childs_notice_to_a_persons_session_carries_the_team_mark() {
         let (app, _home) = fleet().await;
         let laptop = link(&app, "laptop").await;
-        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy =
+            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {

@@ -436,29 +436,61 @@ pub async fn read(
     match target {
         None => read_here(node, name, &range).await,
         Some(n) if n == node.name => read_here(node, name, &range).await,
-        Some(n) => {
-            let peer = node
-                .link
-                .peer()
-                .await
-                .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-            let (session, address) = crate::sealed_names::name_on(node, n, name).await?;
-            // A fresh nonce, so a node that seals its transcripts seals the page to this node for this request alone.
-            let range = TranscriptRange { nonce: Some(crate::sealed_transcripts::nonce()?), ..range };
-            let req = l::TranscriptRead {
-                node: n.into(),
-                session,
-                range: range.clone(),
-                caller,
-                caller_session_id,
-                justification: why,
-                address,
-            };
-            let chunk: TranscriptChunk =
-                peer.request_within(l::method::TRANSCRIPT_READ, &req, Duration::from_secs(45)).await?;
-            crate::sealed_transcripts::open_page(node, n, name, &range, chunk).await
-        }
+        Some(n) => read_through_plane(node, n, name, range, caller, caller_session_id, why, None).await,
     }
+}
+
+/// A transcript read by a plugin for a signed-in person (`person`, their ID; the dashboard, sc-10439): always through
+/// the control plane, this node's own sessions too, so it's decided as that person's `read` there and held to them by
+/// the session's node. A node that seals seals the page to this node, and it's opened here.
+pub async fn read_for_person(
+    node: &Node,
+    to: &str,
+    range: TranscriptRange,
+    caller: String,
+    person: String,
+) -> Result<TranscriptChunk, RpcError> {
+    if range.image.is_some() {
+        return Err(RpcError::invalid_params("an image is read by a person's device, not through a transcript read"));
+    }
+    if !person.starts_with("p_") || person.len() > 64 {
+        return Err(RpcError::invalid_params("forPerson is a person's ID (p_…)"));
+    }
+    let (name, target) = crate::deliver::parse_address(to);
+    let n = target.unwrap_or(&node.name);
+    read_through_plane(node, n, name, range, caller, None, None, Some(person)).await
+}
+
+async fn read_through_plane(
+    node: &Node,
+    n: &str,
+    name: &str,
+    range: TranscriptRange,
+    caller: String,
+    caller_session_id: Option<String>,
+    why: Option<String>,
+    for_person: Option<String>,
+) -> Result<TranscriptChunk, RpcError> {
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
+    let (session, address) = crate::sealed_names::name_on(node, n, name).await?;
+    // A fresh nonce, so a node that seals its transcripts seals the page to this node for this request alone.
+    let range = TranscriptRange { nonce: Some(crate::sealed_transcripts::nonce()?), ..range };
+    let req = l::TranscriptRead {
+        node: n.into(),
+        session,
+        range: range.clone(),
+        caller,
+        caller_session_id,
+        justification: why,
+        address,
+        for_person,
+    };
+    let chunk: TranscriptChunk = peer.request_within(l::method::TRANSCRIPT_READ, &req, Duration::from_secs(45)).await?;
+    crate::sealed_transcripts::open_page(node, n, name, &range, chunk).await
 }
 
 /// A line up to this long is read whole (and can keep its JSON shape when cut); a longer one is read past, keeping
@@ -1116,13 +1148,26 @@ pub async fn search(
 /// Every node's transcripts searched at once for a caller on this node, through the control plane: one search, the
 /// hits it may read merged best first, the nodes that couldn't answer named.
 pub async fn search_all(node: &Node, query: l::TranscriptQuery, caller: String) -> Result<Value, RpcError> {
+    search_all_for(node, query, caller, None).await
+}
+
+/// [`search_all`], for a signed-in person when `for_person` names them (a plugin's search, sc-10439).
+pub async fn search_all_for(
+    node: &Node,
+    query: l::TranscriptQuery,
+    caller: String,
+    for_person: Option<String>,
+) -> Result<Value, RpcError> {
+    if for_person.as_deref().is_some_and(|p| !p.starts_with("p_") || p.len() > 64) {
+        return Err(RpcError::invalid_params("forPerson is a person's ID (p_…)"));
+    }
     let peer = node
         .link
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
     let query = l::TranscriptQuery { nonce: Some(crate::sealed_transcripts::nonce()?), ..query };
-    let req = l::TranscriptSearchAll { query: query.clone(), caller };
+    let req = l::TranscriptSearchAll { query: query.clone(), caller, for_person };
     let mut found: Value = peer.request_within(l::method::TRANSCRIPT_SEARCH_ALL, &req, Duration::from_secs(50)).await?;
     crate::sealed_transcripts::open_fleet_hits(node, &query, &mut found).await;
     Ok(found)

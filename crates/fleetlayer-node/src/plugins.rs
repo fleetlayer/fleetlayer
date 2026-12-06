@@ -657,7 +657,10 @@ impl FromPlugin {
         if self.plugin.config.granted(what) {
             Ok(())
         } else {
-            Err(RpcError::refused(format!("{what} isn't granted to plugin {} in node.yaml", self.plugin.name())))
+            let mut e =
+                RpcError::refused(format!("{what} isn't granted to plugin {} in node.yaml", self.plugin.name()));
+            e.data = Some(serde_json::json!({"reason": "not_granted", "grant": what}));
+            Err(e)
         }
     }
 }
@@ -712,7 +715,20 @@ impl Handler for FromPlugin {
                     let range: fleetlayer_protocol::link::TranscriptRange =
                         serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
                     let caller = format!("plugin:{}", self.plugin.name());
-                    answer(&crate::transcripts::read(&self.node, &to, range, caller, None, why).await?)
+                    match p["forPerson"].as_str() {
+                        Some(person) => answer(
+                            &crate::transcripts::read_for_person(&self.node, &to, range, caller, person.into()).await?,
+                        ),
+                        None => answer(&crate::transcripts::read(&self.node, &to, range, caller, None, why).await?),
+                    }
+                }
+                ext::method::TRANSCRIPT_SEARCH => {
+                    self.grant("transcript.read")?;
+                    let query: fleetlayer_protocol::link::TranscriptQuery =
+                        serde_json::from_value(p.clone()).map_err(RpcError::invalid_params)?;
+                    let caller = format!("plugin:{}", self.plugin.name());
+                    let person = p["forPerson"].as_str().map(str::to_string);
+                    answer(&crate::transcripts::search_all_for(&self.node, query, caller, person).await?)
                 }
                 ext::method::FLEET_QUERY => {
                     self.grant("fleet.query")?;

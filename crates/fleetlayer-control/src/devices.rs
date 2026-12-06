@@ -372,16 +372,21 @@ pub async fn of(app: &App, headers: &HeaderMap) -> Result<Option<Device>, (Statu
 /// Who reads a session's transcript (its timeline, a record, its subagents, an image): the person whose device's
 /// token the request carries, or the person a delegate token names in Fleetlayer-Person (the dashboard, for whoever is
 /// signed in). Never a token's own rights: a transcript is read only as a person, whose `read` the policy decides.
-async fn transcript_reader(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
+/// The person a transcript is read as, and how: their device, or a delegate or view token naming them.
+async fn transcript_reader(
+    app: &App,
+    headers: &HeaderMap,
+) -> Result<(String, crate::route::PersonVia<'static>), (StatusCode, String)> {
     if let Some(d) = of(app, headers).await? {
-        return Ok(d.who());
+        return Ok((d.who(), crate::route::PersonVia::Device));
     }
-    crate::api::reading_person(app, headers).await?.ok_or((
+    let who = crate::api::reading_person(app, headers).await?.ok_or((
         StatusCode::UNAUTHORIZED,
         "a transcript is read as a person: a device's token, or a delegate or view token naming them in \
          Fleetlayer-Person"
             .to_string(),
-    ))
+    ))?;
+    Ok((who, crate::route::PersonVia::Delegate))
 }
 
 pub(crate) async fn needed(app: &App, headers: &HeaderMap) -> Result<Device, (StatusCode, String)> {
@@ -1057,7 +1062,7 @@ pub async fn get_timeline(
     headers: HeaderMap,
     Query(q): Query<TimelineQuery>,
 ) -> ApiResult {
-    let who = transcript_reader(&app, &headers).await?;
+    let (who, via) = transcript_reader(&app, &headers).await?;
     let kinds: Option<Vec<String>> = q
         .kinds
         .as_deref()
@@ -1073,7 +1078,7 @@ pub async fn get_timeline(
         nonce: q.nonce,
         ..Default::default()
     };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
+    let chunk = crate::route::read_transcript_for(&app, DEFAULT_TENANT, &who, &q.to, range, via)
         .await
         .map_err(crate::api::rpc_status)?;
     // Sealed: the app opens it, and no speaker is named (the control plane can't read the items).
@@ -1117,10 +1122,10 @@ pub async fn get_subagents(
     headers: HeaderMap,
     Query(q): Query<SubagentsQuery>,
 ) -> ApiResult {
-    let who = transcript_reader(&app, &headers).await?;
+    let (who, via) = transcript_reader(&app, &headers).await?;
     let range =
         fleetlayer_protocol::link::TranscriptRange { subagents: Some(true), nonce: q.nonce, ..Default::default() };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
+    let chunk = crate::route::read_transcript_for(&app, DEFAULT_TENANT, &who, &q.to, range, via)
         .await
         .map_err(crate::api::rpc_status)?;
     if let Some(sealed) = sealed_answer(&chunk) {
@@ -1161,7 +1166,7 @@ pub struct RecordQuery {
 /// `{sessionId, format, record}`; 404 when no record starts there.
 pub async fn get_record(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<RecordQuery>) -> ApiResult {
     use base64::Engine;
-    let who = transcript_reader(&app, &headers).await?;
+    let (who, via) = transcript_reader(&app, &headers).await?;
     let range = fleetlayer_protocol::link::TranscriptRange {
         offset: Some(q.at),
         lines: Some(1),
@@ -1169,7 +1174,7 @@ pub async fn get_record(State(app): State<Arc<App>>, headers: HeaderMap, Query(q
         nonce: q.nonce,
         ..Default::default()
     };
-    let chunk = crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range)
+    let chunk = crate::route::read_transcript_for(&app, DEFAULT_TENANT, &who, &q.to, range, via)
         .await
         .map_err(crate::api::rpc_status)?;
     // Sealed: the app opens it and checks the record starts at `at` itself.
@@ -1244,7 +1249,7 @@ fn image_refund(person: &str, bytes: u64, reserved_ms: i64) {
 /// allowance for the minute.
 pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<ImageQuery>) -> ApiResult {
     use fleetlayer_protocol::link as l;
-    let who = transcript_reader(&app, &headers).await?;
+    let (who, via) = transcript_reader(&app, &headers).await?;
     if l::image_line(&format!("![]({})", q.path)).is_none() {
         return Err((StatusCode::BAD_REQUEST, "path is absolute or under ~/".to_string()));
     }
@@ -1260,7 +1265,7 @@ pub async fn get_image(State(app): State<Arc<App>>, headers: HeaderMap, Query(q)
         nonce: q.nonce,
         ..Default::default()
     };
-    let answer = match crate::route::read_transcript_as_person(&app, DEFAULT_TENANT, &who, &q.to, range).await {
+    let answer = match crate::route::read_transcript_for(&app, DEFAULT_TENANT, &who, &q.to, range, via).await {
         // Sealed: counted by its size, and the app checks the piece itself.
         Ok(chunk) if chunk.sealed.is_some() => {
             let bytes = chunk.sealed.as_ref().map_or(0, |v| v.to_string().len() as u64);

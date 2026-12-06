@@ -200,13 +200,15 @@ that reaches the control plane).
        secret_file: ~/.config/fleetlayer/signin-clients/dashboard
    ```
 
-3. **The plugin** in `node.yaml`, with the `access.check` grant so it can ask what each person may do:
+3. **The plugin** in `node.yaml`, with the `access.check` grant so it can ask what each person may do, and
+   `transcript.read` to read conversations through its node ([Reading sealed
+   conversations](#reading-sealed-conversations)):
 
    ```yaml
    plugins:
      - name: dashboard
        command: fleetlayer-dashboard
-       grants: [access.check]
+       grants: [access.check, transcript.read]
        config:
          listen: 127.0.0.1:0
          base_url: https://dashboard.example.com
@@ -309,11 +311,12 @@ figures from an earlier month, and marks a figure not read for twice its interva
   says so and links Approvals, and one whose usage tier couldn't be set runs without it and says why. On Sessions filtered to one machine, New session starts with that machine chosen.
 - **Search** on the Sessions page looks through what every session said (its transcripts), as the signed-in person:
   only the nodes and sessions they may read, best matches first, each with the command that reads it from there, and
-  the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs the
-  delegate token (the control plane searches as the person) and a signed-in person, not the login key.
+  the nodes it couldn't search. It's a form, so the text never goes in an address or an access log. It needs a
+  signed-in person, not the login key, and reads [through the dashboard's node](#reading-sealed-conversations) where
+  that's set up, else with the delegate token (the control plane searches as the person).
 - A **session's page** reads its conversation as the signed-in person, with the same `read` check as `fleetlayer
-  transcript` and the phone app (the control plane's `GET /v1/sessions/timeline`, with the delegate token and their
-  `Fleetlayer-Person`). A session that isn't in their view of the fleet has no page (it's "Not here", so the page says
+  transcript` and the phone app: [through the dashboard's node](#reading-sealed-conversations) where that's set up,
+  else the control plane's `GET /v1/sessions/timeline` with the delegate token and their `Fleetlayer-Person`. A session that isn't in their view of the fleet has no page (it's "Not here", so the page says
   nothing of it); one they see but may not read shows the control plane's refusal with the rule that refused it. The
   login key's holder isn't a person the policy can judge, so their pages show no conversation and ask them to sign
   in with a passkey. The dashboard keeps nothing of a conversation, and the page is sent with `Cache-Control:
@@ -363,6 +366,36 @@ figures from an earlier month, and marks a figure not read for twice its interva
   machine health (`node.status`, `plugin.status`) to everyone who may look, as the Machines page always has.
 - A session lasts 12 hours, in memory: restarting the dashboard signs everyone out. Signing out at the sign-in
   service ends it here too (back-channel logout).
+
+
+## Reading sealed conversations
+
+A machine that seals its transcripts (`transcripts: {sealed: true}` in its node.yaml, [Sealed
+transcripts](envelopes.md#sealed-transcripts)) shows them only to its owner's own machines and devices, so the control
+plane, and a dashboard reading through it with a delegate token, gets only ciphertext. The dashboard reads them
+through its own node instead: the node asks for each page as `plugin:dashboard@<node>`, for the signed-in person, and
+the session's machine seals the page to the dashboard's node, which opens it and hands it to the dashboard. Nothing is
+kept; every answer is `Cache-Control: no-store`.
+
+Two settings turn it on:
+
+1. **The grant** in the dashboard's node.yaml entry: `grants: [access.check, transcript.read]`.
+2. **The policy names it** in `act_for_people` ([access control](access-control.md#plugins-that-read-for-people)):
+
+   ```yaml
+   act_for_people: ["plugin:dashboard@gateway"]   # one plugin on one node, never a pattern
+   ```
+
+Then each read is decided as the person's own `read`, exactly as on their phone, and audited as the dashboard reading
+for them. A machine that seals answers only when the dashboard's machine has the same owner as its own (her
+dashboard on one of her machines; a team's on the team's), and on a person's machine only for her. Elsewhere the page
+says the conversation is sealed to its owner's devices: on a household plane where the dashboard is yours, your
+partner's sealed machines open on her phone, not on your dashboard. A machine that doesn't seal serves it as the
+policy decides.
+
+Every process of the dashboard node's Unix user can claim to be the dashboard, so each of them can read as any person
+the dashboard serves. Run the dashboard on a Unix user and node of its own, with no agents beside it. Until both
+settings are there the dashboard reads with its delegate token as before, and a machine that seals refuses that.
 
 ## What it reads
 

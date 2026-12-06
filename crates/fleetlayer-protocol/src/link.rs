@@ -2442,6 +2442,10 @@ pub struct TranscriptRead {
     /// The control plane asks `node` to resolve it ([`method::RESOLVE`]) and goes on with the session ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<serde_json::Value>,
+    /// A plugin reading for a signed-in person (the dashboard, sc-10439): their ID (`p_…`). The control plane decides
+    /// it as that person's `read`, and only for a plugin its policy names in `act_for_people`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_person: Option<String>,
 }
 
 /// `link/transcript_serve`
@@ -2460,6 +2464,10 @@ pub struct TranscriptServe {
     /// The read goes through a share of this session the control plane holds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared: bool,
+    /// A person read through a delegate token (the dashboard before sc-10439): a node that seals refuses it, since only
+    /// the dashboard's own node can open what it seals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delegate: bool,
 }
 
 /// The person a transcript is read for ([`TranscriptServe::reader`]).

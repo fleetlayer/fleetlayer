@@ -621,6 +621,7 @@ async fn last_text(app: &App, tenant: &str, node: &str, session_id: &str, child:
         caller: parent.to_string(),
         reader: None,
         shared: false,
+        delegate: false,
     };
     let chunk: l::TranscriptChunk =
         peer.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(15)).await.ok()?;

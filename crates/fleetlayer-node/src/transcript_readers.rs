@@ -49,7 +49,10 @@ pub fn decide(
         Mine::Open => return Ok(()),
         Mine::Person(p) => p,
         Mine::Unknown(why) => {
-            if !caller.starts_with("person:") && caller.rsplit_once('@').is_some_and(|(_, n)| n == this_node) {
+            if reader.is_none()
+                && !caller.starts_with("person:")
+                && caller.rsplit_once('@').is_some_and(|(_, n)| n == this_node)
+            {
                 return Ok(());
             }
             return Err(format!(
@@ -71,9 +74,15 @@ pub fn decide(
             )),
         };
     }
-    let Some((_, node)) = caller.rsplit_once('@') else {
+    let Some((who, node)) = caller.rsplit_once('@') else {
         return Err(format!("{this_node} shows its transcripts only to its owner's machines"));
     };
+    // A plugin of one of her machines reading for a person (the dashboard, sc-10439): for her alone.
+    if let Some(r) = reader
+        && r.person_id != *owner
+    {
+        return Err(format!("{this_node} shows its transcripts only to its owner, and {who} reads for someone else"));
+    }
     if node == this_node || same_owner_nodes.iter().any(|n| n == node) {
         return Ok(());
     }
@@ -136,6 +145,11 @@ mod tests {
         assert!(d("person:masha", None, false).unwrap_err().contains("update the control plane"));
         assert!(d("person:dana", Some(&person("p_dana")), true).is_ok(), "through a share");
         assert!(d("fleetlayer@agents", None, true).is_ok(), "a session through a share");
+        // The dashboard reading for a person (sc-10439): on her machine, for her alone.
+        assert!(d("plugin:dashboard@masha-phone-box", Some(&person("p_masha")), false).is_ok());
+        let e = d("plugin:dashboard@masha-mac", Some(&person("p_nathan")), false).unwrap_err();
+        assert!(e.contains("reads for someone else"), "{e}");
+        assert!(d("plugin:dashboard@agents", Some(&person("p_masha")), false).is_err(), "not her machine");
     }
 
     #[test]
@@ -154,5 +168,7 @@ mod tests {
         assert!(e.contains("can't be confirmed") && e.contains("didn't answer"), "{e}");
         assert!(decide(&unknown, "mac", "person:masha", Some(&person("p_masha")), false, &[]).is_err());
         assert!(decide(&unknown, "mac", "person:x@mac", None, false, &[]).is_err(), "a person is never the node");
+        let e = decide(&unknown, "mac", "plugin:dashboard@mac", Some(&person("p_masha")), false, &[]);
+        assert!(e.is_err(), "a read for a person needs her confirmed as the owner");
     }
 }
