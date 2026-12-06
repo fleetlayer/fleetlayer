@@ -8,6 +8,9 @@ pub mod leases;
 pub mod local_send;
 pub mod peer_link;
 pub mod peer_send;
+pub mod sealed_address;
+pub mod sealed_directory;
+pub mod sealed_wire;
 pub mod states;
 pub mod sync_folder;
 

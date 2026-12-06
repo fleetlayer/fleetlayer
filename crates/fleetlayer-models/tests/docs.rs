@@ -91,6 +91,24 @@ fn the_internals_page_shows_the_models() {
     let old_yes = BrowserKeys { newest_answer_kept: false, ..keys };
     let old_yes = fleetlayer_models::shortest(&old_yes, browser_keys::NO_PAGE_AFTER_NO).expect("an old yes");
 
+    use fleetlayer_models::sealed_address::{self, SealedAddress};
+    use fleetlayer_models::sealed_directory::{self, SealedDirectory};
+    use fleetlayer_models::sealed_wire::{self, SealedWire};
+    let wire = SealedWire { refuse_after_sealing: true, count_from_naming: true, node_seals_itself: false };
+    let wire_gap = SealedWire { count_from_naming: false, ..wire };
+    let wire_gap = fleetlayer_models::shortest(&wire_gap, sealed_wire::NO_CLEAR_NAME).expect("a clear name");
+    let directory = SealedDirectory {
+        sender_is_named_node: true,
+        keep_highest: true,
+        drop_clear_names: true,
+        reader_restarts: false,
+    };
+    let restarted = SealedDirectory { reader_restarts: true, ..directory };
+    let restarted = fleetlayer_models::shortest(&restarted, sealed_directory::NO_ROLLBACK).expect("rolled back");
+    let address = SealedAddress { names_the_target: true, sealed_for_the_message: true, id_kept_while_fresh: true };
+    let replayed = SealedAddress { id_kept_while_fresh: false, ..address };
+    let replayed = fleetlayer_models::shortest(&replayed, sealed_address::ONCE).expect("twice");
+
     // the map of which section covers which part: each edge names a section, which must be on the page
     let sections = [
         ("device", "Device", "server", "Sync server", "Folder sync", "Folder sync: no write is lost"),
@@ -143,6 +161,14 @@ fn the_internals_page_shows_the_models() {
             "Switching a session's agent: one session in the tab, and it can read its note",
         ),
         (
+            "node",
+            "Target's node",
+            "plane",
+            "Control plane",
+            "Sealed names",
+            "Sealed names: the control plane never reads a session's name",
+        ),
+        (
             "dashboard",
             "View-only dashboard",
             "plane",
@@ -166,6 +192,12 @@ fn the_internals_page_shows_the_models() {
     let diagrams = [
         ("internals-map", map),
         ("browser-keys-states", browser_keys::state_diagram()),
+        ("sealed-wire-states", sealed_wire::state_diagram()),
+        ("sealed-wire-gap", sealed_wire::sequence_diagram(wire_gap)),
+        ("sealed-directory-states", sealed_directory::state_diagram()),
+        ("sealed-directory-restart", sealed_directory::sequence_diagram(restarted)),
+        ("sealed-address-states", sealed_address::state_diagram()),
+        ("sealed-address-replay", sealed_address::sequence_diagram(replayed)),
         ("browser-keys-swept", browser_keys::sequence_diagram(swept)),
         ("browser-keys-stale", browser_keys::sequence_diagram(old_yes)),
         ("leases-states", leases::state_diagram()),

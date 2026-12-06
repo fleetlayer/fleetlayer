@@ -30,6 +30,7 @@ flowchart LR
     sender["Sending session"] -- "Messages" --- node["Target's node"]
     node -- "Held messages" --- session["Paused session"]
     node -- "Switching agents" --- plane
+    node -- "Sealed names" --- plane
     dashboard["View-only dashboard"] -- "Browser keys" --- plane
 ```
 <!-- end generated -->
@@ -737,6 +738,159 @@ works):
   across restarts.
 - **Which answers are certain** is one list (`RpcError::certainly_not_started`) that the node and the control plane
   both use, and a refusal keeps its mark through a node that seals tab names.
+
+## Sealed names: the control plane never reads a session's name
+
+**How it works.** With names sealed ([Envelopes](envelopes.md#sealed-session-names)), nodes name sessions to the
+control plane by their session IDs, and only to each other by their tabs. A node learns from the plane's welcome that
+names are sealed, and seals from then on. It shows other nodes' sessions by names it opens from their sealed directory
+entries. It sends a message to a session on another node with an address only that node can open. The plane passes
+all of these on without reading them, so it could still try to misuse them: pass on an old entry again, put a name of
+its own beside a session, deliver a message to another session, or deliver it twice. Three models check that it
+can't, one per part.
+
+### On the wire: a plane that seals never receives a clear name
+
+A request works out the name it sends (a session's tab, or its ID once the node seals), then waits for the link if
+it's down. A plane can be restarted with sealing switched on while the link is down, so a name worked out before the
+node knew could reach a plane that seals. The node's link counts the times the node began sealing (the welcome
+raises the count before the new link is published), and a request is refused, to be asked again sealed, if the count
+changed after it was checked. The model (`crates/fleetlayer-models/src/sealed_wire.rs`) has one node, two of its
+requests and its session reports, a plane that may restart once with sealing on, and a link that may also drop.
+The rule: **a plane that seals never receives a clear name**. A node that seals on its own (`names: {sealed: true}`)
+never sends one at all.
+
+<!-- generated: sealed-wire-states -->
+```mermaid
+stateDiagram-v2
+    state "not asked" as Idle
+    state "named by its tab (sealing not heard of)" as NamedClear
+    state "named by its session ID" as NamedSealed
+    state "waiting for the link, named by its tab" as WaitingClear
+    state "waiting for the link, named by its ID" as WaitingSealed
+    state "sent or refused" as Done
+    Idle --> NamedClear: works out its name
+    Idle --> NamedSealed: works out its name
+    NamedClear --> WaitingClear: asks for the link, noting the sealing count
+    NamedSealed --> WaitingSealed: asks for the link, noting the sealing count
+    WaitingClear --> Done: sent, or refused if the node began sealing since
+    WaitingSealed --> Done: sent, or refused if the node began sealing since
+    [*] --> Idle
+```
+<!-- end generated -->
+
+Without the count, the model finds a request that waited out the restart and went under its tab (sc-10036, fixed).
+With the count taken when a request starts waiting, as built, it still finds one. The request works out its name while
+the link is down, the link comes back sealed before the request asks for it, and the request takes the new count:
+
+<!-- generated: sealed-wire-gap -->
+```mermaid
+sequenceDiagram
+    participant N as Node
+    participant P as Control plane
+    Note over P: restarts, sealing names: the link drops
+    Note over N: request 0 names a session by its tab, count 0
+    P ->> N: welcome: names are sealed (the node begins sealing, count goes up)
+    Note over N: request 0 finds the link up, count 1
+    N ->> P: request 0, naming a session by its tab
+```
+<!-- end generated -->
+
+That gap is open (sc-10145). The fix the model checks takes the count where the name is worked out.
+
+### The directory: a reader shows only names the session's node sealed
+
+Each node puts its sessions' names in its reports as entries sealed to the nodes it trusts, with a sequence number
+that only grows. A reader believes an entry only from the node it names, keeps the highest sequence it has opened for
+each session, and drops every name the plane puts beside a session in the clear. The model
+(`crates/fleetlayer-models/src/sealed_directory.rs`) has one session, renamed once. Another node can seal an entry
+naming that session, and the plane answers the reader with any entry it has seen, a name of its own, or nothing. The
+rules: **a reader shows only a name the session's node sealed for it**, and **never an older name after a newer one**.
+Each check is needed: without any one of them, the model finds a run that breaks a rule.
+
+<!-- generated: sealed-directory-states -->
+```mermaid
+stateDiagram-v2
+    state "no name" as Nothing
+    state "the session's first name" as First
+    state "its new name" as Second
+    First --> Second: an entry from the session's node, no older than one opened
+    Nothing --> First: an entry from the session's node, no older than one opened
+    Nothing --> Second: an entry from the session's node, no older than one opened
+    [*] --> Nothing
+```
+<!-- end generated -->
+
+The sequences a reader has opened are kept in memory only, so after it restarts the plane can show it a session's
+older name until a newer entry comes (as documented). It's still a name the session once had, sealed by its node:
+
+<!-- generated: sealed-directory-restart -->
+```mermaid
+sequenceDiagram
+    participant B as The session's node
+    participant P as Control plane
+    participant C as Reader
+    B ->> P: entry 1: the first name, sealed
+    Note over B: the session is renamed
+    B ->> P: entry 2: the new name, sealed
+    P ->> C: entry 2: shows the new name
+    Note over C: restarts, forgetting what it opened
+    P ->> C: entry 1: shows the first name
+```
+<!-- end generated -->
+
+The same happens once a reader has seen more than 20,000 sessions and starts its memory again. A node's own sequence
+is in memory too: after the node restarts, its sequence starts again from its clock. If the clock stepped back past
+its last sequence, readers refuse its renamed sessions' new entries, and keep showing the older names, until the
+clock catches up.
+
+### The sealed address: a message reaches the session it names, once
+
+The address carries the target's tab, the sending session and the message's delivery ID, sealed to the target node.
+The target node refuses an address over ten minutes old. It checks the address was sealed for this sending session and
+this delivery ID, and that it names the session the plane delivered to. Then it hands the message over once per
+delivery ID, as it does every delivery. The model (`crates/fleetlayer-models/src/sealed_address.rs`) has two sessions,
+one of which may take the other's name, and one sealed message. The plane delivers it to either session, under either
+delivery ID, as often as it likes; it can also send deliveries of its own. The rules: **a sealed message reaches only
+the session it names**, and **at most once**.
+
+<!-- generated: sealed-address-states -->
+```mermaid
+stateDiagram-v2
+    state "fresh, not delivered" as Fresh
+    state "delivered: its ID remembered" as Delivered
+    state "over ten minutes old" as Stale
+    Delivered --> Stale: ten minutes old: refused from now on
+    Fresh --> Delivered: delivered to the session it names, as the message it was sealed for
+    Fresh --> Stale: ten minutes old: refused from now on
+    [*] --> Fresh
+```
+<!-- end generated -->
+
+It found that the node forgot a delivery ID sooner than the address stopped working, in two ways. It remembers at most
+512 IDs, and a plane picks the IDs of the deliveries it starts itself. It remembers each for ten minutes from its
+claim by its own clock, while the address's age counts from the sealer's clock, which may be up to a minute ahead. So
+a plane that sends enough deliveries of its own, or waits out that minute, can deliver a sealed message twice:
+
+<!-- generated: sealed-address-replay -->
+```mermaid
+sequenceDiagram
+    participant P as Control plane
+    participant N as Target node
+    P ->> N: the sealed message, to session 0: delivered
+    P ->> N: deliveries of its own: the message's ID is pushed out
+    P ->> N: the sealed message, to session 0: delivered
+```
+<!-- end generated -->
+
+That gap is open (sc-10148). The fix the model checks keeps each sealed message's delivery ID until its address can't
+be fresh any more, on disk, and never pushes one out early.
+
+### What they leave out
+
+Re-keying (a node's sealing key replaced, and a sender refusing an older binding) and sealed starts aren't modelled.
+Nor is what the plane can learn from what it still sees in the clear: session IDs, timing, and a start's folder
+(sc-10058).
 
 ## Browser keys: a key that can't sign in shows nothing more
 

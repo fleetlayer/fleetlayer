@@ -93,6 +93,13 @@ Most releases need only the installer or a node's own update. These need more, o
   full when only part went in, however long ago). Your next message sends a held one first when the box still holds
   exactly it, so they arrive in order. A held message resolves by itself once its box empties, as sent or gone, through
   each session's new `leftSays` and `resolvedSays`.
+- **Internals: sealed names are model-checked** (sc-10144). Three models check that a plane that seals never receives a
+  clear name, that a node shows only names the session's node sealed (never an older one after a newer), and that a
+  sealed message reaches only the session it names, once. They found two gaps, both open and filed: a request that
+  works out its name while the link is down and finds the link back, sealed, can still go under its tab (sc-10145);
+  and a plane can deliver a sealed message twice by pushing its delivery ID out of the node's memory, or once the ID
+  runs out while the address, by a clock up to a minute ahead, is still fresh (sc-10148)
+  ([Internals](internals.md#sealed-names-the-control-plane-never-reads-a-sessions-name)).
 - **Internals: browser keys are model-checked** (sc-10103). A new section shows a tab's sign-in as a state machine and
   checks that a challenge signs in once, that no page is shown on a "yes" older than a "no" the dashboard heard, and
   that the idle sweep spares a key used since it read it. The model found two races, both now fixed: the sweep revoked
