@@ -14,6 +14,10 @@ settings:
     # The App Group the app shares with its share extension: the sessions to offer (share.json) and a copy of each
     # device token in the Keychain. App Group IDs are unique across all teams: a build under another team needs its own.
     APP_GROUP: group.$(APP_ID)
+    # Xcode's compilation cache (sc-10536), in one folder for every worktree and DerivedData folder on this machine, so
+    # a clean build in a new worktree reuses what another built (15 s became 11 to 12 s on a Mac).
+    COMPILATION_CACHE_ENABLE_CACHING: YES
+    COMPILATION_CACHE_CAS_PATH: $(HOME)/Library/Developer/Xcode/CompilationCache.noindex
 packages:
   # Crash reports: the shared Kotlin calls sentry-cocoa through Sentry's Kotlin Multiplatform SDK, which is built
   # against this version (gradle/libs.versions.toml). MIT, listed in NOTICE.

@@ -3862,3 +3862,22 @@ docs. Rough edges still open are stories on the Fleetlayer board.
   control plane logs the gaps at start with `sealed_names` on.
 - **Where it lives now:** `docs/envelopes.md` (Sealed session names), `docs/events.md` (Events nobody hears). The
   guide: a checklist for switching on sealed names (every pair anchored, fallbacks named by session ID).
+
+## Agents building one iOS app in many worktrees: what to share, and what it buys
+
+- **What it is:** each agent works in its own git worktree with its own DerivedData, so every first build there is a
+  clean one. Measured on Fleetlayer's phone app (Xcode 27, a Kotlin Multiplatform framework, a few hundred lines of
+  Swift and sentry-cocoa as a Swift package), 7 Dec 2026, sc-10536: a fresh worktree's first build took 39 s on a Mac.
+  The Kotlin compile already came from Gradle's local build cache (`org.gradle.caching=true`, shared by every worktree
+  through `~/.gradle`); the Kotlin framework's link (about 20 s) can't be cached. Xcode's own part was 15 s clean and
+  11 to 12 s with Xcode's compilation cache warm from another worktree. In CI the same build spent 2 min 20 s just
+  cloning sentry-cocoa.
+- **How it was solved:** `COMPILATION_CACHE_ENABLE_CACHING: YES` with `COMPILATION_CACHE_CAS_PATH` set to one folder
+  in the home directory (project.yml), so every worktree and DerivedData folder on a machine shares it (about 270 MB
+  for this app). In CI, `actions/cache` keeps the Swift packages' checkouts (keyed on the pinned versions) and that
+  folder (keyed on the Swift, restored from the last one). The settings work from project.yml or from the
+  `xcodebuild` command line alike (12 s and 267 MB, against 11 s and 296 MB). A remote cache (Xcode's
+  `COMPILATION_CACHE_REMOTE_SERVICE_PATH` talks gRPC over a Unix socket to a service such as Tuist's) wasn't worth
+  running for a few seconds a build; an app with a lot of Swift is where it pays.
+- **Where it lives now:** `apps/mobile/iosApp/project.yml`, `.github/workflows/mobile.yml` and `ios-screenshots.yml`.
+  The guide: build caches for a fleet of agents (Gradle, kache for Rust, Xcode), measured before and after.

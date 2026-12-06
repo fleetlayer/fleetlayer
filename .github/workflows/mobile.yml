@@ -106,6 +106,20 @@ jobs:
       - name: Shared tests (iOS simulator)
         working-directory: apps/mobile
         run: ./gradlew --console=plain :shared:iosSimulatorArm64Test
+      # The Swift packages' checkouts (cloning sentry-cocoa took 2 min 20 s of the host's build), keyed on the versions
+      # project.yml pins, and Xcode's compilation cache (sc-10536, project.yml's COMPILATION_CACHE_CAS_PATH), keyed on
+      # the app's Swift and taken from the last one when it changes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/mobile/iosApp/build/SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ios-spm-${{ hashFiles('apps/mobile/iosApp/project.yml') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Developer/Xcode/CompilationCache.noindex
+          key: ios-xcode-cas-${{ hashFiles('apps/mobile/iosApp/project.yml', 'apps/mobile/iosApp/**/*.swift') }}
+          restore-keys: ios-xcode-cas-
       - name: iOS host, for the simulator
         working-directory: apps/mobile/iosApp
         run: |
