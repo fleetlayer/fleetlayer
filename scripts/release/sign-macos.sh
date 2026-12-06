@@ -111,14 +111,26 @@ ditto -c -k --keepParent "$tmp/notarize" "$tmp/notarize.zip"
 printf '%s\n' "$APPLE_NOTARY_KEY" > "$tmp/notary_key.p8"
 auth=(--key "$tmp/notary_key.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID")
 
-# notarytool's exit status alone doesn't say whether Apple accepted the binaries: the submission's status does
-set +e
-xcrun notarytool submit "$tmp/notarize.zip" "${auth[@]}" --wait --timeout 1h --output-format json > "$tmp/submission.json"
-submit_status=$?
-set -e
-cat "$tmp/submission.json"; echo
-id=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$tmp/submission.json" | head -1)
-status=$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' "$tmp/submission.json" | head -1)
+# notarytool's exit status alone doesn't say whether Apple accepted the binaries: the submission's status does.
+# Apple's service sometimes times out (NSURLErrorDomain -1001) before it has the upload, or while we wait: a submit
+# that never got an ID is sent again, and a submission that has an ID but no final status is waited on again, a few
+# times, so one slow answer doesn't fail an hour-long build.
+id='' status='' submit_status=0
+for attempt in 1 2 3; do
+  set +e
+  if [ -z "$id" ]; then
+    xcrun notarytool submit "$tmp/notarize.zip" "${auth[@]}" --wait --timeout 1h --output-format json > "$tmp/submission.json"
+  else
+    xcrun notarytool wait "$id" "${auth[@]}" --timeout 1h --output-format json > "$tmp/submission.json"
+  fi
+  submit_status=$?
+  set -e
+  cat "$tmp/submission.json"; echo
+  id=${id:-$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$tmp/submission.json" | head -1)}
+  status=$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' "$tmp/submission.json" | head -1)
+  case "$status" in Accepted | Invalid | Rejected) break ;; esac
+  [ "$attempt" = 3 ] || { echo "notarytool gave no final answer (exit $submit_status, try $attempt): trying again in $((attempt * 30))s" >&2; sleep $((attempt * 30)); }
+done
 if [ -n "$id" ]; then
   # Apple's report: lists any problems, and warnings even when it accepts the binaries
   xcrun notarytool log "$id" "${auth[@]}" || true
