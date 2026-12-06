@@ -24,6 +24,7 @@ mod pages;
 mod plane_root;
 mod presence;
 mod relocate;
+mod restart;
 mod run;
 mod secrets;
 mod secretspec;
@@ -610,6 +611,12 @@ enum SessionCommand {
     /// --note-file note.md` switches the session you're in. Once it's idle (end your turn), its node closes it and
     /// starts the new agent there with your note and how to read the old transcript; it keeps its usage tier and the
     /// session that started it. If the new one doesn't start, the old one is resumed with a line saying why.
+    /// Restart a session so it picks up what changed since it started (a harness upgrade, a new MCP server): its
+    /// agent closed and resumed by its ID in the same tab, keeping its tier, project, shares, subscriptions, watches
+    /// and parent. Waits until it's idle with nothing typed and no prompt (`--now` cuts a turn). It's told it was
+    /// restarted only if it was working or had background work, which doesn't survive. `--all`, `--harness`,
+    /// `--project` or `--tab` roll through this node's sessions one at a time (`--dry-run` lists them).
+    Restart(restart::RestartArgs),
     Switch {
         /// A tab or session ID on this node; the session you're in when absent.
         session: Option<String>,
@@ -3429,6 +3436,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             print_acted(&v, cli.json);
         }
         Command::Node { command: NodeCommand::Drain(a) } => drain::run(&peer, a, caller(), cli.json).await?,
+        Command::Session { command: SessionCommand::Restart(a) } => restart::run(&peer, a, caller(), cli.json).await?,
         Command::Session { command: SessionCommand::Close { to, discard_draft, why } } => {
             let req = json!({"to": to, "discardDraft": discard_draft, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_close", &req, std::time::Duration::from_secs(60)).await?;
@@ -3476,6 +3484,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 | SessionCommand::Command { .. }
                 | SessionCommand::Handoff { .. }
                 | SessionCommand::Switch { .. }
+                | SessionCommand::Restart(_)
                 | SessionCommand::HandoffNote { .. }
                 | SessionCommand::Share { .. }
                 | SessionCommand::Unshare { .. }

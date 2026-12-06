@@ -409,6 +409,12 @@ impl Registry {
     pub async fn get(&self, id: &str) -> Option<Session> {
         self.sessions.read().await.get(id).cloned().map(|s| self.finish(s))
     }
+    /// Send session `id` as it is again to whoever follows the changes (a restart that ended, `restart.rs`).
+    pub async fn resend(&self, id: &str) {
+        if let Some(s) = self.sessions.read().await.get(id).cloned() {
+            self.emit(Change::Updated { session: Box::new(s) });
+        }
+    }
 
     fn emit(&self, c: Change) {
         let c = match c {

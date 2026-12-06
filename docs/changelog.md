@@ -92,6 +92,12 @@ Most releases need only the installer or a node's own update. These need more, o
   a changed question doesn't notify again, a session notifies at most once a minute, and a low-priority one doesn't
   notify. The plane takes `person.asked` only from the node's plugin named `questions`, about a session that node has,
   and names the session itself. `--to` takes a handle (`dana`, `@dana`) and refuses anything else.
+- **`fleetlayer session restart`: restart a session so it picks up a change** (sc-10353). Its agent is closed and
+  resumed by its session ID in the same tab and folder, once it's idle with nothing typed and no prompt, keeping its
+  tier, project, shares, subscriptions, watches and parent (which hears nothing). A session restarted while working or
+  with background tasks is told so, with the tasks that stopped. `--all`, `--harness`, `--project` or `--tab` roll
+  through a machine's sessions one at a time (`--dry-run` first). [Usage](usage.md#restarting-sessions) lists which
+  changes need a restart.
 - **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
   to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
   for when they truly can't go on without the answer.

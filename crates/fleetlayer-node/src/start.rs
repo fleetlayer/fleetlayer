@@ -65,7 +65,12 @@ pub async fn open(
         let from = caller.map(|c| format!("{}@{}", c.name(), node.name));
         let wire_caller = Session::caller_on(node, caller).await?;
         room_here(node, &wire_caller).await?;
+        // A restart's resume keeps the session that started it: nothing new to record (`restart.rs`).
+        let restart = spec.resume.as_deref().is_some_and(crate::restart::is_restarting);
         let started = here(node, spec, from.as_deref()).await?;
+        if restart {
+            return Ok(started);
+        }
         // Who started it, for the control plane to record (starts through it are recorded there). A request of its
         // own, named now and sent only if nothing became sealed since (sc-10036, sc-10145).
         crate::link::one_request(async {

@@ -47,6 +47,7 @@ mod plugins;
 mod pq;
 mod projects;
 mod readings;
+mod restart;
 mod says;
 mod seal_devices;
 mod sealed;

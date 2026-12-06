@@ -643,7 +643,8 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
                         push_all(&node, &peer).await
                     }
                     Ok(Change::Updated { session }) => {
-                        let mut one = [serde_json::to_value(&session).unwrap_or_default()];
+                        // A session being restarted isn't shown as ended (`restart.rs`).
+                        let mut one = [crate::restart::shown(serde_json::to_value(&session).unwrap_or_default())];
                         crate::sealed_directory::add_entries(&node, &mut one).await;
                         let [session] = one;
                         peer.notify(l::method::SESSION, &SessionPush { session });
@@ -696,8 +697,14 @@ where
 }
 
 async fn push_all(node: &Node, peer: &Peer) {
-    let mut sessions: Vec<Value> =
-        node.registry.all().await.iter().filter_map(|s| serde_json::to_value(s).ok()).collect();
+    let mut sessions: Vec<Value> = node
+        .registry
+        .all()
+        .await
+        .iter()
+        .filter_map(|s| serde_json::to_value(s).ok())
+        .map(crate::restart::shown)
+        .collect();
     // With names sealed, each session's names go sealed beside them too (sc-9581, 2b).
     crate::sealed_directory::add_entries(node, &mut sessions).await;
     peer.notify(l::method::SESSIONS, &SessionsPush { sessions });

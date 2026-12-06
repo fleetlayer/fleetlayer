@@ -297,6 +297,12 @@ fleetlayer session handoff api@laptop --to server --cwd ~/src/api --note-file ha
 fleetlayer session handoff-note h0123456789abcdef   # the note again (the new session's first prompt names it)
 ```
 
+**Restart a session** so it picks up a change it loaded at start (a harness upgrade, a new MCP server):
+`fleetlayer session restart <tab> --reason "…"` (yourself, with no tab: end your turn after). It's closed and resumed
+by its ID in the same tab once it's idle with nothing typed and no prompt, keeping its subscriptions, watches and
+parent. A session restarted mid-work or with background tasks gets a line saying so and naming the tasks that stopped:
+start again those you still need, and carry on. `--all --dry-run`, then `--all`, rolls through a machine's sessions.
+
 A handoff that says the new session "may have started all the same" may well have: find it with `fleetlayer sessions`
 before you hand off again, or there may be two.
 

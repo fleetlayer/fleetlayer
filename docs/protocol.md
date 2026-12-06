@@ -58,7 +58,10 @@ Fleetlayer's extensions is still a valid ACP agent to any other ACP client.
   subkind is the sender's, so it never decides, and the control plane refuses a message or service send that names a
   `usage.` subkind. A `link/session_handoff` with `switch: true`
   (`fleetlayer session switch`) replaces a closed session in its own tab: the control plane gives the new session its
-  usage tier and its parent. A node that drops held messages (`reason`: `ended`, the session ended while
+  usage tier and its parent. While a node restarts a session (`fleetlayer session restart`: closed and resumed by its
+  ID in its tab), it reports it running with status `unknown` and `meta.restarting: true` from the close until it's back
+  (five minutes at most), so nobody hears it's gone, and its resume sends no `link/session_parent`: the parent stays.
+  A node that drops held messages (`reason`: `ended`, the session ended while
   paused; `cap`, past the cap of 50; `failed`, one couldn't be handed over when it carried on) says so with `link/usage_dropped` `{sessionId, count, senders, reason}`, which the
   control plane publishes as `usage.dropped`. `link/session_tier` `{to, tier?, unpause?, caller, callerSessionId?, why?}` sets
   a session's tier: checked as `close` on it, except a session lowering its own (or giving itself one). "Its own" is

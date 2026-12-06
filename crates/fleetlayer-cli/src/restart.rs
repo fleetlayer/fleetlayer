@@ -1,0 +1,275 @@
+//! `fleetlayer session restart`: restart one session (close it and resume it by its ID in the same tab), or roll a
+//! restart through many, one at a time (sc-10353). The node does each restart (`crates/fleetlayer-node/src/restart.rs`).
+
+use std::time::Duration;
+
+use clap::Args;
+use fleetlayer_plugin::Peer;
+use serde_json::{Value, json};
+
+#[derive(Args, Debug)]
+pub struct RestartArgs {
+    /// The session: a tab or session ID on this node. With none and no --all, --harness, --project or --tab, the
+    /// session you're in.
+    pub session: Option<String>,
+    /// Restart every running session on this node, one at a time, waiting for each to come back before the next.
+    #[arg(long)]
+    pub all: bool,
+    /// Roll through this node's sessions of this harness (claude, codex).
+    #[arg(long)]
+    pub harness: Option<String>,
+    /// Roll through this node's sessions in this project.
+    #[arg(long)]
+    pub project: Option<String>,
+    /// Roll through this node's sessions whose tab matches (`*` matches any run of characters).
+    #[arg(long)]
+    pub tab: Option<String>,
+    /// Only sessions whose agent started before this time (RFC 3339): to carry on a rolling restart that stopped, give
+    /// the time it printed.
+    #[arg(long)]
+    pub started_before: Option<String>,
+    /// List what would be restarted and what would be skipped, and restart nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Why, in one line: the restarted sessions that were working or had background work are told it.
+    #[arg(long)]
+    pub reason: Option<String>,
+    /// Restart a working session at once, cutting its turn, instead of waiting for it to end.
+    #[arg(long)]
+    pub now: bool,
+    /// One session: wait until it's back (or failed) and say how it went.
+    #[arg(long)]
+    pub wait: bool,
+    /// Rolling: how long to wait for a working session's turn to end before skipping it (10m by default).
+    #[arg(long, default_value = "10m")]
+    pub idle_wait: String,
+    #[arg(long, env = "FLEETLAYER_WHY")]
+    pub why: Option<String>,
+}
+
+impl RestartArgs {
+    fn rolling(&self) -> bool {
+        self.all || self.harness.is_some() || self.project.is_some() || self.tab.is_some()
+    }
+}
+
+/// The longest one restart can take: its wait for a safe moment, the close, the resume and a margin.
+fn within(idle: u64) -> Duration {
+    Duration::from_secs(idle + 5 * 60)
+}
+
+pub async fn run(peer: &Peer, a: RestartArgs, caller: Value, json_out: bool) -> anyhow::Result<()> {
+    if !a.rolling() {
+        anyhow::ensure!(
+            a.started_before.is_none() && !a.dry_run,
+            "--started-before and --dry-run are for a rolling restart"
+        );
+        let idle = 30 * 60;
+        let req = json!({"to": a.session, "reason": a.reason, "now": a.now, "wait": a.wait, "why": a.why,
+            "caller": caller});
+        let v: Value = peer.request_within("node/session_restart", &req, within(idle)).await?;
+        if json_out {
+            println!("{v}");
+        } else if a.wait {
+            println!("{}", said(&v));
+            anyhow::ensure!(v["result"] != "failed", "the restart failed");
+        } else {
+            println!("Restarting {} {}.", v["restarting"].as_str().unwrap_or("?"), v["when"].as_str().unwrap_or(""));
+        }
+        return Ok(());
+    }
+    anyhow::ensure!(
+        a.session.is_none(),
+        "name one session, or choose sessions with --all, --harness, --project or --tab"
+    );
+    let idle = fleetlayer_protocol::mcp::duration_secs(&a.idle_wait, "--idle-wait").map_err(|e| anyhow::anyhow!(e))?;
+    let list: Value = peer.request_within("node/sessions", &json!({}), Duration::from_secs(30)).await?;
+    let node = list["node"].as_str().unwrap_or("?").to_string();
+    let me = caller["sessionId"].as_str().map(str::to_string);
+    let began = jiff::Timestamp::now();
+    let before = a.started_before.as_deref().map(str::parse::<jiff::Timestamp>).transpose()?;
+    let (mut chosen, mut mine) = (vec![], None);
+    for s in list["sessions"].as_array().into_iter().flatten() {
+        if !chosen_by(s, &a, before) {
+            continue;
+        }
+        // The session running this goes last: its restart ends this command.
+        if me.as_deref().is_some_and(|m| s["sessionId"].as_str() == Some(m)) {
+            mine = Some(s.clone());
+        } else {
+            chosen.push(s.clone());
+        }
+    }
+    chosen.extend(mine.clone());
+    let name = |s: &Value| format!("{}@{node}", s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or("?"));
+    if a.dry_run {
+        let rows: Vec<Value> = chosen
+            .iter()
+            .map(|s| json!({"session": name(s), "sessionId": s["sessionId"], "now": blocker(s).unwrap_or("ready")}))
+            .collect();
+        if json_out {
+            println!("{}", json!({"wouldRestart": rows}));
+        } else {
+            for r in &rows {
+                println!("{}\t{}", r["session"].as_str().unwrap_or("?"), r["now"].as_str().unwrap_or("?"));
+            }
+            println!("{} sessions; nothing restarted (--dry-run).", rows.len());
+        }
+        return Ok(());
+    }
+    let (mut outcomes, mut skipped) = (vec![], vec![]);
+    for (i, s) in chosen.iter().enumerate() {
+        let id = s["sessionId"].as_str().unwrap_or_default();
+        let last_is_me = mine.as_ref().is_some_and(|m| m["sessionId"] == s["sessionId"]);
+        if !json_out {
+            eprintln!("[{}/{}] {}", i + 1, chosen.len(), name(s));
+        }
+        // A draft or a prompt now: skipped at once, never waited on.
+        if let Some(b @ ("someone's text is in its input line" | "a prompt is waiting for an answer")) = blocker(s) {
+            skipped.push(json!({"session": name(s), "detail": b}));
+            continue;
+        }
+        let req = json!({"to": id, "reason": a.reason, "now": a.now, "wait": !last_is_me, "idleWithin": idle,
+            "why": a.why, "caller": caller});
+        let v: Value = match peer.request_within("node/session_restart", &req, within(idle)).await {
+            Ok(v) => v,
+            Err(e) => json!({"session": name(s), "result": "failed", "detail": e.to_string()}),
+        };
+        match v["result"].as_str().unwrap_or_default().to_string().as_str() {
+            "skipped" => skipped.push(v.clone()),
+            "failed" => {
+                outcomes.push(v);
+                report(&outcomes, &skipped, began, json_out);
+                anyhow::bail!("stopped at the first failure: carry on with --started-before {began}");
+            }
+            _ => {}
+        }
+        outcomes.push(v);
+    }
+    report(&outcomes, &skipped, began, json_out);
+    Ok(())
+}
+
+/// Whether a session of the node's list is one the rolling restart chose.
+fn chosen_by(s: &Value, a: &RestartArgs, before: Option<jiff::Timestamp>) -> bool {
+    let m = &s["meta"];
+    let running = s["ended"].is_null() && m["running"].as_bool() != Some(false);
+    let harness = m["harness"].as_str().unwrap_or("claude").split('-').next().unwrap_or_default();
+    if !running || m["tab"].as_str().is_none() || !matches!(harness, "claude" | "codex") {
+        return false;
+    }
+    if a.harness.as_deref().is_some_and(|h| h != harness) || a.project.as_deref().is_some_and(|p| m["project"] != p) {
+        return false;
+    }
+    if let Some(t) = &a.tab {
+        let f = fleetlayer_protocol::session_list::Filter { tab: Some(t.clone()), ..Default::default() };
+        if !fleetlayer_protocol::session_list::keep(&fleetlayer_protocol::session_list::flat(s, ""), &f) {
+            return false;
+        }
+    }
+    let started = m["startedAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
+    !matches!((before, started), (Some(b), Some(st)) if st >= b)
+}
+
+/// What would hold a session's restart back now, as the node decides it (`restart::not_safe`).
+fn blocker(s: &Value) -> Option<&'static str> {
+    let m = &s["meta"];
+    if m["input"] == "draft" || m["leftSays"].as_array().is_some_and(|l| !l.is_empty()) {
+        return Some("someone's text is in its input line");
+    }
+    if !m["prompt"].is_null() || m["status"] == "blocked" {
+        return Some("a prompt is waiting for an answer");
+    }
+    (m["status"] == "working").then_some("it's working: waits for its turn to end")
+}
+
+fn said(v: &Value) -> String {
+    if let Some(r) = v["restarting"].as_str() {
+        return format!("{r}: restarting now, last (the session running this command)");
+    }
+    let s = v["session"].as_str().unwrap_or("?");
+    match (v["result"].as_str(), v["detail"].as_str()) {
+        (Some("restarted"), _) if v["told"] == true => format!("{s}: restarted, and told to carry on"),
+        (Some("restarted"), _) => format!("{s}: restarted"),
+        (Some(r), Some(d)) => format!("{s}: {r}: {d}"),
+        (r, _) => format!("{s}: {}", r.unwrap_or("?")),
+    }
+}
+
+fn report(outcomes: &[Value], skipped: &[Value], began: jiff::Timestamp, json_out: bool) {
+    if json_out {
+        println!("{}", json!({"restarts": outcomes, "skipped": skipped, "began": began.to_string()}));
+        return;
+    }
+    for v in outcomes {
+        println!("{}", said(v));
+    }
+    if !skipped.is_empty() {
+        println!("Skipped, to restart once they're free:");
+        for v in skipped {
+            println!("  {}: {}", v["session"].as_str().unwrap_or("?"), v["detail"].as_str().unwrap_or("?"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(tab: &str, status: &str, extra: Value) -> Value {
+        let mut s = json!({"sessionId": format!("id-{tab}"), "ended": null,
+            "meta": {"tab": tab, "status": status, "harness": "claude", "startedAt": "2026-12-06T10:00:00Z"}});
+        if let (Some(m), Some(e)) = (s["meta"].as_object_mut(), extra.as_object()) {
+            m.extend(e.clone());
+        }
+        s
+    }
+
+    fn args() -> RestartArgs {
+        RestartArgs {
+            session: None,
+            all: true,
+            harness: None,
+            project: None,
+            tab: None,
+            started_before: None,
+            dry_run: false,
+            reason: None,
+            now: false,
+            wait: false,
+            idle_wait: "10m".into(),
+            why: None,
+        }
+    }
+
+    #[test]
+    fn a_rolling_restart_chooses_running_agents_by_harness_project_tab_and_start() {
+        let a = args();
+        assert!(chosen_by(&session("ci", "idle", json!({})), &a, None));
+        assert!(!chosen_by(&session("ci", "idle", json!({"running": false})), &a, None), "not running");
+        assert!(!chosen_by(&session("sh", "idle", json!({"harness": "pi"})), &a, None), "no restart for that harness");
+        let b = RestartArgs { harness: Some("codex".into()), ..args() };
+        assert!(!chosen_by(&session("ci", "idle", json!({})), &b, None));
+        let p = RestartArgs { project: Some("web".into()), ..args() };
+        assert!(chosen_by(&session("ci", "idle", json!({"project": "web"})), &p, None));
+        assert!(!chosen_by(&session("ci", "idle", json!({"project": "api"})), &p, None));
+        let t = RestartArgs { tab: Some("hosted *".into()), ..args() };
+        assert!(chosen_by(&session("hosted ui", "idle", json!({})), &t, None));
+        assert!(!chosen_by(&session("ci", "idle", json!({})), &t, None));
+        let later: jiff::Timestamp = "2026-12-06T11:00:00Z".parse().unwrap();
+        let earlier: jiff::Timestamp = "2026-12-06T09:00:00Z".parse().unwrap();
+        assert!(chosen_by(&session("ci", "idle", json!({})), &a, Some(later)));
+        assert!(!chosen_by(&session("ci", "idle", json!({})), &a, Some(earlier)), "restarted since: done already");
+    }
+
+    #[test]
+    fn drafts_and_prompts_hold_a_restart_back_and_a_turn_is_waited_for() {
+        assert_eq!(
+            blocker(&session("a", "idle", json!({"input": "draft"}))),
+            Some("someone's text is in its input line")
+        );
+        assert_eq!(blocker(&session("a", "blocked", json!({}))), Some("a prompt is waiting for an answer"));
+        assert_eq!(blocker(&session("a", "working", json!({}))), Some("it's working: waits for its turn to end"));
+        assert_eq!(blocker(&session("a", "idle", json!({"input": "empty"}))), None);
+    }
+}

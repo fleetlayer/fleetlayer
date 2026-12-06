@@ -309,6 +309,10 @@ server (12 of 40 sessions), agents (3 sessions, swapping out 2 MB a second). Sta
 session close <tab>@laptop; it can be resumed later by its session ID).
 ```
 
+To have sessions pick up a new MCP server or an upgrade of their agent, restart them: `fleetlayer session restart
+worker`, or `--all --dry-run` and then `--all` for every session on the machine, one at a time ([Usage: restarting
+sessions](../usage.md#restarting-sessions) lists which changes need it).
+
 It names only nodes you may start on, emptiest first. Closing loses nothing: note the session ID (`fleetlayer
 sessions --json`), close it, and `fleetlayer session resume <session-id>` brings it back, here or `--on` another node.
 Work that should carry on elsewhere moves with `fleetlayer session handoff --to <node>`, which takes the session's

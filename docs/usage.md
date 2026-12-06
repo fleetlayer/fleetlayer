@@ -109,6 +109,48 @@ usage:
 The check runs every minute. `/healthz` reports a problem when it hasn't run for 15 minutes while sessions are
 paused, since they wouldn't carry on.
 
+## Restarting sessions
+
+A running agent keeps what it loaded when it started. To have a session pick up a change, restart it: its node closes
+its agent and resumes it by its session ID in the same tab and folder.
+
+```sh
+fleetlayer session restart worker --reason "new MCP server"   # a session on this machine (yours, with no name)
+fleetlayer session restart worker --wait                      # wait until it's back, and say how it went
+fleetlayer session restart --all --dry-run                    # what a rolling restart of this machine would do
+fleetlayer session restart --harness claude --reason "Claude Code upgrade"
+```
+
+**What it keeps.** Everything kept by the session ID: its usage tier, project, shares, subscriptions and watches, and
+the session that started it, which hears nothing about the restart. While it restarts, the fleet shows it as
+`unknown` (with `restarting`), never as gone. The arguments in node.yaml's `harnesses:` (`--dangerously-skip-permissions`
+and the rest) apply as at every resume. Claude Code and Codex sessions can be restarted.
+
+**When.** It waits for a safe moment: never while someone's text is in its input line or a prompt, menu or dialog
+shows, and a working session only once its turn ends (`--now` cuts the turn). After the resume, a session that was
+working, or had background work running, is told in one line that it was restarted, why (`--reason`), and which
+background tasks stopped (shells, Monitors and agents don't survive their process), and to carry on. A session that
+was idle with nothing running is told nothing, and opens idle.
+
+**Rolling.** `--all`, `--harness`, `--project` or `--tab` (`*` matches any run of characters) restart this node's
+sessions one at a time, each waited on until it's back. Sessions with someone's text in the input line or a prompt
+showing are skipped and listed at the end. A working session is waited on for `--idle-wait` (10 minutes) and then
+skipped. The session running the command goes last, since its restart ends the command. The first failure stops the
+roll, and it prints `--started-before <time>`: run it again with that to carry on, skipping the sessions already
+restarted. Run it on each machine you want restarted.
+
+**What needs a restart** (Claude Code, December 2026):
+
+| Change | Restart? |
+| --- | --- |
+| A Claude Code upgrade | Yes: a running session keeps its version. |
+| A new or changed MCP server | Yes. |
+| A plugin installed, enabled or updated | `/reload-plugins` in the session, or a restart. |
+| A new or changed skill | No: skills folders are watched (`/reload-skills` if one doesn't show). |
+| Hooks and most settings in `settings.json` | No: settings files are watched. A few keys are read only at start. |
+| `CLAUDE.md`, `AGENTS.md` | Read at start and again after a compaction: restart to apply an edit at once. |
+| Codex's config or `AGENTS.md` | Yes: Codex reads them when it starts. |
+
 ## Switching a session to another agent
 
 When Claude runs low and your OpenAI plan has room, a session can hand its work to Codex in its own tab and folder:
