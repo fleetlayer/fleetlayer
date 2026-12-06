@@ -1,0 +1,218 @@
+//! A phone's secret put end to end through the node (sc-10389): sealed with both of the node's keys as the app seals
+//! it, signed by the phone's approver key under the device domain, and opened by `receive` against a stand-in sign-in
+//! service, which names the node's tenant and owner and the approver keys it pinned.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use base64::Engine;
+use fleetlayer_protocol::link::{DeviceSigner, PutAction, SecretDeliver, SecretPlain, SignedPut};
+use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use serde_json::{Value, json};
+
+use super::*;
+
+/// The tenant every stand-in names: the node remembers its tenant once per process, and the other tests' stand-ins
+/// say "t" too.
+const TENANT: &str = "t";
+
+struct Phone {
+    key: EcdsaKeyPair,
+    rng: ring::rand::SystemRandom,
+}
+
+impl Phone {
+    fn new() -> Phone {
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        Phone { key, rng }
+    }
+
+    fn public(&self) -> String {
+        base64::engine::general_purpose::STANDARD.encode(self.key.public_key().as_ref())
+    }
+
+    fn sign(&self, msg: &[u8]) -> String {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(self.key.sign(&self.rng, msg).unwrap().as_ref())
+    }
+}
+
+/// A stand-in sign-in service. `owners` names each node's owner (a node it doesn't list can't be checked: 503);
+/// `keys` the approver keys it pinned, each with its tenant, person and public key.
+async fn sign_in(owners: HashMap<&'static str, Option<&'static str>>, keys: Vec<(&'static str, &'static str, &'static str, String)>) -> String {
+    use axum::extract::{Form, Path};
+    use axum::http::StatusCode;
+    use axum::routing::{get, post};
+    let request = |f: &HashMap<String, String>| -> Value {
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&f["request"]).unwrap();
+        serde_json::from_slice(&raw).unwrap()
+    };
+    let router = axum::Router::new()
+        .route(
+            "/workload/whoami",
+            post(move |Form(f): Form<HashMap<String, String>>| async move {
+                let req = request(&f);
+                axum::Json(json!({"tenant": TENANT, "node": req["node"]}))
+            }),
+        )
+        .route(
+            "/workload/owner",
+            post(move |Form(f): Form<HashMap<String, String>>| async move {
+                let req = request(&f);
+                let node = req["aud"].as_str().unwrap_or_default().to_string();
+                match owners.get(node.as_str()) {
+                    // Asked about itself, a node gets its own key's pin, which the answer names.
+                    Some(owner) => {
+                        let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
+                        (StatusCode::OK, axum::Json(json!({"node": node, "kid": kid, "pinned": true, "owner": owner, "ownerAt": 1})))
+                    }
+                    None => (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"error": "down"}))),
+                }
+            }),
+        )
+        .route(
+            "/workload/approver_keys/{key}",
+            get(move |Path(key): Path<String>| {
+                let found = keys.iter().find(|k| k.0 == key).cloned();
+                async move {
+                    match found {
+                        Some((id, tenant, person, sign_key)) => (
+                            StatusCode::OK,
+                            axum::Json(json!({"key": id, "tenant": tenant, "person": person, "signKey": sign_key})),
+                        ),
+                        None => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
+                    }
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    addr
+}
+
+/// A node named `name` (owners are remembered per process by name, so each case has its own), with its sign-in
+/// service and whom else it takes puts from.
+fn node_at(dir: &std::path::Path, name: &str, issuer: &str, put_from: &[&str]) -> Arc<Node> {
+    let mut node = Node::for_test(dir);
+    let n = Arc::get_mut(&mut node).unwrap();
+    n.name = name.to_string();
+    n.workload_identity = Some(crate::config::IdentityConfig {
+        issuer: issuer.to_string(),
+        put_secrets_from: put_from.iter().map(|p| p.to_string()).collect(),
+    });
+    node
+}
+
+/// What the app puts: `openai` for `target`, from `person`'s device with approver key `key`.
+fn plain(target: &str, person: &str, nonce: &str) -> SecretPlain {
+    SecretPlain {
+        kind: SecretPlain::KIND.into(),
+        action: PutAction::Put,
+        target: target.into(),
+        name: "openai".into(),
+        signer: l::person_signer(person),
+        value: "sk-".to_string() + &"v".repeat(20),
+        at: now_ms(),
+        nonce: nonce.into(),
+        env: Some("OPENAI_API_KEY".into()),
+        file: None,
+        session: None,
+        tenant: Some(TENANT.into()),
+    }
+}
+
+/// Sealed to `node`'s two keys as the app seals it, with the device's signature, and delivered as the plane relays a
+/// person's put (`by` `person:<id>`).
+fn sealed(node: &Node, p: &SecretPlain, device: DeviceSigner, sig: String) -> SecretDeliver {
+    let signed = SignedPut { body: serde_json::to_string(p).unwrap(), sig, device: Some(device) };
+    let bytes = serde_json::to_vec(&signed).unwrap();
+    let sealed = crate::pq::seal_nested(&node.identity.to_public().to_string(), &node.pq_public_key, &bytes).unwrap();
+    SecretDeliver { name: p.name.clone(), action: p.action, sealed, by: p.signer.clone() }
+}
+
+fn signed_by(phone: &Phone, p: &SecretPlain) -> String {
+    phone.sign(&l::device_put_message(serde_json::to_string(p).unwrap().as_bytes()))
+}
+
+fn device(person: &str, key: &str) -> DeviceSigner {
+    DeviceSigner { person: person.into(), approver_key: key.into() }
+}
+
+#[tokio::test]
+async fn a_phones_put_is_opened_checked_and_stored_only_when_everything_holds() {
+    crate::test_watchdog::watch();
+    let (phone, other) = (Phone::new(), Phone::new());
+    let owners = HashMap::from([
+        ("e2e-hers", Some("p_a")),
+        ("e2e-his", Some("p_b")),
+        ("e2e-listed", Some("p_b")),
+        ("e2e-nobodys", None),
+    ]);
+    let keys = vec![
+        ("apk_a", TENANT, "p_a", phone.public()),
+        ("apk_elsewhere", "t_other", "p_a", phone.public()),
+        ("apk_b", TENANT, "p_b", phone.public()),
+    ];
+    let issuer = sign_in(owners, keys).await;
+    let homes: Vec<_> = (0..5).map(|_| tempfile::tempdir().unwrap()).collect();
+    let hers = node_at(homes[0].path(), "e2e-hers", &issuer, &[]);
+
+    // Her phone, her machine: opened, checked, stored, with a receipt only a holder of the node's keys could make.
+    let p = plain("e2e-hers", "p_a", "n1");
+    let d = sealed(&hers, &p, device("p_a", "apk_a"), signed_by(&phone, &p));
+    let r = deliver(&hers, d.clone()).await;
+    assert!(r.ok, "{:?}", r.error);
+    assert_eq!(r.receipt.as_deref(), Some(receipt("n1").as_str()));
+    let held = metas(homes[0].path());
+    assert_eq!(held["openai"].by, "person:p_a");
+    // The same sealed copy again (a replay): refused.
+    let r = deliver(&hers, d).await;
+    assert!(r.error.as_deref().unwrap_or_default().contains("same time or later"), "{r:?}");
+
+    let refused = |node: &Arc<Node>, d: SecretDeliver, why: &'static str| {
+        let node = node.clone();
+        async move {
+            let r = deliver(&node, d).await;
+            let e = r.error.unwrap_or_default();
+            assert!(!r.ok && e.contains(why), "expected {why:?}, got {e:?}");
+        }
+    };
+    // Signed by another key than the one the sign-in service pinned.
+    let p = plain("e2e-hers", "p_a", "n2");
+    refused(&hers, sealed(&hers, &p, device("p_a", "apk_a"), signed_by(&other, &p)), "doesn't match").await;
+    // An approver key pinned in another fleet, or for another person.
+    let p = plain("e2e-hers", "p_a", "n3");
+    refused(&hers, sealed(&hers, &p, device("p_a", "apk_elsewhere"), signed_by(&phone, &p)), "another fleet").await;
+    refused(&hers, sealed(&hers, &p, device("p_a", "apk_b"), signed_by(&phone, &p)), "someone other").await;
+    // A key the sign-in service never pinned.
+    refused(&hers, sealed(&hers, &p, device("p_a", "apk_none"), signed_by(&phone, &p)), "isn't pinned").await;
+    // The device's person and the put's signer differ.
+    let p = plain("e2e-hers", "p_b", "n4");
+    refused(&hers, sealed(&hers, &p, device("p_a", "apk_a"), signed_by(&phone, &p)), "another signer").await;
+    // A node's signature (no device) naming a person.
+    let p = plain("e2e-hers", "p_a", "n5");
+    let mut d = sealed(&hers, &p, device("p_a", "apk_a"), signed_by(&phone, &p));
+    let signed = SignedPut { body: serde_json::to_string(&p).unwrap(), sig: signed_by(&phone, &p), device: None };
+    d.sealed = crate::pq::seal_nested(&hers.identity.to_public().to_string(), &hers.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
+    refused(&hers, d, "a node's signature can't put a secret as a person").await;
+
+    // Her phone on someone else's machine, a machine nobody owns, and one whose owner can't be checked now.
+    let his = node_at(homes[1].path(), "e2e-his", &issuer, &[]);
+    let p = plain("e2e-his", "p_a", "n6");
+    refused(&his, sealed(&his, &p, device("p_a", "apk_a"), signed_by(&phone, &p)), "p_b's").await;
+    let nobodys = node_at(homes[2].path(), "e2e-nobodys", &issuer, &[]);
+    let p = plain("e2e-nobodys", "p_a", "n7");
+    refused(&nobodys, sealed(&nobodys, &p, device("p_a", "apk_a"), signed_by(&phone, &p)), "no owner").await;
+    let down = node_at(homes[3].path(), "e2e-down", &issuer, &[]);
+    let p = plain("e2e-down", "p_a", "n8");
+    refused(&down, sealed(&down, &p, device("p_a", "apk_a"), signed_by(&phone, &p)), "can't be checked").await;
+    assert!(metas(homes[1].path()).is_empty() && metas(homes[2].path()).is_empty() && metas(homes[3].path()).is_empty());
+
+    // Someone else's machine that lists her in identity: put_secrets_from takes it.
+    let listed = node_at(homes[4].path(), "e2e-listed", &issuer, &["p_a"]);
+    let p = plain("e2e-listed", "p_a", "n9");
+    let r = deliver(&listed, sealed(&listed, &p, device("p_a", "apk_a"), signed_by(&phone, &p))).await;
+    assert!(r.ok, "{:?}", r.error);
+}

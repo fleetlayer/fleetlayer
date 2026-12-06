@@ -705,6 +705,10 @@ async fn tell(node: &Node, session: &str, text: &str) -> bool {
 }
 
 #[cfg(test)]
+#[path = "secret_put_e2e_tests.rs"]
+mod e2e_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
