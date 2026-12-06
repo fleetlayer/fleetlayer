@@ -61,6 +61,12 @@ pub async fn ask_with(
     anyhow::bail!("the leases authority closed the connection without an answer")
 }
 
+/// Whether a tool name is one this server lists: every listed tool goes to the authority, so the list and the
+/// dispatch can't drift apart (`values` and `applied` were listed but answered "no tool called", sc-10264).
+fn served(name: &str) -> bool {
+    tools()["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["name"] == name))
+}
+
 fn tools() -> Value {
     let id = json!({"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]});
     json!({"tools": [
@@ -199,9 +205,7 @@ where
                     let token = msg["params"]["_meta"]["progressToken"].clone();
                     let mut n = 0u64;
                     let progress_tx = tx.clone();
-                    let out = if ["acquire", "release", "list", "show", "check", "wait", "hold", "kind"]
-                        .contains(&name.as_str())
-                    {
+                    let out = if served(&name) {
                         ask_with(&socket, &name, Some(&caller), args, |p, leases| {
                             n += 1;
                             if !token.is_null() {
@@ -241,6 +245,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_listed_tool_is_served() {
+        let names: Vec<String> =
+            tools()["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for n in ["acquire", "release", "list", "show", "check", "wait", "hold", "kind", "values", "applied"] {
+            assert!(names.iter().any(|x| x == n), "{n} is listed");
+            assert!(served(n), "{n} is served");
+        }
+        assert!(!served("nope"));
+    }
 
     /// A call the caller cancels (its connection ended while the node keeps this server) stops: its connection to the
     /// authority closes, which ends what it kept (a wait in line, a hold). Other calls carry on (sc-8800).

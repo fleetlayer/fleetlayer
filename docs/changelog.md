@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`fleetlayer lease values` and `applied` work through the MCP tool server.** The leases plugin listed both tools
+  but answered "no tool called values" when they were called, so an applier (Quietdeck's Gmail-filter runner) could
+  never report what it accepts or whether a claim was applied. The server now serves every tool it lists.
 - **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
   has finished its work to stop the pings (unsubscribe or hand its subscriptions over); a session another session
   started for that work also wraps up and closes, leaving new unrelated work to a fresh session, while every other
