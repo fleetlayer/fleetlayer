@@ -2775,9 +2775,9 @@ mod tests {
     /// Dana's Esc and send-now in review@laptop are refused, decided with shares left out.
     async fn presses_refused(app: &App) {
         let e = crate::route::interrupt_as_person(app, "default", "person:dana", "review@laptop").await.err().unwrap();
-        assert!(e.message.contains("may not"), "{}", e.message);
+        assert!(e.message.contains("You can't"), "{}", e.message);
         let e = crate::route::send_now_as_person(app, "default", "person:dana", "review@laptop").await.err().unwrap();
-        assert!(e.message.contains("may not"), "{}", e.message);
+        assert!(e.message.contains("You can't"), "{}", e.message);
     }
 
     /// The audit entries of Dana's answers to review@laptop.

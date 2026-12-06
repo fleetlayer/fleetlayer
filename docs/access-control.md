@@ -20,6 +20,9 @@ agents they limit can't change.
    they're in. (Ordered first-match rules make "allow `*@server`" quietly allow `tool:browser@server` too.)
 2. **The person decides, the agents report.** Rules come from a file a person commits. An agent that hits a rule gets a
    refusal that says so, every refusal is recorded, and the agent's job is to tell its person, not to work around it.
+   A person refused in the phone app or the dashboard reads it in plain words ("You can't chat in fitness on
+   app-builds. If you need it, ask one of this place's admins"); the rule behind it is in the audit log and
+   `acl explain`.
 3. **Least privilege is learned, then enforced.** New rules can run in audit mode first: they record what they would
    refuse without refusing it. `fleetlayer-control acl suggest` writes the smallest rules that allow what agents
    actually did.

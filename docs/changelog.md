@@ -64,6 +64,11 @@ Most releases need only the installer or a node's own update. These need more, o
 - **A request you see but don't decide says "Someone else decides", not "An admin decides".** Since requests go to
   whoever owns what they're about, an admin sees others' browser takeovers without deciding them, and a member's
   agents' requests may go to an admin or to a team: the dashboard and the phone no longer name an admin (sc-10143).
+- **People are refused in plain words.** The phone app and the dashboard showed a person the policy's wording
+  (`person:masha may not attach fitness@app-builds (access control: …)`). A person now reads "You can't chat in fitness
+  on app-builds. If you need it, ask one of this place's admins"; agents still get the policy's words, and the rule is
+  in the audit log.
+
 - **An invite can hand machines over.** `fleetlayer-control invite add --node <machine>` (repeatable; `nodes` in the
   admin API's `invite`) names machines that become the person's when they join, recorded as the inviter's change. Before,
   `node owner` had to wait until they'd signed up.

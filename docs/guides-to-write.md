@@ -3571,6 +3571,8 @@ throwaway plane. Each step below was hit for real:
   sign in to the app by the built-in default.
 - **Handing over a machine had to wait until they'd signed up.** `node owner` refuses a handle that hasn't joined.
   Fixed: `invite add --node <machine>` names it in the invite, and it becomes theirs when they join.
+- **Refusals read like code to a family member.** The app showed `person:masha may not attach …`. Fixed: people get
+  "You can't chat in … If you need it, ask one of this place's admins"; the rule stays in the audit log.
 - **A shared project needed a rule.** A team's members could only read the sessions on its machine. Fixed: by default
   they chat in them and start new ones; closing or stopping one still takes a rule.
 - **Their own Unix user needs the agent installed.** A new user's login shell must find `claude` (with the

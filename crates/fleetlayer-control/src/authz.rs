@@ -493,15 +493,57 @@ async fn deny_under_names(
                     RpcError::refused("the control plane's audit log can't be written now, so nothing is allowed")
                 })?;
                 crate::route::denied(app, home, who, canonical, verb).await;
-                return Err(RpcError::refused(format!(
-                    "{who} may not {verb} {canonical} (access control, as {alias}: {}).{}",
-                    say.because,
-                    refusal_tail(who)
-                )));
+                return Err(RpcError::refused(refusal(who, verb, canonical, &format!("as {alias}: {}", say.because))));
             }
         }
     }
     Ok(())
+}
+
+/// A refusal as its caller reads it. An agent gets the policy's words (who, verb, target, the rule) and is told to
+/// report it to its person. A person (the phone app, the dashboard) gets a plain sentence and where to ask; why the
+/// policy said no is in the audit log and `acl explain`, for the admins (sc-10139).
+fn refusal(who: &str, verb: &str, target: &str, because: &str) -> String {
+    if who.starts_with("person:") {
+        format!("You can't {} {}.{}", plain_verb(verb), plain_target(target), refusal_tail(who))
+    } else {
+        format!("{who} may not {verb} {target} (access control: {because}).{}", refusal_tail(who))
+    }
+}
+
+/// What a policy verb means to a person, as "You can't …" goes on.
+fn plain_verb(verb: &str) -> &str {
+    match verb {
+        "read" => "see",
+        "attach" => "chat in",
+        "start" => "start a session on",
+        "answer" => "answer the prompts of",
+        "interrupt" => "interrupt",
+        "close" => "close",
+        "command" => "send commands to",
+        "message" => "message",
+        "sign_in" => "use",
+        "admin" => "manage",
+        "write" => "change",
+        "put_secret" => "put secrets on",
+        "share" => "share",
+        "use_tool" | "call" => "use",
+        "run" => "run",
+        "connect" => "connect to",
+        "subscribe" => "follow",
+        "publish" => "post to",
+        other => other,
+    }
+}
+
+/// A policy target in a person's words: `app@laptop` is "app on laptop", `-@laptop` "the machine laptop".
+fn plain_target(target: &str) -> String {
+    match target.split_once('@') {
+        Some(("-", node)) => format!("the machine {node}"),
+        Some(("*", node)) => format!("the sessions on {node}"),
+        Some((session, node)) if !target.contains(':') => format!("{session} on {node}"),
+        _ => target.split_once(':').map_or(target, |(_, name)| name).to_string(),
+    }
 }
 
 /// What a refusal ends with: an agent is told to report it to its person; a person (the phone app, the dashboard)
@@ -923,10 +965,7 @@ async fn decide_in(
         return Ok(Outcome {
             allowed: false,
             because: vec![because.clone()],
-            refusal: Some(RpcError::refused(format!(
-                "{who} may not {verb} {target} (access control: {because}).{}",
-                refusal_tail(who)
-            ))),
+            refusal: Some(RpcError::refused(refusal(who, verb, target, &because))),
             pending: None,
             to_spend: vec![],
         });
@@ -1878,6 +1917,18 @@ async fn read_allowed_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_person_is_refused_in_plain_words_and_an_agent_in_policy_terms() {
+        let p = super::refusal("person:masha", "attach", "fitness@app-builds", "no rule allows it");
+        assert_eq!(p, "You can't chat in fitness on app-builds. If you need it, ask one of this place's admins");
+        let m = super::refusal("person:masha", "start", "-@home", "no rule allows it");
+        assert!(m.starts_with("You can't start a session on the machine home."), "{m}");
+        assert!(super::refusal("person:masha", "sign_in", "service:pages", "x").starts_with("You can't use pages."));
+        let a = super::refusal("work@laptop", "attach", "fitness@app-builds", "no rule allows it");
+        assert!(a.starts_with("work@laptop may not attach fitness@app-builds (access control: no rule allows it)."));
+        assert!(a.ends_with("report it to your person"), "{a}");
+    }
+
 
     /// A session can't pose as a person, team or role by its tab's name: `person:sam@laptop` would read as person sam
     /// in the places the policy tells people from agents by the `person:` prefix (sc-8150 review).
@@ -2926,7 +2977,7 @@ mod tests {
         let id = people::resolve_person(&app.db, &acme, "a").await.unwrap();
         assert!(access_check(&app, "web", &ask(&id, "sign_in", "service:pages")).await.unwrap().allowed);
         let d = access_check(&app, "web", &ask("person:b", "sign_in", "service:pages")).await.unwrap();
-        assert!(!d.allowed && d.reason.contains("isn't a member of acme"), "{d:?}");
+        assert!(!d.allowed && d.rules.iter().any(|r| r.contains("isn't a member of acme")), "{d:?}");
         // Only about a tenant's own things.
         assert!(access_check(&app, "web", &ask("person:a", "read", "billing@laptop")).await.is_err());
         // A send token of the same name in another tenant is never this tenant's service (sc-9040 review): Acme's

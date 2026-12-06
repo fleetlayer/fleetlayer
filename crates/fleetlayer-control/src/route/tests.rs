@@ -1141,7 +1141,7 @@ mod start {
         )
         .await
         .unwrap_err();
-        assert!(e.message.contains("person:dana may not start"), "{}", e.message);
+        assert!(e.message.contains("You can't start"), "{}", e.message);
         for (tab, cwd) in
             [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~/app")]
         {
@@ -1828,7 +1828,7 @@ mod start {
         crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
         let e = say_as_person(&app, "default", "person:dana", "review@home", "yes", None, vec![]).await.unwrap_err();
-        assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
+        assert!(e.message.contains("You can't chat in"), "{}", e.message);
         assert!(home.served.lock().await.is_empty());
         let done = say_as_person(&app, "default", "person:nathan", "review@home", " Approved, go ahead ", None, vec![])
             .await
@@ -1944,7 +1944,7 @@ mod start {
         let e = say_as_person(&app, "default", "person:dana", "review@home", "look", None, vec![png(100)])
             .await
             .unwrap_err();
-        assert!(e.message.contains("may not attach"), "{}", e.message);
+        assert!(e.message.contains("You can't chat in"), "{}", e.message);
         // Never a command or shell line, on any line.
         for text in ["yes\n/clear", "/clear", "!ls"] {
             let e =
@@ -2007,7 +2007,7 @@ mod start {
         let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"triage@*\", can: interrupt }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let e = interrupt_as_person(&app, "default", "person:dana", "review@home").await.unwrap_err();
-        assert!(e.message.contains("person:dana may not attach"), "{}", e.message);
+        assert!(e.message.contains("You can't chat in"), "{}", e.message);
         let e = act_session(&app, "default", "laptop", act("triage", l::SessionAction::Interrupt)).await.unwrap_err();
         assert!(e.message.contains("deny[0]"), "{}", e.message);
         for spoof in ["person:nathan", "service:quietdeck", "x@other", "page:personal/x", "plugin:a:b", ""] {
@@ -2366,7 +2366,7 @@ mod start {
         let range = || l::TranscriptRange { subagents: Some(true), lines: Some(1), ..Default::default() };
 
         let e = read_transcript_as_person(&app, "default", "person:dana", "review@home", range()).await.unwrap_err();
-        assert!(e.message.contains("person:dana may not read"), "{}", e.message);
+        assert!(e.message.contains("You can't see"), "{}", e.message);
         assert!(home.served.lock().await.is_empty(), "nothing reaches the node for someone who may not read");
 
         let chunk = read_transcript_as_person(&app, "default", "person:nathan", "review@home", range()).await.unwrap();
@@ -2387,7 +2387,7 @@ mod start {
         let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"person:nathan\", can: read, to: [\"private@home\"] }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let e = read_transcript_as_person(&app, "default", "person:nathan", "s1@home", range()).await.unwrap_err();
-        assert!(e.message.contains("may not read"), "{}", e.message);
+        assert!(e.message.contains("You can't see"), "{}", e.message);
     }
 
     /// An image is its conversation's to read: refused without `read` before the node hears of it, and refused
@@ -2412,7 +2412,7 @@ mod start {
         };
 
         let e = read_transcript_as_person(&app, "default", "person:dana", "review@home", range()).await.unwrap_err();
-        assert!(e.message.contains("person:dana may not read"), "{}", e.message);
+        assert!(e.message.contains("You can't see"), "{}", e.message);
         assert!(home.served.lock().await.is_empty(), "nothing reaches the node for someone who may not read");
 
         read_transcript_as_person(&app, "default", "person:nathan", "review@home", range()).await.unwrap();
@@ -2431,7 +2431,7 @@ mod start {
         let policy = "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: \"person:nathan\", can: read, to: [\"private@home\"] }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let e = read_transcript_as_person(&app, "default", "person:nathan", "s1@home", range()).await.unwrap_err();
-        assert!(e.message.contains("may not read"), "{}", e.message);
+        assert!(e.message.contains("You can't see"), "{}", e.message);
 
         // An agent's read of another node's transcript can't carry an image.
         let before = home.served.lock().await.len();
