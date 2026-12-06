@@ -3,8 +3,26 @@
 //! reports its limits in `link/hello`; the control plane decides with them before a start, a resume or a handoff onto
 //! that node, and names the nodes that have room in its refusal.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+/// The keys [`Limits`] has, as they're spelled on the wire.
+const KNOWN: &[&str] = &["maxSessions", "maxSwap", "maxSwapRate", "memoryPressure", "idleAfter"];
+
+/// Limits as a node sends them in `link/hello`, which may come from a newer build: a key this build doesn't know (a
+/// limit it can't apply) is dropped rather than refusing the node's hello. node.yaml's `capacity:` stays strict, so a
+/// typo there is still caught.
+pub fn from_wire<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Limits>, D::Error> {
+    use serde::de::Error;
+    match Option::<Value>::deserialize(d)? {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(mut m)) => {
+            m.retain(|k, _| KNOWN.contains(&k.as_str()));
+            serde_json::from_value(Value::Object(m)).map(Some).map_err(D::Error::custom)
+        }
+        Some(other) => Err(D::Error::custom(format!("capacity isn't an object: {other}"))),
+    }
+}
 
 /// A node's limits, all off unless set.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +228,35 @@ pub fn refusal(node: &str, why: &str, with_room: Option<&[String]>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_names_every_key_and_a_newer_nodes_keys_are_dropped() {
+        let all = super::Limits {
+            max_sessions: Some(1),
+            max_swap: Some(1),
+            max_swap_rate: Some(1),
+            memory_pressure: Some("warn".into()),
+            idle_after: Some(60),
+        };
+        let v = serde_json::to_value(&all).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut known = super::KNOWN.to_vec();
+        keys.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(keys, known);
+        #[derive(serde::Deserialize)]
+        struct Hello {
+            #[serde(default, deserialize_with = "super::from_wire")]
+            capacity: Option<super::Limits>,
+        }
+        let h: Hello =
+            serde_json::from_value(serde_json::json!({"capacity": {"maxSessions": 3, "maxGpu": 2}})).unwrap();
+        assert_eq!(h.capacity.unwrap().max_sessions, Some(3));
+        let h: Hello = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(h.capacity.is_none());
+        // node.yaml's own reading still refuses a key it doesn't know (a typo).
+        assert!(serde_json::from_value::<super::Limits>(serde_json::json!({"maxSessionCount": 3})).is_err());
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -448,6 +448,7 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
         Default::default()
     };
     let rows = db::nodes(&app.db, tenant).await?;
+    let contracts = app.links.contracts.lock().await.clone();
     // When each node last answered, for its sessions while it reconnects.
     let seen: std::collections::HashMap<String, i64> =
         rows.iter().filter_map(|n| Some((n.name.clone(), n.last_seen_at?))).collect();
@@ -456,8 +457,13 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
         .map(|n| {
             let linked = online.contains(&n.name);
             let room = rooms.get(&n.name).cloned();
+            let agreed = contracts.get(&(tenant.to_string(), n.name.clone())).cloned();
             let mut v = serde_json::to_value(n).unwrap_or_default();
             v["online"] = json!(linked);
+            // What its link settled on (docs/compatibility.md): a feature's buttons show only where it's agreed.
+            if let Some(a) = agreed {
+                v["link"] = json!(a);
+            }
             if let Some(r) = room {
                 v["capacity"] = r;
             }

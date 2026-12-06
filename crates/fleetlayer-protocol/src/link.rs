@@ -407,7 +407,13 @@ pub struct EndpointConfigRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hello {
+    /// Link 1's version number, from before contracts: still sent, so a control plane from before contracts takes the
+    /// hello. `contract` is what counts.
     pub protocol: u32,
+    /// The `link` contract's versions and capabilities this node speaks (docs/compatibility.md). A node from before
+    /// contracts sends none, and is taken as speaking link `protocol`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<crate::contract::Offer>,
     pub version: String,
     /// The commit the node was built from (`build::commit`), when its build knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -426,8 +432,8 @@ pub struct Hello {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<String>,
     /// Its `capacity:` limits (`crate::room`), when node.yaml sets any: the control plane refuses a start, resume or
-    /// handoff onto it while it's full.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// handoff onto it while it's full. Limits this build doesn't know are dropped (`room::from_wire`).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::room::from_wire")]
     pub capacity: Option<crate::room::Limits>,
     /// The node's Ed25519 sign key (base64url, 32 bytes), which signs the statements it puts in the audit log
     /// (`method::AUDIT_APPEND`). Kept like `publicKey`: the first one seen, a different one refused.
@@ -623,6 +629,10 @@ pub struct Welcome {
     pub plane_version: Option<String>,
     #[serde(default, rename = "planeCommit", skip_serializing_if = "Option::is_none")]
     pub plane_commit: Option<String>,
+    /// The `link` version and capabilities the two settled on. A control plane from before contracts sends none: the
+    /// link is then link 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<crate::contract::Answer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -215,7 +215,11 @@ impl Link {
 
     /// [`Link::peer_within`], refused if the node began sealing names since `sealed_before` (a request asked again
     /// keeps the generation it was first asked under).
-    async fn peer_within_since(&self, until: tokio::time::Instant, sealed_before: u64) -> Result<Option<Peer>, RpcError> {
+    async fn peer_within_since(
+        &self,
+        until: tokio::time::Instant,
+        sealed_before: u64,
+    ) -> Result<Option<Peer>, RpcError> {
         loop {
             let linked = self.linked.notified();
             tokio::pin!(linked);
@@ -581,8 +585,10 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         capacity: Some(node.capacity.clone()).filter(|c| !c.is_empty()),
         sign_key: node.audit.sign_key(),
         sealed_names: crate::sealed_names::on(node),
+        contract: Some(fleetlayer_protocol::contract::get("link").offer()),
     };
     let welcome: Welcome = peer.request(l::method::HELLO, &hello).await.map_err(|e| anyhow::anyhow!("{e}"))?;
+    accept_link(&welcome).map_err(|m| anyhow::anyhow!("{}", m.message("node", "control plane")))?;
     if welcome.node != node.name {
         tracing::warn!(
             "the control plane knows this node as {}, and node.yaml calls it {}; set name: {} in node.yaml",
@@ -932,8 +938,40 @@ fn hold_for(r: &DeliverRequest, deadline: Option<tokio::time::Instant>) -> crate
     crate::deliver::Hold { pass: r.usage_notice, repeat_key: r.repeat_key.clone(), deadline }
 }
 
+/// Checks the `link` version the control plane settled on. One from before contracts answers without one: that's link
+/// 1, which this node still speaks while `oldest` is 1.
+fn accept_link(
+    welcome: &Welcome,
+) -> Result<fleetlayer_protocol::contract::Agreed, fleetlayer_protocol::contract::Mismatch> {
+    use fleetlayer_protocol::contract;
+    let before = contract::Answer { name: "link".into(), version: 1, capabilities: vec![], deprecations: vec![] };
+    contract::get("link").accept(welcome.contract.as_ref().unwrap_or(&before))
+}
+
 #[cfg(test)]
 mod tests {
+    /// A control plane from before contracts answers without one, which is link 1; an answer outside what the node
+    /// offered is refused with a message saying which side to upgrade.
+    #[test]
+    fn the_node_checks_the_link_version_the_plane_settled_on() {
+        use fleetlayer_protocol::contract::Answer;
+        let welcome = |contract: Option<Answer>| fleetlayer_protocol::link::Welcome {
+            node: "n".into(),
+            sealed_names: false,
+            plane_version: None,
+            plane_commit: None,
+            contract,
+        };
+        assert_eq!(super::accept_link(&welcome(None)).unwrap().version, 1);
+        let far = Answer { name: "link".into(), version: 99, capabilities: vec![], deprecations: vec![] };
+        let m = super::accept_link(&welcome(Some(far))).unwrap_err();
+        assert!(
+            m.message("node", "control plane").contains("Upgrade this node"),
+            "{}",
+            m.message("node", "control plane")
+        );
+    }
+
     /// A delivery passes a usage hold by the control plane's usage-notice mark alone, whatever its subkind says
     /// (sc-10032): a sender naming `usage.resumed`, or a usage channel event, is held like any other message.
     #[test]

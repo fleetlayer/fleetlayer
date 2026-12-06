@@ -69,6 +69,10 @@ pub struct Links {
     pub presets: Mutex<HashMap<(String, String), Vec<l::PresetInfo>>>,
     /// Each node's `capacity:` limits, by (tenant, node), from its `link/hello` (`room.rs`).
     pub capacity: Mutex<HashMap<(String, String), fleetlayer_protocol::room::Limits>>,
+    /// The `link` version and capabilities each linked node settled on in its hello, by (tenant, node), for `/v1/fleet`
+    /// (`link: {name, version, capabilities, deprecations?}`): apps offer a feature only on nodes that agreed its
+    /// capability.
+    pub contracts: Mutex<HashMap<(String, String), fleetlayer_protocol::contract::Answer>>,
     /// Sessions refused for room, as (tenant, `<tab>@<node>`, when), told once a node has room (`room.rs`).
     pub room_waiters: Mutex<Vec<(String, String, i64)>>,
     /// When `room::run` last looked at every tenant's nodes (milliseconds), for `/healthz`.
@@ -828,13 +832,7 @@ impl Handler for FromNode {
             ext::method::PING => Ok(json!({})),
             l::method::HELLO => {
                 let h: Hello = params(p)?;
-                if h.protocol != fleetlayer_protocol::PROTOCOL {
-                    return Err(RpcError::refused(format!(
-                        "this control plane speaks protocol {}, the node {}",
-                        fleetlayer_protocol::PROTOCOL,
-                        h.protocol
-                    )));
-                }
+                let (contract, _agreed) = settle_link(&h).map_err(|m| m.rpc_error("control plane", "node"))?;
                 let x = &h.public_key;
                 if !crate::node_tokens::valid_public_key(x) || x.starts_with("age1pq1") {
                     return Err(RpcError::invalid_params("publicKey isn't an age X25519 recipient"));
@@ -873,6 +871,7 @@ impl Handler for FromNode {
                 db::node_seen(&app.db, tenant, &self.node, &h.machine, &h.user, &h.version, h.commit.as_deref())
                     .await
                     .map_err(RpcError::internal)?;
+                app.links.contracts.lock().await.insert((tenant.to_string(), self.node.clone()), contract.clone());
                 {
                     let mut caps = app.links.capacity.lock().await;
                     let key = (tenant.to_string(), self.node.clone());
@@ -900,6 +899,7 @@ impl Handler for FromNode {
                     sealed_names: crate::route::names_sealed(),
                     plane_version: Some(fleetlayer_protocol::build::VERSION.to_string()),
                     plane_commit: fleetlayer_protocol::build::commit().map(str::to_string),
+                    contract: Some(contract),
                 })
             }
             l::method::INSTRUCTIONS_SHOW => {
@@ -1725,9 +1725,45 @@ async fn drop_owed(
     Ok(dropped)
 }
 
+/// The `link` version and capabilities for a node's hello (docs/compatibility.md). A node from before contracts sends no
+/// offer and is taken as speaking link `protocol` with no capabilities.
+fn settle_link(
+    h: &Hello,
+) -> Result<
+    (fleetlayer_protocol::contract::Answer, fleetlayer_protocol::contract::Agreed),
+    fleetlayer_protocol::contract::Mismatch,
+> {
+    use fleetlayer_protocol::contract;
+    let before = contract::Offer { name: "link".into(), versions: [h.protocol, h.protocol], capabilities: vec![] };
+    contract::get("link").answer(Some(h.contract.as_ref().unwrap_or(&before)))
+}
+
 #[cfg(test)]
 mod sync_tests {
     use super::*;
+
+    fn hello(extra: Value) -> Hello {
+        let mut h = json!({"protocol": 1, "version": "0.4.29", "machine": "m", "user": "u", "publicKey": "age1x", "pqPublicKey": "age1pq1x"});
+        h.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(h).unwrap()
+    }
+
+    /// A node from before contracts is link 1; one with an offer gets the highest version both speak; one with none
+    /// in common is refused with -32019 and told which side to upgrade (docs/compatibility.md).
+    #[test]
+    fn a_nodes_hello_settles_the_link_contract() {
+        let (answer, _) = settle_link(&hello(json!({}))).unwrap();
+        assert_eq!(answer.version, 1);
+        let offer = fleetlayer_protocol::contract::get("link").offer();
+        let (answer, agreed) = settle_link(&hello(json!({"contract": offer}))).unwrap();
+        assert_eq!(answer.version, fleetlayer_protocol::contract::get("link").version);
+        assert!(agreed.has("sealed-names"));
+        let newer = hello(json!({"contract": {"name": "link", "versions": [90, 91], "capabilities": []}}));
+        let e = settle_link(&newer).unwrap_err().rpc_error("control plane", "node");
+        assert_eq!(e.code, fleetlayer_protocol::rpc::code::VERSION_MISMATCH);
+        assert_eq!(e.data.unwrap()["upgrade"], "control plane");
+        assert!(settle_link(&hello(json!({"protocol": 0}))).is_err());
+    }
 
     #[test]
     fn a_plugins_event_is_published_as_the_plugin() {

@@ -21,6 +21,9 @@ released = { 1 = "0.4.29" }
 capabilities = [
   # The control plane seals session names to the node's key (the welcome's sealedNames).
   { name = "sealed-names", since = 1 },
+  # The node sends a say left in a session's input box (POST /v1/sessions/send-anyway) and resolves it by itself
+  # (sessions' meta leftSays and resolvedSays): apps show Send anyway and Retry only on nodes that agreed it.
+  { name = "send-left", since = 1 },
 ]
 
 [contract.plugin]

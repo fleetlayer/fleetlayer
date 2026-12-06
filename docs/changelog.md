@@ -154,6 +154,12 @@ Most releases need only the installer or a node's own update. These need more, o
   well as the workflow, and a node skips a main build whose height isn't GitHub's count of commits to it. The installer won't
   install a main build without cosign, and a machine that runs a control plane never rolls back across a change in the
   control plane's migrations (the failed build stays, held, and the heartbeat says so).
+- **The node link agrees on its version** (sc-10181, step 2). A node's hello now offers the versions of the link it
+  speaks, and the control plane answers with the one they'll use, or refuses with a message that says whether the node
+  or the control plane needs upgrading. Nodes and control planes from before this still link (they're taken as link 1),
+  and a capacity limit from a newer node that the control plane doesn't know is ignored instead of refusing the node.
+  `GET /v1/fleet` lists what each linked node's link agreed (`link`), so the apps can show Send anyway and Retry only
+  for nodes that have them (`send-left`).
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph
