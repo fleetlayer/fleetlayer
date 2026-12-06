@@ -370,7 +370,7 @@ async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys:
 }
 
 /// Read a line from the terminal, without echo when `hidden`. Never from stdin, so a pipe can't answer for the person.
-fn ask(prompt: &str, hidden: bool) -> anyhow::Result<String> {
+pub(crate) fn ask(prompt: &str, hidden: bool) -> anyhow::Result<String> {
     use nix::sys::termios::{LocalFlags, SetArg, tcgetattr, tcsetattr};
     let tty = std::fs::OpenOptions::new()
         .read(true)

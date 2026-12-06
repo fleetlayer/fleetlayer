@@ -50,6 +50,7 @@ mod says;
 mod sealed;
 mod sealed_directory;
 mod sealed_names;
+mod secret_put;
 mod secrets;
 mod service;
 mod sessions;

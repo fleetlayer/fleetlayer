@@ -91,7 +91,7 @@ groups:
 
 deny:
   - who: group:untrusted-input
-    can: [use_tool, call, run, sync, start, attach, answer, close, command, publish, subscribe, write, admin]
+    can: [use_tool, call, run, sync, put_secret, start, attach, answer, close, command, publish, subscribe, write, admin]
     why: >-
       Reads strangers' email. No shared tools or commands, no secrets or skills sent, no events, no pages, and no
       other session started, typed into, answered or closed.
@@ -118,7 +118,7 @@ fleetlayer-control acl apply policy.yaml
 ```
 
 The deny list names every verb that acts on another session, another machine or the fleet's shared state: shared tools
-(`use_tool`, and `call` for one call through the MCP gate), shared commands (`run`), sync bundles (`sync`), sessions
+(`use_tool`, and `call` for one call through the MCP gate), shared commands (`run`), sync bundles (`sync`), secrets put on a node (`put_secret`, which `untrusted:` also refuses on its own), sessions
 (`start`, `attach`, `answer`, `close`, `command`), events (`publish`, `subscribe`), pages (`write`) and `admin`. A
 `deny` refuses outright: it doesn't fall back to asking you, and `ask: []` doesn't open it. It can't be undone by a
 broader rule anywhere else in the file either, so a later `allow` for `"*"` doesn't reopen the browser to it. The list

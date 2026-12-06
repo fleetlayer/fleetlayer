@@ -31,6 +31,25 @@ struct File {
     secrets: Vec<Secret>,
 }
 
+/// Where the node keeps what it knows of each secret a person put on it, beside its value (never the value): who put it,
+/// when, and the environment variable and file chosen for it (`docs/credentials.md`).
+pub fn put_meta_path(home: &Path) -> PathBuf {
+    home.join(".local/state/fleetlayer/put-secrets.json")
+}
+
+/// The environment variables put secrets chose, as `(VAR, secret://<name>)`: what `fleetlayer secrets run` sets.
+pub fn put_env(home: &Path) -> Vec<(String, String)> {
+    let Some(map) = std::fs::read_to_string(put_meta_path(home))
+        .ok()
+        .and_then(|t| serde_json::from_str::<std::collections::BTreeMap<String, serde_json::Value>>(&t).ok())
+    else {
+        return vec![];
+    };
+    map.into_iter()
+        .filter_map(|(name, m)| Some((m["env"].as_str()?.to_string(), format!("secret://{name}"))))
+        .collect()
+}
+
 pub fn dir(home: &Path) -> PathBuf {
     home.join(".local/state/fleetlayer/secrets")
 }

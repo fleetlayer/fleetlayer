@@ -92,6 +92,16 @@ Most releases need only the installer or a node's own update. These need more, o
   that's offline is refused before anything is asked; someone who may attach but not use the browser learns nothing
   about it; a removed device's views end at once; a view the control plane can't decide again ends; and the 30-second
   recheck of open streams restarts after a failure and is a `/healthz` problem when it stops.
+- **Hand a secret to a session without it entering the chat** (`fleetlayer secrets put <name> --node <node>`, sc-10117).
+  The value is read hidden from the terminal (or from stdin), sealed and signed on that machine to the target node's
+  keys, and relayed by the control plane, which sees only the name and keeps nothing, and can't forge, replay or
+  silently drop one (the target checks the putting node's signature and answers with a receipt). The target must be
+  online. On the node it's `secret://<name>` for `fleetlayer secrets run` (which also sets the credential variable
+  chosen with `--env`), optionally a file in `~/.local/share/fleetlayer/secret-files` (`--file`), scrubbed like any
+  delivered secret and kept across restarts; `--session` tells a session its name, never its value.
+  `fleetlayer secrets remove` takes it away. A new policy verb, `put_secret` on `secret:<name>@<node>`: agents on their
+  owner's nodes, asked the first time like `sync`, never sessions listed in `untrusted:`. A node from before this
+  release refuses puts, saying to upgrade it.
 - **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
   arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
   pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an

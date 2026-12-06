@@ -65,6 +65,8 @@ pub const VERBS: &[&str] = &[
     "connect",
     // Opening one page to a named person (`shares.rs`).
     "share",
+    // Handing a node a secret a person sealed on their device (`secret_put.rs`), on `secret:<name>@<node>`.
+    "put_secret",
 ];
 
 /// One string or a list of them.
@@ -240,7 +242,7 @@ pub fn default_ask() -> Vec<AskRule> {
         rule(&["command"], "once"),
         // Each Esc or send-now pressed in another session for an agent, with the session in front of the person.
         rule(&["interrupt"], "once"),
-        rule(&["use_tool", "sync", "admin", "write", "connect"], "30d"),
+        rule(&["use_tool", "sync", "admin", "write", "connect", "put_secret"], "30d"),
         // Each run of a shared command on another machine, with the program and arguments it will run in front of
         // the person.
         rule(&["run"], "once"),
@@ -967,6 +969,18 @@ impl Compiled {
                 src,
             )?;
         }
+        // A session that reads untrusted input never puts a secret on a node (sc-10117): a crafted email mustn't be able
+        // to plant a value in another role's environment.
+        if !file.untrusted.is_empty() {
+            let who = any("principal", &file.untrusted, g)?;
+            add(
+                &mut enforced,
+                &mut notes,
+                "deny[put_secret]".into(),
+                Some("sessions that read untrusted input can't put secrets on nodes"),
+                format!("forbid(principal, action in [Action::\"put_secret\"], resource) when {{ {who} }};"),
+            )?;
+        }
         for (i, r) in file.allow.iter().enumerate() {
             let who = subject(r, g)?;
             let to = match &r.to {
@@ -1009,9 +1023,10 @@ impl Compiled {
                 &mut enforced,
                 &mut notes,
                 "default_people".into(),
-                Some("people may do anything to what they own, and read what their teams own"),
+                Some("people may do anything to what they own, and read what their teams own and put secrets on it"),
                 "permit(principal, action, resource) when { principal.person && !principal.automation && \
-                 (context.same_owner || (action == Action::\"read\" && context.team_owns)) };"
+                 (context.same_owner || ((action == Action::\"read\" || action == Action::\"put_secret\") && \
+                 context.team_owns)) };"
                     .into(),
             )
             .and_then(|_| {
@@ -2602,6 +2617,30 @@ owners:
     /// two people, neither's agents can list, read, message, attach to, start in or use the tools of the other's
     /// sessions; the team's shared agents message members but never read or attach to them; the tenant's own service
     /// nodes reach everything; nodes nobody owns reach only what nobody owns. With one person, nothing changes.
+    #[test]
+    fn a_secret_goes_to_a_persons_own_and_team_nodes_by_default() {
+        let p = Compiled::parse("version: 2\ndefault: allow\nask: []\n").unwrap();
+        let (fleet, tenant) = company(&["nathan", "david"]);
+        let scope = Some(Scope::new(&fleet, &tenant));
+        let ok = |who: &str, target: &str| p.decide_in(scope, who, "put_secret", target, false).unwrap().allowed;
+        // A person: their own nodes and their team's, never someone else's.
+        assert!(ok("person:nathan", "secret:openai@nmac"));
+        assert!(ok("person:nathan", "secret:openai@shared"), "a team's node, for its members");
+        assert!(ok("person:david", "secret:openai@shared"));
+        assert!(!ok("person:david", "secret:openai@nmac"), "not another person's node");
+        // Agents: their owner's nodes, and the team's only by a rule.
+        assert!(ok("-@nmac", "secret:k@nmac") && ok("api@nmac", "secret:k@nmac"));
+        assert!(!ok("api@dmac", "secret:k@nmac"), "another person's agent");
+        assert!(!ok("api@nmac", "secret:k@shared"), "a team's node takes a rule for agents");
+        // Asked by default for agents (the first put to a node), like sync.
+        let d = Compiled::parse("version: 2\ndefault: allow\n").unwrap();
+        assert!(d.ask_for("api@nmac", "put_secret", "secret:k@nmac").is_some());
+        // A session that reads untrusted input never puts one, not even on its own node.
+        let u = Compiled::parse("version: 2\ndefault: allow\nask: []\nuntrusted: [\"*@nmac\"]\n").unwrap();
+        let d = u.decide_in(scope, "-@nmac", "put_secret", "secret:k@nmac", false).unwrap();
+        assert!(!d.allowed && d.because.iter().any(|b| b.contains("put_secret")), "{:?}", d.because);
+    }
+
     #[test]
     fn an_agent_reaches_what_its_owner_reaches() {
         let p = Compiled::parse("version: 2\ndefault: allow\nask: []\nowners:\n  \"page:david/*\": person:david\n")

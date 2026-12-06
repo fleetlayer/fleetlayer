@@ -74,6 +74,13 @@ pub mod method {
     pub const SYNC_DROPPED: &str = "link/sync_dropped";
     /// Control plane → node: a sealed bundle for this node. `SyncDeliver` → `{applied}`.
     pub const SYNC_DELIVER: &str = "link/sync_deliver";
+    /// Node → control plane: a secret a person put, sealed to `target`'s keys on the putting device, for the plane to
+    /// relay to `target` only if it's online (`fleetlayer secrets put`, sc-10117). `SecretPut` → `SecretPutResult`.
+    /// Checked as `put_secret` on `secret:<name>@<target>`; the plane keeps none of it.
+    pub const SECRET_PUT: &str = "link/secret_put";
+    /// Control plane → node: a put secret (or its removal, or a probe of this node's post-quantum key) for this node.
+    /// `SecretDeliver` → `SecretPutResult`.
+    pub const SECRET_DELIVER: &str = "link/secret_deliver";
     /// Control plane → node (notification): a target that missed a bundle is back; publish it again for it.
     /// `{bundle, node}`.
     pub const SYNC_WANTED: &str = "link/sync_wanted";
@@ -1015,6 +1022,8 @@ pub struct SealedCopy {
     /// An ASCII-armored age file holding the items as JSON, readable only with that node's key.
     pub sealed: String,
 }
+
+pub use crate::secret_put::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncDeliver {

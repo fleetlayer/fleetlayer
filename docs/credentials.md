@@ -122,6 +122,53 @@ A project that declares its secrets in a [secretspec](https://github.com/cachix/
 take them from Fleetlayer too: `fleetlayer://` is a secretspec provider answering from the same grants, ask-each-time
 items included ([secretspec with Fleetlayer](guides/secretspec.md)).
 
+### Handing a secret to a session
+
+When an agent needs a key that's in no secrets source (an API key you just made, a password someone sent you), don't
+paste it into the chat: the chat goes to the model's provider, into the transcript and the fleet view. Put it on the
+agent's node instead:
+
+```sh
+fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-builder
+# The value of openai for laptop:            (typed hidden; or piped: op read … | fleetlayer secrets put …)
+```
+
+- **Sealed and signed where you type it.** The node you run the command on seals the value to the target node's keys
+  (pinned, anchored and post-quantum-proven the same way as for any sealed bundle) and signs it with its own key
+  inside. The control plane relays only that ciphertext: it sees the name, who put it and where, and nothing else, and
+  keeps none of it.
+- **The plane can't forge one.** The target checks the signature with the key it holds for the putting node (the one
+  confirmed at the sign-in service, or else the one it saw the first time that node put something, in
+  `~/.local/state/fleetlayer/put-senders.json`), and checks that what's signed names this node, this name and the node
+  the plane says sent it. A rebuilt putting node gets a new key: the target refuses it until its entry there is
+  removed.
+- **Proof it arrived.** The target answers with a receipt only it could make (a hash of a nonce sealed inside), and the
+  command fails if the receipt is missing: a plane can't say "done" for a put it dropped.
+- **The target must be online.** A put to a node that's offline is refused ("laptop is offline; try again when it's
+  back"): nothing waits anywhere to be sent later.
+- **Kept on the node, for its role.** The node keeps it with every other secret delivered to it, in its secrets
+  registry (`~/.local/state/fleetlayer/secrets/put.json`, mode 0600, readable only by the node's Unix user), so it's
+  still there after a restart. It's `secret://<name>` there, scrubbed from everything that leaves the node like any
+  delivered secret. `fleetlayer secrets run` fills it in, and sets the variable chosen with `--env`: only a
+  credential's name (ending in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `_PASS`, `_PAT` or `_CREDENTIALS`), never one
+  that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`, `PATH`, a proxy). `--file <name>` also writes it to
+  `~/.local/share/fleetlayer/secret-files/<name>` (a bare file name, mode 0600, in a folder nothing runs from, never
+  through a symlink). Values under 8 characters are too short to scrub, and the command warns about them.
+- **The session hears its name.** With `--session`, that session is told a secret named `openai` is there and how to
+  use it, never the value.
+- **Replace or remove.** Putting the same name again replaces it, and only the node that first put a name may replace
+  or remove it; `fleetlayer secrets remove openai --node laptop` takes it away, file included, and
+  `fleetlayer secrets remove openai` on the laptop itself removes it whoever put it. A copy can't be replayed: what's
+  sealed names the node, the name and when it was sealed, and the node refuses one older than 10 minutes, or not newer
+  than the last put or removal of that name it holds. At most 200 put secrets on a node.
+- **Who may.** The policy's `put_secret` verb, on `secret:<name>@<node>`, checked for the putting node (`-@<node>`):
+  every session on that node shares it, since the node is the trust boundary. By default an agent's node may put on its
+  owner's nodes, and its first put to a node asks the person, like `sync`; a session listed in `untrusted:` never may
+  ([access control](access-control.md)).
+
+The dashboard and the Fleetlayer app will put secrets the same way, sealing and signing on the device, once a target
+can check a device's signature with a key the plane doesn't hand it.
+
 ### Scrubbing what leaves a node
 
 The node knows exactly which secrets it delivered, so it removes exact matches, with no
@@ -271,8 +318,7 @@ These are being designed or built now. Until each one ships, treat it as a plan,
 ### Short-lived credentials minted per use
 
 Where a service can mint short-lived credentials (a GitHub App's installation tokens, scoped cloud tokens), a broker
-holding the root credential will mint one per use instead of delivering a long-lived token. Storing a secret from an
-agent (`fleetlayer secrets put`, by grant and approval) is planned too.
+holding the root credential will mint one per use instead of delivering a long-lived token.
 
 ## What none of this covers
 

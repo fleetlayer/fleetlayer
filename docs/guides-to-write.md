@@ -3538,3 +3538,11 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
 - **Where it lives now:** `crates/fleetlayer-node/src/switch.rs`, `start_checked` in the control plane's
   `handoffs.rs`, `docs/usage.md` ("Switching a session to another agent"),
   [Internals](internals.md#switching-a-sessions-agent-one-session-in-the-tab-and-it-can-read-its-note).
+- **A key an agent needs, pasted into its chat.** The fastest way to unblock an agent asking for an API key is to paste
+  it, and that sends it to the model's provider, into the transcript and to anything that reads the fleet view. Solved
+  by `fleetlayer secrets put <name> --node <node>` (sc-10117): sealed on the person's machine, kept only on the agent's
+  node, filled in by `fleetlayer secrets run`, the session told only its name. Footguns: the target must be online
+  (nothing is kept to send later), a rebuilt putting node is refused until the target forgets its old key, and a
+  dashboard form (coming) gets its JavaScript from whoever serves the dashboard, so the
+  CLI and the phone are the stronger routes. Lives in docs/credentials.md and the day-to-day guide; worth a guide of
+  its own for households sharing one plane.

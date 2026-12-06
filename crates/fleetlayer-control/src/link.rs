@@ -993,6 +993,10 @@ impl Handler for FromNode {
                 }
                 answer(&json!({"subscriptions": visible}))
             }
+            l::method::SECRET_PUT => {
+                let r: l::SecretPut = params(p)?;
+                answer(&crate::secret_put::relay(app, tenant, &self.me(), r).await)
+            }
             l::method::SYNC_PUBLISH => {
                 let s: l::SyncPublishSealed = params(p)?;
                 let mut results = vec![];

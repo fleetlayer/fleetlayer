@@ -196,6 +196,19 @@ decision in the audit log. There are no `justify:` rules by default.
 A message from an agent that reads strangers' text (email, issue trackers) arrives marked as outside data. Setting
 that up is in [Run an agent that reads strangers' text](untrusted-input.md).
 
+### Give a session a key without pasting it
+
+A session asks for an API key. Pasting it into its chat sends it to the model's provider and leaves it in the
+transcript. Put it on the session's machine instead:
+
+```sh
+fleetlayer secrets put stripe-test --node laptop --env STRIPE_API_KEY --session shop
+```
+
+You type the value (it isn't shown), your machine seals it to the laptop's keys, and the session is told a secret named
+`stripe-test` is there. It runs `fleetlayer secrets run -- npm test` with `$STRIPE_API_KEY` set, and the value is
+redacted from everything it sends. The laptop has to be online. [Handing a secret to a session](../credentials.md#handing-a-secret-to-a-session) has the details.
+
 ## 4. Start or resume a session anywhere
 
 Start an agent in a new tab on any machine, with its first prompt:

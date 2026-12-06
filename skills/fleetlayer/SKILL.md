@@ -761,6 +761,17 @@ role can't get and who has them. The node also
 redacts delivered secrets from your messages and summaries; if it does, it raises an alert to rotate that secret, so
 say so to your person too.
 
+When you need a key your role doesn't have (an API key, a password), never ask your person to paste it into the chat:
+ask them to put it on your node from another of their machines, `fleetlayer secrets put <name> --node <your node>
+[--env VAR_KEY] [--session <you>]`, which seals it there. It arrives as `secret://<name>`: use it as
+`X=secret://<name> fleetlayer secrets run -- …`, and `fleetlayer secrets run` also sets the `--env` variable they
+chose. A message from Fleetlayer saying a secret named X was put on this machine tells you it's there; its value is
+never shown to you. You can put one on another of your person's nodes the same way, from stdin
+(`… | fleetlayer secrets put <name> --node <node>`); your first put to a node asks your person, and the node must be
+online. `--env` takes only a credential's name (ending in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`…), and `--file` a
+bare file name in `~/.local/share/fleetlayer/secret-files`. `fleetlayer secrets remove <name> --node <node>` takes one
+away (`fleetlayer secrets remove <name>` on the node that holds it).
+
 Each bundle is taken from one source only: the node that first sent it, or the key its source signs with. A log line
 saying a bundle "came from node … but it first came from …" or was "signed by another key" means another source is
 sending it. Don't unpin it yourself: tell your person. Only when they confirm the source really moved or got a new key

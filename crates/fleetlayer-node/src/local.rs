@@ -509,6 +509,10 @@ impl Local {
                 }
                 out
             }
+            "node/secrets_put" => answer(&crate::secret_put::put(node, p).await?),
+            "node/secrets_remove" => {
+                answer(&crate::secret_put::remove_here(node, p["name"].as_str().unwrap_or_default()).await?)
+            }
             "node/secrets_forget" => match crate::sync::forget_all(node).await {
                 Ok(n) => answer(&json!({"forgotten": n})),
                 Err(e) => Err(RpcError::refused(e.to_string())),
@@ -524,7 +528,9 @@ impl Local {
                 // Through a control-plane restart it waits for the link (sc-9875): `fleetlayer lease` finds the leases
                 // authority here.
                 let me = match crate::sessions::Session::wire_name(node, c.as_ref()).await {
-                    Ok(caller) => node.link.ask_again::<_, Value>(&node.name, l::method::ME, &l::MeRequest { caller }).await,
+                    Ok(caller) => {
+                        node.link.ask_again::<_, Value>(&node.name, l::method::ME, &l::MeRequest { caller }).await
+                    }
                     Err(e) => Err(e),
                 };
                 match me {

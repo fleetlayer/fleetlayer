@@ -6,6 +6,8 @@
 //!   of a transcript before it's synced or backed up, never a live one.
 //! - `list`: what's delivered to this node, by reference. `grants`: who may read what, fleet-wide.
 //! - `forget`: remove everything delivered to this node.
+//! - `put <name> --node <node>`: hand a secret to another node's role without it entering any chat: sealed here, to
+//!   that node's keys, and relayed by the control plane, which can't read it (sc-10117). `remove` takes it away.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -56,6 +58,34 @@ pub enum SecretsCommand {
     },
     /// What's delivered to this node, by reference (never values), and which source brought it.
     List,
+    /// Put a secret on a node for its role, without it entering any chat: the value is read from the terminal (hidden)
+    /// or from stdin, sealed on this machine to that node's keys, and relayed by the control plane, which can't read it
+    /// and keeps nothing. On the node it's `secret://<name>` for `fleetlayer secrets run`, redacted like any delivered
+    /// secret. Putting the same name again replaces it. The node must be online.
+    Put {
+        /// The secret's name (letters, digits, -, _ and .): `secret://<name>` on the node.
+        name: String,
+        /// The node to put it on.
+        #[arg(long)]
+        node: String,
+        /// The environment variable `fleetlayer secrets run` sets to it there (`OPENAI_API_KEY`).
+        #[arg(long)]
+        env: Option<String>,
+        /// A file to write it to there, under its user's home (relative paths start at the home), mode 0600.
+        #[arg(long)]
+        file: Option<String>,
+        /// A session there to tell that it has arrived (its name, never the value).
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Remove a secret put on a node (and the file written for it): from the node that put it, with --node; or on the
+    /// node that holds it, without, whoever put it.
+    Remove {
+        name: String,
+        /// The node it was put on (leave out to remove it from this node).
+        #[arg(long)]
+        node: Option<String>,
+    },
     /// The secrets a checkout's secretspec.toml declares for Fleetlayer (its `fleetlayer://` providers), and whether
     /// this node's role can get each: delivered, asks each time, or not granted (with who is granted it). Exits 1 when
     /// any isn't granted.
@@ -132,6 +162,62 @@ pub enum SecretsCommand {
     },
 }
 
+/// The value to put: from the terminal without echo when stdin is one, else all of stdin (one trailing newline
+/// dropped), so `op read … | fleetlayer secrets put …` works and nothing goes through the command line.
+fn put_value(name: &str, node: &str) -> anyhow::Result<zeroize::Zeroizing<String>> {
+    use std::io::{IsTerminal, Read};
+    if std::io::stdin().is_terminal() {
+        return Ok(zeroize::Zeroizing::new(crate::plane_root::ask(
+            &format!("The value of {name} for {node}: "),
+            true,
+        )?));
+    }
+    let mut v = zeroize::Zeroizing::new(String::new());
+    std::io::stdin().read_to_string(&mut v)?;
+    let trimmed = v.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).map(str::to_string);
+    if let Some(t) = trimmed {
+        *v = t;
+    }
+    Ok(v)
+}
+
+async fn put(
+    socket: &Path,
+    name: String,
+    node: String,
+    env: Option<String>,
+    file: Option<String>,
+    session: Option<String>,
+) -> anyhow::Result<i32> {
+    let value = put_value(&name, &node)?;
+    if value.is_empty() {
+        eprintln!("fleetlayer: an empty value: nothing put");
+        return Ok(1);
+    }
+    if value.chars().count() < fleetlayer_secrets::scrub::MIN_LEN {
+        eprintln!(
+            "fleetlayer: {name} is shorter than {} characters, too short to be redacted from what leaves the node",
+            fleetlayer_secrets::scrub::MIN_LEN
+        );
+    }
+    let (peer, _task) = node_peer(socket, "putting a secret").await?;
+    let req = serde_json::json!({"target": node, "name": name, "value": &*value, "env": env, "file": file,
+        "session": session});
+    let r: Result<serde_json::Value, _> = peer.request("node/secrets_put", &req).await;
+    drop(req);
+    match r {
+        Ok(v) => {
+            let told = if v["told"].as_bool() == Some(true) { " The session was told it's there." } else { "" };
+            println!("Put {name} on {node}: it's secret://{name} there.{told}");
+            Ok(0)
+        }
+        Err(e) => {
+            eprintln!("fleetlayer: {}", e.message);
+            Ok(1)
+        }
+    }
+}
+
 /// Every plugin's pinned sources on this machine: `~/.local/state/fleetlayer/<plugin>/sources.json`.
 fn pin_files(home: &std::path::Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(home.join(".local/state/fleetlayer"))
@@ -185,7 +271,8 @@ fn delivered() -> anyhow::Result<BTreeMap<String, String>> {
 /// Whether `v` looks like a reference to a secret (so one that isn't delivered is an error, not passed through).
 fn looks_like_reference(v: &str) -> bool {
     let v = v.trim();
-    ["op://", "cookie://", "claude://", "bao://"].iter().any(|p| v.starts_with(p)) && !v.contains(char::is_whitespace)
+    ["op://", "cookie://", "claude://", "bao://", "secret://"].iter().any(|p| v.starts_with(p))
+        && !v.contains(char::is_whitespace)
 }
 
 /// `NAME=value` lines: `#` comments and blank lines skipped, `export ` allowed, one layer of matching quotes removed.
@@ -313,6 +400,27 @@ pub async fn run(cmd: SecretsCommand, socket: &Path) -> anyhow::Result<i32> {
             Ok(0)
         }
         SecretsCommand::Check { file, profile } => crate::secretspec::check(socket, file, profile).await,
+        SecretsCommand::Put { name, node, env, file, session } => put(socket, name, node, env, file, session).await,
+        SecretsCommand::Remove { name, node } => {
+            let (peer, _task) = node_peer(socket, "removing a secret").await?;
+            let r: Result<serde_json::Value, _> = match &node {
+                Some(n) => {
+                    peer.request("node/secrets_put", &serde_json::json!({"target": n, "name": name, "remove": true}))
+                        .await
+                }
+                None => peer.request("node/secrets_remove", &serde_json::json!({"name": name})).await,
+            };
+            match r {
+                Ok(_) => {
+                    println!("Removed {name} from {}.", node.as_deref().unwrap_or("this node"));
+                    Ok(0)
+                }
+                Err(e) => {
+                    eprintln!("fleetlayer: {}", e.message);
+                    Ok(1)
+                }
+            }
+        }
         SecretsCommand::Grants | SecretsCommand::Forget => unreachable!("asks the node"),
     }
 }
@@ -576,7 +684,13 @@ async fn run_command(
         let text = std::fs::read_to_string(f).map_err(|e| anyhow::anyhow!("reading {}: {e}", f.display()))?;
         file_vars.extend(parse_env_file(&text).map_err(|e| anyhow::anyhow!("{}: {e}", f.display()))?);
     }
-    let base: Vec<(String, String)> = std::env::vars().collect();
+    let mut base: Vec<(String, String)> = std::env::vars().collect();
+    // Secrets put on this node with a variable of their own: set unless the environment or an env file sets it.
+    for (var, reference) in registry::put_env(&home()) {
+        if !base.iter().chain(file_vars.iter()).any(|(k, _)| *k == var) {
+            base.push((var, reference));
+        }
+    }
     // 'Ask each time' references: one request for all of them, before anything runs.
     let mut all = base.clone();
     all.extend(file_vars.iter().cloned());

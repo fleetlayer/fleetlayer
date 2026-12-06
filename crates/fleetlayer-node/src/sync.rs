@@ -499,7 +499,7 @@ async fn prove(
 }
 
 /// Seal `plain` to a target by its plan: both layers, once the target has proven its post-quantum key.
-fn seal_planned(target: &str, plan: &crate::pq::Plan, plain: &[u8]) -> anyhow::Result<String> {
+pub(crate) fn seal_planned(target: &str, plan: &crate::pq::Plan, plain: &[u8]) -> anyhow::Result<String> {
     use crate::pq::Plan;
     match plan {
         Plan::Nested { x25519, pq, proven: true } => crate::pq::seal_nested(x25519, pq, plain),
@@ -750,6 +750,10 @@ pub async fn forget_all(node: &Arc<Node>) -> anyhow::Result<usize> {
     let mut applied = read_map(&applied_path);
     applied.retain(|b, _| !forgotten.contains(b));
     write_map(&applied_path, &applied)?;
+    // Secrets people put here: their files and metadata (their values are in the registry, below).
+    if crate::secret_put::forget(&node.home) {
+        count += 1;
+    }
     // Whatever a plugin left in the registry (one that failed, or a source that no longer runs).
     let dir = fleetlayer_secrets::registry::dir(&node.home);
     if let Ok(entries) = std::fs::read_dir(&dir) {

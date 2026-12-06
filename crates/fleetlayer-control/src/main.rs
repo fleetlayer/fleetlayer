@@ -58,6 +58,7 @@ mod revocation;
 mod room;
 mod route;
 mod secret_asks;
+mod secret_put;
 mod security;
 mod sends;
 mod sensitive;

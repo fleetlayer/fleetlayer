@@ -40,6 +40,7 @@ agents they limit can't change.
 | A shared tool | `tool:<name>@<node>` | `tool:browser@laptop` |
 | A shared command | `command:<name>@<node>` | `command:rack-gateway-run@laptop` |
 | A sync bundle | `sync:<bundle>@<node>` | `sync:file-sync/skills@laptop` |
+| A secret a person puts on a node | `secret:<name>@<node>` | `secret:openai@laptop` |
 | A channel | `channel:<name>` | `channel:ci` |
 | A webhook endpoint's settings and parser (`read` to see them, `write` to change them: only from its owner node) | `endpoint:<label>` | `endpoint:sentry` |
 | A group | `group:<name>` | `group:untrusted-input` |
@@ -127,7 +128,7 @@ are checked when the session is on another node.
 
 A pattern matches people only if it says so (`person:…`, `team:…`, `role:…`, or a group that names them): a bare `*`
 in `who` is every agent. People have their own default, `default_people: own`: anything to what they own, read what
-their teams own, nothing else until a rule shares it; the tenant's admins also sign in to and administer its
+their teams own and put secrets on it (`put_secret`, from their own devices), nothing else until a rule shares it; the tenant's admins also sign in to and administer its
 services. Each request is decided in the tenant that owns what it
 touches, membership first; between agents, in every tenant either one is a member of. The verbs `sign_in`, `admin`
 and `write` are for services and pages, and `admin` and `write` ask first by default. All of it, with
@@ -354,7 +355,9 @@ allowlisted slash command such as `/compact` into an idle session, asked for eac
 and `attach` (type into a session's terminal;
 watching it is `read`; for a person, also saying something in a session through `POST /v1/sessions/say`, withdrawing a message of theirs a say left in its input box, and its
 Stop and Send now buttons, `POST /v1/sessions/interrupt` and `/send-now`), and `connect` (reach an internet host, `host:<name>[:<port>]`, asked by
-the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, or one session to a person or a team, below). Give an overseer that answers for the person `answer` by name, never
+the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, or one session to a person or a team, below), and `put_secret` (hand a node a
+secret sealed on the person's device, on `secret:<name>@<node>`: [handing a secret to a session](credentials.md#handing-a-secret-to-a-session);
+an agent's first put to a node asks, like `sync`; sessions listed in `untrusted:` never get it). Give an overseer that answers for the person `answer` by name, never
 through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` with `answer` denied to everyone else.
 
 **Limits.** `messages_per_hour` and `distinct_recipients_per_hour` count messages; `starts_per_hour` and
@@ -394,7 +397,7 @@ Approvals are on by default: a policy that leaves `ask:` out asks before `start`
 approval holds 10 minutes), before each slash command typed into a session (`command`, `for: once`, showing the
 command), before each Esc or send-now an agent presses in another session (`interrupt`, `for: once`, showing the
 session), and
-before each agent's first `use_tool`, `sync`, `admin`, `write` or `connect` to a target (it holds 30 days; one for
+before each agent's first `use_tool`, `sync`, `admin`, `write`, `connect` or `put_secret` to a target (it holds 30 days; one for
 `use_tool`, `sync` or `connect` renews while it's used, so it lapses only after 30 days unused), the safe start for a
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
 the person sees the program and the arguments it will run, and an approval holds for exactly those. Reading the person's signed-in browser for cookies (`sync` on `sync:cookies-from-browser/<set>@<target>`, asked by the

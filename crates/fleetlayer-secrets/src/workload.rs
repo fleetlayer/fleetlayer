@@ -203,6 +203,29 @@ impl NodeKey {
     pub fn public_bytes(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
+
+    /// Sign the body of a secret this node puts on another (sc-10117, `fleetlayer secrets put`): the exact bytes the
+    /// target checks, under their own domain, so no other signature of this key can pass for one.
+    pub fn sign_secret_put(&self, body: &[u8]) -> String {
+        B64.encode(self.0.sign(&secret_put_message(body)).to_bytes())
+    }
+}
+
+const SECRET_PUT_DOMAIN: &[u8] = b"fleetlayer-secret-put/1\0";
+
+fn secret_put_message(body: &[u8]) -> Vec<u8> {
+    let mut msg = SECRET_PUT_DOMAIN.to_vec();
+    msg.extend_from_slice(body);
+    msg
+}
+
+/// Check a put secret's signature (`NodeKey::sign_secret_put`) with the putting node's key.
+pub fn verify_secret_put(body: &[u8], signature: &str, public: &[u8; 32]) -> Result<(), String> {
+    let sig = B64.decode(signature).map_err(|_| "a signature that isn't base64url".to_string())?;
+    let sig: [u8; 64] = sig.try_into().map_err(|_| "a signature that isn't 64 bytes".to_string())?;
+    let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
+    vk.verify_strict(&secret_put_message(body), &Signature::from_bytes(&sig))
+        .map_err(|_| "its signature doesn't match the putting node's key".to_string())
 }
 
 /// Check a signed statement with `public`; its statement.

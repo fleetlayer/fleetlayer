@@ -1,0 +1,176 @@
+//! A small fleet for end-to-end tests: machines (each a home folder with its own Fleetlayer instance), the control
+//! plane and nodes started as services, and a Claude Code session a node knows whose messages the test reads. Shared by
+//! the tests that need one (`#[path = "common/fleet.rs"] mod fleet;`), each of which uses only some of it.
+
+#![allow(dead_code, reason = "each test that includes this uses only some of it")]
+
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+pub fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < until {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+pub struct Machine {
+    pub home: PathBuf,
+    pub instance: String,
+    /// Where the binaries are (`common::bin_dir`).
+    pub bins: PathBuf,
+}
+
+impl Machine {
+    /// A machine named `name` under `root`, its Fleetlayer instance `<prefix><name>`.
+    pub fn new(root: &Path, name: &str, prefix: &str, bins: PathBuf) -> Machine {
+        let home = root.join(name);
+        std::fs::create_dir_all(&home).unwrap();
+        Machine { home, instance: format!("{prefix}{name}"), bins }
+    }
+
+    pub fn command(&self, program: &str) -> Command {
+        let dir = &self.bins;
+        let mut c = Command::new(dir.join(program));
+        c.env("HOME", &self.home)
+            .env("FLEETLAYER_INSTANCE", &self.instance)
+            .env("FLEETLAYER_MOVE_SERVICES", "process")
+            .env("PATH", format!("{}:{}:/usr/local/bin:/usr/bin:/bin", self.home.join("bin").display(), dir.display()))
+            .env("TMUX_TMPDIR", self.home.join("tmp"))
+            .env("SHELL", "/bin/sh")
+            .env_remove("TMUX")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("FLEETLAYER_CONFIG")
+            .env_remove("FLEETLAYER_SOCKET")
+            .env_remove("FLEETLAYER_WHY")
+            .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("FLEETLAYER_SESSION_ID")
+            .env_remove("FLEETLAYER_SESSION_ADDRESS")
+            .env_remove("HERDR_PANE_ID")
+            .current_dir(&self.home);
+        c
+    }
+
+    pub fn fleetlayer(&self, args: &[&str]) -> Output {
+        self.command("fleetlayer").args(args).output().unwrap()
+    }
+
+    /// As the session `session` on this node (Claude Code's own variable names it).
+    pub fn as_session(&self, session: &str, args: &[&str]) -> Output {
+        self.command("fleetlayer").env("CLAUDE_CODE_SESSION_ID", session).args(args).output().unwrap()
+    }
+
+    /// The control plane's own command line, on its config; it must succeed.
+    pub fn control_cli(&self, args: &[&str]) -> Output {
+        let config = self.home.join(".config/fleetlayer/control.yaml");
+        let out = self.command("fleetlayer-control").arg("--config").arg(config).args(args).output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "fleetlayer-control {args:?}: {err}");
+        out
+    }
+
+    /// A private file under this machine's home.
+    pub fn write(&self, rel: &str, text: &str) {
+        let p = self.home.join(rel);
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut f = std::fs::OpenOptions::new();
+        std::os::unix::fs::OpenOptionsExt::mode(f.write(true).create(true).truncate(true), 0o600);
+        std::io::Write::write_all(&mut f.open(&p).unwrap(), text.as_bytes()).unwrap();
+    }
+
+    /// Start or stop a service; a stop never panics (it runs in `Drop`).
+    pub fn service(&self, verb: &str, component: &str) {
+        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
+        if verb == "start" {
+            let out = out.unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    pub fn linked(&self) -> bool {
+        let out = self.fleetlayer(&["--json", "status"]);
+        serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
+    }
+
+    pub fn fleet(&self) -> Value {
+        serde_json::from_slice(&self.fleetlayer(&["fleet", "--raw"]).stdout).unwrap_or_default()
+    }
+
+    /// A Claude Code session this node knows, registered as Claude Code registers one (for this test's own process),
+    /// with a messaging socket this test listens on: what it's sent arrives on the receiver.
+    pub fn claude_session(&self, id: &str, title: &str, cwd: &Path) -> Receiver<String> {
+        let socket = self.home.join(format!("{title}.sock"));
+        let socket_s = socket.display().to_string();
+        let pid = std::process::id();
+        let reg = json!({"pid": pid, "sessionId": id, "cwd": cwd, "name": title, "peerProtocol": 1,
+            "messagingSocketPath": socket_s});
+        self.write(&format!(".claude/sessions/{pid}.json"), &reg.to_string());
+        let hash = hex(&Sha256::digest(socket_s.as_bytes()));
+        self.write(&format!(".claude/sessions/{pid}.{hash}.key"), &json!({"peerToken": "t"}).to_string());
+        let listener = UnixListener::bind(&socket).unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(conn) = conn else { return };
+                for line in BufReader::new(conn).lines() {
+                    let Ok(line) = line else { break };
+                    if tx.send(line).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        rx
+    }
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+pub struct Stop<'a>(pub Vec<(&'a Machine, &'static str)>);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        for (m, c) in &self.0 {
+            m.service("stop", c);
+        }
+    }
+}
+
+pub fn text(o: &Output) -> String {
+    format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+}
+
+/// The next frame a session's socket got, as the text of its `user` message.
+pub fn next_message(rx: &Receiver<String>) -> String {
+    let until = Instant::now() + Duration::from_secs(30);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        let Ok(line) = rx.recv_timeout(left) else { break };
+        let v: Value = serde_json::from_str(&line).unwrap_or_default();
+        if v["type"] == "user" {
+            return v["message"]["content"].as_str().unwrap_or_default().to_string();
+        }
+    }
+    panic!("no message reached the session");
+}
+

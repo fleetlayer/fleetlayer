@@ -651,6 +651,9 @@ impl Handler for FromControl {
         match method {
             ext::method::PING => Ok(json!({})),
             l::method::SYNC_DELIVER => crate::sync::deliver(&self.node, params(p)?).await,
+            l::method::SECRET_DELIVER => {
+                Ok(serde_json::to_value(crate::secret_put::deliver(&self.node, params(p)?).await).unwrap_or_default())
+            }
             l::method::TOKEN_ROTATE => {
                 let file = self.node.control.as_ref().map(|c| c.token_file.as_path());
                 crate::join::rotate(file, &params(p)?).map_err(RpcError::refused)?;
@@ -908,6 +911,7 @@ mod tests {
             l::method::OWN_FILE_READ,
             l::method::OWN_FILE_APPLY,
             l::method::SYNC_DELIVER,
+            l::method::SECRET_DELIVER,
             l::method::DELIVER,
             l::method::PARSE,
             l::method::INSTRUCTIONS,

@@ -13,6 +13,7 @@ pub mod acp;
 pub mod build;
 pub mod ext;
 pub mod link;
+pub mod secret_put;
 pub mod local;
 pub mod mcp;
 pub mod names;

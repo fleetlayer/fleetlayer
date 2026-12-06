@@ -74,6 +74,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SECRET_ASK, None),
     (m::SECRET_ASK_STATUS, None),
     (m::SYNC_PUBLISH, Some("sync")),
+    // `put_secret` on `secret:<name>@<target>`, decided in `secret_put::relay` as the node.
+    (m::SECRET_PUT, Some("put_secret")),
     // Decided in `provision`: only a node the policy's `provisioners:` names, with no sessions or harness, citing an
     // allowed call on its own tool for each node or join token, and only for nodes it provisioned.
     (m::NODE_PROVISION, None),
@@ -2994,6 +2996,7 @@ mod tests {
             m::SECRET_ASK,
             m::SECRET_ASK_STATUS,
             m::SYNC_PUBLISH,
+            m::SECRET_PUT,
             m::SYNC_DROPPED,
             m::READINGS,
             m::READING_SUBSCRIBE,

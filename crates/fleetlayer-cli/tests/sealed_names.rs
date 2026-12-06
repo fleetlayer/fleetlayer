@@ -16,34 +16,18 @@
 #![cfg(unix)]
 
 mod common;
+#[path = "common/fleet.rs"]
+mod fleet;
 
-use std::io::{BufRead, BufReader};
-use std::os::unix::net::UnixListener;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::mpsc::{Receiver, channel};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::Duration;
 
+use fleet::{Machine, Stop, free_port, next_message, text, wait_until};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 fn bin_dir() -> PathBuf {
     common::bin_dir(&["fleetlayer-control", "fleetlayer-node", "fleetlayer-claude-code", "fleetlayer-tmux"])
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
-fn wait_until(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(secs);
-    while Instant::now() < until {
-        if f() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    panic!("timed out waiting for {what}");
 }
 
 /// A stand-in for Claude Code in tmux: it registers itself the way Claude Code does (resumed, under the ID it was
@@ -71,135 +55,10 @@ while IFS= read -r line; do
 done
 "#;
 
-struct Machine {
-    home: PathBuf,
-    instance: String,
-}
-
-impl Machine {
-    fn new(root: &Path, name: &str) -> Machine {
-        let home = root.join(name);
-        std::fs::create_dir_all(&home).unwrap();
-        Machine { home, instance: format!("sealed-{name}") }
-    }
-
-    fn command(&self, program: &str) -> Command {
-        let dir = bin_dir();
-        let mut c = Command::new(dir.join(program));
-        c.env("HOME", &self.home)
-            .env("FLEETLAYER_INSTANCE", &self.instance)
-            .env("FLEETLAYER_MOVE_SERVICES", "process")
-            .env("PATH", format!("{}:{}:/usr/local/bin:/usr/bin:/bin", self.home.join("bin").display(), dir.display()))
-            .env("TMUX_TMPDIR", self.home.join("tmp"))
-            .env("SHELL", "/bin/sh")
-            .env_remove("TMUX")
-            .env_remove("CLAUDE_CONFIG_DIR")
-            .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_RUNTIME_DIR")
-            .env_remove("FLEETLAYER_CONFIG")
-            .env_remove("FLEETLAYER_SOCKET")
-            .env_remove("FLEETLAYER_WHY")
-            .env_remove("CLAUDE_CODE_SESSION_ID")
-            .env_remove("FLEETLAYER_SESSION_ID")
-            .env_remove("FLEETLAYER_SESSION_ADDRESS")
-            .env_remove("HERDR_PANE_ID")
-            .current_dir(&self.home);
-        c
-    }
-
-    fn fleetlayer(&self, args: &[&str]) -> Output {
-        self.command("fleetlayer").args(args).output().unwrap()
-    }
-
-    /// As the session `session` on this node (Claude Code's own variable names it).
-    fn as_session(&self, session: &str, args: &[&str]) -> Output {
-        self.command("fleetlayer").env("CLAUDE_CODE_SESSION_ID", session).args(args).output().unwrap()
-    }
-
-    /// The control plane's own command line, on its config; it must succeed.
-    fn control_cli(&self, args: &[&str]) -> Output {
-        let config = self.home.join(".config/fleetlayer/control.yaml");
-        let out = self.command("fleetlayer-control").arg("--config").arg(config).args(args).output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert!(out.status.success(), "fleetlayer-control {args:?}: {err}");
-        out
-    }
-
-    /// A private file under this machine's home.
-    fn write(&self, rel: &str, text: &str) {
-        let p = self.home.join(rel);
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let mut f = std::fs::OpenOptions::new();
-        std::os::unix::fs::OpenOptionsExt::mode(f.write(true).create(true).truncate(true), 0o600);
-        std::io::Write::write_all(&mut f.open(&p).unwrap(), text.as_bytes()).unwrap();
-    }
-
-    /// Start or stop a service; a stop never panics (it runs in `Drop`).
-    fn service(&self, verb: &str, component: &str) {
-        let out = self.command("fleetlayer").args(["move-receive", "service", verb, component]).output();
-        if verb == "start" {
-            let out = out.unwrap();
-            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        }
-    }
-
-    fn linked(&self) -> bool {
-        let out = self.fleetlayer(&["--json", "status"]);
-        serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|s| s["control"]["connected"] == true)
-    }
-
-    fn fleet(&self) -> Value {
-        serde_json::from_slice(&self.fleetlayer(&["fleet", "--raw"]).stdout).unwrap_or_default()
-    }
-
-    /// A Claude Code session this node knows, registered as Claude Code registers one (for this test's own process),
-    /// with a messaging socket this test listens on: what it's sent arrives on the receiver.
-    fn claude_session(&self, id: &str, title: &str, cwd: &Path) -> Receiver<String> {
-        let socket = self.home.join(format!("{title}.sock"));
-        let socket_s = socket.display().to_string();
-        let pid = std::process::id();
-        let reg = json!({"pid": pid, "sessionId": id, "cwd": cwd, "name": title, "peerProtocol": 1,
-            "messagingSocketPath": socket_s});
-        self.write(&format!(".claude/sessions/{pid}.json"), &reg.to_string());
-        let hash = hex(&Sha256::digest(socket_s.as_bytes()));
-        self.write(&format!(".claude/sessions/{pid}.{hash}.key"), &json!({"peerToken": "t"}).to_string());
-        let listener = UnixListener::bind(&socket).unwrap();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for conn in listener.incoming() {
-                let Ok(conn) = conn else { return };
-                for line in BufReader::new(conn).lines() {
-                    let Ok(line) = line else { break };
-                    if tx.send(line).is_err() {
-                        return;
-                    }
-                }
-            }
-        });
-        rx
-    }
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 /// The fingerprint the sign-in service names a workload key by.
 fn fingerprint(sign_key: &str) -> String {
     let raw = fleetlayer_secrets::workload::public_key(sign_key).unwrap();
     fleetlayer_secrets::workload::fingerprint(&raw)
-}
-
-struct Stop<'a>(Vec<(&'a Machine, &'static str)>);
-
-impl Drop for Stop<'_> {
-    fn drop(&mut self) {
-        for (m, c) in &self.0 {
-            m.service("stop", c);
-        }
-    }
 }
 
 struct Tmux {
@@ -217,23 +76,6 @@ impl Drop for Tmux {
     }
 }
 
-fn text(o: &Output) -> String {
-    format!("{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
-}
-
-/// The next frame a session's socket got, as the text of its `user` message.
-fn next_message(rx: &Receiver<String>) -> String {
-    let until = Instant::now() + Duration::from_secs(30);
-    while let Some(left) = until.checked_duration_since(Instant::now()) {
-        let Ok(line) = rx.recv_timeout(left) else { break };
-        let v: Value = serde_json::from_str(&line).unwrap_or_default();
-        if v["type"] == "user" {
-            return v["message"]["content"].as_str().unwrap_or_default().to_string();
-        }
-    }
-    panic!("no message reached the session");
-}
-
 #[test]
 fn with_names_sealed_the_plane_holds_no_session_names() {
     // By its full path: the node's PATH is only this machine's own folders and the system's.
@@ -247,8 +89,8 @@ fn with_names_sealed_the_plane_holds_no_session_names() {
         eprintln!("tmux isn't installed: the start, handoff and resume are left out");
     }
     let root = tempfile::Builder::new().prefix("flseal").tempdir().unwrap();
-    let alpha = Machine::new(root.path(), "alpha");
-    let beta = Machine::new(root.path(), "beta");
+    let alpha = Machine::new(root.path(), "alpha", "sealed-", bin_dir());
+    let beta = Machine::new(root.path(), "beta", "sealed-", bin_dir());
     let (port, ah) = (free_port(), alpha.home.display().to_string());
 
     // The control plane, on alpha's machine, sealing names.

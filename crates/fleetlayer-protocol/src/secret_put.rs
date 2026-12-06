@@ -1,0 +1,152 @@
+//! Secrets put on a node (sc-10117): what `link/secret_put` and `link/secret_deliver` carry, and what's sealed inside.
+//! Re-exported from [`crate::link`].
+
+use serde::{Deserialize, Serialize};
+
+/// What a put does to the target's copy of a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PutAction {
+    /// Store the value (replacing one of the same name).
+    #[default]
+    Put,
+    /// Remove it.
+    Remove,
+    /// Prove the target holds its post-quantum key: `sealed` holds only a challenge (`pq::challenge`), answered with
+    /// a proof, never stored.
+    Probe,
+}
+
+/// `link/secret_put`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretPut {
+    pub target: String,
+    /// The secret's name ([`secret_name_ok`]): known to the plane, which checks the policy on it and shows it in the
+    /// audit log. Everything else is only in `sealed`.
+    pub name: String,
+    #[serde(default)]
+    pub action: PutAction,
+    /// An ASCII-armored age file sealed to the target's keys (both layers), holding a [`SignedPut`] as JSON for a put
+    /// or a removal, or a probe's challenge.
+    pub sealed: String,
+}
+
+/// `link/secret_deliver`: a [`SecretPut`] as the plane relays it, with who sent it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretDeliver {
+    pub name: String,
+    #[serde(default)]
+    pub action: PutAction,
+    pub sealed: String,
+    /// Who sent it, as the plane knows them (`-@<node>`): the target checks it names the node that signed it.
+    pub by: String,
+}
+
+/// What a put came to.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretPutResult {
+    pub ok: bool,
+    /// A probe's answer (`pq::answer` over the prober, the target, its post-quantum key and the challenge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<String>,
+    /// The target's proof that it opened and applied this put or removal: a hash over the nonce sealed in it (`secret_put::receipt`),
+    /// which only a holder of the target's keys could read. The sender checks it, so a plane can't say "done" for a
+    /// put it dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    /// Whether the named session was told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What a put or a removal seals: `body` (a [`SecretPlain`] as JSON, exactly as signed) and the putting node's
+/// signature over it (`NodeKey::sign_secret_put`). The target checks the signature with the key it holds for that node
+/// (anchored at the sign-in service, or pinned the first time), never with one the plane hands it on the way.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedPut {
+    pub body: String,
+    pub sig: String,
+}
+
+/// A put or a removal, everything the target checks it against inside: the node it's for, the name, who put it and
+/// when, so a sealed copy can't be replayed to another node, under another name, or after a newer one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretPlain {
+    /// [`SecretPlain::KIND`].
+    pub kind: String,
+    pub action: PutAction,
+    pub target: String,
+    pub name: String,
+    /// The node that signed it.
+    pub signer: String,
+    /// Empty for a removal.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    /// When it was sealed (Unix milliseconds, so a put and its removal a moment later are in order): the target refuses
+    /// one more than [`SecretPlain::MAX_AGE`] old, or not newer than the last put or removal of that name.
+    pub at: i64,
+    /// Random, for the receipt.
+    pub nonce: String,
+    /// The environment variable `fleetlayer secrets run` sets to it on the target ([`put_env_ok`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// A file name ([`put_file_ok`]) the target writes it to, in its folder for put secrets, mode 0600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// A session on the target to tell that the secret is there (never its value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl SecretPlain {
+    pub const KIND: &'static str = "fleetlayer.dev/secret-put/1";
+    /// How old a sealed copy may be when it arrives, in milliseconds (ten minutes).
+    pub const MAX_AGE: i64 = 600_000;
+    /// How far ahead of the target's clock the sealing machine's may be, in milliseconds.
+    pub const CLOCK_SLACK: i64 = 60_000;
+}
+
+impl std::fmt::Debug for SecretPlain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretPlain")
+            .field("target", &self.target)
+            .field("name", &self.name)
+            .field("value", &"…")
+            .finish()
+    }
+}
+
+/// Whether `name` may name a put secret: 1 to 64 of letters, digits, `-`, `_` and `.`, starting with a letter or digit.
+pub fn secret_name_ok(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// A put secret's file name: the same shape as a secret's name (no folders), so it can only land in the target's
+/// folder for put secrets.
+pub fn put_file_ok(file: &str) -> bool {
+    secret_name_ok(file)
+}
+
+/// The endings an environment variable for a put secret must have: names that say they hold a credential, which no
+/// variable that changes how programs run (`LD_PRELOAD`, `NODE_OPTIONS`, `BASH_ENV`, `PATH`, `*_PROXY`, `*_BASE_URL`)
+/// has.
+pub const PUT_ENV_ENDINGS: &[&str] = &["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_PASS", "_PAT", "_CREDENTIALS"];
+
+/// Whether a put secret may set environment variable `name`: upper case letters, digits and `_`, ending in one of
+/// [`PUT_ENV_ENDINGS`], never one of the loaders' (`LD_`, `DYLD_`).
+pub fn put_env_ok(name: &str) -> bool {
+    (2..=64).contains(&name.len())
+        && name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && PUT_ENV_ENDINGS.iter().any(|e| name.ends_with(e) && name.len() > e.len())
+        && !name.starts_with("LD_")
+        && !name.starts_with("DYLD_")
+}
