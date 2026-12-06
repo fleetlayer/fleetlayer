@@ -466,15 +466,31 @@ pub async fn delete(
 
 /// Revoke one key, on record. Whether it was active.
 async fn revoke(db: &Db, tenant: &str, kid: &str, by: &str, reason: &str) -> anyhow::Result<bool> {
+    revoke_if_idle(db, tenant, kid, by, reason, None).await
+}
+
+/// [`revoke`], and with `idle_before` only while the key is still unused since then, in the same statement: a key
+/// that signed a browser in after the sweep picked it stays.
+async fn revoke_if_idle(
+    db: &Db,
+    tenant: &str,
+    kid: &str,
+    by: &str,
+    reason: &str,
+    idle_before: Option<i64>,
+) -> anyhow::Result<bool> {
     let mut tx = db.begin().await?;
     let done = sqlx::query(
         "UPDATE browser_keys SET status = 'revoked', revoked_at = ?, revoked_by = ?
-         WHERE tenant = ? AND kid = ? AND status = 'active'",
+         WHERE tenant = ? AND kid = ? AND status = 'active'
+           AND (? IS NULL OR COALESCE(last_used_at, created_at) < ?)",
     )
     .bind(now_ms())
     .bind(by)
     .bind(tenant)
     .bind(kid)
+    .bind(idle_before)
+    .bind(idle_before)
     .execute(&mut *tx)
     .await?;
     if done.rows_affected() == 0 {
@@ -529,16 +545,22 @@ pub async fn signed_out(db: &Db, tenant: &str, person: &str, before: i64, by: &s
 
 /// Revoke every key unused for [`IDLE_EXPIRY_MS`]. How many.
 pub async fn expire_idle(db: &Db) -> anyhow::Result<usize> {
+    expire_idle_before(db, now_ms() - IDLE_EXPIRY_MS).await
+}
+
+/// [`expire_idle`], for keys unused since `before`.
+async fn expire_idle_before(db: &Db, before: i64) -> anyhow::Result<usize> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT tenant, kid FROM browser_keys WHERE status = 'active' AND COALESCE(last_used_at, created_at) < ?",
     )
-    .bind(now_ms() - IDLE_EXPIRY_MS)
+    .bind(before)
     .fetch_all(db)
     .await?;
     let days = IDLE_EXPIRY_MS / (24 * 3600 * 1000);
     let mut n = 0;
     for (tenant, kid) in rows {
-        n += usize::from(revoke(db, &tenant, &kid, "the device sweep", &format!("unused for {days} days")).await?);
+        let why = format!("unused for {days} days");
+        n += usize::from(revoke_if_idle(db, &tenant, &kid, "the device sweep", &why, Some(before)).await?);
     }
     Ok(n)
 }

@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The idle sweep no longer revokes a browser key used while it ran.** It picked keys unused for 90 days, then revoked
+  each, so a key that signed a browser in between was revoked anyway. The revoke now checks the key is still unused, in
+  the same statement. Found by the browser-keys model.
 - **A dashboard with a `view` token is ready again.** Its `/healthz` read the fleet with no person, which the control
   plane refuses a view token, so it always answered 503 and Kubernetes never marked it ready (a `browser_keys`
   dashboard, sc-9994). For a view token it now answers 200 while the control plane answers and takes the token.

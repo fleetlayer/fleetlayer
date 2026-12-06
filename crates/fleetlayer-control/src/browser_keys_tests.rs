@@ -293,6 +293,28 @@ async fn keys_are_revoked_by_their_person_a_root_admin_signing_out_and_disuse() 
     assert_eq!(audited, 4);
 }
 
+/// The sweep picks idle keys, then revokes each: a key that signs a browser in between stays (found by hosted sync's
+/// browser-keys model).
+#[tokio::test]
+async fn a_key_used_after_the_sweep_picked_it_isnt_revoked() {
+    let (app, root) = planted().await;
+    let e = statement(&root, &browser_key(), "lee", "new", "Lee");
+    let kid = enrol(&app, &signed_by(1, e), Some(DASH)).await.unwrap()["kid"].as_str().unwrap().to_string();
+    let picked_at = now_ms() + 1;
+    // Used after the sweep's cut-off (its SELECT saw it idle), before its UPDATE.
+    sqlx::query("UPDATE browser_keys SET last_used_at = ? WHERE kid = ?")
+        .bind(picked_at + 1)
+        .bind(&kid)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    assert!(!revoke_if_idle(&app.db, DEFAULT_TENANT, &kid, "the device sweep", "idle", Some(picked_at)).await.unwrap());
+    assert_eq!(status_of(&app, &kid).await, "active");
+    assert_eq!(expire_idle_before(&app.db, picked_at).await.unwrap(), 0);
+    assert_eq!(expire_idle_before(&app.db, picked_at + 2).await.unwrap(), 1);
+    assert_eq!(status_of(&app, &kid).await, "revoked");
+}
+
 #[tokio::test]
 async fn a_root_admin_lists_every_key_with_a_signed_statement() {
     let (app, root) = planted().await;
