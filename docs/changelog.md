@@ -57,6 +57,10 @@ Most releases need only the installer or a node's own update. These need more, o
   text view, so long messages type without lag, and Send hides the keyboard first (sc-10156, sc-10157). The sheet shows
   at once while a photo is still being read (sc-10154), and its suggestions in the top row carry the session's picture,
   icon or initials instead of a grey circle (sc-10155).
+- **A person's phone reads her own machines' summaries (sc-10321, sign-in side).** The sign-in service records each
+  person's devices as readers: the phone signs its sealing key with its approver key and she confirms it with her
+  passkey on `/account/devices/add`, lists or removes them on `/account/devices` (an admin can remove one, never add
+  one), and her own machines, and only hers, ask for them with a signed `/workload/devices`. The app's part comes next.
 - **Record older machines' owners in one go (sc-10377).** The sign-in service's `/workload/owners` lists the nodes
   confirmed before owners were recorded, each with the owner the control plane names now, and records the ones left checked with
   one passkey step, so same-owner sealing can start without enrolling every machine again. A node enrolled again since

@@ -32,6 +32,7 @@ use crate::keys::Keys;
 use crate::store::now_ms;
 use crate::web::{App, Mark, bad, esc, page, page_with, random};
 
+pub mod devices;
 pub mod owners;
 
 /// A pending enrolment waits this long for a person.
@@ -158,6 +159,10 @@ pub struct Workload {
     /// Approvals a token was made for already, kept across restarts: each makes one.
     used: Mutex<BTreeMap<String, i64>>,
     used_file: PathBuf,
+    /// A person's devices as readers of what her machines seal for her (`devices`, sc-10321).
+    pub(crate) devices: devices::Store,
+    /// The app schemes a device's add may send her back to (`workload: device_callbacks:`).
+    pub device_callbacks: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,7 +268,10 @@ impl Workload {
             Some(b) => serde_json::from_slice(&b).map_err(|e| anyhow::anyhow!("{}: {e}", used_file.display()))?,
             None => BTreeMap::new(),
         };
+        let devices = devices::Store::open(&wdir.join("devices.json"))?;
         Ok(Workload {
+            devices,
+            device_callbacks: vec!["ai.fleetlayer.mobile".into()],
             keys,
             audiences,
             approvers: Mutex::new(approvers),

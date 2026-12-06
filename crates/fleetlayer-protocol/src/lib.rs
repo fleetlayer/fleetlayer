@@ -23,6 +23,7 @@ pub mod names;
 pub mod plain;
 pub mod room;
 pub mod rpc;
+pub mod seal_key;
 pub mod secret_put;
 pub mod session_action;
 pub mod session_list;

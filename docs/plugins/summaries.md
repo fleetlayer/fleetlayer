@@ -102,9 +102,9 @@ while the sign-in service can't be reached (the last answer serves that long); a
 once. A sign-in service restored from a backup with an older version is refused until `person-devices-seen.json` in the
 node's state folder is deleted. A machine owned by a team, the organisation or nobody seals to no one's own devices (the
 admins' devices follow `adminDevices`, above), and neither does one whose owner isn't confirmed. Session names don't
-follow yet: on her phone they stay unreadable until the sealed directory does the same. Recording a device needs the
-sign-in service's page and the app's part, which come next (sc-10382); until then a member's phone shows her own
-machines' summaries as sealed.
+follow yet: on her phone they stay unreadable until the sealed directory does the same. She records a device on the sign-in
+service's `/account/devices/add`, which the app opens (the app's part, sc-10382, comes next; until then a member's
+phone shows her own machines' summaries as sealed), and lists or removes them on `/account/devices`.
 
 
 **Once on, it stays on.** The first time a node hears that summaries are sealed, it records when

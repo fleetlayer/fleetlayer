@@ -547,6 +547,22 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   page showed is recorded, only for a key still pinned without one, and only while the node's enrolment is the one its
   key was confirmed under: a node enrolled again since is listed under "Not here", to confirm on its own. Each is in
   the audit log (`workload_owner_recorded`). At most 500 at once.
+- **A person's devices** (sc-10321), readers of the summaries her own machines seal for her
+  ([summaries](summaries.md)). The phone signs its post-quantum age recipient (`age1pq1…`), with this service's issuer,
+  the tenant, her ID and the time, using its approver key (the one she confirmed here, `/stepup`), and opens
+  `/account/devices/add` with it. She confirms it there with this service's passkey within ten minutes of the phone
+  signing it, seeing the phone's name and a short fingerprint of its key to compare with the app's. A new key from the
+  same phone replaces its last one; ten devices at most. `/account/devices` lists hers, and an admin sees everyone's
+  in their fleet, each with Remove (an admin can remove one, never add one). Adding and removing are in the audit log
+  and on her security channel (`seal_key_added`, `seal_key_removed`). Her machines ask with a signed
+  `POST /workload/devices` (purpose `devices`, `aud` her ID), answered only to a node whose owner, as recorded here, is
+  her: `{owner, version, devices: [{recipient, name, at}]}`, `version` going up with every change. Everything else,
+  an unknown node key included, gets the same 403. A device whose approver key the control plane says was removed
+  is dropped; while one can't be checked (not active yet, her membership unclear, the control plane unreachable) the
+  answer is a 503, so her nodes keep their last answer, never one without that phone. An add link works once: shown
+  again after she removes or replaces that phone, it's refused. The app is sent back to `ai.fleetlayer.mobile://seal-key?status=added` (or `cancelled`); another app's
+  scheme goes in `workload: device_callbacks: [<scheme>]`, which takes the place of the default. Kept in
+  `workload/devices.json`.
 - `/workload/nodes`: the trusted node keys in an admin's fleets, each with a button to stop trusting it
   (`workload_key_revoked`).
 - **Who may.** Confirming a key, stopping trusting one, and approving an ask-each-time read need someone on this

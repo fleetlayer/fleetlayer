@@ -230,6 +230,10 @@ struct WorkloadConfig {
     /// (`admins.rs`): on the list while they're in this file.
     #[serde(default)]
     admins: Vec<AdminConfig>,
+    /// The app schemes a person's phone, adding its sealing key, may be sent back to (`<scheme>://seal-key?status=…`);
+    /// default the Fleetlayer app's, `ai.fleetlayer.mobile`.
+    #[serde(default)]
+    device_callbacks: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -506,6 +510,7 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
         Some(w) => {
             let w_trusted = w.trusted_proxies;
             let w_admins = w.admins;
+            let w_callbacks = w.device_callbacks;
             anyhow::ensure!(w_trusted.unwrap_or(1) <= 5, "workload.trusted_proxies: 0 to 5");
             let mut audiences = vec![];
             for a in w.audiences {
@@ -532,6 +537,19 @@ fn build(cfg: Config, home: &Path) -> anyhow::Result<(Arc<web::App>, SocketAddr,
             }
             let mut w = workload::Workload::open(&dir, audiences)?;
             w.trusted_proxies = w_trusted.unwrap_or(1);
+            if let Some(schemes) = w_callbacks {
+                for s in &schemes {
+                    // A custom scheme only: never one a browser would open as a page.
+                    anyhow::ensure!(
+                        s.len() <= 64
+                            && s.starts_with(|c: char| c.is_ascii_lowercase())
+                            && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '-' | '.'))
+                            && !["http", "https", "javascript", "data", "file", "blob", "about", "vbscript"].contains(&s.as_str()),
+                        "workload.device_callbacks: {s:?} isn't an app's own scheme"
+                    );
+                }
+                w.device_callbacks = schemes;
+            }
             for a in w_admins {
                 anyhow::ensure!(
                     admins::valid_id(&a.tenant) && admins::valid_id(&a.person),

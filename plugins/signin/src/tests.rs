@@ -3699,3 +3699,6 @@ async fn someone_new_from_an_invite_is_welcomed_with_what_fleetlayer_is() {
     assert_eq!(joined.status, StatusCode::OK, "{}", joined.text);
     assert!(joined.text.contains("joined · Fleetlayer</title>") && joined.text.contains(WHAT_IS), "{}", joined.text);
 }
+
+#[path = "devices_tests.rs"]
+mod devices;
