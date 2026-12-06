@@ -725,6 +725,8 @@ data class Node(
     val signKey: String? = null,
     /** Its sessions' rolling restart (Restart sessions), while it runs and a while after. */
     val restarting: NodeRestart? = null,
+    /** When it last answered the control plane (`lastSeenAt`, milliseconds): how long it's been offline. */
+    val lastSeenAt: Instant? = null,
 ) {
     val id: String get() = name
 
@@ -734,6 +736,7 @@ data class Node(
     fun toJson(): JsonElement = jsonObjectOf(
         "name" to name.json, "machine" to machine.json, "user" to user.json, "version" to version.json, "online" to online.json,
         "shared" to shared.json, "signKey" to signKey.json, "restarting" to restarting?.toJson(),
+        "lastSeenAt" to lastSeenAt?.let { JsonPrimitive(it.toEpochMilliseconds()) },
         "link" to linkCapabilities?.let { jsonObjectOf("capabilities" to JsonArray(it.map(::JsonPrimitive))) },
     )
 
@@ -749,6 +752,7 @@ data class Node(
                 shared = lenient { o.optional("shared") { it.asBoolean() } },
                 signKey = lenient { o.optional("signKey") { it.asString() } },
                 restarting = lenient { o.optional("restarting") { NodeRestart.fromJson(it) } },
+                lastSeenAt = lenient { o.optional("lastSeenAt") { Instant.fromEpochMilliseconds(it.asLong()) } },
                 linkCapabilities = lenient {
                     o.optional("link") { link -> link.asObject().optional("capabilities") { list -> list.asList { it.asString() } } }
                 },

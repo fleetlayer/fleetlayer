@@ -1038,36 +1038,6 @@ class Chats(
         change { it.sendAnyway(id, fresh) }
     }
 
-    /**
-     * Sends a message ahead of the stopped ones it waits behind. Their text is taken back out of the session's input
-     * line first, where any was left: until then nothing else can be typed there.
-     */
-    fun skipAhead(id: String) {
-        val me = outbox.messages.firstOrNull { it.id == id } ?: return
-        val ahead = outbox.messages.takeWhile { it.id != id }.filter { it.to == me.to && outbox.mustWithdraw(it.id) }
-        scope.launch {
-            for (stopped in ahead) {
-                when (val done = withdraw(stopped.to, stopped.id)) {
-                    Withdrawn.Clear -> {}
-                    Withdrawn.Delivered, is Withdrawn.Unqueued -> forget(stopped.id)
-                    is Withdrawn.TookOut -> {
-                        forget(stopped.id)
-                        sayAgain(done.with.filter { it != id }, stopped.to)
-                    }
-                    is Withdrawn.NotYet -> {
-                        change { it.note(id, done.why ?: "The message ahead is still being sent. Try again in a moment.") }
-                        return@launch
-                    }
-                    null -> {
-                        change { it.note(id, "Couldn't reach the fleet. Try again.") }
-                        return@launch
-                    }
-                }
-            }
-            change { it.skipAhead(id) }
-        }
-    }
-
     private companion object {
         const val OUTBOX = "outbox"
         const val SENT = "sent"

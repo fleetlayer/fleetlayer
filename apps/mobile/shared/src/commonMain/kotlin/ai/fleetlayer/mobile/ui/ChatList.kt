@@ -7,9 +7,11 @@ import ai.fleetlayer.mobile.app.PromptForm
 import ai.fleetlayer.mobile.core.BlockedPrompt
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.MessagePart
+import ai.fleetlayer.mobile.core.Node
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.PromptAnswer
+import ai.fleetlayer.mobile.core.SendOutcome
 import ai.fleetlayer.mobile.core.SentMessage
 import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.Session
@@ -89,6 +91,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.time.Clock
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.delay
@@ -413,20 +419,26 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
         val held = chats.outbox.messages.firstOrNull { it.id == message.id }
         // Send anyway and Retry only where the session's node agreed them on its link (`send-left`); the message's
         // address is `<tab>@<node>`.
-        val node = held?.to?.substringAfterLast('@')
-        val sendsLeft = LocalModel.current.fleet.nodes.firstOrNull { it.name == node }?.sendsLeft == true
+        val node = held?.to?.substringAfterLast('@')?.let { name -> LocalModel.current.fleet.nodes.firstOrNull { it.name == name } }
+        val sendsLeft = node?.sendsLeft == true
         when (state) {
             null -> {}
             OutboxMessage.State.Queued, OutboxMessage.State.Sending -> {
-                val ahead = chats.outbox.stoppedAhead(message.id)
-                val why = held?.waiting
-                if (ahead > 0) {
-                    Txt("Waiting behind $ahead message${if (ahead == 1) "" else "s"}", Type.caption, colours.secondary)
-                    MiniButton("Send this first") { chats.skipAhead(message.id) }
-                } else if (why != null && held.inputLine != true && Clock.System.now() - message.at > 8.seconds) {
-                    // Still waiting after a while, and the control plane said why: said, so nobody is left guessing.
-                    Txt("Not delivered yet: $why", Type.caption, colours.secondary, align = TextAlign.End)
+                // Kept current while it waits: how long its machine has been offline, and when a word is due.
+                val now by produceState(Clock.System.now()) {
+                    while (true) {
+                        delay(5.seconds)
+                        value = Clock.System.now()
+                    }
                 }
+                val words = if (chats.outbox.stoppedAhead(message.id) > 0) {
+                    "Waiting for the message in its input box"
+                } else if (held?.inputLine == true) {
+                    null
+                } else {
+                    onItsWay(node, state == OutboxMessage.State.Sending, held?.waiting, now - message.at, now)
+                }
+                words?.let { Txt(it, Type.caption, colours.secondary, align = TextAlign.End) }
             }
             is OutboxMessage.State.Held -> if (held?.isHeldInBox == true && sendsLeft) {
                 // Its text is in the session's input box with something beside it (sc-10153): Send anyway enters the
@@ -438,7 +450,11 @@ private fun MineView(message: SentMessage, state: OutboxMessage.State?, chats: C
                     MiniButton("Delete", destructive = true) { chats.discard(message.id) }
                 }
             } else {
-                val words = if (state.why == OutboxMessage.Held.LEFT_GONE) held?.waiting ?: "It wasn't sent" else "It may or may not have been sent"
+                val words = when {
+                    state.why == OutboxMessage.Held.LEFT_GONE -> held?.waiting ?: "It wasn't sent"
+                    // Why it isn't known, when this try is the one that went unanswered (sc-10512).
+                    else -> held?.waiting?.let { "$it: it may or may not have been sent" } ?: "It may or may not have been sent"
+                }
                 Txt(words, Type.caption, colours.orange, align = TextAlign.End)
                 Actions(message.id, send = "Send again", chats)
             }
@@ -775,5 +791,30 @@ internal fun QuestionText(text: String) {
     val annotated = remember(text, accent) { Markdown.spans(text).annotated(accent) }
     SelectableText(annotated.text) {
         BasicText(annotated, Modifier.fillMaxWidth(), style = Type.subheadline.weight(FontWeight.SemiBold).copy(color = colours.label))
+    }
+}
+
+/**
+ * The word under a message still on its way (sc-10512), or null while there's nothing to say: its machine offline
+ * (for how long, and that it goes once it's back), the fleet's reason it can't take it yet, or that its machine hasn't
+ * answered. Only an offline machine is said at once; the rest after the few seconds a message normally takes.
+ */
+internal fun onItsWay(node: Node?, sending: Boolean, why: String?, waited: Duration, now: Instant): String? = when {
+    node?.online == false -> "${offline(node, now)}. It goes once it's back."
+    waited < 8.seconds -> null
+    why == SendOutcome.OFFLINE -> "Not delivered yet: its machine is offline. It goes once it's back."
+    why != null -> "Not delivered yet: $why"
+    sending -> "Waiting for its machine to answer"
+    else -> null
+}
+
+/** A machine that's offline, and for how long when the fleet says when it last answered. */
+internal fun offline(node: Node, now: Instant): String {
+    val gone = node.lastSeenAt?.let { now - it } ?: return "${node.name} is offline"
+    return when {
+        gone < 1.minutes -> "${node.name} went offline just now"
+        gone < 1.hours -> "${node.name} has been offline for ${gone.inWholeMinutes} min"
+        gone < 1.days -> "${node.name} has been offline for ${gone.inWholeHours} h"
+        else -> "${node.name} has been offline for ${gone.inWholeDays} d"
     }
 }

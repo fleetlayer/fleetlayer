@@ -232,8 +232,12 @@ sealed interface SendOutcome {
     /** The session moved on since it was written (409 `moved_on`). */
     data object MovedOn : SendOutcome
 
-    /** The control plane says an earlier try's outcome isn't known (409 `outcome_unknown`): the person decides. */
-    data object OutcomeUnknown : SendOutcome
+    /**
+     * Whether it was typed isn't known: the session's machine took it and didn't answer in time, or its link dropped
+     * mid-say, or an earlier try went that way (409 `outcome_unknown`). The control plane never types this ID again:
+     * the person decides. With why, in words, when this try is the one that went unanswered.
+     */
+    data class OutcomeUnknown(val why: String? = null) : SendOutcome
 
     /**
      * Nothing was typed and trying again later is right: the session is working, the node is offline, too many
@@ -262,7 +266,7 @@ sealed interface SendOutcome {
         get() = when (this) {
             is Sent -> "sent"
             MovedOn -> "movedOn"
-            OutcomeUnknown -> "outcomeUnknown"
+            is OutcomeUnknown -> "outcomeUnknown"
             is TryLater -> "tryLater(${why?.let { "Optional(${quoted(it)})" } ?: "nil"}, left: $left)"
             is LeftGone -> "leftGone(${quoted(why)}${if (inBox) ", inBox" else ""})"
             NoAnswer -> "noAnswer"
@@ -278,7 +282,7 @@ sealed interface SendOutcome {
                 in 200 until 300 -> Sent(lenient { readJson(body.decodeToString()) { SayDone.fromJson(it) } }?.sentFirst ?: emptyList())
                 409 -> when {
                     parsed?.error == "moved_on" -> MovedOn
-                    parsed?.error == "outcome_unknown" -> OutcomeUnknown
+                    parsed?.error == "outcome_unknown" -> OutcomeUnknown()
                     parsed?.error == "left_gone" -> LeftGone(text.prefixCharacters(300))
                     // Its text is in the session's input box (beside someone's typing, under a prompt, after the screen
                     // changed, as a pasted block the node can't check): held for the person, whatever the reason, which
@@ -294,13 +298,33 @@ sealed interface SendOutcome {
                         inputLine = parsed?.reason == "typing" && parsed.typed != "left",
                     )
                 }
-                503 -> TryLater("its machine is offline")
+                503 -> TryLater(OFFLINE)
                 429 -> TryLater(null)
                 in 500 until 600 -> NoAnswer
                 // Typed into the input line, then refused because the line read something else: the text is there and
                 // not the control plane's to enter, as with left_gone, so it's held, not failed.
-                else -> if (parsed?.reason == "typing" || parsed?.typed == "left") LeftGone(text.prefixCharacters(300), inBox = true) else Refused(text)
+                else -> when {
+                    parsed?.reason == "typing" || parsed?.typed == "left" -> LeftGone(text.prefixCharacters(300), inBox = true)
+                    parsed?.typed == "none" || parsed?.typed == "taken_back" -> Refused(text)
+                    // The node answered with an error that isn't a refusal (a say that timed out on its link, a link
+                    // that closed mid-say, a step that failed after typing began): the control plane records its
+                    // outcome as unknown (`sends::finish`), and so does the phone, rather than calling it refused.
+                    parsed?.typed != null || (parsed?.code != null && parsed.code !in NOTHING_TYPED) -> OutcomeUnknown(unanswered(text))
+                    else -> Refused(text)
+                }
             }
+        }
+
+        const val OFFLINE = "its machine is offline"
+
+        /** The node's refusals that typed nothing (`sends::nothing_typed`): the control plane frees the ID. */
+        private val NOTHING_TYPED = setOf(-32602L, -32011L, -32012L, -32014L, -32016L, -32010L, -32002L, -32013L, -32601L)
+
+        /** An unanswered try's why, in the person's words. */
+        private fun unanswered(text: String): String = when {
+            "didn't answer within" in text -> "Its machine didn't answer in time"
+            "closed" in text || "went away" in text -> "The link to its machine dropped"
+            else -> text.prefixCharacters(200).trimEnd('.')
         }
 
         const val EARLIER_LEFT = "An earlier message is held in this session's input box. Send it or delete it first."
@@ -318,7 +342,7 @@ private class SayDone(val sentFirst: List<String>?) {
 }
 
 /** What a refused say says: its code, its message, and what was typed. */
-private class SayRefusal(val error: String?, val message: String?, val typed: String?, val reason: String?) {
+private class SayRefusal(val error: String?, val message: String?, val typed: String?, val reason: String?, val code: Long?) {
     companion object {
         fun fromJson(json: JsonElement): SayRefusal {
             val o = json.asObject()
@@ -328,6 +352,7 @@ private class SayRefusal(val error: String?, val message: String?, val typed: St
                 message = o.optional("message") { it.asString() },
                 typed = data?.optional("typed") { it.asString() },
                 reason = data?.optional("reason") { it.asString() },
+                code = lenient { o.optional("code") { it.asLong() } },
             )
         }
     }
@@ -355,11 +380,14 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     fun pending(to: String): List<OutboxMessage> = messages.filter { it.to == to }
 
     /**
-     * The next message to send to `to`: its oldest, when that one is queued. A message that's being sent, held or
-     * failed keeps the ones behind it waiting, so nothing arrives out of order.
+     * The next message to send to `to`: its oldest still to go, when that one is queued. One being sent keeps the ones
+     * behind it waiting, so nothing arrives out of order, and so does one held in the session's input box, which the
+     * node takes nothing more past until it's sent or cleared. One stopped any other way (refused, its outcome
+     * unknown, its text gone from the box) stays for the person to decide and lets the rest go (sc-10512): the node
+     * never types a message beside text already in the box, so nothing lands on top of it.
      */
     fun next(to: String): OutboxMessage? {
-        val first = messages.firstOrNull { it.to == to } ?: return null
+        val first = messages.firstOrNull { it.to == to && it.holdsBack } ?: return null
         return if (first.state == OutboxMessage.State.Queued) first else null
     }
 
@@ -367,8 +395,14 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     val ready: List<String>
         get() {
             val seen = HashSet<String>()
-            return messages.mapNotNull { m -> if (seen.add(m.to) && m.state == OutboxMessage.State.Queued) m.to else null }
+            return messages.mapNotNull { m -> if (m.holdsBack && seen.add(m.to) && m.state == OutboxMessage.State.Queued) m.to else null }
         }
+
+    /** Whether this message keeps the later ones to its session waiting ([next]). */
+    private val OutboxMessage.holdsBack: Boolean
+        get() = state == OutboxMessage.State.Queued || state == OutboxMessage.State.Sending || isHeldInBox ||
+            // From before says stopped carrying a condition: an outbox saved then is sent in order once it loads.
+            state == OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)
 
     fun sending(id: String) {
         update(id) { it.copy(state = OutboxMessage.State.Sending, unanswered = true) }
@@ -383,7 +417,9 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
                 messages = messages.filter { it.id != id && it.id !in outcome.first && !(it.to == to && it.isLeftGone) }
             }
             SendOutcome.MovedOn -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.MOVED_ON)) }
-            SendOutcome.OutcomeUnknown -> update(id) { it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN)) }
+            is SendOutcome.OutcomeUnknown -> update(id) {
+                it.copy(state = OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN), waiting = outcome.why, left = false)
+            }
             is SendOutcome.TryLater -> update(id) {
                 it.copy(
                     state = OutboxMessage.State.Queued, unanswered = false, waiting = outcome.why, left = outcome.left,
@@ -396,7 +432,8 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
                     inBox = outcome.inBox.takeIf { b -> b },
                 )
             }
-            SendOutcome.NoAnswer -> update(id) { it.copy(state = OutboxMessage.State.Queued) }
+            // The last reason the fleet gave still stands; with none, that no answer came.
+            SendOutcome.NoAnswer -> update(id) { it.copy(state = OutboxMessage.State.Queued, waiting = it.waiting ?: NO_ANSWER) }
             is SendOutcome.Refused -> update(id) { it.copy(state = OutboxMessage.State.Failed(outcome.why)) }
         }
     }
@@ -479,26 +516,13 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     }
 
     /**
-     * How many messages ahead of this one, for the same session, have stopped for the person to decide: it waits
-     * behind them.
+     * How many messages ahead of this one, for the same session, are held in its input box: it waits behind them
+     * until they're sent or cleared there.
      */
     fun stoppedAhead(id: String): Int {
         val me = messages.indexOfFirst { it.id == id }
         if (me < 0) return 0
-        return messages.subList(0, me).count { m ->
-            m.to == messages[me].to && (m.state is OutboxMessage.State.Held || m.state is OutboxMessage.State.Failed)
-        }
-    }
-
-    /** The person sends this one ahead of the stopped messages it waits behind. */
-    fun skipAhead(id: String) {
-        val me = messages.indexOfFirst { it.id == id }
-        if (me < 0) return
-        val first = messages.indexOfFirst { it.to == messages[me].to }
-        if (first < 0 || first >= me) return
-        val list = messages.toMutableList()
-        list.add(first, list.removeAt(me))
-        messages = list
+        return messages.subList(0, me).count { m -> m.to == messages[me].to && m.isHeldInBox }
     }
 
     /** Whether deleting this message must first take its text back out of the session's input line. */
@@ -541,6 +565,9 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
     companion object {
         /** What a stopped message says once its text is gone from the session's input box. */
         const val GONE = "It wasn't sent: its text was cleared from the session's input box."
+
+        /** What a message says while it waits after a try that got no answer from the fleet at all. */
+        const val NO_ANSWER = "no answer from your fleet, trying again"
 
         fun fromJson(json: JsonElement): Outbox =
             Outbox(json.asObject().required("messages") { list -> list.asList { OutboxMessage.fromJson(it) } })

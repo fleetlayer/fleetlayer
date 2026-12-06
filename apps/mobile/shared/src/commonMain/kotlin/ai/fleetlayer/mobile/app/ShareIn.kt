@@ -283,7 +283,7 @@ class ShareIn(
             SendOutcome.NoAnswer -> queue(attempt, "Couldn't reach ${shown.account.host}", unanswered = true)
                 ?: failed("Couldn't reach ${shown.account.host}. Try again.", text, keep = true)
             // The control plane doesn't know whether an earlier try went: the app's outbox asks the person.
-            SendOutcome.OutcomeUnknown -> queue(attempt, "It may have gone already", unanswered = true)
+            is SendOutcome.OutcomeUnknown -> queue(attempt, outcome.why?.let { "$it: it may have gone already" } ?: "It may have gone already", unanswered = true)
                 ?: failed("It may have gone already: look in the session before sending it again.", text, keep = true)
             is SendOutcome.TryLater -> queue(attempt, outcome.why, left = outcome.left)
                 ?: failed(outcome.why ?: "The session can't take it now. Try again.", text, keep = true)

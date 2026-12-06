@@ -988,7 +988,7 @@ class OutboxesTest {
         assertEquals(OutboxMessage.State.Queued, box.messages[0].state)
         assertTrue(box.messages[0].unanswered)
         box.sending("m1")
-        box.record("m1", SendOutcome.OutcomeUnknown)
+        box.record("m1", SendOutcome.OutcomeUnknown())
         assertEquals(OutboxMessage.State.Held(OutboxMessage.Held.OUTCOME_UNKNOWN), box.messages[0].state)
         box.sendAnyway("m1", newID = "m1b")
         assertEquals("m1b", box.next("api@server")?.id, "never the ID that may have been typed")
@@ -1004,7 +1004,7 @@ class OutboxesTest {
         fun json(s: String) = s.encodeToByteArray()
         assertEquals(SendOutcome.Sent(), SendOutcome.from(200, json("""{"done":"typed"}""")))
         assertEquals(SendOutcome.MovedOn, SendOutcome.from(409, json("""{"error":"moved_on","statusChangedAt":null}""")))
-        assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
+        assertEquals(SendOutcome.OutcomeUnknown(), SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
         assertEquals(SendOutcome.TryLater("working"), SendOutcome.from(409, json("""{"code":-32012,"message":"working"}""")))
         assertEquals(SendOutcome.TryLater("its machine is offline"), SendOutcome.from(503, json("node laptop is offline")))
         assertEquals(SendOutcome.TryLater(null), SendOutcome.from(429, json("")))
@@ -1103,7 +1103,7 @@ class DeliveryContractTest {
         assertEquals(SendOutcome.TryLater(SendOutcome.EARLIER_LEFT), SendOutcome.from(409, json(earlier)))
         val gone = """{"error":"left_gone","message":"waited in api's input line too long, or was sent or cleared there"}"""
         assertEquals(SendOutcome.LeftGone("waited in api's input line too long, or was sent or cleared there"), SendOutcome.from(409, json(gone)))
-        assertEquals(SendOutcome.OutcomeUnknown, SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
+        assertEquals(SendOutcome.OutcomeUnknown(), SendOutcome.from(409, json("""{"error":"outcome_unknown"}""")))
         assertEquals(SendOutcome.Refused("not allowed"), SendOutcome.from(403, json("not allowed")))
         // Typed in, then the line read something else: held like left_gone, so it can go again and settles.
         val mixed = """{"code":-32003,"message":"the text went into api's input line, but the line then read something else","data":{"reason":"typing"}}"""
@@ -1111,6 +1111,18 @@ class DeliveryContractTest {
             SendOutcome.LeftGone("the text went into api's input line, but the line then read something else", inBox = true),
             SendOutcome.from(403, json(mixed)),
         )
+        // The node took it and didn't answer in time (sc-10512): the control plane records its outcome as unknown and
+        // answers 400 with the node's error, so the phone calls it unknown too, never refused.
+        val timedOut = """{"code":-32603,"message":"link/session_act_serve didn't answer within 35s"}"""
+        assertEquals(SendOutcome.OutcomeUnknown("Its machine didn't answer in time"), SendOutcome.from(400, json(timedOut)))
+        val dropped = """{"code":-32099,"message":"the link closed"}"""
+        assertEquals(SendOutcome.OutcomeUnknown("The link to its machine dropped"), SendOutcome.from(400, json(dropped)))
+        // A refusal that typed nothing is refused, whether it says so or its code does.
+        val refused = """{"code":-32011,"message":"not allowed"}"""
+        assertEquals(SendOutcome.Refused("not allowed"), SendOutcome.from(403, json(refused)))
+        val none = """{"code":-32603,"message":"no such tab","data":{"typed":"none"}}"""
+        assertEquals("no such tab", (SendOutcome.from(400, json(none)) as SendOutcome.Refused).why)
+        assertEquals(SendOutcome.Refused("messageId is 8 to 64 letters"), SendOutcome.from(400, json("messageId is 8 to 64 letters")))
     }
 
     private fun held(id: String) = message(id).copy(state = OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), inBox = true)
@@ -1213,13 +1225,11 @@ class DeliveryContractTest {
         box.record("m1", SendOutcome.LeftGone("waited too long"))
         assertEquals(OutboxMessage.State.Held(OutboxMessage.Held.LEFT_GONE), box.messages.first().state)
         assertEquals("waited too long", box.messages.first().waiting)
-        // Never sent again or thrown away by itself, and the one behind waits.
-        assertTrue(box.ready.isEmpty())
-        assertNull(box.next("api@laptop"))
-        assertEquals(1, box.stoppedAhead("m2"))
+        // Never sent again or thrown away by itself, and the one behind goes (sc-10512).
+        assertEquals("m2", box.next("api@laptop")?.id)
+        assertEquals(0, box.stoppedAhead("m2"))
         box.sendAnyway("m1", newID = "m1b")
         assertEquals("m1b", box.next("api@laptop")?.id)
-        assertEquals(0, box.stoppedAhead("m2"))
     }
 
     @Test
@@ -1248,28 +1258,53 @@ class DeliveryContractTest {
         box.sending("w1")
         box.record("w1", SendOutcome.Sent())
         assertEquals(listOf("m1", "m2"), box.messages.map { it.id })
-        box.skipAhead("m2")
         box.sending("m2")
         box.record("m2", SendOutcome.Sent())
         assertTrue(box.messages.isEmpty())
     }
 
     @Test
-    fun aMessageBehindAStoppedOneCanGoFirst() {
+    fun aStoppedMessageLetsTheRestGoUnlessItsHeldInTheBox() {
+        // sc-10512: one refused, or whose outcome isn't known, stays for the person and the ones after it go.
+        for (stop in listOf<SendOutcome>(SendOutcome.OutcomeUnknown("Its machine didn't answer in time"), SendOutcome.Refused("not allowed"))) {
+            val box = Outbox()
+            for (id in listOf("m1", "m2", "m3")) box.enqueue(message(id))
+            box.enqueue(message("o1", to = "web@laptop"))
+            box.sending("m1")
+            box.record("m1", stop)
+            assertEquals("m2", box.next("api@laptop")?.id, stop.description)
+            assertEquals(listOf("api@laptop", "web@laptop"), box.ready)
+            assertEquals(0, box.stoppedAhead("m3"))
+            // While m2 is on its way, m3 waits for it.
+            box.sending("m2")
+            assertNull(box.next("api@laptop"))
+        }
+        // Why it isn't known, for the person.
         val box = Outbox()
-        for (id in listOf("m1", "m2", "m3")) box.enqueue(message(id))
-        box.enqueue(message("o1", to = "web@laptop"))
+        box.enqueue(message("m1"))
         box.sending("m1")
-        box.record("m1", SendOutcome.OutcomeUnknown)
+        box.record("m1", SendOutcome.OutcomeUnknown("Its machine didn't answer in time"))
+        assertEquals("Its machine didn't answer in time", box.messages.single().waiting)
         assertTrue(box.mustWithdraw("m1"))
-        assertEquals(1, box.stoppedAhead("m3"))
-        assertEquals(0, box.stoppedAhead("o1"))
-        box.skipAhead("m3")
-        assertEquals(listOf("m3", "m1", "m2"), box.pending("api@laptop").map { it.id })
-        assertEquals("m3", box.next("api@laptop")?.id)
-        assertEquals(0, box.stoppedAhead("m3"))
-        // The other session's message stays where it was.
-        assertEquals(listOf("m3", "m1", "m2", "o1"), box.messages.map { it.id })
+        // One held in the session's input box keeps the rest waiting: the node takes nothing past it.
+        val inBox = Outbox()
+        inBox.enqueue(held("m1"))
+        inBox.enqueue(message("m2"))
+        assertNull(inBox.next("api@laptop"))
+        assertTrue(inBox.ready.isEmpty())
+        assertEquals(1, inBox.stoppedAhead("m2"))
+    }
+
+    @Test
+    fun aTryWithNoAnswerSaysSoWhileItWaits() {
+        val box = Outbox()
+        box.enqueue(message("m1"))
+        box.sending("m1")
+        box.record("m1", SendOutcome.NoAnswer)
+        assertEquals(Outbox.NO_ANSWER, box.messages.single().waiting)
+        box.sending("m1")
+        box.record("m1", SendOutcome.TryLater(SendOutcome.OFFLINE))
+        assertEquals(SendOutcome.OFFLINE, box.messages.single().waiting)
     }
 
     @Test

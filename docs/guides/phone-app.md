@@ -387,6 +387,25 @@ doesn't (Claude Code put it back after the phone counted it as sent, or another 
 the message box with Send anyway (`POST /v1/sessions/send-anyway` with its ID) and Clear (sc-10460); later messages
 wait behind it (`earlier_left`) until one is done. `Chats.heldElsewhere`, `Chats.sendHeld`.
 
+## A message that hasn't gone yet
+
+Each message waiting in the phone's outbox says why, in one of three ways (sc-10512):
+- **Its machine is offline:** said at once, with how long (the node's `lastSeenAt` in the fleet), and that it goes once
+  the machine is back. The outbox keeps trying under the same ID while the app is open.
+- **Not delivered yet:** the fleet gave a reason (the session is waiting on a prompt, someone is typing in it), shown
+  after the few seconds a message normally takes. A try still out after that says it's waiting for the machine to
+  answer.
+- **It may or may not have been sent:** the node took the message and didn't answer in time, or its link dropped
+  mid-say. The control plane records that outcome as unknown and never types the ID again, but answers it as a 400
+  carrying the node's error (`link/… didn't answer within 35s`): the app reads any node error that isn't a refusal
+  which typed nothing (`sends::nothing_typed`) as unknown, never as refused, and offers Send again (a new ID) and
+  Delete.
+
+A stopped message (refused, or its outcome unknown) no longer holds back the ones after it: they go, and it stays for
+the person. Only a message held in the session's input box keeps the rest waiting, since the node takes nothing past
+it, and the node never types a message beside text already in the box. `core/Outbox.kt` (`next`, `SendOutcome.from`),
+`ui/ChatList.kt` (`onItsWay`).
+
 ## Restarting a node's sessions
 
 With sessions grouped by node, a long press on a linked node's heading offers "Restart all N sessions" and, when some

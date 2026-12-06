@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone says plainly why a message hasn't gone, and one stuck message no longer stops the rest** (sc-10512).
+  A message to a machine that's offline says so at once, with how long it's been offline, and that it goes once the
+  machine is back. A say whose machine didn't answer in time showed as failed with only Delete, and every message after
+  it waited behind it with "Send this first"; it now reads "Its machine didn't answer in time: it may or may not have
+  been sent" with Send again, and the messages after it go. Only a message held in the session's input box keeps the
+  rest waiting. The share sheet's waiting state is called Queued.
 - **The phone app selects text the usual way, and addresses are links** (sc-10509, sc-10515). A long press on a
   message starts a selection in place with handles and the system's Copy menu, instead of a Copy / Select Text menu
   and a sheet. A question's text can be selected too, and `https://` addresses in messages and questions open with a

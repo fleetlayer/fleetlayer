@@ -208,7 +208,7 @@ class ClientsTest {
         val message = OutboxMessage(id = "m-0001-abcd", to = "planning@server", text = "go", createdAt = DisplayClock.now, ifStatusChangedAt = null)
         assertEquals(SendOutcome.NoAnswer, Client(Scripted { throw Offline() }).say(message))
         assertEquals(SendOutcome.Sent(), Client(Scripted { 200 to """{"done":"typed","repeat":true}""" }).say(message))
-        assertEquals(SendOutcome.OutcomeUnknown, Client(Scripted { 409 to """{"error":"outcome_unknown"}""" }).say(message))
+        assertEquals(SendOutcome.OutcomeUnknown(), Client(Scripted { 409 to """{"error":"outcome_unknown"}""" }).say(message))
     }
 }
 

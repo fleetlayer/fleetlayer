@@ -92,7 +92,7 @@ fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", l
                 when (state) {
                     ShareState.Sending -> "Sending…"
                     ShareState.Sent -> "Sent"
-                    is ShareState.Queued -> "Waiting"
+                    is ShareState.Queued -> "Queued"
                     is ShareState.Failed -> "Not Sent"
                     is ShareState.Held -> "Held"
                     ShareState.Ready -> "Send to"
