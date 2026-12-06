@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **On a plane with several people, a webhook endpoint is its node's owner's (security, sc-10308).** Any agent could
+  read every endpoint's settings and parser (what a sender delivers and how it's turned into events). Now an endpoint
+  belongs to whoever owns its owner node, and once a second person signs in, other people's agents don't read it; one
+  no node owns is for admins' agents. The dashboard shows a person who isn't an admin only the endpoints they may
+  read. `owners:` can name an endpoint's owner.
 - **A new Claude setup token is kept when its account is out of usage.** The AI accounts hub checks each token with
   one small request; an account at its weekly or 5-hour limit answers with the limit, which means the token works, so
   the hub now saves it rather than saying it doesn't work. A token can be replaced without waiting for the limit to reset.

@@ -45,7 +45,7 @@ agents they limit can't change.
 | A sync bundle | `sync:<bundle>@<node>` | `sync:file-sync/skills@laptop` |
 | A secret a person puts on a node | `secret:<name>@<node>` | `secret:openai@laptop` |
 | A channel | `channel:<name>` | `channel:ci` |
-| A webhook endpoint's settings and parser (`read` to see them, `write` to change them: only from its owner node) | `endpoint:<label>` | `endpoint:sentry` |
+| A webhook endpoint's settings and parser (`read` to see them, `write` to change them: only from its owner node); it's its owner node's owner's | `endpoint:<label>` | `endpoint:sentry` |
 | A group | `group:<name>` | `group:untrusted-input` |
 | A person, a team, the admins | `person:<handle>`, `team:<name>`, `role:admin` | `person:sam` |
 | A web service, or someone's data in it | `service:<name>[/<owner>/<path>]` (an owner only for the services in `owner_paths:`) | `service:mail/sam/inbox` |
@@ -282,6 +282,15 @@ owner's agents (or the team's members') subscribe to it; or allow one subscripti
 can: subscribe, to: "channel:ci"}`). `session.status`, `access` and `secrets` stay open to every agent: their events reach each subscriber only
 when they're its own (the sessions it may read; its owner's requests and machines). A subscription that stops being allowed stops at its next event. A plane of one
 person is unchanged.
+
+**A webhook endpoint is its owner node's owner's.** Its settings and parser show what a sender delivers (a parser
+sees every raw payload), so once the tenant has more than one person who signs in, an agent reads an endpoint
+(`fleetlayer endpoints`, `fleetlayer endpoint config`) only when its node's owner owns the endpoint's owner node (or
+is in the team that does, or the endpoint is the tenant's); one no node owns (or whose node isn't this tenant's) is for
+admins' agents and agents on machines nobody owns, like what's on a machine nobody owns (sc-10308). In the dashboard,
+a person who isn't an admin sees only the endpoints they may read. `owners:` can name an endpoint's owner instead
+(`"endpoint:sentry": team:eng`). On a plane of one person, an endpoint on a team's machine is the team's, like its
+sessions; everything else is unchanged.
 
 **Who owns what isn't a node's:**
 

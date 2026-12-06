@@ -1126,6 +1126,26 @@ pub async fn endpoints_for(app: &App, tenant: &str, caller: &str) -> Result<Valu
     Ok(json!({"endpoints": out, "unheard": unheard}))
 }
 
+/// The endpoints of `all` that `who` (`person:<handle>`) may see in the dashboard: every one for an admin, otherwise
+/// those they may `read`, their own machines' (sc-10308).
+pub async fn endpoints_a_person_reads(app: &App, tenant: &str, who: &str, all: Vec<db::Endpoint>) -> Vec<db::Endpoint> {
+    let admin = app.authz.fleet(&app.db).await.ok().is_some_and(|f| {
+        let handle = who.strip_prefix("person:").unwrap_or_default();
+        f.tenant(tenant).and_then(|t| t.people.get(handle)).is_some_and(|p| p.role == "admin")
+    });
+    if admin {
+        return all;
+    }
+    let mut mine = vec![];
+    for e in all {
+        let target = format!("endpoint:{}", e.label);
+        if matches!(crate::authz::dry(app, tenant, who, "read", &target).await, crate::authz::Dry::Allowed { .. }) {
+            mine.push(e);
+        }
+    }
+    mine
+}
+
 /// `link/endpoint_config`: show an endpoint's settings (`read` on `endpoint:<label>`), or change them. A change needs
 /// the endpoint to be owned by the asking node and `write` on `endpoint:<label>`: a parser sees raw payloads and can drop
 /// them, so only the endpoint's own role may point it anywhere. A parser can only be attached on the asking node.

@@ -936,10 +936,11 @@ pub async fn get_endpoints(State(app): State<Arc<App>>, headers: HeaderMap) -> A
             .map(|l| l.into_iter().take(crate::unheard::LISTED).collect()),
     }
     .map_err(internal)?;
-    Ok(Json(json!({
-        "endpoints": db::endpoints(&app.db, DEFAULT_TENANT).await.map_err(internal)?,
-        "unheard": unheard,
-    })))
+    let mut endpoints = db::endpoints(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
+    if let Some(who) = reading_person(&app, &headers).await? {
+        endpoints = crate::hooks::endpoints_a_person_reads(&app, DEFAULT_TENANT, &who, endpoints).await;
+    }
+    Ok(Json(json!({"endpoints": endpoints, "unheard": unheard})))
 }
 
 #[derive(serde::Deserialize)]

@@ -139,7 +139,7 @@ pub struct Authz {
     /// Each tenant's policy, by tenant ID, with the text it was compiled from.
     policy: RwLock<HashMap<String, (String, Arc<Compiled>)>>,
     /// Who belongs where, with the change marker it was loaded at.
-    fleet: RwLock<Option<(i64, Arc<Fleet>)>>,
+    fleet: RwLock<Option<(String, Arc<Fleet>)>>,
     /// Held across a message limit's check and its record (`message_sends`), so two messages at once can't both
     /// take the last place.
     sent: Mutex<()>,

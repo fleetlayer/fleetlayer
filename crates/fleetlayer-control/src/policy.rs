@@ -1277,7 +1277,8 @@ impl Compiled {
     /// Who owns `name`, in the scope's tenant: `person:<handle>`, `team:<name>`, `tenant` (a tenant's own node), or ""
     /// when nobody does. `owners:` first (the most specific pattern), then a person themselves, then the path of a
     /// service that names owners there (`service:<name>/<owner>/…`, `owner_paths:`), then a page or app space named
-    /// after one of the tenant's people (`page:<handle>/…`), then a node's owner for what's on it.
+    /// after one of the tenant's people (`page:<handle>/…`), then a webhook endpoint's owner node's owner, then a node's
+    /// owner for what's on it.
     pub fn owner_of(&self, scope: Option<Scope>, name: &str) -> String {
         let mut candidates = vec![name.to_string()];
         if crate::directory::is_agent_side(name)
@@ -1318,6 +1319,10 @@ impl Compiled {
                 _ => String::new(),
             };
         }
+        // A webhook endpoint is its owner node's owner's (sc-10308).
+        if let Some(label) = name.strip_prefix("endpoint:") {
+            return scope.map(|s| s.tenant.endpoint_owner(s.fleet, label)).unwrap_or_default();
+        }
         scope.map(|s| s.tenant.node_owner(s.fleet, name)).unwrap_or_default()
     }
 
@@ -1330,9 +1335,9 @@ impl Compiled {
     ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
     ///   agent sessions go on a team's node instead.
     /// - Its owner's own things: always. Things nobody owns: always while one person signs in; once there are more, a
-    ///   channel, what's on a machine, and a page or app space or a service path that names nobody, only for an admin's
-    ///   agent or one on a machine nobody owns (sc-10253, sc-10255, sc-10302, sc-10305; channels filtered per subscriber
-    ///   stay open).
+    ///   channel, what's on a machine, a webhook endpoint no node owns, and a page or app space or a service path that
+    ///   names nobody, only for an admin's agent or one on a machine nobody owns (sc-10253, sc-10255, sc-10302,
+    ///   sc-10305, sc-10308; channels filtered per subscriber stay open).
     /// - The tenant's own things, for anyone else: only [`TENANT_SHARED_VERBS`] once the tenant has more than one
     ///   person who signs in (everything before that).
     /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
@@ -1375,11 +1380,13 @@ impl Compiled {
         if target_owner.is_empty() {
             let admins = one_person || who_owner.is_empty() || Compiled::admin(s, who_owner);
             // A page or app space, or a service path, of a kind that names its owner but names nobody here (a space
-            // called `personal`, say) is someone's, unsaid: never open to everyone (sc-10302).
+            // called `personal`, say) is someone's, unsaid: never open to everyone (sc-10302). An endpoint no node
+            // owns is like what's on a machine nobody owns (sc-10308): its settings and parser show what a sender
+            // delivers.
             let open = if channel {
                 FILTERED_CHANNELS.contains(&target)
             } else {
-                !names_owners && crate::directory::node_of(target).is_none()
+                !names_owners && crate::directory::node_of(target).is_none() && !target.starts_with("endpoint:")
             };
             return admins || open;
         }
@@ -2075,6 +2082,9 @@ pub fn run_cases(
 #[cfg(test)]
 #[path = "policy_channel_tests.rs"]
 mod channel_tests;
+#[cfg(test)]
+#[path = "policy_endpoint_tests.rs"]
+mod endpoint_tests;
 
 #[cfg(test)]
 mod tests {

@@ -2483,6 +2483,21 @@ mod tests {
         assert_ne!(crate::directory::Fleet::version(&db).await.unwrap(), before, "a new send token is seen");
     }
 
+    /// sc-10308: an endpoint's owner decides who reads it, and moving it isn't audited, so the snapshot sees the move.
+    #[tokio::test]
+    async fn an_endpoints_new_owner_is_seen_at_once() {
+        let db = open_memory().await.unwrap();
+        let (e, _) = add_endpoint(&db, DEFAULT_TENANT, "sentry", "errors", None, false).await.unwrap();
+        let before = crate::directory::Fleet::version(&db).await.unwrap();
+        set_endpoint_owner(&db, DEFAULT_TENANT, &e.id, Some("laptop")).await.unwrap();
+        let after = crate::directory::Fleet::version(&db).await.unwrap();
+        assert_ne!(after, before);
+        let fleet = crate::directory::Fleet::load(&db).await.unwrap();
+        assert_eq!(fleet.endpoints.get(&(DEFAULT_TENANT.into(), "sentry".into())), Some(&Some("laptop".into())));
+        set_endpoint_owner(&db, DEFAULT_TENANT, &e.id, Some("mac")).await.unwrap();
+        assert_ne!(crate::directory::Fleet::version(&db).await.unwrap(), after, "and every move after it");
+    }
+
     fn ev(kind: &str, body: serde_json::Value) -> fleetlayer_protocol::ext::Event {
         fleetlayer_protocol::ext::Event {
             channel: "ci".into(),

@@ -56,6 +56,9 @@ pub struct Fleet {
     /// Nodes a provisioner made for its machines (sc-9206), keyed like `node_owners`: what `machine:<provisioner>/<profile>`
     /// and `machine-owner` in rules decide by. Only the plane writes these, from a `link/node_provision` it accepted.
     pub machines: HashMap<(String, String), Machine>,
+    /// Every webhook endpoint, keyed by its tenant and label, with the node that owns it (sc-10308): an endpoint is its
+    /// node's owner's, as what's on a machine is.
+    pub endpoints: HashMap<(String, String), Option<String>>,
 }
 
 /// A provisioned machine's node, as the plane recorded it (`provisioned_nodes`).
@@ -154,6 +157,15 @@ impl Tenant {
             Some(Owner::Person(p)) => self.handles.get(p).map(|h| format!("person:{h}")).unwrap_or_default(),
             Some(Owner::Team { tenant, team }) if *tenant == self.id => format!("team:{team}"),
             Some(Owner::Tenant(t)) if *t == self.id => "tenant".into(),
+            _ => String::new(),
+        }
+    }
+
+    /// Who owns the webhook endpoint `label`, in this tenant's words: its owner node's owner, or "" for an endpoint no
+    /// node owns (sc-10308).
+    pub fn endpoint_owner(&self, fleet: &Fleet, label: &str) -> String {
+        match fleet.endpoints.get(&(self.id.clone(), label.to_string())) {
+            Some(Some(node)) => self.node_owner(fleet, &format!("-@{node}")),
             _ => String::new(),
         }
     }
@@ -283,11 +295,15 @@ impl Fleet {
             .await?
             .map(|r| r.get::<String, _>(0));
         list.sort_by_key(|t| Some(&t.id) != first.as_ref());
-        Ok(Fleet { tenants: list, node_owners, machines })
+        let mut endpoints = HashMap::new();
+        for r in sqlx::query("SELECT tenant, label, owner FROM endpoints").fetch_all(db).await? {
+            endpoints.insert((r.get(0), r.get(1)), r.get(2));
+        }
+        Ok(Fleet { tenants: list, node_owners, machines, endpoints })
     }
 
     /// A change marker: it moves whenever a table the snapshot reads changes (they all queue an audit entry).
-    pub async fn version(db: &Db) -> anyhow::Result<i64> {
+    pub async fn version(db: &Db) -> anyhow::Result<String> {
         let seq = sqlx::query("SELECT seq FROM sqlite_sequence WHERE name = 'audit_outbox'")
             .fetch_optional(db)
             .await?
@@ -307,7 +323,14 @@ impl Fleet {
             sqlx::query_scalar("SELECT COUNT(*) + COALESCE(SUM(created_at % 1000003), 0) FROM provisioned_nodes")
                 .fetch_one(db)
                 .await?;
-        Ok(seq * 1_000_000 + nodes + sends * 7 + machines * 13)
+        // An endpoint's owner decides who reads its settings (sc-10308), and `endpoint owner` isn't audited: every
+        // endpoint's owner, exactly.
+        let endpoints: Option<String> = sqlx::query_scalar(
+            "SELECT group_concat(id || '=' || COALESCE(owner, ''), ',') FROM (SELECT id, owner FROM endpoints ORDER BY id)",
+        )
+        .fetch_one(db)
+        .await?;
+        Ok(format!("{}/{}", seq * 1_000_000 + nodes + sends * 7 + machines * 13, endpoints.unwrap_or_default()))
     }
 
     pub fn tenant(&self, id_or_slug: &str) -> Option<&Tenant> {
@@ -379,7 +402,7 @@ pub mod tests {
         for t in [&mut acme, &mut home] {
             t.handles = t.people.iter().map(|(h, p)| (p.id.clone(), h.clone())).collect();
         }
-        let mut f = Fleet { tenants: vec![home, acme], node_owners: HashMap::new(), machines: HashMap::new() };
+        let mut f = Fleet { tenants: vec![home, acme], ..Fleet::default() };
         // Enrolled in the deployment's first tenant, as `fleetlayer-control node add` does, whoever owns them.
         f.set_node_owner("default", "laptop", Some(Owner::Person("p_a".into())));
         f.set_node_owner("default", "c-vm", Some(Owner::Person("p_c".into())));
