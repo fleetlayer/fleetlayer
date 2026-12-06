@@ -125,6 +125,8 @@ Follow "Set it up" in `docs/plugins/signin.md`. In short:
   - The person makes that client; you put its secret in `client_secret_file`.
   - `join: {role: member}` lets anyone from the `domain` in on first sign-in. Without it, people join by invite,
     with **Join with Google**.
+  - Someone who already signs in with a passkey links their own Google account under Linked accounts
+    (`/account/links`) with a fresh passkey: no invite needed. Unlinking there needs a passkey too.
 - Accounts are linked by the provider's issuer and subject, never by email.
 - **Groups as teams:** `teams` (Google: a service account's key file with read access to groups and users) or
   `teams_claim` (OIDC), and a `map` from group to team.

@@ -100,7 +100,9 @@ fn broke(e: &reqwest::Error) -> bool {
         if let Some(io) = x.downcast_ref::<std::io::Error>()
             && matches!(
                 io.kind(),
-                std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::UnexpectedEof
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::UnexpectedEof
             )
         {
             return true;
@@ -190,7 +192,10 @@ impl Control {
             }
             match &r {
                 Err(e) => tracing::info!("{what}: the control plane can't be reached (try {tries}), waiting: {e}"),
-                Ok(resp) => tracing::info!("{what}: the control plane's proxy answered {} (try {tries}), waiting", resp.status()),
+                Ok(resp) => tracing::info!(
+                    "{what}: the control plane's proxy answered {} (try {tries}), waiting",
+                    resp.status()
+                ),
             }
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(2));
@@ -199,7 +204,8 @@ impl Control {
 
     async fn post(&self, path: &str, body: Value) -> anyhow::Result<Option<Value>> {
         let url = format!("{}{path}", self.base);
-        let r = self.send(path, SAFE.contains(&path), || self.http.post(&url).bearer_auth(&self.token).json(&body)).await?;
+        let r =
+            self.send(path, SAFE.contains(&path), || self.http.post(&url).bearer_auth(&self.token).json(&body)).await?;
         let status = r.status();
         if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -251,7 +257,10 @@ impl Control {
     pub async fn invite_check(&self, code: &str) -> Result<Value, String> {
         let r = self
             .send("/v1/signin/invite_check", true, || {
-                self.http.post(format!("{}/v1/signin/invite_check", self.base)).bearer_auth(&self.token).json(&json!({"code": code}))
+                self.http
+                    .post(format!("{}/v1/signin/invite_check", self.base))
+                    .bearer_auth(&self.token)
+                    .json(&json!({"code": code}))
             })
             .await
             .map_err(|e| unreachable(&e))?;
@@ -393,7 +402,10 @@ impl Control {
     pub async fn approver_key(&self, tenant: &str, key: &str) -> anyhow::Result<Value> {
         let r = self
             .send("/v1/signin/approver_key", true, || {
-                self.http.post(format!("{}/v1/signin/approver_key", self.base)).bearer_auth(&self.token).json(&json!({"tenant": tenant, "key": key}))
+                self.http
+                    .post(format!("{}/v1/signin/approver_key", self.base))
+                    .bearer_auth(&self.token)
+                    .json(&json!({"tenant": tenant, "key": key}))
             })
             .await?;
         let status = r.status();
@@ -415,7 +427,10 @@ impl Control {
     ) -> anyhow::Result<Value> {
         let r = self
             .send("/v1/approver_keys", false, || {
-                self.http.post(format!("{}/v1/approver_keys", self.base)).bearer_auth(device_token).json(&json!({"name": name, "signKey": sign, "readKey": read}))
+                self.http
+                    .post(format!("{}/v1/approver_keys", self.base))
+                    .bearer_auth(device_token)
+                    .json(&json!({"name": name, "signKey": sign, "readKey": read}))
             })
             .await?;
         let status = r.status();

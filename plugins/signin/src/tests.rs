@@ -2913,20 +2913,24 @@ async fn confirm_with(
     cookie: &str,
     body: Value,
 ) -> (Value, Value) {
+    confirm_at(app, key, n, cookie, "/account/passkeys/confirm", body).await
+}
+
+/// [`confirm_with`], for a confirmation started at `uri`.
+async fn confirm_at(
+    app: &Arc<web::App>,
+    key: &mut SoftPasskey,
+    n: usize,
+    cookie: &str,
+    uri: &str,
+    body: Value,
+) -> (Value, Value) {
     let (user_id, cred_id) = {
         let people = app.store.people.lock().await;
         let k = &people.people["p_a"].passkeys[n];
         (k.user_id, k.passkey.cred_id().clone())
     };
-    let start = call(
-        app,
-        "POST",
-        "/account/passkeys/confirm",
-        Some(cookie),
-        Some(Body::from(body.to_string())),
-        "application/json",
-    )
-    .await;
+    let start = call(app, "POST", uri, Some(cookie), Some(Body::from(body.to_string())), "application/json").await;
     assert_eq!(start.status, StatusCode::OK, "{}", start.text);
     let mut options = start.body["options"].clone();
     options["publicKey"]["allowCredentials"] =
@@ -3583,3 +3587,6 @@ async fn a_waiting_enrolment_survives_a_restart() {
     assert!(dir.path().join("workload/enrolling.json.unreadable").exists());
     assert!(w.start_enrolment("agents", "pk".into(), "kid1", now).await.is_ok());
 }
+
+#[path = "links_tests.rs"]
+mod links;

@@ -213,7 +213,8 @@ pub async fn post_check(
     Ok(Json(serde_json::to_value(d).map_err(internal)?))
 }
 
-/// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed, a node's workload
+/// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed, an account at an
+/// upstream provider linked or unlinked, a node's workload
 /// key confirmed or revoked, a person added to or taken off its list of a fleet's workload admins.
 const EVENTS: &[&str] = &[
     "signed_in",
@@ -222,6 +223,7 @@ const EVENTS: &[&str] = &[
     "passkey_added",
     "passkey_removed",
     "upstream_linked",
+    "upstream_unlinked",
     "workload_key_confirmed",
     "workload_key_revoked",
     "workload_admin_added",

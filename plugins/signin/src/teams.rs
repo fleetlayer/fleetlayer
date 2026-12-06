@@ -113,6 +113,11 @@ impl App {
         Ok(())
     }
 
+    /// An account at `u` was unlinked: the teams its groups gave `person` go (sc-10092).
+    pub(crate) async fn drop_teams(&self, u: &Upstream, person: &str, tenant: &str) -> anyhow::Result<()> {
+        self.put_teams(u, person, tenant, &[], false).await
+    }
+
     /// Reading failed: past the grace period since the last good read, that upstream's teams go.
     async fn after_failed_read(&self, u: &Upstream, t: &Teams, person: &str, tenant: &str, read_at: Option<i64>) {
         if read_at.is_none_or(|at| now_ms() - at > t.grace_ms)

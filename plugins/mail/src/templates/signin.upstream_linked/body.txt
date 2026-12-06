@@ -1,0 +1,7 @@
+Hello {{ name or handle }},
+
+{% if detail %}A {{ detail }} account{% else %}An account at another provider{% endif %} was linked to your account {{ when }}{% if device %} on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}. It can sign in as you.
+
+If you linked it, there's nothing to do.
+
+If you didn't, sign in at {{ manage_url }}, unlink it under Linked accounts, and sign out everywhere.

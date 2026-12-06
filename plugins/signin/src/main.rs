@@ -29,6 +29,7 @@ mod domain;
 mod forward;
 mod google;
 mod keys;
+mod links;
 mod logout;
 mod passkeys;
 mod stepup;

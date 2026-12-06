@@ -120,8 +120,9 @@ true}`: on a public provider that would let in anyone on the internet.
 - **A refused sign-in** (an account outside the domain, an email not verified) is logged as one line with the
   upstream's name and the reason, never anything from the token: `refused a sign-in through acme-google: this
   account isn't in acme.example`.
-- **Linking:** the first time, by an invite opened with "Join with Google" (or by `join`, for someone from the
-  domain). After that, by the account's issuer and subject. Never by email, which can change hands.
+- **Linking:** the first time, by an invite opened with "Join with Google", by `join` for someone from the domain,
+  or by the person themselves from [Linked accounts](#linked-accounts) when they already sign in with a passkey. After
+  that, by the account's issuer and subject. Never by email, which can change hands.
 - **One place only:** signing in with Acme's Google gives tokens for Acme. Someone who's also in another place signs
   in with their passkey for that one.
 
@@ -445,6 +446,24 @@ alone, or a cookie copied from one, can't add a passkey or remove one. Every cha
 page (its Origin), and adds and removals are recorded as `passkey_added` and `passkey_removed`, with the browser's address
 and device. They reach the [`security` channel](../events.md#security-security) and the person's email. A person signed
 in through an upstream provider sees the list but changes it only after signing in with a passkey.
+
+## Linked accounts
+
+Someone who signs in with a passkey links their own account at a configured provider at `/account/links` (Linked
+accounts, on the signed-in page, shown when there's an upstream), so they can use "Continue with Google" too without
+an admin's invite.
+
+- **Linking** takes a passkey given for linking at that provider (as for adding a passkey: fresh, bound to this
+  browser's session, good once for two minutes), from a passkey that isn't held for the operator's approval. Then the
+  provider's sign-in, which must come back to the same browser session, still signed in with that passkey, within ten
+  minutes. The provider's answer gets the same checks as a sign-in (the domain, `hd`, a verified email).
+- **A link is refused** when that account is linked to anyone here already (someone else isn't named), when the person
+  has an account at that provider linked already (one per provider), or when they aren't a member of the tenant the
+  provider signs in for.
+- **Unlinking** takes a passkey given for unlinking that account, from a passkey that isn't held, and is refused if it
+  would leave the person no way to sign in. It signs out the browsers that came through that provider.
+- Both are recorded as `upstream_linked` and `upstream_unlinked` in each of the person's tenants, with the browser's
+  address and device, and reach the [`security` channel](../events.md#security-security) and the person's email.
 
 ## Signing out
 

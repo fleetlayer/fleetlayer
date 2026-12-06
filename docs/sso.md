@@ -362,7 +362,7 @@ tenant per request. No dynamic registration.
     sign-in sessions that ended (`sids`), whenever, or added by `before`, is removed with the approver keys it enrolled.
     The sign-in service keeps it in its outbox and retries until this answers. Audited (`device.remove_all`).
   - `/v1/signin/event {tenant, person, kind, client?, detail?, ip?, device?}`: `kind` is `signed_in`, `signed_out`,
-    `refused`, `passkey_added`, `passkey_removed`, `upstream_linked`, `stepup`, `approver_enrolled`,
+    `refused`, `passkey_added`, `passkey_removed`, `upstream_linked`, `upstream_unlinked`, `stepup`, `approver_enrolled`,
     `workload_key_confirmed`, `workload_key_revoked`, `workload_admin_added` or `workload_admin_removed`, `detail` one
     line (how, or why refused, never a credential), `ip` the browser's address and `device` a short label ("Safari on
     macOS"). Recorded in the tenant's audit log as `signin.<kind>`, with the token's name, and for a member also put on
@@ -401,7 +401,9 @@ upstreams:
 ```
 
 - An upstream identity (issuer and `sub`) links to one global person: the first time by an invite opened while signed
-  in upstream (or by `join` for the domain), after that by `sub`. A person can link several (their work Google and
+  in upstream, by `join` for the domain, or by a person who signs in with a passkey linking it from their account page
+  (a fresh passkey, refused if the identity is anyone's already; `docs/plugins/signin.md`, "Linked accounts"), after
+  that by `sub`. Unlinking needs a fresh passkey too, and never leaves the person without a way in. A person can link several (their work Google and
   their personal passkey), and one account then reaches all their tenants.
 - Upstream groups are mapped to the tenant's teams on each sign-in; mapped teams are replaced, teams an admin set by
   hand are kept. Google Workspace is also read daily (a suspended or deleted account loses its teams and is signed
@@ -436,7 +438,8 @@ grafana.example.com, service: grafana, tenant: acme}]}`, as in [Sign-in](guides/
   usual.
 - Membership changes are written by the control plane as they happen (above).
 - Sign-in attempts: `signin/event`, written to the tenant's audit log as `signin.signed_in`, `signin.signed_out`,
-  `signin.refused`, `signin.passkey_added`, `signin.passkey_removed` or `signin.upstream_linked`. They aren't
+  `signin.refused`, `signin.passkey_added`, `signin.passkey_removed`, `signin.upstream_linked` or
+  `signin.upstream_unlinked`. They aren't
   published on a channel.
 
 ## The plugin

@@ -42,7 +42,7 @@ pub struct Upstream {
 
 const COOKIE: &str = "fleetlayer-upstream";
 
-fn state_cookie(app: &App, value: &str, max_age: u32) -> HeaderValue {
+pub(crate) fn state_cookie(app: &App, value: &str, max_age: u32) -> HeaderValue {
     let secure = if app.settings.issuer.starts_with("https://") { "; Secure" } else { "" };
     HeaderValue::from_str(&format!(
         "{COOKIE}={value}; Path=/upstream; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
@@ -108,7 +108,7 @@ pub async fn start(State(app): State<Arc<App>>, Path(name): Path<String>, Query(
 /// For a Google Workspace domain, asks Google's account chooser to offer only that domain's accounts (`hd`) and to
 /// always show it (`prompt=select_account`), so someone signed in to a personal account too picks the right one. Only a
 /// hint: the `hd` claim checked on the way back (`accepted`) is what keeps other accounts out.
-fn chooser_hint(u: &Upstream, url: String) -> String {
+pub(crate) fn chooser_hint(u: &Upstream, url: String) -> String {
     let (true, Some(domain)) = (u.hd, &u.domain) else { return url };
     match url::Url::parse(&url) {
         Ok(mut to) => {
@@ -132,7 +132,7 @@ fn claim<'a>(c: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
 
 /// Whether the provider vouches for someone the settings accept: for a Workspace domain, its `hd` and a verified
 /// email at it.
-fn accepted(u: &Upstream, c: &Map<String, Value>) -> Result<(), String> {
+pub(crate) fn accepted(u: &Upstream, c: &Map<String, Value>) -> Result<(), String> {
     let Some(domain) = &u.domain else { return Ok(()) };
     if u.hd && claim(c, "hd") != Some(domain.as_str()) {
         return Err(format!("this account isn't in {domain}"));
@@ -196,6 +196,19 @@ pub async fn callback(
     let display_name = claim(&claims, "name").or(claim(&claims, "email")).unwrap_or("New member").to_string();
     let email = claim(&claims, "email").map(str::to_string);
     let verified_email = email.clone().filter(|_| claims.get("email_verified").and_then(Value::as_bool) == Some(true));
+    // Linking from the account page (sc-10092): to the person signed in here, never a sign-in.
+    if let Some(token) = next["link"].as_str() {
+        let done = crate::links::finish(&app, u, &headers, token, (&iss, &sub, verified_email)).await;
+        let mut r = match done {
+            Ok(body) => page(StatusCode::OK, &format!("{} account linked", u.label), &body),
+            Err((status, msg)) => {
+                tracing::warn!(upstream = %name, "refused a link: {msg}");
+                return fail(status, &msg);
+            }
+        };
+        r.headers_mut().append(header::SET_COOKIE, state_cookie(&app, "", 0));
+        return r;
+    }
 
     // Linked already: by issuer and subject, never by email.
     let linked = {
@@ -216,9 +229,10 @@ pub async fn callback(
                 return fail(
                     StatusCode::FORBIDDEN,
                     &format!(
-                        "No one here has linked this {} account yet. Ask an admin for an invite, open it, and choose \
-                         \"Join with {}\".",
-                        u.label, u.label
+                        "No one here has linked this {0} account yet. Ask an admin for an invite, open it, and choose \
+                         \"Join with {0}\". If you sign in here with a passkey already, sign in with it and link this \
+                         account under Linked accounts instead.",
+                        u.label
                     ),
                 );
             };
@@ -227,19 +241,29 @@ pub async fn callback(
                 Err(e) => return fail(StatusCode::BAD_REQUEST, &format!("That didn't work: {e}")),
             };
             let mut people = app.store.people.lock().await;
+            // Linked meanwhile (from someone's Linked accounts page, sc-10092): one identity, one person.
+            if people.people.iter().any(|(p, c)| *p != r.person && c.links.iter().any(|l| l.iss == iss && l.sub == sub))
+            {
+                return fail(
+                    StatusCode::CONFLICT,
+                    &format!("This {} account is linked to someone else here.", u.label),
+                );
+            }
             let creds = people.people.entry(r.person.clone()).or_insert_with(|| Credentials {
                 user_id: webauthn_rs::prelude::Uuid::new_v4(),
                 passkeys: vec![],
                 links: vec![],
             });
-            creds.links.push(Link {
-                upstream: u.name.clone(),
-                iss: iss.clone(),
-                sub: sub.clone(),
-                added_at: now_ms(),
-                teams_read_at: None,
-                email: None,
-            });
+            if !creds.links.iter().any(|l| l.iss == iss && l.sub == sub) {
+                creds.links.push(Link {
+                    upstream: u.name.clone(),
+                    iss: iss.clone(),
+                    sub: sub.clone(),
+                    added_at: now_ms(),
+                    teams_read_at: None,
+                    email: None,
+                });
+            }
             if let Err(e) = app.store.save_people(&people) {
                 return fail(StatusCode::INTERNAL_SERVER_ERROR, &format!("saving the link: {e}"));
             }

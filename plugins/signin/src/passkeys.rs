@@ -34,6 +34,10 @@ pub enum Action {
     Add,
     /// The passkey to remove (`id_of`).
     Remove(String),
+    /// Linking an account at the upstream provider of that name (`links`, sc-10092).
+    Link(String),
+    /// Unlinking the account of that link ID (`links::link_id`).
+    Unlink(String),
 }
 
 pub(crate) struct Confirming {
@@ -74,24 +78,26 @@ pub fn clean_name(s: &str) -> Option<String> {
 }
 
 /// The browser's Origin is this service's own (the issuer's).
-fn same_origin(app: &App, headers: &HeaderMap) -> bool {
+pub(crate) fn same_origin(app: &App, headers: &HeaderMap) -> bool {
     let issuer = app.settings.issuer.trim_end_matches('/');
     let origin = url::Url::parse(issuer).ok().map(|u| u.origin().ascii_serialization());
     headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).is_some_and(|o| Some(o) == origin.as_deref())
 }
 
 /// Why a held passkey's session can't do something here.
-const HELD_WORDS: &str = "you signed in with a passkey added through an invite, which waits for the operator's approval: \
+pub(crate) const HELD_WORDS: &str = "you signed in with a passkey added through an invite, which waits for the operator's approval: \
                           sign in with a passkey you had before to do this";
 
 /// The signed-in browser: its person, its session's key, whether it may change passkeys (signed in with one, not
 /// through an upstream provider), and the passkey that last verified it.
-async fn signed_in(app: &App, headers: &HeaderMap) -> Option<(String, String, bool, Option<String>)> {
+/// The signed-in person, their session's ID (the cookie's SHA-256), whether it may change their ways in (a passkey
+/// sign-in, not an upstream provider's) and the passkey that last verified it.
+pub(crate) async fn signed_in(app: &App, headers: &HeaderMap) -> Option<(String, String, bool, Option<String>)> {
     let (s, value) = app.session(headers).await?;
     Some((s.person, sha256_hex(&value), s.via_tenant.is_none(), s.passkey))
 }
 
-fn when(ms: i64) -> String {
+pub(crate) fn when(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map(|t| t.strftime("%-d %b %Y").to_string()).unwrap_or_default()
 }
 
@@ -147,13 +153,13 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
          <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-block btn-quiet\">Sign out everywhere</button></form>\
          <p class=\"muted\">Removing a passkey signs out the browsers it last signed in. Sign out everywhere to end every \
          other browser too.</p>{untold}\
-         <script>{PASSKEY_JS}\n{MANAGE_JS}</script>"
+         <script>{PASSKEY_JS}\n{ASSERT_JS}\n{MANAGE_JS}</script>"
     );
     page(StatusCode::OK, "Your passkeys", &body)
 }
 
-/// The page's half: a passkey for the action, then the action (and for an add, the new passkey).
-const MANAGE_JS: &str = r#"
+/// A passkey for a confirmation's options, and what a failed one says (this page's and `links`').
+pub(crate) const ASSERT_JS: &str = r#"
 async function assertion(options) {
   const pk = options.publicKey; pk.challenge = u2b(pk.challenge);
   (pk.allowCredentials||[]).forEach(c => c.id = u2b(c.id));
@@ -163,6 +169,10 @@ async function assertion(options) {
     signature: b2u(c.response.signature), userHandle: c.response.userHandle ? b2u(c.response.userHandle) : null}};
 }
 const oops = e => msg(e.name === 'NotAllowedError' ? 'The passkey was cancelled or timed out. Try again.' : e.message);
+"#;
+
+/// The page's half: a passkey for the action, then the action (and for an add, the new passkey).
+const MANAGE_JS: &str = r#"
 const add = document.getElementById('add');
 if (add) add.onclick = async () => {
   const name = prompt('A name for the new passkey (where it lives, say "work laptop")') || '';
@@ -230,6 +240,11 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
         }
         _ => return bad(StatusCode::BAD_REQUEST, "action is add, or remove with a passkey"),
     };
+    challenge(&app, person, session, action).await
+}
+
+/// A passkey challenge for `action` by this session, good for two minutes (at most five open per person).
+pub(crate) async fn challenge(app: &App, person: String, session: String, action: Action) -> Response {
     match app.webauthn.start_discoverable_authentication() {
         Ok((mut options, state)) => {
             options.mediation = None;
@@ -248,14 +263,16 @@ pub async fn confirm(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): J
 }
 
 /// Check a confirmation: made for `action`, by this browser's session, within two minutes, once, with one of the
-/// person's own passkeys and user verification. The session is then marked as verified by that passkey, now.
-async fn confirmed(
+/// person's own passkeys and user verification. The session is then marked as verified by that passkey, now. Answers
+/// the person, the action and that passkey's ID: decide with it, never the session's (another confirmation may have
+/// marked the session since).
+pub(crate) async fn confirmed(
     app: &App,
     headers: &HeaderMap,
     id: &str,
     credential: &PublicKeyCredential,
     action: impl Fn(&Action) -> bool,
-) -> Result<(String, Action), Box<Response>> {
+) -> Result<(String, Action, String), Box<Response>> {
     let c = app.pending.lock().await.confirming.remove(id);
     let Some(c) = c.filter(|c| c.expires > now_ms()) else {
         return Err(Box::new(bad(StatusCode::BAD_REQUEST, "that took too long: try again")));
@@ -306,7 +323,7 @@ async fn confirmed(
         used
     };
     app.verified_by(&c.session, &used).await;
-    Ok((c.person, c.action))
+    Ok((c.person, c.action, used))
 }
 
 #[derive(Deserialize)]
@@ -323,11 +340,12 @@ pub async fn add_start(State(app): State<Arc<App>>, headers: HeaderMap, Json(b):
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
-    let (person, _) = match confirmed(&app, &headers, &b.id, &b.credential, |a| *a == Action::Add).await {
+    let (person, _, used) = match confirmed(&app, &headers, &b.id, &b.credential, |a| *a == Action::Add).await {
         Ok(ok) => ok,
         Err(r) => return *r,
     };
-    let Some((_, session, _, used)) = signed_in(&app, &headers).await else {
+    let used = Some(used);
+    let Some((_, session, _, _)) = signed_in(&app, &headers).await else {
         return bad(StatusCode::UNAUTHORIZED, "sign in first");
     };
     let (user_id, existing, held) = {
@@ -422,14 +440,14 @@ pub async fn remove(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
     if !same_origin(&app, &headers) {
         return bad(StatusCode::FORBIDDEN, "not from this service's own page");
     }
-    let (person, action) =
+    let (person, action, used) =
         match confirmed(&app, &headers, &b.id, &b.credential, |a| matches!(a, Action::Remove(_))).await {
             Ok(ok) => ok,
             Err(r) => return *r,
         };
     let Action::Remove(target) = action else { return bad(StatusCode::BAD_REQUEST, "not a removal") };
-    // The passkey that just confirmed this (`confirmed` records it on the session).
-    let used = signed_in(&app, &headers).await.and_then(|s| s.3);
+    // The passkey that just confirmed this.
+    let used = Some(used);
     let (name, added_at) = {
         let mut people = app.store.people.lock().await;
         // A held passkey can remove only held ones: never lock the person's own passkeys out (sc-9080).
@@ -512,7 +530,8 @@ pub async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Js
 }
 
 /// Tell each of the person's tenants (the audit log, and the security channel for their email).
-async fn events(app: &App, headers: &HeaderMap, person: &str, kind: &str, name: &str) {
+/// The event in each of the person's tenants' audit logs (and their security email).
+pub(crate) async fn events(app: &App, headers: &HeaderMap, person: &str, kind: &str, name: &str) {
     let seen = app.seen(headers);
     if let Ok(Some(view)) = app.control.person(person).await {
         for m in &view.tenants {

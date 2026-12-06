@@ -40,6 +40,16 @@ const BUILT_IN: &[(&str, &str, &str)] = &[
         include_str!("templates/signin.passkey_removed/body.txt"),
     ),
     (
+        "signin.upstream_linked",
+        include_str!("templates/signin.upstream_linked/subject.txt"),
+        include_str!("templates/signin.upstream_linked/body.txt"),
+    ),
+    (
+        "signin.upstream_unlinked",
+        include_str!("templates/signin.upstream_unlinked/subject.txt"),
+        include_str!("templates/signin.upstream_unlinked/body.txt"),
+    ),
+    (
         "signin.signed_out",
         include_str!("templates/signin.signed_out/subject.txt"),
         include_str!("templates/signin.signed_out/body.txt"),

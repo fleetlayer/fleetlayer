@@ -1,0 +1,5 @@
+Hello {{ name or handle }},
+
+{% if detail %}Your {{ detail }} account{% else %}Your account at another provider{% endif %} was unlinked from your account {{ when }}{% if device %} on {{ device }}{% endif %}{% if ip %}, from {{ ip }}{% endif %}. It can't sign in as you any more, and the browsers it signed in are signed out.
+
+If that wasn't you, sign in at {{ manage_url }}, check your passkeys and linked accounts, and sign out everywhere.

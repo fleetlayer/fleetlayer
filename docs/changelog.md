@@ -74,6 +74,14 @@ Most releases need only the installer or a node's own update. These need more, o
   read the control plane's one-time X25519 key as an Ed25519 key, which most X25519 keys aren't, so push handles often
   stayed unsealed until a lucky retry. It also wrote the secret before a waiting signer had a folder; it now refuses
   until the plane is set up. Found by the cells end-to-end run.
+- **Link your own Google account** (sc-10092). Someone who signs in with a passkey can now link their account at a
+  configured provider (Google Workspace, any OpenID Connect provider) under Linked accounts on the sign-in service's
+  signed-in page, then use "Continue with Google" without an admin's invite. Linking and unlinking each take a fresh
+  passkey (not one held for the operator's approval), and linking must come back to the same browser session. A link
+  is refused for an account linked to anyone already (without naming them), for a second account at the same
+  provider, or for someone who isn't a member of the provider's tenant. Unlinking never leaves the person without a
+  way in, and signs out the browsers that came through that provider. Both send the person a security email and go in
+  the audit log (`upstream_linked`, the new `upstream_unlinked`). [Sign-in](plugins/signin.md#linked-accounts)
 - **`/healthz` names linked nodes too old for the control plane.** It knows the oldest node version it fully supports
   (now 0.4.28, raised with each "Upgrading" note that needs it) and lists linked nodes below it under `degraded`, by
   name and version, so an uptime check goes red when the control plane runs ahead of its nodes into a combination where

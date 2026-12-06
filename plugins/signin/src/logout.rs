@@ -181,27 +181,55 @@ impl App {
         passkey: &str,
         added_at: i64,
     ) -> anyhow::Result<Vec<String>> {
+        let ended = self
+            .end_sessions_where(person, |s| match s.passkey.as_deref() {
+                Some(p) => p == passkey,
+                None => s.created_at >= added_at,
+            })
+            .await?;
+        if !ended.is_empty() {
+            tracing::info!(person, sessions = ended.len(), "signed out the sessions of a removed passkey");
+        }
+        Ok(ended)
+    }
+
+    /// End every session of `person` that came through an upstream provider for the tenant `tenant`, or through any
+    /// provider when it's None (an account there was unlinked, sc-10092), as [`Self::end_sessions_verified_by`] does.
+    pub async fn end_sessions_via(&self, person: &str, tenant: Option<&str>) -> anyhow::Result<Vec<String>> {
+        let ended = self
+            .end_sessions_where(person, |s| {
+                s.via_tenant.is_some() && (tenant.is_none() || s.via_tenant.as_deref() == tenant)
+            })
+            .await?;
+        if !ended.is_empty() {
+            tracing::info!(person, sessions = ended.len(), "signed out the sessions of an unlinked account");
+        }
+        Ok(ended)
+    }
+
+    /// End `person`'s sessions that `which` picks, sending their logouts and their devices' sign-outs, and drop the
+    /// person's access tokens. Answers the ended sessions' keys.
+    async fn end_sessions_where(&self, person: &str, which: impl Fn(&Session) -> bool) -> anyhow::Result<Vec<String>> {
         let now = now_ms();
-        let ended: Vec<(String, Session)> = {
+        let ended = {
             let mut sessions = self.store.sessions.lock().await;
             let keys: Vec<String> = sessions
                 .sessions
                 .iter()
-                .filter(|(_, s)| {
-                    s.person == person
-                        && match s.passkey.as_deref() {
-                            Some(p) => p == passkey,
-                            None => s.created_at >= added_at,
-                        }
-                })
+                .filter(|(_, s)| s.person == person && which(s))
                 .map(|(k, _)| k.clone())
                 .collect();
-            let ended = keys.into_iter().filter_map(|k| sessions.sessions.remove(&k).map(|s| (k, s))).collect();
-            self.store.save_sessions(&sessions)?;
-            ended
+            let ended: Vec<(String, Session)> =
+                keys.into_iter().filter_map(|k| sessions.sessions.remove(&k).map(|s| (k, s))).collect();
+            (ended, self.store.save_sessions(&sessions))
         };
-        // Its access tokens aren't tied to a session: all of the person's go, and services ask for new ones.
+        // Its access tokens aren't tied to a session: all of the person's go, and services ask for new ones. Even when
+        // saving failed (the sessions are gone here, and come back from the file only on a restart).
         self.drop_access_tokens(person).await;
+        let ended = match ended {
+            (ended, Ok(())) => ended,
+            (_, Err(e)) => return Err(e),
+        };
         if ended.is_empty() {
             return Ok(vec![]);
         }
@@ -212,7 +240,6 @@ impl App {
         let sids: Vec<String> = ended.iter().map(|(k, _)| sid(k)).collect();
         self.queue_device_signout(person, 0, &sids).await?;
         self.deliver_device_signouts().await;
-        tracing::info!(person, sessions = ended.len(), "signed out the sessions of a removed passkey");
         Ok(ended.into_iter().map(|(k, _)| k).collect())
     }
 

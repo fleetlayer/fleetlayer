@@ -123,6 +123,8 @@ pub(crate) struct Pending {
     pub(crate) confirming: HashMap<String, crate::passkeys::Confirming>,
     /// A new passkey's registration under way, after its confirmation.
     pub(crate) adding: HashMap<String, crate::passkeys::Adding>,
+    /// Links to an upstream account under way from the account page (`links`), by the token their sign-in carries.
+    pub(crate) linking: HashMap<String, crate::links::Linking>,
 }
 
 impl Pending {
@@ -143,6 +145,7 @@ impl Pending {
         self.access.retain(|_, a| a.expires > now);
         self.confirming.retain(|_, c| c.expires > now);
         self.adding.retain(|_, a| a.expires > now);
+        self.linking.retain(|_, l| l.expires > now);
     }
 }
 
@@ -485,6 +488,10 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/account/passkeys/add/finish", post(crate::passkeys::add_finish))
         .route("/account/passkeys/remove", post(crate::passkeys::remove))
         .route("/account/passkeys/rename", post(crate::passkeys::rename))
+        .route("/account/links", get(crate::links::page_get))
+        .route("/account/links/confirm", post(crate::links::confirm))
+        .route("/account/links/start", post(crate::links::start))
+        .route("/account/links/unlink", post(crate::links::unlink))
         .route("/api/check", post(api_check))
         .route("/workload/jwks", get(crate::workload::jwks))
         .route("/workload/approver_keys/{key}", get(crate::workload::approver_key))
@@ -1636,11 +1643,16 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
                 "Signed in",
                 &format!(
                     "<p>You're signed in as <b>{}</b>. Services that use Fleetlayer let you straight in.</p>{mine}\
-                     <div class=\"actions\">{manage}<a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a><form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
+                     <div class=\"actions\">{manage}<a class=\"btn\" href=\"/account/passkeys\">Your passkeys</a>{links}<form method=\"post\" action=\"/logout\"><button class=\"btn\">Sign out</button></form>\
                      <form method=\"post\" action=\"/logout/everywhere\"><button class=\"btn btn-quiet-danger\">Sign out everywhere</button>\
                      </form></div><p class=\"hint\">Everywhere: every browser and device signed in as you, and every service \
                      they signed in to.</p>",
                     esc(&name),
+                    links = if app.upstreams.is_empty() {
+                        ""
+                    } else {
+                        "<a class=\"btn\" href=\"/account/links\">Linked accounts</a>"
+                    },
                     mine = match q.machines.filter(|n| *n > 0) {
                         Some(1) => "<p>The machine already set up here is yours now: you're the first admin here.</p>"
                             .to_string(),
