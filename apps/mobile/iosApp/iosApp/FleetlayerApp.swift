@@ -32,6 +32,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         if #available(iOS 26.0, *) {
             bridge.recipient = { seed in (try? AgePqIdentity(seed: seed as Data))?.recipient }
             bridge.askApple = { UIApplication.shared.registerForRemoteNotifications() }
+            let sealing = IosSealingBridge.shared
+            sealing.recipient = { seed in SealingIdentity.of(seed as Data)?.recipient }
+            sealing.open = { seed, file in SealingIdentity.of(seed as Data)?.open(file as Data) }
         }
         UNUserNotificationCenter.current().delegate = self
         PlaneRootKeys.install()
@@ -65,5 +68,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             DispatchQueue.main.async { IosPushBridge.shared.opened(fleet: fleet, open: open) }
         }
         done()
+    }
+}
+
+/// The sealing key's identity (sc-9683), made from its seed once: opening a list of sealed summaries makes it once, not
+/// once a summary.
+@available(iOS 26.0, *)
+enum SealingIdentity {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var made: (seed: Data, identity: AgePqIdentity)?
+
+    static func of(_ seed: Data) -> AgePqIdentity? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let made, made.seed == seed { return made.identity }
+        guard let identity = try? AgePqIdentity(seed: seed) else { return nil }
+        made = (seed, identity)
+        return identity
     }
 }

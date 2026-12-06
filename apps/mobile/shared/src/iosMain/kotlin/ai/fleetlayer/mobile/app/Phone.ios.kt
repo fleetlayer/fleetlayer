@@ -40,6 +40,7 @@ fun iosPhone(): Phone {
         handoff = groupFolder(),
         suggestions = IntentSuggestions(),
         push = IosPush(appGroup()),
+        sealingKey = IosSealingKey(),
     )
 }
 
