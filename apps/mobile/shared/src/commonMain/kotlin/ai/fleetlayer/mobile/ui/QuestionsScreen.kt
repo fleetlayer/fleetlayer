@@ -6,6 +6,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +40,8 @@ fun QuestionsScreen(open: (String) -> Unit, back: () -> Unit) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Txt("Nothing waiting", Type.body, colours.secondary) }
             return@Pushed
         }
-        FormScroll {
+        // The keyboard shortens the list, so the box being typed in scrolls up above it, and Send with it.
+        FormScroll(Modifier.windowInsetsPadding(WindowInsets.ime.only(WindowInsetsSides.Bottom))) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
                 Spacer(Modifier.height(4.dp))
                 for ((session, form) in waiting) {

@@ -127,6 +127,26 @@ fn the_answer_reads_as_labels_and_the_persons_own_words() {
 }
 
 #[test]
+fn own_words_over_several_lines_are_quoted_so_the_message_can_be_typed() {
+    // The phone's box takes Return as a new line: a line of the person's own words that starts with / or ! would make
+    // the whole message unsayable (a command or a shell line), so each line is quoted under the answer.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    let mut a = answer("q_1", 1, "nathan");
+    a.answers[1].text = Some("eu first\n\n/tmp can go\n!important: ask me".into());
+    s.answer(&a);
+    let text = store::answer_message(s.get("q_1").unwrap());
+    assert!(
+        text.ends_with(
+            "- Which region first? → in their own words:\n  > eu first\n  >\n  > /tmp can go\n  > !important: ask me"
+        ),
+        "{text}"
+    );
+    assert!(fleetlayer_protocol::link::sayable(&text).is_ok(), "{text}");
+}
+
+#[test]
 fn a_question_for_one_person_takes_only_their_answer_even_before_the_node_shows_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Store::open(dir.path().into()).unwrap();

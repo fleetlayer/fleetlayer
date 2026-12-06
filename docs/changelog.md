@@ -50,6 +50,10 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **An agent's question takes an answer over several lines on the phone.** The own-words box in a question card grows
+  to eight lines and Return starts a new line. The questions plugin quotes each line of such an answer ("> ") in the
+  message the agent gets, so a line starting with / or ! no longer makes the message impossible to type (it was
+  refused and retried every minute). A blocked session's menu keeps one line.
 - **Same-owner sealing starts by itself (sc-10378).** Without `same_owner` in node.yaml, a node starts sealing summaries
   and session names only to machines with its own owner the first time the owners the sign-in service shows (its own and
   its anchored nodes') include two different people or teams, and stays on (`same-owner` in its state folder): a plane

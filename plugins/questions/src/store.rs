@@ -339,11 +339,23 @@ pub fn answer_lines(q: &Question) -> Vec<String> {
             let mut parts: Vec<String> =
                 a.chosen.iter().filter_map(|c| question.options.get(*c as usize)).map(|o| o.label.clone()).collect();
             if let Some(t) = a.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-                parts.push(format!("in their own words: {t}"));
+                parts.push(own_words(t));
             }
             format!("{} → {}", question.question.trim(), parts.join("; "))
         })
         .collect()
+}
+
+/// The person's own words: on the line when they're one line, else each line quoted under it ("> "), so no line of the
+/// message the session is typed starts with what it would take as a command (`/`, `!`) and the answer stays readable.
+fn own_words(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    if lines.len() < 2 {
+        return format!("in their own words: {text}");
+    }
+    let quoted: Vec<String> =
+        lines.iter().map(|l| if l.is_empty() { "  >".to_string() } else { format!("  > {l}") }).collect();
+    format!("in their own words:\n{}", quoted.join("\n"))
 }
 
 /// The message the asking session gets.

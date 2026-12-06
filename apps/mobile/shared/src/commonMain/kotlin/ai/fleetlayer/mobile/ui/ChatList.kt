@@ -642,7 +642,9 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 }
                 if (question.takesWords) {
                     val placeholder = if (question.kind == SessionForm.Kind.TEXT) "Your answer" else "Or write your own"
-                    WordsField(placeholder, answers.typed(q), answers.typing(q), open) { answers.type(q, it) }
+                    // Return starts a new line: the answer reaches the agent as a message, line breaks and all. (A
+                    // blocked session's menu keeps one line: its own box would take a line break as Enter.)
+                    WordsField(placeholder, answers.typed(q), answers.typing(q), open, lines = WORDS_LINES) { answers.type(q, it) }
                 }
             }
         }
@@ -717,16 +719,19 @@ private fun OptionCard(
 
 /** A field for a prompt's typed answer, lit while it's the one chosen. */
 @Composable
-private fun WordsField(placeholder: String, text: String, chosen: Boolean, enabled: Boolean, change: (String) -> Unit) {
+private fun WordsField(placeholder: String, text: String, chosen: Boolean, enabled: Boolean, lines: Int = 1, change: (String) -> Unit) {
     Box(
         Modifier
             .fillMaxWidth()
             .background(if (chosen && text.isNotBlank()) colours.accent.copy(alpha = 0.15f) else colours.fillTertiary, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 12.dp),
     ) {
-        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, style = Type.subheadline)
+        Field(placeholder, text, { if (enabled) change(it) }, FieldKind.MESSAGE, style = Type.subheadline, lines = lines)
     }
 }
+
+/** How many lines a question's own-words box grows to before it scrolls. */
+private const val WORDS_LINES = 8
 
 @Composable
 private fun SendButton(title: String, enabled: Boolean, go: () -> Unit) {

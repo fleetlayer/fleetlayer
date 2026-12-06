@@ -11,6 +11,15 @@ Your question q_3 ("The release") was answered by alice from iPhone:
 - Which region first? → in their own words: eu, but tell me first
 ```
 
+Own words over several lines come quoted under the question, each line after "> ", so none of them reads as a command
+when the message is typed into the session:
+
+```
+- Which region first? → in their own words:
+  > eu first
+  > /tmp can go
+```
+
 A harness's own question tool (Claude Code's AskUserQuestion) stops the session until it's answered, and while it
 waits it hears no messages or CI results. A question asked this way stops nothing.
 

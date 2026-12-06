@@ -358,7 +358,16 @@ final class ChatTests: XCTestCase {
         let words = element(app, containing: "Your answer")
         XCTAssertTrue(words.waitForExistence(timeout: 5), "the field for words")
         words.tap()
-        app.typeText("Nothing")
+        // A freshly erased simulator's keyboard opens on its slide-to-type tip, over the card.
+        let tip = app.buttons["Continue"]
+        if tip.waitForExistence(timeout: 2) { tip.tap() }
+        // Return starts a new line in the box; it doesn't send.
+        app.typeText("Nothing\nyet")
+        let typed = app.descendants(matching: .any).matching(NSPredicate(format: "value CONTAINS %@", "Nothing\nyet")).firstMatch
+        XCTAssertTrue(typed.waitForExistence(timeout: 5), "two lines in the box")
+        shot("13-two-lines")
+        // A tap outside puts the keyboard away.
+        element(app, containing: "Before I publish the install guide").tap()
         let send = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 5), "Send")
         send.tap()

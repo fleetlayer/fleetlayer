@@ -190,7 +190,8 @@ seconds at most) before opening its conversation, or the conversation would open
 An agent can ask the person something and keep working (a session's `forms`, [protocol](../protocol.md)). The phone
 shows each one as a card in the conversation, under the agent's last words, and marks the session's row with a "?".
 While any waits, a Questions row on Sessions opens them all (`Chats.waitingForms`: high priority first, then the
-oldest), each answered in place. An answer that can't reach the plane is kept on the phone (`form-answers` in the
+oldest), each answered in place. A question's own-words box grows to eight lines and Return starts a new one, as in a
+message (a blocked session's menu keeps one line: Claude Code's own box takes a line break as Enter). An answer that can't reach the plane is kept on the phone (`form-answers` in the
 fleet's files) and sent again after 2, 5, 10, 30 and then every 60 seconds; since it names the form's version, sending
 it twice can't answer anything twice, and the phone's own earlier answer coming back as `answeredBy` counts as taken.
 The card reuses the blocked-prompt card's pieces: a form becomes a question prompt (`SessionForm.asPrompt`), each
