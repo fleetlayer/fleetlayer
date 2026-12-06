@@ -2647,7 +2647,9 @@ mod tests {
   queueMicrotask(() => out.push("editor " + marked(document.getElementById("y")) + " " + marked(document.getElementById("dt"))));
   // A password manager's focus listener, added after the script as an extension's is: a field a page adds and focuses
   // in the same task (a React autofocus, Apple's key name) is marked by the time it hears of it.
-  addEventListener("focusin", ev => {{ if (ev.composedPath()[0].id === "n") out.push("focused " + marked(ev.composedPath()[0])); }}, true);
+  // Chrome may deliver the focus event at once or after the task's microtasks: what the listener saw is told at the end.
+  let focused = "never";
+  addEventListener("focusin", ev => {{ if (ev.composedPath()[0].id === "n") focused = String(marked(ev.composedPath()[0])); }}, true);
   const n = document.createElement("input");
   n.id = "n";
   document.body.append(n);
@@ -2677,6 +2679,7 @@ mod tests {
         // The agent acts again: every field is marked.
         __fleetlayerQuiet.agent(3000);
         out.push("on " + marked(document.getElementById("a")) + " " + marked(e) + " " + marked(f));
+        out.push("focused " + focused);
         document.title = "RESULT[" + out.join("|") + "]";
       }}, 10);
     }}, 10);
@@ -2697,7 +2700,7 @@ mod tests {
         let result = dom.split("RESULT[").nth(1).and_then(|r| r.split(']').next()).unwrap_or_default();
         assert_eq!(
             result,
-            "start true true|focused true|editor true true|shadow true true|added true true true|changed true|off false false false|added false|on true true true",
+            "start true true|editor true true|shadow true true|added true true true|changed true|off false false false|added false|on true true true|focused true",
             "{dom}"
         );
     }
