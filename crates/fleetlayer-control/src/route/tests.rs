@@ -1652,9 +1652,17 @@ mod start {
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
         let r = |session: &str| crate::browser_view::ViewRequest { session: session.into(), browser: None };
         let id_of = |who: &str| if who == "person:nathan" { ids[0].clone() } else { ids[1].clone() };
-        let open = |who: &'static str, req: crate::browser_view::ViewRequest| {
+        let open_on = |device: &'static str, who: &'static str, req: crate::browser_view::ViewRequest| {
             let (app, id) = (app.clone(), id_of(who));
-            async move { crate::browser_view::open(&app, "default", who, ("dev1", &id), &req).await }
+            async move {
+                let on = crate::browser_view::OnDevice { id: device, person_id: &id, label: "phone" };
+                crate::browser_view::open(&app, "default", who, on, &req).await
+            }
+        };
+        let open = |who: &'static str, req: crate::browser_view::ViewRequest| open_on("dev1", who, req);
+        let request_in = |e: &RpcError| -> String {
+            let id = e.message.split("request ").nth(1).unwrap_or_else(|| panic!("{}", e.message));
+            id.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap().to_string()
         };
         let e = open("person:nathan", r("review@home")).await.unwrap_err();
         assert!(e.message.contains("has no browser open"), "{}", e.message);
@@ -1688,13 +1696,18 @@ mod start {
             .split(|c: char| !(c.is_alphanumeric() || c == '_'))
             .next()
             .unwrap();
-        let (strong, detail): (i64, String) = sqlx::query_as("SELECT strong, detail FROM approvals WHERE id = ?")
-            .bind(id)
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
+        let (strong, detail, decider): (i64, String, Option<String>) =
+            sqlx::query_as("SELECT strong, detail, owner FROM approvals WHERE id = ?")
+                .bind(id)
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
         assert_eq!(strong, 1, "a strong approval");
-        assert!(detail.contains("take over review@home's browser tab (browser on home)"), "{detail}");
+        assert!(
+            detail.contains("take over review@home's browser tab (browser on home) on your device phone"),
+            "{detail}"
+        );
+        assert_eq!(decider.as_deref(), Some("person:nathan"), "the person approves it themselves (sc-10109)");
         crate::approvals::decide(&app.db, "default", id, true, None, "person:nathan").await.unwrap();
         let opened = open("person:nathan", r("review@home")).await.unwrap();
         assert_eq!(opened["browser"], "browser@home");
@@ -1750,6 +1763,50 @@ mod start {
             app.streams.closed("tool-stream-2").await;
             app.streams.running_tool("tool-stream-2", "default", "other@home", "browser", "home").await;
         }
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        // An approval is for the device that asked and the connection it was asked for (sc-10109): another of the
+        // person's devices can't spend it, nor can the same device for a connection the session opened since.
+        let e = open_on("dev2", "person:nathan", r("other@home")).await.unwrap_err();
+        crate::approvals::decide(&app.db, "default", &request_in(&e), true, None, "person:nathan").await.unwrap();
+        let e = open("person:nathan", r("other@home")).await.unwrap_err();
+        assert!(e.message.contains("waiting for the person to approve"), "dev1 can't spend dev2's: {}", e.message);
+        app.streams.closed("tool-stream-2").await;
+        app.streams.running_tool("tool-stream-2b", "default", "other@home", "browser", "home").await;
+        let e = open_on("dev2", "person:nathan", r("other@home")).await.unwrap_err();
+        assert!(e.message.contains("waiting for the person to approve"), "a new connection: {}", e.message);
+        // Two connections to the same browser: the newest, the one the session opened last, is the one taken over.
+        for (id, at) in [("old-conn", 1_000), ("new-conn", 2_000)] {
+            app.streams.running_tool(id, "default", "twice@home", "browser", "home").await;
+            sqlx::query("INSERT INTO tool_connections (tenant, stream_id, tool, server_node, caller, opened_at) VALUES ('default', ?, 'browser', 'home', 'twice@home', ?)")
+                .bind(id)
+                .bind(at)
+                .execute(&app.db)
+                .await
+                .unwrap();
+        }
+        let e = open("person:nathan", r("twice@home")).await.unwrap_err();
+        crate::approvals::decide(&app.db, "default", &request_in(&e), true, None, "person:nathan").await.unwrap();
+        open("person:nathan", r("twice@home")).await.unwrap();
+        assert!(home.served.lock().await.iter().any(|p| p["toolStreamId"] == "new-conn"));
+        // A node that's offline: refused before anything is asked.
+        crate::db::enrol(&app.db, "default", "away").await.unwrap();
+        crate::people::node_owner(&app.db, "default", "away", Some(&owner), "admin", "default").await.unwrap();
+        app.links.tools.lock().await.insert(("default".into(), "away".into()), vec![tool("browser", true)]);
+        app.streams.running_tool("away-conn", "default", "far@away", "browser", "away").await;
+        let pending = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM approvals WHERE status = 'pending'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap()
+        };
+        let before = pending().await;
+        let e = open("person:nathan", r("far@away")).await.unwrap_err();
+        assert!(e.message.contains("node away is offline"), "{}", e.message);
+        assert_eq!(pending().await, before, "nothing asked for a node that's offline");
+        // Someone who may attach but not use the browser learns no more than that one is open (sc-10115).
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\ndeny:\n  - { who: person:nathan, can: use_tool, to: \"tool:browser@home\" }\n").await.unwrap();
+        let e = open("person:nathan", r("twice@home")).await.unwrap_err();
+        assert_eq!(e.message, "you can't take over twice@home's browser tab");
     }
 
     #[tokio::test]

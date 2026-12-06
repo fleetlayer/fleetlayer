@@ -23,6 +23,8 @@ use fleetlayer_protocol::rpc::RpcError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use sha2::Digest;
+
 use crate::App;
 use crate::db::now_ms;
 
@@ -30,6 +32,51 @@ use crate::db::now_ms;
 pub const VIEWS_A_PERSON: usize = 2;
 /// The most browser views open at once in a tenant.
 pub const VIEWS_A_TENANT: usize = 20;
+/// How long an approved takeover waits to be used: the person approves on the device that's asking, so a few minutes
+/// is plenty, and an approval nobody used soon isn't one anybody should spend later (sc-10109).
+pub const APPROVAL_WAITS_MS: i64 = 5 * 60_000;
+/// What marks an approval request as a browser takeover's: the bound part of its target (`<target>#browser-view:…`).
+const BOUND: &str = "browser-view:";
+
+/// Whether an approval request (its verb, and its target as kept, `<target>#<bound>`) is a browser takeover's: only its
+/// own person approves it, never an admin for them (sc-10109). Only an `attach` counts: a tool call's bound part is the
+/// hash its node sends, which a node could make look like a takeover's.
+pub fn is_takeover(verb: &str, held: &str) -> bool {
+    verb == "attach" && held.split_once('#').is_some_and(|(_, bound)| bound.starts_with(BOUND))
+}
+
+/// Of several connections to the same browser (`tool@node`), the newest: the one the session opened last, which it
+/// works in. Different browsers stay apart, for the device to choose between.
+async fn newest_of_each(app: &App, open: Vec<(String, String, String)>) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = vec![];
+    let mut opened_at = std::collections::HashMap::new();
+    for o in &open {
+        let at: Option<i64> = sqlx::query_scalar("SELECT opened_at FROM tool_connections WHERE stream_id = ?")
+            .bind(&o.0)
+            .fetch_optional(&app.db)
+            .await
+            .ok()
+            .flatten();
+        opened_at.insert(o.0.clone(), at.unwrap_or(0));
+    }
+    for o in open {
+        match out.iter_mut().find(|k| k.1 == o.1 && k.2 == o.2) {
+            Some(k) if (opened_at[&o.0], &o.0) > (opened_at[&k.0], &k.0) => *k = o,
+            Some(_) => {}
+            None => out.push(o),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+#[test]
+fn a_takeover_request_is_known_by_its_bound_target() {
+    assert!(is_takeover("attach", "review@home#browser-view:browser@home:dev1:0123456789abcdef"));
+    assert!(!is_takeover("attach", "review@home"));
+    assert!(!is_takeover("use_tool", "tool:browser-view:x@home#9f86d081884c7d65"), "only the bound part counts");
+    assert!(!is_takeover("use_tool", "tool:browser@home#browser-view:x"), "a node's own hash never makes one");
+}
 
 /// What a device asks for.
 #[derive(Debug, Deserialize)]
@@ -51,19 +98,29 @@ pub async fn post_view(
     let Some(device) = crate::devices::of(&app, &headers).await? else {
         return Err((StatusCode::FORBIDDEN, "a browser tab is taken over from a person's own signed-in device".into()));
     };
-    let opened = open(&app, crate::db::DEFAULT_TENANT, &device.who(), (&device.id, &device.person), &r).await;
+    let on = OnDevice { id: &device.id, person_id: &device.person, label: &device.label };
+    let opened = open(&app, crate::db::DEFAULT_TENANT, &device.who(), on, &r).await;
     Ok(Json(opened.map_err(crate::api::rpc_status)?))
 }
 
-/// Make a browser view for `person` (`person:<handle>`, ID `person_id`) on `device`: the decision, the session's browser, the stream,
-/// and the serving node told to show it. Answers `{streamId, browser, node, until}`.
+/// The device asking: its ID, its person's ID and its label (shown in the approval request).
+#[derive(Clone, Copy)]
+pub struct OnDevice<'a> {
+    pub id: &'a str,
+    pub person_id: &'a str,
+    pub label: &'a str,
+}
+
+/// Make a browser view for `person` (`person:<handle>`) on device `on`: the decision, the session's browser, the
+/// stream, and the serving node told to show it. Answers `{streamId, browser, node, until}`.
 pub async fn open(
     app: &Arc<App>,
     tenant: &str,
     person: &str,
-    (device, person_id): (&str, &str),
+    on: OnDevice<'_>,
     r: &ViewRequest,
 ) -> Result<Value, RpcError> {
+    let (device, person_id) = (on.id, on.person_id);
     let (name, node) = r
         .session
         .rsplit_once('@')
@@ -84,15 +141,33 @@ pub async fn open(
     // The session's own connection to a browser, found before anything is asked: no approval for a view of nothing.
     let browsers = app.links.tools.lock().await.clone();
     let is_browser = |tool: &str, on: &str| {
-        browsers.get(&(tenant.to_string(), on.to_string())).is_some_and(|ts| ts.iter().any(|t| t.name == tool && t.browser))
+        browsers
+            .get(&(tenant.to_string(), on.to_string()))
+            .is_some_and(|ts| ts.iter().any(|t| t.name == tool && t.browser))
     };
-    let mut open: Vec<_> = app
+    let open: Vec<_> = app
         .streams
         .of_callers(tenant, std::slice::from_ref(&target))
         .await
         .into_iter()
         .filter(|(_, tool, on)| !tool.contains(':') && is_browser(tool, on))
         .collect();
+    // Only the browsers they may use count, decided quietly: someone who couldn't use one learns nothing more about it
+    // (which it is, whether someone watches it) than that the session has a browser open.
+    let mut usable = vec![];
+    for o in &open {
+        let b = format!("tool:{}@{}", o.1, o.2);
+        if !matches!(
+            crate::shares::without(crate::authz::dry(app, tenant, person, "use_tool", &b)).await,
+            crate::authz::Dry::Denied
+        ) {
+            usable.push(o.clone());
+        }
+    }
+    if usable.is_empty() && !open.is_empty() {
+        return Err(refused());
+    }
+    let mut open = newest_of_each(app, usable).await;
     if let Some(b) = &r.browser {
         open.retain(|(_, tool, on)| format!("{tool}@{on}") == *b);
     }
@@ -111,34 +186,45 @@ pub async fn open(
             )));
         }
     };
+    let browser = format!("tool:{tool}@{serve_node}");
+    // Their own access to the browser, as for any tool (a sensitive tool's rules included), shares left out.
+    crate::shares::without(crate::authz::check_why(app, tenant, person, "use_tool", &browser, None)).await?;
     // Nobody approves a view that would be refused anyway: the same check, decided again as the view is made.
     let limits = crate::streams::ViewLimits { a_person: VIEWS_A_PERSON, a_tenant: VIEWS_A_TENANT };
     if let Err(why) = app.streams.may_view(tenant, person, &tool_stream, limits).await {
         return Err(RpcError::refused(why));
     }
-    let browser = format!("tool:{tool}@{serve_node}");
-    // Their own access to the browser, as for any tool (a sensitive tool's rules included), shares left out.
-    crate::shares::without(crate::authz::check_why(app, tenant, person, "use_tool", &browser, None)).await?;
+    // Nor a view of a node that's offline: the approval would be spent on nothing.
+    if app.links.peer(tenant, &serve_node).await.is_none() {
+        return Err(RpcError::not_here(format!("node {serve_node} is offline")));
+    }
     // The takeover itself: always asked and approved once, a strong approval of this one view, never through a share.
+    // The request names the person as its owner, so they approve it themselves (never an admin for them), and it's
+    // bound to this device and this browser connection: another device of theirs, or another connection, can't spend it
+    // (sc-10109).
     let detail = format!(
-        "take over {target}'s browser tab ({tool} on {serve_node}): see it live, tap and type in it, while the agent \
-         waits"
+        "take over {target}'s browser tab ({tool} on {serve_node}) on your device {}: see it live, tap and type in it, \
+         while the agent waits",
+        on.label
     );
+    let connection = &hex::encode(sha2::Sha256::digest(tool_stream.as_bytes()))[..16];
     crate::shares::without(crate::route::check_bound_asking(
         app,
         tenant,
         person,
         "attach",
         &target,
-        &format!("browser-view:{tool}@{serve_node}"),
+        &format!("{BOUND}{tool}@{serve_node}:{device}:{connection}"),
         &detail,
     ))
     .await?;
+    // The takeover's own approval is spent above (once); an approval of the browser for a while (a sensitive tool's)
+    // that ends sooner ends the view sooner.
     let mut until = now_ms() + l::BROWSER_VIEW_FOR_MS;
-    for (verb, t) in [("attach", target.as_str()), ("use_tool", browser.as_str())] {
-        if let Some(at) = crate::authz::strong_until(app, tenant, person, verb, t).await.map_err(RpcError::internal)? {
-            until = until.min(at);
-        }
+    if let Some(at) =
+        crate::authz::strong_until(app, tenant, person, "use_tool", &browser).await.map_err(RpcError::internal)?
+    {
+        until = until.min(at);
     }
     let record = |decision: &str, reason: String| crate::audit::Entry {
         decision: decision.into(),
@@ -197,8 +283,9 @@ pub async fn open(
         tenant: tenant.into(),
         person_id: person_id.into(),
     };
-    let asked_node =
-        server.request_within::<_, Value>(l::method::BROWSER_VIEW_SERVE, &serve, std::time::Duration::from_secs(20)).await;
+    let asked_node = server
+        .request_within::<_, Value>(l::method::BROWSER_VIEW_SERVE, &serve, std::time::Duration::from_secs(20))
+        .await;
     if let Err(e) = asked_node {
         app.streams.forget(&id).await;
         crate::streams::finish(app, &id, 0, 0, &format!("refused: {}", e.message)).await;

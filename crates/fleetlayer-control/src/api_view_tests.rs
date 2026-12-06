@@ -1,5 +1,5 @@
 //! The view scope (sc-9994): a view-only dashboard's token reads the fleet as the person it names and the control
-//! plane refuses it every change, whoever it names.
+//! plane refuses it every change, whoever it names. And a browser takeover's approval, the person's own (sc-10109).
 
 use super::tests::{app, bearer, body, pending};
 use super::*;
@@ -82,7 +82,8 @@ async fn a_view_tokens_approvals_never_say_it_may_decide() {
         let shown = list["approvals"].as_array().unwrap();
         assert_eq!(shown.len(), 1, "{person} sees it: {list}");
         assert_eq!(shown[0]["mayDecide"], false, "{list}");
-        let Json(one) = get_approval(State(app.clone()), h.clone(), axum::extract::Path("ap_own".into())).await.unwrap();
+        let Json(one) =
+            get_approval(State(app.clone()), h.clone(), axum::extract::Path("ap_own".into())).await.unwrap();
         assert_eq!(one["mayDecide"], false, "{one}");
         let Json(windows) = get_windows(State(app.clone()), h.clone()).await.unwrap();
         assert!(windows.to_string().find("\"mayClose\":true").is_none(), "{windows}");
@@ -149,4 +150,53 @@ async fn a_scope_this_release_doesnt_know_reads_nothing() {
     assert_eq!(scope_of(&app, &bearer(&token)).await, None);
     let e = get_fleet(State(app.clone()), bearer(&token), Query(Default::default())).await.unwrap_err();
     assert_eq!(e.0, StatusCode::UNAUTHORIZED);
+}
+
+/// A browser takeover (sc-10109) is approved only by the person it's for, once they've confirmed it with their passkey:
+/// one of the tenant's admins may refuse it, never approve it for them. Approved, it waits minutes to be used, not an
+/// hour.
+#[tokio::test]
+async fn only_its_own_person_approves_a_browser_takeover() {
+    let app = app().await;
+    let (sam, lee) = people(&app).await;
+    let token = db::add_token(&app.db, DEFAULT_TENANT, "dashboard", "delegate").await.unwrap();
+    let with = |person: &str| {
+        let mut h = bearer(&token);
+        h.insert(PERSON_HEADER, person.parse().unwrap());
+        h
+    };
+    let path = |id: &str| axum::extract::Path(id.to_string());
+    pending(&app, "ap_view", "attach", "review@home#browser-view:browser@home:dev1:0123456789abcdef").await;
+    sqlx::query("UPDATE approvals SET strong = 1, owner = 'person:lee', subject = 'person:lee', hold_ms = 0 WHERE id = 'ap_view'")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let e = post_approval(State(app.clone()), with(&sam), path("ap_view"), body(true)).await.unwrap_err();
+    assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only the person taking it over"), "{}", e.1);
+    crate::stepup::record(&app.db, DEFAULT_TENANT, "ap_view", &lee, "signin", 3_600_000).await.unwrap();
+    let _ = post_approval(State(app.clone()), with(&lee), path("ap_view"), body(true)).await.unwrap();
+    let (status, expires): (String, i64) =
+        sqlx::query_as("SELECT status, expires_at FROM approvals WHERE id = 'ap_view'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(status, "approved");
+    assert!(expires <= db::now_ms() + crate::browser_view::APPROVAL_WAITS_MS, "{expires}");
+    // An admin's approve token: their own takeover is theirs to approve, someone else's only to refuse.
+    let deck = db::add_scoped_token(&app.db, DEFAULT_TENANT, "deck", "approve", Some(&sam), None).await.unwrap();
+    for (id, owner) in [("ap_mine", "person:sam"), ("ap_lees", "person:lee")] {
+        pending(&app, id, "attach", "review@home#browser-view:browser@home:dev1:0123456789abcdef").await;
+        sqlx::query("UPDATE approvals SET strong = 1, owner = ?, subject = ?, hold_ms = 0 WHERE id = ?")
+            .bind(owner)
+            .bind(owner)
+            .bind(id)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        crate::stepup::record(&app.db, DEFAULT_TENANT, id, &sam, "signin", 3_600_000).await.unwrap();
+    }
+    let _ = post_approval(State(app.clone()), bearer(&deck), path("ap_mine"), body(true)).await.unwrap();
+    let e = post_approval(State(app.clone()), bearer(&deck), path("ap_lees"), body(true)).await.unwrap_err();
+    assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only the person taking it over"), "{}", e.1);
+    let _ = post_approval(State(app.clone()), bearer(&deck), path("ap_lees"), body(false)).await.unwrap();
 }

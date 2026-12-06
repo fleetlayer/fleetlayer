@@ -507,6 +507,7 @@ pub(crate) async fn tool_call(
         audit: None,
         always_ask: c.always_ask,
         once: false,
+        owner: None,
     };
     let mut reasons = vec![];
     let mut approval = None;
@@ -617,6 +618,7 @@ pub(crate) async fn command_call(
         audit: Some(audit),
         always_ask: false,
         once: false,
+        owner: None,
     };
     let out = crate::authz::check_call(app, tenant, &caller, "run", &target, call, c.justification.as_deref()).await?;
     if let Some(e) = out.refusal {

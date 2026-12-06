@@ -373,7 +373,13 @@ async fn approver(
             let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
             let decides =
                 match (crate::stepup::owner_may_approve(&fleet, DEFAULT_TENANT, token_owner.as_deref()), owner) {
-                    (Ok((id, handle)), o) => Ok((id, handle, o.is_some())),
+                    // An admin deciding a request they own (their own takeover) decides it as its owner.
+                    (Ok((id, handle)), o) => {
+                        let theirs = o.zip(fleet.tenant(DEFAULT_TENANT)).is_some_and(|(o, t)| {
+                            handle.strip_prefix("person:").is_some_and(|h| crate::stepup::owns(t, h, o))
+                        });
+                        Ok((id, handle, o.is_some() && !theirs))
+                    }
                     // A sensitive tool's owner (not an admin) decides their own tool's requests with their token too.
                     (Err(e), Some(o)) => match token_owner.as_deref() {
                         Some(p) => crate::stepup::person_may_decide(&fleet, DEFAULT_TENANT, p, Some(o)).map_err(|_| e),
@@ -1422,6 +1428,16 @@ pub async fn post_approval(
         audit_refusal(&app, &by, &id, why.clone()).await;
         return Err((StatusCode::FORBIDDEN, why));
     }
+    // A browser takeover is the person's own to approve, on their own device: an admin may refuse it, never approve it
+    // for them (sc-10109).
+    if body.approve && as_admin && crate::browser_view::is_takeover(&verb, &to) {
+        let why = format!(
+            "request {id} takes over a browser tab: only the person taking it over approves it, with their own Touch ID, \
+             Face ID or passkey"
+        );
+        audit_refusal(&app, &by, &id, why.clone()).await;
+        return Err((StatusCode::FORBIDDEN, why));
+    }
     // Opening a role window, or a request marked strong (a call a tool always asks about), needs the person's passkey
     // on this very request (`stepup.rs`). A signed decision is that already: the device's key behind a fingerprint.
     // A strong request is never approved by a token alone, the admin token included: an agent that can click in the
@@ -2241,6 +2257,7 @@ pub async fn healthz(
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
     degraded.extend(crate::revocation::problems(&app));
     degraded.extend(crate::push::problems());
+    degraded.extend(crate::streams::problems());
     if db_free {
         degraded.extend(crate::windows::problems(&app.db).await);
         degraded.extend(crate::hooks::parser_problems(&app.db).await);

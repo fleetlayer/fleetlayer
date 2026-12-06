@@ -76,6 +76,14 @@ Most releases need only the installer or a node's own update. These need more, o
   (another running session) and Copy above the message box; a session that goes on as a new one in the same tab is
   followed, draft and all. Drafts are also saved the moment the app goes to the background.
   [Phone app](guides/phone-app.md#screens)
+- **Taking over a browser tab is the person's own approval** (sc-10109, sc-10115). The request names them: they
+  approve it with their own passkey, Touch ID or Face ID, and an admin may refuse it but no longer approves it for
+  them (a member who isn't an admin couldn't approve their own before). The approval is bound to the device asking,
+  which the request names, and to the session's browser connection, and waits five minutes to be used instead of an
+  hour. Also: of several connections to the same browser the newest is taken over (two used to block takeovers); a node
+  that's offline is refused before anything is asked; someone who may attach but not use the browser learns nothing
+  about it; a removed device's views end at once; a view the control plane can't decide again ends; and the 30-second
+  recheck of open streams restarts after a failure and is a `/healthz` problem when it stops.
 - **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
   arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
   pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an

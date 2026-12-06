@@ -1180,13 +1180,19 @@ still being built).
   being `<tab>@<node>` or `<session ID>@<node>`. Someone who couldn't take the session over is refused in the same
   words whatever the session is doing, before anything else is looked up. The control plane then finds the session's
   open connection to a browser tool (a stream its `link/tool_open` made, from the tab the session has now, to a tool
-  its node reports as a browser); with more than one, `browser` (`<tool>@<node>`) says which, and with none it
-  refuses.
+  its node reports as a browser), counting only browsers the person may use; of several connections to the same
+  browser, the newest; with more than one browser, `browser` (`<tool>@<node>`) says which, and with none it refuses.
+  Someone who may attach to the session but not use its browser is refused in the same words as above, so they learn
+  nothing more about the browser than that one is open.
 - **Who may.** Decided as the person's own `use_tool` on `tool:<tool>@<node>` (so a sensitive tool's rules apply when
   the browser isn't theirs) and their `attach` on the session, with shares left out (a share opens a say, never a
   takeover). The takeover is always asked, whatever the policy says, and approved once, even where an `ask:` rule
   would hold an approval for a while: a strong approval of this one view (the person's passkey, Touch ID or Face ID);
-  the next view asks again. Both decisions are made again every 30 seconds while it runs, shares still left out, and
+  the next view asks again. The request is the person's own: they approve it themselves, and the tenant's admins may
+  refuse it but never approve it for them. It's bound to the device asking (whose label the request shows) and to the
+  browser connection, so another of their devices, or a connection the session opens later, can't spend it, and
+  approved, it waits five minutes to be used. Nothing is asked for a view the limits would refuse, or of a node that's
+  offline. Both decisions are made again every 30 seconds while it runs, shares still left out, and
   it ends when either no longer holds.
 - **Limits.** One view a tab, at most two a person and twenty a tenant; each at most 15 minutes, less when an
   approval for a while ends sooner. Frames are at most 1 MiB either way. Requests count against the person's rate
@@ -1240,8 +1246,10 @@ still being built).
   bridge too, so they could hold a tab and type into it, past the guard that keeps agents off the fleet's own pages:
   that machine is the trust boundary.
 - **Ending.** The view ends when either side closes, when the session's browser connection closes, when the device is
-  signed out (removed, expired, signed out everywhere: within 30 seconds), when its time is up, or when access control
-  no longer allows it (close code 4003 with the reason).
+  signed out (removed: at once; expired or signed out everywhere: within 30 seconds), when its time is up, or when
+  access control no longer allows it, or can't be asked whether it still does (close code 4003 with the reason). The
+  control plane decides open streams again every 30 seconds; if it hasn't for three rounds, `/healthz` reports it
+  degraded.
 - **On record.** The audit log has `browser.view` on the session, `allowed` before the node is asked, and `failed`
   with why when the node is offline or refuses, or the view can't be made. The node serving the browser keeps its own
   `view` entry on `tool:<tool>` for each view, sealed or refused: who, whose tab, for how long, whether they held it,

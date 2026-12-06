@@ -182,11 +182,13 @@ fn node_flag(tenant: &str, node: &str) -> String {
 /// one-way, so this changes back only when a person turns it off on the node, or removes the node
 /// ([`forget_node_sealing`]).
 pub async fn record_node_sealing(db: &Db, tenant: &str, node: &str, on: bool) -> anyhow::Result<()> {
-    sqlx::query("INSERT INTO plane_flags (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value")
-        .bind(node_flag(tenant, node))
-        .bind(i64::from(on))
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "INSERT INTO plane_flags (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+    )
+    .bind(node_flag(tenant, node))
+    .bind(i64::from(on))
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -201,11 +203,12 @@ pub async fn sealing_nodes(db: &Db, tenant: &str) -> anyhow::Result<Vec<String>>
     let prefix = node_flag(tenant, "");
     // A range, not substr: substr counts characters where Rust counts bytes.
     let end = format!("{prefix}\u{10ffff}");
-    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM plane_flags WHERE value = 1 AND name >= ? AND name < ?")
-        .bind(&prefix)
-        .bind(&end)
-        .fetch_all(db)
-        .await?;
+    let names: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM plane_flags WHERE value = 1 AND name >= ? AND name < ?")
+            .bind(&prefix)
+            .bind(&end)
+            .fetch_all(db)
+            .await?;
     Ok(names.into_iter().filter_map(|n| n.strip_prefix(&prefix).map(str::to_string)).collect())
 }
 
@@ -356,6 +359,9 @@ pub struct CallContext<'a> {
     /// browser takeover, sc-9817); without it, an `ask:` rule's approval is for this call alone (a resume's `close`
     /// and `read`, never a standing right to them).
     pub once: bool,
+    /// The person who decides a request this call files (`person:<handle>`): they approve it themselves, and the
+    /// tenant's admins may only refuse it (a browser takeover, sc-10109). None: the tenant's admins decide it.
+    pub owner: Option<&'a str>,
 }
 
 /// Whether `who` may `verb` `target`, publishing refusals and audit matches. Err is the refusal to send back.
@@ -983,7 +989,11 @@ async fn decide_in(
                         },
                     ),
                     None => {
-                        (detail.map(str::to_string), crate::approvals::Filing { strong: forced, ..Default::default() })
+                        let owner = call.and_then(|c| c.owner);
+                        (
+                            detail.map(str::to_string),
+                            crate::approvals::Filing { strong: forced, owner, ..Default::default() },
+                        )
                     }
                 };
                 // A tool call spends its approval only once all its targets pass (`link::tool_call`).
@@ -1887,7 +1897,9 @@ mod tests {
         store(&db, "default", by_tab).await.unwrap();
         record_node_sealing(&db, "default", "build", true).await.unwrap();
         record_node_sealing(&db, "other", "home", true).await.unwrap();
-        store(&db, "default", by_tab).await.expect("build seals, but the rule names a tab on home, in another tenant's flag");
+        store(&db, "default", by_tab)
+            .await
+            .expect("build seals, but the rule names a tab on home, in another tenant's flag");
         assert_eq!(sealing_nodes(&db, "default").await.unwrap(), vec!["build".to_string()]);
         record_node_sealing(&db, "default", "home", true).await.unwrap();
         let e = store(&db, "default", by_tab).await.unwrap_err().to_string();
@@ -2063,9 +2075,20 @@ mod tests {
 
         // A child started with a first prompt may answer its starter, though its node didn't list it yet.
         set(vec![listed("b3", "lead")]).await;
-        crate::parents::record(&app, "default", "laptop", "helper", Some("h1"), "lead@laptop", None, "start", None, true)
-            .await
-            .unwrap();
+        crate::parents::record(
+            &app,
+            "default",
+            "laptop",
+            "helper",
+            Some("h1"),
+            "lead@laptop",
+            None,
+            "start",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
         set(vec![listed("b3", "lead"), listed("h1", "helper")]).await;
         assert!(crate::acl::replying(&app.db, "default", "helper@laptop", "lead@laptop").await.unwrap());
     }
@@ -2085,9 +2108,20 @@ mod tests {
         // The victim's session, started by recipes, live in tab "work".
         let victim = serde_json::json!({"sessionId": "v1", "meta": {"tab": "work", "running": true}});
         crate::db::replace_sessions(&app.db, "default", "laptop", std::slice::from_ref(&victim)).await.unwrap();
-        crate::parents::record(&app, "default", "laptop", "work", Some("v1"), "recipes@laptop", None, "start", None, false)
-            .await
-            .unwrap();
+        crate::parents::record(
+            &app,
+            "default",
+            "laptop",
+            "work",
+            Some("v1"),
+            "recipes@laptop",
+            None,
+            "start",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         tokio::time::sleep(Duration::from_millis(5)).await;
         // The attacker starts a session in a tab of the same name; the node answers without its ID.
         crate::parents::record(&app, "default", "laptop", "work", None, "attacker@laptop", None, "start", None, false)
@@ -2115,15 +2149,24 @@ mod tests {
         let lead = |id: &str| serde_json::json!({"sessionId": id, "meta": {"tab": "lead", "running": true}});
         let kid = serde_json::json!({"sessionId": "k1", "meta": {"tab": "kid", "running": true}});
         crate::db::replace_sessions(&app.db, "default", "laptop", &[lead("p1"), lead("p2"), kid]).await.unwrap();
-        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "lead@laptop", Some("p1"), "start", None, false)
-            .await
-            .unwrap();
+        crate::parents::record(
+            &app,
+            "default",
+            "laptop",
+            "kid",
+            Some("k1"),
+            "lead@laptop",
+            Some("p1"),
+            "start",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         let names = vec!["kid@laptop".to_string(), "k1@laptop".to_string()];
         let as_ = |id: Option<&'static str>| {
             let (app, names) = (&app, &names);
-            async move {
-                as_caller("lead", "laptop", id, child_fact(app, "default", "lead@laptop", names)).await
-            }
+            async move { as_caller("lead", "laptop", id, child_fact(app, "default", "lead@laptop", names)).await }
         };
         assert!(as_(Some("p1")).await, "the session that started it, by its own ID");
         assert!(!as_(Some("p2")).await, "the other session in the same tab");
@@ -2143,9 +2186,20 @@ mod tests {
         let lead = |id: &str| serde_json::json!({"sessionId": id, "meta": {"tab": "lead", "running": true}});
         let kid = serde_json::json!({"sessionId": "k1", "meta": {"tab": "kid", "running": true}});
         crate::db::replace_sessions(&app.db, "default", "laptop", &[lead("p1"), lead("p2"), kid]).await.unwrap();
-        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "p1@laptop", Some("p1"), "start", None, false)
-            .await
-            .unwrap();
+        crate::parents::record(
+            &app,
+            "default",
+            "laptop",
+            "kid",
+            Some("k1"),
+            "p1@laptop",
+            Some("p1"),
+            "start",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         let read = |id: &'static str| {
             let app = &app;
             async move {
@@ -2165,9 +2219,20 @@ mod tests {
         let starter = serde_json::json!({"sessionId": "p1", "meta": {"running": true}});
         let kid = serde_json::json!({"sessionId": "k1", "meta": {"tab": "kid", "running": true}});
         crate::db::replace_sessions(&app.db, "default", "laptop", &[starter, kid]).await.unwrap();
-        crate::parents::record(&app, "default", "laptop", "kid", Some("k1"), "lead@laptop", Some("p1"), "start", None, false)
-            .await
-            .unwrap();
+        crate::parents::record(
+            &app,
+            "default",
+            "laptop",
+            "kid",
+            Some("k1"),
+            "lead@laptop",
+            Some("p1"),
+            "start",
+            None,
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(crate::parents::started_by_id(&app, "default", "laptop", "k1").await.as_deref(), Some("p1@laptop"));
         // A session that later takes the tab "lead" isn't its parent.
         let taker = serde_json::json!({"sessionId": "t1", "meta": {"tab": "lead", "running": true}});

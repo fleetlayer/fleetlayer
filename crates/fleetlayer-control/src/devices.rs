@@ -149,6 +149,10 @@ pub async fn remove(db: &Db, tenant: &str, id: &str, person: Option<&str>) -> an
     Ok(Some(owner))
 }
 
+/// Woken whenever a device is removed, so the browser views it has open end at once, not at the next round of
+/// `streams::recheck`.
+pub static GONE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
 /// Remove these devices, and the approver keys each enrolled (a lost device must stop reading and deciding requests
 /// too), in one transaction. Every removal of a device goes through here. Answers how many devices went.
 pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64> {
@@ -178,6 +182,9 @@ pub async fn delete(db: &Db, tenant: &str, ids: &[String]) -> anyhow::Result<u64
         .await?
         .rows_affected();
     tx.commit().await?;
+    if gone > 0 {
+        GONE.notify_one();
+    }
     Ok(gone)
 }
 

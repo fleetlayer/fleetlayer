@@ -274,7 +274,12 @@ impl Streams {
     pub async fn end_tool(&self, tenant: &str, node: &str, tool: &str) -> usize {
         let key = (tenant.to_string(), node.to_string(), tool.to_string());
         let active = self.active.lock().await;
-        active.values().filter(|a| a.key == key).map(|a| a.stop.send(Some(TOOL_SENSITIVE))).filter(Result::is_ok).count()
+        active
+            .values()
+            .filter(|a| a.key == key)
+            .map(|a| a.stop.send(Some(TOOL_SENSITIVE)))
+            .filter(Result::is_ok)
+            .count()
     }
 
     /// The decisions the streams being copied were opened under: (ID, tenant, grant, whether it's a browser view),
@@ -283,9 +288,7 @@ impl Streams {
         let active = self.active.lock().await;
         active
             .iter()
-            .flat_map(|(id, a)| {
-                a.grants.iter().map(|g| (id.clone(), a.key.0.clone(), g.clone(), a.who.view.is_some()))
-            })
+            .flat_map(|(id, a)| a.grants.iter().map(|g| (id.clone(), a.key.0.clone(), g.clone(), a.who.view.is_some())))
             .collect()
     }
 
@@ -577,7 +580,8 @@ pub const APPROVAL_ENDED: &str = "its approval ended";
 /// (both 4003, so the caller's node opens a new stream, decided afresh), or the policy no longer allows it (4003 too:
 /// the new stream is refused, with the reason).
 fn ended_frame(stop: &tokio::sync::watch::Receiver<Stop>) -> Message {
-    let closed = |reason: &str| Message::Close(Some(axum::extract::ws::CloseFrame { code: 4003, reason: reason.into() }));
+    let closed =
+        |reason: &str| Message::Close(Some(axum::extract::ws::CloseFrame { code: 4003, reason: reason.into() }));
     match *stop.borrow() {
         Some(REVOKED) => closed("access control no longer allows this stream"),
         Some(why @ (BROWSER_CLOSED | DEVICE_GONE)) => closed(why),
@@ -695,12 +699,53 @@ fn len(m: &Message) -> i64 {
 /// no longer allows is closed (sc-9907's target), however busy it is.
 const RECHECK_EVERY: Duration = Duration::from_secs(30);
 
-/// Decide every open stream again, every [`RECHECK_EVERY`].
+/// When the last round of [`recheck`] finished (milliseconds; 0 before the loop starts): its heartbeat, which
+/// `/healthz` reads.
+static LAST_RECHECK: AtomicI64 = AtomicI64::new(0);
+
+/// Decide every open stream again, every [`RECHECK_EVERY`], and at once when a device is removed (`devices::GONE`).
+/// Each round runs in a task of its own with a time limit, so one that panics or hangs is logged and the next goes on:
+/// this loop is what ends a revoked stream, a signed-out device's view and a view whose access was taken away.
 pub async fn run_recheck(app: Arc<App>) {
+    LAST_RECHECK.store(now_ms(), Ordering::Relaxed);
     loop {
-        tokio::time::sleep(RECHECK_EVERY).await;
-        recheck(&app).await;
+        tokio::select! {
+            _ = tokio::time::sleep(RECHECK_EVERY) => {}
+            _ = crate::devices::GONE.notified() => {}
+        }
+        let mut round = tokio::spawn({
+            let app = app.clone();
+            async move { recheck(&app).await }
+        });
+        match tokio::time::timeout(RECHECK_EVERY, &mut round).await {
+            Ok(Ok(_)) => LAST_RECHECK.store(now_ms(), Ordering::Relaxed),
+            Ok(Err(e)) => tracing::error!("deciding the open streams again failed: {e}"),
+            Err(_) => {
+                round.abort();
+                tracing::error!(
+                    "deciding the open streams again took over {RECHECK_EVERY:?}: stopped, for the next round"
+                );
+            }
+        }
     }
+}
+
+/// What `/healthz` reports degraded: the open streams haven't been decided again for three rounds, so a revoked one,
+/// or a signed-out device's browser view, may still be open.
+pub fn problems() -> Vec<String> {
+    recheck_problem(LAST_RECHECK.load(Ordering::Relaxed), now_ms())
+}
+
+fn recheck_problem(last: i64, now: i64) -> Vec<String> {
+    let late = 3 * RECHECK_EVERY.as_millis() as i64;
+    if last == 0 || now - last <= late {
+        return vec![];
+    }
+    vec![format!(
+        "the open tool streams and browser views haven't been decided again for {} s: one access control no longer \
+         allows, or a signed-out device's view, may still be open",
+        (now - last) / 1000
+    )]
 }
 
 /// Close the open streams whose decision no longer holds (`authz::may_still`), telling both legs why. How many.
@@ -710,9 +755,10 @@ pub async fn recheck(app: &App) -> usize {
         // A browser view was opened with shares left out, and is decided again that way.
         let still = crate::authz::may_still(app, &tenant, &who, &verb, &target);
         let still = if view { crate::shares::without(still).await } else { still.await };
-        // Closed only when it's decided no: one the database couldn't decide now is left for the next round.
-        if still == Some(false) && app.streams.end(&id, REVOKED).await
-        {
+        // Closed when it's decided no. One the database couldn't decide now is left for the next round, except a browser
+        // view (someone in the person's browser): that one ends unless it's decided yes.
+        let ends = if view { still != Some(true) } else { still == Some(false) };
+        if ends && app.streams.end(&id, REVOKED).await {
             tracing::info!(stream = %&id[..8], %who, %verb, %target, "closing a stream access control no longer allows");
             ended += 1;
         }
@@ -809,6 +855,29 @@ mod join_tests {
         assert!(may_join(&node("mac"), Side::Serve, &tool));
         assert!(!may_join(&device("dev1"), Side::Use, &tool), "a device never joins a node-to-node stream");
         assert!(!may_join(&Caller::Node("acme".into(), "laptop".into()), Side::Use, &tool), "another tenant");
+    }
+
+    /// The recheck loop's heartbeat (sc-10115): quiet until three rounds go by without one, never before it starts.
+    #[test]
+    fn a_recheck_that_stops_running_is_a_health_problem() {
+        let round = RECHECK_EVERY.as_millis() as i64;
+        assert!(recheck_problem(0, 10 * round).is_empty(), "not started yet");
+        assert!(recheck_problem(1_000, 1_000 + 3 * round).is_empty());
+        let p = recheck_problem(1_000, 1_000 + 3 * round + 1);
+        assert!(p.len() == 1 && p[0].contains("haven't been decided again for 90 s"), "{p:?}");
+    }
+
+    /// Removing a device wakes the recheck at once, so its browser views end then, not up to 30 s later (sc-10115).
+    #[tokio::test]
+    async fn removing_a_device_wakes_the_recheck() {
+        let db = crate::db::open_memory().await.unwrap();
+        sqlx::query("INSERT INTO devices (tenant, id, person, label, token_hash, created_at, added_by) VALUES ('default', 'dev1', 'p1', 'phone', 'h', 0, 'test')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let woken = crate::devices::GONE.notified();
+        assert_eq!(crate::devices::delete(&db, "default", &["dev1".to_string()]).await.unwrap(), 1);
+        tokio::time::timeout(Duration::from_secs(1), woken).await.expect("woken");
     }
 }
 

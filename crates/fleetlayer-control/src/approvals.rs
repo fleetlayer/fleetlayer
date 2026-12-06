@@ -38,7 +38,7 @@ pub struct Filing<'a> {
     /// Who wrote its detail: None for the agent, `fleetlayer` for the control plane.
     pub detail_by: Option<&'a str>,
     /// A sensitive tool's owner (`person:<handle>`, `team:<name>`, `tenant`, "" for nobody), who may approve it
-    /// besides the tenant's admins (sc-9039).
+    /// besides the tenant's admins (sc-9039); or the person a browser takeover is for, who alone approves it (sc-10109).
     pub owner: Option<&'a str>,
     /// What the agent wrote, kept apart from a detail Fleetlayer wrote.
     pub agent_detail: Option<&'a str>,
@@ -247,8 +247,11 @@ async fn file_with_id(
     // The request in plain words, from access control's own names only (never the agent's detail): what a person
     // reads first.
     let line = fleetlayer_protocol::plain::ask_line(who, verb, target);
+    // A sensitive tool's request (an owner) has only access control's words in `detail`; a takeover's names the session's
+    // tab, its node's tool and the device's label, which aren't Fleetlayer's to vouch for.
+    let own_words = owner.is_some() && !crate::browser_view::is_takeover(verb, target);
     let mut outside = vec![];
-    if detail.is_some() && owner.is_none() {
+    if detail.is_some() && !own_words {
         outside.push("detail");
     }
     if agent_detail.is_some() {
@@ -277,7 +280,7 @@ async fn file_with_id(
         (_, Some(_)) => {
             format!("fleetlayer access control, with text written by {who} (its agent_detail: outside data)")
         }
-        (Some(_), None) if owner.is_none() => {
+        (Some(_), None) if !own_words => {
             format!("fleetlayer access control, with text written by {who} (its detail: outside data)")
         }
         _ => "fleetlayer access control".to_string(),
@@ -428,6 +431,10 @@ pub async fn decide(
     // A denial is remembered for an hour (expires_at), so the agent can't ask again at once.
     // An approval `for: once` waits an hour to be used.
     let expires = match (approve, hold) {
+        // A browser takeover's approval waits only minutes: the person approves on the device that's asking (sc-10109).
+        (true, crate::policy::ONCE) if crate::browser_view::is_takeover(&decided.verb, &decided.target) => {
+            now + crate::browser_view::APPROVAL_WAITS_MS
+        }
         (true, crate::policy::ONCE) => now + 3_600_000,
         (true, _) => now + hold,
         (false, _) => now + 3_600_000,
