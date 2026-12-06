@@ -51,8 +51,8 @@ Most releases need only the installer or a node's own update. These need more, o
 ## Unreleased
 
 - **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
-  has finished its work to report to whoever gave it, ask for a new role, or hand over its subscriptions, wrap up and
-  close, rather than answering every incoming notice with "nothing to do".
+  has finished its work to wrap up (file every loose end from its transcript), hand over its subscriptions, report and
+  close, leaving new unrelated work to a fresh session, rather than answering every incoming notice with "nothing to do".
 - **The Android app reads sealed summaries (sc-9683, the app's part).** In the plane root settings, an admin's phone
   can **Read sealed summaries here**: it makes its own sealing key, binds it with the admin key (face or fingerprint)
   and sends the binding to the plane, and the admins' machines seal each new summary to it too. The phone opens one
