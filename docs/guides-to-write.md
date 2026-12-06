@@ -1798,6 +1798,13 @@ managers, machines that sleep.
   message comes back; after a tool call, Esc leaves the box empty.
 - **Where it lives now:** `crates/fleetlayer-node/src/act.rs` (`clear_restored`, `clear_input`), `docs/protocol.md`
   ("Stop and send now").
+- **Footgun, 7 Dec 2026 (sc-10445):** clearing what comes back can lose a message. A stop can also bring back a
+  message that was *queued* behind the turn, and Claude Code sometimes puts a queued message back without anyone's
+  stop (the turn ended before it answered): it's in the box, unanswered, and nowhere else. Clear only the stopped
+  turn's own message (the newest one you typed that wasn't queued: it's in the transcript); hold any other for the
+  person, with "send as it is" and "clear" offered on their phone. Recognise yours strictly (its letters, or its first
+  line plus a paste pill counting exactly its other lines), and only if you saw it in the queue moments before:
+  Claude Code's prompt history (Up) brings back old, answered messages letter for letter.
 
 ## Answering Claude Code's question forms from elsewhere: the keys each form takes
 
