@@ -29,7 +29,8 @@ const fn mark(tool: &'static str, path: &'static [&'static str]) -> Mark {
     Mark { tool, path, skip: &[], objects: &[], about: None }
 }
 
-/// The tools, at most a dozen: each one's name and description are in every session's context.
+/// The tools, at most thirteen: each one's name and description are in every session's context. `ask` is the
+/// thirteenth, since an agent without a shell needs it as much as one with.
 pub(crate) const MARKED: &[Mark] = &[
     mark("msg_send", &["msg", "send"]),
     Mark {
@@ -79,6 +80,16 @@ pub(crate) const MARKED: &[Mark] = &[
     },
     mark("lease_release", &["lease", "release"]),
     mark("lease_list", &["lease", "list"]),
+    Mark {
+        objects: &["form"],
+        about: Some(
+            "Ask the person something without stopping (instead of a question tool that blocks): one question from \
+             the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo), options: \
+             [{label, description?, preview?}], recommended?, other?, header?}], title?, priority?, to?, replaces?}. \
+             Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
+        ),
+        ..mark("ask", &["ask"])
+    },
 ];
 
 fn help(a: &Arg) -> String {
@@ -212,5 +223,5 @@ fn tools_have_unique_names_and_stay_few() {
     names.sort();
     names.dedup();
     assert_eq!(names.len(), MARKED.len());
-    assert!(MARKED.len() <= 12, "keep the core set small: every tool's name and description is in every session");
+    assert!(MARKED.len() <= 13, "keep the core set small: every tool's name and description is in every session");
 }

@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **`ask` is an MCP tool (sc-10149).** Fleetlayer's MCP server offers `ask`, which does what `fleetlayer ask` does: one
+  question from its fields, or up to four as a form, answered with the question's ID, the answer arriving as a
+  message. Agents without a shell can ask without stopping too ([MCP](mcp.md), [questions](plugins/questions.md)).
 - **A refused Clear or Stop in the phone's chat says why (sc-10409).** The node's own reason ("… is waiting on a
   prompt: answer it first, so nothing was cleared") replaces "It can't be cleared right now."
 - **The phone adds itself as a reader of your own machines (sc-10382).** Once a phone's approver key counts, it offers

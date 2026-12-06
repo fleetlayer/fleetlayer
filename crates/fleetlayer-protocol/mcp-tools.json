@@ -467,5 +467,65 @@
       "type": "object"
     },
     "name": "lease_list"
+  },
+  {
+    "description": "Ask the person something without stopping (instead of a question tool that blocks): one question from the fields, or up to four as form {questions: [{question, kind (one, many, text, yesNo), options: [{label, description?, preview?}], recommended?, other?, header?}], title?, priority?, to?, replaces?}. Answers at once with the question's ID; carry on or end your turn, and the answer arrives as a message.",
+    "inputSchema": {
+      "properties": {
+        "form": {
+          "description": "The whole question as JSON (`-` reads stdin): {questions: [{question, kind, options, recommended, other, header}], title?, priority?, to?, replaces?}",
+          "type": "object"
+        },
+        "header": {
+          "description": "A short label for the question (up to 24 characters)",
+          "type": "string"
+        },
+        "many": {
+          "description": "Any number of the options may be chosen",
+          "type": "boolean"
+        },
+        "no_other": {
+          "description": "They choose an option, with no answer in their own words",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "Options to choose from (two to eight; repeat the flag). None: a yes-or-no question, or --text",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "priority": {
+          "description": "low, normal or high",
+          "type": "string"
+        },
+        "question": {
+          "description": "The question, for one question from the flags below. For up to four at once, give them as JSON with --form",
+          "type": "string"
+        },
+        "recommend": {
+          "description": "The option you recommend, by its number from 1",
+          "type": "integer"
+        },
+        "replaces": {
+          "description": "The ID of an open question of this session's that this one replaces",
+          "type": "string"
+        },
+        "text": {
+          "description": "Asks for their own words, with no options",
+          "type": "boolean"
+        },
+        "title": {
+          "description": "A title for the whole form",
+          "type": "string"
+        },
+        "to": {
+          "description": "The handle of the one person who may answer",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "ask"
   }
 ]

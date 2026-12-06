@@ -17,7 +17,7 @@ hook Fleetlayer's Claude Code plugin installs). Read the sections below when you
 A session the node started (Claude Code, Codex, pi) has Fleetlayer's own MCP tools from server `fleetlayer` (a
 resumed Codex session doesn't)
 (`mcp__fleetlayer__msg_send` in Claude Code): `msg_send`, `sessions`, `fleet`, `me`, `transcript`, `watch`,
-`session_start`, `session_resume`, `lease_acquire`, `lease_release`, `lease_list` and `pages_reply`. Each does what the
+`session_start`, `session_resume`, `lease_acquire`, `lease_release`, `lease_list`, `pages_reply` and `ask`. Each does what the
 CLI command of the same name does, as you, under the same access rules, with typed arguments (no shell quoting of a
 message) and JSON results. Prefer them in a conversation when you have them; use the CLI for everything else and in
 scripts. They may be deferred: look one up by name before its first use.

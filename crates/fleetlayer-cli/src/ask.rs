@@ -145,28 +145,18 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         let text = if f == "-" { std::io::read_to_string(std::io::stdin())? } else { f.clone() };
         return Ok(serde_json::from_str(&text)?);
     }
-    let question = a.question.as_deref().ok_or_else(|| anyhow::anyhow!("what's the question? (or --form)"))?;
-    anyhow::ensure!(!(a.many && a.options.is_empty()), "--many needs the options to choose from (--option)");
-    let kind = match (a.text, a.options.is_empty(), a.many) {
-        (true, ..) => "text",
-        (_, true, _) => "yesNo",
-        (_, false, true) => "many",
-        (_, false, false) => "one",
+    let flags = fleetlayer_protocol::forms::AskFlags {
+        question: a.question.clone(),
+        options: a.options.clone(),
+        many: a.many,
+        text: a.text,
+        recommend: a.recommend.map(u64::from),
+        no_other: a.no_other,
+        header: a.header.clone(),
+        title: a.title.clone(),
+        priority: a.priority.clone(),
+        to: a.to.clone(),
+        replaces: a.replaces.clone(),
     };
-    let options: Vec<Value> = a.options.iter().map(|o| json!({"label": o})).collect();
-    let mut q = json!({"question": question, "kind": kind, "options": options, "other": !a.no_other});
-    if let Some(h) = &a.header {
-        q["header"] = json!(h);
-    }
-    if let Some(r) = a.recommend {
-        anyhow::ensure!(r >= 1, "--recommend counts from 1");
-        q["recommended"] = json!(r - 1);
-    }
-    let mut v = json!({"questions": [q]});
-    for (k, val) in [("title", &a.title), ("priority", &a.priority), ("to", &a.to), ("replaces", &a.replaces)] {
-        if let Some(val) = val {
-            v[k] = json!(val);
-        }
-    }
-    Ok(v)
+    fleetlayer_protocol::forms::ask_form(&flags).map_err(|e| anyhow::anyhow!("{e}"))
 }

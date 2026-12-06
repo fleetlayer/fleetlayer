@@ -24,6 +24,7 @@ the CLI. The CLI stays for scripts and for everything that isn't a tool.
 | `lease_release` | End a lease | `fleetlayer lease release` |
 | `lease_list` | Every kind of lease, who holds and who waits (`kind`, `holder` to narrow it) | `fleetlayer lease list` |
 | `pages_reply` | Answer in a page's chat | `fleetlayer pages reply` |
+| `ask` | Ask the person something without stopping: one question from its fields, or up to four as `form`; answers with the question's ID, and the answer comes back as a message (needs the [questions plugin](plugins/questions.md) on this node) | `fleetlayer ask` |
 
 Each tool's arguments are its command's flags, with the same names (`line_max` for `--line-max`) and the same help
 text: the definitions are generated from the CLI's own, and a test fails when they drift apart.

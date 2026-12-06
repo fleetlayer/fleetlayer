@@ -264,6 +264,8 @@ enum Plan {
     /// A call to the leases authority's tool: `at` as given (else the session's `$FLEETLAYER_LEASES`, else the one
     /// this session may use), the reason for the access rules, the authority's method and arguments.
     Lease { at: Option<String>, why: String, method: &'static str, args: Value },
+    /// A question to the person, through the questions tool this session's own node shares (`fleetlayer ask`).
+    Ask { form: Value },
 }
 
 /// How a local answer reads.
@@ -404,6 +406,28 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
             let args = json!({"kind": a.s("kind"), "all": a.b("all"), "holder": a.s("holder")});
             Ok(Plan::Lease { at: a.s("at"), why: "list the leases".into(), method: "list", args })
         }
+        "ask" => {
+            // Every field is read, so the schema test sees them all; a form wins over the fields.
+            let flags = fleetlayer_protocol::forms::AskFlags {
+                question: a.s("question"),
+                options: a.list("options"),
+                many: a.b("many"),
+                text: a.b("text"),
+                recommend: a.n("recommend")?,
+                no_other: a.b("no_other"),
+                header: a.s("header"),
+                title: a.s("title"),
+                priority: a.s("priority"),
+                to: a.s("to"),
+                replaces: a.s("replaces"),
+            };
+            let form = match a.get("form") {
+                Value::Null => fleetlayer_protocol::forms::ask_form(&flags)?,
+                Value::String(f) => serde_json::from_str(f).map_err(|e| format!("form isn't JSON: {e}"))?,
+                f => f.clone(),
+            };
+            Ok(Plan::Ask { form })
+        }
         other => Err(format!("Fleetlayer has no tool named {other:?}")),
     }
 }
@@ -438,6 +462,16 @@ async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Re
         Plan::Lease { at, why, method, args } => {
             let at = at.or_else(|| caller.leases.clone());
             lease(node, &caller.fields, at.as_deref(), &why, method, args).await
+        }
+        Plan::Ask { form } => {
+            // Questions belong to the node the session runs on, as for `fleetlayer ask`.
+            let why = "ask the person a question";
+            let v = shared_tool_call(node, &caller.fields, "questions", &node.name, why, "ask", form).await.map_err(
+                |e| format!("{e} (asking needs the questions plugin on {}: docs/plugins/questions.md)", node.name),
+            )?;
+            let id = v["id"].as_str().unwrap_or("?");
+            let text = format!("Asked: question {id} is on this session. Carry on: the answer comes here as a message.");
+            Ok(Answer { text, data: v })
         }
     }
 }
@@ -755,6 +789,27 @@ mod tests {
             assert_eq!(read, schema, "{name} must read every property of its schema, and nothing else");
         }
         assert!(plan("no_such_tool", &Args::new(&json!({})), &json!({})).is_err());
+    }
+
+    #[test]
+    fn ask_takes_the_flags_or_a_form() {
+        let form = |args: Value| match plan("ask", &Args::new(&args), &json!({})) {
+            Ok(Plan::Ask { form }) => Ok(form),
+            Ok(_) => panic!("not a question"),
+            Err(e) => Err(e),
+        };
+        let f = form(json!({"question": "Which region?", "options": ["eu", "us"], "recommend": 1, "to": "alice"})).unwrap();
+        assert_eq!(
+            f,
+            json!({"questions": [{"question": "Which region?", "kind": "one", "options": [{"label": "eu"}, {"label": "us"}],
+                "other": true, "recommended": 0}], "to": "alice"})
+        );
+        assert_eq!(form(json!({"question": "Ship it?"})).unwrap()["questions"][0]["kind"], "yesNo");
+        let given = json!({"questions": [{"question": "Q", "kind": "text"}]});
+        assert_eq!(form(json!({"form": given.clone()})).unwrap(), given);
+        assert_eq!(form(json!({"form": given.to_string()})).unwrap(), given);
+        assert!(form(json!({})).unwrap_err().contains("what's the question"));
+        assert!(form(json!({"question": "Q", "many": true})).unwrap_err().contains("options"));
     }
 
     #[test]

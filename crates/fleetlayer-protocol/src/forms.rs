@@ -265,6 +265,57 @@ pub fn answers_problem(answers: &[QuestionAnswer]) -> Option<String> {
     None
 }
 
+/// One question from `fleetlayer ask`'s flags (or the MCP `ask` tool's fields), as the questions plugin takes it.
+#[derive(Debug, Clone, Default)]
+pub struct AskFlags {
+    pub question: Option<String>,
+    pub options: Vec<String>,
+    pub many: bool,
+    pub text: bool,
+    /// From 1.
+    pub recommend: Option<u64>,
+    pub no_other: bool,
+    pub header: Option<String>,
+    pub title: Option<String>,
+    pub priority: Option<String>,
+    pub to: Option<String>,
+    pub replaces: Option<String>,
+}
+
+/// The questions plugin's `ask` arguments for [`AskFlags`]: one question, its kind from the flags (no options: yes or
+/// no).
+pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let question = a.question.as_deref().ok_or("what's the question? (or a form)")?;
+    if a.many && a.options.is_empty() {
+        return Err("many needs the options to choose from".into());
+    }
+    let kind = match (a.text, a.options.is_empty(), a.many) {
+        (true, ..) => "text",
+        (_, true, _) => "yesNo",
+        (_, false, true) => "many",
+        (_, false, false) => "one",
+    };
+    let options: Vec<serde_json::Value> = a.options.iter().map(|o| json!({"label": o})).collect();
+    let mut q = json!({"question": question, "kind": kind, "options": options, "other": !a.no_other});
+    if let Some(h) = &a.header {
+        q["header"] = json!(h);
+    }
+    if let Some(r) = a.recommend {
+        if r < 1 {
+            return Err("recommend counts from 1".into());
+        }
+        q["recommended"] = json!(r - 1);
+    }
+    let mut v = json!({"questions": [q]});
+    for (k, val) in [("title", &a.title), ("priority", &a.priority), ("to", &a.to), ("replaces", &a.replaces)] {
+        if let Some(val) = val {
+            v[k] = json!(val);
+        }
+    }
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

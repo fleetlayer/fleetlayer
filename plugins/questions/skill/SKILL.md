@@ -28,6 +28,9 @@ fleetlayer ask cancel q_3                                        # you don't nee
 fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
 ```
 
+- With Fleetlayer's MCP tools (`mcp__fleetlayer__ask` in Claude Code), the `ask` tool does the same with the same
+  fields (`question`, `options`, `many`, `text`, `recommend`, …, or `form` as an object); `status` and `cancel` stay in
+  the CLI.
 - Options are short labels; `--recommend` takes the option's number from 1. The person may also answer in their own
   words unless you pass `--no-other`.
 - `--to <handle>` when only one person may answer (on a fleet shared by several people).

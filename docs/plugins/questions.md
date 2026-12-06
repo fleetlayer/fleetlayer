@@ -38,6 +38,10 @@ a priority (low, normal, high) and `--to <handle>`, when only one person on a sh
 questions at once go in as JSON (`--form`); `fleetlayer ask --help` has the shape. There's no secret field: answers are
 stored and shown on every device, so a question never asks for a password or a key.
 
+An agent with Fleetlayer's MCP tools can ask with the `ask` tool instead ([MCP](../mcp.md)): the same fields, or the
+form as a JSON object, answered with the question's ID, as `fleetlayer ask` is. It works the same for a harness with no
+shell.
+
 ## Notifications
 
 Each question reaches the phones of the people who may read the asking session, under their `question` setting
