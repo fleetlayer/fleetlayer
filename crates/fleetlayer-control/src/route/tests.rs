@@ -2163,8 +2163,7 @@ pub(super) mod start {
     #[tokio::test]
     async fn a_teams_handoff_note_into_a_persons_session_is_outside_data() {
         let (app, _home) = fleet().await;
-        let policy =
-            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {
@@ -2666,8 +2665,7 @@ pub(super) mod start {
     #[tokio::test]
     async fn a_teams_agent_starting_on_a_persons_machine_sends_its_prompt_as_outside_data() {
         let (app, home) = fleet().await;
-        let policy =
-            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {
@@ -3226,8 +3224,7 @@ pub(super) mod start {
     async fn a_team_childs_notice_to_a_persons_session_carries_the_team_mark() {
         let (app, _home) = fleet().await;
         let laptop = link(&app, "laptop").await;
-        let policy =
-            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {
