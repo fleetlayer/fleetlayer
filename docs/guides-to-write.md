@@ -3729,3 +3729,16 @@ docs. Rough edges still open are stories on the Fleetlayer board.
 - **Where it lives now:** docs/events.md (the `access` channel), docs/protocol.md (the fleet view), deploy/README.md.
   The guide: what a deploy health check should count, and alerting on authentication failures without alerting on
   every reconnect.
+
+## Confirming someone else's machine: name its owner first, and confirm again after a handover
+
+- **What it is:** an admin confirming a node's key at the sign-in service records the owner the control plane names at
+  that moment. Setting up a family member's laptop before naming them its owner records it as the admins' (nobody's),
+  and secrets their phone puts on it are then refused. Nodes confirmed before owners were recorded have none at all.
+- **How it was solved (sc-10322, sc-10117):** the confirm page shows the owner it will record; `fleetlayer-control node
+  owner <node> <person>` before confirming names the right one, and `fleetlayer identity enrol` after a handover (or on
+  a pin from before owners were recorded) starts a new confirmation. `fleetlayer identity status` shows the owner the
+  node reads.
+- **Where it lives now:** docs/guides/openbao.md (each node), docs/plugins/signin.md, docs/credentials.md (from a
+  person's device). The guide: handing a machine to someone, and what an owner decides (whose devices may put secrets
+  on it, whose summaries it gets).

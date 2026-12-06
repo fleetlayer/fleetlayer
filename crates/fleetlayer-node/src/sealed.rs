@@ -701,7 +701,9 @@ mod tests {
                 // A node not listed has no confirmed owner; "-" is confirmed as nobody's.
                 let owner = owners.iter().find(|(n, _)| req["aud"] == *n).map(|(_, o)| *o);
                 let named = owner.filter(|o| *o != "-");
-                axum::Json(json!({"node": req["aud"], "pinned": owner.is_some(), "owner": named, "ownerAt": 1}))
+                // Asked about itself, a node gets its own key's pin, which the answer names.
+                let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
+                axum::Json(json!({"node": req["aud"], "kid": kid, "pinned": owner.is_some(), "owner": named, "ownerAt": 1}))
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -716,7 +718,7 @@ mod tests {
         let n = std::sync::Arc::get_mut(&mut node).unwrap();
         n.name = name.to_string();
         n.same_owner = same;
-        n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.to_string() });
+        n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.to_string(), ..Default::default() });
         let now = jiff::Timestamp::now().as_second();
         let pin = |pq: &str| {
             json!({"x25519": "age1x", "pq": pq, "pq_seen": now,
@@ -757,7 +759,7 @@ mod tests {
         let mut node = crate::Node::for_test(&dir2);
         let n = std::sync::Arc::get_mut(&mut node).unwrap();
         n.name = "so2b".into();
-        n.workload_identity = Some(crate::config::IdentityConfig { issuer: owners_service(&[]).await });
+        n.workload_identity = Some(crate::config::IdentityConfig { issuer: owners_service(&[]).await, ..Default::default() });
         assert!(same_owner_file(&node).exists());
         assert!(same_owner(&node).await.is_empty());
     }

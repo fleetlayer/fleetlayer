@@ -252,11 +252,15 @@ impl CapacityConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdentityConfig {
     /// The sign-in service (`https://signin.example.com`).
     pub issuer: String,
+    /// People (their IDs, `p_…`) whose phones and computers may put secrets on this node besides its owner, as the
+    /// sign-in service records the owner (`fleetlayer identity status` shows it; sc-10117). Empty: the owner only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub put_secrets_from: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -410,6 +414,14 @@ impl NodeConfig {
                 c.capacity.limits().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
                 if let Some(a) = &c.audit {
                     a.witnesses().map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+                }
+                for p in c.identity.iter().flat_map(|i| &i.put_secrets_from) {
+                    anyhow::ensure!(
+                        p.starts_with("p_") && p.len() <= 64 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                        "{}: identity.put_secrets_from lists {p:?}, which isn't a person's ID (p_…, as `fleetlayer-control \
+                         people list` shows it)",
+                        path.display()
+                    );
                 }
                 for t in &c.tools {
                     t.check().map_err(|e| anyhow::anyhow!("{}: tool {}: {e}", path.display(), t.name))?;

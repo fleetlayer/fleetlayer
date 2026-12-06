@@ -574,9 +574,17 @@ pub async fn owner(State(app): State<Arc<App>>, Form(f): Form<Signed>) -> Respon
         return bad(StatusCode::BAD_REQUEST, "name the node asked about");
     }
     let pins = w.pins.lock().await;
-    let found = pins.keys.values().find(|p| p.node == target && p.tenant == me.tenant);
+    // Asked about itself, a node gets its own key's pin, never another key pinned under the same name.
+    let found = if target == me.node {
+        Some((&req.kid, &me))
+    } else {
+        pins.keys.iter().filter(|(_, p)| p.node == target && p.tenant == me.tenant).max_by_key(|(_, p)| p.owner_at)
+    };
+    let kid = found.map(|(kid, _)| kid.clone());
+    let found = found.map(|(_, p)| p);
     Json(serde_json::json!({
         "node": target,
+        "kid": kid,
         "pinned": found.is_some(),
         "owner": found.and_then(|p| p.owner.clone()),
         "ownerAt": found.map_or(0, |p| p.owner_at),
@@ -753,7 +761,8 @@ pub async fn enrol(State(app): State<Arc<App>>, peer: Peer, headers: HeaderMap, 
             Ok(crate::control::WorkloadCheck::Allowed { owner_id, .. }) => Some(owner_id).filter(|o| !o.is_empty()),
             _ => p.owner.clone(),
         };
-        if now_owner == p.owner {
+        // A pin from before owners were recorded (owner_at 0) is confirmed again even with nobody named, so it gets one.
+        if now_owner == p.owner && p.owner_at > 0 {
             return Json(json!({"pinned": true, "tenant": p.tenant, "fingerprint": req.kid})).into_response();
         }
         owner_change = true;

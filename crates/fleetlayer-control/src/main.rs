@@ -2852,6 +2852,7 @@ async fn serve(
         .route("/v1/sessions/image", get(devices::get_image))
         .route("/v1/me", get(devices::get_me))
         .route("/v1/me/push", axum::routing::put(push::put).delete(push::delete))
+        .route("/v1/secrets/put", axum::routing::post(secret_put::post_put))
         .route("/v1/devices", get(devices::get_devices))
         .route("/v1/devices/{id}", axum::routing::delete(devices::delete_device))
         .route("/v1/token", get(api::get_token))

@@ -81,6 +81,15 @@ Most releases need only the installer or a node's own update. These need more, o
   reach another member's machine or the admins' machines. An owner that can't be checked leaves that node out, and a
   handover counts within 15 minutes. Off by default: nodes confirmed before owners were recorded have none, so confirm those again
   first (`fleetlayer identity status` shows which).
+- **A node takes a secret put from its owner's device (sc-10117).** A put can be signed by a person's device with its
+  approver key instead of by a node, and sent from the device to the control plane's `POST /v1/secrets/put` (device
+  tokens only, checked as the person's `put_secret`); the target checks it with the key the sign-in service pinned for
+  that person (asked live, never from the plane), and takes it only from the node's confirmed owner or a person listed
+  in `identity: {put_secrets_from: […]}`. Names a person put stay theirs. A node asking the sign-in service for its own
+  owner now reads its own key's pin (the answer names the key), a pin confirmed before owners were recorded can be
+  confirmed again to get one, and an owner it can't read is an error, never "nobody". Puts from anyone are tighter too: a put can't
+  take over the variable another put secret sets, a removal that arrives before its put still keeps that put out, and
+  `fleetlayer secrets forget` leaves a floor so nothing sealed before it is taken after.
 - **The sign-in service records each node's owner, confirmed with an admin's passkey (sc-10322, sc-10117).**
   Confirming a node's key now shows its owner as the control plane names it (a person, shown by handle and recorded by
   ID, which no one else can take later; a team; the organisation; or nobody: the admins'), and records exactly that

@@ -564,7 +564,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut node = Node::for_test(home.path());
         Arc::get_mut(&mut node).unwrap().workload_identity =
-            Some(crate::config::IdentityConfig { issuer: issuer.clone() });
+            Some(crate::config::IdentityConfig { issuer: issuer.clone(), ..Default::default() });
         let node_key = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(&node)).unwrap();
         let mut view = view();
         view.tenant = "t_home".into();

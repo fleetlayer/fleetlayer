@@ -46,6 +46,7 @@ pub fn put_env(home: &Path) -> Vec<(String, String)> {
         return vec![];
     };
     map.into_iter()
+        .filter(|(_, m)| m["removed"] != true)
         .filter_map(|(name, m)| Some((m["env"].as_str()?.to_string(), format!("secret://{name}"))))
         .collect()
 }

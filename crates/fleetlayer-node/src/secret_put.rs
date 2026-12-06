@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fleetlayer_protocol::link::{
-    self as l, PutAction, SecretDeliver, SecretPlain, SecretPut, SecretPutResult, SignedPut,
+    self as l, DeviceSigner, PutAction, SecretDeliver, SecretPlain, SecretPut, SecretPutResult, SignedPut,
 };
 use fleetlayer_protocol::rpc::RpcError;
 use fleetlayer_secrets::{Secret, registry};
@@ -182,10 +182,11 @@ pub async fn put(node: &Arc<Node>, p: Value) -> Result<Value, RpcError> {
         env,
         file,
         session,
+        tenant: None,
     };
     let body = zeroize::Zeroizing::new(serde_json::to_string(&plain).map_err(|e| RpcError::internal(e.to_string()))?);
     drop(plain);
-    let signed = SignedPut { sig: key.sign_secret_put(body.as_bytes()), body: body.to_string() };
+    let signed = SignedPut { sig: key.sign_secret_put(body.as_bytes()), body: body.to_string(), device: None };
     let bytes = zeroize::Zeroizing::new(serde_json::to_vec(&signed).map_err(|e| RpcError::internal(e.to_string()))?);
     drop(signed);
     let sealed = crate::sync::seal_planned(&target, &plan, &bytes).map_err(|e| RpcError::refused(e.to_string()))?;
@@ -370,11 +371,23 @@ async fn receive(node: &Arc<Node>, d: &SecretDeliver) -> Result<SecretPutResult,
     let me = my_names(node).await;
     // A first look before anything is fetched; checked again under the lock against what's held then.
     check_plain(&plain, d, &me, now, None)?;
-    let key = signer_key(node, &plain.signer).await?;
-    fleetlayer_secrets::workload::verify_secret_put(signed.body.as_bytes(), &signed.sig, &key)?;
+    match &signed.device {
+        Some(device) => device_check(node, device, &plain, &signed).await?,
+        None => {
+            if plain.signer.contains(':') {
+                return Err("a node's signature can't put a secret as a person".into());
+            }
+            let key = signer_key(node, &plain.signer).await?;
+            fleetlayer_secrets::workload::verify_secret_put(signed.body.as_bytes(), &signed.sig, &key)?;
+        }
+    }
     let _guard = LOCK.lock().await;
     let mut metas = metas(&node.home);
     check_plain(&plain, d, &me, now, metas.get(&d.name))?;
+    if let Some(f) = metas.get(FLOOR).filter(|f| f.at >= plain.at) {
+        let at = jiff::Timestamp::from_millisecond(f.at - SecretPlain::CLOCK_SLACK).map_or(String::new(), |t| format!(" at {t}"));
+        return Err(format!("it was sealed before this node's put secrets were forgotten{at}: put it again"));
+    }
     let r = match plain.action {
         PutAction::Remove => {
             drop_entry(node, &mut metas, &d.name, plain.at, &plain.signer)?;
@@ -385,6 +398,108 @@ async fn receive(node: &Arc<Node>, d: &SecretDeliver) -> Result<SecretPutResult,
     drop(_guard);
     node.secrets.refresh();
     Ok(SecretPutResult { ok: true, receipt: Some(receipt(&plain.nonce)), told: r, ..Default::default() })
+}
+
+/// How many device puts a minute this node looks up a key for: each costs a request to the sign-in service before its
+/// signature can be checked.
+const DEVICE_ASKS_PER_MINUTE: u32 = 30;
+
+static DEVICE_ASKS: tokio::sync::Mutex<PerMinute> = tokio::sync::Mutex::const_new(PerMinute { minute: 0, count: 0 });
+
+struct PerMinute {
+    minute: i64,
+    count: u32,
+}
+
+impl PerMinute {
+    fn allow(&mut self, now_ms: i64) -> bool {
+        let minute = now_ms / 60_000;
+        if minute != self.minute {
+            (self.minute, self.count) = (minute, 0);
+        }
+        self.count += 1;
+        self.count <= DEVICE_ASKS_PER_MINUTE
+    }
+}
+
+/// A put a person's phone or computer signed (sc-10117 stage 2): the device's approver key as the sign-in service pins
+/// it now (asked each time, never cached, so a removed device or someone who left fails at once), for the person the
+/// put names, in this node's own fleet; its signature over the body; and this node's owner, as the sign-in service
+/// records it (an answer at most a minute old), being that person, or the person listed in `identity:
+/// put_secrets_from`. Never the plane's word for any of it.
+async fn device_check(node: &Node, device: &DeviceSigner, plain: &SecretPlain, signed: &SignedPut) -> Result<(), String> {
+    if plain.signer != l::person_signer(&device.person) {
+        return Err("it names another signer than the device's person".into());
+    }
+    let Some(identity) = &node.workload_identity else {
+        return Err("a secret from a phone or computer needs this node to have a sign-in service (identity: in node.yaml)".into());
+    };
+    // A device names this node by its own name only, never one the plane welcomed it as.
+    if plain.target != node.name {
+        return Err(format!("it was sealed for {}, not this node", plain.target));
+    }
+    let issuer = crate::openbao::issuer(node)?;
+    let tenant = crate::openbao::my_tenant(node).await?;
+    if plain.tenant.as_deref() != Some(tenant.as_str()) {
+        return Err("it was put in another fleet than this node's".into());
+    }
+    if !DEVICE_ASKS.lock().await.allow(now_ms()) {
+        return Err("too many puts from phones and computers this minute: try again shortly".into());
+    }
+    let pin = crate::openbao::pinned_key(&issuer, &device.approver_key).await?;
+    check_device(device, &pin, &tenant, signed)?;
+    let owner = crate::openbao::owner_of(node, &node.name, 60).await;
+    device_may_put(&device.person, owner, &identity.put_secrets_from)
+}
+
+/// A device's signature on a put, against its key as the sign-in service pins it (`pin`) and this node's `tenant`.
+pub(crate) fn check_device(
+    device: &DeviceSigner,
+    pin: &crate::openbao::Pin,
+    tenant: &str,
+    signed: &SignedPut,
+) -> Result<(), String> {
+    use base64::Engine;
+    if pin.tenant != tenant {
+        return Err("the device's key is pinned in another fleet than this node's".into());
+    }
+    if pin.person != device.person {
+        return Err("the device's key is pinned for someone other than the person the put names".into());
+    }
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(&pin.sign_key)
+        .map_err(|_| "the sign-in service's key for the device isn't base64".to_string())?;
+    let admin = fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::ES256, &key)?;
+    let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(&signed.sig)
+        .map_err(|_| "the device's signature isn't base64url".to_string())?;
+    admin
+        .verifies(&l::device_put_message(signed.body.as_bytes()), &sig)
+        .map_err(|_| "the device's signature doesn't match its key at the sign-in service".to_string())
+}
+
+/// Whether `person`'s devices may put secrets on this node: its owner (`owner`, the sign-in service's word), or listed
+/// in `identity: put_secrets_from`. A node owned by nobody, a team or someone else, or whose owner can't be checked
+/// now, takes none from anyone it doesn't list.
+pub(crate) fn device_may_put(
+    person: &str,
+    owner: Result<Option<String>, String>,
+    put_from: &[String],
+) -> Result<(), String> {
+    if put_from.iter().any(|p| p == person) {
+        return Ok(());
+    }
+    match owner {
+        Ok(Some(o)) if o == person => Ok(()),
+        Ok(Some(o)) => Err(format!(
+            "this node is {o}'s: only its owner's phones and computers put secrets on it (or a person its identity: \
+             put_secrets_from lists)"
+        )),
+        Ok(None) => Err("this node has no owner at the sign-in service, so phones and computers put secrets on it only \
+                         for people its identity: put_secrets_from lists"
+            .into()),
+        Err(e) => Err(format!("whose node this is can't be checked now: {e}")),
+    }
 }
 
 /// The key `signer` signs puts with, as this node holds it: the one its anchor at the sign-in service names, else the
@@ -446,6 +561,12 @@ fn store(node: &Arc<Node>, metas: &mut BTreeMap<String, Meta>, p: &SecretPlain) 
     {
         return Err(format!("file {f} holds the put secret {other}: choose another file name"));
     }
+    // A variable another secret sets stays its: a second put can't take over what `fleetlayer secrets run` sets it to.
+    if let Some(e) = &p.env
+        && let Some((other, _)) = metas.iter().find(|(n, m)| !m.removed && **n != p.name && m.env.as_ref() == Some(e))
+    {
+        return Err(format!("the put secret {other} sets {e}: choose another variable"));
+    }
     let path = p.file.as_deref().map(|f| file_path(&node.home, f)).transpose()?;
     let reference = reference(&p.name);
     let before_registry = registry::read(&node.home, SOURCE);
@@ -499,6 +620,11 @@ fn drop_entry(node: &Node, metas: &mut BTreeMap<String, Meta>, name: &str, at: i
     let reference = reference(name);
     let mut held = registry::read(&node.home, SOURCE);
     if metas.get(name).is_none_or(|m| m.removed) && !held.iter().any(|s| s.reference == reference) {
+        // Still recorded, so a put sealed before this removal can't arrive after it and be kept.
+        if metas.get(name).is_none_or(|m| m.at < at) {
+            metas.insert(name.to_string(), Meta { at, by: by.to_string(), removed: true, ..Default::default() });
+            save_metas(&node.home, metas).map_err(|e| format!("removing it: {e}"))?;
+        }
         return Err(format!("no secret named {name} is on this node"));
     }
     // Its sessions may have seen it: keep redacting it until the node restarts.
@@ -538,9 +664,18 @@ pub fn forget(home: &Path) -> bool {
     for f in metas.values().filter_map(|m| m.file.as_ref()) {
         let _ = std::fs::remove_file(files_dir(home).join(f));
     }
-    let _ = std::fs::remove_file(registry::put_meta_path(home));
-    !metas.is_empty()
+    // Every name's tombstone goes; one floor stays, so nothing sealed before this is taken after it.
+    let floor = Meta { at: now_ms() + SecretPlain::CLOCK_SLACK, by: "forgotten".into(), removed: true, ..Default::default() };
+    let kept = BTreeMap::from([(FLOOR.to_string(), floor)]);
+    if save_metas(home, &kept).is_err() {
+        let _ = std::fs::remove_file(registry::put_meta_path(home));
+    }
+    metas.keys().any(|n| n != FLOOR)
 }
+
+/// The entry in `put-secrets.json` that holds the time before which nothing is taken (left by `forget`): never a
+/// secret's name, which starts with a letter or digit.
+const FLOOR: &str = "*";
 
 /// What the session a put names is told: the name and how to use it, never the value.
 pub fn notice(name: &str, reference: &str, env: Option<&str>, file: Option<&Path>) -> String {
@@ -573,6 +708,103 @@ async fn tell(node: &Node, session: &str, text: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A device's put checks out only with its key as the sign-in service pins it, for the person the put names, in
+    /// this node's fleet, signed under the device domain over exactly this body (sc-10117 stage 2).
+    #[test]
+    fn a_devices_put_is_checked_against_its_pinned_key() {
+        use base64::Engine;
+        use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+        let rng = ring::rand::SystemRandom::new();
+        let new_key = || {
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap()
+        };
+        let (phone, other) = (new_key(), new_key());
+        let std = |k: &EcdsaKeyPair| base64::engine::general_purpose::STANDARD.encode(k.public_key().as_ref());
+        let pin = crate::openbao::Pin { tenant: "t_home".into(), person: "p_a".into(), sign_key: std(&phone) };
+        let device = DeviceSigner { person: "p_a".into(), approver_key: "apk_1".into() };
+        let body = r#"{"kind":"fleetlayer.dev/secret-put/1"}"#;
+        let sign = |k: &EcdsaKeyPair, msg: &[u8]| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(k.sign(&rng, msg).unwrap().as_ref())
+        };
+        let signed = |sig: String, body: &str| SignedPut { body: body.into(), sig, device: Some(device.clone()) };
+        let good = signed(sign(&phone, &l::device_put_message(body.as_bytes())), body);
+        assert_eq!(check_device(&device, &pin, "t_home", &good), Ok(()));
+        // Another fleet, another person's key, another key, a tampered body, a signature without the device domain.
+        assert!(check_device(&device, &pin, "t_acme", &good).unwrap_err().contains("another fleet"));
+        let theirs = crate::openbao::Pin { person: "p_b".into(), ..pin.clone() };
+        assert!(check_device(&device, &theirs, "t_home", &good).unwrap_err().contains("someone other"));
+        let wrong = signed(sign(&other, &l::device_put_message(body.as_bytes())), body);
+        assert!(check_device(&device, &pin, "t_home", &wrong).unwrap_err().contains("doesn't match"));
+        let tampered = signed(good.sig.clone(), r#"{"kind":"fleetlayer.dev/secret-put/1","x":1}"#);
+        assert!(check_device(&device, &pin, "t_home", &tampered).is_err());
+        let bare = signed(sign(&phone, body.as_bytes()), body);
+        assert!(check_device(&device, &pin, "t_home", &bare).is_err(), "no device domain");
+    }
+
+    /// Only the node's owner (the sign-in service's word) or someone `put_secrets_from` lists puts from a device; a
+    /// node owned by nobody, a team or someone else, or whose owner can't be checked, takes none.
+    #[test]
+    fn only_the_owner_or_a_listed_person_puts_from_a_device() {
+        let owned = |o: &str| Ok(Some(o.to_string()));
+        assert_eq!(device_may_put("p_a", owned("p_a"), &[]), Ok(()));
+        assert!(device_may_put("p_b", owned("p_a"), &[]).unwrap_err().contains("p_a's"));
+        assert!(device_may_put("p_a", owned("team:ops"), &[]).is_err(), "a team's node");
+        assert!(device_may_put("p_a", Ok(None), &[]).unwrap_err().contains("no owner"));
+        assert!(device_may_put("p_a", Err("down".into()), &[]).unwrap_err().contains("can't be checked"));
+        // Listed: allowed whoever owns it, even when the owner can't be checked.
+        let listed = ["p_b".to_string()];
+        assert_eq!(device_may_put("p_b", owned("p_a"), &listed), Ok(()));
+        assert_eq!(device_may_put("p_b", Err("down".into()), &listed), Ok(()));
+    }
+
+    /// A variable another put secret sets stays its; a removal of a name that isn't there still keeps out a put sealed
+    /// before it; after `forget`, nothing sealed before it is taken (hosted audit's M1, M2 and its replay note).
+    #[tokio::test]
+    async fn no_put_takes_over_another_secrets_variable_or_comes_back_after_its_removal() {
+        crate::test_watchdog::watch();
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::for_test(home.path());
+        let now = now_ms();
+        let mut metas = BTreeMap::new();
+        let gh = SecretPlain { name: "gh".into(), env: Some("GITHUB_TOKEN".into()), ..plain(PutAction::Put, now) };
+        store(&node, &mut metas, &gh).unwrap();
+        let shadow = SecretPlain { name: "a_gh".into(), signer: "gamma".into(), ..gh.clone() };
+        let e = store(&node, &mut metas, &shadow).unwrap_err();
+        assert!(e.contains("gh sets GITHUB_TOKEN"), "{e}");
+        assert_eq!(registry::put_env(home.path()), [("GITHUB_TOKEN".to_string(), "secret://gh".to_string())]);
+        // The same name again may keep its variable.
+        store(&node, &mut metas, &SecretPlain { at: now + 1, ..gh.clone() }).unwrap();
+        // Removed: its variable is free, and run sets nothing for it.
+        drop_entry(&node, &mut metas, "gh", now + 2, "alpha").unwrap();
+        assert!(registry::put_env(home.path()).is_empty());
+        store(&node, &mut metas, &SecretPlain { at: now + 3, ..shadow }).unwrap();
+
+        // A removal before its put: refused, but recorded, so the put sealed earlier is refused after it.
+        let e = drop_entry(&node, &mut metas, "later", now + 5, "alpha").unwrap_err();
+        assert!(e.contains("no secret named later"), "{e}");
+        let early = SecretPlain { name: "later".into(), ..plain(PutAction::Put, now + 4) };
+        let d = SecretDeliver { name: "later".into(), ..deliver(PutAction::Put) };
+        let held = super::metas(home.path());
+        assert!(check_plain(&early, &d, &["beta".into()], now + 6, held.get("later")).is_err());
+
+        // Forgotten: every name goes, and a copy sealed before it is refused by the floor that stays.
+        assert!(forget(home.path()));
+        let left = super::metas(home.path());
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["*"]);
+        assert!(left["*"].at >= now_ms(), "a floor at least as late as the forget");
+        assert!(registry::put_env(home.path()).is_empty());
+        assert!(!forget(home.path()), "nothing left but the floor");
+    }
+
+    #[test]
+    fn device_lookups_are_limited_per_minute() {
+        let mut p = PerMinute { minute: 0, count: 0 };
+        assert!((0..DEVICE_ASKS_PER_MINUTE).all(|_| p.allow(60_000)));
+        assert!(!p.allow(60_001));
+        assert!(p.allow(120_000), "a new minute");
+    }
+
     fn plain(action: PutAction, at: i64) -> SecretPlain {
         SecretPlain {
             kind: SecretPlain::KIND.into(),
@@ -586,6 +818,7 @@ mod tests {
             env: None,
             file: None,
             session: None,
+            tenant: None,
         }
     }
 
@@ -641,6 +874,17 @@ mod tests {
         let e = ok(&plain(PutAction::Put, now), &deliver(PutAction::Put), Some(&theirs)).unwrap_err();
         assert!(e.contains("put here by gamma"), "{e}");
         assert!(ok(&plain(PutAction::Remove, now), &deliver(PutAction::Remove), Some(&theirs)).is_err());
+        // A person's device puts as `person:<id>`, from the plane as the same; it owns its names as a node does.
+        let mut mine = plain(PutAction::Put, now);
+        mine.signer = l::person_signer("p_a");
+        let from_person = SecretDeliver { by: l::person_signer("p_a"), ..deliver(PutAction::Put) };
+        assert!(ok(&mine, &from_person, None).is_ok());
+        assert!(ok(&mine, &deliver(PutAction::Put), None).is_err(), "relayed as a node's");
+        let alphas = Meta { at: now - 50_000, by: "alpha".into(), ..Default::default() };
+        assert!(ok(&mine, &from_person, Some(&alphas)).unwrap_err().contains("put here by alpha"));
+        let persons = Meta { at: now - 50_000, by: l::person_signer("p_a"), ..Default::default() };
+        assert!(ok(&plain(PutAction::Put, now), &deliver(PutAction::Put), Some(&persons)).is_err(), "a node over a person's");
+        assert!(ok(&mine, &from_person, Some(&persons)).is_ok());
         // What goes with it.
         let mut p = plain(PutAction::Put, now);
         p.env = Some("LD_PRELOAD".into());

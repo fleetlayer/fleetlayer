@@ -40,7 +40,8 @@ pub struct SecretDeliver {
     #[serde(default)]
     pub action: PutAction,
     pub sealed: String,
-    /// Who sent it, as the plane knows them (`-@<node>`): the target checks it names the node that signed it.
+    /// Who sent it, as the plane knows them (`-@<node>`, or `person:<id>` for a person's device): the target checks it
+    /// names whoever signed it.
     pub by: String,
 }
 
@@ -64,13 +65,45 @@ pub struct SecretPutResult {
     pub error: Option<String>,
 }
 
-/// What a put or a removal seals: `body` (a [`SecretPlain`] as JSON, exactly as signed) and the putting node's
-/// signature over it (`NodeKey::sign_secret_put`). The target checks the signature with the key it holds for that node
-/// (anchored at the sign-in service, or pinned the first time), never with one the plane hands it on the way.
+/// What a put or a removal seals: `body` (a [`SecretPlain`] as JSON, exactly as signed) and its signature.
+///
+/// - **A node's** (`device` absent): the putting node's Ed25519 signature (`NodeKey::sign_secret_put`), which the
+///   target checks with the key it holds for that node (anchored at the sign-in service, or pinned the first time),
+///   never with one the plane hands it on the way.
+/// - **A person's device's** (`device` set, sc-10117 stage 2): the device's approver key's ES256 signature (ASN.1 DER,
+///   base64url) over [`device_put_message`], which the target checks with that key as the sign-in service pins it for
+///   the person, in the target's own fleet. Never a key carried here.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedPut {
     pub body: String,
     pub sig: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceSigner>,
+}
+
+/// The person's device that signed a put: who, and which approver key (its ID at the sign-in service).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceSigner {
+    /// The person's ID (`p_…`); the put's [`SecretPlain::signer`] is `person:<id>`.
+    pub person: String,
+    pub approver_key: String,
+}
+
+/// What a device signs for a put: its own domain, so a node's signature and a device's can never stand for each other.
+pub const DEVICE_PUT_DOMAIN: &[u8] = b"fleetlayer-secret-put/device/1\0";
+
+/// The bytes a device's approver key signs for a put whose [`SignedPut::body`] is `body`.
+pub fn device_put_message(body: &[u8]) -> Vec<u8> {
+    let mut m = DEVICE_PUT_DOMAIN.to_vec();
+    m.extend_from_slice(body);
+    m
+}
+
+/// The signer a person's put names ([`SecretPlain::signer`], and the plane's `by`): `person:<id>`. Node names never
+/// hold a `:`, so a node can't pass as a person.
+pub fn person_signer(person: &str) -> String {
+    format!("person:{person}")
 }
 
 /// A put or a removal, everything the target checks it against inside: the node it's for, the name, who put it and
@@ -83,7 +116,7 @@ pub struct SecretPlain {
     pub action: PutAction,
     pub target: String,
     pub name: String,
-    /// The node that signed it.
+    /// The node that signed it, or `person:<id>` for a person's device ([`person_signer`]).
     pub signer: String,
     /// Empty for a removal.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -102,6 +135,10 @@ pub struct SecretPlain {
     /// A session on the target to tell that the secret is there (never its value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The fleet (tenant ID) a person's device put it in, which the target checks is its own: a device's approver key
+    /// is pinned per tenant. None for a node's put.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant: Option<String>,
 }
 
 impl SecretPlain {

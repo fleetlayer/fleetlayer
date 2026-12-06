@@ -6,9 +6,12 @@
 //! offline.
 //!
 //! `link/secret_put` comes from a node, as the node (`-@<node>`). Puts and removals are signed inside by that node, and
-//! the target checks the signature with the key it holds for it, so the plane can't forge one. (Puts from a person's
-//! device, the dashboard and the app, come next: their signatures need a key the target can check that the plane
-//! doesn't vouch for.)
+//! the target checks the signature with the key it holds for it, so the plane can't forge one.
+//!
+//! `POST /v1/secrets/put` comes from a person's own device (its device token), as that person: checked as
+//! `person:<handle>`, relayed with `by` `person:<id>`. The put inside is signed by the device's approver key, which the
+//! target checks with the key the sign-in service pinned for that person, never one the plane hands it, and takes only
+//! from its owner or a person its node.yaml lists.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +34,30 @@ fn refused(error: String) -> SecretPutResult {
 
 /// Check, relay and answer one put from `by` in `tenant`.
 pub async fn relay(app: &Arc<App>, tenant: &str, by: &str, r: SecretPut) -> SecretPutResult {
+    relay_as(app, tenant, by, by, r).await
+}
+
+/// `POST /v1/secrets/put` [`SecretPut`]: a put from a person's own device, sealed and signed there; answers what the
+/// target said ([`SecretPutResult`]). Only a device token: a delegate token or a node's has no device key to sign with.
+pub async fn post_put(
+    axum::extract::State(app): axum::extract::State<Arc<App>>,
+    headers: axum::http::HeaderMap,
+    axum::Json(r): axum::Json<SecretPut>,
+) -> Result<axum::Json<SecretPutResult>, (axum::http::StatusCode, String)> {
+    let Some(device) = crate::devices::of(&app, &headers).await? else {
+        return Err((
+            axum::http::StatusCode::FORBIDDEN,
+            "only a person's own device puts a secret here: it seals and signs the put itself".into(),
+        ));
+    };
+    tracing::info!(person = %device.handle, device = %device.id, target = %r.target, name = %r.name, "a person puts a secret");
+    let by = l::person_signer(&device.person);
+    Ok(axum::Json(relay_as(&app, crate::db::DEFAULT_TENANT, &device.who(), &by, r).await))
+}
+
+/// [`relay`], checked in the policy as `who` and handed to the target as from `by` (a person: their handle, and their
+/// ID, which no one else can take later).
+async fn relay_as(app: &Arc<App>, tenant: &str, who: &str, by: &str, r: SecretPut) -> SecretPutResult {
     if !l::secret_name_ok(&r.name) {
         return refused(format!(
             "{:?} isn't a secret name: letters, digits, -, _ and ., starting with a letter or digit, at most 64",
@@ -47,7 +74,7 @@ pub async fn relay(app: &Arc<App>, tenant: &str, by: &str, r: SecretPut) -> Secr
         return refused(format!("a sealed copy over {} KiB", SEALED_MAX >> 10));
     }
     let target = format!("secret:{}@{}", r.name, r.target);
-    if let Err(e) = crate::authz::check(app, tenant, by, "put_secret", &target).await {
+    if let Err(e) = crate::authz::check(app, tenant, who, "put_secret", &target).await {
         return refused(e.message);
     }
     let Some(peer) = app.links.peer(tenant, &r.target).await else { return refused(offline(&r.target)) };
@@ -64,5 +91,43 @@ pub async fn relay(app: &Arc<App>, tenant: &str, by: &str, r: SecretPut) -> Secr
             refused(format!("{} runs a version that can't take put secrets: upgrade it", r.target))
         }
         Err(e) => refused(format!("{} didn't answer: {}", r.target, e.message)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::extract::State;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+
+    use super::*;
+
+    fn put(target: &str) -> SecretPut {
+        SecretPut { target: target.into(), name: "openai".into(), action: PutAction::Put, sealed: "sealed".into() }
+    }
+
+    /// A device puts as its person, on what the policy lets that person put on: their own machine passes the policy
+    /// (and is refused here only for being offline), someone else's is refused by it, and nothing but a device's token
+    /// puts at all.
+    #[tokio::test]
+    async fn a_device_puts_as_its_person_where_the_policy_lets_them() {
+        let (app, sam, _) = crate::notify::tests::family().await;
+        let (_, token) = crate::devices::add(&app.db, crate::db::DEFAULT_TENANT, &sam, "Sam's phone", None, "test")
+            .await
+            .unwrap();
+        let mut phone = HeaderMap::new();
+        phone.insert("authorization", HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+        let res = |r: Result<axum::Json<SecretPutResult>, (StatusCode, String)>| r.unwrap().0;
+        let own = res(post_put(State(app.clone()), phone.clone(), axum::Json(put("laptop"))).await);
+        assert!(!own.ok && own.error.as_deref() == Some(offline("laptop").as_str()), "{own:?}");
+        let theirs = res(post_put(State(app.clone()), phone.clone(), axum::Json(put("kitchen"))).await);
+        let e = theirs.error.unwrap();
+        assert!(!theirs.ok && !e.contains("offline"), "{e}");
+        let bad = res(post_put(State(app.clone()), phone.clone(), axum::Json(put("no such node!"))).await);
+        assert!(bad.error.unwrap().contains("isn't a node name"));
+        let e = post_put(State(app.clone()), HeaderMap::new(), axum::Json(put("laptop"))).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN);
+        let mut stranger = HeaderMap::new();
+        stranger.insert("authorization", HeaderValue::from_static("Bearer fld_nonsense"));
+        assert!(post_put(State(app.clone()), stranger, axum::Json(put("laptop"))).await.is_err());
     }
 }

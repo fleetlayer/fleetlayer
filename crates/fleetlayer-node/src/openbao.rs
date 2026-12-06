@@ -193,7 +193,16 @@ async fn ask_owner(node: &Node, target: &str) -> Result<(Option<String>, i64), S
              admin confirm)"
         ));
     }
-    let owner = v["owner"].as_str().filter(|o| !o.is_empty() && o.len() <= 200).map(str::to_string);
+    // Its own owner is read off its own key's pin, never another key pinned under the same name.
+    if target == node.name && v["kid"].as_str() != Some(req.kid.as_str()) {
+        return Err("the sign-in service answered for another key than this node's".into());
+    }
+    // Nobody is a null; anything else that isn't a plausible ID is an error, never read as nobody's.
+    let owner = match &v["owner"] {
+        Value::Null => None,
+        Value::String(o) if !o.is_empty() && o.len() <= 200 => Some(o.clone()),
+        _ => return Err(format!("the sign-in service named no readable owner for {target}")),
+    };
     Ok((owner, at))
 }
 
@@ -602,6 +611,7 @@ fn errors(v: &Value) -> String {
 }
 
 /// An approver key as the person's sign-in service pinned it.
+#[derive(Debug, Clone)]
 pub(crate) struct Pin {
     pub tenant: String,
     pub person: String,
@@ -718,6 +728,57 @@ mod tests {
 
     /// A run's bao:// reference: the node signs a token request the sign-in service can check with its key, logs in to
     /// OpenBao as its role with the token, and reads the field; a wrong field or a refused login says what to fix.
+    /// What the sign-in service says about a node's owner counts only when it's readable: asked about itself, for its
+    /// own key; nobody as a null, a person as a plausible ID, anything else an error, never nobody (hosted audit).
+    #[tokio::test]
+    async fn an_owner_answer_counts_only_for_this_key_and_as_an_id() {
+        crate::test_watchdog::watch();
+        use axum::extract::Form;
+        use axum::routing::post;
+        let answer = std::sync::Arc::new(std::sync::Mutex::new(json!({})));
+        let served = answer.clone();
+        let router = axum::Router::new().route(
+            "/workload/owner",
+            post(move |Form(f): Form<std::collections::HashMap<String, String>>| {
+                let mut v = served.lock().unwrap().clone();
+                async move {
+                    use base64::Engine;
+                    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&f["request"]).unwrap();
+                    let req: Value = serde_json::from_slice(&raw).unwrap();
+                    v["node"] = req["aud"].clone();
+                    if v["kid"] == "theirs" {
+                        v["kid"] = json!(format!("{}x", req["kid"].as_str().unwrap()));
+                    } else {
+                        v["kid"] = req["kid"].clone();
+                    }
+                    axum::Json(v)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let mut node = crate::Node::for_test(dir.path());
+        std::sync::Arc::get_mut(&mut node).unwrap().workload_identity =
+            Some(crate::config::IdentityConfig { issuer, ..Default::default() });
+        let name = node.name.clone();
+        let ask = async |v: Value| {
+            *answer.lock().unwrap() = v;
+            ask_owner(&node, &name).await
+        };
+        assert_eq!(ask(json!({"pinned": true, "owner": "p_a", "ownerAt": 5})).await.unwrap(), (Some("p_a".into()), 5));
+        assert_eq!(ask(json!({"pinned": true, "owner": null, "ownerAt": 5})).await.unwrap(), (None, 5));
+        let e = ask(json!({"pinned": true, "owner": "p_a", "ownerAt": 5, "kid": "theirs"})).await.unwrap_err();
+        assert!(e.contains("another key"), "{e}");
+        for bad in [json!(5), json!(""), json!("p".repeat(201)), json!(["p_a"])] {
+            let e = ask(json!({"pinned": true, "owner": bad, "ownerAt": 5})).await.unwrap_err();
+            assert!(e.contains("no readable owner"), "{e}");
+        }
+        assert!(ask(json!({"pinned": true, "owner": "p_a", "ownerAt": 0})).await.unwrap_err().contains("isn't confirmed"));
+        assert!(ask(json!({"pinned": false, "owner": "p_a", "ownerAt": 5})).await.is_err());
+    }
+
     #[tokio::test]
     async fn a_bao_reference_is_read_with_a_workload_token() {
         use axum::extract::{Form, Path as AxPath, Query};
@@ -782,7 +843,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         {
             let n = std::sync::Arc::get_mut(&mut node).unwrap();
-            n.workload_identity = Some(crate::config::IdentityConfig { issuer: addr.clone() });
+            n.workload_identity = Some(crate::config::IdentityConfig { issuer: addr.clone(), ..Default::default() });
             n.openbao = Some(crate::config::OpenBaoConfig {
                 address: addr.clone(),
                 mount: None,

@@ -89,6 +89,14 @@ async fn an_admin_confirms_a_nodes_owner_with_its_key_and_only_the_one_shown() {
     assert!(pin.owner_at > first, "a later word");
     let events = seen.lock().unwrap().events.clone();
     assert_eq!(events.iter().filter(|e| e.starts_with("workload_key_confirmed")).count(), 2, "{events:?}");
+    // A key pinned before owners were recorded (owner_at 0) is confirmed again even when nobody owns it now, so it
+    // gets an owner on record; trusted as is once it has one.
+    let old = wl::NodeKey::load_or_create(&dir.path().join("old-key")).unwrap();
+    let legacy = crate::workload::Pinned { owner: None, owner_at: 0, node: "old".into(), public_key: old.public(), ..pin };
+    w.pin_for_test(&old.fingerprint(), legacy).await;
+    seen.lock().unwrap().owner = Some(String::new());
+    let r = post_form(&app, "/workload/enrol", signed_form(&old, "enrol", "old", "", &wl::nonce())).await;
+    assert!(r.body["confirmUrl"].is_string() && r.body["ownerChange"] == true, "{}", r.text);
 }
 
 /// `POST /workload/owner` answers a node's owner only to a fresh signed request from a node pinned in the same
@@ -121,6 +129,12 @@ async fn a_nodes_owner_is_told_only_to_signed_requests_from_its_tenant() {
     let r = post_form(&app, "/workload/owner", signed_form(&asker, "owner", "agents", "laptop", &nonce)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!((r.body["owner"].as_str(), r.body["ownerAt"].as_i64(), &r.body["pinned"]), (Some("p_two"), Some(7), &json!(true)));
+    assert_eq!(r.body["kid"].as_str(), Some(laptop.fingerprint().as_str()), "the key it answers for");
+    // Asked about itself, a node reads its own key's pin, never another key pinned under its name.
+    let again = wl::NodeKey::load_or_create(&dir.path().join("again")).unwrap();
+    w.pin_for_test(&again.fingerprint(), crate::workload::Pinned { owner_at: 9, ..pin(&again, "agents", "t_acme", Some("p_new")) }).await;
+    let r = post_form(&app, "/workload/owner", signed_form(&asker, "owner", "agents", "agents", &wl::nonce())).await;
+    assert_eq!((r.body["kid"].as_str(), &r.body["owner"]), (Some(asker.fingerprint().as_str()), &Value::Null), "{}", r.text);
     // The same request again: a replay.
     let r = post_form(&app, "/workload/owner", signed_form(&asker, "owner", "agents", "laptop", &nonce)).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);

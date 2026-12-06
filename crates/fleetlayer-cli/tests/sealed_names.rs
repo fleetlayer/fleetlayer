@@ -95,7 +95,9 @@ fn owner_service() -> u16 {
                     .ok()
                     .and_then(|b| serde_json::from_slice(&b).ok())
                     .unwrap_or_default();
-                json!({"node": req["aud"], "pinned": true, "owner": "p_one", "ownerAt": 1})
+                // Asked about itself, a node gets its own key's pin, which the answer names.
+                let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
+                json!({"node": req["aud"], "kid": kid, "pinned": true, "owner": "p_one", "ownerAt": 1})
             } else {
                 json!({})
             };

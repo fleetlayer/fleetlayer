@@ -65,7 +65,9 @@ async fn sign_in(owner: Option<&'static str>, devices: Option<Value>) -> (String
             use base64::Engine;
             let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&f["request"]).unwrap();
             let req: Value = serde_json::from_slice(&raw).unwrap();
-            axum::Json(json!({"node": req["aud"], "pinned": true, "owner": owner, "ownerAt": 1}))
+            // Asked about itself, a node gets its own key's pin, which the answer names.
+            let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
+            axum::Json(json!({"node": req["aud"], "kid": kid, "pinned": true, "owner": owner, "ownerAt": 1}))
         }),
     );
     if let Some(d) = devices {
@@ -97,7 +99,7 @@ fn node_at(dir: &std::path::Path, name: &str, issuer: &str) -> Arc<Node> {
     let mut node = Node::for_test(dir);
     let n = Arc::get_mut(&mut node).unwrap();
     n.name = name.to_string();
-    n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.to_string() });
+    n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.to_string(), ..Default::default() });
     node
 }
 

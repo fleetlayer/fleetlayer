@@ -771,6 +771,11 @@ enrolled with its token) are removed with it, however it goes. With it:
   every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200
   with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't read
   empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
+- `POST /v1/secrets/put` `{target, name, action, sealed}` (the same shape as `link/secret_put`) puts or removes a
+  secret on a node from a person's own device, and only with a device token: sealed to the target's keys and signed
+  with the device's approver key on the device ([credentials](credentials.md)). Checked as the person's `put_secret`
+  on `secret:<name>@<target>` and relayed with `by` `person:<id>` to the target if it's online; answers what the target
+  said (`{ok, receipt}` or `{ok: false, error}`) and keeps nothing.
 - `POST /v1/sessions/answer` `{to, prompt, answers}` answers a session's blocked prompt, checked as the person's
   `answer` on it and audited with what they picked; 409 when the prompt is gone. As a person from their device, or
   the dashboard's `delegate` token naming them in `Fleetlayer-Person` (its session pages' prompt card); never the

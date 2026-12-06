@@ -166,8 +166,18 @@ fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-b
   owner's nodes, and its first put to a node asks the person, like `sync`; a session listed in `untrusted:` never may
   ([access control](access-control.md)).
 
-The dashboard and the Fleetlayer app will put secrets the same way, sealing and signing on the device, once a target
-can check a device's signature with a key the plane doesn't hand it.
+- **From a person's device.** A phone or laptop app puts a secret the same way, sealed and signed on the device, with
+  the device's approver key (the one it signs approvals with) in place of a node's. The target checks that signature
+  with the key the sign-in service pinned for that person, asked live (never a key the plane hands it), in its own
+  tenant, and takes the put only from the node's owner as an admin confirmed it there (`fleetlayer identity status`
+  shows it), or from a person listed in node.yaml (`identity: {put_secrets_from: [p_…]}`, by ID). A name a person put
+  stays theirs: a node can't replace it, nor a person a name a node put, and not even the owner replaces a name a
+  listed person put (they remove it on the node itself, `fleetlayer secrets remove`, and put their own). The device
+  signs the fleet it puts in, and names the node by its own name. A variable another put secret sets stays that
+  secret's: a second put naming it is refused. A node that isn't enrolled for workload
+  identity, or whose owner can't be checked right now, refuses every device put. The device sends it to the control plane's
+  `POST /v1/secrets/put` with its device token, checked as the person's `put_secret`; the Fleetlayer app's button for it
+  comes next.
 
 ### Scrubbing what leaves a node
 

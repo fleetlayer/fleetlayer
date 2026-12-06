@@ -55,7 +55,7 @@ async fn setup() -> Setup {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut node = Node::for_test(home.path());
     let n = Arc::get_mut(&mut node).unwrap();
-    n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.clone() });
+    n.workload_identity = Some(crate::config::IdentityConfig { issuer: issuer.clone(), ..Default::default() });
     n.own_instructions = vec![crate::config::OwnInstructionsConfig {
         name: NAME.into(),
         path: "~/.claude/CLAUDE.md".into(),

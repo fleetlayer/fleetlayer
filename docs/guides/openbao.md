@@ -81,6 +81,7 @@ In `node.yaml`:
 ```yaml
 identity:
   issuer: https://signin.example.com
+  # put_secrets_from: [p_…]    # people besides its owner whose devices may put secrets on it (credentials.md)
 openbao:
   address: https://openbao.example.com
   # mount: fleetlayer          # the JWT auth method's path

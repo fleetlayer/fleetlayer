@@ -1091,7 +1091,7 @@ mod tests {
 
     fn with_issuer(dir: &std::path::Path, issuer: Option<String>) -> Arc<Node> {
         let mut n = Node::for_test(dir);
-        Arc::get_mut(&mut n).unwrap().workload_identity = issuer.map(|issuer| crate::config::IdentityConfig { issuer });
+        Arc::get_mut(&mut n).unwrap().workload_identity = issuer.map(|issuer| crate::config::IdentityConfig { issuer, ..Default::default() });
         n
     }
 
