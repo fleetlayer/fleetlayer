@@ -475,6 +475,10 @@ pub async fn check_delivery(
 }
 
 #[cfg(test)]
+#[path = "sealed_names_uses_tests.rs"]
+mod uses_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use fleetlayer_plane::envelope::{EdSigner, Signer};
