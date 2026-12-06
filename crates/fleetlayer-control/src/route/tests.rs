@@ -98,7 +98,7 @@ fn an_event_reads_as_outside_data() {
     assert!(!t.lines().any(|l| l.starts_with("Message from")), "{t}");
 }
 
-mod start {
+pub(super) mod start {
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -123,8 +123,8 @@ mod start {
 
     /// A linked node that starts whatever it's asked to, keeping each request.
     #[derive(Default)]
-    struct FakeNode {
-        served: Mutex<Vec<Value>>,
+    pub(in crate::route) struct FakeNode {
+        pub(in crate::route) served: Mutex<Vec<Value>>,
     }
 
     #[async_trait]
@@ -245,7 +245,7 @@ mod start {
         }
     }
 
-    async fn fleet() -> (Arc<App>, Arc<FakeNode>) {
+    pub(in crate::route) async fn fleet() -> (Arc<App>, Arc<FakeNode>) {
         let app = app().await;
         crate::db::enrol(&app.db, "default", "laptop").await.unwrap();
         crate::db::enrol(&app.db, "default", "home").await.unwrap();
@@ -362,41 +362,6 @@ mod start {
         };
         assert_eq!(texts("own"), ["one", "two"]);
         assert_eq!(texts("admin"), ["one", "two", "three"]);
-        // Said, not silent (sc-10305): once on `access`, and to the agent itself, however many events it misses; once
-        // more when it applies again.
-        publish(&app, "default", event("four"), "matrix on home").await.unwrap();
-        let said = async |kind: &str| -> i64 {
-            sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE channel = 'access' AND kind = ? AND subject = ?")
-                .bind(kind)
-                .bind("plugin:own@home")
-                .fetch_one(&app.db)
-                .await
-                .unwrap()
-        };
-        assert_eq!(said(crate::route::SUBSCRIPTION_STOPPED).await, 1);
-        let told = |plugin: &str| -> usize {
-            let served = home.served.try_lock().unwrap().clone();
-            served
-                .iter()
-                .filter(|p| p["plugin"] == plugin && p["event"]["kind"] == crate::route::SUBSCRIPTION_STOPPED)
-                .count()
-        };
-        assert_eq!(told("own"), 1, "the agent hears its subscription stopped");
-        store("version: 2\ndefault: allow\nask: []\n".into()).await;
-        publish(&app, "default", event("five"), "matrix on home").await.unwrap();
-        publish(&app, "default", event("six"), "matrix on home").await.unwrap();
-        assert_eq!(said(crate::route::SUBSCRIPTION_RESUMED).await, 1);
-        assert_eq!(texts("own"), ["one", "two", "five", "six"]);
-        // Stopped again, then subscribed again (a fresh decision): no "resumed" for the old stop.
-        store(deny.into()).await;
-        publish(&app, "default", event("seven"), "matrix on home").await.unwrap();
-        assert_eq!(said(crate::route::SUBSCRIPTION_STOPPED).await, 2);
-        store("version: 2\ndefault: allow\nask: []\n".into()).await;
-        let again =
-            crate::db::Subscription { channel: "rooms".into(), target: "plugin:own@home".into(), ..Default::default() };
-        crate::db::subscribe(&app.db, "default", &again).await.unwrap();
-        publish(&app, "default", event("eight"), "matrix on home").await.unwrap();
-        assert_eq!(said(crate::route::SUBSCRIPTION_RESUMED).await, 1);
     }
 
     /// An event goes to all its subscribers at once: one after another, slow subscribers held up every status
@@ -2198,7 +2163,8 @@ mod start {
     #[tokio::test]
     async fn a_teams_handoff_note_into_a_persons_session_is_outside_data() {
         let (app, _home) = fleet().await;
-        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy =
+            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {
@@ -2700,7 +2666,8 @@ mod start {
     #[tokio::test]
     async fn a_teams_agent_starting_on_a_persons_machine_sends_its_prompt_as_outside_data() {
         let (app, home) = fleet().await;
-        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy =
+            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {
@@ -3259,7 +3226,8 @@ mod start {
     async fn a_team_childs_notice_to_a_persons_session_carries_the_team_mark() {
         let (app, _home) = fleet().await;
         let laptop = link(&app, "laptop").await;
-        let policy = "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
+        let policy =
+            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*@laptop\", can: start, to: \"*@home\" }\n";
         crate::authz::store(&app.db, "default", policy).await.unwrap();
         let mut ids = vec![];
         for handle in ["nathan", "dana"] {

@@ -142,3 +142,7 @@ async fn say(app: &App, tenant: &str, kind: &str, target: &str, channel: &str, t
         }
     }
 }
+
+#[cfg(test)]
+#[path = "lapses_tests.rs"]
+mod tests;
