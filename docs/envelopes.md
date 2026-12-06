@@ -233,8 +233,11 @@ the node it names and never an older one after a newer (remembered until that no
 - **A session whose entry doesn't open shows no name**, never one in the clear: a node whose fleet seals names drops
   any clear name from the fleet it lists before opening the entries, so a plane can't put a name of its choosing
   beside a session. One whose node couldn't seal its entry (no sign key yet) goes with no name at all.
-- **The plane itself, and the phone app that reads the plane directly, show sessions by their IDs.** The phone shows
-  names once it can open entries itself (sc-9683).
+- **The plane itself, and the phone app that reads the plane directly, show sessions by their IDs.** The phone app
+  opens entries itself once it's a reader (sc-10459), with a node's checks: the sender is the node the session is on,
+  by the key the sign-in service vouches for (as for [sealed transcripts](#sealed-transcripts)), the subject that node
+  and session, never an older entry after a newer (for the app's run), and no clear name for a session of a node that
+  sent it an entry. Nodes don't seal entries to the owner's phones yet, nor does the plane pass them on to devices, so until both do the phone shows IDs too.
 - **Also left out:** the project a session is grouped under (sealed in its entry), and who last spoke to it (its
   turn's and its refused messages' senders). A node learns that the plane seals names from its welcome, so even its
   first report goes without them. Subscriptions, watches and event reads a session sets on itself, and the starts a

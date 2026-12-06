@@ -147,6 +147,11 @@ data class Session(
     val summary: String? = null,
     /** The latest summary's sealed envelope, when the fleet seals them (docs/envelopes.md): opened on this device if it's a reader. */
     val sealedSummary: JsonElement? = null,
+    /**
+     * Its names (tab, title, folder) sealed to its owner's devices, when its node seals them (sc-10459): opened on this
+     * device if it's a reader. Its clear names aren't shown then.
+     */
+    val sealedDirectory: JsonElement? = null,
     val mark: SessionMark = SessionMark(),
     /** What's typed ahead in it and not yet taken in, oldest first; null when its harness doesn't say. */
     val queued: List<QueuedMessage>? = null,
@@ -296,12 +301,13 @@ data class Session(
                 ?: (summaryValue as? JsonObject)?.takeIf { sealedSummary == null }?.let { s ->
                     listOf("text", "line", "summary", "sentence").firstNotNullOfOrNull { key -> lenient { s.required(key) { it.asString() } } }
                 }
+            val sealedDirectory = c["directory"]?.takeIf { it !is JsonNull }
             val ended = c["ended"].let { it != null && it !is JsonNull }
             val reconnecting = lenient { c.optional("reconnecting") { it.asBoolean() } }
             val m = c["meta"] as? JsonObject
                 ?: return Session(
                     node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, summary = summary,
-                    sealedSummary = sealedSummary, mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
+                    sealedSummary = sealedSummary, sealedDirectory = sealedDirectory, mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
                 )
             return Session(
                 node = node,
@@ -317,6 +323,7 @@ data class Session(
                 prompt = lenient { m.optional("prompt") { BlockedPrompt.fromJson(it) } },
                 summary = summary,
                 sealedSummary = sealedSummary,
+                sealedDirectory = sealedDirectory,
                 mark = mark,
                 queued = lenient { m.optional("queued") { q -> q.asList { QueuedMessage.fromJson(it) } } },
                 capabilities = lenient { m.optional("capabilities") { Capabilities.fromJson(it) } },

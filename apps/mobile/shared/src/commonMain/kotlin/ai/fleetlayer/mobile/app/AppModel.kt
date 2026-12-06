@@ -1,6 +1,8 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.SealedDirectory
 import ai.fleetlayer.mobile.core.SealedTranscripts
+import ai.fleetlayer.mobile.core.SessionNames
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.AccountUsage
 import ai.fleetlayer.mobile.core.Backoff
@@ -33,6 +35,7 @@ import androidx.compose.runtime.setValue
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.random.Random
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -421,6 +424,9 @@ class AppModel(
         reach = null
         current = null
         client = null
+        senderKeys = null
+        received = null
+        keysAsked.clear()
         fleet = Fleet()
         loaded = false
         sections = emptyList()
@@ -476,14 +482,17 @@ class AppModel(
         approvals = Approvals(scope, client, signers(account), store, account.address, account.handle, signIn, deviceName, reading)
         // Transcript pages and hits a node sealed to this phone open here, with node keys from the sign-in service.
         val reads = issuerReads?.takeIf { reading != null }
-        client.sealed = summaryCrypto?.takeIf { reads != null }?.let { crypto ->
-            val approvals = approvals
+        val approvals = approvals
+        senderKeys = summaryCrypto?.takeIf { reads != null }?.let { crypto ->
+            IssuerSenderKeys(reads!!, { approvals?.approver?.takeIf { approvals.enrolment?.active == true } }, crypto)
+        }
+        client.sealed = senderKeys?.let { keys ->
             SealedTranscripts(
                 recipient = sealingKey::recipient,
                 open = sealingKey::open,
-                keys = IssuerSenderKeys(reads!!, { approvals?.approver?.takeIf { approvals.enrolment?.active == true } }, crypto),
+                keys = keys,
                 seen = StoreSealedSeen(store),
-                crypto = crypto,
+                crypto = summaryCrypto!!,
             )
         }
         link = Link.CONNECTING
@@ -630,6 +639,7 @@ class AppModel(
 
     /** The fleet as just heard. Nothing is set that hasn't changed: every screen that reads it would be drawn again. */
     private fun take(received: Fleet) {
+        this.received = received
         val next = opened(received)
         if (next == fleet) return
         fleet = next
@@ -641,8 +651,56 @@ class AppModel(
     /** The newest sealed summary opened for each fleet's sessions, so an older one served again isn't shown. */
     private val newestSummaries = mutableMapOf<String, MutableMap<String, Pair<Long, String>>>()
 
+    /** The fleet as last heard, before anything sealed in it was opened. */
+    private var received: Fleet? = null
+
+    /** Each node's signing key as the shown fleet's sign-in service vouches for it; null until this phone is a reader. */
+    private var senderKeys: IssuerSenderKeys? = null
+
+    /** The newest sealed names opened for each fleet's sessions, and the nodes that seal them. */
+    private val newestNames = mutableMapOf<String, MutableMap<String, Pair<Long, SessionNames>>>()
+    private val sealingNames = mutableMapOf<String, MutableSet<String>>()
+
+    /** When each node's key was last asked for and not had: asked again only after a minute. */
+    private val keysAsked = mutableMapOf<String, kotlin.time.TimeMark>()
+
+    /** The fleet with what this device can open of it opened: summaries, and session names (sc-10459). */
+    private fun opened(f: Fleet): Fleet = named(summarised(f))
+
+    /**
+     * The fleet with each session's sealed names opened; a session whose node seals them shows none in the clear. A key
+     * the sign-in service hasn't been asked for yet is fetched, and the fleet as last heard opened again once it's in.
+     */
+    private fun named(f: Fleet): Fleet {
+        val address = current?.address ?: return f
+        val sealing = sealingNames.getOrPut(address) { mutableSetOf() }
+        if (sealing.isEmpty() && f.sessions.none { it.sealedDirectory != null }) return f
+        val keys = senderKeys
+        val opener = SealedDirectory(
+            recipient = sealingKey::recipient,
+            open = sealingKey::open,
+            keyOf = { node -> keys?.cached(node) },
+            crypto = summaryCrypto,
+            newest = newestNames.getOrPut(address) { mutableMapOf() },
+            sealing = sealing,
+        )
+        val next = f.copy(sessions = opener.open(f.sessions))
+        if (keys != null) {
+            val now = kotlin.time.TimeSource.Monotonic.markNow()
+            val ask = opener.keysWanted.filter { node -> keysAsked[node]?.let { it.elapsedNow() < 1.minutes } != true }
+            if (ask.isNotEmpty()) {
+                ask.forEach { keysAsked[it] = now }
+                scope.launch {
+                    val got = ask.count { node -> keys.of(node) != null }
+                    if (got > 0 && senderKeys === keys) received?.let(::take)
+                }
+            }
+        }
+        return next
+    }
+
     /** The fleet with each sealed summary this device can open shown as its sentence; the rest show no line. */
-    private fun opened(f: Fleet): Fleet {
+    private fun summarised(f: Fleet): Fleet {
         val crypto = summaryCrypto ?: return f
         if (f.sessions.none { it.sealedSummary != null }) return f
         val address = current?.address ?: return f

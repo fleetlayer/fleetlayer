@@ -22,6 +22,9 @@ class IssuerSenderKeys(
     private val known = mutableMapOf<String, ByteArray>()
     private var tenant: Pair<String, String>? = null
 
+    /** The key already had for `node`, without asking. */
+    fun cached(node: String): ByteArray? = known[node]
+
     override suspend fun of(node: String): ByteArray? {
         known[node]?.let { return it }
         if (!SecretPuts.pathSafe(node)) return null

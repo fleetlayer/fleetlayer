@@ -50,8 +50,13 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone app can open sealed session names (sc-10459).** A machine that seals its sessions' names puts each
+  session's tab, title and folder in a sealed entry; the phone, once it's a reader, opens them with a node's checks
+  (the machine's key from the sign-in service, never an older entry after a newer) and shows no name the plane put in
+  the clear beside them. Machines don't seal the entries to phones yet, nor does the plane pass them on: until both do,
+  sessions on such a machine show by their IDs.
 - **The phone app opens sealed conversations (sc-10392).** A machine that seals its transcripts to its owner's devices
-  (`transcripts: {sealed: true}`) can now be read from her phone once the phone is a reader: conversations, subagents,
+  (`transcripts: {sealed: true}`) can now be read from the owner's phone once the phone is a reader: conversations, subagents,
   records, images and search hits open with the same checks a node makes, the machine's key taken from the sign-in
   service. Turn sealing on for a machine once its owner's phone is a reader.
 - **`ask` is an MCP tool (sc-10149).** Fleetlayer's MCP server offers `ask`, which does what `fleetlayer ask` does: one
