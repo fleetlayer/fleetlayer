@@ -492,14 +492,24 @@ async fn deny_under_names(
                 })?;
                 crate::route::denied(app, home, who, canonical, verb).await;
                 return Err(RpcError::refused(format!(
-                    "{who} may not {verb} {canonical} (access control, as {alias}: {}). If this stops you doing your \
-                     job, report it to your person",
-                    say.because
+                    "{who} may not {verb} {canonical} (access control, as {alias}: {}).{}",
+                    say.because,
+                    refusal_tail(who)
                 )));
             }
         }
     }
     Ok(())
+}
+
+/// What a refusal ends with: an agent is told to report it to its person; a person (the phone app, the dashboard)
+/// reads where to ask instead.
+fn refusal_tail(who: &str) -> &'static str {
+    if who.starts_with("person:") {
+        " If you need it, ask one of this place's admins"
+    } else {
+        " If this stops you doing your job, report it to your person"
+    }
 }
 
 /// [`deny_under_names`] for the session `target`, without asking anything: what [`crate::route::check_bound`] and
@@ -912,8 +922,8 @@ async fn decide_in(
             allowed: false,
             because: vec![because.clone()],
             refusal: Some(RpcError::refused(format!(
-                "{who} may not {verb} {target} (access control: {because}). If this stops you doing your job, report \
-                 it to your person"
+                "{who} may not {verb} {target} (access control: {because}).{}",
+                refusal_tail(who)
             ))),
             pending: None,
             to_spend: vec![],

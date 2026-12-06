@@ -33,14 +33,61 @@ ID would break the chain. Rename by slug, as here, and the log still verifies.
 
 ## 2. People at home
 
-Invite each person; an invite prints a link (or a code, before a sign-in service is set up) that's good for 7 days:
+The person setting this up does the technical part. The person they invite only opens a link, makes a passkey and
+signs in to the phone app: nothing on this page is theirs to do.
+
+**Before you invite anyone**, let people into the phone app. Admins may use it at once; everyone else needs a rule,
+or their sign-in in the app ends on "No access" just after their passkey. In the tenant's policy:
+
+```yaml
+allow:
+  - who: "person:*"
+    can: [sign_in]
+    to: [service:mobile]
+```
+
+The sign-in service needs the app registered as a client too (`name: mobile`, [Sign-in](../plugins/signin.md#an-app-on-a-persons-own-device)).
+
+**Invite each person.** With `signin:` set in `control.yaml`, the command prints the link to send; it works once, for
+7 days (before a sign-in service is set up, it's a code for `invite redeem`):
 
 ```sh
 fleetlayer-control --tenant home invite add --handle sam --role admin
-fleetlayer-control --tenant home invite add --handle alex --role member
+fleetlayer-control --tenant home invite add --handle alex --role member --team family-app
 ```
 
-They open the link and register a passkey. Give your devices owners, so their agents count as yours:
+They open the link on their phone, type their name and make a passkey. Then they install the Fleetlayer app, type
+your control plane's address, and sign in with the same passkey.
+
+**Give their machines to them once they've signed up** (a machine can't be given to a handle that hasn't joined
+yet). Until then, every machine you enrolled is yours, theirs included:
+
+```sh
+fleetlayer-control --tenant home node owner alex-laptop alex
+```
+
+A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
+agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
+theirs alone: you see neither the machine nor its sessions, admin or not, and can't type into them.
+
+**A project you share** goes on a machine your team owns, with a rule letting the team chat in it (a team's members
+can only read its sessions by default):
+
+```sh
+fleetlayer-control --tenant home team add family-app
+fleetlayer-control --tenant home team member family-app sam
+fleetlayer-control --tenant home node owner app-builds team:family-app
+```
+
+```yaml
+allow:
+  - who: team:family-app
+    can: [read, attach, start]
+    to: "*@app-builds"
+```
+
+Each message in that session starts with who sent it (`From Alex (the Fleetlayer app): …`), so the agent knows who
+asked. To reach your own laptop's agents, give your devices owners, so their agents count as yours:
 
 ```sh
 fleetlayer-control --tenant home node owner laptop sam

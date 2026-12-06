@@ -106,6 +106,14 @@ Most releases need only the installer or a node's own update. These need more, o
   `fleetlayer secrets remove` takes it away. A new policy verb, `put_secret` on `secret:<name>@<node>`: agents on their
   owner's nodes, asked the first time like `sync`, never sessions listed in `untrusted:`. A node from before this
   release refuses puts, saying to upgrade it.
+- **Inviting someone is easier to get right** (found by a dry run of adding a family member to a fleet).
+  `fleetlayer-control invite add` now prints the link to send, not only the code, when `control.yaml` sets `signin:`.
+  The code stays alone on stdout for scripts. When a person, not an agent, is refused (in the phone app or on the
+  dashboard), the refusal now says to ask one of the place's admins instead of "report it to your person". The
+  sign-in docs register the phone app under the name it really signs in with (`mobile`, returning to
+  `ai.fleetlayer.mobile:/signin`), and say that members need a `sign_in` rule on `service:mobile`. The household
+  guide gives every step of inviting someone, in the order they work.
+
 - **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
   arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
   pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an

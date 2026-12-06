@@ -1516,10 +1516,7 @@ async fn main() -> anyhow::Result<()> {
                         people::NewInvite { handle: &handle, role: &role, teams: &teams, person: person.as_deref() };
                     let code = people::invite(&db, &tn, i, &cli.actor).await?;
                     println!("{code}");
-                    eprintln!(
-                        "An invite for {handle}, valid {} days. The code above isn't shown again.",
-                        people::INVITE_DAYS
-                    );
+                    eprintln!("{}", invite_note(&handle, &code, settings.signin.as_deref()));
                 }
                 InviteCommand::List => {
                     for i in people::invites(&db, &tn).await? {
@@ -3027,6 +3024,29 @@ fn read_signing_secret(path: &std::path::Path) -> anyhow::Result<String> {
     let s = s.trim().to_string();
     anyhow::ensure!(!s.is_empty(), "{} is empty", path.display());
     Ok(s)
+}
+
+/// What `invite add` tells the person who ran it: with a sign-in service (`signin:` in control.yaml), the link to send
+/// (the code stays alone on stdout for scripts).
+fn invite_note(handle: &str, code: &str, signin: Option<&str>) -> String {
+    let days = people::INVITE_DAYS;
+    match signin.map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) {
+        Some(s) => format!(
+            "An invite for {handle}, valid {days} days. Send them this link; it works once and isn't shown again:\n{s}/invite?code={code}"
+        ),
+        None => format!("An invite for {handle}, valid {days} days. The code above isn't shown again."),
+    }
+}
+
+#[cfg(test)]
+mod invite_note_tests {
+    #[test]
+    fn an_invite_names_its_link_when_a_sign_in_service_is_set() {
+        let n = super::invite_note("masha", "fli_x", Some("https://signin.example.com/"));
+        assert!(n.ends_with("\nhttps://signin.example.com/invite?code=fli_x"), "{n}");
+        assert!(super::invite_note("masha", "fli_x", None).contains("The code above"));
+        assert!(!super::invite_note("masha", "fli_x", Some("")).contains("http"));
+    }
 }
 
 /// The `fleetlayer-control …` commands skills tell agents to run (`plugins/signin/skill`), checked against this command

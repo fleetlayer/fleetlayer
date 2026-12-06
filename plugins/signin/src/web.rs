@@ -412,9 +412,11 @@ pub(crate) fn sentence(s: &str) -> String {
     }
 }
 
-/// A refusal's reason as a person reads it: without the control plane's line for agents ("report it to your person").
+/// A refusal's reason as a person reads it: without the control plane's closing line ("report it to your person" for
+/// agents, "ask one of this place's admins" for people), which this page says in its own words.
 fn for_people(reason: &str) -> &str {
-    reason.split(" If this stops you doing your job").next().unwrap_or(reason).trim_end()
+    let r = reason.split(" If this stops you doing your job").next().unwrap_or(reason);
+    r.split(" If you need it, ask one of this place's admins").next().unwrap_or(r).trim_end()
 }
 
 pub fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {

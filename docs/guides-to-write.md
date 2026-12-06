@@ -3546,3 +3546,27 @@ six-hour interval. Where it lives: `docs/plugins/spend.md` (Setup, Monitoring), 
   dashboard form (coming) gets its JavaScript from whoever serves the dashboard, so the
   CLI and the phone are the stronger routes. Lives in docs/credentials.md and the day-to-day guide; worth a guide of
   its own for households sharing one plane.
+
+
+## Adding a non-technical family member: what the inviter must do first
+
+A dry run of the common case (a technical person sets up the fleet, then invites their non-technical partner) on a
+throwaway plane. Each step below was hit for real:
+
+- **Allow the phone app before inviting anyone.** Members can't sign in to the app by default. Without a `sign_in`
+  rule on `service:mobile`, the app's sign-in ends on "No access" right after their passkey, with access-control
+  wording. Admins get in at once, so the inviter never sees it.
+- **Hand over a machine only after they've signed up.** `node owner` refuses a handle that hasn't joined, and until
+  then every enrolled machine is the first admin's.
+- **A shared project needs a rule.** A team's members can only read the sessions on its machine. Chatting in them
+  needs `attach` (and `start` to open new ones) for the team.
+- **Their own Unix user needs the agent installed.** A new user's login shell must find `claude` (with the
+  machine's usual `~/.profile`), and be signed in, or every session exits at once.
+- **Name the plane with `--name`.** `tenant rename default home` changes only the slug; the invite page says "Join
+  Default" until `--name` sets the name people see.
+- **Passkeys belong to the domain.** A throwaway sign-in service under the same domain as the real one makes passkeys
+  for that same domain, so a test leaves extra passkeys in the testers' password managers.
+
+Where it lives now: the household guide (`docs/guides/household-and-company.md`, step 2) and the sign-in plugin's
+docs. Rough edges still open are stories on the Fleetlayer board.
+

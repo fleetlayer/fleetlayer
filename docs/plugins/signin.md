@@ -245,14 +245,25 @@ with its client ID (the `name`) and secret.
 A phone app signs its person in like any service (the code flow with PKCE), in the system's sign-in sheet, and gets
 one more thing in the token response: a device token for the control plane (`fleetlayer_device_token`, with
 `fleetlayer_device_id`), which acts as that person only and lasts until the device is removed
-([protocol](../protocol.md), section 4). Register the app as a client with `device: true`:
+([protocol](../protocol.md), section 4). Register the app as a client with `device: true`. Fleetlayer's own phone
+app signs in as `mobile` and comes back to `ai.fleetlayer.mobile:/signin`, so for it the client is exactly:
 
 ```yaml
 clients:
-  - name: phone
+  - name: mobile
     label: Fleetlayer app
     device: true
-    redirect_uris: ["ai.example.app:/signin"]
+    redirect_uris: ["ai.fleetlayer.mobile:/signin"]
+```
+
+Admins may sign in from it at once. Everyone else needs a rule, or the app's sign-in ends on "No access" after their
+passkey:
+
+```yaml
+allow:
+  - who: "person:*"
+    can: [sign_in]
+    to: [service:mobile]
 ```
 
 `label` is what its sign-in page calls it ("Fleetlayer app on this device will act as you"); without one, its name.
@@ -283,7 +294,7 @@ clients:
   that aren't both there and both keys, or that a service other than a device sends, are refused with
   `invalid_request`. If enrolling fails, the device is still added and the app enrols its key the usual way
   ([Approvals](../approvals.md)).
-- Who may sign in from it is the policy's `sign_in` on `service:phone`, as for any service. A device is added only
+- Who may sign in from it is the policy's `sign_in` on `service:<its name>` (`service:mobile`), as for any service. A device is added only
   for the control plane's own tenant: signing in for another one is refused before any code.
 - A label longer than 60 characters is cut. If the control plane can't be reached when the app trades its code, the
   token request answers 503 `temporarily_unavailable` and the app starts again.
