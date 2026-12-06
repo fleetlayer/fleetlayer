@@ -839,8 +839,13 @@ pub async fn act_as_service(
     action: l::SessionAction,
     why: Option<&str>,
 ) -> Result<l::SessionActed, RpcError> {
-    if matches!(action, l::SessionAction::Say { .. } | l::SessionAction::Withdraw { .. } | l::SessionAction::ClearInput)
-    {
+    if matches!(
+        action,
+        l::SessionAction::Say { .. }
+            | l::SessionAction::Withdraw { .. }
+            | l::SessionAction::ClearInput
+            | l::SessionAction::SendLeft { .. }
+    ) {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session (POST /v1/sessions/say)",
         ));
@@ -1169,6 +1174,20 @@ pub async fn clear_input_as_person(
     act_as(app, tenant, person, session, node, l::SessionAction::ClearInput, None, true).await
 }
 
+/// A person sends what their say left in a session's input box as it is, pressing Enter there (`POST
+/// /v1/sessions/send-anyway`): checked as their `attach` on it, and audited as them.
+pub async fn send_left_as_person(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    to: &str,
+    id: &str,
+) -> Result<l::SessionActed, RpcError> {
+    let (session, node) =
+        split_target(to).ok_or_else(|| RpcError::invalid_params(format!("{to} isn't <tab>@<node>")))?;
+    act_as(app, tenant, person, session, node, l::SessionAction::SendLeft { id: id.to_string() }, None, true).await
+}
+
 /// A person answers a session's blocked prompt from their own device (`POST /v1/sessions/answer`): checked as their
 /// `answer` on it, and audited as them with what they picked.
 pub async fn answer_as_person(
@@ -1305,6 +1324,9 @@ async fn act_as_with(
         l::SessionAction::SendNow => Some("press send now".to_string()),
         l::SessionAction::Withdraw { .. } => Some("take back what a say left in its input box".to_string()),
         l::SessionAction::ClearInput => Some("clear its input line".to_string()),
+        l::SessionAction::SendLeft { .. } => {
+            Some("press Enter on what a say left in its input box (send anyway)".to_string())
+        }
     };
     // What's about to be typed is on record before the node types it, so a node that fails halfway leaves a trace.
     let record = |reason: String| crate::audit::Entry {

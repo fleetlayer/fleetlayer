@@ -707,9 +707,14 @@ enrolled with its token) are removed with it, however it goes. With it:
     isn't known (no answer came back from the node), 409 `{"error": "outcome_unknown"}` and nothing is typed. A
     repeat that arrives while the first try is still on its way waits for its outcome (up to 40 s). A refusal that
     typed nothing or took its text back (`data.typed` `none` or `taken_back`) leaves the ID free to try again; one
-    that left its text in the box (`left`) keeps it for the next try, which the node finishes with Enter; a message
-    that waited too long (`left_gone`) or that the person withdrew answers 409 `{"error": "left_gone"}` from then on,
-    and the person decides (send it again as a new message, or drop it). IDs are the person's, on all their devices,
+    that left its text in the box (`left`) keeps it for the next try (Retry): with the whole message still in the box
+    exactly as it was left, the node presses Enter; with only part of it there (the first line without the rest),
+    it takes that out and types the message again. A message that's no longer in the box (`left_gone`) or that the
+    person withdrew answers 409 `{"error": "left_gone"}` from then on, and the person decides (send it again as a new
+    message, or drop it). A say of a new message while an earlier one is held in the box, still exactly as it was
+    left, sends the earlier one first (Enter, or typed again in full when only part of it went in), so they arrive
+    in order: the answer's `sentFirst` names their IDs. With anything else in the box it's refused as
+    `earlier_left`. IDs are the person's, on all their devices,
     and remembered for a week.
   - `ifStatusChangedAt` (the session's `statusChangedAt` as the app last saw it): said only if the session hasn't
     changed status since, else 409 `{"error": "moved_on", "statusChangedAt": …}`. Apps leave it out now: a session
@@ -720,6 +725,17 @@ enrolled with its token) are removed with it, however it goes. With it:
   `delivered` or `in_flight`. For a message that was queued, it takes it back out of the queue to be edited:
   `{done: "unqueued", text, others?, left?, unknown?}` or 409 with a reason ("Editing a queued message", above).
   Checked as the person's `attach` and audited.
+- `POST /v1/sessions/send-anyway` `{to, messageId}` sends a message of theirs that a say left in the box as it stands
+  there (Send anyway): the node presses Enter, so whatever the box holds goes, their message and anything typed beside
+  it. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`
+  (the box was empty: sent or cleared in the terminal); 409 with `data.reason` `prompt` or `menu` while one shows
+  (Enter would answer it), 409 `nothing` when nothing of it is held there (the node restarted), `delivered` or
+  `in_flight`. From their device, or the dashboard's `delegate` token naming them; checked as their `attach`,
+  rate-limited and audited.
+- A session's meta carries the held messages: `leftSays` (`[{messageId, at}]`, held in its box now) and
+  `resolvedSays` (`[{messageId, how, at}]`, held ones that stopped being held in the last ten minutes: `sent` when the
+  box emptied and the session took a person's turn or queued it, `gone` when it was cleared). The node reads each
+  box about every 15 seconds, so a device showing a message as held updates by itself from `GET /v1/fleet`.
 - `POST /v1/sessions/interrupt` `{to}` stops the session's turn (the Stop button) and `POST /v1/sessions/send-now`
   `{to}` has it read its queued messages now (Send now), as above: checked as the person's `attach`, rate-limited
   like a say and audited as them. 200 with `{node, sessionId, tab, done}`; 409 (a `-32012` error) when it can't be

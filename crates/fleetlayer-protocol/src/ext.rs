@@ -837,6 +837,37 @@ pub struct SessionMeta {
     /// 15 seconds: whatever a plugin puts here is replaced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<InputState>,
+    /// People's messages a say typed into its input box and didn't submit (Enter wasn't pressed), by the message ID
+    /// their device gave each: held there until someone sends them, clears the box or the person acts on them. Set by
+    /// the node alone: whatever a plugin puts here is replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_says: Option<Vec<LeftSay>>,
+    /// Messages that were held in its input box and stopped being held in the last ten minutes, and how: so a device
+    /// showing one as held updates by itself. Set by the node alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_says: Option<Vec<ResolvedSay>>,
+}
+
+/// A person's message held in a session's input box (`SessionMeta::left_says`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftSay {
+    /// The ID the person's device gave it.
+    pub message_id: String,
+    /// When it was typed there.
+    pub at: Timestamp,
+}
+
+/// A message that was held in a session's input box and isn't any more (`SessionMeta::resolved_says`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedSay {
+    pub message_id: String,
+    /// `sent`: Enter went in on it (a Send anyway, a later message that sent it first, or someone in its terminal:
+    /// the box emptied and the session took a turn); `gone`: the box was emptied without a turn (cleared there), or
+    /// the person withdrew it.
+    pub how: String,
+    pub at: Timestamp,
 }
 
 /// What a session's input line holds (`SessionMeta::input`).

@@ -47,10 +47,45 @@ pub async fn round(node: &Node) {
             continue;
         }
         let Some(peer) = plugin.peer().await else { continue };
-        let Ok(shown) = crate::act::screen(&peer, session.manager_session_id(), true).await else { continue };
-        let state = crate::act::input_state(&shown).map_or(ext::InputState::Unknown, |(s, _)| s);
-        node.registry.set_input(&session.session_id, state).await;
+        read_session(node, &session, &peer).await;
     }
+}
+
+/// Read one session's input line through its session manager `peer`, and resolve what a say left there once it's gone.
+pub async fn read_session(node: &Node, session: &crate::sessions::Session, peer: &fleetlayer_plugin::Peer) {
+    // Not while a say or another act presses keys there: its text may be on its way in.
+    let lock = node.registry.keys_lock(&session.session_id);
+    let Ok(_keys) = lock.try_lock() else { return };
+    let Ok(shown) = crate::act::screen(peer, session.manager_session_id(), true).await else { return };
+    let state = crate::act::input_state(&shown).map_or(ext::InputState::Unknown, |(s, _)| s);
+    node.registry.set_input(&session.session_id, state).await;
+    resolve_left(node, session, state);
+    publish_says(node, &session.session_id).await;
+}
+
+/// What a say left in a session's box, once the box reads empty: someone sent it (the session took a person's turn
+/// since, or queued it) or cleared it. Either way it's resolved, so the person's device stops showing it as held.
+fn resolve_left(node: &Node, session: &crate::sessions::Session, state: ext::InputState) {
+    if !matches!(state, ext::InputState::Empty | ext::InputState::Suggestion) {
+        return;
+    }
+    let Some(l) = node.says.left(&session.session_id) else { return };
+    let turned = session.meta.turn.as_ref().is_some_and(|t| t.cause == ext::TurnCause::Person && t.at > l.at);
+    let start: String = l.text.lines().next().unwrap_or("").chars().filter(|c| !c.is_whitespace()).take(40).collect();
+    let queued = !start.is_empty()
+        && session
+            .meta
+            .queued
+            .iter()
+            .flatten()
+            .any(|q| q.text.chars().filter(|c| !c.is_whitespace()).collect::<String>().contains(&start));
+    node.says.resolve(&session.session_id, if turned || queued { "sent" } else { "gone" });
+}
+
+/// Put session `session_id`'s held and lately resolved messages on its meta (`leftSays`, `resolvedSays`).
+pub async fn publish_says(node: &Node, session_id: &str) {
+    let (left, resolved) = node.says.meta(session_id);
+    node.registry.set_says(session_id, left, resolved).await;
 }
 
 /// The heartbeat's problem when the reader has stopped finishing rounds.

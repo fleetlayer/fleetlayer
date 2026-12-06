@@ -286,6 +286,13 @@ pub async fn finish<T: serde::Serialize>(
             .bind(id)
             .execute(db)
             .await?;
+            // Earlier messages left in the box that the node sent first: delivered now.
+            let done = serde_json::to_value(done)?;
+            for earlier in done["sentFirst"].as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                if valid_id(earlier) {
+                    sent_from_box(db, tenant, person, earlier).await?;
+                }
+            }
         }
         Err(e) if e.data.as_ref().is_some_and(|d| d.get("typed").is_some()) => {
             let d = e.data.as_ref().expect("checked");
@@ -319,6 +326,22 @@ pub async fn finish<T: serde::Serialize>(
                 .await?;
         }
     }
+    Ok(())
+}
+
+/// A message that was left in the input box went in from there (a Send anyway, or a later message that sent it
+/// first): `sent`, with that as its answer, so a repeat of it gets the answer and isn't typed again.
+pub async fn sent_from_box(db: &Db, tenant: &str, person: &str, id: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE device_sends SET state = 'sent', result = ? WHERE tenant = ? AND person = ? AND message_id = ? AND
+         state IN ('left', 'sending_left', 'unknown')",
+    )
+    .bind(serde_json::json!({"done": "sent_from_box"}).to_string())
+    .bind(tenant)
+    .bind(person)
+    .bind(id)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
@@ -375,6 +398,13 @@ mod tests {
         assert_eq!(begin(&db, t, "p1", "message-3", "api@laptop").await.unwrap(), Begin::Send);
         finish(&db, t, "p1", "message-3", &Ok(json!({"done": "said"}))).await.unwrap();
         assert!(matches!(begin(&db, t, "p1", "message-3", "api@laptop").await.unwrap(), Begin::Sent(_)));
+        // Left, then sent first by a later message (its answer's sentFirst): sent, never typed again.
+        assert_eq!(begin(&db, t, "p1", "message-31", "api@laptop").await.unwrap(), Begin::Send);
+        finish::<()>(&db, t, "p1", "message-31", &Err(left("typing"))).await.unwrap();
+        assert_eq!(begin(&db, t, "p1", "message-32", "api@laptop").await.unwrap(), Begin::Send);
+        finish(&db, t, "p1", "message-32", &Ok(json!({"done": "said", "sentFirst": ["message-31"]}))).await.unwrap();
+        assert_eq!(state(&db, t, "p1", "message-31").await.unwrap().unwrap().1, "sent");
+        assert!(matches!(begin(&db, t, "p1", "message-31", "api@laptop").await.unwrap(), Begin::Sent(_)));
         // Left too long and taken back: gone, the person decides.
         assert_eq!(begin(&db, t, "p1", "message-4", "api@laptop").await.unwrap(), Begin::Send);
         let mut gone = RpcError::new(code::BUSY, "waited too long");

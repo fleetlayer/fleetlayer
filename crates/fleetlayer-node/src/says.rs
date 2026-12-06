@@ -46,6 +46,13 @@ pub struct Left {
     /// messages there): a withdraw of any of them takes them all out, and answers for all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
+    /// The input box as the say last read it, once its text was in: the box holding exactly this later is still just
+    /// what the say left (pill numbers only grow, so a paste of the person's own reads differently).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown: Option<String>,
+    /// Whether that reading was the whole message (otherwise only part went in: the first line without the rest).
+    #[serde(default)]
+    pub complete: bool,
 }
 
 impl Left {
@@ -77,6 +84,26 @@ struct Kept {
     /// Message IDs whose text was found gone from the box, and when.
     #[serde(default)]
     gone: HashMap<String, Timestamp>,
+    /// Messages that were left and stopped being left lately, per session, for its `resolvedSays`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    resolved: Vec<Resolved>,
+}
+
+/// A left message that stopped being left: `sent` or `gone`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Resolved {
+    session: String,
+    id: String,
+    how: String,
+    at: Timestamp,
+}
+
+/// How long a resolved message stays in its session's `resolvedSays`.
+const RESOLVED_FOR: SignedDuration = SignedDuration::from_mins(10);
+
+/// The ID the person's device gave a message the node keeps as `<person>/<messageId>`.
+fn device_part(id: &str) -> &str {
+    id.split_once('/').map_or(id, |(_, m)| m)
 }
 
 impl Left {
@@ -155,6 +182,7 @@ impl Says {
             std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         kept.left.retain(|_, l| now.duration_since(l.at) < FORGET_AFTER);
         kept.gone.retain(|_, at| now.duration_since(*at) < FORGET_AFTER);
+        kept.resolved.retain(|r| now.duration_since(r.at) < RESOLVED_FOR);
         Says { path, kept: Mutex::new(kept), outcomes: Mutex::default() }
     }
 
@@ -178,9 +206,69 @@ impl Says {
             pills: pills.to_vec(),
             at,
             with: vec![],
+            shown: None,
+            complete: false,
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
+    }
+
+    /// What the box read once the say's text was in (`shown`), and whether that was all of it: kept with what's left.
+    pub fn set_shown(&self, session_id: &str, shown: Option<&str>, complete: bool) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = kept.left.get_mut(session_id) {
+            l.shown = shown.map(str::to_string);
+            l.complete = complete;
+            self.save(&kept);
+        }
+    }
+
+    /// What was left in session `session_id`'s box stopped being left (`how`: `sent` or `gone`): every message in it is
+    /// resolved, and none is typed again. The messages it named.
+    pub fn resolve(&self, session_id: &str, how: &str) -> Vec<String> {
+        let ids = {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(l) = kept.left.remove(session_id) else { return vec![] };
+            l.ids()
+        };
+        self.note_resolved(session_id, &ids, how);
+        ids
+    }
+
+    /// Messages `ids`, which were left in session `session_id`'s box, aren't any more (`how`: `sent` or `gone`): none
+    /// is typed again, and the session's `resolvedSays` names them for a while.
+    pub fn note_resolved(&self, session_id: &str, ids: &[String], how: &str) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Timestamp::now();
+        kept.resolved.retain(|r| now.duration_since(r.at) < RESOLVED_FOR);
+        for id in ids {
+            kept.gone.insert(id.clone(), now);
+            kept.resolved.push(Resolved { session: session_id.into(), id: id.clone(), how: how.into(), at: now });
+        }
+        self.save(&kept);
+    }
+
+    /// Session `session_id`'s held messages and those resolved lately, by the IDs their devices gave them, for its
+    /// `leftSays` and `resolvedSays`.
+    pub fn meta(
+        &self,
+        session_id: &str,
+    ) -> (Vec<fleetlayer_protocol::ext::LeftSay>, Vec<fleetlayer_protocol::ext::ResolvedSay>) {
+        use fleetlayer_protocol::ext::{LeftSay, ResolvedSay};
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Timestamp::now();
+        let left = kept
+            .left
+            .get(session_id)
+            .map(|l| l.ids().iter().map(|id| LeftSay { message_id: device_part(id).into(), at: l.at }).collect())
+            .unwrap_or_default();
+        let resolved = kept
+            .resolved
+            .iter()
+            .filter(|r| r.session == session_id && now.duration_since(r.at) < RESOLVED_FOR)
+            .map(|r| ResolvedSay { message_id: device_part(&r.id).into(), how: r.how.clone(), at: r.at })
+            .collect();
+        (left, resolved)
     }
 
     /// Several messages' text left in the box together, `text` being all of it: kept under `id`, with the others.
@@ -193,6 +281,8 @@ impl Says {
             pills: vec![],
             at: Timestamp::now(),
             with: with.to_vec(),
+            shown: None,
+            complete: false,
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
@@ -223,6 +313,8 @@ impl Says {
             pills: vec![],
             at: Timestamp::now() - ago,
             with: vec![],
+            shown: None,
+            complete: false,
         };
         kept.left.insert(session_id.to_string(), l);
         self.save(&kept);
@@ -239,7 +331,7 @@ impl Says {
     /// Written whole to a new file of mode 0600, then renamed over the old one; removed when empty.
     fn save(&self, kept: &Kept) {
         let write = || -> std::io::Result<()> {
-            if kept.left.is_empty() && kept.gone.is_empty() {
+            if kept.left.is_empty() && kept.gone.is_empty() && kept.resolved.is_empty() {
                 return match std::fs::remove_file(&self.path) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                     _ => Ok(()),

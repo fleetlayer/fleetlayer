@@ -197,6 +197,20 @@ pub(crate) fn pasted_placeholder(s: &str) -> bool {
         && (lines.is_empty() || lines.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits))
 }
 
+/// How many backspaces take out what a say of `text` left in a box reading `line` when only its first line went in
+/// (typed out letter for letter, or the bare pill a long one was collapsed into), the rest never pasted; None for
+/// anything else.
+pub(crate) fn partial_backspaces(line: &str, text: &str) -> Option<usize> {
+    let (first, _) = text.split_once('\n')?;
+    if wrapped_eq(line, first) {
+        backspaces(first)
+    } else if collapsible(first) && bare_pill(line.trim()) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,5 +313,16 @@ mod tests {
             "not our paste"
         );
         assert_eq!(backspaces_for("[Pasted text #2 +3 lines]", text, true, &[]), None, "the first line is gone");
+    }
+
+    #[test]
+    fn only_the_first_line_of_a_message_is_taken_out_when_only_it_went_in() {
+        let first = long_paragraph();
+        let text = format!("{first}\n\nand the rest");
+        assert_eq!(partial_backspaces("[Pasted text #4]", &text), Some(1));
+        assert_eq!(partial_backspaces("two\nthings", "two things\n1. rebase"), Some(10));
+        assert_eq!(partial_backspaces("two things and more", "two things\n1. rebase"), None);
+        assert_eq!(partial_backspaces("[Pasted text #4]", "two things\n1. rebase"), None, "short line, not ours");
+        assert_eq!(partial_backspaces("two things", "two things"), None, "one line can't be part of itself");
     }
 }

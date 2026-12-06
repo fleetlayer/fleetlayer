@@ -649,9 +649,11 @@ impl Registry {
                     take_turn(&mut turn, meta.turn.clone());
                     // The input line is the node's own reading (`crate::input`), never the manager's.
                     let input = entry.meta.input.take();
+                    let (left_says, resolved_says) = (entry.meta.left_says.take(), entry.meta.resolved_says.take());
                     entry.meta = meta;
                     entry.meta.turn = turn;
                     entry.meta.input = input;
+                    (entry.meta.left_says, entry.meta.resolved_says) = (left_says, resolved_says);
                     if entry.meta.named == Some(false) && !entry.session_id.starts_with('@') {
                         entry.meta.named = Some(true); // a harness named it (`take_names`)
                     }
@@ -925,6 +927,20 @@ impl Registry {
             return;
         }
         s.meta.input = Some(input);
+        let session = Box::new(s.clone());
+        drop(sessions);
+        self.emit(Change::Updated { session });
+    }
+
+    /// Session `session_id`'s held and lately resolved messages (`crate::says`), sent only when they changed.
+    pub async fn set_says(&self, session_id: &str, left: Vec<ext::LeftSay>, resolved: Vec<ext::ResolvedSay>) {
+        let mut sessions = self.sessions.write().await;
+        let Some(s) = sessions.get_mut(session_id) else { return };
+        let (left, resolved) = ((!left.is_empty()).then_some(left), (!resolved.is_empty()).then_some(resolved));
+        if s.meta.left_says == left && s.meta.resolved_says == resolved {
+            return;
+        }
+        (s.meta.left_says, s.meta.resolved_says) = (left, resolved);
         let session = Box::new(s.clone());
         drop(sessions);
         self.emit(Change::Updated { session });

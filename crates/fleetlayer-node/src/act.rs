@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 mod readback;
 pub(crate) use readback::*;
+mod say;
+use say::*;
 
 use crate::Node;
 use crate::sessions::{Change, Session};
@@ -37,7 +39,13 @@ pub async fn act(
     caller: String,
     caller_session_id: Option<String>,
 ) -> Result<SessionActed, RpcError> {
-    if matches!(action, SessionAction::Say { .. } | SessionAction::Withdraw { .. } | SessionAction::ClearInput) {
+    if matches!(
+        action,
+        SessionAction::Say { .. }
+            | SessionAction::Withdraw { .. }
+            | SessionAction::ClearInput
+            | SessionAction::SendLeft { .. }
+    ) {
         return Err(RpcError::refused(
             "only a signed-in person can say something in a session, through the control plane: nothing on a node can",
         ));
@@ -57,7 +65,10 @@ pub async fn act(
                 SessionAction::Command { .. } => l::method::SESSION_COMMAND,
                 SessionAction::Interrupt => l::method::SESSION_INTERRUPT,
                 SessionAction::SendNow => l::method::SESSION_SEND_NOW,
-                SessionAction::Say { .. } | SessionAction::Withdraw { .. } | SessionAction::ClearInput => {
+                SessionAction::Say { .. }
+                | SessionAction::Withdraw { .. }
+                | SessionAction::ClearInput
+                | SessionAction::SendLeft { .. } => {
                     unreachable!("refused above")
                 }
             };
@@ -158,11 +169,13 @@ pub(crate) async fn here(
         | SessionAction::ClearInput => None,
         SessionAction::Answer { .. } => Some("answered"),
         SessionAction::Command { .. } => Some("command"),
-        SessionAction::Say { .. } => Some("typed"),
+        SessionAction::Say { .. } | SessionAction::SendLeft { .. } => Some("typed"),
     };
     if let Some(detail) = detail {
         node.registry.note_turn(&session.session_id, turn_for(caller, detail, jiff::Timestamp::now())).await;
     }
+    // A say that sent an earlier message left in the box first, and a Send anyway's other messages in the box.
+    let (mut sent_first, mut sent_with) = (vec![], vec![]);
     let done = match action {
         SessionAction::Close { discard_draft } => {
             // Text someone typed and hasn't sent would go with the tab.
@@ -256,9 +269,10 @@ pub(crate) async fn here(
             let queues = can.while_working == ext::WhileWorking::Queue;
             let working = session.meta.status == Some(ext::Status::Working);
             let r = say_into(node, &peer, &session, &text, id.as_deref(), queues, deadline, &paths).await;
+            crate::input::publish_says(node, &session.session_id).await;
             // Counted for the `says.outcomes` reading and the node's health: never the text.
             let (outcome, reason) = match &r {
-                Ok(()) => (if working { "queued" } else { "said" }, None),
+                Ok(_) => (if working { "queued" } else { "said" }, None),
                 Err(e) => {
                     let d = e.data.as_ref();
                     let reason = d.and_then(|d| d["reason"].as_str()).map(str::to_string);
@@ -277,10 +291,24 @@ pub(crate) async fn here(
                 session = %session.session_id, tab = ?session.tab(), %caller, working, outcome, reason = ?reason,
                 "a person's say"
             );
-            r?;
+            sent_first = r?.iter().map(|i| device_id(i)).collect();
             let shown = crate::plugins::queued_text(node, &text, false);
             node.registry.note_said(&session.session_id, &shown, &text, caller, id.as_deref());
             if working { "queued" } else { "said" }
+        }
+        // Only from the control plane, for the person whose message a say left in the box ("Send anyway").
+        SessionAction::SendLeft { id } => {
+            if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
+                return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
+            }
+            let (done, with) = send_left(node, &peer, &session, &id).await?;
+            crate::input::publish_says(node, &session.session_id).await;
+            tracing::info!(
+                session = %session.session_id, tab = ?session.tab(), %caller, done, others = with.len(),
+                "pressed Enter on what a say left (send anyway)"
+            );
+            sent_with = with;
+            done
         }
         // Only from the control plane, for a signed-in person who chose to throw away what's in the line.
         SessionAction::ClearInput => {
@@ -292,6 +320,7 @@ pub(crate) async fn here(
         // Only from the control plane, for the person whose message it was.
         SessionAction::Withdraw { id } => {
             let (done, with) = withdraw(node, &peer, &session, &id).await?;
+            crate::input::publish_says(node, &session.session_id).await;
             if !with.is_empty() {
                 tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, done, others = with.len(), "withdrew a say");
                 return Ok(SessionActed {
@@ -304,6 +333,7 @@ pub(crate) async fn here(
                     left: vec![],
                     unknown: vec![],
                     with,
+                    sent_first: vec![],
                     note: None,
                 });
             }
@@ -329,6 +359,7 @@ pub(crate) async fn here(
                                 left: u.left,
                                 unknown: u.unknown,
                                 with: vec![],
+                                sent_first: vec![],
                                 note: None,
                             });
                         }
@@ -350,7 +381,8 @@ pub(crate) async fn here(
         others: vec![],
         left: vec![],
         unknown: vec![],
-        with: vec![],
+        with: sent_with,
+        sent_first,
         note: None,
     })
 }
@@ -386,6 +418,7 @@ fn acted(node: &Node, session: &Session, done: &str) -> SessionActed {
         left: vec![],
         unknown: vec![],
         with: vec![],
+        sent_first: vec![],
         note: None,
     }
 }
@@ -638,9 +671,20 @@ pub(crate) enum Typed {
 
 /// A say's [`Typed`], set as it goes (shared with the closures that stop it).
 #[derive(Default)]
-pub(crate) struct Progress(std::sync::atomic::AtomicU8, std::sync::Mutex<Vec<u32>>);
+pub(crate) struct Progress(
+    std::sync::atomic::AtomicU8,
+    std::sync::Mutex<Vec<u32>>,
+    std::sync::Mutex<(Option<String>, bool)>,
+);
 
 impl Progress {
+    /// The input box as last read once the text was in, and whether it read as the whole text.
+    fn set_shown(&self, line: Option<String>, whole: bool) {
+        *self.2.lock().unwrap_or_else(|e| e.into_inner()) = (line, whole);
+    }
+    fn shown(&self) -> (Option<String>, bool) {
+        self.2.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
     /// The picture pills this say read back after its text: what's ours in the box.
     fn set_pills(&self, pills: Vec<u32>) {
         *self.1.lock().unwrap_or_else(|e| e.into_inner()) = pills;
@@ -724,202 +768,6 @@ fn with_kept_line(text: String, paths: &[std::path::PathBuf]) -> String {
         _ => "Pictures:".to_string(),
     };
     if text.is_empty() { line } else { format!("{text}\n{line}") }
-}
-
-/// Say `text` (message `id`) in a session, finishing or taking back what an earlier say left in its input box first
-/// (`says.rs`), and answer with how far it got on a refusal (`data.typed`: `none`, `taken_back`, `left` with the
-/// text kept for the next try, or `unknown` when Enter was sent but didn't answer).
-///
-/// What an earlier say left there is matched by its message's ID, never by its words alone:
-/// - **The same message:** still in the box letter for letter and under two minutes old, it's finished (Enter only,
-///   after every guard); older, it's taken back and refused as `left_gone`; gone from the box (sent or cleared in the
-///   terminal), it's refused as `left_gone` and never typed again; shown only as a paste pill (which could be the
-///   person's own paste), it's left alone and refused as `left`.
-/// - **Another message:** while the earlier one sits there it's refused as `earlier_left` (messages go in order);
-///   once the earlier one is stale and taken back, or gone from the box, it goes as usual.
-async fn say_into(
-    node: &Node,
-    peer: &fleetlayer_plugin::Peer,
-    session: &Session,
-    text: &str,
-    id: Option<&str>,
-    while_working: bool,
-    deadline: std::time::Instant,
-    paths: &[std::path::PathBuf],
-) -> Result<(), RpcError> {
-    let name = session.name();
-    let name: &str = &name;
-    let sid = &session.session_id;
-    let n = paths.len();
-    let typed = |word: &str, mut e: RpcError| {
-        let mut data = e.data.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
-        data["typed"] = json!(word);
-        e.data = Some(data);
-        e
-    };
-    let refuse = |word: &str, reason: &str, message: String| Err(typed(word, why(reason, busy(message))));
-    let gone_message = format!(
-        "This message waited in {name}'s input line and isn't there any more (it was sent or cleared there): send it \
-         again if it still applies"
-    );
-    if id.is_some_and(|id| node.says.is_gone(id)) {
-        return refuse("none", "left_gone", gone_message);
-    }
-    let mut adopt: Option<Vec<u32>> = None;
-    // What an earlier say left: this say goes on only once it's resolved (gone from the box, or stale and taken
-    // back), or to finish it; its record is never overwritten or dropped while it may still be in the box.
-    if let Some(l) = node.says.left(sid) {
-        let shown = screen(peer, session.manager_session_id(), true).await.map_err(|e| typed("none", e))?;
-        let line = input_line(&shown).filter(|_| !menu_showing(&shown));
-        let mine = l.same(id, text);
-        let fresh = l.fresh(jiff::Timestamp::now());
-        let earlier = || {
-            refuse(
-                "none",
-                "earlier_left",
-                format!(
-                    "An earlier message is waiting in {name}'s input line and goes first; withdraw it to send this one"
-                ),
-            )
-        };
-        match line.as_deref() {
-            // A prompt or menu hides the box: the text may be behind it. Nothing is touched.
-            None if mine => {
-                return refuse(
-                    "left",
-                    "prompt",
-                    format!(
-                        "This message is in {name}'s input line behind a prompt: it goes once the prompt is answered"
-                    ),
-                );
-            }
-            None => return earlier(),
-            // Gone from the box: sent or cleared in the terminal. Never typed again.
-            Some("") => {
-                node.says.clear_left(sid);
-                if let Some(gone) = l.id.as_deref() {
-                    node.says.set_gone(gone);
-                }
-                if mine {
-                    return refuse("none", "left_gone", gone_message);
-                }
-            }
-            // Exactly the earlier message's text, letter for letter (a pill could be anyone's paste).
-            // Exactly the earlier message's text and the pills it read back (by number), letter for letter.
-            Some(t) if l.pills.len() == l.images && holds(t, &l.text, &l.pills) => {
-                if mine && fresh {
-                    adopt = Some(l.pills.clone());
-                } else if !fresh {
-                    let cleared = take_back(node, peer, session, &l.text, false, &l.pills).await;
-                    if cleared {
-                        node.says.clear_left(sid);
-                        if let Some(gone) = l.id.as_deref() {
-                            node.says.set_gone(gone);
-                        }
-                    }
-                    if mine {
-                        let what = if cleared { "was taken out" } else { "is still there: clear it in its terminal" };
-                        return refuse(
-                            if cleared { "taken_back" } else { "left" },
-                            "left_gone",
-                            format!(
-                                "This message waited in {name}'s input line for over two minutes without going in, \
-                                 and {what}: send it again if it still applies"
-                            ),
-                        );
-                    }
-                    if !cleared {
-                        return earlier();
-                    }
-                } else {
-                    return earlier();
-                }
-            }
-            // Our long text shown as a pill: it can't be checked letter for letter, so it's left to the person.
-            Some(t) if mine && (l.pills.len() != l.images || backspaces_for(t, &l.text, true, &[]).is_some()) => {
-                return refuse(
-                    "left",
-                    "left_unchecked",
-                    format!(
-                        "This message is in {name}'s input line as a pasted block Fleetlayer can't check letter for \
-                         letter: send it (Enter) or clear it there"
-                    ),
-                );
-            }
-            // Its text with something else beside it (someone typed there too): left to the person.
-            Some(_) if mine => {
-                return refuse(
-                    "left",
-                    "typing",
-                    format!("{name}'s input line holds this message and other text beside it: send or clear it there"),
-                );
-            }
-            Some(_) => return earlier(),
-        }
-    }
-    let progress = Progress::default();
-    let record = if adopt.is_some() { None } else { Some(id) };
-    let r =
-        type_in(node, peer, session, text, while_working, deadline, adopt.as_deref(), &progress, record, paths).await;
-    match (&r, progress.get()) {
-        (Ok(()), _) | (Err(_), Typed::TakenBack) => node.says.clear_left(sid),
-        (Err(_), Typed::InBox | Typed::EnterSent) => node.says.set_left(sid, id, text, n, &progress.pills()),
-        // Nothing typed by this try: whatever was remembered stays as it was.
-        (Err(_), Typed::Nothing) => {}
-    }
-    r.map_err(|e| typed(progress.get().word(), e))
-}
-
-/// Take back what message `id`'s say left in a session's input box, for the person who gave it up. `withdrawn` when
-/// it came out, `gone` when it isn't there any more (sent or cleared in the terminal), `nothing` when no say of that
-/// message left anything there. Only that message's own text, letter for letter, is ever taken out.
-async fn withdraw(
-    node: &Node,
-    peer: &fleetlayer_plugin::Peer,
-    session: &Session,
-    id: &str,
-) -> Result<(&'static str, Vec<String>), RpcError> {
-    let name = session.name();
-    let name: &str = &name;
-    let sid = &session.session_id;
-    let Some(l) = node.says.left(sid).filter(|l| l.names(id)) else {
-        return Ok((if node.says.is_gone(id) { "gone" } else { "nothing" }, vec![]));
-    };
-    // The others in the box with it share its outcome.
-    let with: Vec<String> = l.ids().iter().filter(|i| *i != id).map(|i| device_id(i)).collect();
-    let resolved = || {
-        node.says.clear_left(sid);
-        for i in l.ids() {
-            node.says.set_gone(&i);
-        }
-        node.says.set_gone(id);
-    };
-    let shown = screen(peer, session.manager_session_id(), true).await?;
-    let Some(line) = input_line(&shown).filter(|_| !menu_showing(&shown)) else {
-        // A prompt or menu hides the box: the text may be there behind it, so it's kept in mind.
-        return Err(why(
-            "prompt",
-            busy(format!("{name} is showing a prompt or menu, so the message couldn't be taken out yet: try again")),
-        ));
-    };
-    if line.is_empty() {
-        resolved();
-        return Ok(("gone", with));
-    }
-    if l.pills.len() == l.images
-        && holds(&line, &l.text, &l.pills)
-        && take_back(node, peer, session, &l.text, false, &l.pills).await
-    {
-        resolved();
-        return Ok(("withdrawn", with));
-    }
-    Err(why(
-        "left_unchecked",
-        busy(format!(
-            "{name}'s input line holds more than this message (or a pasted block that can't be checked letter for \
-             letter), so nothing was taken out: clear it there"
-        )),
-    ))
 }
 
 /// The most queued messages an edit takes out and puts back.
@@ -1298,6 +1146,7 @@ async fn type_in(
 ) -> Result<(), RpcError> {
     let n = paths.len();
     let adopting = adopt.is_some();
+    let left_line = if adopting { progress.shown().0 } else { None };
     let name = session.name();
     let name: &str = &name;
     let working = session.meta.status == Some(ext::Status::Working);
@@ -1332,8 +1181,10 @@ async fn type_in(
         return Err(why("menu", busy(format!("{name} is showing a menu, so nothing was typed"))));
     }
     match input_line(&initial) {
-        // Text this say left there before, being finished: still exactly it, letter for letter.
-        Some(t) if adopt.is_some_and(|pills| holds(&t, text, pills)) => {}
+        // Text this say left there before, being finished: still exactly it, letter for letter, or exactly what the box
+        // read when it was left (`progress.shown`, set by the caller).
+        Some(t)
+            if adopt.is_some_and(|pills| holds(&t, text, pills)) || (adopting && left_line.as_deref() == Some(&t)) => {}
         Some(_) if adopting => {
             return Err(why(
                 "typing",
@@ -1379,8 +1230,9 @@ async fn type_in(
             None => reads_as(l, text),
         }
     };
-    // The text as typed, then exactly one pill per picture.
-    let read = |l: &str| strip_pills(l, n).is_some_and(text_read);
+    // The text as typed, then exactly one pill per picture; or, finishing what this say left, exactly what the box read
+    // then.
+    let read = |l: &str| strip_pills(l, n).is_some_and(text_read) || left_line.as_deref() == Some(l);
     in_time(deadline, name).map_err(|e| why("deadline", e))?;
     no_prompt_now(node, &session.session_id, name).await.map_err(|e| why("prompt", e))?;
     let (mut shown, mut line) = (initial.clone(), input_line(&initial));
@@ -1462,6 +1314,7 @@ async fn type_in(
             )),
         ));
     }
+    progress.set_shown(line.clone(), line.as_deref().is_some_and(read));
     // Read again right before Enter: only a line that is exactly what was typed is submitted. A grey suggestion can
     // still be drawn after it (Claude Code clears it only once the first key lands), and isn't part of the line.
     if paste_failed.is_some() || !line.as_deref().is_some_and(read) {
@@ -3717,6 +3570,8 @@ pub(crate) mod live_tests {
     use super::*;
     use crate::sessions::Role;
 
+    mod say_tests;
+
     /// What a key press does to the session, as the registry sees it (a prompt showing, the turn ending).
     type OnKey = Box<dyn Fn(&ext::KeyStep) -> Option<SessionMeta> + Send + Sync>;
 
@@ -4649,25 +4504,24 @@ pub(crate) mod live_tests {
         assert_eq!(node.says.left("s1"), None);
     }
 
+    /// However long ago a say left its text, the person still wants it sent (Nathan, 6 Dec 2026): a retry presses
+    /// Enter on it, and a new message sends it first, so they arrive in order.
     #[tokio::test]
-    async fn what_a_say_left_too_long_ago_is_taken_back_and_the_person_decides() {
+    async fn what_a_say_left_long_ago_still_goes_in_order() {
         crate::test_watchdog::watch();
-        let mins = jiff::SignedDuration::from_mins(3);
-        // The same message: taken back, gone.
-        let (node, fake, peer, s) =
-            setup(Status::Working, None, &[working("❯ Hello?"), working("❯ Hello?"), working("❯ ")]).await;
-        node.says.set_left_ago("s1", None, "Hello?", mins);
-        let e = say_into(&node, &peer, &s, "Hello?", None, true, soon(), &[]).await.unwrap_err();
-        assert_eq!((data(&e, "typed"), data(&e, "reason")), ("taken_back".into(), "left_gone".into()));
-        assert_eq!(keys(&fake), [back(6)]);
+        let mins = jiff::SignedDuration::from_mins(30);
+        // The same message: Enter only.
+        let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ Hello?", "")]).await;
+        node.says.set_left_ago("s1", Some("m-1"), "Hello?", mins);
+        say_into(&node, &peer, &s, "Hello?", Some("m-1"), true, soon(), &[]).await.unwrap();
+        assert_eq!(keys(&fake), ["key:enter"]);
         assert_eq!(node.says.left("s1"), None);
 
-        // Another message: the old text comes out, then the new one goes in.
+        // Another message: Enter on the earlier one, then the new one, and the earlier one is named as sent first.
         let (node, fake, peer, s) = setup(
             Status::Idle,
             None,
             &[
-                screen_with("❯ Hello?", ""),
                 screen_with("❯ Hello?", ""),
                 screen_with("❯ ", ""),
                 screen_with("❯ ", ""),
@@ -4675,16 +4529,22 @@ pub(crate) mod live_tests {
             ],
         )
         .await;
-        node.says.set_left_ago("s1", None, "Hello?", mins);
-        say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap();
-        assert_eq!(keys(&fake), [back(6), "text:the footer".into(), "key:enter".into()]);
+        node.says.set_left_ago("s1", Some("p/m-1"), "Hello?", mins);
+        let first = say_into(&node, &peer, &s, "the footer", Some("p/m-2"), true, soon(), &[]).await.unwrap();
+        assert_eq!(first, ["p/m-1"]);
+        assert_eq!(keys(&fake), ["key:enter", "text:the footer", "key:enter"]);
+        assert!(node.says.is_gone("p/m-1"), "never typed again");
+        let (left, resolved) = node.says.meta("s1");
+        assert!(left.is_empty());
+        assert_eq!((resolved[0].message_id.as_str(), resolved[0].how.as_str()), ("m-1", "sent"));
     }
 
     #[tokio::test]
     async fn a_fresh_leftover_goes_first_and_text_that_isnt_ours_is_never_touched() {
         crate::test_watchdog::watch();
-        // An earlier message waits in the box: a different one is refused, nothing pressed.
-        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ Hello?")]).await;
+        // An earlier message waits in the box with someone's text beside it: a different one is refused, nothing
+        // pressed.
+        let (node, fake, peer, s) = setup(Status::Working, None, &[working("❯ Hello? and more")]).await;
         node.says.set_left("s1", None, "Hello?", 0, &[]);
         let e = say_into(&node, &peer, &s, "the footer", None, true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("none".into(), "earlier_left".into()));

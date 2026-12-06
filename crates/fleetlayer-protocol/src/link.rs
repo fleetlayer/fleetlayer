@@ -2105,6 +2105,12 @@ pub enum SessionAction {
     /// who chose to throw it away. Only from the control plane, for a signed-in person (`POST /v1/sessions/clear-input`),
     /// checked as their `attach`. Never while a prompt or menu shows. `done`: `cleared` or `nothing` (it was empty).
     ClearInput,
+    /// Press Enter on what a say of message `id` left in its input box (typed, not submitted), for the person who chose
+    /// to send it as it is ("Send anyway"): whatever the box holds goes, theirs and anything typed beside it. Only from
+    /// the control plane, for a signed-in person (`POST /v1/sessions/send-anyway`), checked as their `attach`. Never
+    /// while a prompt or menu shows. `done`: `sent` (with `with`, the other messages that were in the box with it),
+    /// `gone` (the box was empty: sent or cleared there) or `nothing` (no say of that message left anything there).
+    SendLeft { id: String },
 }
 
 /// The longest text a person says in a session.
@@ -2246,7 +2252,7 @@ impl SessionAction {
             SessionAction::Command { .. } => "command",
             SessionAction::Say { .. } => "attach",
             SessionAction::Interrupt | SessionAction::SendNow => "interrupt",
-            SessionAction::Withdraw { .. } | SessionAction::ClearInput => "attach",
+            SessionAction::Withdraw { .. } | SessionAction::ClearInput | SessionAction::SendLeft { .. } => "attach",
         }
     }
 
@@ -2295,7 +2301,7 @@ pub struct SessionActServe {
 }
 
 /// What was closed or answered.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionActed {
     pub node: String,
@@ -2320,6 +2326,10 @@ pub struct SessionActed {
     /// whose outcome is the same `done` (`withdrawn` or `gone`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub with: Vec<String>,
+    /// A say of a new message while an earlier one waited in the input box, still exactly as typed: Enter went in on
+    /// the earlier one first, so they arrive in order. Their message IDs: sent now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sent_first: Vec<String>,
     /// Something the person should know about what was done: a closed session that a subscription starts again when
     /// an event comes, and how to stop that. Show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

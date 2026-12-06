@@ -47,8 +47,15 @@ dashes, not by being only dashes.
   `capture-pane -e`) and leave dim text out of the box, before typing and again just before Enter.
 - **Type without Enter, read the box back, and press Enter only when it reads as exactly your text** (wrapped lines and
   all). A person who started typing at the same moment then keeps their text, and nothing of theirs is sent. A long
-  paste shows as `[Pasted text #1 +3 lines]`, which counts as reading back. When the read-back fails, take your text
-  back out only if it's at the end of the line.
+  paste shows as `[Pasted text #1 +3 lines]`, which counts as reading back. A long line you typed can show that way
+  too: a busy Claude Code reads typed text in one go and takes anything around 800 characters or more arriving at once
+  as a paste (`[Pasted text #4]`, no line count). So when you type a message's first line and paste the rest after
+  it, accept that pill as the first line too, or a message with a long first paragraph stops half-typed. When the
+  read-back fails, take your text back out only if it's at the end of the line.
+- **Remember what you left in the box**, with exactly how the box read, and offer the person a way on: send it as it
+  stands (Enter, whatever the box holds), try again (take it out if it still reads exactly as you left it, type it
+  again), or drop it. A newer message should send the earlier one first when the box still holds exactly it, so
+  they arrive in order, and a box that empties by itself (someone pressed Enter, or cleared it) resolves it.
 - **Keep commands to a list of exact strings** (`/compact`, `/clear`): `/compact <instructions>` would steer the agent.
   Only a person's own token should type free text, one line that doesn't start with `/` or `!`, because the agent
   takes it as their words.

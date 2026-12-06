@@ -88,6 +88,11 @@ Most releases need only the installer or a node's own update. These need more, o
   in the box and "the line then read something else". A long first line now counts as ours in either form. One
   session's stuck input box (an earlier message left there, someone typing) also no longer marks its node unhealthy;
   the node's health shows only delivery failures (the session manager unreachable, keys or pastes failing).
+- **A message held in a session's input box never blocks you** (sc-10153). Held messages get Send anyway (Enter on
+  what the box holds, `POST /v1/sessions/send-anyway`) and Retry (Enter when it's all still there, or typed again in
+  full when only part went in, however long ago). Your next message sends a held one first when the box still holds
+  exactly it, so they arrive in order. A held message resolves by itself once its box empties, as sent or gone, through
+  each session's new `leftSays` and `resolvedSays`.
 - **Internals: browser keys are model-checked** (sc-10103). A new section shows a tab's sign-in as a state machine and
   checks that a challenge signs in once, that no page is shown on a "yes" older than a "no" the dashboard heard, and
   that the idle sweep spares a key used since it read it. The model found two races, both now fixed: the sweep revoked

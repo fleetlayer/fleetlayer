@@ -131,6 +131,8 @@ async fn a_view_token_changes_nothing_even_naming_an_admin() {
     let now = |to: &str| Json(PostInterrupt { to: to.into(), page: None });
     refused(post_send_now(State(app.clone()), h.clone(), now("review@laptop")).await, "sending queued messages now");
     refused(post_clear_input(State(app.clone()), h.clone(), now("review@laptop")).await, "clearing the input line");
+    let anyway = Json(PostSendAnyway { to: "review@laptop".into(), message_id: "message-1".into() });
+    refused(post_send_anyway(State(app.clone()), h.clone(), anyway).await, "sending a held message anyway");
     refused(crate::new_session::get(State(app.clone()), h.clone()).await, "starting a session");
     // People and their settings
     refused(get_people(State(app.clone()), h.clone()).await, "managing people");
