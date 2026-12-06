@@ -84,7 +84,8 @@ Most releases need only the installer or a node's own update. These need more, o
   lands after making their passkey, now says to install the Fleetlayer app, type the fleet's address (the new `fleet:`
   setting, the control plane's public address) and sign in with that passkey, when an app on a phone signs in there.
   And someone already signed in whom the policy doesn't let use the app sees "No access" before any passkey prompt,
-  not after it.
+  not after it. The invite page no longer says "Join Default" for a place nobody has named, nor the handle the admins
+  chose for them.
 
 - **Everyone signs in to the phone app by default.** A member invited to a fleet used to need a `sign_in` rule on
   `service:mobile`, and without one the app's sign-in ended on "No access" right after their passkey (admins got in,

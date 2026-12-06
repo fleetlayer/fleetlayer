@@ -126,6 +126,8 @@ async fn control_plane(seen: Arc<Mutex<Seen>>) -> String {
                 match b["code"].as_str() {
                     Some("good-invite") => (StatusCode::OK, json!({"tenant": "t_acme", "tenant_name": "Acme",
                         "handle": "a", "role": "admin", "for_person": false}).to_string()),
+                    Some("plain-invite") => (StatusCode::OK, json!({"tenant": "default", "tenant_name": "Default",
+                        "handle": "masha", "role": "member", "for_person": false}).to_string()),
                     Some("revoked-invite") => (StatusCode::BAD_REQUEST, "that invite was revoked: ask for a new one".into()),
                     _ => (StatusCode::BAD_REQUEST, "that invite doesn't exist".into()),
                 }
@@ -958,6 +960,19 @@ async fn someone_who_has_just_joined_is_told_to_get_the_phone_app() {
     assert!(r.text.contains("Next: the Fleetlayer app."), "{}", r.text);
     assert!(r.text.contains("<b class=\"address\">control.example.com</b>"), "the address to type: {}", r.text);
     assert!(r.text.contains("https://apps.apple.com/app/fleetlayer/"), "{}", r.text);
+}
+
+#[tokio::test]
+async fn an_invite_names_the_place_only_when_someone_named_it() {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let control = control_plane(seen.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = app(dir.path(), &control);
+    let named = call(&a, "GET", "/invite?code=good-invite", None, None, "").await;
+    assert!(named.text.contains("Join Acme"), "{}", named.text);
+    let plain = call(&a, "GET", "/invite?code=plain-invite", None, None, "").await;
+    assert!(plain.text.contains("You're invited") && !plain.text.contains("Join Default"), "{}", plain.text);
+    assert!(!plain.text.contains("masha"), "the handle is the admins' word, not hers: {}", plain.text);
 }
 
 #[tokio::test]

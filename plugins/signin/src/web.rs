@@ -1319,9 +1319,12 @@ async fn invite_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): 
             );
         }
     };
-    let place = invite["tenant_name"].as_str().filter(|n| !n.is_empty());
+    // The place's name, unless it's still the built-in one nobody chose ("Join Default" means nothing to the person
+    // invited). The handle isn't shown: it's the admins' word for them, not something they need to know.
+    let place = invite["tenant_name"]
+        .as_str()
+        .filter(|n| !n.is_empty() && !(invite["tenant"] == "default" && *n == "Default"));
     let title = place.map(|p| format!("Join {p}")).unwrap_or_else(|| "You're invited".into());
-    let handle = invite["handle"].as_str().map(|h| format!(" You'll be <b>{}</b> there.", esc(h))).unwrap_or_default();
     let warning = if app.settings.passkeys_fixed {
         "<p class=\"warn\">Passkeys made now stop working if sign-in moves to another address; use a domain you own to avoid that.</p>"
     } else {
@@ -1345,7 +1348,7 @@ async fn invite_page(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): 
         &title,
         &format!(
             "{join}<p>Choose the name people will see, then make a passkey on this device or in your password \
-             manager.{handle}</p>{warning}\
+             manager.</p>{warning}\
              <label class=\"label\">Your name <input id=\"name\" class=\"input\" autocomplete=\"name\" maxlength=\"100\" \
              placeholder=\"Your full name\"></label>\
              <button id=\"go\" class=\"btn btn-primary btn-block\" data-code=\"{}\">{KEY_ICON}Make my passkey</button>\
