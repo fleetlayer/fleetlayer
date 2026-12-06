@@ -23,6 +23,7 @@ mod endpoint_config;
 mod find;
 mod guests;
 mod handoffs;
+mod handover;
 mod hooks;
 mod icon_images;
 mod icon_rules;
@@ -1363,12 +1364,16 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Node { command: NodeCommand::Owner { name, owner } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
+            let owner_name = owner.clone();
             let owner = match owner.as_str() {
                 "none" => None,
                 o => Some(people::resolve_owner(&db, &tenant.id, o).await?),
             };
+            let to = owner.as_ref().map_or("nobody".into(), |_| owner_name.clone());
+            let warn = handover::left_behind(&db, t, &name, (&to, owner.as_ref())).await?;
             people::node_owner(&db, t, &name, owner.as_ref(), &cli.actor, &tenant.id).await?;
             println!("{name} now belongs to {}.", owner.map(|o| o.stored()).unwrap_or_else(|| "nobody".into()));
+            warn.into_iter().for_each(|w| eprintln!("Note: {w}"));
             Ok(())
         }
         Command::Tenant { command } => match command {
@@ -1526,12 +1531,17 @@ async fn main() -> anyhow::Result<()> {
                     let i =
                         people::NewInvite { handle: &handle, role: &role, teams: &teams, person: person.as_deref() };
                     people::check_invite_nodes(&db, &tn, &nodes).await?;
+                    let mut warn = vec![handover::first_admin(&db, &tn, &handle, &role).await?];
+                    for n in &nodes {
+                        warn.push(handover::left_behind(&db, &tn, n, (&handle, None)).await?);
+                    }
                     let code = people::invite(&db, &tn, i, &cli.actor).await?;
                     if !nodes.is_empty() {
                         people::invite_nodes(&db, &tn, &code, &nodes).await?;
                     }
                     println!("{code}");
                     eprintln!("{}", invite_note(&handle, &code, settings.signin.as_deref()));
+                    warn.into_iter().flatten().for_each(|w| eprintln!("\nNote: {w}"));
                 }
                 InviteCommand::List => {
                     for i in people::invites(&db, &tn).await? {

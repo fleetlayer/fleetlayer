@@ -60,6 +60,12 @@ Most releases need only the installer or a node's own update. These need more, o
   Fleetlayer](guides/agents-know-fleetlayer.md).
 - **Two new skills.** `fleetlayer-practices` has those practices in full, and `fleetlayer-events` takes the
   channels, CI results, webhook endpoints and watches out of the `fleetlayer` skill, which is shorter for it.
+- **Handing a machine over says what stays behind** (sc-10257). `invite add --node` and `node owner` move only the
+  machine's owner: its earlier sessions' transcripts, sign-ins, secrets and files stay in its home, its token stays
+  the same, and those sessions count as the new owner's. Both now say so when the machine had an owner or sessions,
+  with the command to rotate its token. `invite add --role admin` warns when nobody has signed up yet, since whoever
+  redeems the first admin invite owns every machine without an owner.
+
 - **Pasting into the phone's message box works on iOS 27 (sc-10158).** The box on iOS is now iOS's own text view, so
   paste, the edit menu, dictation and selection behave as in any iPhone app. Android is unchanged.
 - **The phone shows Send anyway and Retry only where the node has them.** A message held in a session's input box gets

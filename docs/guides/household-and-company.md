@@ -58,6 +58,13 @@ Fleetlayer app and open it on your fleet (a button, a QR code, or the address to
 enrolled is yours, theirs included. A machine you enrol later is given to them with
 `fleetlayer-control --tenant home node owner <machine> <handle>` (only once they've joined).
 
+**A machine changes hands with nothing else.** Its owner moves; what its earlier sessions left in its home (their
+transcripts, sign-ins to Claude, Codex and GitHub, secrets, files) stays, its token stays the same, and those sessions
+now count as the new owner's. Both commands say so when the machine has a previous owner or sessions recorded. Before
+handing over a machine you've used, clean up that home (or give them a Unix user of their own) and rotate its token
+with `fleetlayer-control --tenant home node rotate-token <machine>`. And invite yourself first: until an admin has
+signed up, whoever redeems the first admin invite owns every machine without an owner, which `invite add` warns about.
+
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
 theirs alone: you see neither the machine nor its sessions, admin or not, and can't type into them.
