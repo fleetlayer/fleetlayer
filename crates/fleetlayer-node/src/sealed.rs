@@ -245,6 +245,11 @@ fn admin_devices(fleet: Option<&Value>) -> bool {
     fleet.is_some_and(|f| f["adminDevices"] == true)
 }
 
+/// This node's own owner, as the sign-in service records it ([`owner`]).
+pub(crate) async fn own_owner(node: &Node) -> Owner {
+    owner(node, &node.name).await
+}
+
 /// How old an owner from the sign-in service may be for sealing (seconds): a handover counts within the hour.
 const OWNER_MAX_AGE: i64 = 3600;
 
@@ -296,6 +301,15 @@ fn another_owner(mine: &Owner, theirs: &[(String, crate::pq::Pin, Owner)]) -> bo
     let owners: std::collections::BTreeSet<String> =
         std::iter::once(mine).chain(theirs.iter().map(|(_, _, o)| o)).filter_map(someone).collect();
     owners.len() > 1
+}
+
+/// Whether same-owner sealing is on: `same_owner: true`, or started by itself ([`start_same_owner`]) and not turned off
+/// with `same_owner: false`. [`same_owner`] is what starts it, so ask that first.
+pub(crate) fn same_owner_on(node: &Node) -> bool {
+    match node.same_owner {
+        Some(on) => on,
+        None => since_at(&same_owner_file(node)).is_some(),
+    }
 }
 
 fn same_owner_file(node: &Node) -> std::path::PathBuf {

@@ -9,6 +9,12 @@ use crate::ext::{DeliveryKind, From};
 #[path = "link_settings.rs"]
 mod settings;
 pub use settings::{Icon, NotifySettings};
+#[path = "link_search.rs"]
+mod search;
+pub use search::{
+    TRANSCRIPT_QUERY_CHARS, TRANSCRIPT_QUERY_WORDS, TRANSCRIPT_SEARCH_MAX, TranscriptHit, TranscriptHits, TranscriptQuery,
+    TranscriptSearch, TranscriptSearchAll, TranscriptSearchServe, transcript_query_problem,
+};
 
 pub mod method {
     /// Node → control plane, first: `Hello` → `Welcome`.
@@ -1545,27 +1551,6 @@ pub struct SessionStarted {
     pub sealed_tab: Option<serde_json::Value>,
 }
 
-/// `link/transcript_search`
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptSearch {
-    pub node: String,
-    #[serde(flatten)]
-    pub query: TranscriptQuery,
-    /// The calling session's name (its tab), or `-` for a shell.
-    pub caller: String,
-}
-
-/// `link/transcript_search_all`
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptSearchAll {
-    #[serde(flatten)]
-    pub query: TranscriptQuery,
-    /// The calling session's name (its tab), or `-` for a shell.
-    pub caller: String,
-}
-
 /// `link/instructions`: the tenant's instructions version and the text composed for this node (`everyone` and the
 /// parts whose node pattern matches it), or none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1623,96 +1608,6 @@ pub struct InstructionsPropose {
     /// The version of the part the text was written against (`instructions show`); the current one when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<i64>,
-}
-
-/// `link/transcript_search_serve`
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptSearchServe {
-    #[serde(flatten)]
-    pub query: TranscriptQuery,
-    /// `<name>@<node>` of the caller.
-    pub caller: String,
-}
-
-/// What to look for: `text`, found whatever its case, in every transcript on the node (subagents' too), newest
-/// first. At most `limit` hits (default 50, at most [`TRANSCRIPT_SEARCH_MAX`]), and at most `perSession` in one
-/// transcript (default 3).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptQuery {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub per_session: Option<u32>,
-}
-
-/// The most hits a transcript search returns.
-pub const TRANSCRIPT_SEARCH_MAX: u32 = 500;
-
-/// The longest text a transcript search takes, in characters, and the most words: every node does the work.
-pub const TRANSCRIPT_QUERY_CHARS: usize = 512;
-pub const TRANSCRIPT_QUERY_WORDS: usize = 32;
-
-/// Why a transcript search's text is refused, if it is: under 3 characters, over [`TRANSCRIPT_QUERY_CHARS`], or over
-/// [`TRANSCRIPT_QUERY_WORDS`] words. Checked by the control plane and again by each node.
-pub fn transcript_query_problem(text: &str) -> Option<String> {
-    let t = text.trim();
-    let chars = t.chars().count();
-    if chars < 3 {
-        return Some("search for at least 3 characters".into());
-    }
-    if chars > TRANSCRIPT_QUERY_CHARS {
-        return Some(format!("search for at most {TRANSCRIPT_QUERY_CHARS} characters"));
-    }
-    let words = t.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).count();
-    if words > TRANSCRIPT_QUERY_WORDS {
-        return Some(format!("search for at most {TRANSCRIPT_QUERY_WORDS} words"));
-    }
-    None
-}
-
-/// What a node's transcripts hold of a text.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptHits {
-    pub node: String,
-    pub hits: Vec<TranscriptHit>,
-    /// Transcripts looked through.
-    pub searched: u64,
-    /// The search stopped early (the limit, or its time ran out) with transcripts it didn't look through.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub partial: bool,
-    /// The node's transcript index is still catching up, so it scanned the transcripts instead (newest first, not
-    /// ranked).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub indexing: bool,
-}
-
-/// One line of a transcript that holds the text, with the text around it (secrets delivered to the node redacted).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TranscriptHit {
-    pub session_id: String,
-    /// A subagent's transcript, under `sessionId`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<String>,
-    /// The session's tab, when the node knows it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tab: Option<String>,
-    /// Where the line starts in its transcript (`fleetlayer transcript --offset`).
-    pub offset: u64,
-    /// The line's `type` and `timestamp`, when it has them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timestamp: Option<String>,
-    pub excerpt: String,
-    /// How well it matches, in thousandths (higher is better), when the node answered from its index: FTS5's bm25 with
-    /// a nudge to the recent. Absent from a scan, which answers newest first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub score: Option<u64>,
 }
 
 /// `link/session_handoff`: start `start` as the session taking over `from`'s work. The node has already put the
@@ -2559,8 +2454,23 @@ pub struct TranscriptServe {
     pub session: String,
     #[serde(flatten)]
     pub range: TranscriptRange,
-    /// `<name>@<node>` of the caller.
+    /// `<name>@<node>` of the caller, or `person:<handle>` for a person reading through the control plane.
     pub caller: String,
+    /// For a person: who they are, as the control plane knows them, so the session's node can hold the read to its
+    /// own readers by ownership (sc-10323).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<TranscriptReader>,
+    /// The read goes through a share of this session the control plane holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+}
+
+/// The person a transcript is read for ([`TranscriptServe::reader`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptReader {
+    /// Their person ID (`p_…`), as the sign-in service records a node's owner.
+    pub person_id: String,
 }
 
 /// Part of a transcript: `data` (base64) is the lines from `offset`, with every secret delivered to the serving node

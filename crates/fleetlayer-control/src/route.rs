@@ -1546,13 +1546,26 @@ pub async fn read_transcript(
         .peer(tenant, &r.node)
         .await
         .ok_or_else(|| RpcError::not_here(format!("node {} is offline", r.node)))?;
-    let serve = l::TranscriptServe { session: shared.unwrap_or(r.session), range: r.range, caller };
+    let serve = l::TranscriptServe {
+        shared: shared.is_some(),
+        session: shared.unwrap_or(r.session),
+        range: r.range,
+        caller,
+        reader: None,
+    };
     server.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40)).await
 }
 
 /// Part of a session's transcript for a person on their own device (`GET /v1/sessions/timeline` and `/record`):
 /// checked as their `read` on it, under every name the session goes by, like the fleet they're shown. The control plane
 /// passes the bytes on and keeps none of them.
+/// A person's ID, for [`l::TranscriptServe::reader`]. None when they can't be found (the session's node then refuses
+/// a read it holds to its owner).
+async fn transcript_reader_of(app: &App, tenant: &str, person: &str) -> Option<l::TranscriptReader> {
+    let person_id = crate::people::resolve_person(&app.db, tenant, person).await.ok()?;
+    Some(l::TranscriptReader { person_id })
+}
+
 pub async fn read_transcript_as_person(
     app: &App,
     tenant: &str,
@@ -1576,8 +1589,16 @@ pub async fn read_transcript_as_person(
     let server =
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
     let timeline = range.timeline == Some(true);
+    // Who they are, for the session's node to check by ownership (sc-10323).
+    let reader = transcript_reader_of(app, tenant, person).await;
     // Read through a share: exactly the shared session, by its ID.
-    let serve = l::TranscriptServe { session: shared.unwrap_or_else(|| session.into()), range, caller: person.into() };
+    let serve = l::TranscriptServe {
+        shared: shared.is_some(),
+        session: shared.unwrap_or_else(|| session.into()),
+        range,
+        caller: person.into(),
+        reader,
+    };
     let chunk: l::TranscriptChunk = server
         .request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(40))
         .await
@@ -1634,7 +1655,11 @@ pub async fn search_node_as(
         app.links.peer(tenant, node).await.ok_or_else(|| RpcError::not_here(format!("node {node} is offline")))?;
     let limit = query.limit.unwrap_or(50).clamp(1, l::TRANSCRIPT_SEARCH_MAX) as usize;
     let query = l::TranscriptQuery { limit: Some(l::TRANSCRIPT_SEARCH_MAX), ..query };
-    let serve = l::TranscriptSearchServe { query, caller: who.to_string() };
+    let reader = match who.starts_with("person:") {
+        true => transcript_reader_of(app, tenant, who).await,
+        false => None,
+    };
+    let serve = l::TranscriptSearchServe { query, caller: who.to_string(), reader };
     let mut found: l::TranscriptHits =
         server.request_within(l::method::TRANSCRIPT_SEARCH_SERVE, &serve, Duration::from_secs(40)).await?;
     let mut decided: std::collections::HashMap<(String, Option<String>), bool> = Default::default();

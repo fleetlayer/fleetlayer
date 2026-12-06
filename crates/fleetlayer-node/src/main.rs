@@ -68,6 +68,7 @@ mod terminals;
 #[cfg(test)]
 mod test_watchdog;
 mod tools;
+mod transcript_readers;
 mod transcripts;
 mod update;
 mod update_trial;

@@ -785,11 +785,13 @@ impl Handler for FromControl {
             l::method::TRANSCRIPT_SERVE => {
                 let r: l::TranscriptServe = params(p)?;
                 tracing::info!(session = %r.session, caller = %r.caller, "transcript read");
+                crate::transcript_readers::check(&self.node, &r.caller, r.reader.as_ref(), r.shared).await?;
                 answer(&crate::transcripts::read_here(&self.node, &r.session, &r.range).await?)
             }
             l::method::TRANSCRIPT_SEARCH_SERVE => {
                 let r: l::TranscriptSearchServe = params(p)?;
                 tracing::info!(caller = %r.caller, "transcript search");
+                crate::transcript_readers::check(&self.node, &r.caller, r.reader.as_ref(), false).await?;
                 answer(&crate::transcripts::search_here(&self.node, &r.query).await?)
             }
             l::method::INSTRUCTIONS => crate::instructions::serve(&self.node, params(p)?).await,

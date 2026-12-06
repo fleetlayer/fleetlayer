@@ -83,6 +83,14 @@ Your phone keeps reading your machines' summaries. Theirs will read their own on
 sign-in service (coming next); until then their phone shows their summaries as sealed, and session names on it stay
 unreadable for longer.
 
+**Their transcripts are theirs** too, once same-owner sealing is on, which happens by itself as above. A machine owned
+by a person shows its sessions' transcripts, and transcript searches over them, only to that person's own machines and
+to her through the app and the dashboard. As an admin, you don't read a member's transcripts, not even from the
+dashboard, though you can still change the policy: privacy between people is by who owns the machine. A dashboard's
+token can name any person, so keep the dashboard on a machine only you run. The control plane checks its policy as well,
+but transcripts still cross it unsealed: the machine takes the control plane's word for who is asking. Sealing each page
+to its reader comes next.
+
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
 theirs alone: you see neither the machine nor its sessions, admin or not, and can't type into them.

@@ -450,7 +450,7 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
     let (last, summary, prompt) =
         if crate::route::may_read_session(app, tenant, parent, &child, sid, &p.child_node).await {
             (
-                last_text(app, tenant, &p.child_node, session_id, &child).await,
+                last_text(app, tenant, &p.child_node, session_id, &child, parent).await,
                 summary_of(app, tenant, &p.child_node, session_id).await,
                 session["meta"]["prompt"].clone(),
             )
@@ -599,9 +599,10 @@ async fn summary_of(app: &App, tenant: &str, node: &str, session_id: &str) -> Op
     .filter(|s| !s.is_empty())
 }
 
-/// The child's last message from its transcript (secrets the node knows redacted there), read from its node as the
-/// child itself, at most [`LAST_TEXT_MAX`] bytes. None when the node is offline or its harness can't say.
-async fn last_text(app: &App, tenant: &str, node: &str, session_id: &str, child: &str) -> Option<String> {
+/// The child's last message from its transcript (secrets the node knows redacted there), read from its node for the
+/// parent, at most [`LAST_TEXT_MAX`] bytes, so the child's node holds it to its own readers (sc-10323): a parent on
+/// another person's machine gets none. None when the node is offline, refuses or its harness can't say.
+async fn last_text(app: &App, tenant: &str, node: &str, session_id: &str, child: &str, parent: &str) -> Option<String> {
     let peer = app.links.peer(tenant, node).await?;
     let session = if session_id.starts_with('@') {
         crate::route::split_target(child).map(|(t, _)| t.to_string())?
@@ -617,7 +618,9 @@ async fn last_text(app: &App, tenant: &str, node: &str, session_id: &str, child:
             types: Some(vec!["assistant".into()]),
             ..Default::default()
         },
-        caller: child.to_string(),
+        caller: parent.to_string(),
+        reader: None,
+        shared: false,
     };
     let chunk: l::TranscriptChunk =
         peer.request_within(l::method::TRANSCRIPT_SERVE, &serve, Duration::from_secs(15)).await.ok()?;

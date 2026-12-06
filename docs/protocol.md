@@ -1147,6 +1147,27 @@ caller}`, counted once against the caller's limit): it asks every node the calle
 are never passed on: `searched` and `partial` are said again of the hits kept. A caller named like a person, team or
 role (`person:…`, `team:…`, `role:…`, `group:…`, `service:…`, `owned-by:…`) is refused on every link method.
 
+**The session's node checks too** (sc-10323), on a node a person owns while same-owner sealing is on
+(`summaries: {same_owner: true}`, or started by itself once the sign-in service shows machines with another owner).
+`link/transcript_serve` and `link/transcript_search_serve` are answered only for callers its sealed summaries go to:
+- itself, and the anchored nodes with its owner;
+- for a person, who the control plane names in `reader` (`{personId}`), its owner alone. An admin reads only a
+  machine she owns: the control plane's word that a machine is the admins' rests on the policy, which this check
+  guards against;
+- a read the control plane makes through a share (`shared`; never for a search, so a share doesn't extend to search
+  hits).
+
+A parent session's notice that its child finished carries the child's last message only when the child's node serves
+it to the parent: the control plane reads it with the parent as the caller, so a parent on another person's machine
+gets the notice without it. A dashboard's view or delegate token names the person it reads for
+(`Fleetlayer-Person`), so whoever holds one (the dashboard's host, an agent that can read its token) can read as any
+person, this check included ([browser keys](browser-keys.md)). Sealing each page to the reader's own device (next)
+leaves such tokens out.
+
+Anyone else gets a refusal that names the rule, and the node notes it in its audit log. A node whose owner the sign-in
+service can't confirm serves only itself. This holds even when the policy is wrong. It takes the control plane's word
+for who is asking, and transcripts still cross the control plane unsealed (sealing each page to its reader is next).
+
 `POST /v1/search` `{q, limit?, perSession?}` does the same over HTTP for a person: the control plane asks every node
 that person may read (`read` on `-@<node>`; the others are neither asked nor named) at once (35 seconds each), keeps the hits in sessions they may read, and answers `{hits: [{node, sessionId,
 agentId?, tab?, offset, kind?, timestamp?, excerpt, score?}], missing: [{node, why}], partial?, indexing?: [node]}`.

@@ -91,6 +91,21 @@ Most releases need only the installer or a node's own update. These need more, o
   its anchored nodes') include two different people or teams, and stays on (`same-owner` in its state folder): a plane
   with one person, or without recorded owners, changes nothing, and the control plane can't turn it off. `same_owner:
   true` turns it on from the start, `same_owner: false` keeps it off (with a warning at start if it had started).
+- **A person's machines show their transcripts only to her own machines and devices (sc-10323, security).** While
+  same-owner sealing is on (set, or started by itself on a plane with several owners), a node a person owns now checks each transcript read and search the control plane
+  passes it, as well as the control plane's own policy check. It answers only:
+  - itself;
+  - her other machines, as the sign-in service records their owners;
+  - her, through the app or dashboard (an admin reads only the machines she owns);
+  - a read through a share.
+
+  A parent's notice that its child finished carries the child's last message only when the child's machine shows it
+  to the parent's.
+
+  Anyone else is refused, and the refusal is noted in the node's audit log. A wrong policy no longer shows one person's
+  sessions to another. Transcripts still cross the control plane unsealed; sealing each page to its reader comes next.
+  The control plane now tells the node who a person reading is (`reader` on `link/transcript_serve` and
+  `link/transcript_search_serve`), and whether a read goes through a share (`shared`).
 - **A person's own machines seal summaries to her own devices (sc-10321, the node's part).** A machine a person
   owns asks the sign-in service, with a signed request, for the devices she recorded there and seals each summary to
   them too; the answer's version is kept on disk so a removed phone is never brought back by an older answer, and a
