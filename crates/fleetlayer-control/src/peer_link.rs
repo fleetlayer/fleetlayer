@@ -557,9 +557,9 @@ impl Wire {
 
 // ---------------------------------------------------------------- the handshake
 
-/// Whether this plane has agreed a peer-link contract with this peer before (`peers.link_contract`): from then on, a
-/// handshake with it must carry one.
-async fn contract_pinned(db: &Db, plane: &str) -> bool {
+/// The highest peer-link version this plane has agreed with this peer (`peers.link_contract`), if it has: from then
+/// on, a handshake with it must carry a contract, at that version or later.
+async fn contract_pinned(db: &Db, plane: &str) -> Option<u32> {
     sqlx::query_scalar::<_, Option<i64>>("SELECT link_contract FROM peers WHERE plane_id = ? AND state = 'active'")
         .bind(plane)
         .fetch_optional(db)
@@ -567,18 +567,27 @@ async fn contract_pinned(db: &Db, plane: &str) -> bool {
         .ok()
         .flatten()
         .flatten()
-        .is_some()
+        .and_then(|v| u32::try_from(v).ok())
 }
 
-/// Records the peer-link version a handshake with this peer agreed.
+/// A handshake with a peer that agreed less than it had before: refused, and logged as a warning, since it's what a
+/// man in the middle taking the link down to an older handshake would look like.
+fn downgrade(peer: &str, what: String) -> String {
+    tracing::warn!(peer, "refused a peer link as a downgrade: {what}");
+    format!("{what}: refused, as a downgrade")
+}
+
+/// Records the peer-link version a handshake with this peer agreed, keeping the highest.
 async fn pin_contract(db: &Db, plane: &str, version: u32) -> Result<(), String> {
-    sqlx::query("UPDATE peers SET link_contract = ? WHERE plane_id = ? AND state = 'active'")
-        .bind(i64::from(version))
-        .bind(plane)
-        .execute(db)
-        .await
-        .map(|_| ())
-        .map_err(|e| format!("recording the peer's link contract: {e}"))
+    sqlx::query(
+        "UPDATE peers SET link_contract = MAX(COALESCE(link_contract, 0), ?) WHERE plane_id = ? AND state = 'active'",
+    )
+    .bind(i64::from(version))
+    .bind(plane)
+    .execute(db)
+    .await
+    .map(|_| ())
+    .map_err(|e| format!("recording the peer's link contract: {e}"))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -672,7 +681,9 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
     // The contract handshake with a plane that has said it speaks it, or that agreed one before (then always: a missing
     // listing is no reason to go back to the plain one).
     let pinned = contract_pinned(&app.db, &peer.plane).await;
-    let offer = if pinned || crate::peers::peer_link_versions(address, crate::peers::allow_private()).await.is_some() {
+    let offer = if pinned.is_some()
+        || crate::peers::peer_link_versions(address, crate::peers::allow_private()).await.is_some()
+    {
         Some(fleetlayer_protocol::contract::get("peer-link").offer())
     } else {
         None
@@ -708,6 +719,10 @@ async fn dial_once(app: &Arc<App>, keys: &Arc<dyn PlaneKeys>, peer: &Peer) -> Re
             let agreed = fleetlayer_protocol::contract::get("peer-link")
                 .accept(answer)
                 .map_err(|m| m.message("control plane", "peer's control plane"))?;
+            if let Some(v) = pinned.filter(|v| agreed.version < *v) {
+                let what = format!("{} agreed peer-link {v} before and now {}", peer.name, agreed.version);
+                return Err(downgrade(&peer.name, what).into());
+            }
             (pl::bind_contract(&t, &json!(o), &json!(answer)), Some(agreed))
         }
         (Some(_), None) => return Err("the other plane answered the contract handshake without a contract".into()),
@@ -805,8 +820,9 @@ async fn handshake_accept(
         // A peer that agreed a contract before never goes back to the plain handshake (a man in the middle stripping
         // it); one with no version in common is told which side to upgrade.
         let contract = match &h.contract {
-            None if contract_pinned(&app.db, &peer.plane).await => {
-                return Err(tell(format!("{} dialled without a contract after agreeing one before", peer.name), None));
+            None if contract_pinned(&app.db, &peer.plane).await.is_some() => {
+                let what = format!("{} dialled without a contract after agreeing one before", peer.name);
+                return Err(tell(downgrade(&peer.name, what), None));
             }
             None => None,
             Some(o) => {
@@ -814,6 +830,10 @@ async fn handshake_accept(
                     let msg = m.message("control plane", "dialling control plane");
                     tell(msg.clone(), Some(msg))
                 })?;
+                if let Some(v) = contract_pinned(&app.db, &peer.plane).await.filter(|v| agreed.version < *v) {
+                    let what = format!("{} agreed peer-link {v} before and now {}", peer.name, agreed.version);
+                    return Err(tell(downgrade(&peer.name, what), None));
+                }
                 Some((o.clone(), a, agreed))
             }
         };

@@ -24,7 +24,8 @@ fn new_bins() -> PathBuf {
 
 /// How one pair went.
 enum Outcome {
-    Linked,
+    /// Linked, at the link version the fleet listing says was agreed (a control plane from before contracts doesn't say).
+    Linked(Option<u64>),
     Refused(String),
     Failed(String),
 }
@@ -60,7 +61,16 @@ fn pair(root: &Path, label: &str, control_bins: PathBuf, node_bins: PathBuf) -> 
     let until = Instant::now() + Duration::from_secs(60);
     while Instant::now() < until {
         if node.linked() {
-            return Outcome::Linked;
+            // The version the control plane says it agreed with the node, when it says (planes from sc-10181 on).
+            let agreed = (0..20).find_map(|_| {
+                let v =
+                    node.fleet()["nodes"].as_array().into_iter().flatten().find_map(|n| n["link"]["version"].as_u64());
+                if v.is_none() {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                v
+            });
+            return Outcome::Linked(agreed);
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -79,7 +89,17 @@ fn this_build_and_the_last_release_link_or_refuse_cleanly() {
     for (label, control, node) in [("new-plane", new_bins(), old.clone()), ("old-plane", old.clone(), new_bins())] {
         let what = format!("{} control plane, {} node", &label[..3], if label == "new-plane" { "old" } else { "new" });
         match pair(&root.path().join(label), label, control, node) {
-            Outcome::Linked => println!("{what}: linked"),
+            Outcome::Linked(agreed) => {
+                let [low, high] = fleetlayer_protocol::contract::get("link").range();
+                match agreed {
+                    Some(v) if v < u64::from(low) || v > u64::from(high) => {
+                        println!("{what}: linked at link {v}, outside this build's {low}–{high}");
+                        failed.push(what);
+                    }
+                    Some(v) => println!("{what}: linked (link {v})"),
+                    None => println!("{what}: linked"),
+                }
+            }
             Outcome::Refused(why) => println!("{what}: refused cleanly\n{why}"),
             Outcome::Failed(why) => {
                 println!("{what}: neither linked nor told why\n{why}");

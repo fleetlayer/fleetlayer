@@ -392,6 +392,13 @@ Most releases need only the installer or a node's own update. These need more, o
   format of the node's state; a node rolled back past a change to it stops at start and says to run the newer build,
   instead of misreading the files. A key in node.yaml that the node doesn't know now says which build the node is, and
   to upgrade it if the key is from a newer Fleetlayer.
+- **A delivery kind or turn cause from a newer Fleetlayer reads as unknown** (sc-10181), instead of making the whole
+  message unreadable: a newer node or plugin can add one without an older one refusing what it sends.
+- **Links never agree less than before** (sc-10342, from hosted audit's downgrade review). A node remembers the link
+  version and protections it agreed with each control plane (`~/.local/state/fleetlayer/link-pins.json`) and refuses a
+  plane that later agrees less, with a warning; a control plane does the same for each connected fleet, by version.
+  Protections are the capabilities marked `pinned` in `contracts.toml` (`sealed-names`); a plane rolled back to a build
+  without an ordinary feature still links. The Compat workflow now reports the link version each pair agreed.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

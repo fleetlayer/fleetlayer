@@ -1027,8 +1027,10 @@ pub enum TurnCause {
     Message,
     /// A scheduler entry's message.
     Scheduler,
-    /// Nothing anyone saw (background work finishing, the agent carrying on by itself).
+    /// Nothing anyone saw (background work finishing, the agent carrying on by itself), or a cause from a newer
+    /// Fleetlayer that this build doesn't know (docs/compatibility.md).
     #[default]
+    #[serde(other)]
     Unknown,
 }
 
@@ -1538,7 +1540,7 @@ pub fn sender_name(label: &str) -> String {
 pub fn delivery_texts(kind: DeliveryKind, label: &str, body: String) -> (String, Option<String>) {
     match kind {
         DeliveryKind::Message => (labelled(label, &body), Some(body)),
-        DeliveryKind::Event | DeliveryKind::Wake => (body, None),
+        DeliveryKind::Event | DeliveryKind::Wake | DeliveryKind::Unknown => (body, None),
     }
 }
 
@@ -1548,6 +1550,10 @@ pub enum DeliveryKind {
     Message,
     Event,
     Wake,
+    /// A kind from a newer Fleetlayer that this build doesn't know: delivered as it is, like an event
+    /// (docs/compatibility.md).
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1746,6 +1752,14 @@ pub struct MessageSend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kind_or_cause_from_a_newer_fleetlayer_reads_as_unknown() {
+        use super::{DeliveryKind, TurnCause, delivery_texts};
+        assert_eq!(serde_json::from_str::<DeliveryKind>("\"carrier_pigeon\"").unwrap(), DeliveryKind::Unknown);
+        assert_eq!(serde_json::from_str::<DeliveryKind>("\"wake\"").unwrap(), DeliveryKind::Wake);
+        assert_eq!(serde_json::from_str::<TurnCause>("\"a_dream\"").unwrap(), TurnCause::Unknown);
+        assert_eq!(delivery_texts(DeliveryKind::Unknown, "x", "as is".into()), ("as is".into(), None));
+    }
 
     #[test]
     fn service_announcements_are_checked() {

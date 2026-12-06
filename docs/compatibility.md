@@ -93,6 +93,20 @@ A build from before versioned contracts sends no offer. The node link and the pl
 (a plugin's `protocol`), so builds from just before contracts keep working; anything newer refuses it as the older
 side.
 
+### Pins: never agreeing less
+
+A side remembers what it agreed with each other side, and refuses a later handshake that agrees less, so nobody can
+talk the two down to an older handshake, or out of a protection, without it showing:
+
+- **A node** keeps, per control plane address, the highest `link` version it agreed and the protections agreed, in
+  `~/.local/state/fleetlayer/link-pins.json`. A plane that later agrees a lower version, or drops a protection, is
+  refused with a warning. If you rolled a control plane back past either on purpose, take its entry out of the file.
+- **A protection** is a capability marked `pinned = true` in `contracts.toml` (`sealed-names` today). An ordinary
+  feature isn't pinned: a plane rolled back to a build without one still links, and the feature is simply off.
+- **`GET /v1/contracts` is for features, never protections.** It's public and unauthenticated, so anyone between an app
+  and a plane can change it. An app may use it to show or hide a button; anything that protects (sealing, signatures,
+  what it refuses) must come from an authenticated handshake or a pin.
+
 ### Between control planes
 
 The peer link has two more rules, because an attacker between two planes could otherwise strip the offer and push
@@ -100,8 +114,9 @@ them back to an older handshake:
 
 - **The offer and the answer are bound into the link's proof.** Both sides hash them, with the handshake's
   transcript, before signing it, so a link whose offer or answer was changed on the way fails its proof.
-- **Once two planes have agreed a version, neither goes back.** Each plane records the version it agreed with each
-  peer, and refuses a plain hello (one with no offer) from a peer it has a version for.
+- **Once two planes have agreed a version, neither goes back.** Each plane records the highest version it agreed with
+  each peer, and refuses a plain hello (one with no offer), or one that agrees a lower version, from that peer. Each
+  such refusal is logged as a warning.
 
 Before dialling, a plane reads the other's `GET /v1/contracts`, and offers only when it lists `peer-link` (or when it
 has agreed a version with that peer before), so a plane from before contracts still links in the old way the first

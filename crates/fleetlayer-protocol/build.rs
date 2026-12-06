@@ -80,7 +80,7 @@ fn registry(text: &str) -> Result<String, String> {
         for cap in c.get("capabilities").and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default() {
             let cap = cap.as_table().ok_or(format!("contract.{name}: a capability must be a table"))?;
             for k in cap.keys() {
-                if !["name", "since", "deprecated", "removed"].contains(&k.as_str()) {
+                if !["name", "since", "deprecated", "removed", "pinned"].contains(&k.as_str()) {
                     return Err(format!("contract.{name}: a capability has unknown key {k}"));
                 }
             }
@@ -92,7 +92,7 @@ fn registry(text: &str) -> Result<String, String> {
             if !kebab(unstable.unwrap_or(cname)) {
                 return Err(format!("contract.{name}: capability {cname} isn't lower-case-with-hyphens"));
             }
-            if caps.iter().any(|(n, ..): &(String, u32, Option<u32>, Option<u32>)| n == cname) {
+            if caps.iter().any(|(n, ..): &(String, u32, Option<u32>, Option<u32>, bool)| n == cname) {
                 return Err(format!("contract.{name}: capability {cname} is listed twice"));
             }
             let since = int(cap.get("since"), &format!("contract.{name}: {cname}'s since"))?;
@@ -107,7 +107,11 @@ fn registry(text: &str) -> Result<String, String> {
             {
                 return Err(format!("contract.{name}: {cname}'s since, deprecated and removed are out of order"));
             }
-            caps.push((cname.to_string(), since, deprecated, removed));
+            let pinned = match cap.get("pinned") {
+                None => false,
+                Some(v) => v.as_bool().ok_or(format!("contract.{name}: {cname}'s pinned must be true or false"))?,
+            };
+            caps.push((cname.to_string(), since, deprecated, removed, pinned));
         }
         code.push_str(&format!(
             "    Contract {{ name: {name:?}, summary: {summary:?}, stability: Stability::{stability}, version: {version}, oldest: {oldest},\n        released: &["
@@ -116,8 +120,10 @@ fn registry(text: &str) -> Result<String, String> {
             code.push_str(&format!("({v}, {r:?}), "));
         }
         code.push_str("],\n        capabilities: &[");
-        for (n, s, d, r) in &caps {
-            code.push_str(&format!("Capability {{ name: {n:?}, since: {s}, deprecated: {d:?}, removed: {r:?} }}, "));
+        for (n, s, d, r, p) in &caps {
+            code.push_str(&format!(
+                "Capability {{ name: {n:?}, since: {s}, deprecated: {d:?}, removed: {r:?}, pinned: {p} }}, "
+            ));
         }
         code.push_str("] },\n");
     }

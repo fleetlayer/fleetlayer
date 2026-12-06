@@ -51,6 +51,9 @@ pub struct Capability {
     pub deprecated: Option<u32>,
     /// The version from which it's gone.
     pub removed: Option<u32>,
+    /// A protection rather than a feature: once agreed with another side, a side refuses that side without it (a
+    /// [`Pin`]), so it can't be talked out of it. A feature isn't pinned, so a rollback that loses it still links.
+    pub pinned: bool,
 }
 
 /// The contract with this name. Panics on a name `contracts.toml` doesn't have: names are fixed in the code.
@@ -77,6 +80,9 @@ pub fn registry_json() -> Value {
                     }
                     if let Some(r) = k.removed {
                         v["removed"] = r.into();
+                    }
+                    if k.pinned {
+                        v["pinned"] = true.into();
                     }
                     v
                 })
@@ -274,6 +280,45 @@ pub fn schemas() -> BTreeMap<&'static str, BTreeMap<&'static str, Value>> {
     ])
 }
 
+/// What one side remembers of what it agreed with another (docs/compatibility.md): the highest version, and the
+/// pinned capabilities (protections) agreed. A side refuses that side when it later agrees less, so nobody on the way
+/// can talk the two down to an older handshake or out of a protection, and says so.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pin {
+    pub version: u32,
+    #[serde(default)]
+    pub capabilities: BTreeSet<String>,
+}
+
+impl Contract {
+    /// Checks what was just agreed against the pin from before (none the first time). `Ok` is the pin to keep from
+    /// now on; `Err` says what's less, for a refusal (`them` names the other side).
+    pub fn check_pin(&self, pin: Option<&Pin>, agreed: &Agreed, them: &str) -> Result<Pin, String> {
+        let pinned = |c: &str| self.capabilities.iter().any(|k| k.name == c && k.pinned);
+        let mut keep = Pin {
+            version: agreed.version,
+            capabilities: agreed.capabilities.iter().filter(|c| pinned(c)).cloned().collect(),
+        };
+        if let Some(pin) = pin {
+            if agreed.version < pin.version {
+                return Err(format!(
+                    "the {them} agreed {} {} before and now only {}: refused, as a downgrade",
+                    self.name, pin.version, agreed.version
+                ));
+            }
+            let lost: Vec<&str> = pin.capabilities.iter().filter(|c| !agreed.has(c)).map(String::as_str).collect();
+            if !lost.is_empty() {
+                return Err(format!(
+                    "the {them} agreed {} before and now doesn't: refused, as a downgrade",
+                    lost.join(", ")
+                ));
+            }
+            keep.capabilities.extend(pin.capabilities.iter().cloned());
+        }
+        Ok(keep)
+    }
+}
+
 /// The header that carries a contract on an HTTP API (docs/compatibility.md): the client sends the versions it speaks
 /// (`app-api=1-2`, or `app-api=1`), and the server answers every request with the version it used (`app-api=1`).
 pub const HEADER: &str = "Fleetlayer-Contract";
@@ -372,6 +417,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pin_refuses_an_older_version_or_a_lost_protection_but_not_a_lost_feature() {
+        let c = contract(1, 3);
+        let agreed = |version: u32, caps: &[&str]| Agreed {
+            version,
+            capabilities: caps.iter().map(|c| c.to_string()).collect(),
+            deprecations: vec![],
+        };
+        let pin = c.check_pin(None, &agreed(3, &["mid", "new"]), "plane").unwrap();
+        assert_eq!(pin, Pin { version: 3, capabilities: ["mid".to_string()].into() }, "only protections are pinned");
+        assert!(c.check_pin(Some(&pin), &agreed(3, &["mid"]), "plane").is_ok(), "a feature may go");
+        let e = c.check_pin(Some(&pin), &agreed(3, &["new"]), "plane").unwrap_err();
+        assert!(e.contains("mid") && e.contains("downgrade"), "{e}");
+        let e = c.check_pin(Some(&pin), &agreed(2, &["mid"]), "plane").unwrap_err();
+        assert!(e.contains("test 3") && e.contains("only 2"), "{e}");
+    }
+
+    #[test]
     fn an_http_request_names_its_versions_in_a_header_and_is_answered_with_the_one_used() {
         let c = contract(2, 3);
         assert_eq!(c.check_header(Some("test=1-3"), "control plane", "app"), Ok("test=3".into()));
@@ -394,9 +456,9 @@ mod tests {
     }
 
     const CAPS: &[Capability] = &[
-        Capability { name: "old", since: 1, deprecated: Some(3), removed: Some(4) },
-        Capability { name: "mid", since: 2, deprecated: None, removed: None },
-        Capability { name: "new", since: 3, deprecated: None, removed: None },
+        Capability { name: "old", since: 1, deprecated: Some(3), removed: Some(4), pinned: false },
+        Capability { name: "mid", since: 2, deprecated: None, removed: None, pinned: true },
+        Capability { name: "new", since: 3, deprecated: None, removed: None, pinned: false },
     ];
 
     fn contract(oldest: u32, version: u32) -> Contract {

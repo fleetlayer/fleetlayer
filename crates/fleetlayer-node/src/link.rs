@@ -588,7 +588,8 @@ async fn connect_once(node: &Arc<Node>, cfg: &ControlConfig) -> anyhow::Result<(
         contract: Some(fleetlayer_protocol::contract::get("link").offer()),
     };
     let welcome: Welcome = peer.request(l::method::HELLO, &hello).await.map_err(|e| anyhow::anyhow!("{e}"))?;
-    accept_link(&welcome).map_err(|m| anyhow::anyhow!("{}", m.message("node", "control plane")))?;
+    let agreed = accept_link(&welcome).map_err(|m| anyhow::anyhow!("{}", m.message("node", "control plane")))?;
+    keep_link_pin(&node.home, &cfg.url, &agreed)?;
     if welcome.node != node.name {
         tracing::warn!(
             "the control plane knows this node as {}, and node.yaml calls it {}; set name: {} in node.yaml",
@@ -949,8 +950,65 @@ fn accept_link(
     contract::get("link").accept(welcome.contract.as_ref().unwrap_or(&before))
 }
 
+/// Keeps the link version and protections this node agreed with the control plane at `url`, and refuses a link that
+/// agrees less than before (`~/.local/state/fleetlayer/link-pins.json`, docs/compatibility.md): neither a plane talked
+/// down to an older handshake nor one without a protection it had gets this node's sessions.
+fn keep_link_pin(
+    home: &std::path::Path,
+    url: &str,
+    agreed: &fleetlayer_protocol::contract::Agreed,
+) -> anyhow::Result<()> {
+    use fleetlayer_protocol::contract::{self, Pin};
+    use std::collections::BTreeMap;
+    let path = home.join(".local/state/fleetlayer/link-pins.json");
+    let mut pins: BTreeMap<String, Pin> = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+        Err(e) => anyhow::bail!("{}: {e}", path.display()),
+    };
+    match contract::get("link").check_pin(pins.get(url), agreed, "control plane") {
+        Ok(pin) if pins.get(url) == Some(&pin) => Ok(()),
+        Ok(pin) => {
+            pins.insert(url.to_string(), pin);
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_string_pretty(&pins)? + "\n")?;
+            std::fs::rename(&tmp, &path)?;
+            Ok(())
+        }
+        Err(why) => {
+            tracing::warn!(%url, "{why}");
+            anyhow::bail!(
+                "{why}. If the control plane at {url} was rolled back on purpose, take its entry out of {} to link to \
+                 it again",
+                path.display()
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A node keeps what it agreed with each plane, and refuses one that later agrees less.
+    #[test]
+    fn the_node_pins_the_link_it_agreed_and_refuses_less() {
+        use fleetlayer_protocol::contract::Agreed;
+        let home = tempfile::tempdir().unwrap();
+        let agreed = |caps: &[&str]| Agreed {
+            version: 1,
+            capabilities: caps.iter().map(|c| c.to_string()).collect(),
+            deprecations: vec![],
+        };
+        let url = "wss://plane.example/v1/link";
+        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names", "send-left"])).unwrap();
+        super::keep_link_pin(home.path(), url, &agreed(&["sealed-names"])).unwrap();
+        let e = super::keep_link_pin(home.path(), url, &agreed(&["send-left"])).unwrap_err().to_string();
+        assert!(e.contains("sealed-names") && e.contains("link-pins.json"), "{e}");
+        super::keep_link_pin(home.path(), "wss://another.example/v1/link", &agreed(&[])).unwrap();
+    }
+
     /// A control plane from before contracts answers without one, which is link 1; an answer outside what the node
     /// offered is refused with a message saying which side to upgrade.
     #[test]

@@ -56,5 +56,5 @@ jobs:
           {
             echo "## This build against $COMPAT_TAG"
             echo
-            grep -E ': (linked|refused cleanly|neither linked nor told why)$' "$RUNNER_TEMP/compat.log" | sed 's/^/- /' || echo "- the test didn't run: see its log"
+            grep -E ': (linked|refused cleanly|neither linked nor told why)' "$RUNNER_TEMP/compat.log" | sed 's/^/- /' || echo "- the test didn't run: see its log"
           } >> "$GITHUB_STEP_SUMMARY"

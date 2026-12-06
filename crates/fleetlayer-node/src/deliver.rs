@@ -728,7 +728,8 @@ pub async fn deliver(
     // A session paused for usage gets nothing automatic until it carries on: held, and the sender told. One that
     // carried on but is still being handed what was held gets it after those, in the order it was sent.
     if !hold.pass
-        && let Some((why, n)) = node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await
+        && let Some((why, n)) =
+            node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await
     {
         return Err(match why {
             crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n),
@@ -865,7 +866,8 @@ pub async fn release(node: &Node, session_id: String) {
                 h.deliver.from.label
             );
             notice(node, &session, text, &pass).await;
-        } else if let Err(e) = deliver(node, &session, &h.deliver, true, Hold { sealed: h.sealed, ..pass.clone() }).await
+        } else if let Err(e) =
+            deliver(node, &session, &h.deliver, true, Hold { sealed: h.sealed, ..pass.clone() }).await
             && not_delivered(&e)
         {
             // a certain refusal is reported; one that may have arrived counts as handed over
@@ -983,6 +985,7 @@ pub fn turn_of(d: &Deliver, at: jiff::Timestamp) -> ext::Turn {
             DeliveryKind::Event => "event".into(),
             DeliveryKind::Message => "message".into(),
             DeliveryKind::Wake => "wake".into(),
+            DeliveryKind::Unknown => "unknown".into(),
         }),
     }
 }

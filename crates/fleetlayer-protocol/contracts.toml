@@ -10,6 +10,10 @@
 # The control plane's database isn't here: its version is its highest migration (refuse_newer). Nor is MCP: the
 # node speaks MCP's own dated versions (fleetlayer_protocol::mcp::PROTOCOL_VERSIONS).
 #
+# A capability marked `pinned = true` is a protection rather than a feature: once two sides agree it, each refuses
+# the other without it (contract::Pin), so a rollback that loses a feature still links, but nobody can strip a
+# protection off the handshake.
+#
 # build.rs checks this file and turns it into fleetlayer_protocol::contract::CONTRACTS.
 
 [contract.link]
@@ -19,8 +23,9 @@ version = 1
 oldest = 1
 released = { 1 = "0.4.29" }
 capabilities = [
-  # The control plane seals session names to the node's key (the welcome's sealedNames).
-  { name = "sealed-names", since = 1 },
+  # The control plane seals session names to the node's key (the welcome's sealedNames). Pinned: a protection, so a
+  # node that agreed it refuses that plane without it.
+  { name = "sealed-names", since = 1, pinned = true },
   # The node sends a say left in a session's input box (POST /v1/sessions/send-anyway) and resolves it by itself
   # (sessions' meta leftSays and resolvedSays): apps show Send anyway and Retry only on nodes that agreed it.
   { name = "send-left", since = 1 },
