@@ -135,6 +135,20 @@ pub(crate) fn write_settings(path: &Path, before: &Value, mut after: Value) -> R
     if after == *before {
         return Ok(false);
     }
+    // Something else may have written the file since it was read (Claude Code itself, a sync): leave its change
+    // alone, and the next pass tries again from what it wrote. A file that was missing must still be missing.
+    let now = match std::fs::read(path) {
+        Ok(b) => Some(serde_json::from_slice::<Value>(&b).map_err(|e| format!("{} isn't JSON: {e}", path.display()))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("reading {}: {e}", path.display())),
+    };
+    let unchanged = match &now {
+        Some(v) => v == before,
+        None => before.as_object().is_some_and(Map::is_empty),
+    };
+    if !unchanged {
+        return Err(format!("{} changed while it was being edited; not written", path.display()));
+    }
     crate::trust::write_atomic(path, &serde_json::to_vec_pretty(&after).map_err(|e| e.to_string())?)?;
     Ok(true)
 }

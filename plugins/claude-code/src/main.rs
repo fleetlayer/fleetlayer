@@ -291,7 +291,6 @@ impl Handler for Shared {
     }
 }
 
-/// Install (or take out) the hooks, keep them installed, and follow what they report.
 /// Put the basics hook in or take it out, as `want` says (`basics.rs`).
 fn set_basics(settings: &Path, want: bool) {
     match basics::set(settings, want) {
@@ -302,19 +301,7 @@ fn set_basics(settings: &Path, want: bool) {
     }
 }
 
-/// Without the prompt hooks: only the basics hook, put back every 5 minutes if something rewrote the settings file.
-fn keep_basics(settings: PathBuf, want: bool) {
-    set_basics(&settings, want);
-    if want {
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_secs(300)).await;
-                set_basics(&settings, true);
-            }
-        });
-    }
-}
-
+/// Install (or take out) the hooks, keep them installed, and follow what they report.
 async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: PathBuf, want: bool, basics: bool) {
     {
         let mut started = plugin.hooks_started.lock().await;
@@ -323,8 +310,10 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
         }
         *started = true;
     }
+    // The basics hook once, as the node starts: one taken out by hand stays out until the next start (`basics: false`
+    // takes it out for good), and it's written before the prompt hooks' task starts, so the two never write at once.
+    set_basics(&settings, basics);
     if !want {
-        keep_basics(settings.clone(), basics);
         match hooks::uninstall(&settings) {
             Ok(true) => tracing::info!("took Fleetlayer's hooks out of {}", settings.display()),
             Ok(false) => {}
@@ -337,7 +326,6 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
         Ok(exe) => hooks::command(&exe, &home),
         Err(e) => {
             tracing::warn!("can't tell where fleetlayer-claude-code is ({e}); not installing the prompt hooks");
-            keep_basics(settings, basics);
             return;
         }
     };
@@ -349,8 +337,6 @@ async fn start_hooks(plugin: Arc<Plugin>, peer: Peer, home: PathBuf, settings: P
                 Ok(false) => {}
                 Err(e) => tracing::warn!("installing the prompt hooks in {}: {e}", settings.display()),
             }
-            // In the same task as the prompt hooks, so the two never write the settings file at once.
-            set_basics(&settings, basics);
             tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });

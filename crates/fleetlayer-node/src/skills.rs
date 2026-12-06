@@ -58,7 +58,17 @@ pub fn targets(home: &Path) -> Vec<PathBuf> {
 /// Install at start, as node.yaml says (`skills:`, default on).
 pub fn at_start(enabled: bool, home: &Path, version: &str) -> Report {
     if !enabled {
-        return Report { note: Some("turned off in node.yaml (skills: false)".into()), ..Default::default() };
+        // Turned off: the skills an earlier start installed go too (only Fleetlayer's, by their marker), so nothing
+        // still reads them (Claude Code's basics hook prints the `fleetlayer` skill's basics.md).
+        let mut report = remove_ours(&targets(home));
+        report.note = Some(match report.note.take() {
+            Some(e) => format!("turned off in node.yaml (skills: false); {e}"),
+            None => "turned off in node.yaml (skills: false)".into(),
+        });
+        if !report.removed.is_empty() {
+            tracing::info!(removed = ?report.removed, "skills removed (skills: false)");
+        }
+        return report;
     }
     let Some(src) = shipped() else {
         return Report {
@@ -82,6 +92,35 @@ pub fn at_start(enabled: bool, home: &Path, version: &str) -> Report {
     }
     if let Some(n) = &report.note {
         tracing::warn!("skills: {n}");
+    }
+    report
+}
+
+/// Remove every skill folder Fleetlayer wrote (its marker there) from each of `targets`, leaving everyone else's, and
+/// never through a symbolic link.
+pub fn remove_ours(targets: &[PathBuf]) -> Report {
+    let mut report = Report::default();
+    let mut errors = vec![];
+    for target in targets {
+        if [target.parent(), Some(target.as_path())]
+            .into_iter()
+            .flatten()
+            .any(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
+        {
+            continue;
+        }
+        for e in std::fs::read_dir(target).into_iter().flatten().flatten() {
+            let Some(name) = e.file_name().to_str().map(String::from) else { continue };
+            if matches!(ours(&e.path()), Some(Some(_))) {
+                match std::fs::remove_dir_all(e.path()) {
+                    Ok(()) => report.removed.push(format!("{}/{name}", target.display())),
+                    Err(err) => errors.push(format!("{}: {err}", e.path().display())),
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        report.note = Some(errors.join("; "));
     }
     report
 }
@@ -332,5 +371,22 @@ mod tests {
         assert_eq!(targets(t.path()), [t.path().join(".agents/skills")]);
         std::fs::create_dir(t.path().join(".claude")).unwrap();
         assert_eq!(targets(t.path()), [t.path().join(".claude/skills"), t.path().join(".agents/skills")]);
+    }
+
+    #[test]
+    fn turned_off_removes_only_fleetlayers_skills() {
+        let t = tempfile::tempdir().unwrap();
+        let (src, target) = (t.path().join("src"), t.path().join("skills"));
+        std::fs::create_dir_all(src.join("fleetlayer")).unwrap();
+        std::fs::write(src.join("fleetlayer/SKILL.md"), "v1").unwrap();
+        std::fs::write(src.join("fleetlayer/basics.md"), "basics").unwrap();
+        std::fs::create_dir_all(target.join("mine")).unwrap();
+        std::fs::write(target.join("mine/SKILL.md"), "mine").unwrap();
+        install(&src, std::slice::from_ref(&target), "0.4.30");
+        assert!(target.join("fleetlayer/basics.md").exists());
+        let r = remove_ours(std::slice::from_ref(&target));
+        assert_eq!(r.removed.len(), 1);
+        assert!(!target.join("fleetlayer").exists());
+        assert_eq!(std::fs::read_to_string(target.join("mine/SKILL.md")).unwrap(), "mine");
     }
 }

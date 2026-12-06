@@ -27,7 +27,9 @@ and they say which choices are yours (how much your agents do without asking you
 hook prints `~/.claude/skills/fleetlayer/basics.md`, which the node installs with the skills, and Claude Code adds
 what it prints to the session's context. Your `CLAUDE.md` isn't touched. To turn it off, set `basics: false` in the
 Claude Code plugin's `config:` in `node.yaml` and restart the node: the plugin takes the hook out and leaves every
-other setting and hook as it was. With `skills: false` the file isn't installed, so the hook prints nothing.
+other setting and hook as it was. The hook is written once, when the node starts: if you delete it by hand it stays
+gone until the next start, so use `basics: false` to turn it off for good. With `skills: false` the node removes the
+skills it installed, `basics.md` with them, so the hook prints nothing.
 
 ```yaml
 plugins:
@@ -103,7 +105,8 @@ commit of main).
 - **It never writes through a symbolic link.** If `~/.claude`, `~/.claude/skills` or `~/.agents/skills` is a link
   (into a dotfiles repo, say), the node writes nothing there and `fleetlayer status` says why: copy the skills by hand
   (below) into the real folder.
-- **To install none**, put `skills: false` in the node's `node.yaml`.
+- **To install none**, put `skills: false` in the node's `node.yaml`. At its next start the node also removes the
+  skills it installed before (the folders with its `.fleetlayer` mark), and leaves your own.
 - **A node not installed from a release** (built from source, a package) has no skills to copy, and `fleetlayer
   status` says that too. Copy them by hand from a checkout of the release you run:
 

@@ -20,23 +20,44 @@ const MARK: &str = "# fleetlayer-claude-code basics";
 pub const COMMAND: &str =
     "cat \"$HOME\"/.claude/skills/fleetlayer/basics.md 2>/dev/null || true # fleetlayer-claude-code basics";
 
-fn ours(entry: &Value) -> bool {
-    entry["hooks"]
-        .as_array()
-        .is_some_and(|hs| hs.iter().any(|h| h["command"].as_str().is_some_and(|c| c.ends_with(MARK))))
+/// Whether one hook (an item of an entry's `hooks`) is this one.
+fn ours(hook: &Value) -> bool {
+    hook["command"].as_str().is_some_and(|c| c.ends_with(MARK))
 }
 
-/// Put the basics hook in `settings` (`on`), or take it out, leaving every other hook. True when the file changed.
+/// Put the basics hook in `settings` (`on`), or take it out, leaving every other hook. Only the hook itself is taken
+/// out of an entry that holds others too; an entry left empty by that goes. A hook already there as it should be stays
+/// where it is. True when the file changed.
 pub fn set(settings: &Path, on: bool) -> Result<bool, String> {
     let Some((path, before)) = crate::hooks::read_settings(settings, on)? else { return Ok(false) };
     let mut after = before.clone();
     let hooks = crate::hooks::hooks_of(&mut after, &path)?;
     let list = hooks.entry("SessionStart").or_insert_with(|| Value::Array(vec![]));
     let list = list.as_array_mut().ok_or_else(|| format!("hooks.SessionStart in {} isn't a list", path.display()))?;
-    list.retain(|e| !ours(e));
-    if on {
-        // Not async: Claude Code reads what it prints before the session's first turn.
-        list.push(json!({"hooks": [{"type": "command", "command": COMMAND, "timeout": 5}]}));
+    // Not async: Claude Code reads what it prints before the session's first turn.
+    let want = json!({"type": "command", "command": COMMAND, "timeout": 5});
+    let mut kept = false;
+    let mut emptied = vec![];
+    for (i, entry) in list.iter_mut().enumerate() {
+        let Some(hs) = entry.get_mut("hooks").and_then(Value::as_array_mut) else { continue };
+        let n = hs.len();
+        hs.retain(|h| {
+            if !ours(h) {
+                return true;
+            }
+            let keep = on && !kept && *h == want;
+            kept |= keep;
+            keep
+        });
+        if n > 0 && hs.is_empty() {
+            emptied.push(i);
+        }
+    }
+    for i in emptied.into_iter().rev() {
+        list.remove(i);
+    }
+    if on && !kept {
+        list.push(json!({"hooks": [want]}));
     }
     crate::hooks::write_settings(&path, &before, after)
 }
@@ -110,5 +131,30 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("basics.md"), "# Fleetlayer basics\n").unwrap();
         assert_eq!(run(), "# Fleetlayer basics\n");
+    }
+
+    #[test]
+    fn only_the_hook_leaves_an_entry_shared_with_theirs_and_a_hook_in_place_stays_put() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        let mine = json!({"type": "command", "command": COMMAND, "timeout": 5});
+        let theirs = json!({"type": "command", "command": "~/bin/their-greeting"});
+        let shared = json!({"hooks": {"SessionStart": [{"hooks": [theirs, mine]}, {"hooks": [theirs]}]}});
+        std::fs::write(&p, serde_json::to_vec(&shared).unwrap()).unwrap();
+        assert!(!set(&p, true).unwrap(), "already there, not last: left where it is");
+        assert!(set(&p, false).unwrap());
+        let v: Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(v["hooks"]["SessionStart"], json!([{"hooks": [theirs]}, {"hooks": [theirs]}]));
+    }
+
+    #[test]
+    fn the_persons_keys_keep_their_order() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, r#"{"zebra": 1, "hooks": {"Stop": []}, "alpha": 2}"#).unwrap();
+        set(&p, true).unwrap();
+        set(&p, false).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.find("zebra").unwrap() < text.find("alpha").unwrap(), "{text}");
     }
 }

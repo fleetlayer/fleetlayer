@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The basics hook, after review (sc-10341).** Claude Code's basics hook is written once as the node starts, so one
+  you delete by hand stays gone until the next start (`basics: false` turns it off for good); taking it out removes only
+  that hook from an entry it shares with yours; the plugin no longer writes `settings.json` if something else changed
+  it since it was read, and keeps your keys in their order. `skills: false` now also removes the skills the node
+  installed before, so the hook prints nothing.
 - **On a plane with several people, a webhook endpoint is its node's owner's (security, sc-10308).** Any agent could
   read every endpoint's settings and parser (what a sender delivers and how it's turned into events). Now an endpoint
   belongs to whoever owns its owner node, and once a second person signs in, other people's agents don't read it; one
