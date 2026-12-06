@@ -135,6 +135,11 @@ class AppModel(
     private val summaryCrypto: PlaneRootCrypto? = null,
     /** Where each node's signing key is pinned the first time a sealed summary from it is opened. */
     private val senderPins: TokenStore = MemoryTokens(),
+    /**
+     * Sending a secret to a machine with the fleet's client and this phone's approver key (sc-10401): null where the
+     * phone can't (no approver key that counts yet, no sign-in service, no sealing on this platform).
+     */
+    private val secretSenderFor: (Client<Transport>, Approver?) -> SecretSender? = { _, _ -> null },
 ) {
     /** Every fleet the phone is signed in to, and the one being shown. */
     var accounts: List<Account> by mutableStateOf(accounts)
@@ -428,6 +433,18 @@ class AppModel(
     fun planeRoots(): PlaneRoots? {
         val client = client ?: return null
         return planeRootsFor(client, current ?: return null)
+    }
+
+    /**
+     * Sending a secret to `session`'s machine and telling the session; null where this phone can't, or the machine isn't
+     * one of the person's own (a session shared with them, a node shared with them): its node takes secrets only from its
+     * owner, and checks that itself.
+     */
+    fun secretSender(session: Session): SecretSender? {
+        val client = client ?: return null
+        if (session.sharedBy != null || fleet.nodes.none { it.name == session.node && it.shared != true }) return null
+        val approvals = approvals
+        return secretSenderFor(client, approvals?.approver?.takeIf { approvals.enrolment?.active == true })
     }
 
     /** Making this phone a reader of the shown fleet's sealed summaries; null where it has no sealing key or root. */

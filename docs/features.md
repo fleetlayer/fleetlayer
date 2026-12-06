@@ -83,7 +83,7 @@ Everything Fleetlayer does today, with a link to the page that explains each. Wh
 - [Access rules, approvals and a tamper-evident audit log](access-control.md)
 - [Agents that read strangers' text, kept in a Unix user of their own](guides/untrusted-input.md)
 - [Secrets per role from 1Password, scrubbed from what leaves a machine](credentials.md)
-- [Hand an agent a key without pasting it into the chat: sealed on your machine, kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
+- [Hand an agent a key without pasting it into the chat: sealed on your machine or your phone, kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
 - [Passwords typed into a sign-in page for an agent that never sees them, approved with Face ID](plugins/1password.md#fill-a-sign-in-form)
 - [A secretspec provider: projects declare their secrets, Fleetlayer supplies them](guides/secretspec.md)
 - [OpenBao with no token on the machine: nodes prove who they are for a token that lasts minutes](guides/openbao.md)

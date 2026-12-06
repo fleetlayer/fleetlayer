@@ -50,6 +50,12 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **Send a secret from the phone to an agent's machine (sc-10401).** A session's menu has **Send a secret** on the
+  person's own machines: a name, the secret and the variable `fleetlayer secrets run` sets, signed with Face ID or a
+  fingerprint by the phone's approver key and sealed on the phone to the machine's two keys, so the control plane
+  carries only ciphertext. The phone checks the machine's keys at the fleet's sign-in service against the key a person
+  confirmed there, and the node's receipt against what it sent. The session is told it's there, never the value, and
+  nothing typed is kept. Android, and the iPhone from iOS 26 (CryptoKit's post-quantum HPKE seals it there).
 - **"What is Fleetlayer?", a page for someone you invite.** [What is Fleetlayer?](what-is-fleetlayer.md) explains it
   twice, in two tabs: **Standard** for someone a family member or colleague just invited (what agents can do for them,
   what stays private, and what to do next: a passkey, the phone app, a first chat), and **Technical** for the person

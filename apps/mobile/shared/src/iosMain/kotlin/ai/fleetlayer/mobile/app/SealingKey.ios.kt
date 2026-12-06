@@ -38,6 +38,9 @@ object IosSealingBridge {
 
     /** The plaintext of a (dearmored) age file sealed to the identity a seed makes, or null. */
     var open: ((NSData, NSData) -> NSData?)? = null
+
+    /** A secret put sealed to a node's X25519 and post-quantum recipients, armored, or null (AgeSeal.swift; sc-10401). */
+    var sealToNode: ((String, String, NSData) -> String?)? = null
 }
 
 /**

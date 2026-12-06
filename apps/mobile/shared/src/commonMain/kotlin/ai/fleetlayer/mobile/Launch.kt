@@ -3,16 +3,19 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.AppModel
 import ai.fleetlayer.mobile.app.ApprovalSigner
+import ai.fleetlayer.mobile.app.Approver
 import ai.fleetlayer.mobile.app.Folder
 import ai.fleetlayer.mobile.app.Handoff
 import ai.fleetlayer.mobile.app.ApproverHardware
 import ai.fleetlayer.mobile.app.CrashReports
 import ai.fleetlayer.mobile.app.DemoLock
+import ai.fleetlayer.mobile.app.DemoSecretSender
 import ai.fleetlayer.mobile.app.DemoSigner
 import ai.fleetlayer.mobile.app.Fetch
 import ai.fleetlayer.mobile.app.FileIconPictures
 import ai.fleetlayer.mobile.app.HardwareSigner
 import ai.fleetlayer.mobile.app.HttpTransport
+import ai.fleetlayer.mobile.app.IssuerReads
 import ai.fleetlayer.mobile.app.Lock
 import ai.fleetlayer.mobile.app.MemoryIconPictures
 import ai.fleetlayer.mobile.app.MemoryTokens
@@ -24,6 +27,8 @@ import ai.fleetlayer.mobile.app.PlaneRoots
 import ai.fleetlayer.mobile.app.Preferences
 import ai.fleetlayer.mobile.app.RefusingSigner
 import ai.fleetlayer.mobile.app.Saved
+import ai.fleetlayer.mobile.app.SecretPutter
+import ai.fleetlayer.mobile.app.SecretSender
 import ai.fleetlayer.mobile.app.HandoffSession
 import ai.fleetlayer.mobile.app.ShareIn
 import ai.fleetlayer.mobile.app.ShareSuggestions
@@ -36,6 +41,7 @@ import ai.fleetlayer.mobile.app.fileStores
 import ai.fleetlayer.mobile.app.memoryPictures
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.platformNodeSealer
 import ai.fleetlayer.mobile.core.platformPlaneRootCrypto
 import ai.fleetlayer.mobile.core.Grouping
 import ai.fleetlayer.mobile.core.ViewSettings
@@ -115,6 +121,7 @@ fun launch(
         sealingKey = phone.sealingKey,
         summaryCrypto = platformPlaneRootCrypto(),
         senderPins = phone.secrets,
+        secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -251,6 +258,7 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
         planeRootsFor = { client, account ->
             if (options.root && account.address == DemoOptions.ADDRESS) DemoPlane.roots(client, account.address) { options.launched.epochSeconds } else null
         },
+        secretSenderFor = { _, _ -> DemoSecretSender() },
     )
     if (options.approver) scope.launch { model.approvals?.setUp() }
     // The pictures of the Custom grouping and its Groups page, with one group in it.
@@ -263,6 +271,18 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
     }
     val lock = Lock(if (options.locked) DemoLock() else OpenLock())
     return Launched(options, model, lock)
+}
+
+/**
+ * Sending secrets from this phone, with its approver key once it counts, to a fleet with a sign-in service (an
+ * `https` one), where the platform can seal to a node's keys.
+ */
+private fun secretPutter(fetch: Fetch, client: Client<*>, approver: Approver?): SecretSender? {
+    val issuer = approver?.fleet?.issuer?.takeIf { it.startsWith("https://") } ?: return null
+    val sealer = platformNodeSealer() ?: return null
+    val crypto = platformPlaneRootCrypto() ?: return null
+    val reads = IssuerReads { url -> fetch.get(url, timeoutMillis = 15_000, most = 64_000).let { it.status to it.body.decodeToString() } }
+    return SecretPutter(reads, client, approver, issuer, sealer, crypto) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 }
 
 /** Any address but the made-up fleets' in the made-up fleet's launch: no answer. */

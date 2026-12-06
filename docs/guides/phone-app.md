@@ -204,6 +204,29 @@ to a different question, and a second answer is told who answered first and from
 one person (`to`) is shown only to them. `shared/.../core/Forms.kt`, `app/Chats.kt` (`forms`, `answerForm`),
 `ui/ChatList.kt` (`FormView`).
 
+## Sending a secret to a machine
+
+A session's menu has **Send a secret** (sc-10401) on the person's own machines, once the phone's approver key counts:
+a name, the secret, and the variable the machine's `fleetlayer secrets run` sets. It's the device half of
+[handing a secret to a session](../credentials.md#handing-a-secret-to-a-session), and the phone does what a node does
+for `fleetlayer secrets put`:
+- It reads the machine's sealing keys from the fleet's sign-in service (`workload/node_keys`), never the control plane,
+  and checks the binding's Ed25519 signature against the workload key a person confirmed there, for this tenant and
+  this machine. The tenant and the person come from the sign-in service's record of the phone's own approver key
+  (`workload/approver_keys`), which is what the machine checks the signature against.
+- The approver key that approves signs the put behind Face ID or a fingerprint, under its own domain
+  (`fleetlayer-secret-put/device/1`), so the signature can't stand for an approval.
+- The phone seals it to both of the machine's age keys, the post-quantum one inside, so the control plane carries
+  ciphertext only. On Android that's BouncyCastle (`AgeSeal` in `AgePq.kt`); on iOS, Kotlin/Native can't call
+  CryptoKit, so `AgeSeal.swift` does it with CryptoKit's X-Wing HPKE (iOS 26 and later) through `IosSealingBridge`.
+  Both were checked against the `age` command's own reading of what they wrote.
+- The machine answers with a receipt (a hash of the put's nonce); a wrong one isn't shown as sent.
+
+Nothing typed is kept: no draft, no saved state, no log. The sheet is left out of the app switcher's picture (and, on
+Android, out of screenshots). The made-up fleet's
+sender stands in for the sign-in service, the prompt and the machine (`DemoSecretSender`). `core/SecretPut.kt`,
+`app/SecretSender.kt`, `ui/SecretSheet.kt`.
+
 ## A website's icon from its address
 
 Asking a site for `/favicon.ico` gets a 16-pixel icon or nothing. Read the front page's `<link rel="…icon…">` tags

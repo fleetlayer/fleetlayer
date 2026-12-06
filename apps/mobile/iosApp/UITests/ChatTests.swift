@@ -399,4 +399,35 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(element(app, containing: "Shared with design").waitForExistence(timeout: 5), "the footer says who reads it")
         shot("14-shared")
     }
+
+    /// 15. A secret sent to the session's machine from its menu (sc-10401): name, secret and variable, then Send. The
+    /// made-up fleet's sender stands in for the sign-in service, Face ID and the node.
+    func test15SendsASecretToTheMachine() {
+        let app = launch()
+        let more = app.descendants(matching: .any)["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 5), "the session's menu")
+        more.tap()
+        let item = element(app, containing: "Send a secret")
+        XCTAssertTrue(item.waitForExistence(timeout: 5), "Send a secret in the menu")
+        item.tap()
+        XCTAssertTrue(element(app, containing: "To server").waitForExistence(timeout: 5), "the sheet names the machine")
+        let send = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch
+        XCTAssertFalse(send.isEnabled, "nothing to send yet")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Name'")).firstMatch.tap()
+        let tip = app.buttons["Continue"]
+        if tip.waitForExistence(timeout: 2) { tip.tap() }
+        app.typeText("github")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Secret'")).firstMatch.tap()
+        app.typeText("ghp_made_up")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'GITHUB_TOKEN'")).firstMatch.tap()
+        app.typeText("github_token")
+        XCTAssertFalse(element(app, containing: "ghp_made_up").exists, "the secret isn't shown")
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "value == 'GITHUB_TOKEN'")).firstMatch.exists, "the variable in capitals")
+        shot("15-typed")
+        send.tap()
+        XCTAssertTrue(element(app, containing: "Sent to server").waitForExistence(timeout: 10), "it says it went, and to where")
+        shot("15-sent")
+        app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Done'")).firstMatch.tap()
+        XCTAssertTrue(element(app, containing: "Send a secret").waitForNonExistence(timeout: 5), "the sheet closes")
+    }
 }

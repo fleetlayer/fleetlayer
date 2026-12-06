@@ -35,6 +35,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             let sealing = IosSealingBridge.shared
             sealing.recipient = { seed in SealingIdentity.of(seed as Data)?.recipient }
             sealing.open = { seed, file in SealingIdentity.of(seed as Data)?.open(file as Data) }
+            sealing.sealToNode = { x25519, pq, plain in try? AgeSeal.nested(x25519: x25519, pq: pq, plain: plain as Data) }
         }
         UNUserNotificationCenter.current().delegate = self
         PlaneRootKeys.install()

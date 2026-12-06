@@ -176,8 +176,9 @@ fleetlayer secrets put openai --node laptop --env OPENAI_API_KEY --session app-b
   signs the fleet it puts in, and names the node by its own name. A variable another put secret sets stays that
   secret's: a second put naming it is refused. A node that isn't enrolled for workload
   identity, or whose owner can't be checked right now, refuses every device put. The device sends it to the control plane's
-  `POST /v1/secrets/put` with its device token, checked as the person's `put_secret`; the Fleetlayer app's button for it
-  comes next.
+  `POST /v1/secrets/put` with its device token, checked as the person's `put_secret`. In the Fleetlayer phone app it's
+  **Send a secret** in a session's menu (on your own machines, once the phone approves): a name, the secret, and the
+  variable its sessions get, then Face ID or a fingerprint. The session is told the secret is there, never what it is.
 
 ### Scrubbing what leaves a node
 

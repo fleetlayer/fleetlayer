@@ -144,10 +144,13 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     // Whom it's shared with, and Share in the menu when the fleet says the person may share it.
     val sharing = remember(session.id, model.client) { model.sharing(session) }
     var sharingShown by remember { mutableStateOf(false) }
+    val secrets = remember(session.id, model.client, model.approvals?.enrolment) { model.secretSender(session) }
+    var secretShown by remember { mutableStateOf(false) }
     val startPage = LocalStartPage.current
     LaunchedEffect(sharing) {
         sharing?.load()
         if (startPage == "share" && sharing?.mayShare == true) sharingShown = true
+        if (startPage == "secret" && secrets != null) secretShown = true
     }
     // Raised to bring the list back to the newest message; a search's hit to bring into view.
     var jump by remember { mutableStateOf(0) }
@@ -222,6 +225,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             })
                             if (agents.isNotEmpty()) add(MenuItem("Subagents (${agents.size})", Symbols.branch) { choosingAgent = true })
                             if (sharing?.mayShare == true) add(MenuItem("Share", Symbols.share) { sharingShown = true })
+                            if (secrets != null) add(MenuItem("Send a secret", Symbols.lockFill) { secretShown = true })
                         },
                         dismiss = { menu = false },
                         place = MenuPlace.BELOW_END,
@@ -249,6 +253,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     if (choosingAgent) AgentList(agents, agent, choose = { agent = it }, dismiss = { choosingAgent = false })
     looking?.let { ToolDetail(session, agent, it, user) { looking = null } }
     if (sharingShown && sharing != null) ShareSheet(sharing) { sharingShown = false }
+    if (secretShown && secrets != null) SecretSheet(session, secrets) { secretShown = false }
 
     // A search's hit: its conversation (a subagent's, if it's there), older pages until the hit's line is held, then
     // the row it's in, brought into view.

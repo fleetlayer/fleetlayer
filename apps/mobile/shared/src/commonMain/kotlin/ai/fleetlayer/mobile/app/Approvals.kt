@@ -11,6 +11,7 @@ import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Decided
 import ai.fleetlayer.mobile.core.ListedApproval
 import ai.fleetlayer.mobile.core.OtherFleet
+import ai.fleetlayer.mobile.core.SecretPuts
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.approval
 import ai.fleetlayer.mobile.core.approvals
@@ -196,6 +197,13 @@ class Approver(
         if (!Approval.isID(id)) throw APIError.NotFound
         return client.approval(id, read(id))
     }
+
+    /**
+     * Signs a secret put's body (sc-10401) with the key that approves, after the person's face or finger, showing
+     * `reason`. Only under the device-put domain ([SecretPuts.deviceMessage]), so it can't stand for a decision.
+     */
+    suspend fun signPut(body: String, reason: String): ByteArray =
+        signer.sign(SecretPuts.deviceMessage(body), ApproverKeyKind.SIGN, reason)
 
     /** Approves (with the person's face or finger, showing `reason`) or refuses (no prompt) the request as it was fetched. */
     suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {
