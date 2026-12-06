@@ -78,8 +78,23 @@ the admins' machines seal each new summary to the phone too, and the phone shows
 summary only when it's sealed to it, it's for the node and session it's shown under, and that node's signing key
 signed it, the key the fleet lists for the node and that the phone pinned the first time it opened one from it (a
 changed key isn't believed). Summaries it can't open show no line. The Android app has it, and the iPhone app from
-iOS 26 (its key in the phone's own Keychain, never synced); the Mac app and a member's own devices come later
-(sc-10321).
+iOS 26 (its key in the phone's own Keychain, never synced); the Mac app comes later.
+
+**A person's own devices.** A machine a person owns (as an admin confirmed it at the sign-in service) also seals each
+summary to the devices that person recorded at the sign-in service herself: each device's key signed by its approver
+key, which the sign-in service pinned to her, and confirmed with her passkey (the sign-in service checks both, and the
+node takes its word, as for owners). Admins can remove a device (a lost phone), never add one. The node asks the sign-in
+service for its owner's devices with a signed request, which it answers only to that person's own machines, and checks
+that the answer is for her. Each answer carries her set's version, kept on disk, so an older set (one that still lists a
+removed phone) is never taken again. A removed device stops getting new summaries within 15 minutes, or within an hour
+while the sign-in service can't be reached (the last answer serves that long); a refusal from it means no devices at
+once. A sign-in service restored from a backup with an older version is refused until `person-devices-seen.json` in the
+node's state folder is deleted. A machine owned by a team, the organisation or nobody seals to no one's own devices (the
+admins' devices follow `adminDevices`, above), and neither does one whose owner isn't confirmed. Session names don't
+follow yet: on her phone they stay unreadable until the sealed directory does the same. Recording a device needs the
+sign-in service's page and the app's part, which come next (sc-10382); until then a member's phone shows her own
+machines' summaries as sealed.
+
 
 **Once on, it stays on.** The first time a node hears that summaries are sealed, it records when
 (`~/.local/state/fleetlayer/sealed-summaries`) and seals from then on, whatever the control plane says later. While

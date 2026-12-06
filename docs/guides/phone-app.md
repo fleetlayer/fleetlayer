@@ -309,6 +309,18 @@ Files of any kind take three things the pictures didn't:
 - **Swift 6 and Kotlin objects.** A Kotlin class isn't `Sendable`, so the extension loads tuples of `String`, `Data`
   and `Int64` off the main actor and builds `SharedItems` (the Kotlin side's collector) on it.
 
+## Reading your own summaries: the key goes to the sign-in service, signed by the device
+
+A phone opens sealed summaries with its own sealing key (`SealingKey`: kept on the phone, never synced). An admin's
+phone binds it to the plane root (the plane root settings). A person's own phone will record it at the sign-in service
+instead ([summaries](../plugins/summaries.md#sealed-summaries)), so her machines seal to it. Nodes already ask for those
+keys; the app's part and the sign-in service's page come next (sc-10382), like this: the app signs the key with the
+device's approver key, which the sign-in service already pinned to her, and the sign-in service's page will confirm it
+with her passkey, showing the device's name and a short fingerprint the app shows too. It will be part of her sign-in,
+never a button she has to find, and the screens never say "sealing key". The key is sent by POST from the app, never in
+a link, since a link someone else sent her could carry their key. The page returns to the app's callback scheme, which
+the sign-in service takes only from its own list.
+
 ## Approving with Touch ID or Face ID: what's read is what's signed
 
 A prompt that shows text handed to it by whoever launched it can be made to show one thing and approve another. So

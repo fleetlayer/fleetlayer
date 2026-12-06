@@ -340,8 +340,12 @@ pub async fn verified_binding(node: &Node, target: &str) -> Result<Option<(wl::B
     Ok(Some((binding, wl::fingerprint(&raw))))
 }
 
-/// A signed form to the sign-in service; its JSON answer, or its error in words.
-async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, String> {
+/// A signed form to the sign-in service: its status and JSON answer, or why it didn't answer.
+pub(crate) async fn post_answer(
+    url: &str,
+    key: &wl::NodeKey,
+    req: &wl::Request,
+) -> Result<(reqwest::StatusCode, Value), String> {
     let (body, sig) = key.sign(req);
     let resp = client()?
         .post(url)
@@ -350,7 +354,12 @@ async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, 
         .await
         .map_err(|e| format!("the sign-in service at {url} didn't answer: {}", e.without_url()))?;
     let status = resp.status();
-    let v = json_of(resp).await;
+    Ok((status, json_of(resp).await))
+}
+
+/// A signed form to the sign-in service; its JSON answer, or its error in words.
+async fn post(url: &str, key: &wl::NodeKey, req: &wl::Request) -> Result<Value, String> {
+    let (status, v) = post_answer(url, key, req).await?;
     if !status.is_success() {
         return Err(format!(
             "the sign-in service refused ({status}): {}",

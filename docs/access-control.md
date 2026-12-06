@@ -480,6 +480,11 @@ written by theirs only with an `allow` rule that names `write`. The tenant's fir
 owned when they joined, so requests about those go to them alone, not to every admin: give a node to the tenant (`fleetlayer-control node owner <node> tenant`) to share its
 requests among the admins.
 
+Sealed summaries follow the same owners, as an admin confirmed them at the [sign-in service](plugins/signin.md): the
+admins' devices read the summaries of the admins' machines, a person's own devices read those of her machines, and with
+`summaries: {same_owner: true}` a machine seals only to other machines with its owner
+([summaries](plugins/summaries.md#sealed-summaries)).
+
 Whoever it goes to sees it (`GET /v1/approvals`, the app, their phone's push) and decides it, with their device, approve
 token or passkey; nobody else does. A person also sees their own agents' requests, without deciding the ones that go to
 someone else. The admin token and the operator's command line still decide anything, and the audit log then says whose

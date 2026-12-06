@@ -50,6 +50,11 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A person's own machines seal summaries to her own devices (sc-10321, the node's part).** A machine a person
+  owns asks the sign-in service, with a signed request, for the devices she recorded there and seals each summary to
+  them too; the answer's version is kept on disk so a removed phone is never brought back by an older answer, and a
+  sign-in service without the request means no devices. Machines of a team, the organisation or nobody are unchanged.
+  The sign-in service's page and the app's button come next (sc-10382).
 - **Sealed summaries and session names can go only to machines with the same owner (sc-10322).** With
   `summaries: {same_owner: true}` in node.yaml, a node seals them to itself and to the anchored nodes whose owner, as an
   admin confirmed it at the sign-in service, is its own, and believes them only from those: a member's summaries never

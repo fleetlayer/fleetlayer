@@ -70,6 +70,15 @@ handing over a machine you've used, clean up that home (or give them a Unix user
 with `fleetlayer-control --tenant home node rotate-token <machine>`. And invite yourself first: until an admin has
 signed up, whoever redeems the first admin invite owns every machine without an owner, which `invite add` warns about.
 
+**Their summaries are theirs** once summaries are sealed ([summaries](../plugins/summaries.md#sealed-summaries)).
+Confirm each machine's key at the sign-in service after its owner is set (`fleetlayer identity enrol` on it, then
+`/workload/confirm`): that's where nodes learn whose machine it is, never from the control plane. A machine confirmed
+from now on records its owner then; one confirmed before owners were recorded needs confirming again. Then set
+`summaries: {same_owner: true}` in every machine's node.yaml, so each seals its summaries and session names only to
+machines with the same owner. Your phone keeps reading your machines' summaries. Theirs will read their own once the app
+can record its key at the sign-in service (coming next); until then their phone shows their summaries as sealed, and
+session names on it stay unreadable for longer.
+
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are
 theirs alone: you see neither the machine nor its sessions, admin or not, and can't type into them.

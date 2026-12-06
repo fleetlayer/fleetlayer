@@ -352,6 +352,11 @@ async fn seal_now(node: &Node, r: &SummaryRecord) -> Result<SummaryRecord, Strin
     if admin_devices(fleet(node).await.as_ref()) {
         readers.extend(crate::seal_devices::readers(node).await);
     }
+    // Its owner's own devices, when a person owns it, as she recorded them at the sign-in service (sc-10321).
+    readers.extend(crate::person_devices::readers(node).await);
+    // One reader per key: an admin's phone can be both an admin device and her own.
+    let mut seen = std::collections::HashSet::new();
+    readers.retain(|r| seen.insert(r.kid().to_string()));
     seal_record(&signer, &node.name, r, &readers)
 }
 
