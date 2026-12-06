@@ -787,7 +787,7 @@ impl Engine {
         let l = &self.state.leases[&id];
         if l.phase == Phase::Waiting && !req.wait {
             let group = l.group.clone();
-            let holders = self.holders_in(&kind.name, group.as_deref());
+            let holders = self.holders_in(&kind.name, group.as_deref(), Some(&req.holder));
             let waiting = self.waiting_in(&kind.name, group.as_deref()).len().saturating_sub(1);
             self.state.leases.remove(&id);
             let no_room = (!self.has_room(kind)).then(|| {
@@ -799,20 +799,26 @@ impl Engine {
     }
 
     /// The holders a lease waits for: of its whole kind, or of its group (the value of the kind's `per` field).
+    /// As its own holder may read them: with the reasons of holders on its machine.
     pub fn holders_for(&self, id: u64) -> Vec<String> {
         let Some(l) = self.state.leases.get(&id) else { return vec![] };
-        self.holders_in(&l.kind, l.group.as_deref())
+        self.holders_in(&l.kind, l.group.as_deref(), Some(&l.holder))
     }
 
-    /// `<holder> since <time>: <reason>` for each held lease of a kind, or of one group of it.
-    fn holders_in(&self, kind: &str, group: Option<&str>) -> Vec<String> {
+    /// `<holder> since <time>` for each held lease of a kind, or of one group of it, with `: <reason>` for holders on
+    /// the same machine as `reader` (sc-10309): a lease's reason is its holder's, and these lines reach other people's
+    /// agents (a refusal, a waiting line, the plugin's status). None: no reasons at all.
+    fn holders_in(&self, kind: &str, group: Option<&str>, reader: Option<&str>) -> Vec<String> {
+        let node_of = |who: &str| who.rsplit_once('@').map(|(_, n)| n.to_string());
+        let near = |holder: &str| reader.is_some_and(|r| node_of(r).is_some() && node_of(r) == node_of(holder));
         self.state
             .leases
             .values()
             .filter(|l| l.kind == kind && l.phase == Phase::Held && in_group(l, group))
             .map(|l| {
                 // Never another lease's ID: a script reading a waiting line for its own lease's ID could take it.
-                format!("{} since {}: {}", l.holder, short(l.started_at.unwrap_or(l.requested_at)), l.reason)
+                let since = format!("{} since {}", l.holder, short(l.started_at.unwrap_or(l.requested_at)));
+                if near(&l.holder) { format!("{since}: {}", l.reason) } else { since }
             })
             .collect()
     }
@@ -1273,7 +1279,8 @@ impl Engine {
                         Some(g) => format!("{} {g}", k.name),
                         None => k.name.clone(),
                     };
-                    out.push((k.name.clone(), what, since, self.holders_for(l.id)));
+                    // The plugin's status reaches whoever may read its machine: no reasons.
+                    out.push((k.name.clone(), what, since, self.holders_in(&k.name, l.group.as_deref(), None)));
                 }
             }
         }

@@ -9,7 +9,7 @@
 //! authority's own admin (`fleetlayer-leases release` on its machine). A connection that keeps a lease (`hold`, a
 //! `wait`) keeps it until it closes.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,6 +36,9 @@ pub trait Node: Send + Sync {
     async fn fleet(&self) -> Result<Value, RpcError>;
     /// `_fleetlayer.dev/access/check` in the node's own tenant.
     async fn access(&self, who: &str, to: &str, why: &str, peek: bool) -> Result<AccessDecision, RpcError>;
+    /// Whether `who` may read the session `whose` (`_fleetlayer.dev/access/check`, `read`, only looked at): whether
+    /// it sees that holder's leases whole (sc-10309).
+    async fn may_read(&self, who: &str, whose: &str) -> Result<bool, RpcError>;
     async fn publish(&self, event: Event) -> Result<(), RpcError>;
     async fn send(&self, to: &str, text: &str) -> Result<(), RpcError>;
     fn readings(&self, readings: Vec<Reading>);
@@ -1127,15 +1130,23 @@ impl Authority {
                 self.changed(&mut engine, changes).await;
                 Ok(json!({"released": id}))
             }
-            "list" => Ok(self.list(req.args["kind"].as_str(), req.args["all"].as_bool().unwrap_or(false)).await),
+            "list" => {
+                let mut v = self.list(req.args["kind"].as_str(), req.args["all"].as_bool().unwrap_or(false)).await;
+                self.hide_others(req.caller.as_deref(), &mut v).await;
+                Ok(v)
+            }
             "show" => {
                 let id = id()?;
-                let engine = self.engine.lock().await;
-                match (engine.get(id), engine.ended(id)) {
-                    (Some(l), _) => Ok(json!({"lease": l, "position": engine.position(id)})),
-                    (None, Some(e)) => Ok(json!({"ended": e})),
-                    (None, None) => Err(format!("no lease #{id}")),
-                }
+                let mut v = {
+                    let engine = self.engine.lock().await;
+                    match (engine.get(id), engine.ended(id)) {
+                        (Some(l), _) => json!({"lease": l, "position": engine.position(id)}),
+                        (None, Some(e)) => json!({"ended": e}),
+                        (None, None) => return Err(format!("no lease #{id}")),
+                    }
+                };
+                self.hide_others(req.caller.as_deref(), &mut v).await;
+                Ok(v)
             }
             // Whether a fencing number still holds its lease: `{"current": true}`, or false with why.
             "check" => {
@@ -1151,7 +1162,14 @@ impl Authority {
                 let id = id()?;
                 {
                     let engine = self.engine.lock().await;
-                    let l = engine.get(id).ok_or_else(|| ended_words(&engine, id))?;
+                    // How an ended lease ended (its detail) only to its own node (sc-10309).
+                    let node_of = |who: &str| who.rsplit_once('@').map(|(_, n)| n.to_string());
+                    let l = engine.get(id).ok_or_else(|| match (engine.ended(id), &req.caller) {
+                        (Some(e), Some(c)) if node_of(c).as_deref() != Some(e.lease.holder_node()) => {
+                            format!("lease #{id} has ended")
+                        }
+                        _ => ended_words(&engine, id),
+                    })?;
                     if let Some(c) = &req.caller
                         && c.rsplit_once('@').map(|(_, n)| n) != Some(l.holder_node())
                     {
@@ -1636,6 +1654,52 @@ impl Authority {
         }
     }
 
+    /// Hide what another person's leases claim from `caller` (sc-10309): on a plane with several people, everyone's
+    /// agents see the queue (who holds a kind, who waits), but a lease's payload, reason and how it ended only its
+    /// holder, its own node, the kind's applier, and a caller the access policy lets read the holder's session (the
+    /// same person's agents, or anyone on a plane with one person). A caller of none (the node itself) sees it all.
+    /// Asked once per holder, only looked at; a check that fails hides it.
+    async fn hide_others(&self, caller: Option<&str>, v: &mut Value) {
+        let Some(caller) = caller else { return };
+        let settings = self.settings.lock().await.clone();
+        let node_of = |who: &str| who.rsplit_once('@').map(|(_, n)| n.to_string()).unwrap_or_default();
+        let own = |l: &Value| {
+            let holder = l["holder"].as_str().unwrap_or("");
+            holder == caller
+                || node_of(holder) == node_of(caller)
+                || l["kind"].as_str().and_then(|k| settings.kinds.get(k)).is_some_and(|k| k.applied_by(caller))
+        };
+        let mut holders: BTreeSet<String> = BTreeSet::new();
+        for l in lease_slots(v) {
+            if !own(l)
+                && let Some(h) = l["holder"].as_str()
+            {
+                holders.insert(h.to_string());
+            }
+        }
+        let mut hidden = HashSet::new();
+        for h in holders {
+            match self.node.may_read(caller, &h).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    hidden.insert(h);
+                }
+                Err(e) => {
+                    tracing::warn!(caller, holder = %h, "couldn't ask whether a caller sees a lease whole: {e}");
+                    hidden.insert(h);
+                }
+            }
+        }
+        if hidden.is_empty() {
+            return;
+        }
+        for l in lease_slots(v) {
+            if l["holder"].as_str().is_some_and(|h| hidden.contains(h)) && !own(l) {
+                hide(l);
+            }
+        }
+    }
+
     pub async fn list(&self, kind: Option<&str>, all: bool) -> Value {
         let settings = self.settings.lock().await.clone();
         let engine = self.engine.lock().await;
@@ -1693,6 +1757,57 @@ impl Authority {
         let orphans: Vec<&crate::engine::Lease> =
             engine.state.leases.values().filter(|l| !settings.kinds.contains_key(&l.kind)).collect();
         json!({"kinds": kinds, "pools": pools, "ended": ended, "unlisted": orphans, "authority": self.me})
+    }
+}
+
+/// The leases in a `list` or `show` answer: each kind's held, waiting and asking ones, the ended ones and those of kinds
+/// no longer set up; or the one shown.
+fn lease_slots(v: &mut Value) -> Vec<&mut Value> {
+    let mut out: Vec<&mut Value> = vec![];
+    let Some(o) = v.as_object_mut() else { return out };
+    for (key, val) in o.iter_mut() {
+        match (key.as_str(), val) {
+            ("kinds", Value::Array(kinds)) => {
+                for k in kinds {
+                    if let Some(k) = k.as_object_mut() {
+                        for (phase, ls) in k.iter_mut() {
+                            if let ("held" | "waiting" | "asking", Value::Array(ls)) = (phase.as_str(), ls) {
+                                out.extend(ls.iter_mut());
+                            }
+                        }
+                    }
+                }
+            }
+            ("ended" | "unlisted", Value::Array(ls)) => out.extend(ls.iter_mut()),
+            ("lease" | "ended", l @ Value::Object(_)) => out.push(l),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Take out what a lease claims and why: its payload and everything drawn from it, its reason, how it ended.
+pub fn hide(l: &mut Value) {
+    // What stays: where it is in the queue and when, never anything drawn from what it claims (an allow-list, so a
+    // field added later is hidden until it's put here).
+    const SHOWN: &[&str] = &[
+        "id",
+        "kind",
+        "holder",
+        "phase",
+        "requestedAt",
+        "startedAt",
+        "expiresAt",
+        "priority",
+        "appliedAt",
+        "endedAt",
+        "why",
+        "by",
+    ];
+    if let Some(o) = l.as_object_mut() {
+        o.retain(|k, _| SHOWN.contains(&k.as_str()));
+        o.insert("reason".into(), json!("(another person's)"));
+        o.insert("hidden".into(), json!(true));
     }
 }
 

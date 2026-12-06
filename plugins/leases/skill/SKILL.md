@@ -20,6 +20,9 @@ fleetlayer lease run build-server --reason "full test run for the billing change
 fleetlayer lease run terraform --payload '{"component":"dns"}' --reason "apply the DNS change" -- terraform apply
 ```
 
+A lease marked "(another person's)" (`hidden` in `--json`) is someone else's: you see that it holds or waits, not
+what it claims or why. That's the plane's privacy, not a fault.
+
 A kind that locks one named thing at a time (`fleetlayer lease list` shows it "per" a field) takes that thing in
 `--payload`, as JSON, on `lease run` as on `acquire`.
 

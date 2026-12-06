@@ -657,6 +657,9 @@ struct Fake {
     statuses: StdMutex<Vec<Option<String>>>,
     readings: StdMutex<Vec<Reading>>,
     unlinked: StdMutex<bool>,
+    /// Holders whose sessions `may_read` says no to, and who asked about whom.
+    unreadable: StdMutex<Vec<String>>,
+    read_asked: StdMutex<Vec<(String, String)>>,
     /// What `latest` answers: capacity and presence readings.
     capacity: StdMutex<Vec<Value>>,
     latest_error: StdMutex<Option<RpcError>>,
@@ -671,6 +674,10 @@ impl runner::Node for Fake {
         self.asked.lock().unwrap().push((who.into(), to.into(), peek));
         let mut d = self.decisions.lock().unwrap();
         Ok(if d.len() > 1 { d.remove(0) } else { d[0].clone() })
+    }
+    async fn may_read(&self, who: &str, whose: &str) -> Result<bool, RpcError> {
+        self.read_asked.lock().unwrap().push((who.into(), whose.into()));
+        Ok(!self.unreadable.lock().unwrap().iter().any(|h| h == whose))
     }
     async fn publish(&self, event: Event) -> Result<(), RpcError> {
         if *self.unlinked.lock().unwrap() {
@@ -2119,4 +2126,82 @@ fn a_claim_its_service_cant_apply_is_refused_or_ends_saying_why() {
     assert!(
         matches!(e.acquire(&s, ask("personal"), t0()), Err(Refusal::Invalid(m)) if m.contains("none at the moment"))
     );
+}
+
+#[tokio::test]
+async fn another_persons_lease_shows_in_the_queue_but_not_what_it_claims() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Fake::default());
+    *fake.decisions.lock().unwrap() = vec![decision(true, "allowed")];
+    *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "laptop", "online": true}, {"name": "hers", "online": true}],
+        "sessions": [{"node": "laptop", "ended": null, "meta": {"tab": "a", "status": "working"}},
+                     {"node": "hers", "ended": null, "meta": {"tab": "m", "status": "working"}}]});
+    let a = authority(dir.path(), fake.clone()).await;
+    let sock = a.paths.socket();
+    let args = json!({"kind": "build-server", "reason": "her private build"});
+    let got = crate::serve::ask(&sock, "acquire", Some("m@hers"), args, |_| {}).await.unwrap();
+    let id = got["lease"]["id"].as_u64().unwrap();
+    *fake.unreadable.lock().unwrap() = vec!["m@hers".into()];
+    let held = |v: &Value| {
+        v["kinds"].as_array().unwrap().iter().find(|k| k["name"] == "build-server").unwrap()["held"][0].clone()
+    };
+    // Someone who may not read her session sees that she holds a slot, not why.
+    let list = crate::serve::ask(&sock, "list", Some("a@laptop"), json!({}), |_| {}).await.unwrap();
+    let l = held(&list);
+    assert_eq!((l["holder"].as_str(), l["hidden"].as_bool()), (Some("m@hers"), Some(true)));
+    assert!(!list.to_string().contains("her private build"), "{list}");
+    let shown = crate::serve::ask(&sock, "show", Some("a@laptop"), json!({"id": id}), |_| {}).await.unwrap();
+    assert!(!shown.to_string().contains("her private build") && shown["lease"]["hidden"] == true, "{shown}");
+    let asked = ("a@laptop".to_string(), "m@hers".to_string());
+    assert_eq!(*fake.read_asked.lock().unwrap(), [asked.clone(), asked], "asked once per holder in each answer");
+    // She, her own node, and the node itself see it whole, without asking.
+    fake.read_asked.lock().unwrap().clear();
+    for who in [Some("m@hers"), Some("other@hers"), None] {
+        let list = crate::serve::ask(&sock, "list", who, json!({}), |_| {}).await.unwrap();
+        assert_eq!(held(&list)["reason"], "her private build", "{who:?}");
+    }
+    assert!(fake.read_asked.lock().unwrap().is_empty());
+    // Once the policy lets the caller read her session (one person, or the same person's agents), it's whole.
+    fake.unreadable.lock().unwrap().clear();
+    let list = crate::serve::ask(&sock, "list", Some("a@laptop"), json!({}), |_| {}).await.unwrap();
+    assert_eq!(held(&list)["reason"], "her private build");
+    // Ended ones too.
+    *fake.unreadable.lock().unwrap() = vec!["m@hers".into()];
+    crate::serve::ask(&sock, "release", Some("m@hers"), json!({"id": id}), |_| {}).await.unwrap();
+    let list = crate::serve::ask(&sock, "list", Some("a@laptop"), json!({}), |_| {}).await.unwrap();
+    assert_eq!(list["ended"][0]["hidden"], true, "{list}");
+    assert!(!list.to_string().contains("her private build"), "{list}");
+}
+
+#[test]
+fn a_hidden_lease_keeps_nothing_drawn_from_its_payload() {
+    let mut l = json!({"id": 1, "kind": "gmail-filter", "holder": "m@hers", "reason": "watching my CI",
+        "payload": {"account": "personal", "query": "from:x"}, "payloadKey": "k", "group": "personal",
+        "requestKey": "r", "detail": "no such account", "phase": "held"});
+    runner::hide(&mut l);
+    let text = l.to_string();
+    for gone in ["watching my CI", "from:x", "personal", "\"k\"", "\"r\"", "no such account"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
+    assert_eq!(
+        (l["holder"].as_str(), l["phase"].as_str(), l["hidden"].as_bool()),
+        (Some("m@hers"), Some("held"), Some(true))
+    );
+}
+
+#[test]
+fn a_busy_kind_names_who_holds_it_but_only_its_own_machines_reasons() {
+    let s = settings::parse(SETTINGS).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let ask = |holder: &str, reason: &str| Request {
+        kind: "build-server".into(),
+        reason: reason.into(),
+        holder: holder.into(),
+        ..Default::default()
+    };
+    e.acquire(&s, ask("m@hers", "her private build"), t0()).unwrap();
+    e.acquire(&s, ask("b@laptop", "my build"), t0()).unwrap();
+    let busy = e.acquire(&s, ask("c@laptop", "another"), t0()).unwrap_err().to_string();
+    assert!(busy.contains("m@hers since") && busy.contains("b@laptop since") && busy.contains("my build"), "{busy}");
+    assert!(!busy.contains("her private build"), "{busy}");
 }

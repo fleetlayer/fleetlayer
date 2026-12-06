@@ -125,6 +125,19 @@ impl runner::Node for ToNode {
         self.0.request_within(ext::method::ACCESS_CHECK, &req, NODE_TIMEOUT).await
     }
 
+    async fn may_read(&self, who: &str, whose: &str) -> Result<bool, RpcError> {
+        let req = AccessCheck {
+            tenant: String::new(),
+            who: who.into(),
+            can: "read".into(),
+            to: whose.into(),
+            why: Some("see what a lease of theirs claims".into()),
+            peek: true,
+        };
+        let d: AccessDecision = self.0.request_within(ext::method::ACCESS_CHECK, &req, NODE_TIMEOUT).await?;
+        Ok(d.allowed)
+    }
+
     async fn publish(&self, event: Event) -> Result<(), RpcError> {
         self.0.request_within::<_, Value>(ext::method::EVENT_PUBLISH, &event, NODE_TIMEOUT).await.map(|_| ())
     }

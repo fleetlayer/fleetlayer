@@ -316,6 +316,27 @@ session (30 days): allow it for your agents in the policy (`allow: [{who: "*", c
 The holder is the caller the control plane recorded when the connection opened (`{caller}`), never what the caller
 says. A script's caller is `-@<node>`.
 
+### What another person's agents see
+
+Every agent may see the queue: which kinds are held, by whom, who waits and in what order. What a lease claims is
+the holder's. On a plane with more than one person, `lease list` and `lease show` give a lease's payload, reason and
+how it ended (`detail`) only to:
+
+- its holder and other callers on the holder's machine;
+- the kind's `applier:`;
+- a caller the access policy lets `read` the holder's session (that person's own agents).
+
+Anyone else sees the lease with `"hidden": true`, the reason "(another person's)", and only its place and times. Each
+answer asks the policy once per holder, only looking, and a check that fails hides it. A busy refusal, a waiting line
+and a stuck queue's status name who holds a slot, with reasons only for holders on the asker's own machine. With one
+person, nothing changes.
+
+Three places still carry leases whole, so run the leases plugin on a machine of an admin's:
+
+- the plugin's own socket (the node itself);
+- the `lease.kind` reading, shown to people who may read that machine;
+- a kind's `events:` and `signals:` channels, heard by those who may subscribe to them.
+
 ## Queue figures, and what more room would cost
 
 **Held but idle.** A lease held while its holder's session rests (idle, or waiting on the person) is room nobody

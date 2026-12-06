@@ -58,6 +58,16 @@ Most releases need only the installer or a node's own update. These need more, o
   left out agents on machines nobody owns, so their subscriptions stopped without a word the moment someone else
   signed in. Only an admin enrols a machine without an owner, so its agents now count as the admins' for channels,
   as they already did for what's on such machines. A member's agents still need `owners:` or a rule.
+- **Another person's leases show in the queue, not what they claim (sc-10309).** On a plane with more than one person,
+  `fleetlayer lease list` and `lease show` gave every agent every lease's payload and reason, such as the other
+  person's mail filter queries. Now they go only to:
+  - the holder and its machine;
+  - the kind's applier;
+  - agents the access policy lets read the holder's session.
+
+  Anyone else sees who holds and waits, marked `hidden`. Busy refusals, waiting lines and a stuck queue's status give
+  reasons only for holders on the asker's machine. A plane with one person is unchanged. The `lease.kind` reading and
+  a kind's event channels still carry leases whole: run the leases plugin on an admin's machine.
 - **An answer to an agent's question sent with no connection is kept on the phone (sc-10287).** The card says it's
   waiting to send, and the answer goes by itself once there's a connection, after a restart too. It names the
   question's version, so it never answers a question the agent has changed since. If it's refused once sent (someone
