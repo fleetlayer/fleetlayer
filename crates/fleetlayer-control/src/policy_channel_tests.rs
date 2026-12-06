@@ -4,9 +4,9 @@ use super::tests::company;
 use super::*;
 
 /// sc-10255: on a plane with several people, a channel nobody owns (a repository's CI, a chat room, mail) is heard
-/// by admins' agents and the tenant's own, and by others only once `owners:` gives it to them or their team, or a
-/// rule allows it. Channels filtered per subscriber stay open (session status; access and secrets, sc-10254), and a
-/// plane of one person is unchanged.
+/// by admins' agents, the tenant's own and agents on machines nobody owns (only an admin enrols one, sc-10305), and by
+/// others only once `owners:` gives it to them or their team, or a rule allows it. Channels filtered per subscriber
+/// stay open (session status; access and secrets, sc-10254), and a plane of one person is unchanged.
 #[test]
 fn a_channel_nobody_owns_is_for_admins_agents_on_a_shared_plane() {
     let p = Compiled::parse(
@@ -22,11 +22,16 @@ fn a_channel_nobody_owns_is_for_admins_agents_on_a_shared_plane() {
     for ch in ["channel:ci", "channel:matrix", "channel:mail"] {
         assert!(ok("api@nmac", ch), "an admin's agent: {ch}");
         assert!(!ok("api@dmac", ch), "a member's agent: {ch}");
-        assert!(!ok("-@bare", ch), "a node nobody owns: {ch}");
+        assert!(ok("-@bare", ch) && ok("api@bare", ch), "a machine nobody owns is an admin's (sc-10305): {ch}");
         let d = p.decide_in(scope, "api@dmac", "subscribe", ch, false).unwrap();
         assert!(d.because.iter().any(|b| b.contains("owners:")), "says how to open it: {:?}", d.because);
         assert!(ok("plugin:hooks@svc", ch), "the tenant's own: {ch}");
     }
+    let people = p.decide_in(scope, "api@bare", "subscribe", "channel:people", false).unwrap();
+    assert!(
+        p.people_refusal(&people, "api@bare", "subscribe", "channel:people").is_some(),
+        "people's events still take a rule naming the plugin"
+    );
     for ch in ["channel:session.status", "channel:access", "channel:secrets"] {
         assert!(ok("api@dmac", ch), "filtered per subscriber, so open: {ch}");
     }

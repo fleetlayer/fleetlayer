@@ -1319,8 +1319,8 @@ impl Compiled {
     ///   source), and a service of the tenant sending as itself: everything, as the tenant's infrastructure. Shared
     ///   agent sessions go on a team's node instead.
     /// - Its owner's own things: always. Things nobody owns: always while one person signs in; once there are more, a
-    ///   channel only for an admin's agent (sc-10255; channels filtered per subscriber stay open), and what's on a
-    ///   machine only for an admin's agent or one nobody owns (sc-10253).
+    ///   channel, and what's on a machine, only for an admin's agent or one on a machine nobody owns (sc-10253,
+    ///   sc-10255, sc-10305; channels filtered per subscriber stay open).
     /// - The tenant's own things, for anyone else: only [`TENANT_SHARED_VERBS`] once the tenant has more than one
     ///   person who signs in (everything before that).
     /// - A message to a person: always (it's how people are told things; whether they may read what it points at is
@@ -1328,7 +1328,8 @@ impl Compiled {
     /// - Things a team owns: `read`, `message` and subscribing to its channels, when the agent's owner is that team's
     ///   member (or the tenant).
     /// - An agent of a node nobody owns: everything while the tenant has at most one person who signs in (one person's
-    ///   plane, or a fleet before anyone signed up), and only the first two otherwise.
+    ///   plane, or a fleet before anyone signed up); otherwise the first two, and nobody's things as an admin's
+    ///   agent would (only an admin enrols such a node).
     /// - Without a tenant (a decision outside one, `acl` offline): always, as before.
     pub fn agent_reach(
         scope: Option<Scope>,
@@ -1354,18 +1355,15 @@ impl Compiled {
         }
         let channel = verb == "subscribe" && target.starts_with("channel:");
         // Nobody's (sc-10253, sc-10255): every agent's while one person signs in. Once there are more, a channel
-        // nobody owns is the admins' agents' (those filtered per subscriber stay open), and what's on a machine
-        // nobody owns is the admins' agents' and other agents nobody owns: a member's agent reading the admin's
-        // sessions on a machine he never gave an owner would be the leak. Nobody's things that aren't on a machine
-        // and aren't channels (leases, shared pages) stay everyone's.
+        // nobody owns, and what's on a machine nobody owns, are for the admins' agents and the agents on machines
+        // nobody owns (only an admin enrols one; sc-10305: their subscriptions mustn't stop when a second person
+        // joins). Channels filtered per subscriber stay open. Nobody's things that aren't on a machine and aren't
+        // channels (leases, shared pages) stay everyone's.
         if target_owner.is_empty() {
-            if channel {
-                return FILTERED_CHANNELS.contains(&target) || one_person || Compiled::admin(s, who_owner);
-            }
-            return crate::directory::node_of(target).is_none()
-                || one_person
-                || who_owner.is_empty()
-                || Compiled::admin(s, who_owner);
+            let admins = one_person || who_owner.is_empty() || Compiled::admin(s, who_owner);
+            let open =
+                if channel { FILTERED_CHANNELS.contains(&target) } else { crate::directory::node_of(target).is_none() };
+            return admins || open;
         }
         if target_owner == "tenant" {
             return one_person || TENANT_SHARED_VERBS.contains(&verb);
@@ -1839,8 +1837,8 @@ impl Compiled {
         }
         if because.is_empty() && !allowed && !person && verb == "subscribe" && target_owner.is_empty() {
             because.push(format!(
-                "{target} has no owner, and on a plane with several people only admins' agents hear such a channel: \
-                 give it an owner (owners:) or allow it with a rule"
+                "{target} has no owner, and on a plane with several people only admins' agents (and those on \
+                 machines nobody owns) hear such a channel: give it an owner (owners:) or allow it with a rule"
             ));
         }
         if because.is_empty() && !allowed {
@@ -2900,7 +2898,10 @@ owners:
         assert!(!ok("api@nmac", "read", "page:david/notes"), "another person's pages, as for people");
         assert!(ok("api@dmac", "read", "page:david/notes"));
         assert!(ok("-@bare", "read", "x@bare"));
-        assert!(!ok("-@bare", "subscribe", "channel:ci"), "a channel nobody owns, on a plane with two people");
+        assert!(
+            ok("-@bare", "subscribe", "channel:ci"),
+            "a channel nobody owns, from a machine nobody owns (sc-10305)"
+        );
         assert!(!ok("-@bare", "read", "web@nmac"), "an ownerless node on a plane with two people");
         // Messages to people always pass (mentions, notices).
         assert!(ok("api@dmac", "message", "person:nathan"));

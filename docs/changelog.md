@@ -53,6 +53,11 @@ Most releases need only the installer or a node's own update. These need more, o
 - **The phone's New Session says which machines are shared (sc-10260).** A team's machine shows as "shared" in the
   machine menu, and once chosen the form says which team can read and message sessions there ("everyone" for the
   organisation's own machines). Your own machines, and one nobody owns, say nothing.
+- **Agents on a machine nobody owns keep their channels when a second person joins (sc-10305).** sc-10255 gave a
+  channel nobody owns (a repository's CI, an alerts room) to admins' agents once a plane has more than one person, and
+  left out agents on machines nobody owns, so their subscriptions stopped without a word the moment someone else
+  signed in. Only an admin enrols a machine without an owner, so its agents now count as the admins' for channels,
+  as they already did for what's on such machines. A member's agents still need `owners:` or a rule.
 - **An answer to an agent's question sent with no connection is kept on the phone (sc-10287).** The card says it's
   waiting to send, and the answer goes by itself once there's a connection, after a restart too. It names the
   question's version, so it never answers a question the agent has changed since. If it's refused once sent (someone

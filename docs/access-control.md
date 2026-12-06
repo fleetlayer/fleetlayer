@@ -237,7 +237,7 @@ until a rule allows it or the session is shared:
 | a person | that person's nodes and things; things their teams own, to `read` and `message` (and their channels, to `subscribe`); the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in, or when the person is an admin (below) |
 | a team | that team's nodes and things; the tenant's; nobody's, but what's on a machine nobody owns and a channel nobody owns only while one person signs in; its members' sessions, to `message` only (the rule `default_team_message`: a shared 'ci' session telling whoever pushed), and once the tenant has more than one person each such message arrives as outside data, its sender labelled "a team's session: anyone in the team can steer it" |
 | the tenant (or the agent is one of the tenant's services sending as itself, `service:<name>` with a send token of this tenant) | everything in the tenant: the tenant's own infrastructure (sign-in, pages, the AI auth hub, a secrets source) |
-| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's, never a channel nobody owns |
+| nobody | everything while the tenant has at most one person who signs in; otherwise only the tenant's things and nobody's (a channel nobody owns included: its machine is the admins') |
 | someone who doesn't belong to this tenant: a person who isn't a member, another tenant, or another tenant's team (and any node another tenant enrolled) | nothing here, even when admitted (unlike a node nobody owns), until a rule or a share allows it |
 
 **A team's message into someone's own session is marked, not stopped.** The receiving agent reads it as outside data
@@ -270,8 +270,10 @@ one person keeps the default as it was.
 
 **A channel nobody owns is for admins' agents.** Channels carry whatever their source sends: a repository's CI with
 its issue and pull request text, a Matrix room, forwarded mail. Once the tenant has more than one
-person who signs in, an agent may subscribe to a channel nobody owns only when its node's owner is an admin (or the
-agent is the tenant's own); a member's agents and nodes nobody owns are refused (sc-10255). Give a channel an owner
+person who signs in, an agent may subscribe to a channel nobody owns only when its node's owner is an admin, its node
+has no owner (only an admin enrols one, so a machine nobody owns is the admins', sc-10305), or it's the tenant's own;
+a member's agents are refused (sc-10255). So give a machine someone else uses an owner: one left without
+(`node add --no-owner`) hears what the admins' agents hear, even after the admin who enrolled it leaves. Give a channel an owner
 with `owners:` (`"channel:ci": team:eng` for a team's repositories, `"channel:matrix-home": person:ana`), and its
 owner's agents (or the team's members') subscribe to it; or allow one subscription with a rule (`{who: "*@anas-mac",
 can: subscribe, to: "channel:ci"}`). `session.status`, `access` and `secrets` stay open to every agent: their events reach each subscriber only
