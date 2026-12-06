@@ -183,6 +183,8 @@ jobs:
       contents: write
       id-token: write
       attestations: write
+    outputs:
+      drafted: ${{ steps.recheck.outputs.ok }}
     env:
       TAG: ${{ needs.gate.outputs.tag }}
       COMMIT: ${{ needs.gate.outputs.commit }}
@@ -191,11 +193,33 @@ jobs:
       MIGRATIONS: ${{ needs.gate.outputs.migrations }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The gate's check again, against main as it is now: the builds take up to an hour and a half, and a workflow
+      # change landing on main meanwhile makes the tag a 403 (6 Dec 2026: two did, during a slow Intel macOS build).
+      # The build is dropped then; the next commit's build, waiting behind this one, is built and tagged.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+      - id: recheck
+        name: Main's workflow files are still this commit's
+        working-directory: repo
+        run: |
+          set -euo pipefail
+          git fetch -q origin main
+          if git diff --quiet "$COMMIT" origin/main -- .github/workflows; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::main's workflow files changed while $COMMIT was building, so it can't be tagged with this workflow's token: dropped; the next build takes the newest commit"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.recheck.outputs.ok == 'true'
         with:
           path: dist
           merge-multiple: true
       - name: build.json and checksums
+        if: steps.recheck.outputs.ok == 'true'
         run: |
           set -euo pipefail
           cd dist
@@ -205,11 +229,14 @@ jobs:
           sha256sum -- *.tar.gz build.json > SHA256SUMS
           [ "$(grep -c '\.tar\.gz$' SHA256SUMS)" = 4 ] || { echo "not four tarballs" >&2; cat SHA256SUMS >&2; exit 1; }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.recheck.outputs.ok == 'true'
         with:
           subject-path: dist/*.tar.gz
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.recheck.outputs.ok == 'true'
       # The certificate names this workflow at refs/heads/main: what a node and a deployer pin for the main channel.
       - name: Sign the checksums
+        if: steps.recheck.outputs.ok == 'true'
         run: |
           set -euo pipefail
           cd dist
@@ -220,6 +247,7 @@ jobs:
       # A draft: not listed for anyone without write access, and no tag yet, until the images are on it too. A draft
       # an earlier attempt left for this tag goes first, so there's only ever one.
       - name: Draft the release
+        if: steps.recheck.outputs.ok == 'true'
         run: |
           set -euo pipefail
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
@@ -230,6 +258,7 @@ jobs:
 
   images:
     needs: [gate, draft]
+    if: needs.draft.outputs.drafted == 'true'
     permissions:
       contents: write
       packages: write
