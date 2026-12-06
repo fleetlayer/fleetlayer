@@ -288,7 +288,12 @@ pub async fn still_granted(app: &App, tenant: &str, channel: &str, matched: Vec<
     // Decided for every target at once, as deliveries are: one after another held up busy channels (3 Dec 2026).
     let ok = futures::future::join_all(own.iter().map(|t| grant_holds(app, tenant, t, channel))).await;
     let held: std::collections::HashSet<&String> =
-        own.into_iter().zip(ok).filter(|(_, ok)| *ok).map(|(t, _)| t).collect();
+        own.iter().zip(&ok).filter(|(_, ok)| **ok).map(|(t, _)| *t).collect();
+    let lapsed: Vec<(&String, &String)> = matched
+        .iter()
+        .filter_map(|m| m.own_grant_of.as_ref().filter(|t| !held.contains(t)).map(|t| (t, &m.to)))
+        .collect();
+    super::lapses::note(app, tenant, channel, &held.iter().copied().collect::<Vec<_>>(), &lapsed).await;
     let mut out: Vec<String> = matched
         .iter()
         .filter(|m| m.own_grant_of.as_ref().is_none_or(|t| held.contains(t)))

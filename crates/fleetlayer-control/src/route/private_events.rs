@@ -74,6 +74,11 @@ pub async fn may_have(
         };
         return route.decided_by(admin, decides);
     }
+    // A subscription that stopped or applies again (sc-10305): also the admins', who can give the channel an owner or
+    // allow it with a rule.
+    if matches!(kind, super::lapses::STOPPED | super::lapses::RESUMED) {
+        return admin;
+    }
     // Anything else about a machine nobody owns (a secret redacted on a shared build box, a key that doesn't match)
     // is the admins' to act on: they'd hear nothing of it otherwise.
     channel == "secrets" && admin && !matches!(theirs, Some(Some(_)))

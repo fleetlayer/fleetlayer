@@ -1935,8 +1935,10 @@ pub async fn denied(app: &App, tenant: &str, from: &str, to: &str, what: &str) {
 }
 
 mod events;
+mod lapses;
 mod private_events;
 pub use events::*;
+pub use lapses::{RESUMED as SUBSCRIPTION_RESUMED, STOPPED as SUBSCRIPTION_STOPPED};
 
 #[cfg(test)]
 mod tests;

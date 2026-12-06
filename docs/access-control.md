@@ -288,7 +288,9 @@ nobody (sc-10302), even after the admin who enrolled it leaves. Give a channel a
 with `owners:` (`"channel:ci": team:eng` for a team's repositories, `"channel:matrix-home": person:ana`), and its
 owner's agents (or the team's members') subscribe to it; or allow one subscription with a rule (`{who: "*@anas-mac",
 can: subscribe, to: "channel:ci"}`). `session.status`, `access` and `secrets` stay open to every agent: their events reach each subscriber only
-when they're its own (the sessions it may read; its owner's requests and machines). A subscription that stops being allowed stops at its next event. A plane of one
+when they're its own (the sessions it may read; its owner's requests and machines). A subscription that stops being allowed stops at its next event, and is said, once: an
+`access.subscription_stopped` event goes to the agent itself and to the admins (and the agent's owner sees it), and an
+`access.subscription_resumed` follows when it's allowed again (sc-10305). A plane of one
 person is unchanged.
 
 **A webhook endpoint is its owner node's owner's.** Its settings and parser show what a sender delivers (a parser
@@ -1198,7 +1200,9 @@ worked out from the patterns when a request arrives. Cedar names the policies be
 explain` shows with the YAML rule each came from.
 
 Every refusal is published as an `access.denied` event on the `access` channel, and every decision an audit rule would
-have refused as `access.audit`.
+have refused as `access.audit`. A subscription an agent made that the rules no longer allow is published once as
+`access.subscription_stopped` (delivered to that agent too), and once as `access.subscription_resumed` when it's
+allowed again.
 
 ## Cases other teams will meet
 

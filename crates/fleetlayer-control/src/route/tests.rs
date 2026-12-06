@@ -362,6 +362,31 @@ mod start {
         };
         assert_eq!(texts("own"), ["one", "two"]);
         assert_eq!(texts("admin"), ["one", "two", "three"]);
+        // Said, not silent (sc-10305): once on `access`, and to the agent itself, however many events it misses; once
+        // more when it applies again.
+        publish(&app, "default", event("four"), "matrix on home").await.unwrap();
+        let said = async |kind: &str| -> i64 {
+            sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE channel = 'access' AND kind = ? AND subject = ?")
+                .bind(kind)
+                .bind("plugin:own@home")
+                .fetch_one(&app.db)
+                .await
+                .unwrap()
+        };
+        assert_eq!(said(crate::route::SUBSCRIPTION_STOPPED).await, 1);
+        let told = |plugin: &str| -> usize {
+            let served = home.served.try_lock().unwrap().clone();
+            served
+                .iter()
+                .filter(|p| p["plugin"] == plugin && p["event"]["kind"] == crate::route::SUBSCRIPTION_STOPPED)
+                .count()
+        };
+        assert_eq!(told("own"), 1, "the agent hears its subscription stopped");
+        store("version: 2\ndefault: allow\nask: []\n".into()).await;
+        publish(&app, "default", event("five"), "matrix on home").await.unwrap();
+        publish(&app, "default", event("six"), "matrix on home").await.unwrap();
+        assert_eq!(said(crate::route::SUBSCRIPTION_RESUMED).await, 1);
+        assert_eq!(texts("own"), ["one", "two", "five", "six"]);
     }
 
     /// An event goes to all its subscribers at once: one after another, slow subscribers held up every status

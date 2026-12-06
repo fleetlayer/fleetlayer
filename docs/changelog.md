@@ -92,7 +92,10 @@ Most releases need only the installer or a node's own update. These need more, o
   channel nobody owns (a repository's CI, an alerts room) to admins' agents once a plane has more than one person, and
   left out agents on machines nobody owns, so their subscriptions stopped without a word the moment someone else
   signed in. Only an admin enrols a machine without an owner, so its agents now count as the admins' for channels,
-  as they already did for what's on such machines. A member's agents still need `owners:` or a rule.
+  as they already did for what's on such machines. A member's agents still need `owners:` or a rule. And a
+  subscription that stops being allowed, for whatever reason, is no longer silent: the agent gets an
+  `access.subscription_stopped` event, the admins (and the agent's owner) see it on `access`, and
+  `access.subscription_resumed` says when it applies again.
 - **Another person's leases show in the queue, not what they claim (sc-10309).** On a plane with more than one person,
   `fleetlayer lease list` and `lease show` gave every agent every lease's payload and reason, such as the other
   person's mail filter queries. Now they go only to:
