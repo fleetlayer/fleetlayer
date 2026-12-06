@@ -311,7 +311,8 @@ section + .strip { margin-top: 2.5rem; }
 .search-hits .hit-where time { margin-left: var(--space-2xs); color: var(--color-ink-3); font-weight: 400; }
 .search-hits .hit-text { margin: var(--space-3xs) 0; overflow-wrap: anywhere; }
 
-.table-wrap { overflow-x: auto; }
+/* Positioned, so a visually hidden header label (absolute) stays inside the scroll box rather than widening the page. */
+.table-wrap { overflow-x: auto; position: relative; }
 table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 th { text-align: left; font-weight: 550; color: var(--color-ink-3); font-size: var(--text-xs); padding: 0.625rem var(--space-md); border-bottom: 1px solid var(--color-rule); white-space: nowrap; background: var(--color-surface-2); }
 td { padding: 0.75rem var(--space-md); vertical-align: top; }
