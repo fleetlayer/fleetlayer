@@ -412,7 +412,8 @@ placement:
 ## Monitoring
 
 - `/healthz` answers 200 while the fleet can be read with the dashboard's token, and 503 with the reason when it
-  can't (the control plane is down, or the token was removed).
+  can't (the control plane is down, or the token was removed). A `view` token reads only as a person, so for one it
+  answers 200 while the control plane answers and takes the token.
 - The heartbeat pushes the same result every minute, so a monitor alerts when the dashboard stops (no push) and when it
   runs but shows nothing (a failed push).
 - The node shows the same problem in `fleetlayer status` and its own health, through the plugin's status report.

@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **A dashboard with a `view` token is ready again.** Its `/healthz` read the fleet with no person, which the control
+  plane refuses a view token, so it always answered 503 and Kubernetes never marked it ready (a `browser_keys`
+  dashboard, sc-9994). For a view token it now answers 200 while the control plane answers and takes the token.
 - **The internals page shows how each checked part works** (sc-10067). Each section now opens with a plain account
   and a state machine drawn from every state its model reaches (a lock holder, a federation ID's record, a delivery ID,
   a held message, a switch), above the rules and what the checker found; a generated map at the top says which part

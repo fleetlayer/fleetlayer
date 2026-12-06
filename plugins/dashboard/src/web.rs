@@ -397,6 +397,20 @@ impl App {
 
     /// Why the dashboard can't do its job, if it can't: the fleet can't be read with its token.
     pub async fn problem(&self) -> Option<String> {
+        // A view token reads only as a person, so there's no fleet to read without one: it's healthy while the control
+        // plane answers and takes the token.
+        self.token_tenant().await;
+        if let Source::Control(c) = &self.source
+            && self.token.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.scope == "view")
+        {
+            return match c.token().await {
+                Ok(t) => {
+                    *self.token.write().unwrap_or_else(|e| e.into_inner()) = Some(t);
+                    None
+                }
+                Err(e) => Some(format!("the control plane doesn't take the dashboard's token: {e}")),
+            };
+        }
         let s = self.cache.get(&self.source, None).await;
         s.errors.get("fleet").map(|e| format!("the dashboard can't read the fleet from the control plane: {e}"))
     }
