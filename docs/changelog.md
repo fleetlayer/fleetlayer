@@ -200,6 +200,14 @@ Most releases need only the installer or a node's own update. These need more, o
   plane relays the view's stream (one a tab, two a person, 15 minutes at most) and ends it when the session's
   browser connection closes, the device signs out or access control no longer allows it
   ([protocol](protocol.md#taking-over-a-browser-tab)).
+- **Taking over a session's browser tab: the whole browser is held, and the phone fills sign-in forms** (sc-9817,
+  sc-10108, sc-10110). While a person holds a tab, every tab of the agent's browser takes only what keeps it alive
+  (from another tab on the same site, the agent could otherwise read the held page), scripts in its other tabs are
+  paused, and what the held page logs or requests never reaches the agent's records. The phone's taps no longer let
+  the computer's password manager into the tab. The phone can reload the page (clearing what the agent left in it),
+  and fill a sign-in form from its own username and password fields: the bridge types them in its own isolated world,
+  only into the frame whose origin the phone showed, and what the person types is masked in what the agent's browser
+  sends back. See [protocol](protocol.md#taking-over-a-browser-tab).
 - **Taking over a session's browser tab, second part: the computer's side** (sc-9817). The node serving the browser
   seals the view with the phone end to end (it accepts only a phone the fleet's sign-in service pins for that
   person) and shows the agent's tab live: Chrome's screencast to the phone, and the phone's taps, scrolls, typing and

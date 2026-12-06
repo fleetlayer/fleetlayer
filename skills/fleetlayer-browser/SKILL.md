@@ -107,9 +107,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
   anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
 - **Your person can take your tab from their phone.** When you're stuck (a captcha, a sign-in you can't do), they
   can see your current tab live from their phone and tap and type in it. You're told when they take it and when they
-  hand it back. Until then, every call in that tab fails with "the person is using this tab from their phone: every
-  call in it fails until they hand it back", snapshots and screenshots included. Your other tabs work as usual. Wait
-  for the message saying they're done, then take a fresh snapshot before going on: the page has probably changed.
+  hand it back. Until then, every call in that browser fails, in all its tabs, with "the person is using a tab of this
+  browser from their phone: every call in its tabs fails until they hand it back", snapshots and screenshots included,
+  and scripts in your other tabs are paused. Wait for the message saying they're done, then take a fresh snapshot before going on: the page has probably changed.
   Don't retry in a loop, and never read back what they typed (a password, a code). If the page opens a dialog while
   they hold it, the tab comes back to you to answer it.
 - **Some tools may be missing.** The sharing machine can take tools away (`browser_run_code_unsafe` always is); a

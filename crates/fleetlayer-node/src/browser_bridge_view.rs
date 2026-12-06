@@ -1,29 +1,32 @@
-//! A person's view of an agent's tab: the bridge's half (sc-9817, stage B2).
+//! A person's view of an agent's tab: the bridge's half (sc-9817, stages B2 and C).
 //!
 //! The node connects to the bridge's view socket ([`VIEW_ENV`]) for a phone it has sealed a view with
 //! (`browser_view.rs`), proves it holds the connection's key ([`answer`]), and passes the phone's messages on as JSON
 //! lines. The bridge then:
 //!
 //! - **holds the agent's tab**: the one the agent last sent a command to, once it knows where the tab is (never one
-//!   of the fleet's own pages, never one the agent is recording). While it's held, every command of the agent's for
-//!   the tab is answered with [`BUSY`] except what keeps the tab alive ([`held_allows`]): no input, navigation,
-//!   scripts, reads of the page or changes to it, so the agent can neither move the person's focus nor look at the
-//!   page while they type; what the page posts meanwhile reaches the agent's records without its data. The bridge
-//!   waits for the agent's commands already sent before the person's input goes in;
+//!   of the fleet's own pages, one the agent is recording, or one another page opened and can still reach). While
+//!   it's held, every command of the agent's in every tab of the connection is answered with [`BUSY`] except what
+//!   keeps the tabs alive ([`held_allows`]), as are the extension's own tab and window calls; scripts in the other
+//!   tabs it has attached are paused; what the held page logs never reaches Playwright, and its requests only bare.
+//!   The person's input goes in, in order, once the agent's commands already sent are answered (those sent before
+//!   the hold: at most [`HELD_WAIT`] in the held tab, [`OTHERS_WAIT`] in others);
 //! - **shows it**: the tab's address first, and again whenever its top frame navigates, then Chrome's screencast of
 //!   it, each frame swallowed before Playwright sees it and sent to the node, numbered, and acked to Chrome only when
 //!   the phone acks it (one frame in flight);
 //! - **takes the person's input**: a tap or a scroll names the frame it aimed at, and is dropped unless that frame is
 //!   the newest or shows the page at the same scroll and scale (a navigation clears them all); text and a few keys go
-//!   to the focused field. Phone input never counts as the person at the computer: the password-manager marks stay on,
-//!   and for a moment after the hold too;
+//!   to the focused field; the page can be reloaded; a sign-in form is found and filled in the bridge's own world,
+//!   only in the frame whose origin the phone showed. Phone input never counts as the person at the computer: the
+//!   password-manager marks stay on, and for a moment after the hold too;
 //! - **lets go**: when the node says so, when the node's connection goes, when nothing comes from the phone for
 //!   [`LEASE`], when the tab goes, the agent detaches it or goes to one of the fleet's own pages, or the page opens a
-//!   dialog (the agent's handler answers it).
+//!   dialog (the agent's handler answers it). The other tabs' scripts run again.
 //!
 //! Messages from the node: `start {who}`, `tap {frame, x, y}`, `scroll {frame, x, y, dx, dy}` (x and y are fractions of
-//! the frame), `text {s}`, `key {name}`, `ack {frame}`, `ping`, `end`. To the node: `started {tab, url}`,
-//! `at {url}`, `frame {n, jpeg, w, h}`, `dropped {why}`, `ended {why}`.
+//! the frame), `text {s}`, `key {name}`, `reload`, `probe`, `fill {username, password, origin, submit}`,
+//! `ack {frame}`, `ping`, `end`. To the node: `started {tab, url}`, `at {url}`, `frame {n, jpeg, w, h}`,
+//! `login {origin, username}`, `filled {state}`, `dropped {why}`, `ended {why}`.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -31,13 +34,13 @@ use std::time::{Duration, Instant};
 use hmac::{KeyInit as _, Mac as _};
 use serde_json::{Value, json};
 
-use super::{Bridge, ON_EVENT, Out, Own, event};
+use super::{Bridge, FILL_NO_FIELD, FILL_ORIGIN, FILL_UNKNOWN, FILLED, ON_EVENT, Out, Own, event};
 
 /// The bridge's view socket: a Unix socket path the node chose, in its own state folder.
 pub const VIEW_ENV: &str = "FLEETLAYER_BROWSER_BRIDGE_VIEW";
 /// What the agent is told while a person holds its tab.
-pub const BUSY: &str = "the person is using this tab from their phone: every call in it fails until they hand it back \
-                        (you'll be told)";
+pub const BUSY: &str = "the person is using a tab of this browser from their phone: every call in its tabs fails until \
+                        they hand it back (you'll be told)";
 /// How long after a hold the page's word that the person is at the computer is still taken to be the phone's input.
 const AFTER_HOLD: Duration = Duration::from_secs(2);
 /// How long a hold lasts with nothing from the phone.
@@ -65,7 +68,8 @@ fn held_allows(method: &str, params: &Value) -> bool {
             matches!(params["authChallengeResponse"]["response"].as_str(), Some("Default" | "CancelAuth"))
         }
         // Switching a domain off would stop the events the bridge follows the tab with (where it is, its pictures).
-        m => m.ends_with(".enable"),
+        // A debugger switched on would stop the page at a `debugger;` statement for the whole hold.
+        m => m.ends_with(".enable") && !m.starts_with("Debugger."),
     }
 }
 
@@ -110,6 +114,8 @@ pub struct Views {
     recording: std::collections::BTreeSet<i64>,
     /// Holds made, so an answer to an earlier hold's command never touches a later one.
     holds: u64,
+    /// The phone's looks and fills asked, so a late answer never counts for a later one.
+    asks: u64,
     /// Requests the person's page sent while they held it (the newest [`POSTED_MAX`]): the agent never gets their
     /// posted data.
     posted: std::collections::HashSet<String>,
@@ -142,6 +148,16 @@ pub struct Held {
     main: String,
     /// Where its top frame went while the bridge was still asking where it is: newer than that answer.
     went: Option<String>,
+    /// The phone's look for a sign-in form, or its fill, waiting for the tab's documents to answer.
+    asking: Option<Asking>,
+    /// The agent's other tabs, their scripts stopped while the person holds this one: code the agent left running
+    /// there can't reach the held page meanwhile.
+    stilled: Vec<i64>,
+    /// When it was held, and the agent's commands then in flight: the person's input waits for those at most
+    /// [`HELD_WAIT`] in this tab and [`OTHERS_WAIT`] in others (one waiting on a paused tab's scripts, or on a page
+    /// condition that never comes, would never finish).
+    since: Instant,
+    before: std::collections::HashSet<u64>,
     /// The frames shown lately, newest last.
     frames: VecDeque<Shown>,
     next_frame: u64,
@@ -192,10 +208,10 @@ impl Bridge {
             "ping" => {}
             "end" => self.view_end("the person handed the tab back", &mut out),
             "ack" => self.view_ack(body, &mut out),
-            "tap" | "scroll" | "text" | "key" => {
+            "tap" | "scroll" | "text" | "key" | "probe" | "fill" | "reload" => {
                 let input = json!({kind.as_str(): body});
-                let tab = held.tab;
-                if self.sent.values().any(|t| *t == tab) {
+                // The agent's commands already sent finish first, and earlier input goes in before this.
+                if self.view_waits(now) || self.view.held.as_ref().is_some_and(|h| !h.queued.is_empty()) {
                     let held = self.view.held.as_mut().expect("held");
                     if held.queued.len() >= QUEUED_MAX {
                         out.view.push(line(json!({"dropped": {"why": "the agent's tab is busy: try again"}})));
@@ -213,10 +229,16 @@ impl Bridge {
 
     /// The phone's input that waited for the agent's commands, once none is left in flight.
     pub fn view_flush(&mut self) -> Out {
+        self.view_flush_at(Instant::now())
+    }
+
+    fn view_flush_at(&mut self, now: Instant) -> Out {
         let mut out = Out::default();
+        if self.view.held.as_ref().is_none_or(|h| h.queued.is_empty()) || self.view_waits(now) {
+            return out;
+        }
         let Some(held) = self.view.held.as_mut() else { return out };
-        let tab = held.tab;
-        if held.queued.is_empty() || self.sent.values().any(|t| *t == tab) {
+        if held.queued.is_empty() {
             return out;
         }
         let queued = std::mem::take(&mut held.queued);
@@ -226,11 +248,30 @@ impl Bridge {
         out
     }
 
+    /// Whether the person's input waits: for the agent's commands sent before the hold, at most [`HELD_WAIT`] in the
+    /// held tab and [`OTHERS_WAIT`] in others, and for those it let through in the held tab since.
+    fn view_waits(&self, now: Instant) -> bool {
+        let Some(held) = self.view.held.as_ref() else { return false };
+        let waited = now.duration_since(held.since);
+        self.sent.iter().any(|(id, t)| match (held.before.contains(id), *t == held.tab) {
+            (true, true) => waited < HELD_WAIT,
+            (true, false) => waited < OTHERS_WAIT,
+            (false, here) => here,
+        })
+    }
+
     /// The hold ends after [`LEASE`] with nothing from the phone.
     pub fn view_expire(&mut self, now: Instant) -> Out {
         let mut out = Out::default();
         if self.view.held.as_ref().is_some_and(|h| now.duration_since(h.heard) >= LEASE) {
             self.view_end("nothing came from the phone for 10 seconds", &mut out);
+        }
+        // Documents that never answered a look or a fill (a page's submit handler that blocks): settled as they are.
+        let late = self.view.held.as_ref().and_then(|h| h.asking.as_ref()).is_some_and(|a| {
+            now.duration_since(a.since) >= if a.what == "probe" { ASK_PROBE_WAIT } else { ASK_FILL_WAIT }
+        });
+        if late && let Some(a) = self.view.held.as_mut().and_then(|h| h.asking.take()) {
+            self.view_settle(a, &mut out);
         }
         out
     }
@@ -247,14 +288,21 @@ impl Bridge {
     /// The relay's message `text`, before anything else reads it: Some(what to send) when it's for a held tab and the
     /// bridge answers it itself ([`Self::view_tab_call`], [`Self::view_on_relay`]).
     pub(super) fn view_relay(&mut self, text: &str) -> Option<Out> {
-        if self.view.held.is_some() && !text.contains("chrome.debugger.") {
-            let v = serde_json::from_str::<Value>(text).ok()?;
-            if let Some(o) = self.view_tab_call(&v) {
-                return Some(o);
+        if self.view.held.is_some() {
+            // Read as JSON, never by what the text happens to contain; what isn't JSON goes nowhere.
+            let Ok(v) = serde_json::from_str::<Value>(text) else { return Some(Out::default()) };
+            let method = v["method"].as_str().unwrap_or_default();
+            if !method.starts_with("chrome.debugger.") {
+                return self.view_tab_call(&v);
             }
+            let Some(tab) = v["params"][0]["tabId"].as_i64() else {
+                // A debuggee that isn't a tab (an extension's, a target's): nothing the hold can check, so refused.
+                let busy = (method == "chrome.debugger.sendCommand").then(|| json!({"id": v["id"], "error": BUSY}).to_string());
+                return busy.map(|b| Out { relay: vec![b], ..Default::default() });
+            };
+            return self.view_on_relay(tab, &v);
         }
-        let worth = self.view.held.is_some() || text.contains("Screencast") || text.contains("getRequestPostData");
-        if !worth || !text.contains("chrome.debugger.") {
+        if !text.contains("Screencast") && !text.contains("getRequestPostData") {
             return None;
         }
         let v = serde_json::from_str::<Value>(text).ok()?;
@@ -283,17 +331,18 @@ impl Bridge {
             self.events.push("refused the agent the data a person's page posted while they held it".into());
             return Some(Out { relay: vec![json!({"id": v["id"], "error": BUSY}).to_string()], ..Default::default() });
         }
-        if !self.held_by_phone(tab) {
-            return None;
-        }
+        // While a person holds a tab, every tab of the agent's browser keeps only what keeps it alive: from another
+        // tab on the same site, the agent could otherwise read or change the held page (`window.open` gives one tab
+        // the other's document).
+        self.view.held.as_ref()?;
         let mut out = Out::default();
         match v["method"].as_str() {
             Some("chrome.debugger.sendCommand") if !held_allows(method, &v["params"][2]) => {
-                self.events.push(format!("refused the agent's {method}: a person holds tab {tab}"));
+                self.events.push(format!("refused the agent's {method} in tab {tab}: a person holds a tab of this browser"));
                 out.relay.push(json!({"id": v["id"], "error": BUSY}).to_string());
                 Some(out)
             }
-            Some("chrome.debugger.detach") => {
+            Some("chrome.debugger.detach") if self.held_by_phone(tab) => {
                 self.view_end("the agent's browser let go of the tab", &mut out);
                 out.extension.push(v.to_string());
                 Some(out)
@@ -373,39 +422,31 @@ impl Bridge {
         if !method.starts_with("chrome.") || method.starts_with("chrome.debugger.") || method == "chrome.tabs.create" {
             return None;
         }
-        let names = |p: &Value| {
-            p.as_i64() == Some(tab)
-                || p["tabId"].as_i64() == Some(tab)
-                || p.as_array().is_some_and(|a| a.iter().any(|t| t.as_i64() == Some(tab)))
-        };
-        let some_tab = |p: &Value| p.is_i64() || p.get("tabId").is_some() || p.as_array().is_some_and(|a| a.iter().any(Value::is_i64));
-        let params = v["params"].as_array().cloned().unwrap_or_default();
-        // A window's ID is a number too: no window call while a tab is held.
-        let refused = method.starts_with("chrome.windows.") || params.iter().any(names) || !params.iter().any(some_tab);
-        refused.then(|| {
-            self.events.push(format!("refused the agent's {method}: a person holds tab {tab}"));
-            Out { relay: vec![json!({"id": v["id"], "error": BUSY}).to_string()], ..Default::default() }
-        })
+        self.events.push(format!("refused the agent's {method}: a person holds tab {tab}"));
+        Some(Out { relay: vec![json!({"id": v["id"], "error": BUSY}).to_string()], ..Default::default() })
     }
 
     /// A request event from the extension for a tab a phone holds or just held: every request is remembered (under its
     /// network ID and its interception ID), so the agent can never ask for what it posted, and any posted data comes
     /// out before Playwright (and so the agent) sees it.
-    pub(super) fn view_scrub(&mut self, text: String) -> String {
-        if !text.contains("Network.requestWillBeSent\"")
-            && !text.contains("Fetch.requestPaused")
-            && !text.contains("Network.requestIntercepted")
-        {
-            return text;
+    pub(super) fn view_scrub(&mut self, text: String) -> Option<String> {
+        let recent = self.view.released.is_some_and(|(_, at)| at.elapsed() < AFTER_HOLD);
+        if self.view.held.is_none() && !recent {
+            return Some(text);
         }
-        let Ok(mut v) = serde_json::from_str::<Value>(&text) else { return text };
-        let Some(tab) = v["params"][0]["tabId"].as_i64() else { return text };
-        let method = v["params"][1].as_str().unwrap_or_default();
-        if v["method"] != ON_EVENT
-            || !matches!(method, "Network.requestWillBeSent" | "Fetch.requestPaused" | "Network.requestIntercepted")
-            || !self.phone_input(tab)
-        {
-            return text;
+        let worth = text.contains("Network.")
+            || text.contains("Fetch.requestPaused")
+            || text.contains("Runtime.consoleAPICalled")
+            || text.contains("Runtime.exceptionThrown")
+            || text.contains("Log.entryAdded");
+        if !worth {
+            return Some(text);
+        }
+        let Ok(mut v) = serde_json::from_str::<Value>(&text) else { return Some(text) };
+        let Some(tab) = v["params"][0]["tabId"].as_i64() else { return Some(text) };
+        let method = v["params"][1].as_str().unwrap_or_default().to_string();
+        if v["method"] != ON_EVENT || !self.phone_input(tab) {
+            return Some(text);
         }
         let p = &mut v["params"][2];
         for k in ["requestId", "networkId", "interceptionId"] {
@@ -413,20 +454,60 @@ impl Bridge {
                 self.view.remember_posted(r);
             }
         }
-        if let Some(req) = p["request"].as_object_mut() {
-            req.remove("postData");
-            req.remove("postDataEntries");
-            if req.contains_key("hasPostData") {
-                req.insert("hasPostData".into(), Value::Bool(false));
+        match method.as_str() {
+            // What the page logs, throws or requests while the person uses it (an address with what they typed in a
+            // GET form, an OAuth code) never reaches Playwright's records, which the agent reads without a command.
+            "Runtime.consoleAPICalled" | "Runtime.exceptionThrown" | "Log.entryAdded" => return None,
+            // Playwright pairs requests it lets through with these, so they pass, bare: no query, headers, body or
+            // where they came from. The rest (headers, frames, server events) never reaches it.
+            "Network.requestWillBeSent" | "Network.responseReceived" => {
+                let document = p["type"] == "Document";
+                for k in ["request", "response", "redirectResponse"] {
+                    if let Some(o) = p[k].as_object_mut() {
+                        bare(o);
+                        if !document {
+                            origin_only(o);
+                        }
+                    }
+                }
+                if let Some(o) = p.as_object_mut() {
+                    for k in ["hasExtraInfo", "redirectHasExtraInfo"] {
+                        if o.contains_key(k) {
+                            o.insert(k.into(), Value::Bool(false));
+                        }
+                    }
+                }
+                if let Some(o) = p.as_object_mut() {
+                    if let Some(d) = o.get("documentURL").and_then(Value::as_str) {
+                        let d = d.split(['?', '#']).next().unwrap_or_default().to_string();
+                        o.insert("documentURL".into(), Value::String(d));
+                    }
+                    o.insert("initiator".into(), json!({"type": "other"}));
+                }
             }
+            "Network.loadingFinished" | "Network.loadingFailed" | "Network.dataReceived" | "Network.requestServedFromCache" => {
+                return Some(text);
+            }
+            m if m.starts_with("Network.") => return None,
+            // A paused request has to reach Playwright (it lets it through), but without what it carries: the
+            // address's query and fragment, its headers and its body.
+            "Fetch.requestPaused" => {
+                if let Some(req) = p["request"].as_object_mut() {
+                    bare(req);
+                }
+                p.as_object_mut().map(|o| o.remove("responseHeaders"));
+            }
+            _ => return Some(text),
         }
-        v.to_string()
+        Some(v.to_string())
     }
 
     /// The held tab is no longer the bridge's (detached or closed).
     pub(super) fn view_tab_gone(&mut self, tab: i64, out: &mut Out) {
-        if self.held_by_phone(tab) {
-            self.view.held = None;
+        if self.held_by_phone(tab)
+            && let Some(held) = self.view.held.take()
+        {
+            self.view_unstill(&held, out);
             self.view.released = Some((tab, Instant::now()));
             out.view.push(line(json!({"ended": {"why": "the agent's tab closed"}})));
             self.events.push(format!("tab {tab} went while a person held it"));
@@ -435,7 +516,7 @@ impl Bridge {
 
     /// An answer to one of the view's own commands: where the tab is (then, unless it's one of the fleet's own pages,
     /// the phone hears where and the screencast starts), or a screencast that wouldn't start (the view ends).
-    pub(super) fn view_answered(&mut self, (what, hold): (&'static str, u64), answer: &Value, failed: bool, out: &mut Out) {
+    pub(super) fn view_answered(&mut self, (what, hold, ask): (&'static str, u64, u64), answer: &Value, failed: bool, out: &mut Out) {
         let this_hold = self.view.held.as_ref().is_some_and(|h| h.n == hold);
         match what {
             "where" if this_hold && self.view.held.as_ref().is_some_and(|h| h.url.is_none()) => {
@@ -448,17 +529,34 @@ impl Bridge {
                 if self.guard.refuses(url) {
                     return self.view_end("the tab is on one of the fleet's own pages", out);
                 }
+                // Another page opened it and can still reach it (`window.opener`): code there, which may be the
+                // agent's, could read what the person types.
+                if info["canAccessOpener"] == true {
+                    return self.view_end("another page opened this tab and can still reach it, so it can't be held safely", out);
+                }
                 let held = self.view.held.as_mut().expect("held");
                 held.url = Some(url.to_string());
                 held.main = info["targetId"].as_str().unwrap_or_default().to_string();
                 let tab = held.tab;
+                let others: Vec<i64> = self.attached.iter().copied().filter(|t| *t != tab && self.tabs.contains_key(t)).collect();
+                for &t in &others {
+                    let still = self.own(Own::View { what: "still", hold, ask: 0 }, t, "Emulation.setScriptExecutionDisabled", json!({"value": true}));
+                    out.extension.push(still);
+                }
+                if let Some(held) = self.view.held.as_mut() {
+                    held.stilled = others;
+                }
                 out.view.push(line(json!({"started": {"tab": tab, "url": url}})));
                 let params = json!({"format": "jpeg", "quality": 60, "maxWidth": 1280, "maxHeight": 1280, "everyNthFrame": 1});
-                out.extension.push(self.own(Own::View { what: "start", hold }, tab, "Page.startScreencast", params));
+                out.extension.push(self.own(Own::View { what: "start", hold, ask: 0 }, tab, "Page.startScreencast", params));
             }
             "start" if failed && this_hold => {
                 self.view_end("the browser wouldn't show the tab", out);
                 self.events.push("the screencast for a person's view didn't start".into());
+            }
+            "probe" | "fill" if this_hold => {
+                let said = answer["result"]["result"]["value"].as_str().filter(|_| !failed).unwrap_or_default();
+                self.view_said(ask, said.to_string(), out);
             }
             _ if failed => self.events.push(format!("a person's view: {what} failed")),
             _ => {}
@@ -489,13 +587,17 @@ impl Bridge {
             url: None,
             main: String::new(),
             went: None,
+            asking: None,
+            stilled: vec![],
+            since: now,
+            before: self.sent.keys().copied().collect(),
             frames: VecDeque::new(),
             next_frame: 1,
             queued: vec![],
         });
         self.events.push(format!("{who} holds tab {tab} from their phone"));
         // Where it is first: nothing is shown before the phone can say which page it is.
-        out.extension.push(self.own(Own::View { what: "where", hold: n }, tab, "Target.getTargetInfo", json!({})));
+        out.extension.push(self.own(Own::View { what: "where", hold: n, ask: 0 }, tab, "Target.getTargetInfo", json!({})));
     }
 
     fn view_end(&mut self, why: &str, out: &mut Out) {
@@ -503,9 +605,31 @@ impl Bridge {
         self.view.released = Some((held.tab, Instant::now()));
         self.events.push(format!("{} handed tab {} back to the agent: {why}", held.who, held.tab));
         if held.url.is_some() {
-            out.extension.push(self.own(Own::View { what: "stop", hold: held.n }, held.tab, "Page.stopScreencast", json!({})));
+            out.extension.push(self.own(Own::View { what: "stop", hold: held.n, ask: 0 }, held.tab, "Page.stopScreencast", json!({})));
         }
+        self.view_unstill(&held, out);
         out.view.push(line(json!({"ended": {"why": why}})));
+    }
+
+    /// A tab attached (or attached again) while a person holds another: its scripts are paused too.
+    pub(super) fn view_still(&mut self, tab: i64) -> Option<String> {
+        let held = self.view.held.as_ref().filter(|h| h.tab != tab && h.url.is_some())?;
+        let hold = held.n;
+        let still = self.own(Own::View { what: "still", hold, ask: 0 }, tab, "Emulation.setScriptExecutionDisabled", json!({"value": true}));
+        let held = self.view.held.as_mut()?;
+        if !held.stilled.contains(&tab) {
+            held.stilled.push(tab);
+        }
+        Some(still)
+    }
+
+    /// The agent's other tabs run their scripts again.
+    fn view_unstill(&mut self, held: &Held, out: &mut Out) {
+        let back: Vec<i64> = held.stilled.iter().copied().filter(|t| self.attached.contains(t)).collect();
+        for t in back {
+            let params = json!({"value": false});
+            out.extension.push(self.own(Own::View { what: "unstill", hold: held.n, ask: 0 }, t, "Emulation.setScriptExecutionDisabled", params));
+        }
     }
 
     fn view_frame(&mut self, p: &Value, out: &mut Out) {
@@ -530,11 +654,14 @@ impl Bridge {
         let Some(shown) = held.frames.iter_mut().find(|s| Some(s.n) == n && !s.acked) else { return };
         shown.acked = true;
         let (tab, ack, hold) = (held.tab, shown.ack, held.n);
-        out.extension.push(self.own(Own::View { what: "ack", hold }, tab, "Page.screencastFrameAck", json!({"sessionId": ack})));
+        out.extension.push(self.own(Own::View { what: "ack", hold, ask: 0 }, tab, "Page.screencastFrameAck", json!({"sessionId": ack})));
     }
 
     /// The commands for one input, or why it's dropped.
     fn view_input(&mut self, input: &Value, out: &mut Out) {
+        if input.get("probe").is_some() || input.get("fill").is_some() {
+            return self.view_ask(input, out);
+        }
         let Some(held) = self.view.held.as_ref() else { return };
         let (tab, hold) = (held.tab, held.n);
         let point = |b: &Value| -> Result<(f64, f64), &'static str> {
@@ -570,6 +697,9 @@ impl Bridge {
                 }
                 _ => Err("text the bridge can't type"),
             }
+        } else if input.get("reload").is_some() {
+            // Clears what the agent left in the page itself (listeners, timers), not a service worker it registered.
+            Ok(vec![("Page.reload", json!({}))])
         } else if let Some(b) = input.get("key") {
             match KEYS.iter().find(|(name, ..)| Some(*name) == b["name"].as_str()) {
                 Some((key, code, vk)) => {
@@ -589,12 +719,220 @@ impl Bridge {
         };
         match commands {
             Ok(cs) => {
+                // The page's script counts the phone's trusted input as the agent's, so the marks that keep the
+                // computer's password manager out stay on (the person at the phone isn't at the computer).
+                let word = self.agent(tab);
+                out.extension.extend(word);
                 for (method, params) in cs {
-                    out.extension.push(self.own(Own::View { what: "input", hold }, tab, method, params));
+                    out.extension.push(self.own(Own::View { what: "input", hold, ask: 0 }, tab, method, params));
                 }
             }
             Err(why) => out.view.push(line(json!({"dropped": {"why": why}}))),
         }
+    }
+}
+
+/// A request or response as Playwright may see it from a held page: its address without query or fragment, and no
+/// headers or body.
+fn bare(o: &mut serde_json::Map<String, Value>) {
+    if let Some(url) = o.get("url").and_then(Value::as_str) {
+        let url = url.split(['?', '#']).next().unwrap_or_default().to_string();
+        o.insert("url".into(), Value::String(url));
+    }
+    for k in ["urlFragment", "postData", "postDataEntries", "requestHeaders", "headersText", "requestHeadersText", "securityDetails"] {
+        o.remove(k);
+    }
+    if o.contains_key("headers") {
+        o.insert("headers".into(), json!({}));
+    }
+    for k in ["hasPostData", "hasExtraInfo", "redirectHasExtraInfo"] {
+        if o.contains_key(k) {
+            o.insert(k.into(), Value::Bool(false));
+        }
+    }
+}
+
+/// An address's origin only (`https://example.com`), for a held page's requests other than its documents: a path
+/// can carry a secret too (a reset token).
+fn origin_only(o: &mut serde_json::Map<String, Value>) {
+    if let Some(url) = o.get("url").and_then(Value::as_str) {
+        let after = url.find("://").map_or(0, |i| i + 3);
+        let end = url[after..].find('/').map_or(url.len(), |i| after + i);
+        let origin = url[..end].to_string();
+        o.insert("url".into(), Value::String(origin));
+    }
+}
+
+/// How long the person's input waits for the agent's commands sent to its other tabs before the hold.
+const OTHERS_WAIT: Duration = Duration::from_secs(3);
+/// And for those sent to the held tab before the hold.
+const HELD_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a look for the sign-in form waits for the tab's documents.
+const ASK_PROBE_WAIT: Duration = Duration::from_secs(5);
+/// How long a fill waits: longer, since submitting runs the page's handlers.
+const ASK_FILL_WAIT: Duration = Duration::from_secs(30);
+/// The longest username or password the phone may fill.
+const CREDENTIAL_MAX: usize = 1024;
+/// Why the phone can't fill a sign-in form in this tab.
+const NO_WORLD: &str = "this browser isn't set up for filling sign-in forms from the phone (its tool hides password \
+managers' menus and fills secrets with neither on)";
+
+/// The phone's look for a sign-in form or its fill, waiting for the tab's documents (one answer each).
+#[derive(Debug)]
+pub struct Asking {
+    n: u64,
+    what: &'static str,
+    left: usize,
+    said: Vec<String>,
+    since: Instant,
+}
+
+/// The fields of a sign-in form in one document, run in [`WORLD`](super::WORLD) (the page's scripts can't change what it sees):
+/// only in the document with the focus, when its focused field is a password field, or a username-like field (text,
+/// email or tel) in a form or document with a shown password field. The username field is the one marked
+/// `autocomplete=username`, else the last shown text, email or tel field before the password field, else the focused
+/// one; never a password field.
+const LOGIN_FIELDS_JS: &str = r#"
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (!document.hasFocus() || !(a instanceof HTMLInputElement)) return "";
+  const shown = e => e.type !== "hidden" && !e.disabled && e.getClientRects().length > 0;
+  const named = ["text", "email", "tel"];
+  if (a.type !== "password" && !named.includes(a.type)) return "";
+  const scope = a.form || document;
+  const pass = a.type === "password" ? a : [...scope.querySelectorAll("input[type=password]")].find(shown);
+  if (!pass) return "";
+  const users = [...scope.querySelectorAll("input")].filter(e => e !== pass && named.includes(e.type) && shown(e));
+  const user = users.find(e => (e.autocomplete || "").split(/\s+/).includes("username"))
+    || users.filter(e => e.compareDocumentPosition(pass) & 4).pop()
+    || (users.includes(a) ? a : null);
+"#;
+
+/// What one document says to the phone's look: `{origin, username}` as JSON, or nothing.
+fn login_probe_js() -> String {
+    format!("(() => {{{LOGIN_FIELDS_JS}  return JSON.stringify({{origin: location.origin, username: !!user}});\n}})()")
+}
+
+/// The fill, run in [`WORLD`](super::WORLD) in each document of the tab: only the document [`LOGIN_FIELDS_JS`] finds a form in
+/// types, and only when its origin is the one the phone showed the person. Values are set through the input
+/// prototype's own setter (frameworks that track the value see the change) with `input` and `change`, and the form is
+/// submitted when asked.
+fn login_fill_js(username: Option<&str>, password: &str, origin: &str, submit: bool) -> String {
+    let lit = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
+    let user = username.map_or("null".to_string(), lit);
+    format!(
+        r#"(() => {{{LOGIN_FIELDS_JS}  if (location.origin !== {origin}) return "{FILL_ORIGIN}";
+  const set = (e, v) => {{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(e, v);
+    e.dispatchEvent(new Event("input", {{ bubbles: true }}));
+    e.dispatchEvent(new Event("change", {{ bubbles: true }}));
+  }};
+  const name = {user};
+  if (name !== null && user) set(user, name);
+  set(pass, {password});
+  const form = pass.form || (user && user.form);
+  if ({submit} && form) form.requestSubmit();
+  return "{FILLED}";
+}})()"#,
+        origin = lit(origin),
+        password = lit(password),
+    )
+}
+
+/// A credential the phone sent: a string of at most [`CREDENTIAL_MAX`] characters with no control characters.
+fn credential(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| !s.is_empty() && s.chars().count() <= CREDENTIAL_MAX && !s.chars().any(char::is_control))
+}
+
+impl Bridge {
+    /// The phone's `probe` (where the tab's sign-in form is) or `fill` (type a username and password there): run in
+    /// [`WORLD`](super::WORLD) in each document of the held tab, never in the page's own world, so the page's scripts and the agent
+    /// never see the code or the values, and the person's password manager marks stay as they are.
+    fn view_ask(&mut self, input: &Value, out: &mut Out) {
+        let Some(held) = self.view.held.as_ref() else { return };
+        let (tab, hold) = (held.tab, held.n);
+        if held.asking.is_some() {
+            out.view.push(line(json!({"dropped": {"why": "still looking at the sign-in form: wait for its answer"}})));
+            return;
+        }
+        let probe = input.get("probe").is_some();
+        let contexts: Vec<i64> = self.tabs.get(&tab).map(|t| t.worlds.keys().copied().collect()).unwrap_or_default();
+        if contexts.is_empty() {
+            let answer = if probe { json!({"login": {"why": NO_WORLD}}) } else { json!({"filled": {"state": FILL_NO_FIELD}}) };
+            out.view.push(line(answer));
+            return;
+        }
+        let js = if probe {
+            zeroize::Zeroizing::new(login_probe_js())
+        } else {
+            let b = &input["fill"];
+            let origin = b["origin"].as_str().filter(|o| o.starts_with("https://") || o.starts_with("http://"));
+            let username = b.get("username").filter(|u| !u.is_null());
+            let (Some(password), Some(origin)) = (credential(&b["password"]), origin) else {
+                out.view.push(line(json!({"dropped": {"why": "a fill needs a password and the origin it's for"}})));
+                return;
+            };
+            if username.is_some_and(|u| credential(u).is_none()) {
+                out.view.push(line(json!({"dropped": {"why": "a username the bridge can't type"}})));
+                return;
+            }
+            zeroize::Zeroizing::new(login_fill_js(username.and_then(credential), password, origin, b["submit"] == true))
+        };
+        let what = if probe { "probe" } else { "fill" };
+        self.view.asks += 1;
+        let ask = self.view.asks;
+        self.events.push(format!(
+            "{} in tab {tab} for the person's phone ({} documents)",
+            if probe { "looking for a sign-in form" } else { "filling a sign-in form" },
+            contexts.len()
+        ));
+        for &c in &contexts {
+            let params = json!({"expression": js.as_str(), "contextId": c, "returnByValue": true});
+            let cmd = zeroize::Zeroizing::new(self.own(Own::View { what, hold, ask }, tab, "Runtime.evaluate", params));
+            out.extension.push(cmd.to_string());
+        }
+        if let Some(held) = self.view.held.as_mut() {
+            held.asking = Some(Asking { n: ask, what, left: contexts.len(), said: vec![], since: Instant::now() });
+        }
+    }
+
+    /// One document's answer to the phone's look or fill; the phone hears once all have answered.
+    fn view_said(&mut self, ask: u64, said: String, out: &mut Out) {
+        let Some(a) = self.view.held.as_mut().and_then(|h| h.asking.as_mut()).filter(|a| a.n == ask) else { return };
+        a.said.push(said);
+        a.left = a.left.saturating_sub(1);
+        if a.left == 0
+            && let Some(a) = self.view.held.as_mut().and_then(|h| h.asking.take())
+        {
+            self.view_settle(a, out);
+        }
+    }
+
+    /// What the phone hears: `login {origin, username}` (or `login {}`: no sign-in form has the focus), or
+    /// `filled {state}` ([`FILLED`], [`FILL_ORIGIN`], [`FILL_NO_FIELD`], or [`FILL_UNKNOWN`] when some document never
+    /// answered: it may have been typed).
+    fn view_settle(&mut self, a: Asking, out: &mut Out) {
+        if a.what == "probe" {
+            let found = a.said.iter().find_map(|s| {
+                let v = serde_json::from_str::<Value>(s).ok()?;
+                let origin = v["origin"].as_str().filter(|o| o.starts_with("https://") || o.starts_with("http://"))?;
+                Some(json!({"origin": origin, "username": v["username"] == true}))
+            });
+            out.view.push(line(json!({"login": found.unwrap_or_else(|| json!({}))})));
+            return;
+        }
+        let state = if a.said.iter().any(|s| s == FILLED) {
+            FILLED
+        } else if a.left > 0 {
+            FILL_UNKNOWN
+        } else if a.said.iter().any(|s| s == FILL_ORIGIN) {
+            FILL_ORIGIN
+        } else {
+            FILL_NO_FIELD
+        };
+        self.events.push(format!("the person's fill from their phone: {state}"));
+        out.view.push(line(json!({"filled": {"state": state}})));
     }
 }
 
@@ -792,6 +1130,161 @@ pub(super) mod tests {
         assert!(!proves("key-1", b"challenge", "zz"));
     }
 
+    /// The person's input waits for the agent's commands in the held tab however long they take, but for those sent
+    /// to its other tabs before the hold at most a few seconds (one may wait on a paused tab's scripts forever); a tab
+    /// detached for good leaves nothing to wait for.
+    #[test]
+    fn the_persons_input_waits_for_other_tabs_only_a_moment() {
+        let now = Instant::now();
+        let mut b = bridge();
+        b.on_relay(attach(5, 8));
+        b.on_extension(json!({"id": 5, "result": {}}).to_string());
+        b.on_relay(command(6, 8, "Runtime.callFunctionOn", json!({"awaitPromise": true})));
+        b.on_relay(command(7, 7, "Page.getFrameTree", json!({})));
+        b.on_extension(json!({"id": 7, "result": {}}).to_string());
+        hold(&mut b, "https://example.com/", now);
+        assert!(b.on_view(r#"{"key":{"name":"Enter"}}"#, now).extension.is_empty(), "waits a moment for tab 8");
+        assert!(b.view_flush_at(now + Duration::from_secs(1)).extension.is_empty());
+        let went = b.view_flush_at(now + OTHERS_WAIT + Duration::from_secs(1));
+        assert!(methods(&went).contains(&"Input.dispatchKeyEvent".to_string()), "{:?}", methods(&went));
+
+        b.on_extension(r#"{"method":"chrome.debugger.onDetach","params":[{"tabId":8},"canceled_by_user"]}"#.into());
+        assert!(!b.sent.values().any(|t| *t == 8), "a tab detached for good leaves nothing in flight");
+
+        // Input behind queued input waits its turn, even once nothing is in flight: it goes in, in order, at the flush.
+        let mut b = bridge();
+        b.on_relay(command(8, 7, "Runtime.callFunctionOn", json!({"awaitPromise": true})));
+        hold(&mut b, "https://example.com/", now);
+        b.on_view(r#"{"text":{"s":"hi"}}"#, now);
+        b.on_extension(json!({"id": 8, "result": {}}).to_string());
+        assert!(b.on_view(r#"{"key":{"name":"Enter"}}"#, now).extension.is_empty(), "the Enter never jumps the text");
+        assert_eq!(methods(&b.view_flush_at(now)), ["Input.insertText", "Input.dispatchKeyEvent", "Input.dispatchKeyEvent"]);
+
+        // A command the agent sent to the held tab before the hold is waited for at most HELD_WAIT.
+        let mut b = bridge();
+        b.on_relay(command(9, 7, "Runtime.callFunctionOn", json!({"awaitPromise": true})));
+        hold(&mut b, "https://example.com/", now);
+        b.on_view(r#"{"text":{"s":"hi"}}"#, now);
+        assert!(b.view_flush_at(now + Duration::from_secs(5)).extension.is_empty());
+        assert_eq!(methods(&b.view_flush_at(now + HELD_WAIT + Duration::from_secs(1))), ["Input.insertText"]);
+    }
+
+    /// While a person holds a tab, the agent's other tabs have their scripts paused, and run again however the hold
+    /// ends; the phone can reload the held page.
+    #[test]
+    fn the_agents_other_tabs_are_paused_while_a_tab_is_held() {
+        let now = Instant::now();
+        let mut b = bridge();
+        b.on_relay(attach(5, 8));
+        b.on_extension(json!({"id": 5, "result": {}}).to_string());
+        b.on_relay(command(6, 7, "Page.getFrameTree", json!({})));
+        b.on_extension(json!({"id": 6, "result": {}}).to_string());
+        let started = hold(&mut b, "https://example.com/", now);
+        let still: Vec<Value> = sent(&started.extension).into_iter().filter(|m| m["params"][1] == "Emulation.setScriptExecutionDisabled").collect();
+        assert_eq!(still.len(), 1, "{still:?}");
+        assert_eq!((still[0]["params"][0]["tabId"].clone(), still[0]["params"][2]["value"].clone()), (json!(8), json!(true)));
+
+        let reload = b.on_view(r#"{"reload":{}}"#, now);
+        assert_eq!(methods(&reload), ["Page.reload"]);
+        b.on_extension(json!({"id": sent(&reload.extension)[0]["id"], "result": {}}).to_string());
+
+        // A tab attached during the hold is paused too; a debugger, or a debuggee that isn't a tab, is refused.
+        let attached = b.on_relay(attach(20, 9));
+        let mut setup = b.on_extension(json!({"id": 20, "result": {}}).to_string());
+        if setup.extension.iter().all(|m| !m.contains("setScriptExecutionDisabled")) {
+            setup = b.on_extension(json!({"id": sent(&attached.extension).last().unwrap()["id"], "result": {}}).to_string());
+        }
+        assert!(b.view.held.as_ref().unwrap().stilled.contains(&9), "{:?}", setup.extension);
+        assert_eq!(sent(&b.on_relay(command(21, 8, "Debugger.enable", json!({}))).relay)[0]["error"], BUSY);
+        let no_tab = json!({"id": 22, "method": "chrome.debugger.sendCommand", "params": [{"extensionId": "x"}, "Runtime.evaluate", {}]});
+        assert_eq!(sent(&b.on_relay(no_tab.to_string()).relay)[0]["error"], BUSY);
+
+        let ended = b.on_view(r#"{"end":{}}"#, now);
+        let back: Vec<Value> = sent(&ended.extension).into_iter().filter(|m| m["params"][1] == "Emulation.setScriptExecutionDisabled").collect();
+        assert_eq!((back[0]["params"][0]["tabId"].clone(), back[0]["params"][2]["value"].clone()), (json!(8), json!(false)));
+
+        // The held tab closing ends the hold: the other tabs run again too.
+        hold(&mut b, "https://example.com/", now);
+        let out = b.on_extension(r#"{"method":"chrome.tabs.onRemoved","params":[7,{}]}"#.into());
+        assert!(b.view.held.is_none(), "a tab removed with no detach first still ends the hold");
+        assert!(sent(&out.extension).iter().any(|m| m["params"][0]["tabId"] == 8 && m["params"][2]["value"] == false));
+
+        // A tab another page opened and can still reach isn't held.
+        let mut b = bridge();
+        let asked = b.on_view(r#"{"start":{"who":"Nathan"}}"#, now);
+        let id = sent(&asked.extension)[0]["id"].clone();
+        let info = json!({"url": "https://example.com/", "targetId": "MAIN", "openerId": "B", "canAccessOpener": true});
+        let out = b.on_extension(json!({"id": id, "result": {"targetInfo": info}}).to_string());
+        assert!(b.view.held.is_none() && sent(&out.view)[0]["ended"]["why"].as_str().unwrap().contains("opened this tab"));
+    }
+
+    /// The phone's look for a sign-in form and its fill run in the bridge's own world in each document, never the
+    /// page's; the phone hears the frame's origin first, and the fill types only when the origin is the one it showed;
+    /// one ask at a time; a document that never answers settles a fill as maybe typed.
+    #[test]
+    fn the_phone_fills_a_sign_in_form_in_the_bridges_own_world() {
+        let now = Instant::now();
+        let mut b = bridge();
+        let world = |id: i64| page_event("Runtime.executionContextCreated", json!({"context": {"id": id, "name": "fleetlayer"}}));
+        b.on_extension(world(31));
+        b.on_extension(world(32));
+        hold(&mut b, "https://example.com/sign-in", now);
+
+        let asked = b.on_view(r#"{"probe":{}}"#, now);
+        let evals = sent(&asked.extension);
+        assert_eq!(evals.len(), 2, "one look per document");
+        assert!(evals.iter().all(|e| e["params"][1] == "Runtime.evaluate" && e["params"][2]["contextId"].is_i64()));
+        let busy = b.on_view(r#"{"probe":{}}"#, now);
+        assert!(busy.view[0].contains("dropped"), "one ask at a time");
+        b.on_extension(json!({"id": evals[0]["id"], "result": {"result": {"value": ""}}}).to_string());
+        let said = json!({"origin": "https://login.example.com", "username": true}).to_string();
+        let out = b.on_extension(json!({"id": evals[1]["id"], "result": {"result": {"value": said}}}).to_string());
+        assert_eq!(sent(&out.view)[0], json!({"login": {"origin": "https://login.example.com", "username": true}}));
+        assert!(out.relay.is_empty(), "the answers never reach the agent");
+
+        let typed_in = "hun\"ter2";
+        let fill = json!({"fill": {"username": "nathan", "password": typed_in, "origin": "https://login.example.com", "submit": true}});
+        let asked = b.on_view(&fill.to_string(), now);
+        let evals = sent(&asked.extension);
+        let js = evals[0]["params"][2]["expression"].as_str().unwrap();
+        assert!(js.contains(r#""hun\"ter2""#) && js.contains(r#""https://login.example.com""#) && js.contains("requestSubmit"));
+        b.on_extension(json!({"id": evals[0]["id"], "result": {"result": {"value": FILL_ORIGIN}}}).to_string());
+        let out = b.on_extension(json!({"id": evals[1]["id"], "result": {"result": {"value": FILLED}}}).to_string());
+        assert_eq!(sent(&out.view)[0], json!({"filled": {"state": FILLED}}));
+
+        // A document that never answers: settled once the wait is up, as maybe typed; its late answer never counts
+        // for the next ask.
+        let asked = b.on_view(&fill.to_string(), now);
+        let (first, late) = (sent(&asked.extension)[0]["id"].clone(), sent(&asked.extension)[1]["id"].clone());
+        b.on_extension(json!({"id": first, "result": {"result": {"value": ""}}}).to_string());
+        b.on_view(r#"{"ping":{}}"#, now + ASK_FILL_WAIT + Duration::from_secs(1));
+        let out = b.view_expire(now + ASK_FILL_WAIT + Duration::from_secs(1));
+        assert_eq!(sent(&out.view)[0], json!({"filled": {"state": FILL_UNKNOWN}}));
+        let next = b.on_view(r#"{"probe":{}}"#, now + ASK_FILL_WAIT + Duration::from_secs(1));
+        let out = b.on_extension(json!({"id": late, "result": {"result": {"value": FILLED}}}).to_string());
+        assert!(out.view.is_empty(), "the old fill's answer isn't the new look's");
+        for e in sent(&next.extension) {
+            b.on_extension(json!({"id": e["id"], "result": {"result": {"value": ""}}}).to_string());
+        }
+
+        let with_nul = format!("a{}b", '\0');
+        for bad in [
+            json!({"fill": {"password": "p"}}),
+            json!({"fill": {"password": "p", "origin": "javascript:alert(1)"}}),
+            json!({"fill": {"password": with_nul, "origin": "https://a.example"}}),
+            json!({"fill": {"username": 5, "password": "p", "origin": "https://a.example"}}),
+        ] {
+            let out = b.on_view(&bad.to_string(), now + ASK_FILL_WAIT + Duration::from_secs(1));
+            assert!(out.extension.is_empty() && out.view[0].contains("dropped"), "{bad}");
+        }
+
+        // A browser with no world of the bridge's: the phone hears why.
+        let mut b = bridge();
+        hold(&mut b, "https://example.com/", now);
+        let out = b.on_view(r#"{"probe":{}}"#, now);
+        assert!(out.extension.is_empty() && sent(&out.view)[0]["login"]["why"].is_string());
+    }
+
     /// Start a hold on the bridge's tab 7, at `url`: the bridge asks where the tab is first, and shows nothing before.
     fn hold(b: &mut Bridge, url: &str, now: Instant) -> Out {
         let asked = b.on_view(r#"{"start":{"who":"Nathan"}}"#, now);
@@ -839,9 +1332,8 @@ pub(super) mod tests {
         let alive = b.on_relay(command(10, 7, "Fetch.continueRequest", json!({"requestId": "r"})));
         assert_eq!(alive.extension.len(), 1, "a request let through unchanged keeps the tab alive");
         b.on_extension(json!({"id": 10, "result": {}}).to_string());
-        let other = b.on_relay(command(11, 8, "Runtime.evaluate", json!({"expression": "1"})));
-        assert!(other.relay.is_empty(), "another tab is the agent's as ever");
-        b.on_extension(json!({"id": 11, "result": {}}).to_string());
+        let other = b.on_relay(command(11, 8, "Runtime.evaluate", json!({"expression": "w.document.forms[0].password.value"})));
+        assert_eq!(sent(&other.relay)[0]["error"], BUSY, "nor from another tab: window.open gives it the held page");
 
         let shown = b.on_extension(frame_at(7, 41, 0.0));
         assert!(shown.relay.is_empty(), "Playwright never sees the view's frames");
@@ -889,17 +1381,24 @@ pub(super) mod tests {
     fn a_hold_waits_for_the_agent_and_ends_on_its_own() {
         let mut b = bridge();
         let now = Instant::now();
+        b.on_extension(page_event("Runtime.executionContextCreated", json!({"context": {"id": 1, "name": "fleetlayer"}})));
         b.on_relay(command(3, 7, "Page.getNavigationHistory", json!({})));
         hold(&mut b, "https://example.com/", now);
         let waiting = b.on_view(r#"{"text":{"s":"hi"}}"#, now);
         assert!(waiting.extension.is_empty(), "the agent's command is still in flight");
         assert!(b.view_flush().extension.is_empty());
         b.on_extension(json!({"id": 3, "result": {}}).to_string());
-        assert_eq!(methods(&b.view_flush()), ["Input.insertText"]);
+        let flushed = b.view_flush();
+        assert_eq!(methods(&flushed), ["Runtime.evaluate", "Input.insertText"]);
+        let word = sent(&flushed.extension)[0]["params"][2]["expression"].as_str().unwrap().to_string();
+        assert!(word.contains(".agent("), "the page counts the phone's input as the agent's, so the marks stay on: {word}");
 
         let binding = page_event("Runtime.bindingCalled", json!({"name": super::super::PERSON_BINDING, "payload": "", "executionContextId": 1}));
-        b.on_extension(binding.clone());
+        let answered = b.on_extension(binding.clone());
         assert!(!b.tabs[&7].person, "the phone's trusted input isn't the person at the computer");
+        let on = sent(&answered.extension);
+        assert_eq!(on[0]["params"][2]["expression"], "globalThis.__fleetlayerQuiet?.set(true)", "the marks go back on");
+        assert!(answered.relay.is_empty());
 
         assert!(b.view_expire(now + Duration::from_secs(5)).view.is_empty());
         let late = b.view_expire(now + LEASE);
@@ -950,9 +1449,24 @@ pub(super) mod tests {
                 "postDataEntries": [{"bytes": "cGFzc3dvcmQ="}]}}));
         let out = b.on_extension(posted);
         let seen = &sent(&out.relay)[0]["params"][2]["request"];
-        assert!(seen.get("postData").is_none() && seen.get("postDataEntries").is_none(), "{seen}");
-        assert_eq!(seen["hasPostData"], false);
-        assert!(!out.relay[0].contains("hunter2"));
+        assert!(seen.get("postData").is_none() && seen.get("postDataEntries").is_none() && seen["hasPostData"] == false, "{seen}");
+        assert!(!out.relay[0].contains("hunter2"), "Playwright hears the request, bare");
+        let extra = page_event("Network.requestWillBeSentExtraInfo", json!({"requestId": "r1", "headers": {"Cookie": "s=1"}}));
+        assert!(b.on_extension(extra).relay.is_empty(), "the events that carry headers never reach it");
+        for quiet in [
+            page_event("Runtime.consoleAPICalled", json!({"type": "log", "args": [{"type": "string", "value": "hunter2"}]})),
+            page_event("Log.entryAdded", json!({"entry": {"text": "GET /cb?code=abc"}})),
+            page_event("Runtime.exceptionThrown", json!({"exceptionDetails": {"text": "hunter2"}})),
+        ] {
+            assert!(b.on_extension(quiet).relay.is_empty(), "nor what it logs or throws");
+        }
+        let paused = page_event("Fetch.requestPaused", json!({"requestId": "i1", "networkId": "r3",
+            "request": {"url": "https://example.com/cb?code=abc#t", "method": "GET", "headers": {"Referer": "https://example.com/?q=hunter2"}}}));
+        let out = b.on_extension(paused);
+        let seen = &sent(&out.relay)[0]["params"][2]["request"];
+        assert_eq!(seen["url"], "https://example.com/cb", "a paused request reaches Playwright bare: {seen}");
+        assert_eq!(seen["headers"], json!({}));
+        assert!(!out.relay[0].contains("hunter2") && !out.relay[0].contains("code=abc"));
         b.on_view(r#"{"end":{}}"#, now);
         let ask = b.on_relay(command(20, 7, "Network.getRequestPostData", json!({"requestId": "r1"})));
         assert_eq!(sent(&ask.relay)[0]["error"], BUSY, "not after the hand-back either");
@@ -989,7 +1503,7 @@ pub(super) mod tests {
         let both = json!({"id": 35, "method": "chrome.tabs.remove", "params": [[7, 8]]});
         assert_eq!(sent(&b.on_relay(both.to_string()).relay)[0]["error"], BUSY);
         let elsewhere = json!({"id": 36, "method": "chrome.tabs.update", "params": [8, {"url": "https://example.com/"}]});
-        assert_eq!(b.on_relay(elsewhere.to_string()).extension.len(), 1, "another tab of its own is fine");
+        assert_eq!(sent(&b.on_relay(elsewhere.to_string()).relay)[0]["error"], BUSY, "nor another tab: the whole browser is held");
         let window = json!({"id": 37, "method": "chrome.windows.remove", "params": [3]});
         assert_eq!(sent(&b.on_relay(window.to_string()).relay)[0]["error"], BUSY, "a window ID isn't a tab ID");
 

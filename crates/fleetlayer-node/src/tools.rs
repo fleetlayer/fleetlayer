@@ -597,7 +597,23 @@ struct Focus {
     nonces: std::sync::Mutex<HashMap<String, (String, std::time::Instant)>>,
     /// Values typed for the caller, with their references: replaced by `[FILLED <reference>]` in everything the
     /// browser sends back (a snapshot shows a password field's value).
-    filled: std::sync::Mutex<Vec<(String, zeroize::Zeroizing<String>)>>,
+    filled: Typed,
+    /// What a person typed in the agent's tab from their phone (`browser_view_live.rs`), masked the same way: a list
+    /// of its own, so their typing never pushes a filled secret off.
+    typed: Typed,
+}
+
+/// Values typed into a connection's tabs, with their references ([`Focus::mask`]).
+pub type Typed = Arc<std::sync::Mutex<Vec<(String, zeroize::Zeroizing<String>)>>>;
+
+/// Mask `value` in what the browser sends back from now on, under `reference`; the oldest go past [`FILLED_MAX`].
+pub fn remember_typed(typed: &Typed, reference: &str, value: &str) {
+    if let Ok(mut filled) = typed.lock() {
+        filled.retain(|(r, v)| r != reference || v.as_str() != value);
+        filled.push((reference.to_string(), zeroize::Zeroizing::new(value.to_string())));
+        let over = filled.len().saturating_sub(FILLED_MAX);
+        filled.drain(..over);
+    }
 }
 
 /// How long a fill's nonce is kept for calls made again.
@@ -619,6 +635,7 @@ impl Focus {
                 replies: tokio::sync::Mutex::new(rx),
                 nonces: Default::default(),
                 filled: Default::default(),
+                typed: Default::default(),
             }),
             tx,
         )
@@ -857,9 +874,9 @@ impl Focus {
     /// A line from the browser with every value typed for the caller replaced by `[FILLED <reference>]`, as it appears
     /// in JSON text.
     fn mask<'a>(&self, line: &'a str) -> std::borrow::Cow<'a, str> {
-        let Ok(filled) = self.filled.lock() else { return line.into() };
+        let (Ok(filled), Ok(typed)) = (self.filled.lock(), self.typed.lock()) else { return line.into() };
         let mut out = std::borrow::Cow::Borrowed(line);
-        for (reference, value) in filled.iter() {
+        for (reference, value) in filled.iter().chain(typed.iter()) {
             let quoted = zeroize::Zeroizing::new(serde_json::to_string(value.as_str()).unwrap_or_default());
             let escaped = &quoted[1..quoted.len().saturating_sub(1)];
             if !escaped.is_empty() && out.contains(escaped) {
@@ -998,10 +1015,8 @@ impl Focus {
         }
         if let Ok(mut filled) = self.filled.lock() {
             filled.retain(|(r, _)| r != &secret);
-            filled.push((secret.clone(), value.clone()));
-            let over = filled.len().saturating_sub(FILLED_MAX);
-            filled.drain(..over);
         }
+        remember_typed(&self.filled, &secret, &value);
         let body = zeroize::Zeroizing::new(
             serde_json::json!({"value": value.as_str(), "origin": origin, "submit": submit}).to_string(),
         );
@@ -1807,8 +1822,6 @@ async fn mcp_pipe<R, W, S>(
     let filter = Some(effective_filter(&config));
     let tool = config.name.clone();
     // A browser connection is one a person's phone may see while it runs (sc-9817).
-    let at = bridged.as_ref().and_then(|b| Some(crate::browser_view::BridgeAt { key: b.key.clone(), path: b.view.clone()? }));
-    let _view_target = config.is_browser().then(|| node.browser_views.add(&stream_id, &tool, &caller, at));
     let node_name = node.name.clone();
     let stdin = Arc::new(tokio::sync::Mutex::new(stdin));
     let (mut ws_tx, mut ws_rx) = ws.split();
@@ -1863,7 +1876,14 @@ async fn mcp_pipe<R, W, S>(
         },
     };
     let kept_focus = focus.clone().zip(focus_tx.clone());
-    let masks = focus.clone().filter(|_| config.fill_secret.is_some());
+    // A browser connection is one a person's phone may see while it runs (sc-9817): what they type there is masked
+    // like a filled secret, and the phone hears which of the agent's tools could read the page back.
+    let reads: Vec<String> = FILL_READERS.iter().filter(|t| effective_filter(&config).permits(t)).map(|t| t.to_string()).collect();
+    let at = kept_bridged.as_ref().zip(focus.as_ref()).and_then(|(b, f)| {
+        Some(crate::browser_view::BridgeAt { key: b.key.clone(), path: b.view.clone()?, typed: f.typed.clone(), reads })
+    });
+    let _view_target = config.is_browser().then(|| node.browser_views.add(&stream_id, &tool, &caller, at));
+    let masks = focus.clone();
     let lists_fill = config.fill_secret.as_ref().map(|_| config.wait());
     let fills = config.fill_secret.is_some() && focus.is_some();
     // Judged once, at the server's first tool result that isn't an error: by then it has connected to the browser.

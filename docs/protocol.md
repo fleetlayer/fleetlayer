@@ -1222,24 +1222,41 @@ still being built).
   ChaCha20-Poly1305 with a counter nonce, and one that doesn't open ends the view.
 - **The view, live.** Once sealed, the node connects to the browser connection's bridge over a socket only its own
   Unix user can open, proving it holds the connection's key, and the bridge holds the tab the agent last sent a
-  command to, unless it's on one of the fleet's own pages or the agent is recording it. Inside the seal, the node
+  command to, unless it's on one of the fleet's own pages, the agent is recording it, or another page opened it and can
+  still reach it (`window.opener`). Inside the seal, the node
   sends `started {tab, url}` and `at {url}` whenever the tab's top frame goes somewhere (nothing is shown before the
   address, and the phone shows it, as a browser's address bar would), then `frame {n, jpeg, w, h}` (Chrome's
   screencast, at most 1280 pixels a side, the next frame only after the phone's `ack {frame}`), `dropped {why}` and
   `ended {why}`;
   the phone sends `tap {frame, x, y}` and `scroll {frame, x, y, dx, dy}` (x and y fractions of that frame), `text {s}`,
-  `key {name}` (Enter, Backspace, Tab, Escape and the arrows), `ack {frame}`, `ping` and `end`. The node passes on only
-  those kinds, at most 8 KiB and 40 a second; a tap counts only against the newest frame or one showing the page at
-  the same scroll and scale, and is dropped otherwise. While the person holds the tab, the bridge refuses every
-  command of the agent's for it, in words saying so, except what keeps the tab alive (requests let through unchanged
-  or failed, domains switched on): no input, navigation, scripts, snapshots or screenshots, so the agent can't move
-  the person's focus or look at the page while they type. The requests the page makes while they hold it (and for two
-  seconds after) reach the agent's records without the data they post, and the agent can't ask for that data later;
-  what a page sends over a WebSocket isn't covered. Other extension calls naming the held tab, or no tab, are refused
-  too. It waits for the agent's commands already sent
-  before the person's input goes in, and the person's typing never lets the computer's password manager into the tab.
-  What the person typed stays in the page after they hand it back, where the agent can read it like anything else on
-  the page. The session is told when the person takes the tab and when they hand it back. The hold ends when the
+  `key {name}` (Enter, Backspace, Tab, Escape and the arrows), `reload`, `ack {frame}`, `ping` and `end`. The node
+  passes on only those kinds, at most 8 KiB and 40 a second; a tap counts only against the newest frame or one showing
+  the page at the same scroll and scale, and is dropped otherwise.
+  For a sign-in form, the phone sends `probe` and hears `login {origin, username}` (the origin of the frame whose
+  username or password field has the focus, and whether it has a username field) or `login {}`; it shows that origin
+  beside its own username and password fields, which the phone's password manager can fill, and sends
+  `fill {username, password, origin, submit}`, answered `filled {state}` (`filled`, `origin` when the focused form's
+  frame isn't the origin the phone showed, so nothing was typed, `nofield`, or `unknown` when a document didn't answer
+  in time). The bridge looks and types in its own isolated world, never the page's. Right after `started`, the node
+  sends `agent {reads}`: the agent's tools that could read back what's typed in the page once it's handed back. What
+  the person types (text of 6 characters or more, and any password they fill) is masked in everything the browser
+  sends the agent from then on, as a filled secret is; the username isn't. While the person holds the tab, the bridge refuses
+  every command of the agent's in every tab of that browser connection, in words saying so, except what keeps the tabs
+  alive (requests let through unchanged or failed, domains switched on): no input, navigation, scripts, snapshots or
+  screenshots, and none of the extension's own tab and window calls (a new tab is fine; its commands are refused too).
+  Scripts in the other tabs the agent's browser has attached are paused meanwhile, tabs attached during the hold
+  included. What the held page logs or throws while they hold it (and for two seconds after) never reaches the agent's
+  records, and its requests reach them only bare (no query, headers or body, and for anything but a page only its
+  origin; the events carrying headers or WebSocket frames not at all); the agent can't ask for what was posted later.
+  The person's input goes in, in order, once the agent's commands already sent are answered (those sent before the
+  hold are waited for at most ten seconds in the held tab and three in others), and the person's input never lets the computer's password manager
+  into the tab (Chrome's own password manager isn't affected by the marks).
+  This doesn't hold against code the agent ran on that site before the hold: timers and listeners in the held page
+  (`reload` clears those, and the phone offers it), a page it opened from the held tab that it never attached (which
+  can reach the held page through `window.opener`, even after a reload), or a service worker it registered (which sees
+  the site's requests and survives a reload). Snapshots and screenshots after the hand-back show what was typed into
+  fields other than passwords. What the person typed stays in the
+  page after they hand it back, where the agent can read it like anything else on the page. The session is told when the person takes the tab and when they hand it back. The hold ends when the
   phone ends it, when nothing comes from the phone for 10 seconds, when either connection or the tab goes, when the
   agent detaches the tab, when it goes to one of the fleet's own pages, or when the page opens a dialog (the agent's
   handler answers it). Processes of the browser machine's own Unix user can read the connection's key and reach the

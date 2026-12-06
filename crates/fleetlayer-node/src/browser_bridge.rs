@@ -470,8 +470,9 @@ enum Own {
     /// A person's view's own command (`browser_bridge_view.rs`): its screencast, acks and input.
     View {
         what: &'static str,
-        /// Which hold it was sent for.
+        /// Which hold it was sent for, and for the phone's look or fill, which ask (0 for anything else).
         hold: u64,
+        ask: u64,
     },
 }
 
@@ -979,6 +980,12 @@ impl Bridge {
     /// tool hides password managers' menus, the script that does and the binding it tells the bridge about the person
     /// with.
     fn prepare(&mut self, tab: i64) -> Vec<String> {
+        let mut setup = self.prepare_tab(tab);
+        setup.extend(self.view_still(tab));
+        setup
+    }
+
+    fn prepare_tab(&mut self, tab: i64) -> Vec<String> {
         let params = json!({"enabled": true});
         let emulate = self.own(Own::Emulate { tab }, tab, "Emulation.setFocusEmulationEnabled", params);
         if !self.hide_password_managers {
@@ -1040,8 +1047,12 @@ impl Bridge {
                 false
             }
             "Runtime.bindingCalled" if p["name"] == PERSON_BINDING => {
-                // Trusted input from a person's phone isn't the person at the computer: the marks stay on.
-                if !t.person && !phone {
+                // Trusted input from a person's phone isn't the person at the computer: the marks go back on at once
+                // (the page's script took them off before it told the bridge).
+                if phone && let Some(c) = p["executionContextId"].as_i64() {
+                    let on = self.quiet(tab, c, "set(true)");
+                    out.extension.push(on);
+                } else if !t.person && !phone {
                     t.person = true;
                     self.events.push(format!("the person is using tab {tab}: their password manager may fill it"));
                 }
@@ -1116,7 +1127,7 @@ impl Bridge {
     /// A message from the extension, on its way to Playwright's relay.
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
-        let text = self.view_scrub(text);
+        let Some(text) = self.view_scrub(text) else { return out };
         if self.guard.reads_extension(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
         {
@@ -1172,6 +1183,8 @@ impl Bridge {
                 return out;
             }
             if let Some(tab) = tab {
+                // Its commands won't be answered now: nothing waits for them (a person's input from the phone).
+                self.sent.retain(|_, t| *t != tab);
                 self.guard.forget(tab);
                 self.tabs.remove(&tab);
             }
@@ -1180,6 +1193,7 @@ impl Bridge {
             && let Some(tab) = params.first().and_then(Value::as_i64)
         {
             self.give_up(tab, "closed", &mut out);
+            self.view_tab_gone(tab, &mut out);
             self.guard.forget(tab);
             self.tabs.remove(&tab);
             if self.attached.remove(&tab) {
@@ -1227,9 +1241,9 @@ impl Bridge {
         }
         if let Some(own) = self.own.remove(&id) {
             match own {
-                Own::View { what, hold } => {
+                Own::View { what, hold, ask } => {
                     let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
-                    self.view_answered((what, hold), &answer, failed, &mut out);
+                    self.view_answered((what, hold, ask), &answer, failed, &mut out);
                 }
                 Own::Emulate { tab } if failed => self.events.push(format!("focus emulation failed for tab {tab}")),
                 Own::Emulate { .. } => {}

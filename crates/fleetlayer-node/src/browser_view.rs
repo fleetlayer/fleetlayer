@@ -50,11 +50,23 @@ pub struct Target {
 }
 
 /// A bridge's view socket and the connection's key, which proves this node to it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct BridgeAt {
     pub key: String,
     pub path: std::path::PathBuf,
+    /// What's masked in the connection's replies to the agent: the person's typing goes in too.
+    pub typed: crate::tools::Typed,
+    /// The agent's tools that could read back what's typed in the page once it's handed back.
+    pub reads: Vec<String>,
 }
+
+impl PartialEq for BridgeAt {
+    fn eq(&self, o: &Self) -> bool {
+        (&self.key, &self.path, &self.reads) == (&o.key, &o.path, &o.reads) && std::sync::Arc::ptr_eq(&self.typed, &o.typed)
+    }
+}
+
+impl Eq for BridgeAt {}
 
 impl std::fmt::Debug for BridgeAt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
