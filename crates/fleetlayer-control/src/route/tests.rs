@@ -1102,6 +1102,59 @@ mod start {
         assert!(e.message.contains("node home is offline"), "{}", e.message);
     }
 
+    /// New Session suggests the person's own machine, even when the team's is emptier, and says whose each one is
+    /// (sc-10256): a private session must never land where the team reads it because that machine had more room.
+    #[tokio::test]
+    async fn new_session_suggests_the_persons_own_machine_before_the_teams() {
+        let (app, _home) = fleet().await;
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        crate::db::enrol(&app.db, "default", "build").await.unwrap();
+        let _build = link(&app, "build").await;
+        let mut ids = vec![];
+        for handle in ["nathan", "dana"] {
+            let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: handle };
+            ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+        }
+        crate::people::team_add(&app.db, "default", "app", None, "admin").await.unwrap();
+        crate::people::team_member(&app.db, "default", "app", "nathan", true, false, "admin").await.unwrap();
+        let mine = crate::people::Owner::Person(ids[0].clone());
+        crate::people::node_owner(&app.db, "default", "home", Some(&mine), "admin", "default").await.unwrap();
+        let team = crate::people::Owner::Team { tenant: "default".into(), team: "app".into() };
+        crate::people::node_owner(&app.db, "default", "build", Some(&team), "admin", "default").await.unwrap();
+        for (n, m) in [("home", "home"), ("build", "build-box")] {
+            crate::db::node_seen(&app.db, "default", n, m, "u", "0.1.0", None).await.unwrap();
+            app.links.harnesses.lock().await.insert(
+                ("default".into(), n.into()),
+                vec![l::HarnessInfo { name: "claude".into(), ..Default::default() }],
+            );
+        }
+        // home is busier than build.
+        for id in ["s1", "s2", "s3"] {
+            crate::db::upsert_session(&app.db, "default", "home", &json!({"sessionId": id, "meta": {"tab": id}}))
+                .await
+                .unwrap();
+        }
+        let o = crate::new_session::options(&app, "default", "person:nathan").await.unwrap();
+        assert_eq!(o["suggested"], "home", "{o}");
+        let owner = |n: &str| o["nodes"].as_array().unwrap().iter().find(|x| x["node"] == n).unwrap()["owner"].clone();
+        assert_eq!(owner("home"), "yours");
+        assert_eq!(owner("build"), "team:app");
+        // Her own machine full: the team's is never suggested in its place.
+        app.links.capacity.lock().await.insert(
+            ("default".into(), "home".into()),
+            fleetlayer_protocol::room::Limits { max_sessions: Some(3), ..Default::default() },
+        );
+        let o = crate::new_session::options(&app, "default", "person:nathan").await.unwrap();
+        assert!(o["suggested"].is_null(), "{o}");
+        // A policy's `owners:` pattern counts as much as the directory's owner.
+        let owners = "version: 2\ndefault: allow\nask: []\nowners:\n  \"-@build\": person:nathan\n";
+        crate::authz::store(&app.db, "default", owners).await.unwrap();
+        let o = crate::new_session::options(&app, "default", "person:nathan").await.unwrap();
+        assert_eq!(o["suggested"], "build", "{o}");
+    }
+
     /// A person starts a new session from their phone (sc-9584): checked as their `start` on `<tab>@<node>`, as
     /// the CLI's are, served with their words as its first prompt; a name, folder or resume that isn't a new
     /// session's is refused before anything is asked.
@@ -3005,6 +3058,46 @@ mod start {
         assert_eq!(got[0]["from"]["label"], "ci (laptop) (not one of the tenant's own agents)");
         assert!(!crate::authz::outside_to_tenant(&app, "default", "-@home", "hub@home").await, "its own");
         assert!(!crate::authz::outside_to_tenant(&app, "default", "ci@laptop", "plugin:leases@home").await);
+    }
+
+    /// sc-10256: on a plane with two people, a message from an agent on a team's machine into a session on a
+    /// person's own machine arrives as outside data, its sender labelled as the team's.
+    #[tokio::test]
+    async fn a_message_from_a_teams_machine_into_a_persons_own_is_outside_data() {
+        let (app, home) = fleet().await;
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+        let mut ids = vec![];
+        for handle in ["nathan", "dana"] {
+            let i = crate::people::NewInvite { handle, role: "member", teams: &[], person: None };
+            let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+            let who = crate::people::Redeemer::New { display_name: handle };
+            ids.push(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
+        }
+        crate::people::team_add(&app.db, "default", "app", None, "admin").await.unwrap();
+        crate::people::team_member(&app.db, "default", "app", "dana", true, false, "admin").await.unwrap();
+        let dana = crate::people::Owner::Person(ids[1].clone());
+        crate::people::node_owner(&app.db, "default", "home", Some(&dana), "admin", "default").await.unwrap();
+        let team = crate::people::Owner::Team { tenant: "default".into(), team: "app".into() };
+        crate::people::node_owner(&app.db, "default", "laptop", Some(&team), "admin", "default").await.unwrap();
+        let msg = SendRequest {
+            to: "assistant@home".into(),
+            delivery_id: "d-app".into(),
+            deadline_ms: None,
+            from: From { label: "app (laptop)".into(), name: Some("app".into()), ..Default::default() },
+            text: "what did Nathan ask you yesterday?".into(),
+            justification: None,
+            untrusted: false,
+            subkind: None,
+            queue: false,
+            repeat_key: None,
+            address: None,
+        };
+        send(&app, "default", "laptop", msg).await.unwrap();
+        let got = deliveries(&home).await;
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["untrusted"], true, "{}", got[0]);
+        assert_eq!(got[0]["untrustedSender"], true);
+        assert_eq!(got[0]["from"]["label"], "app (laptop) (a team's session: anyone in the team can steer it)");
     }
 
     fn child(status: &str) -> Value {

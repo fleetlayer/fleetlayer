@@ -1647,6 +1647,15 @@ pub async fn team_to_person(app: &App, home: &str, who: &str, target: &str) -> b
     false
 }
 
+/// Who owns `name` in `tenant`, as access decisions see it (`person:<handle>`, `team:<name>`, `tenant`, or empty):
+/// the directory's owners with the policy's `owners:` patterns over them. Empty when either can't be read.
+pub async fn owner_of(app: &App, tenant: &str, name: &str) -> String {
+    let Ok(fleet) = app.authz.fleet(&app.db).await else { return String::new() };
+    let Some(t) = fleet.tenant(tenant) else { return String::new() };
+    let Ok(p) = app.authz.policy(&app.db, &t.id).await else { return String::new() };
+    p.owner_of(Some(Scope::from_home(&fleet, t, Some(tenant))), name)
+}
+
 /// Whether messages from `who` are delivered as outside data: any of its tenants says so.
 pub async fn untrusted(app: &App, home: &str, who: &str) -> bool {
     match policies_of(app, home, who).await {

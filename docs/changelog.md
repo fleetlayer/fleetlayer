@@ -137,6 +137,11 @@ Most releases need only the installer or a node's own update. These need more, o
   tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
   to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
   (their events are filtered per subscriber), and a plane of one person is unchanged.
+- **New Session suggests your own machine first** (sc-10256). It suggested the emptiest machine you may start on, so
+  a private session could open on the team's machine, where the team reads it, because that machine had more room.
+  `GET /v1/sessions/start` now suggests the emptiest of your own machines, else one no team owns, never a team's; a
+  start that names no machine goes to the same one. Each node names its `owner` (`yours`, `team:<name>`, `tenant`),
+  so the app can say which are shared. A team's or a policy's `owners:` pattern counts.
 - **A shared session's messages into someone's own session are outside data** (security, sc-10256). Anyone in a team
   can chat in its sessions, and those sessions may message their members' sessions, so one person could have the
   shared agent ask the other's private session something and read the answer in the shared transcript. Once a tenant

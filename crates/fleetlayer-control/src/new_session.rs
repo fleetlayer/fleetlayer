@@ -1,6 +1,6 @@
 //! A person starts a new session from their phone or another device (sc-9584): `GET /v1/sessions/start` says where
 //! they may start one and with what (each node's harnesses, session managers, recent folders and room, and the node
-//! with the most room), and `POST /v1/sessions/start` starts it through the same checks as `fleetlayer session start`
+//! to suggest: their own with the most room), and `POST /v1/sessions/start` starts it through the same checks as `fleetlayer session start`
 //! (start limits, room, the policy's `start` on `<tab>@<node>`), audited as the person.
 
 use std::sync::Arc;
@@ -44,19 +44,45 @@ async fn starter(app: &App, headers: &HeaderMap) -> Result<(String, String, Stri
 /// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, models, presets, managers, folders, full, room,
 /// sessions, maxSessions, memAvailable, memTotal, ask}]}`: the harnesses installed there, each one's models where
 /// they're known (`{harness: [model…]}`), and its presets (`[{name, harness, model?, effort?}]`). Only online nodes with a harness that the person isn't
-/// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of those with
-/// room, as a refusal's suggestions are ordered; null when none has room.
+/// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of their own with
+/// room, else the emptiest with room that no team owns; null when there's none. `owner` says whose each node is.
 pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     let (who, _, _) = starter(&app, &headers).await?;
     options(&app, DEFAULT_TENANT, &who).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
+/// Who owns each node, as access decisions see it (the policy's `owners:` patterns included): `person:<handle>`,
+/// `team:<name>`, `tenant`, or empty.
+async fn node_owners(
+    app: &App,
+    tenant: &str,
+    table: &[crate::room::NodeRoom],
+) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for r in table {
+        out.insert(r.node.clone(), crate::authz::owner_of(app, tenant, &format!("-@{}", r.node)).await);
+    }
+    out
+}
+
+/// The node to start on when the person doesn't choose (sc-10256): the emptiest of their own with room, else the
+/// emptiest with room that no team owns. Never a team's machine, where the team reads the session: a private session
+/// must not land there because it had more room. They can still choose one.
+async fn first_choice(app: &App, tenant: &str, who: &str, table: &[crate::room::NodeRoom]) -> Option<String> {
+    let owners = node_owners(app, tenant, table).await;
+    let ok = crate::room::with_room(app, tenant, who, table, "").await;
+    let owner = |r: &&&crate::room::NodeRoom| owners.get(&r.node).map(String::as_str).unwrap_or("").to_string();
+    let own = ok.iter().find(|r| owner(r) == who);
+    own.or_else(|| ok.iter().find(|r| !owner(r).starts_with("team:"))).map(|r| r.node.clone())
+}
+
 pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value> {
     let table = crate::room::table(app, tenant).await?;
+    let owners = node_owners(app, tenant, &table).await;
     let harnesses = app.links.harnesses.lock().await.clone();
     let presets = app.links.presets.lock().await.clone();
     let statuses = crate::readings::latest(&app.db, tenant, &["node.status".to_string()]).await?;
-    let suggested = crate::room::with_room(app, tenant, who, &table, "").await.first().map(|r| r.node.clone());
+    let suggested = first_choice(app, tenant, who, &table).await;
     let mut nodes = vec![];
     for r in table.iter().filter(|r| r.has_harness) {
         let ask = match crate::authz::dry(app, tenant, who, "start", &format!("-@{}", r.node)).await {
@@ -92,6 +118,12 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
             "memAvailable": r.host.as_ref().and_then(|h| h["memAvailable"].as_u64()),
             "memTotal": r.host.as_ref().and_then(|h| h["memTotal"].as_u64()),
             "ask": ask,
+            // Whose it is, so the app can say so: `yours`, `team:<name>` (the team reads it), `tenant`, or null.
+            "owner": match owners.get(&r.node).map(String::as_str) {
+                Some(o) if o == who => Some("yours".to_string()),
+                Some("") | None => None,
+                Some(o) => Some(o.to_string()),
+            },
         }));
     }
     Ok(json!({"suggested": suggested, "nodes": nodes}))
@@ -140,7 +172,7 @@ async fn folders(app: &App, tenant: &str, who: &str, node: &str) -> anyhow::Resu
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PostStart {
-    /// None: the node `GET` suggests (the emptiest with room).
+    /// None: the node `GET` suggests (their own emptiest with room, never a team's machine).
     node: Option<String>,
     tab: String,
     cwd: String,
@@ -170,11 +202,9 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
             let table = crate::room::table(&app, DEFAULT_TENANT)
                 .await
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            crate::room::with_room(&app, DEFAULT_TENANT, &who, &table, "")
+            first_choice(&app, DEFAULT_TENANT, &who, &table)
                 .await
-                .first()
-                .map(|r| r.node.clone())
-                .ok_or((StatusCode::CONFLICT, "no node you may start on has room: choose one".to_string()))?
+                .ok_or((StatusCode::CONFLICT, "none of your machines has room: choose one".to_string()))?
         }
     };
     // Counted on its own (`new:`), apart from acting on a running session of that name.
