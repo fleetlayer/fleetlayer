@@ -1,0 +1,60 @@
+name: Compat
+
+# This build's control plane and node against the last release's, both ways round (docs/compatibility.md): each pair
+# should link, or be refused cleanly with a message naming the side to upgrade. Information only during alpha: the run
+# says how each pair went on its summary page, and nothing waits on it. It uses the release's own Linux tarball,
+# checked against its SHA256SUMS.
+on:
+  push:
+    branches: [main]
+    paths: ["crates/**", "Cargo.lock", "Cargo.toml", ".github/workflows/compat.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compat
+  cancel-in-progress: true
+
+jobs:
+  compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "1.99.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: The last release's binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+          name="fleetlayer-$tag-x86_64-unknown-linux-gnu"
+          dir="$RUNNER_TEMP/old"
+          mkdir -p "$dir"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern "$name.tar.gz" --pattern SHA256SUMS
+          (cd "$dir" && grep " $name.tar.gz\$" SHA256SUMS | sha256sum -c)
+          tar -C "$dir" -xzf "$dir/$name.tar.gz"
+          echo "FLEETLAYER_COMPAT_OLD=$dir/$name" >> "$GITHUB_ENV"
+          echo "COMPAT_TAG=$tag" >> "$GITHUB_ENV"
+      - run: cargo build --locked -p fleetlayer-cli -p fleetlayer-control -p fleetlayer-node --bins
+      - name: This build and the last release
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked -p fleetlayer-cli --test compat -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/compat.log"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## This build against $COMPAT_TAG"
+            echo
+            grep -E ': (linked|refused cleanly|neither linked nor told why)$' "$RUNNER_TEMP/compat.log" | sed 's/^/- /' || echo "- the test didn't run: see its log"
+          } >> "$GITHUB_STEP_SUMMARY"

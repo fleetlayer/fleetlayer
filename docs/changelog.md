@@ -328,6 +328,9 @@ Most releases need only the installer or a node's own update. These need more, o
   changed since the snapshot, as breaks and additions, on each CI run's summary page; during alpha it only reports.
   `scripts/check-contracts` prints the same, and `scripts/check-contracts snapshot <tag>` takes new snapshots at a
   release.
+- **This build is tried against the last release** (sc-10181, step 7). A new Compat workflow links this build's
+  control plane with the last release's node and the other way round, on each push to main, and says on its summary
+  page whether each pair linked or was refused cleanly. Information only during alpha.
 - **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
   Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
   the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph

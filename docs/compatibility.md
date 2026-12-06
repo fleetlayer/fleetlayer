@@ -169,6 +169,20 @@ scripts/check-contracts snapshot v0.5.0    # at a release: new snapshots, marked
 Take new snapshots when you tag a release, and commit them with it: from then on, changes are counted from that
 release.
 
+## Old and new together
+
+The Compat workflow runs on each push to main that touches the code: it downloads the last release's Linux tarball
+(checked against its `SHA256SUMS`), and links this build's control plane with the release's node, then the release's
+control plane with this build's node. Each pair should link, or be refused cleanly with a message naming the side to
+upgrade; a node that neither links nor is told why is a bug. The run's summary page says how each pair went. During
+alpha it's information only, and a pair refused by design (after a break) is expected.
+
+Run it yourself with a release unpacked somewhere:
+
+```sh
+FLEETLAYER_COMPAT_OLD=<folder> cargo test -p fleetlayer-cli --test compat -- --ignored --nocapture
+```
+
 ## Changing a contract
 
 - **An addition:** add the field (optional, with a default) or the capability (in `contracts.toml`, `since` the
