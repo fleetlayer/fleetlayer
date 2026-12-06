@@ -369,4 +369,25 @@ final class ChatTests: XCTestCase {
         back.tap()
         XCTAssertTrue(row.waitForNonExistence(timeout: 10), "no Questions row once none waits")
     }
+
+    /// 14. New Session says which machines a team reads (sc-10260): the studio is the design team's.
+    func test14NewSessionSaysWhichMachinesAreShared() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-plain", "-demoPage", "new"]
+        app.launch()
+        let machine = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Machine'")).firstMatch
+        XCTAssertTrue(machine.waitForExistence(timeout: 15), "the Machine row")
+        XCTAssertFalse(element(app, containing: "Shared with").exists, "nothing said on Sam's own server")
+        shot("14-own")
+        // The menu opens from the row's value, at its trailing end.
+        let row = machine.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.maxX - 50, dy: row.midY)).tap()
+        sleep(1)
+        shot("14-menu")
+        let studio = element(app, containing: "studio (full, shared)")
+        XCTAssertTrue(studio.waitForExistence(timeout: 5), "the studio's entry says it's shared")
+        studio.tap()
+        XCTAssertTrue(element(app, containing: "Shared with design").waitForExistence(timeout: 5), "the footer says who reads it")
+        shot("14-shared")
+    }
 }

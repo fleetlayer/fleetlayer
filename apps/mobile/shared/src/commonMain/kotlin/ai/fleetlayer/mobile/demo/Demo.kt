@@ -1067,7 +1067,7 @@ private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)
 
 private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 
-/** Where the made-up fleet lets Sam start a session: the server with room, the studio full. */
+/** Where the made-up fleet lets Sam start a session: Sam's server with room, and the studio, full and the design team's. */
 private val START_OPTIONS = obj(
     "suggested" to "server",
     "nodes" to JsonArray(
@@ -1080,6 +1080,7 @@ private val START_OPTIONS = obj(
                 "memAvailable" to 44_023_414_784L, "memTotal" to 68_719_476_736L, "ask" to false,
                 "models" to obj("claude" to JsonArray(listOf("opus", "sonnet", "haiku").map(::JsonPrimitive))),
                 "presets" to JsonArray(listOf(obj("name" to "Long review", "harness" to "claude", "model" to "opus", "effort" to "high"))),
+                "owner" to "yours",
             ),
             obj(
                 "node" to "studio", "harnesses" to JsonArray(listOf("claude", "codex").map(::JsonPrimitive)),
@@ -1087,6 +1088,7 @@ private val START_OPTIONS = obj(
                 "folders" to JsonArray(listOf("/Users/sam/code/app").map(::JsonPrimitive)),
                 "full" to "6 of its 6 sessions are open (capacity.max_sessions)", "room" to "6 of 6 sessions", "sessions" to 6, "maxSessions" to 6,
                 "memAvailable" to 3_221_225_472L, "memTotal" to 34_359_738_368L, "ask" to false,
+                "owner" to "team:design",
             ),
         ),
     ),

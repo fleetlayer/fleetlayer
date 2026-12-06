@@ -50,6 +50,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The phone's New Session says which machines are shared (sc-10260).** A team's machine shows as "shared" in the
+  machine menu, and once chosen the form says which team can read and message sessions there ("everyone" for the
+  organisation's own machines). Your own machines, and one nobody owns, say nothing.
 - **An answer to an agent's question sent with no connection is kept on the phone (sc-10287).** The card says it's
   waiting to send, and the answer goes by itself once there's a connection, after a restart too. It names the
   question's version, so it never answers a question the agent has changed since. If it's refused once sent (someone

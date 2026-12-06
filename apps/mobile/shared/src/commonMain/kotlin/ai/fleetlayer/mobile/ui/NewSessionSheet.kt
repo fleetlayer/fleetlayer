@@ -76,15 +76,19 @@ private fun Form(form: NewSessionForm) {
             row { FieldRow(it, "Name", form.name, { form.name = it }) }
         }
         FormSection(
-            footer = form.warning?.let { "Full: $it" } ?: chosen?.let { roomWords(it) },
-            footerColour = if (form.warning != null) colours.orange else null,
+            footer = listOfNotNull(
+                chosen?.sharedWith?.let { "Shared with $it: they can read and message sessions here." },
+                form.warning?.let { "Full: $it" } ?: chosen?.let { roomWords(it) },
+            ).joinToString("\n").ifEmpty { null },
+            footerColour = if (form.warning != null || chosen?.sharedWith != null) colours.orange else null,
         ) {
             row {
                 MenuRow(
                     it, "Machine", form.node ?: "",
                     options.nodes.map { n ->
                         MenuItem(
-                            if (n.full != null) "${n.node} (full)" else n.node,
+                            n.node + listOfNotNull(if (n.full != null) "full" else null, n.sharedWith?.let { "shared" })
+                                .takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")").orEmpty(),
                             symbol = if (n.full != null) Symbols.exclamationTriangle else null,
                             chosen = n.node == form.node,
                         ) { form.choose(n.node) }

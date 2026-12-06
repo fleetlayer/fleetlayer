@@ -4,6 +4,7 @@ import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Scripted
 import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.StartOptions
 import ai.fleetlayer.mobile.core.Started
 import ai.fleetlayer.mobile.core.body
 import kotlin.test.Test
@@ -12,6 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 
 class NewSessionFormTests {
     private val options = """{"suggested":"server","nodes":[
@@ -32,6 +34,19 @@ class NewSessionFormTests {
         assertFalse(f.canStart, "it needs a name")
         f.name = "api"
         assertTrue(f.canStart)
+    }
+
+    @Test
+    fun eachMachineSaysWhoElseReadsItsSessions() {
+        val nodes = StartOptions.fromJson(
+            Json.parseToJsonElement(
+                """{"nodes":[{"node":"mine","owner":"yours"},{"node":"family","owner":"team:family-app"},
+                    {"node":"office","owner":"tenant"},{"node":"spare","owner":null},{"node":"old"},{"node":"odd","owner":"team:"}]}""",
+            ),
+        ).nodes
+        // Nothing on the person's own machine or one nobody owns; the team by name; "everyone" on the organisation's.
+        assertEquals(listOf(null, "family-app", "everyone", null, null, null), nodes.map { it.sharedWith })
+        assertEquals("team:family-app", nodes[1].owner)
     }
 
     @Test

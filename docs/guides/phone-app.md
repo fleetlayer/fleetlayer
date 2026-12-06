@@ -165,6 +165,9 @@ one it uses when none is named, so the app doesn't name it), the folders its ses
 machine with the most room is chosen first, as the control plane orders them when it refuses a start onto a full one;
 a full machine is marked and warned about, and can still be chosen (the control plane has the last word). The start
 goes through the same checks as `fleetlayer session start`, as the person.
+Each machine's `owner` says who else reads what's started there: a team's machine (`team:<name>`) is marked shared,
+and the form names the team ("everyone" for `tenant`). The person's own machines and ones nobody owns say nothing:
+on a fleet of one there's nobody else, and with several people only admins read an unowned machine.
 
 The new session isn't in the fleet the moment the start answers: the pane waits for the fleet to list it (a few
 seconds at most) before opening its conversation, or the conversation would open on "This session is gone".

@@ -41,7 +41,21 @@ data class StartNode(
     val models: Map<String, List<String>> = emptyMap(),
     /** Its named ways to start a session (`presets:` in its node.yaml). */
     val presets: List<StartPreset> = emptyList(),
+    /** Whose it is: `yours`, `team:<name>` (the team reads its sessions), `tenant`, or null for nobody. */
+    val owner: String? = null,
 ) {
+    /**
+     * Who else reads the sessions started here, in words: a team's name, or "everyone" on the organisation's own
+     * machine. Null on the person's own machine, and on one nobody owns (only admins read it once there are several
+     * people, and on a fleet of one, nobody else is there).
+     */
+    val sharedWith: String?
+        get() = when {
+            owner == "tenant" -> "everyone"
+            owner?.startsWith("team:") == true -> owner.removePrefix("team:").ifEmpty { null }
+            else -> null
+        }
+
     companion object {
         fun fromJson(json: JsonElement): StartNode {
             val o = json.asObject()
@@ -62,6 +76,7 @@ data class StartNode(
                     o.optional("models") { m -> m.asObject().mapValues { (_, list) -> list.asList { it.asString() } } }
                 } ?: emptyMap(),
                 presets = lenient { o.optional("presets") { list -> list.asList { StartPreset.fromJson(it) } } } ?: emptyList(),
+                owner = lenient { o.optional("owner") { it.asString() } }?.takeIf { it.isNotBlank() },
             )
         }
     }
