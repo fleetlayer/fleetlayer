@@ -47,6 +47,9 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+- **The push relay's image honours `FLEETLAYER_PUSH_CONFIG`.** Its image passed `--config /etc/fleetlayer-push/push.yaml`
+  itself, which overrode the variable, so a deployment that set it crash-looped looking for the default path. The
+  path now comes from the variable, else that default.
 - **A member's approval requests go to her, not to every admin (sc-10116).** A request goes to whoever owns what it's
   about: the person or team that owns its target, the tenant's admins for the tenant's own things, and the asking
   agent's owner for nobody's. Only whoever it goes to sees it, decides it and gets the push; an admin also sees their own agents'.

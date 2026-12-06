@@ -21,5 +21,6 @@ COPY --from=build /fleetlayer-push /usr/local/bin/fleetlayer-push
 USER 65532:65532
 # A read-only root filesystem is fine: it writes only to its state_dir.
 EXPOSE 8080
+# The config path comes from FLEETLAYER_PUSH_CONFIG, else /etc/fleetlayer-push/push.yaml (no CMD: a --config here
+# would override the variable).
 ENTRYPOINT ["/usr/local/bin/fleetlayer-push"]
-CMD ["--config", "/etc/fleetlayer-push/push.yaml"]
